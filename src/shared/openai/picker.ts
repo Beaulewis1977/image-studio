@@ -1,7 +1,7 @@
 // The model pickers' options, grouped (pure; the renderer's ModelSelect shows them).
 
-import { CHAT_FAMILIES, IMAGE_FAMILIES } from './capabilities'
-import { chatCapsFor, imageCapsFor, type ModelCatalog } from './models'
+import { CHAT_FAMILIES, familyOf, IMAGE_FAMILIES, SHUT_DOWN_MODELS } from './capabilities'
+import { chatCapsFor, formatDay, imageCapsFor, isShutDown, type ModelCatalog } from './models'
 
 export interface PickerOption {
   id: string
@@ -30,11 +30,25 @@ export const GROUP_ORDER: PickerOption['group'][] = [
   'missing'
 ]
 
-/** The picker's options. */
+/** When a model shuts down (or did), per the capability map, if it says. */
+function mapShutdown(kind: 'image' | 'chat', id: string): string | undefined {
+  return (
+    SHUT_DOWN_MODELS[id] ??
+    SHUT_DOWN_MODELS[familyOf(id)] ??
+    (kind === 'image' ? imageCapsFor(id) : chatCapsFor(id)).shutdownDate
+  )
+}
+
+/**
+ * The picker's options. Shut-down models are never offered: the catalog
+ * leaves them out, and without one (no key yet, or offline) the known models
+ * are filtered by the same shutdown dates.
+ */
 export function pickerOptions(
   kind: 'image' | 'chat',
   catalog: ModelCatalog | null,
-  value: string
+  value: string,
+  now: Date = new Date()
 ): PickerOption[] {
   const out: PickerOption[] = []
   if (catalog) {
@@ -57,7 +71,8 @@ export function pickerOptions(
     }
   } else {
     const families = kind === 'image' ? IMAGE_FAMILIES : CHAT_FAMILIES
-    for (const f of families)
+    for (const f of families) {
+      if (isShutDown(mapShutdown(kind, f.family), now)) continue
       out.push({
         id: f.family,
         label: f.label,
@@ -66,14 +81,21 @@ export function pickerOptions(
         shutdownDate: f.shutdownDate,
         recommended: f.recommended
       })
+    }
   }
   if (value && !out.some((o) => o.id === value)) {
     const caps = kind === 'image' ? imageCapsFor(value) : chatCapsFor(value)
+    const shutdown = mapShutdown(kind, value)
+    const gone = isShutDown(shutdown, now)
     out.push({
       id: value,
       label: caps.label,
-      hint: catalog ? 'Your key can’t use this model: pick another' : value,
-      group: catalog ? 'missing' : 'unchecked'
+      hint: gone
+        ? `Shut down on ${formatDay(shutdown!)}: pick another`
+        : catalog
+          ? 'Your key can’t use this model: pick another'
+          : value,
+      group: catalog || gone ? 'missing' : 'unchecked'
     })
   }
   return out

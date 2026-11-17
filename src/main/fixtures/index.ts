@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Asset, Project, Session, TrashItem } from '@shared/entities'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
 import type { KeyBox } from '../services/secrets'
@@ -27,8 +27,26 @@ export interface FixturesLayout {
   libraryDir: string
 }
 
-export function fixturesLayout(appRoot: string, env: NodeJS.ProcessEnv = process.env): FixturesLayout {
-  const root = env.STUDIO_FIXTURES_DIR || join(appRoot, '.fixtures-data')
+/** The app runs from a read-only archive (the packaged app): nothing can be written next to it. */
+export function isPackagedRoot(appRoot: string): boolean {
+  return /\.asar([\\/]|$)/i.test(appRoot)
+}
+
+/**
+ * Where fixtures mode keeps its data: STUDIO_FIXTURES_DIR if set; else
+ * `.fixtures-data` in the checkout; or, in the packaged app (whose app.asar
+ * is read-only), `packagedDir` (a folder of its own, never the real data).
+ */
+export function fixturesLayout(
+  appRoot: string,
+  env: NodeJS.ProcessEnv = process.env,
+  packagedDir?: string
+): FixturesLayout {
+  const root =
+    env.STUDIO_FIXTURES_DIR ||
+    (isPackagedRoot(appRoot)
+      ? (packagedDir ?? join(dirname(dirname(appRoot)), 'fixtures-data'))
+      : join(appRoot, '.fixtures-data'))
   return { root, dataDir: join(root, 'appdata'), libraryDir: join(root, 'library') }
 }
 

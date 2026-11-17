@@ -17,7 +17,10 @@ interface ModelsCache {
 
 export class ModelsService {
   private readonly store: JsonStore<ModelsCache>
-  private refreshing: Promise<ModelsState> | null = null
+  /** The request on its way, and the key generation it was made for. */
+  private inFlight: { generation: number; result: Promise<ConnectionResult> } | null = null
+  /** Bumped when the key changes: answers for an older generation are dropped. */
+  private generation = 0
   private lastError: ModelsState['error']
 
   constructor(
@@ -45,52 +48,77 @@ export class ModelsService {
   }
 
   state(): ModelsState {
-    return { catalog: this.catalog(), error: this.lastError, refreshing: !!this.refreshing }
+    return {
+      catalog: this.catalog(),
+      error: this.lastError,
+      refreshing: this.inFlight?.generation === this.generation
+    }
   }
 
   lastConnection(): ConnectionResult | null {
     return this.store.value.lastConnection
   }
 
-  /** Fetch the list again (one request at a time). */
+  /**
+   * Fetch the list again. Requests for the same key share one request; a
+   * request that started before the key changed (see clear) is ignored when
+   * it ends, so an old key's answer never fills the cache or the new key's
+   * connection test.
+   */
   refresh(): Promise<ModelsState> {
-    if (this.refreshing) return this.refreshing
-    this.refreshing = (async () => {
+    return this.run().then(() => this.state())
+  }
+
+  private run(): Promise<ConnectionResult> {
+    if (this.inFlight && this.inFlight.generation === this.generation) return this.inFlight.result
+    const generation = this.generation
+    const current = (): boolean => generation === this.generation
+    const result = (async (): Promise<ConnectionResult> => {
       try {
         const models = await this.client().listModels()
         const at = this.now().getTime()
-        this.store.update((d) => {
-          d.models = models
-          d.fetchedAt = at
-          d.lastConnection = { ok: true, at, modelCount: models.length }
-        })
-        this.lastError = undefined
+        const conn: ConnectionResult = { ok: true, at, modelCount: models.length }
+        if (current()) {
+          this.store.update((d) => {
+            d.models = models
+            d.fetchedAt = at
+            d.lastConnection = conn
+          })
+          this.lastError = undefined
+        }
+        return conn
       } catch (err) {
         const info =
           err instanceof OpenAIError
             ? err.info
             : { kind: 'unknown', title: 'Couldn’t list models', message: String(err) }
-        this.lastError = { kind: info.kind, title: info.title, message: info.message }
-        this.store.update((d) => {
-          d.lastConnection = { ok: false, at: this.now().getTime(), error: this.lastError }
-        })
-        log.warn(`Models list failed: ${info.title}: ${info.message}`)
+        const error = { kind: info.kind, title: info.title, message: info.message }
+        const conn: ConnectionResult = { ok: false, at: this.now().getTime(), error }
+        if (current()) {
+          this.lastError = error
+          this.store.update((d) => {
+            d.lastConnection = conn
+          })
+          log.warn(`Models list failed: ${info.title}: ${info.message}`)
+        }
+        return conn
       } finally {
-        this.refreshing = null
+        if (this.inFlight?.generation === generation) this.inFlight = null
       }
-      return this.state()
     })()
-    return this.refreshing
+    this.inFlight = { generation, result }
+    return result
   }
 
-  /** The connection test: the models list, with the result kept for the Settings page. */
+  /** The connection test: the models list for the key saved now, kept for the Settings page. */
   async testConnection(): Promise<ConnectionResult> {
-    await this.refresh()
-    return this.store.value.lastConnection ?? { ok: false, at: this.now().getTime() }
+    return this.run()
   }
 
-  /** Forget the cached list (the key was removed or replaced). */
+  /** Forget the cached list, and any request still on its way (the key was removed or replaced). */
   clear(): void {
+    this.generation++
+    this.inFlight = null
     this.lastError = undefined
     this.store.update((d) => {
       d.models = []

@@ -90,8 +90,9 @@ export class Collection<T extends { id: string }> {
     this.store.set({ schemaVersion: SCHEMA_VERSION, items: [...this.index.values()] })
   }
 
+  /** Write the collection now; rejects if it couldn't be saved (the Trash relies on that). */
   async flush(): Promise<void> {
-    await this.store.idle()
+    await this.store.flush()
   }
 }
 

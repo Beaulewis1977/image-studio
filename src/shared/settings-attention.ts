@@ -4,6 +4,7 @@
 import type { SectionId } from './settings-registry'
 import type { ModelCatalog } from './openai/models'
 import { daysUntil } from './openai/models'
+import { pickerOptions } from './openai/picker'
 import type { AppSettings, ConnectionResult, KeyStatus } from './types'
 
 export interface Attention {
@@ -75,6 +76,16 @@ export function settingsAttention(input: AttentionInput): Partial<Record<Section
         message: `${chat.label} retires in ${daysUntil(chat.shutdownDate, now)} days.`,
         target: 'chat.model'
       })
+  } else {
+    // No models list yet (no key, or offline): still flag a model that has shut down.
+    for (const [section, kind, id, target] of [
+      ['generation', 'image', settings.generation.imageModel, 'generation.image-model'],
+      ['chat', 'chat', settings.chat.model, 'chat.model']
+    ] as const) {
+      const option = pickerOptions(kind, null, id, now).find((o) => o.id === id)
+      if (option?.group === 'missing')
+        add(section, { message: `${option.label}: ${option.hint}.`, target })
+    }
   }
 
   if (input.libraryOk === false)

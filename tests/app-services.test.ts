@@ -33,7 +33,7 @@ describe('ModelsService', () => {
   let fake: FakeOpenAI
   let key = 'sk-fake-ok-servicetestservice'
   beforeAll(async () => {
-    fake = await startFakeOpenAI()
+    fake = await startFakeOpenAI({ slowMs: 600 })
   })
   afterAll(async () => {
     await fake.close()
@@ -75,6 +75,40 @@ describe('ModelsService', () => {
     expect(r).toMatchObject({ ok: false, error: { kind: 'invalid_key' } })
     expect(s.state().catalog?.image.length).toBeGreaterThan(0)
     await s.flush()
+  })
+
+  it('a request for the old key never answers for a new one (PR #1 review)', async () => {
+    const s = service(join(dir, 'models-cache.json'))
+    await s.load()
+    // A slow request with the old key is on its way…
+    key = 'sk-fake-slow-oldkeyoldkeyoldkey'
+    const old = s.refresh()
+    // …when the key is replaced (the app clears the cache), and the new key is tested.
+    key = 'sk-fake-invalid_key-newkeynewkey'
+    s.clear()
+    const r = await s.testConnection()
+    expect(r).toMatchObject({ ok: false, error: { kind: 'invalid_key' } })
+    // The old answer (success, models) arrives later and is dropped.
+    await old
+    key = 'sk-fake-ok-servicetestservice'
+    expect(s.lastConnection()).toMatchObject({ ok: false, error: { kind: 'invalid_key' } })
+    expect(s.catalog()).toBeNull()
+    expect(s.state().refreshing).toBe(false)
+    await s.flush()
+  })
+})
+
+describe('fixtures folder', () => {
+  it('the packaged app (read-only app.asar) keeps fixtures in a writable folder of its own', () => {
+    const asar = 'C:\\Program Files\\Image Studio\\resources\\app.asar'
+    expect(
+      fixturesLayout(asar, {}, 'C:\\Users\\alex\\AppData\\Roaming\\ImageStudio-Fixtures').root
+    ).toBe('C:\\Users\\alex\\AppData\\Roaming\\ImageStudio-Fixtures')
+    expect(fixturesLayout(asar, {}).root).not.toContain('app.asar')
+    expect(fixturesLayout('C:\\code\\image-studio', {}).root).toBe(
+      join('C:\\code\\image-studio', '.fixtures-data')
+    )
+    expect(fixturesLayout(asar, { STUDIO_FIXTURES_DIR: 'D:\\fx' }, 'X').root).toBe('D:\\fx')
   })
 })
 

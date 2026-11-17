@@ -8,10 +8,33 @@
 // a one-time token (the window shows that in its confirmation), and only
 // deleteForever with that token, within 2 minutes, removes anything. It only
 // removes files the Trash itself moved, inside a `.trash` folder.
+//
+// Safety:
+// - Links: the `.trash` folder (and each item's folder in it) must be a real
+//   folder, not a link or junction, and its real path must be inside the
+//   library's real path. Checked before every move, restore and delete, so a
+//   junction can't lead a move or a delete outside the library.
+// - Crashes: an operation touches files and several JSON files, so each one
+//   runs alone and first writes a journal (trash-journal.json) saying what it
+//   is about to do. If it fails, or the app stops in the middle, the journal
+//   puts things back as they were (moving to the Trash and restoring are
+//   rolled back; a confirmed delete for good is finished), right away or at
+//   the next start.
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readdir, rename, rmdir, stat, unlink } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rmdir,
+  stat,
+  unlink
+} from 'node:fs/promises'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import type {
   Asset,
   DeletePreview,
@@ -24,18 +47,27 @@ import type {
 } from '@shared/entities'
 import { plural } from '@shared/format'
 import { uniqueName } from '@shared/naming'
-import { JsonStore } from '../core/json-store'
-import { assertRealInside, isInside } from '../core/safe-paths'
+import { JsonStore, writeFileAtomic } from '../core/json-store'
+import { assertRealInside, isInside, UnsafeWriteError } from '../core/safe-paths'
 import { log } from '../core/logger'
 import type { Database } from './db'
 
 export const TRASH_DIR = '.trash'
 export const DELETE_TOKEN_MS = 2 * 60_000
+export const JOURNAL_FILE = 'trash-journal.json'
+
+type StoredItem = TrashItem & { trashRoot?: string }
 
 interface TrashFile {
   version: 1
-  items: (TrashItem & { trashRoot?: string })[]
+  items: StoredItem[]
 }
+
+/** What an operation is about to do (written before it touches anything). */
+export type Journal =
+  | { op: 'trash'; item: StoredItem; at: number }
+  | { op: 'restore'; item: StoredItem; moves: { from: string; to: string }[]; at: number }
+  | { op: 'delete'; ids: string[]; at: number }
 
 interface PendingDelete {
   ids: string[]
@@ -49,23 +81,32 @@ export interface TrashOptions {
   db: Database
   libraryDir: () => string
   now?: () => number
+  /** Tests: runs after an operation's files moved, before its records are saved. */
+  beforeCommit?: (op: Journal['op']) => void | Promise<void>
 }
 
 async function exists(p: string): Promise<boolean> {
-  return stat(p).then(
+  return lstat(p).then(
     () => true,
     () => false
   )
 }
 
-/** Move a file; across drives, copy then remove the original (both inside the app's folders). */
-async function moveFile(from: string, to: string): Promise<void> {
-  await mkdir(dirname(to), { recursive: true })
+const same = (a: string, b: string): boolean =>
+  resolve(a).toLowerCase() === resolve(b).toLowerCase()
+
+/**
+ * Move a file without ever replacing one (rename would). Across drives: copy
+ * (refusing an existing target), then remove the original.
+ */
+async function moveNoOverwrite(from: string, to: string): Promise<void> {
+  if (await exists(to)) throw new Error(`Won’t overwrite ${to}`)
   try {
     await rename(from, to)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
-    await copyFile(from, to)
+    // COPYFILE_EXCL: fails if the target appeared meanwhile.
+    await copyFile(from, to, 1)
     await unlink(from)
   }
 }
@@ -76,13 +117,57 @@ async function removeIfEmpty(dir: string): Promise<void> {
   if (entries && entries.length === 0) await rmdir(dir).catch(() => undefined)
 }
 
+/**
+ * The Trash folder of `library`, checked: named `.trash`, directly in the
+ * library, a real folder (not a link or junction), and its real path inside
+ * the library's real path. Made first if `create` and it's missing. Returns
+ * its real path, or null when it doesn't exist (and isn't to be made).
+ */
+export async function trustedTrashDir(
+  trashRoot: string,
+  library: string,
+  create: boolean
+): Promise<string | null> {
+  if (basename(trashRoot) !== TRASH_DIR || !same(dirname(trashRoot), library))
+    throw new UnsafeWriteError(`Not the library’s Trash folder: ${trashRoot}`)
+  let st = await lstat(trashRoot).catch(() => null)
+  if (!st) {
+    if (!create) return null
+    await mkdir(trashRoot)
+    st = await lstat(trashRoot)
+  }
+  if (st.isSymbolicLink() || !st.isDirectory())
+    throw new UnsafeWriteError(`The Trash folder is a link or not a folder: ${trashRoot}`)
+  const [realRoot, realLibrary] = await Promise.all([realpath(trashRoot), realpath(library)])
+  if (!isInside(realRoot, realLibrary) || same(realRoot, realLibrary))
+    throw new UnsafeWriteError(`The Trash folder leads outside the library: ${trashRoot}`)
+  return realRoot
+}
+
+/** A file of an item inside a checked Trash folder: `<.trash>\<item id>\<name>`, no links on the way. */
+async function assertTrashFile(file: string, trashRoot: string, itemId: string): Promise<void> {
+  const itemDir = dirname(file)
+  if (!same(itemDir, join(trashRoot, itemId)))
+    throw new UnsafeWriteError(`Not a Trash file: ${file}`)
+  const st = await lstat(itemDir).catch(() => null)
+  if (st && (st.isSymbolicLink() || !st.isDirectory()))
+    throw new UnsafeWriteError(`A Trash item folder is a link: ${itemDir}`)
+  const fst = await lstat(file).catch(() => null)
+  if (fst?.isSymbolicLink()) throw new UnsafeWriteError(`A Trash file is a link: ${file}`)
+  await assertRealInside(file, [trashRoot])
+}
+
 export class TrashService {
   private readonly store: JsonStore<TrashFile>
   private pending = new Map<string, PendingDelete>()
   private readonly now: () => number
+  private readonly journalPath: string
+  /** Operations run one at a time (one journal at a time). */
+  private queue: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly o: TrashOptions) {
     this.now = o.now ?? Date.now
+    this.journalPath = join(dirname(o.path), JOURNAL_FILE)
     this.store = new JsonStore<TrashFile>(o.path, o.roots(), () => ({ version: 1, items: [] }), {
       debounceMs: 0,
       parse: (raw) => {
@@ -103,8 +188,121 @@ export class TrashService {
     })
   }
 
+  /** Load the Trash, then finish or undo an operation a crash interrupted. Load the database first. */
   async load(): Promise<void> {
     await this.store.load()
+    let journal: Journal
+    try {
+      journal = JSON.parse(await readFile(this.journalPath, 'utf8')) as Journal
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+      log.warn(`The Trash journal couldn't be read; kept as is: ${(err as Error).message}`)
+      return
+    }
+    log.warn(`Recovering an interrupted Trash operation (${journal.op})`)
+    await this.recover(journal)
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn)
+    this.queue = run.catch(() => undefined)
+    return run
+  }
+
+  private async writeJournal(j: Journal): Promise<void> {
+    await writeFileAtomic(this.journalPath, JSON.stringify(j), this.o.roots())
+  }
+
+  private async clearJournal(): Promise<void> {
+    await unlink(this.journalPath).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err
+    })
+  }
+
+  /** Save the records and the Trash list for real (failures are reported, not swallowed). */
+  private async commit(op: Journal['op']): Promise<void> {
+    await this.o.beforeCommit?.(op)
+    await Promise.all([this.o.db.flush(), this.store.flush()])
+  }
+
+  /** Put things back as before an interrupted move or restore; finish an interrupted delete. */
+  private async recover(j: Journal): Promise<void> {
+    const { db } = this.o
+    if (j.op === 'delete') {
+      await this.removeNow(j.ids)
+      await this.clearJournal()
+      return
+    }
+    const item = j.item
+    const library = item.trashRoot ? dirname(item.trashRoot) : this.o.libraryDir()
+    const root = item.trashRoot ?? join(library, TRASH_DIR)
+    if (j.op === 'trash') {
+      // Files back where they were (only those that moved).
+      for (const f of item.files) {
+        if (!(await exists(f.to)) || (await exists(f.from))) continue
+        const real = await trustedTrashDir(root, library, false)
+        if (!real) continue
+        await assertTrashFile(f.to, root, item.id)
+        await assertRealInside(f.from, [...this.o.roots(), library])
+        await mkdir(dirname(f.from), { recursive: true })
+        await moveNoOverwrite(f.to, f.from)
+        await removeIfEmpty(dirname(f.to))
+      }
+      // Records back in their lists; the item out of the Trash list.
+      const ordered = [...item.entries].sort(
+        (a, b) => Number(b.kind === 'project') - Number(a.kind === 'project')
+      )
+      for (const e of ordered) {
+        if (e.kind === 'project' && !db.projects.get(e.record.id))
+          db.projects.put(e.record as Project)
+        else if (e.kind === 'session' && !db.sessions.get(e.record.id))
+          db.sessions.put(e.record as Session)
+        else if (e.kind === 'image' && !db.assets.get(e.record.id)) db.assets.put(e.record as Asset)
+      }
+      this.store.update((d) => {
+        d.items = d.items.filter((i) => i.id !== item.id)
+      })
+    } else {
+      // Files back into the Trash (only those that moved out).
+      for (const m of j.moves) {
+        if (!(await exists(m.to)) || (await exists(m.from))) continue
+        const real = await trustedTrashDir(root, library, true)
+        if (!real) continue
+        await mkdir(dirname(m.from), { recursive: true })
+        await assertTrashFile(m.from, root, item.id)
+        await moveNoOverwrite(m.to, m.from)
+      }
+      // The restored records out of their lists; the item back in the Trash list.
+      for (const e of item.entries) {
+        if (e.kind === 'project') db.projects.remove(e.record.id)
+        else if (e.kind === 'session') db.sessions.remove(e.record.id)
+        else db.assets.remove(e.record.id)
+      }
+      if (!this.store.value.items.some((i) => i.id === item.id))
+        this.store.update((d) => {
+          d.items.push(item)
+        })
+    }
+    await Promise.all([db.flush(), this.store.flush()])
+    await this.clearJournal()
+  }
+
+  /** Run a journaled operation; on failure put things back (or leave the journal for the next start). */
+  private async journaled<T>(j: Journal, work: () => Promise<T>): Promise<T> {
+    await this.writeJournal(j)
+    try {
+      const out = await work()
+      await this.clearJournal()
+      return out
+    } catch (err) {
+      await this.recover(j).catch((e: unknown) =>
+        log.error(
+          `Couldn't undo a failed Trash operation; it's undone at the next start`,
+          e as Error
+        )
+      )
+      throw err
+    }
   }
 
   /** Newest first. */
@@ -113,12 +311,17 @@ export class TrashService {
   }
 
   /** Move a project (with its chats), a chat or an image to the Trash. */
-  async trash(kind: EntityKind, id: string): Promise<TrashItem> {
+  trash(kind: EntityKind, id: string): Promise<TrashItem> {
+    return this.serial(() => this.trashNow(kind, id))
+  }
+
+  private async trashNow(kind: EntityKind, id: string): Promise<TrashItem> {
     const { db } = this.o
     const entries: TrashEntry[] = []
     const files: TrashedFile[] = []
     const itemId = randomUUID()
-    const trashRoot = join(this.o.libraryDir(), TRASH_DIR)
+    const library = this.o.libraryDir()
+    const trashRoot = join(library, TRASH_DIR)
     let label: string
 
     if (kind === 'project') {
@@ -143,68 +346,89 @@ export class TrashService {
       entries.push({ kind, record: a })
       label = `Image “${a.name}”`
       if (a.path && (await exists(a.path))) {
+        await assertRealInside(a.path, [library])
+        await trustedTrashDir(trashRoot, library, true)
         const to = join(trashRoot, itemId, basename(a.path))
-        await assertRealInside(a.path, [this.o.libraryDir()])
-        await assertRealInside(to, [trashRoot])
-        const bytes = (await stat(a.path)).size
-        await moveFile(a.path, to)
-        files.push({ from: a.path, to, bytes })
+        files.push({ from: a.path, to, bytes: (await stat(a.path)).size })
       }
     }
 
-    // The records leave their lists only once the files have moved.
-    for (const e of entries) {
-      if (e.kind === 'project') db.projects.remove(e.record.id)
-      else if (e.kind === 'session') db.sessions.remove(e.record.id)
-      else db.assets.remove(e.record.id)
-    }
-    const item: TrashItem & { trashRoot: string } = {
-      id: itemId,
-      entries,
-      files,
-      label,
-      trashedAt: this.now(),
-      trashRoot
-    }
-    this.store.update((d) => {
-      d.items.push(item)
+    const item: StoredItem = { id: itemId, entries, files, label, trashedAt: this.now(), trashRoot }
+    return this.journaled({ op: 'trash', item, at: this.now() }, async () => {
+      for (const f of files) {
+        await mkdir(join(trashRoot, itemId))
+        await assertTrashFile(f.to, trashRoot, itemId)
+        await moveNoOverwrite(f.from, f.to)
+      }
+      for (const e of entries) {
+        if (e.kind === 'project') db.projects.remove(e.record.id)
+        else if (e.kind === 'session') db.sessions.remove(e.record.id)
+        else db.assets.remove(e.record.id)
+      }
+      this.store.update((d) => {
+        d.items.push(item)
+      })
+      await this.commit('trash')
+      log.info(`Moved to Trash: ${kind} ${id} (${files.length} file(s))`)
+      return item
     })
-    await this.store.flush()
-    log.info(`Moved to Trash: ${kind} ${id} (${files.length} file(s))`)
-    return item
   }
 
   /** Put items back. Files return to where they were, or get a suffix if that name is taken. */
-  async restore(ids: string[]): Promise<{ restored: number; renamed: string[] }> {
+  restore(ids: string[]): Promise<{ restored: number; renamed: string[] }> {
+    return this.serial(async () => {
+      const renamed: string[] = []
+      let restored = 0
+      const wanted = new Set(ids)
+      // Projects first, so chats restored with them find their project.
+      const hasProject = (i: TrashItem): number =>
+        Number(i.entries.some((e) => e.kind === 'project'))
+      const items = this.store.value.items
+        .filter((i) => wanted.has(i.id))
+        .sort((a, b) => hasProject(b) - hasProject(a))
+      for (const item of items) {
+        renamed.push(...(await this.restoreOne(item)))
+        restored++
+      }
+      return { restored, renamed }
+    })
+  }
+
+  private async restoreOne(item: StoredItem): Promise<string[]> {
     const { db } = this.o
+    const library = item.trashRoot ? dirname(item.trashRoot) : this.o.libraryDir()
+    const root = item.trashRoot ?? join(library, TRASH_DIR)
+    const moves: { from: string; to: string }[] = []
     const renamed: string[] = []
-    let restored = 0
-    const wanted = new Set(ids)
-    // Projects first, so chats restored with them find their project.
-    const hasProject = (i: TrashItem): number => Number(i.entries.some((e) => e.kind === 'project'))
-    const items = this.store.value.items
-      .filter((i) => wanted.has(i.id))
-      .sort((a, b) => hasProject(b) - hasProject(a))
-    for (const item of items) {
-      const newPaths = new Map<string, string>()
-      for (const f of item.files) {
-        if (!(await exists(f.to))) continue
-        const dir = dirname(f.from)
-        const ext = extname(f.from)
-        const base = basename(f.from, ext)
-        // Back into the app's folders, or the library it was in (if you changed the library since).
-        const library = item.trashRoot ? [dirname(item.trashRoot)] : []
-        await assertRealInside(f.from, [...this.o.roots(), ...library])
-        await mkdir(dir, { recursive: true })
-        const names = new Set(
-          (await readdir(dir).catch(() => [] as string[])).map((n) => n.toLowerCase())
-        )
-        const name = uniqueName(base, ext, (n) => names.has(n.toLowerCase()))
-        const target = join(dir, name)
-        await moveFile(f.to, target)
-        if (target !== f.from) renamed.push(target)
-        newPaths.set(f.from, target)
-        await removeIfEmpty(dirname(f.to))
+    const newPaths = new Map<string, string>()
+    const taken = new Set<string>()
+    // Plan first: every file checked, every target name chosen (never one that exists).
+    for (const f of item.files) {
+      if (!(await exists(f.to))) continue
+      if (!(await trustedTrashDir(root, library, false))) continue
+      await assertTrashFile(f.to, root, item.id)
+      // Back into the app's folders, or the library it was in (if you changed the library since).
+      await assertRealInside(f.from, [...this.o.roots(), library])
+      const dir = dirname(f.from)
+      const ext = extname(f.from)
+      const names = new Set(
+        (await readdir(dir).catch(() => [] as string[])).map((n) => n.toLowerCase())
+      )
+      const name = uniqueName(basename(f.from, ext), ext, (n) => {
+        const key = join(dir, n).toLowerCase()
+        return names.has(n.toLowerCase()) || taken.has(key)
+      })
+      const target = join(dir, name)
+      taken.add(target.toLowerCase())
+      moves.push({ from: f.to, to: target })
+      newPaths.set(f.from, target)
+      if (!same(target, f.from)) renamed.push(target)
+    }
+    await this.journaled({ op: 'restore', item, moves, at: this.now() }, async () => {
+      for (const m of moves) {
+        await mkdir(dirname(m.to), { recursive: true })
+        await moveNoOverwrite(m.from, m.to)
+        await removeIfEmpty(dirname(m.from))
       }
       const ordered = [...item.entries].sort(
         (a, b) => Number(b.kind === 'project') - Number(a.kind === 'project')
@@ -222,13 +446,12 @@ export class TrashService {
           db.assets.put({ ...a, path: newPaths.get(a.path) ?? a.path })
         }
       }
-      restored++
-    }
-    this.store.update((d) => {
-      d.items = d.items.filter((i) => !wanted.has(i.id))
+      this.store.update((d) => {
+        d.items = d.items.filter((i) => i.id !== item.id)
+      })
+      await this.commit('restore')
     })
-    await this.store.flush()
-    return { restored, renamed }
+    return renamed
   }
 
   /** Step one of deleting for good: what would go, and the token that confirms it. */
@@ -256,20 +479,30 @@ export class TrashService {
     if (!p) throw new Error('Deleting for good needs a fresh confirmation.')
     this.pending.delete(token)
     if (p.expiresAt < this.now()) throw new Error('That confirmation expired. Try again.')
-    return this.remove(p.ids)
+    return this.serial(() => this.remove(p.ids))
   }
 
   /** Items in the Trash for longer than `days` (only when you turned on automatic emptying). */
-  async purgeOlderThan(days: number): Promise<{ deleted: number }> {
-    if (!(days > 0)) return { deleted: 0 }
-    const cutoff = this.now() - days * 86_400_000
-    const old = this.store.value.items.filter((i) => i.trashedAt < cutoff).map((i) => i.id)
-    if (!old.length) return { deleted: 0 }
-    log.info(`Emptying ${old.length} Trash item(s) older than ${days} days (setting is on)`)
-    return this.remove(old)
+  purgeOlderThan(days: number): Promise<{ deleted: number }> {
+    return this.serial(async () => {
+      if (!(days > 0)) return { deleted: 0 }
+      const cutoff = this.now() - days * 86_400_000
+      const old = this.store.value.items.filter((i) => i.trashedAt < cutoff).map((i) => i.id)
+      if (!old.length) return { deleted: 0 }
+      log.info(`Emptying ${old.length} Trash item(s) older than ${days} days (setting is on)`)
+      return this.remove(old)
+    })
   }
 
+  /** Deleting for good, journaled: once confirmed, an interrupted delete is finished at the next start. */
   private async remove(ids: string[]): Promise<{ deleted: number }> {
+    await this.writeJournal({ op: 'delete', ids, at: this.now() })
+    const out = await this.removeNow(ids)
+    await this.clearJournal()
+    return out
+  }
+
+  private async removeNow(ids: string[]): Promise<{ deleted: number }> {
     const wanted = new Set(ids)
     const items = this.store.value.items.filter((i) => wanted.has(i.id))
     const done = new Set<string>()
@@ -277,10 +510,10 @@ export class TrashService {
       try {
         for (const f of item.files) {
           const root = item.trashRoot ?? dirname(dirname(f.to))
-          // Only files the Trash moved, inside a .trash folder.
-          if (basename(root) !== TRASH_DIR || !isInside(f.to, root))
-            throw new Error(`Not a Trash file: ${f.to}`)
-          await assertRealInside(f.to, [root])
+          // Only files the Trash moved, inside the library's own .trash folder (no links).
+          const real = await trustedTrashDir(root, dirname(root), false)
+          if (!real) continue // the Trash folder is gone: nothing left to delete
+          await assertTrashFile(f.to, root, item.id)
           await unlink(f.to).catch((err: NodeJS.ErrnoException) => {
             if (err.code !== 'ENOENT') throw err
           })
@@ -304,6 +537,7 @@ export class TrashService {
   }
 
   async flush(): Promise<void> {
+    await this.queue
     await this.store.idle()
   }
 }

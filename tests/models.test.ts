@@ -145,9 +145,31 @@ describe('picker options', () => {
     expect(opts.find((o) => o.id === 'gpt-6.2-astra')?.group).toBe('missing')
   })
   it('offers the known models before the list was read', () => {
-    const opts = pickerOptions('chat', null, DEFAULT_CHAT_MODEL)
+    const opts = pickerOptions('chat', null, DEFAULT_CHAT_MODEL, NOW)
     expect(opts.every((o) => o.group === 'unchecked' || o.group === 'retiring')).toBe(true)
     expect(opts[0].id).toBe('gpt-6.2-sol')
+  })
+  it('without a models list, still never offers a model after its shutdown (PR #1 review)', () => {
+    const dec2 = new Date('2026-12-02T08:00:00Z')
+    const image = pickerOptions('image', null, DEFAULT_IMAGE_MODEL, dec2).map((o) => o.id)
+    for (const gone of ['gpt-image-1.5', 'gpt-image-1-mini', 'chatgpt-image-latest', 'gpt-image-1'])
+      expect(image).not.toContain(gone)
+    expect(image).toContain('gpt-image-2') // retires Feb 10, 2027: still offered, dated
+    const chat = pickerOptions('chat', null, DEFAULT_CHAT_MODEL, new Date('2026-12-12T00:00:00Z'))
+    expect(chat.map((o) => o.id)).not.toContain('gpt-5')
+    expect(chat.map((o) => o.id)).not.toContain('gpt-5-mini')
+    // A chosen model that has shut down shows as unavailable, with its date.
+    const chosen = pickerOptions('image', null, 'gpt-image-1.5', dec2).find(
+      (o) => o.id === 'gpt-image-1.5'
+    )
+    expect(chosen).toMatchObject({
+      group: 'missing',
+      hint: 'Shut down on Dec 1, 2026: pick another'
+    })
+    // And before its date it's offered, as retiring.
+    expect(pickerOptions('image', null, DEFAULT_IMAGE_MODEL, NOW).map((o) => o.id)).toContain(
+      'gpt-image-1.5'
+    )
   })
 })
 

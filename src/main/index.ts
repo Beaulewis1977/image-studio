@@ -34,7 +34,11 @@ if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath
 
 const FIXTURES = process.argv.includes('--fixtures') || process.env.STUDIO_FIXTURES === '1'
 const appRoot = app.getAppPath()
-const layout = FIXTURES ? fixturesLayout(appRoot) : undefined
+// In the packaged app (read-only app.asar), fixtures get a folder of their own
+// next to the real data folder, never inside it.
+const layout = FIXTURES
+  ? fixturesLayout(appRoot, process.env, join(app.getPath('appData'), 'ImageStudio-Fixtures'))
+  : undefined
 
 // All of the app's own data (including Chromium's cache) lives in
 // %APPDATA%\ImageStudio, or .fixtures-data/appdata in fixtures mode.

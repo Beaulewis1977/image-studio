@@ -152,6 +152,19 @@ describe('settings registry', () => {
 describe('status dots', () => {
   const now = new Date('2026-11-17T12:00:00Z')
   const keys = { encryptionAvailable: true, api: null, admin: null, unreadable: [] }
+  it('flags a chosen model that has shut down, even without a models list', () => {
+    const s = applySettingsPatch(base(), { generation: { imageModel: 'gpt-image-1.5' } })
+    const a = settingsAttention({
+      settings: s,
+      keys,
+      connection: null,
+      catalog: null,
+      libraryOk: null,
+      now: new Date('2026-12-02T08:00:00Z')
+    })
+    expect(a.generation?.[0].message).toMatch(/Shut down on Dec 1, 2026/)
+    expect(a.chat).toBeUndefined()
+  })
   it('asks for a key, and flags an unavailable or retiring model', () => {
     expect(
       settingsAttention({
