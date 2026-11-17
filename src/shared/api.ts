@@ -2,7 +2,7 @@
 // exactly this object as `window.studio`. Keys never cross this boundary:
 // only their masked form does.
 
-import type { Project, Session, TrashItem, DeletePreview } from './entities'
+import type { Project, Session, TrashItem, DeletePreview, DeleteResult } from './entities'
 import type { ModelCatalog } from './openai/models'
 import type {
   AppInfo,
@@ -51,7 +51,7 @@ export interface StudioApi {
   /** Step one of a permanent delete: what it would remove, and a one-time token. */
   prepareDelete(ids: string[] | 'all'): Promise<DeletePreview>
   /** Step two: only with the token from prepareDelete (expires after 2 minutes). */
-  deleteForever(token: string): Promise<{ deleted: number; unavailable: string[] }>
+  deleteForever(token: string): Promise<DeleteResult>
 
   chooseLibraryFolder(): Promise<string | null>
   openFolder(which: 'library' | 'data' | 'logs'): Promise<void>

@@ -91,3 +91,14 @@ export interface DeletePreview {
   bytes: number
   expiresAt: number
 }
+
+/**
+ * What a permanent delete did. Items that weren't deleted stay in the Trash:
+ * `unavailable` (the file's drive isn't connected) and `failed` (anything else,
+ * e.g. the file is open in another app or access was denied), by label.
+ */
+export interface DeleteResult {
+  deleted: number
+  unavailable: string[]
+  failed: string[]
+}

@@ -10,4 +10,6 @@ export interface StubOptions {
    * still on its way with the older "refreshing" snapshot.
    */
   raceRefresh?: boolean
+  /** Deleting for good can't remove the files (e.g. open in another app): every item stays. */
+  deleteFails?: boolean
 }

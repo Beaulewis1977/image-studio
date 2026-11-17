@@ -122,7 +122,12 @@ describe('links', () => {
     const outsideFile = join(moved, item.id, 'fox_1.png')
     await expect(trash.restore([item.id])).rejects.toThrow(UnsafeWriteError)
     const p = await trash.prepareDelete([item.id])
-    expect(await trash.deleteForever(p.token)).toMatchObject({ deleted: 0 })
+    // Refused, and reported (it stays in the Trash): never a silent "nothing happened".
+    expect(await trash.deleteForever(p.token)).toEqual({
+      deleted: 0,
+      unavailable: [],
+      failed: [item.label]
+    })
     expect(await readFile(outsideFile, 'utf8')).toBe('PNGDATA')
     expect(trash.list()).toHaveLength(1)
   })
@@ -466,7 +471,11 @@ describe('fourth review', () => {
     expect(trash.list().map((i) => i.id)).toEqual([item.id])
     expect(db.assets.get('a1')).toBeUndefined()
     const p = await trash.prepareDelete([item.id])
-    expect(await trash.deleteForever(p.token)).toEqual({ deleted: 0, unavailable: [item.label] })
+    expect(await trash.deleteForever(p.token)).toEqual({
+      deleted: 0,
+      unavailable: [item.label],
+      failed: []
+    })
     expect(trash.list()).toHaveLength(1)
     // The drive is back: restoring works.
     await rename(away, library)

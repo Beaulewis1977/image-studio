@@ -33,12 +33,14 @@ import {
   realpath,
   rmdir,
   stat,
-  unlink
+  unlink,
+  type FileHandle
 } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type {
   Asset,
   DeletePreview,
+  DeleteResult,
   EntityKind,
   Project,
   Session,
@@ -145,7 +147,7 @@ const NO_LINKS = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', '
  * target, and checking first leaves a gap, so the new name is made with an
  * operation that refuses an existing target atomically: a hard link (then the
  * old name is removed), or where links aren't possible an exclusive copy
- * (COPYFILE_EXCL, then the original is removed). Interrupted in between, both
+ * (copyMove, then the original is removed). Interrupted in between, both
  * names exist; recovery tells that case apart (sameFile) and keeps the file.
  */
 export async function moveNoOverwrite(
@@ -172,7 +174,8 @@ export async function moveNoOverwrite(
  *     existing file; if one is there, the move stops and it's left alone);
  *  2. `copying` with the new file's identity (so recovery can prove the file
  *     it finds there is the one the app made), then the bytes are copied
- *     through that handle and synced;
+ *     through that handle (every byte: short writes are written again) and
+ *     synced, and the copy's size must match the source's;
  *  3. `copied`; only then is the source removed.
  */
 export async function copyMove(
@@ -198,22 +201,49 @@ export async function copyMove(
     id = { dev: String(st.dev), ino: String(st.ino) }
     await mark?.({ state: 'copying', ...id })
     const src = await open(from, 'r')
+    let copied = 0
+    let size: number
     try {
       const buf = Buffer.allocUnsafe(1 << 20)
       for (;;) {
-        const { bytesRead } = await src.read(buf, 0, buf.length, null)
+        const { bytesRead } = await src.read(buf, 0, buf.length, copied)
         if (!bytesRead) break
-        await out.write(buf, 0, bytesRead)
+        await writeFully(out, buf, bytesRead, copied)
+        copied += bytesRead
       }
+      size = (await src.stat()).size
     } finally {
       await src.close()
     }
     await out.sync()
+    // Only a complete copy counts: the source stays until the copy has every byte.
+    const written = (await out.stat()).size
+    if (copied !== size || written !== size)
+      throw new Error(`The copy of ${basename(from)} is incomplete (${written} of ${size} bytes)`)
   } finally {
     await out.close()
   }
   await mark?.({ state: 'copied', ...id })
   await unlink(from)
+}
+
+/**
+ * Write all `length` bytes of `buf` at `position`. A write can transfer fewer
+ * bytes than asked (Node returns `bytesWritten`), so the rest is written again
+ * until none is left; a write that takes nothing (a full disk) is an error.
+ */
+export async function writeFully(
+  out: Pick<FileHandle, 'write'>,
+  buf: Buffer,
+  length: number,
+  position: number
+): Promise<void> {
+  let done = 0
+  while (done < length) {
+    const { bytesWritten } = await out.write(buf, done, length - done, position + done)
+    if (!(bytesWritten > 0)) throw new Error('The disk took no more data (is it full?)')
+    done += bytesWritten
+  }
 }
 
 /** The file at `path` is the one recorded (same volume and file id). */
@@ -800,7 +830,7 @@ export class TrashService {
   }
 
   /** Step two: delete for good, only with a token from prepareDelete. */
-  async deleteForever(token: string): Promise<{ deleted: number; unavailable: string[] }> {
+  async deleteForever(token: string): Promise<DeleteResult> {
     const p = typeof token === 'string' ? this.pending.get(token) : undefined
     if (!p) throw new Error('Deleting for good needs a fresh confirmation.')
     this.pending.delete(token)
@@ -809,30 +839,31 @@ export class TrashService {
   }
 
   /** Items in the Trash for longer than `days` (only when you turned on automatic emptying). */
-  purgeOlderThan(days: number): Promise<{ deleted: number; unavailable: string[] }> {
+  purgeOlderThan(days: number): Promise<DeleteResult> {
     return this.serial(async () => {
-      if (!(days > 0)) return { deleted: 0, unavailable: [] }
+      if (!(days > 0)) return { deleted: 0, unavailable: [], failed: [] }
       const cutoff = this.now() - days * 86_400_000
       const old = this.store.value.items.filter((i) => i.trashedAt < cutoff).map((i) => i.id)
-      if (!old.length) return { deleted: 0, unavailable: [] }
+      if (!old.length) return { deleted: 0, unavailable: [], failed: [] }
       log.info(`Emptying ${old.length} Trash item(s) older than ${days} days (setting is on)`)
       return this.remove(old)
     })
   }
 
   /** Deleting for good, journaled: once confirmed, an interrupted delete is finished at the next start. */
-  private async remove(ids: string[]): Promise<{ deleted: number; unavailable: string[] }> {
+  private async remove(ids: string[]): Promise<DeleteResult> {
     await this.writeJournal({ op: 'delete', ids, at: this.now() })
     const out = await this.removeNow(ids)
     await this.clearJournal()
     return out
   }
 
-  private async removeNow(ids: string[]): Promise<{ deleted: number; unavailable: string[] }> {
+  private async removeNow(ids: string[]): Promise<DeleteResult> {
     const wanted = new Set(ids)
     const items = this.store.value.items.filter((i) => wanted.has(i.id))
     const done = new Set<string>()
     const unavailable: string[] = []
+    const failed: string[] = []
     for (const item of items) {
       try {
         for (const f of item.files) {
@@ -851,7 +882,9 @@ export class TrashService {
         }
         done.add(item.id)
       } catch (err) {
+        // The item stays in the Trash, and the caller is told which one and why.
         if (err instanceof FileUnavailableError) unavailable.push(item.label)
+        else failed.push(item.label)
         log.warn(`Couldn't delete Trash item ${item.id}: ${(err as Error).message}`)
       }
     }
@@ -859,7 +892,7 @@ export class TrashService {
       d.items = d.items.filter((i) => !done.has(i.id))
     })
     await this.store.flush()
-    return { deleted: done.size, unavailable }
+    return { deleted: done.size, unavailable, failed }
   }
 
   /** Bytes the Trash's files take. */

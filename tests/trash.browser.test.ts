@@ -86,4 +86,21 @@ describe('Trash', () => {
       await closePage(page)
     }
   })
+
+  it('a permanent delete that fails says which items stayed in the Trash', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { deleteFails: true })
+    try {
+      await openTrash(page)
+      await page.locator('[data-delete-forever="t-1"]').click()
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Delete 1 item' }).click()
+      const toast = page.locator('[data-sonner-toast]').filter({ hasText: 'couldn’t be deleted' })
+      await expect.poll(() => toast.textContent()).toMatch(/1 item couldn’t be deleted/)
+      expect(await toast.textContent()).toContain('Moonlit harbor')
+      expect(await toast.textContent()).toContain('stays in the Trash')
+      expect(await page.locator('[data-trash-item="t-1"]').count()).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
 })

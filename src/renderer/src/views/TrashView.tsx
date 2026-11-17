@@ -40,6 +40,14 @@ function unavailableToast(what: 'restored' | 'deleted', labels: string[]): void 
   })
 }
 
+/** Items a permanent delete couldn't remove for another reason: they stay in the Trash. */
+function failedDeleteToast(labels: string[]): void {
+  toast.error(`${plural(labels.length, 'item')} couldn’t be deleted`, {
+    description: `${labels.join(', ')}: the file couldn’t be removed (it may be open in another app, or access was denied). It stays in the Trash: close the app using it and try again. The log has details.`,
+    duration: 10_000
+  })
+}
+
 export function TrashView() {
   const [items, setItems] = useState<TrashItem[] | null>(null)
   const [checked, setChecked] = useState<Set<string>>(new Set())
@@ -92,6 +100,9 @@ export function TrashView() {
       await Promise.all([load(), reloadLists()])
       if (r.deleted) toast(`Deleted ${plural(r.deleted, 'item')} for good`)
       if (r.unavailable.length) unavailableToast('deleted', r.unavailable)
+      if (r.failed.length) failedDeleteToast(r.failed)
+      if (!r.deleted && !r.unavailable.length && !r.failed.length)
+        toast('Nothing was deleted', { description: 'Those items are no longer in the Trash.' })
     } catch (e) {
       toast.error('Nothing was deleted', { description: errorMessage(e) })
     }

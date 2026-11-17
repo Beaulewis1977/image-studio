@@ -251,8 +251,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         throw new Error('Deleting for good needs a fresh confirmation.')
       const ids = pending.ids
       pending = null
+      if (opts.deleteFails) {
+        const labels = state.trash.filter((t) => ids.includes(t.id)).map((t) => t.label)
+        return { deleted: 0, unavailable: [], failed: labels }
+      }
       state.trash = state.trash.filter((t) => !ids.includes(t.id))
-      return { deleted: ids.length, unavailable: [] }
+      return { deleted: ids.length, unavailable: [], failed: [] }
     },
     chooseLibraryFolder: async () => null,
     openFolder: async (which) => log('openFolder', which),
