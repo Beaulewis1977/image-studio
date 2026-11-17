@@ -152,16 +152,20 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     : { ok: true, at: NOW - 60_000, modelCount: FAKE_MODELS.length }
   let catalog = opts.noKey ? null : buildCatalog(FAKE_MODELS, new Date())
   let pending: { token: string; ids: string[] } | null = null
-  let refreshing = !!opts.startRefreshing
+  let refreshing = !!opts.startRefreshing || !!opts.raceRefresh
   const models = (): ModelsState => ({ catalog, refreshing })
   const modelListeners = new Set<
     (s: { models: ModelsState; connection: ConnectionResult | null }) => void
   >()
   if (refreshing)
-    setTimeout(() => {
-      refreshing = false
-      for (const l of modelListeners) l({ models: models(), connection })
-    }, 2000)
+    setTimeout(
+      () => {
+        refreshing = false
+        for (const l of modelListeners) l({ models: models(), connection })
+      },
+      opts.raceRefresh ? 100 : 2000
+    )
+  let firstModelsCall = true
   const log = (name: string, ...args: unknown[]): void => {
     state.calls.push({ name, args })
   }
@@ -211,7 +215,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return connection
     },
     lastConnection: async () => connection,
-    models: async () => models(),
+    models: async () => {
+      const snapshot = models()
+      // The race: the first answer was taken before the refresh ended, and arrives after its event.
+      if (opts.raceRefresh && firstModelsCall) {
+        firstModelsCall = false
+        await new Promise((r) => setTimeout(r, 400))
+      }
+      return snapshot
+    },
     refreshModels: async () => models(),
     listProjects: async () => projects,
     listSessions: async () => sessions,

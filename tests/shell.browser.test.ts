@@ -158,6 +158,23 @@ describe('models refreshing at start', () => {
   })
 })
 
+describe('models refreshing at start (race)', () => {
+  it('an older snapshot from the first load never replaces the newer event', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { raceRefresh: true })
+    try {
+      await page.keyboard.press('Control+,')
+      const button = page.locator('[data-test-connection]')
+      await button.waitFor({ state: 'attached' })
+      await expect.poll(() => button.isDisabled()).toBe(false)
+      await page.waitForTimeout(500)
+      expect(await button.isDisabled()).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
 describe('first-run setup', () => {
   it('key, connection, defaults', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)

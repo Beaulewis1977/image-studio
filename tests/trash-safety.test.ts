@@ -16,8 +16,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { UnsafeWriteError } from '../src/main/core/safe-paths'
 import { Database } from '../src/main/services/db'
 import {
+  copyMove,
   JOURNAL_FILE,
   moveNoOverwrite,
+  sameContent,
   sameFile,
   TrashBlockedError,
   TrashService,
@@ -297,5 +299,82 @@ describe('second review', () => {
     await expect(moveNoOverwrite(img, other)).rejects.toThrow(WontOverwriteError)
     expect(await readFile(img, 'utf8')).toBe('PNGDATA')
     expect(await readFile(other, 'utf8')).toBe('OTHER')
+  })
+})
+
+describe('third review', () => {
+  const journalFor = (
+    item: Awaited<ReturnType<TrashService['trash']>>,
+    extra: object = {}
+  ): Journal =>
+    ({
+      op: 'trash',
+      item: { ...item, trashRoot: join(library, '.trash') },
+      at: 1,
+      ...extra
+    }) as Journal
+
+  it('a second interruption keeps the new name recovery chose (saved before moving)', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // Crash state: another file took the old name; recovery chose “fox_1 (2).png”,
+    // saved it, moved the image there, and stopped before saving the records.
+    const renamed = join(library, 'Brand kit', 'fox_1 (2).png')
+    await writeFile(img, 'SOMEONE ELSE')
+    await rename(item.files[0].to, renamed)
+    await writeFile(
+      join(data, JOURNAL_FILE),
+      JSON.stringify(journalFor(item, { placed: { [img]: renamed } }))
+    )
+    const after = await open()
+    expect(after.db.assets.get('a1')?.path).toBe(renamed)
+    expect(await readFile(renamed, 'utf8')).toBe('PNGDATA')
+    expect(await readFile(img, 'utf8')).toBe('SOMEONE ELSE')
+  })
+
+  it('a copy into the Trash that never finished is dropped; the intact original stays the image', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // Crash state (drive without hard links): original intact, a partial copy in the Trash.
+    await rename(item.files[0].to, img)
+    await writeFile(item.files[0].to, 'PNG') // truncated
+    await writeFile(
+      join(data, JOURNAL_FILE),
+      JSON.stringify(journalFor(item, { copies: { [item.files[0].to]: 'copying' } }))
+    )
+    const after = await open()
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+    expect(await exists(item.files[0].to)).toBe(false)
+    expect(await exists(join(library, 'Brand kit', 'fox_1 (2).png'))).toBe(false)
+    expect(after.db.assets.get('a1')?.path).toBe(img)
+  })
+
+  it('a finished copy: same bytes is a duplicate, other bytes mean another file took the name', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // Same bytes at both (source not yet removed): the Trash's copy goes.
+    await writeFile(img, 'PNGDATA')
+    await writeFile(
+      join(data, JOURNAL_FILE),
+      JSON.stringify(journalFor(item, { copies: { [item.files[0].to]: 'copied' } }))
+    )
+    const after = await open()
+    expect(await exists(item.files[0].to)).toBe(false)
+    expect(after.db.assets.get('a1')?.path).toBe(img)
+  })
+
+  it('the copy-based move marks its progress, syncs, and only then removes the source', async () => {
+    const dest = join(library, 'Brand kit', 'copy.png')
+    const marks: string[] = []
+    await copyMove(img, dest, async (s) => {
+      marks.push(`${s}:${await exists(img)}`)
+    })
+    expect(marks).toEqual(['copying:true', 'copied:true'])
+    expect(await exists(img)).toBe(false)
+    expect(await readFile(dest, 'utf8')).toBe('PNGDATA')
+    expect(await sameContent(dest, dest)).toBe(true)
   })
 })

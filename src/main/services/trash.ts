@@ -21,12 +21,13 @@
 //   rolled back; a confirmed delete for good is finished), right away or at
 //   the next start.
 
-import { randomBytes, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { constants, createReadStream } from 'node:fs'
 import {
   copyFile,
   link,
   lstat,
+  open,
   mkdir,
   readdir,
   readFile,
@@ -65,9 +66,28 @@ interface TrashFile {
 }
 
 /** What an operation is about to do (written before it touches anything). */
+/** Progress of copy-based moves (no hard links on that drive), by destination path. */
+export type CopyMarks = Record<string, 'copying' | 'copied'>
+
+export interface MoveProgress {
+  /** A copy into this destination started / finished (fsynced); the source is still there. */
+  copies?: CopyMarks
+  /**
+   * Recovery's chosen destination for a file whose old name was taken
+   * (original path → new path), saved before the file moves, so a second
+   * interruption still finds it.
+   */
+  placed?: Record<string, string>
+}
+
 export type Journal =
-  | { op: 'trash'; item: StoredItem; at: number }
-  | { op: 'restore'; item: StoredItem; moves: { from: string; to: string }[]; at: number }
+  | ({ op: 'trash'; item: StoredItem; at: number } & MoveProgress)
+  | ({
+      op: 'restore'
+      item: StoredItem
+      moves: { from: string; to: string }[]
+      at: number
+    } & MoveProgress)
   | { op: 'delete'; ids: string[]; at: number }
 
 interface PendingDelete {
@@ -116,21 +136,63 @@ const NO_LINKS = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', '
  * (COPYFILE_EXCL, then the original is removed). Interrupted in between, both
  * names exist; recovery tells that case apart (sameFile) and keeps the file.
  */
-export async function moveNoOverwrite(from: string, to: string): Promise<void> {
+export async function moveNoOverwrite(
+  from: string,
+  to: string,
+  mark?: (state: 'copying' | 'copied') => Promise<void>
+): Promise<void> {
   try {
     await link(from, to)
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? ''
     if (code === 'EEXIST') throw new WontOverwriteError(to)
     if (!NO_LINKS.has(code)) throw err
-    try {
-      await copyFile(from, to, constants.COPYFILE_EXCL)
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new WontOverwriteError(to)
-      throw e
-    }
+    await copyMove(from, to, mark)
+    return
   }
   await unlink(from)
+}
+
+/**
+ * The copy-based move (drives without hard links). The journal says
+ * "copying" before the copy starts and "copied" once it's complete and on
+ * disk; the source is removed only after that. So an interrupted copy is
+ * never taken for the image: recovery removes a destination still marked
+ * "copying" and keeps the intact source.
+ */
+export async function copyMove(
+  from: string,
+  to: string,
+  mark?: (state: 'copying' | 'copied') => Promise<void>
+): Promise<void> {
+  await mark?.('copying')
+  try {
+    await copyFile(from, to, constants.COPYFILE_EXCL)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new WontOverwriteError(to)
+    throw e
+  }
+  const fh = await open(to, 'r+')
+  try {
+    await fh.sync()
+  } finally {
+    await fh.close()
+  }
+  await mark?.('copied')
+  await unlink(from)
+}
+
+/** The same bytes (a complete copy of one file). */
+export async function sameContent(a: string, b: string): Promise<boolean> {
+  const [x, y] = await Promise.all([stat(a).catch(() => null), stat(b).catch(() => null)])
+  if (!x || !y || x.size !== y.size) return false
+  const hash = async (p: string): Promise<string> => {
+    const h = createHash('sha256')
+    for await (const chunk of createReadStream(p)) h.update(chunk as Buffer)
+    return h.digest('hex')
+  }
+  const [ha, hb] = await Promise.all([hash(a), hash(b)])
+  return ha === hb
 }
 
 /** Two names for one file (a hard link left by an interrupted move). */
@@ -319,20 +381,39 @@ export class TrashService {
       // file has taken that name since, next to it under a new name (never over it).
       const newPaths = new Map<string, string>()
       for (const f of item.files) {
-        if (!(await exists(f.to))) continue
+        const placed = j.placed?.[f.from]
+        if (!(await exists(f.to))) {
+          // An earlier recovery already moved it out, to the destination it saved first.
+          if (placed && (await exists(placed))) newPaths.set(f.from, placed)
+          continue
+        }
         const real = await trustedTrashDir(root, library, false)
         if (!real) continue
         await assertTrashFile(f.to, root, item.id)
         await assertRealInside(f.from, [...this.o.roots(), library])
+        if (placed) await assertRealInside(placed, [...this.o.roots(), library])
         await mkdir(dirname(f.from), { recursive: true })
-        if (await sameFile(f.from, f.to)) {
-          // The move stopped after linking: one file, two names. Drop the Trash's name.
+        if (await this.ourDuplicate(f.from, f.to, j)) {
+          // The move into the Trash stopped half-way (a second name, or a copy still
+          // being made): the original is intact where it was. Drop the Trash's one.
           await unlink(f.to)
-        } else {
-          const target = (await exists(f.from)) ? await freeName(f.from) : f.from
-          await moveNoOverwrite(f.to, target)
-          if (target !== f.from) newPaths.set(f.from, target)
+          await removeIfEmpty(dirname(f.to))
+          continue
         }
+        // An earlier recovery's copy out of the Trash that didn't finish: remove it, then move again.
+        for (const dst of [placed, f.from])
+          if (dst && j.copies?.[dst] === 'copying' && (await exists(dst))) await unlink(dst)
+        let target = f.from
+        if (await exists(f.from)) {
+          // Another file has the old name now: a new name next to it, saved before moving.
+          target = placed && !(await exists(placed)) ? placed : await freeName(f.from)
+          if (target !== placed) {
+            j.placed = { ...j.placed, [f.from]: target }
+            await this.saveJournal(j)
+          }
+        }
+        await moveNoOverwrite(f.to, target, (s) => this.markCopy(j, target, s))
+        if (target !== f.from) newPaths.set(f.from, target)
         await removeIfEmpty(dirname(f.to))
       }
       // Records back in their lists; the item out of the Trash list.
@@ -358,17 +439,22 @@ export class TrashService {
       // Files back into the Trash (only those that moved out).
       for (const m of j.moves) {
         if (!(await exists(m.to))) continue
+        // An earlier recovery's copy back into the Trash that didn't finish: remove it first.
+        if (j.copies?.[m.from] === 'copying' && (await exists(m.from))) {
+          await assertTrashFile(m.from, root, item.id)
+          await unlink(m.from)
+        }
         if (await exists(m.from)) {
-          // One file with two names (the move stopped after linking): drop the
-          // library's name. Two different files: the library's is someone else's, left alone.
-          if (await sameFile(m.from, m.to)) await unlink(m.to)
+          // The restore stopped half-way (a second name, or a copy still being made):
+          // drop the library's one. Two different files: the library's is someone else's.
+          if (await this.ourDuplicate(m.from, m.to, j)) await unlink(m.to)
           continue
         }
         const real = await trustedTrashDir(root, library, true)
         if (!real) continue
         await mkdir(dirname(m.from), { recursive: true })
         await assertTrashFile(m.from, root, item.id)
-        await moveNoOverwrite(m.to, m.from)
+        await moveNoOverwrite(m.to, m.from, (s) => this.markCopy(j, m.from, s))
       }
       // The restored records out of their lists; the item back in the Trash list.
       for (const e of item.entries) {
@@ -383,6 +469,30 @@ export class TrashService {
     }
     await Promise.all([db.flush(), this.store.flush()])
     await this.clearJournal()
+  }
+
+  /**
+   * `dst` is the destination of a move from `src` that stopped half-way, so
+   * it's ours to drop and `src` is the intact file: the same file under two
+   * names, a copy still marked "copying" (never complete), or a finished copy
+   * with the same bytes. A finished copy with other bytes means `src` is a
+   * different file that took the name since.
+   */
+  private async ourDuplicate(src: string, dst: string, j: MoveProgress): Promise<boolean> {
+    if (await sameFile(src, dst)) return true
+    const mark = j.copies?.[dst]
+    if (mark === 'copying') return true
+    return mark === 'copied' && (await sameContent(src, dst))
+  }
+
+  /** Save the journal again (its own operation's progress; never another operation's). */
+  private async saveJournal(j: Journal): Promise<void> {
+    await writeFileAtomic(this.journalPath, JSON.stringify(j), this.o.roots())
+  }
+
+  private async markCopy(j: MoveProgress, dst: string, state: 'copying' | 'copied'): Promise<void> {
+    j.copies = { ...j.copies, [dst]: state }
+    await this.saveJournal(j as Journal)
   }
 
   /** Run a journaled operation; on failure put things back (or leave the journal for the next start). */
@@ -450,11 +560,12 @@ export class TrashService {
     }
 
     const item: StoredItem = { id: itemId, entries, files, label, trashedAt: this.now(), trashRoot }
-    return this.journaled({ op: 'trash', item, at: this.now() }, async () => {
+    const journal: Journal = { op: 'trash', item, at: this.now() }
+    return this.journaled(journal, async () => {
       for (const f of files) {
         await mkdir(join(trashRoot, itemId))
         await assertTrashFile(f.to, trashRoot, itemId)
-        await moveNoOverwrite(f.from, f.to)
+        await moveNoOverwrite(f.from, f.to, (s) => this.markCopy(journal, f.to, s))
       }
       for (const e of entries) {
         if (e.kind === 'project') db.projects.remove(e.record.id)
@@ -520,10 +631,11 @@ export class TrashService {
       newPaths.set(f.from, target)
       if (!same(target, f.from)) renamed.push(target)
     }
-    await this.journaled({ op: 'restore', item, moves, at: this.now() }, async () => {
+    const journal: Journal = { op: 'restore', item, moves, at: this.now() }
+    await this.journaled(journal, async () => {
       for (const m of moves) {
         await mkdir(dirname(m.to), { recursive: true })
-        await moveNoOverwrite(m.from, m.to)
+        await moveNoOverwrite(m.from, m.to, (s) => this.markCopy(journal, m.to, s))
         await removeIfEmpty(dirname(m.from))
       }
       const ordered = [...item.entries].sort(

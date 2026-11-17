@@ -5,4 +5,9 @@ export interface StubOptions {
   onboarded?: boolean
   /** The main process is refreshing the models list at start; it ends after ~2 s. */
   startRefreshing?: boolean
+  /**
+   * The refresh at start ends (event) while the window's first models() call is
+   * still on its way with the older "refreshing" snapshot.
+   */
+  raceRefresh?: boolean
 }
