@@ -107,7 +107,7 @@ describe('restoring', () => {
   it('puts the file back where it was', async () => {
     const item = await trash.trash('image', 'a1')
     const r = await trash.restore([item.id])
-    expect(r).toEqual({ restored: 1, renamed: [] })
+    expect(r).toEqual({ restored: 1, renamed: [], unavailable: [] })
     expect(await readFile(join(library, 'Brand kit', 'fox_1.png'), 'utf8')).toBe('PNGDATA')
     expect(await readdir(join(library, '.trash'))).toEqual([])
   })
@@ -160,10 +160,10 @@ describe('deleting for good', () => {
 
   it('emptying automatically only happens when turned on, for old items', async () => {
     await trash.trash('session', 's3')
-    expect(await trash.purgeOlderThan(0)).toEqual({ deleted: 0 })
+    expect(await trash.purgeOlderThan(0)).toMatchObject({ deleted: 0 })
     now += 31 * 86_400_000
     await trash.trash('session', 's1')
-    expect(await trash.purgeOlderThan(30)).toEqual({ deleted: 1 })
+    expect(await trash.purgeOlderThan(30)).toMatchObject({ deleted: 1 })
     expect(trash.list().map((i) => i.label)).toEqual(['Chat “Fox”'])
   })
 })

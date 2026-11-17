@@ -95,6 +95,12 @@ afterEach(async () => {
   await removeTemp(outside)
 })
 
+/** The identity the app records for a file it created. */
+const idOf = async (p: string): Promise<{ dev: string; ino: string }> => {
+  const st = await stat(p, { bigint: true })
+  return { dev: String(st.dev), ino: String(st.ino) }
+}
+
 describe('links', () => {
   it('a .trash junction leading outside the library: nothing moves', async () => {
     if (!(await link(outside, join(library, '.trash')))) return
@@ -116,7 +122,7 @@ describe('links', () => {
     const outsideFile = join(moved, item.id, 'fox_1.png')
     await expect(trash.restore([item.id])).rejects.toThrow(UnsafeWriteError)
     const p = await trash.prepareDelete([item.id])
-    expect(await trash.deleteForever(p.token)).toEqual({ deleted: 0 })
+    expect(await trash.deleteForever(p.token)).toMatchObject({ deleted: 0 })
     expect(await readFile(outsideFile, 'utf8')).toBe('PNGDATA')
     expect(trash.list()).toHaveLength(1)
   })
@@ -337,12 +343,13 @@ describe('third review', () => {
     const first = await open()
     const item = await first.trash.trash('image', 'a1')
     await first.trash.flush()
-    // Crash state (drive without hard links): original intact, a partial copy in the Trash.
+    // Crash state (drive without hard links): original intact, a partial copy the app made.
     await rename(item.files[0].to, img)
     await writeFile(item.files[0].to, 'PNG') // truncated
+    const mark = { state: 'copying', ...(await idOf(item.files[0].to)) }
     await writeFile(
       join(data, JOURNAL_FILE),
-      JSON.stringify(journalFor(item, { copies: { [item.files[0].to]: 'copying' } }))
+      JSON.stringify(journalFor(item, { copies: { [item.files[0].to]: mark } }))
     )
     const after = await open()
     expect(await readFile(img, 'utf8')).toBe('PNGDATA')
@@ -351,30 +358,119 @@ describe('third review', () => {
     expect(after.db.assets.get('a1')?.path).toBe(img)
   })
 
-  it('a finished copy: same bytes is a duplicate, other bytes mean another file took the name', async () => {
+  it('a finished copy with the same bytes is a duplicate of the intact original', async () => {
     const first = await open()
     const item = await first.trash.trash('image', 'a1')
     await first.trash.flush()
-    // Same bytes at both (source not yet removed): the Trash's copy goes.
     await writeFile(img, 'PNGDATA')
+    const mark = { state: 'copied', ...(await idOf(item.files[0].to)) }
     await writeFile(
       join(data, JOURNAL_FILE),
-      JSON.stringify(journalFor(item, { copies: { [item.files[0].to]: 'copied' } }))
+      JSON.stringify(journalFor(item, { copies: { [item.files[0].to]: mark } }))
     )
     const after = await open()
     expect(await exists(item.files[0].to)).toBe(false)
     expect(after.db.assets.get('a1')?.path).toBe(img)
   })
 
-  it('the copy-based move marks its progress, syncs, and only then removes the source', async () => {
+  it('the copy-based move records each step (with the new file’s identity) before the next', async () => {
     const dest = join(library, 'Brand kit', 'copy.png')
     const marks: string[] = []
-    await copyMove(img, dest, async (s) => {
-      marks.push(`${s}:${await exists(img)}`)
+    await copyMove(img, dest, async (m) => {
+      marks.push(`${m?.state}:${m?.ino ? 'id' : '-'}:${await exists(img)}`)
     })
-    expect(marks).toEqual(['copying:true', 'copied:true'])
+    expect(marks).toEqual(['creating:-:true', 'copying:id:true', 'copied:id:true'])
     expect(await exists(img)).toBe(false)
     expect(await readFile(dest, 'utf8')).toBe('PNGDATA')
     expect(await sameContent(dest, dest)).toBe(true)
+  })
+})
+
+describe('fourth review', () => {
+  const restoreJournal = (
+    item: Awaited<ReturnType<TrashService['trash']>>,
+    target: string,
+    extra: object
+  ): Journal =>
+    ({
+      op: 'restore',
+      item: { ...item, trashRoot: join(library, '.trash') },
+      moves: [{ from: item.files[0].to, to: target }],
+      at: 1,
+      ...extra
+    }) as Journal
+
+  it('a copy that met someone else’s file never deletes it (the mark is withdrawn)', async () => {
+    const theirs = join(library, 'Brand kit', 'theirs.png')
+    await writeFile(theirs, 'THEIRS')
+    const marks: (string | null)[] = []
+    await expect(
+      copyMove(img, theirs, async (m) => {
+        marks.push(m ? m.state : null)
+      })
+    ).rejects.toThrow(WontOverwriteError)
+    expect(marks).toEqual(['creating', null])
+    expect(await readFile(theirs, 'utf8')).toBe('THEIRS')
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+  })
+
+  it('recovery never deletes a destination it can’t prove it made', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // An interrupted restore whose target was someone else's file: a "creating"
+    // mark (no identity), or a "copying" mark whose identity isn't that file's.
+    const theirs = join(library, 'Brand kit', 'theirs.png')
+    for (const mark of [{ state: 'creating' }, { state: 'copying', dev: '1', ino: '12345' }]) {
+      await writeFile(theirs, 'THEIRS')
+      await writeFile(
+        join(data, JOURNAL_FILE),
+        JSON.stringify(restoreJournal(item, theirs, { copies: { [theirs]: mark } }))
+      )
+      const after = await open()
+      expect(await readFile(theirs, 'utf8')).toBe('THEIRS')
+      expect(await readFile(item.files[0].to, 'utf8')).toBe('PNGDATA')
+      expect(after.trash.list().map((i) => i.id)).toEqual([item.id])
+    }
+  })
+
+  it('a stale “copying” mark whose source is gone never costs the only copy', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // The journal still says copying, but the source was removed: the Trash's
+    // file is the only copy, and recovery brings it back.
+    const mark = { state: 'copying', ...(await idOf(item.files[0].to)) }
+    await writeFile(
+      join(data, JOURNAL_FILE),
+      JSON.stringify({
+        op: 'trash',
+        item: { ...item, trashRoot: join(library, '.trash') },
+        at: 1,
+        copies: { [item.files[0].to]: mark }
+      })
+    )
+    const after = await open()
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+    expect(after.db.assets.get('a1')?.path).toBe(img)
+  })
+
+  it('an item on a disconnected drive stays in the Trash when restored or deleted, and says so', async () => {
+    const { db, trash } = await open()
+    const item = await trash.trash('image', 'a1')
+    // The library it was in is gone (a disconnected drive): move it out of reach.
+    const away = join(outside, 'library-away')
+    await rename(library, away)
+    const r = await trash.restore([item.id])
+    expect(r).toEqual({ restored: 0, renamed: [], unavailable: [item.label] })
+    expect(trash.list().map((i) => i.id)).toEqual([item.id])
+    expect(db.assets.get('a1')).toBeUndefined()
+    const p = await trash.prepareDelete([item.id])
+    expect(await trash.deleteForever(p.token)).toEqual({ deleted: 0, unavailable: [item.label] })
+    expect(trash.list()).toHaveLength(1)
+    // The drive is back: restoring works.
+    await rename(away, library)
+    expect((await trash.restore([item.id])).restored).toBe(1)
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
   })
 })

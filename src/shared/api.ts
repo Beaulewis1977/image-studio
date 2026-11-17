@@ -44,11 +44,14 @@ export interface StudioApi {
   listSessions(): Promise<Session[]>
 
   listTrash(): Promise<TrashItem[]>
-  restoreFromTrash(ids: string[]): Promise<{ restored: number; renamed: string[] }>
+  /** `unavailable`: items whose file isn't reachable now (a disconnected drive); they stay in the Trash. */
+  restoreFromTrash(
+    ids: string[]
+  ): Promise<{ restored: number; renamed: string[]; unavailable: string[] }>
   /** Step one of a permanent delete: what it would remove, and a one-time token. */
   prepareDelete(ids: string[] | 'all'): Promise<DeletePreview>
   /** Step two: only with the token from prepareDelete (expires after 2 minutes). */
-  deleteForever(token: string): Promise<{ deleted: number }>
+  deleteForever(token: string): Promise<{ deleted: number; unavailable: string[] }>
 
   chooseLibraryFolder(): Promise<string | null>
   openFolder(which: 'library' | 'data' | 'logs'): Promise<void>

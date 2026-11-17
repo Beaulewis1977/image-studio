@@ -231,7 +231,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     restoreFromTrash: async (ids) => {
       log('restoreFromTrash', ids)
       state.trash = state.trash.filter((t) => !ids.includes(t.id))
-      return { restored: ids.length, renamed: [] }
+      return { restored: ids.length, renamed: [], unavailable: [] }
     },
     prepareDelete: async (ids) => {
       log('prepareDelete', ids)
@@ -252,7 +252,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       const ids = pending.ids
       pending = null
       state.trash = state.trash.filter((t) => !ids.includes(t.id))
-      return { deleted: ids.length }
+      return { deleted: ids.length, unavailable: [] }
     },
     chooseLibraryFolder: async () => null,
     openFolder: async (which) => log('openFolder', which),

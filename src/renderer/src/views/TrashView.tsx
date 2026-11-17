@@ -32,6 +32,14 @@ function details(item: TrashItem): string {
   return parts.join(' · ')
 }
 
+/** Items whose file is on a drive that isn't connected: they stay in the Trash. */
+function unavailableToast(what: 'restored' | 'deleted', labels: string[]): void {
+  toast.warning(`${plural(labels.length, 'item')} couldn’t be ${what}`, {
+    description: `${labels.join(', ')}: the file isn’t available (its drive may be disconnected). It stays in the Trash: reconnect the drive and try again.`,
+    duration: 10_000
+  })
+}
+
 export function TrashView() {
   const [items, setItems] = useState<TrashItem[] | null>(null)
   const [checked, setChecked] = useState<Set<string>>(new Set())
@@ -56,11 +64,13 @@ export function TrashView() {
     try {
       const r = await api.restoreFromTrash(ids)
       await Promise.all([load(), reloadLists()])
-      toast.success(`Restored ${plural(r.restored, 'item')}`, {
-        description: r.renamed.length
-          ? `${plural(r.renamed.length, 'file')} got a new name, as the old one was taken.`
-          : undefined
-      })
+      if (r.restored)
+        toast.success(`Restored ${plural(r.restored, 'item')}`, {
+          description: r.renamed.length
+            ? `${plural(r.renamed.length, 'file')} got a new name, as the old one was taken.`
+            : undefined
+        })
+      if (r.unavailable.length) unavailableToast('restored', r.unavailable)
     } catch (e) {
       toast.error('Couldn’t restore', { description: errorMessage(e) })
     }
@@ -80,7 +90,8 @@ export function TrashView() {
     try {
       const r = await api.deleteForever(preview.p.token)
       await Promise.all([load(), reloadLists()])
-      toast(`Deleted ${plural(r.deleted, 'item')} for good`)
+      if (r.deleted) toast(`Deleted ${plural(r.deleted, 'item')} for good`)
+      if (r.unavailable.length) unavailableToast('deleted', r.unavailable)
     } catch (e) {
       toast.error('Nothing was deleted', { description: errorMessage(e) })
     }

@@ -4,12 +4,21 @@
 // debounced saves that retry, and a corrupt file kept aside (never deleted).
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { assertRealInside } from './safe-paths'
 import { log } from './logger'
 
 /** Write `data` to `path` atomically. `roots`: the folders writes may go to. */
+/** Flush a folder's entries (the rename) to disk where the platform allows it (not on Windows). */
+async function syncDir(dir: string): Promise<void> {
+  if (process.platform === 'win32') return // NTFS journals the rename itself; folders can't be fsynced here
+  const fh = await open(dir, 'r').catch(() => null)
+  if (!fh) return
+  await fh.sync().catch(() => undefined)
+  await fh.close().catch(() => undefined)
+}
+
 export async function writeFileAtomic(
   path: string,
   data: string | Uint8Array,
@@ -18,12 +27,21 @@ export async function writeFileAtomic(
   await assertRealInside(path, roots)
   await mkdir(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  await writeFile(tmp, data, typeof data === 'string' ? 'utf8' : undefined)
+  // Durable: the new content is on disk (fsync) before it replaces the old
+  // file, so a power cut leaves the old file or the new one, never a lost write.
+  const fh = await open(tmp, 'wx')
+  try {
+    await fh.writeFile(data, typeof data === 'string' ? 'utf8' : undefined)
+    await fh.sync()
+  } finally {
+    await fh.close()
+  }
   let lastErr: unknown
   // Windows can briefly lock files (antivirus, indexer); retry the rename.
   for (let i = 0; i < 5; i++) {
     try {
       await rename(tmp, path)
+      await syncDir(dirname(path))
       return
     } catch (err) {
       lastErr = err

@@ -22,9 +22,8 @@
 //   the next start.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { constants, createReadStream } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import {
-  copyFile,
   link,
   lstat,
   open,
@@ -66,11 +65,24 @@ interface TrashFile {
 }
 
 /** What an operation is about to do (written before it touches anything). */
-/** Progress of copy-based moves (no hard links on that drive), by destination path. */
-export type CopyMarks = Record<string, 'copying' | 'copied'>
+/**
+ * A copy-based move's progress (drives without hard links), by destination:
+ * - `creating`: about to create the destination (it may be someone else's file
+ *   if that failed): never ours to delete.
+ * - `copying`: the app created the destination (its identity recorded); the copy
+ *   may be incomplete, and the source hasn't been removed.
+ * - `copied`: the copy is complete and on disk; then the source is removed.
+ */
+export interface CopyMark {
+  state: 'creating' | 'copying' | 'copied'
+  /** The destination's file identity (volume and file id) once the app created it. */
+  dev?: string
+  ino?: string
+}
+export type CopyMarks = Record<string, CopyMark>
 
 export interface MoveProgress {
-  /** A copy into this destination started / finished (fsynced); the source is still there. */
+  /** Copy-based moves and how far each got (written to disk before each step). */
   copies?: CopyMarks
   /**
    * Recovery's chosen destination for a file whose old name was taken
@@ -139,7 +151,7 @@ const NO_LINKS = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', '
 export async function moveNoOverwrite(
   from: string,
   to: string,
-  mark?: (state: 'copying' | 'copied') => Promise<void>
+  mark?: (m: CopyMark | null) => Promise<void>
 ): Promise<void> {
   try {
     await link(from, to)
@@ -154,32 +166,61 @@ export async function moveNoOverwrite(
 }
 
 /**
- * The copy-based move (drives without hard links). The journal says
- * "copying" before the copy starts and "copied" once it's complete and on
- * disk; the source is removed only after that. So an interrupted copy is
- * never taken for the image: recovery removes a destination still marked
- * "copying" and keeps the intact source.
+ * The copy-based move (drives without hard links). Each step is in the
+ * journal (on disk) before the next one:
+ *  1. `creating`, then the destination is created exclusively (never an
+ *     existing file; if one is there, the move stops and it's left alone);
+ *  2. `copying` with the new file's identity (so recovery can prove the file
+ *     it finds there is the one the app made), then the bytes are copied
+ *     through that handle and synced;
+ *  3. `copied`; only then is the source removed.
  */
 export async function copyMove(
   from: string,
   to: string,
-  mark?: (state: 'copying' | 'copied') => Promise<void>
+  mark?: (m: CopyMark | null) => Promise<void>
 ): Promise<void> {
-  await mark?.('copying')
+  await mark?.({ state: 'creating' })
+  let out
   try {
-    await copyFile(from, to, constants.COPYFILE_EXCL)
+    out = await open(to, 'wx')
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new WontOverwriteError(to)
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') {
+      // Someone else's file: not ours, never touched (the mark is withdrawn).
+      await mark?.(null)
+      throw new WontOverwriteError(to)
+    }
     throw e
   }
-  const fh = await open(to, 'r+')
+  let id: { dev: string; ino: string }
   try {
-    await fh.sync()
+    const st = await out.stat({ bigint: true })
+    id = { dev: String(st.dev), ino: String(st.ino) }
+    await mark?.({ state: 'copying', ...id })
+    const src = await open(from, 'r')
+    try {
+      const buf = Buffer.allocUnsafe(1 << 20)
+      for (;;) {
+        const { bytesRead } = await src.read(buf, 0, buf.length, null)
+        if (!bytesRead) break
+        await out.write(buf, 0, bytesRead)
+      }
+    } finally {
+      await src.close()
+    }
+    await out.sync()
   } finally {
-    await fh.close()
+    await out.close()
   }
-  await mark?.('copied')
+  await mark?.({ state: 'copied', ...id })
   await unlink(from)
+}
+
+/** The file at `path` is the one recorded (same volume and file id). */
+async function isRecordedFile(path: string, m: CopyMark | undefined): Promise<boolean> {
+  if (!m?.ino || !m.dev || m.ino === '0') return false
+  const st = await stat(path, { bigint: true }).catch(() => null)
+  return !!st && String(st.ino) === m.ino && String(st.dev) === m.dev
 }
 
 /** The same bytes (a complete copy of one file). */
@@ -215,6 +256,17 @@ async function freeName(path: string): Promise<string> {
     dir,
     uniqueName(basename(path, ext), ext, (n) => names.has(n.toLowerCase()))
   )
+}
+
+/** An item's file isn't reachable now (a disconnected drive, a missing folder). */
+export class FileUnavailableError extends Error {
+  constructor(
+    readonly label: string,
+    readonly path: string
+  ) {
+    super(`${label}: its file isn’t available (${path}). Reconnect its drive and try again.`)
+    this.name = 'FileUnavailableError'
+  }
 }
 
 export class TrashBlockedError extends Error {
@@ -393,16 +445,28 @@ export class TrashService {
         await assertRealInside(f.from, [...this.o.roots(), library])
         if (placed) await assertRealInside(placed, [...this.o.roots(), library])
         await mkdir(dirname(f.from), { recursive: true })
-        if (await this.ourDuplicate(f.from, f.to, j)) {
-          // The move into the Trash stopped half-way (a second name, or a copy still
-          // being made): the original is intact where it was. Drop the Trash's one.
-          await unlink(f.to)
-          await removeIfEmpty(dirname(f.to))
-          continue
+        if (await exists(f.from)) {
+          const who = await this.whose(f.from, f.to, j)
+          if (who === 'drop-dst') {
+            // The move into the Trash stopped half-way and the original is intact
+            // where it was: drop the Trash's copy (proven to be the app's own).
+            await unlink(f.to)
+            await removeIfEmpty(dirname(f.to))
+            continue
+          }
+          // The Trash's file isn't proven to be the app's: left alone; the image is where it was.
+          if (who === 'src-image') continue
+          // Otherwise the move had finished and another file took the old name since.
         }
-        // An earlier recovery's copy out of the Trash that didn't finish: remove it, then move again.
+        // An earlier recovery's copy out of the Trash that stopped: dropped only if proven its own.
         for (const dst of [placed, f.from])
-          if (dst && j.copies?.[dst] === 'copying' && (await exists(dst))) await unlink(dst)
+          if (
+            dst &&
+            j.copies?.[dst] &&
+            (await exists(dst)) &&
+            (await this.whose(f.to, dst, j)) === 'drop-dst'
+          )
+            await unlink(dst)
         let target = f.from
         if (await exists(f.from)) {
           // Another file has the old name now: a new name next to it, saved before moving.
@@ -412,7 +476,7 @@ export class TrashService {
             await this.saveJournal(j)
           }
         }
-        await moveNoOverwrite(f.to, target, (s) => this.markCopy(j, target, s))
+        await moveNoOverwrite(f.to, target, (m) => this.markCopy(j, target, m))
         if (target !== f.from) newPaths.set(f.from, target)
         await removeIfEmpty(dirname(f.to))
       }
@@ -439,50 +503,88 @@ export class TrashService {
       // Files back into the Trash (only those that moved out).
       for (const m of j.moves) {
         if (!(await exists(m.to))) continue
-        // An earlier recovery's copy back into the Trash that didn't finish: remove it first.
-        if (j.copies?.[m.from] === 'copying' && (await exists(m.from))) {
-          await assertTrashFile(m.from, root, item.id)
-          await unlink(m.from)
-        }
+        const placed = j.placed?.[m.from]
+        // An earlier recovery's copy back into the Trash that stopped: dropped only if proven its own.
+        for (const dst of [placed, m.from])
+          if (
+            dst &&
+            j.copies?.[dst] &&
+            (await exists(dst)) &&
+            (await this.whose(m.to, dst, j)) === 'drop-dst'
+          ) {
+            await assertTrashFile(dst, root, item.id)
+            await unlink(dst)
+          }
+        let target = m.from
         if (await exists(m.from)) {
-          // The restore stopped half-way (a second name, or a copy still being made):
-          // drop the library's one. Two different files: the library's is someone else's.
-          if (await this.ourDuplicate(m.from, m.to, j)) await unlink(m.to)
-          continue
+          const who = await this.whose(m.from, m.to, j)
+          // The restore stopped half-way and the Trash's file is intact: drop the
+          // library's copy (proven to be the app's own).
+          if (who === 'drop-dst') {
+            await unlink(m.to)
+            continue
+          }
+          // The library's file isn't proven to be the app's (e.g. it was there first): left alone.
+          if (who !== 'dst-image') continue
+          // The library's file is the app's complete copy, and the Trash's name holds
+          // something else: back into the Trash under a new name, saved before moving.
+          target = placed && !(await exists(placed)) ? placed : await freeName(m.from)
+          if (target !== placed) {
+            j.placed = { ...j.placed, [m.from]: target }
+            await this.saveJournal(j)
+          }
         }
         const real = await trustedTrashDir(root, library, true)
         if (!real) continue
         await mkdir(dirname(m.from), { recursive: true })
-        await assertTrashFile(m.from, root, item.id)
-        await moveNoOverwrite(m.to, m.from, (s) => this.markCopy(j, m.from, s))
+        await assertTrashFile(target, root, item.id)
+        await moveNoOverwrite(m.to, target, (c) => this.markCopy(j, target, c))
       }
+      // The item's files where they are now (a new name saved above, if one was needed).
+      const files: TrashedFile[] = []
+      for (const f of item.files) {
+        const p = j.placed?.[f.to]
+        files.push(p && (await exists(p)) ? { ...f, to: p } : f)
+      }
+      const back: StoredItem = { ...item, files }
       // The restored records out of their lists; the item back in the Trash list.
       for (const e of item.entries) {
         if (e.kind === 'project') db.projects.remove(e.record.id)
         else if (e.kind === 'session') db.sessions.remove(e.record.id)
         else db.assets.remove(e.record.id)
       }
-      if (!this.store.value.items.some((i) => i.id === item.id))
-        this.store.update((d) => {
-          d.items.push(item)
-        })
+      this.store.update((d) => {
+        d.items = [...d.items.filter((i) => i.id !== item.id), back]
+      })
     }
     await Promise.all([db.flush(), this.store.flush()])
     await this.clearJournal()
   }
 
   /**
-   * `dst` is the destination of a move from `src` that stopped half-way, so
-   * it's ours to drop and `src` is the intact file: the same file under two
-   * names, a copy still marked "copying" (never complete), or a finished copy
-   * with the same bytes. A finished copy with other bytes means `src` is a
-   * different file that took the name since.
+   * A move from `src` to `dst` may have stopped half-way; both exist. Whose is what?
+   * - `drop-dst`: `dst` is provably the app's own leftover and `src` the intact
+   *   file: one file under two names, a copy the app created (recorded identity)
+   *   that never finished, or a finished copy with the same bytes.
+   * - `src-image`: `src` is the image; `dst` isn't proven to be the app's (the
+   *   create may have met someone else's file): left alone, never deleted.
+   * - `dst-image`: `dst` is the app's complete copy and `src` holds other bytes
+   *   (another file took that name after the source was removed).
+   * - `unknown`: no copy was recorded: two unrelated files.
    */
-  private async ourDuplicate(src: string, dst: string, j: MoveProgress): Promise<boolean> {
-    if (await sameFile(src, dst)) return true
+  private async whose(
+    src: string,
+    dst: string,
+    j: MoveProgress
+  ): Promise<'drop-dst' | 'src-image' | 'dst-image' | 'unknown'> {
+    if (await sameFile(src, dst)) return 'drop-dst'
     const mark = j.copies?.[dst]
-    if (mark === 'copying') return true
-    return mark === 'copied' && (await sameContent(src, dst))
+    if (!mark) return 'unknown'
+    const ours = await isRecordedFile(dst, mark)
+    // Not finished: the source was never removed, so it's the intact image.
+    if (mark.state !== 'copied') return ours ? 'drop-dst' : 'src-image'
+    if (!ours) return 'src-image'
+    return (await sameContent(src, dst)) ? 'drop-dst' : 'dst-image'
   }
 
   /** Save the journal again (its own operation's progress; never another operation's). */
@@ -490,8 +592,11 @@ export class TrashService {
     await writeFileAtomic(this.journalPath, JSON.stringify(j), this.o.roots())
   }
 
-  private async markCopy(j: MoveProgress, dst: string, state: 'copying' | 'copied'): Promise<void> {
-    j.copies = { ...j.copies, [dst]: state }
+  private async markCopy(j: MoveProgress, dst: string, mark: CopyMark | null): Promise<void> {
+    const copies = { ...j.copies }
+    if (mark) copies[dst] = mark
+    else delete copies[dst]
+    j.copies = copies
     await this.saveJournal(j as Journal)
   }
 
@@ -565,7 +670,7 @@ export class TrashService {
       for (const f of files) {
         await mkdir(join(trashRoot, itemId))
         await assertTrashFile(f.to, trashRoot, itemId)
-        await moveNoOverwrite(f.from, f.to, (s) => this.markCopy(journal, f.to, s))
+        await moveNoOverwrite(f.from, f.to, (c) => this.markCopy(journal, f.to, c))
       }
       for (const e of entries) {
         if (e.kind === 'project') db.projects.remove(e.record.id)
@@ -582,9 +687,14 @@ export class TrashService {
   }
 
   /** Put items back. Files return to where they were, or get a suffix if that name is taken. */
-  restore(ids: string[]): Promise<{ restored: number; renamed: string[] }> {
+  /**
+   * Put items back. An item whose file isn't available (its drive is
+   * disconnected) stays in the Trash and is listed in `unavailable`.
+   */
+  restore(ids: string[]): Promise<{ restored: number; renamed: string[]; unavailable: string[] }> {
     return this.serial(async () => {
       const renamed: string[] = []
+      const unavailable: string[] = []
       let restored = 0
       const wanted = new Set(ids)
       // Projects first, so chats restored with them find their project.
@@ -594,10 +704,16 @@ export class TrashService {
         .filter((i) => wanted.has(i.id))
         .sort((a, b) => hasProject(b) - hasProject(a))
       for (const item of items) {
-        renamed.push(...(await this.restoreOne(item)))
-        restored++
+        try {
+          renamed.push(...(await this.restoreOne(item)))
+          restored++
+        } catch (err) {
+          if (!(err instanceof FileUnavailableError)) throw err
+          log.warn(err.message)
+          unavailable.push(item.label)
+        }
       }
-      return { restored, renamed }
+      return { restored, renamed, unavailable }
     })
   }
 
@@ -611,8 +727,10 @@ export class TrashService {
     const taken = new Set<string>()
     // Plan first: every file checked, every target name chosen (never one that exists).
     for (const f of item.files) {
-      if (!(await exists(f.to))) continue
-      if (!(await trustedTrashDir(root, library, false))) continue
+      // A file that isn't there (its drive disconnected, e.g. an earlier library
+      // location): the item stays in the Trash, and the caller says so.
+      if (!(await trustedTrashDir(root, library, false)) || !(await exists(f.to)))
+        throw new FileUnavailableError(item.label, f.to)
       await assertTrashFile(f.to, root, item.id)
       // Back into the app's folders, or the library it was in (if you changed the library since).
       await assertRealInside(f.from, [...this.o.roots(), library])
@@ -635,7 +753,7 @@ export class TrashService {
     await this.journaled(journal, async () => {
       for (const m of moves) {
         await mkdir(dirname(m.to), { recursive: true })
-        await moveNoOverwrite(m.from, m.to, (s) => this.markCopy(journal, m.to, s))
+        await moveNoOverwrite(m.from, m.to, (c) => this.markCopy(journal, m.to, c))
         await removeIfEmpty(dirname(m.from))
       }
       const ordered = [...item.entries].sort(
@@ -682,7 +800,7 @@ export class TrashService {
   }
 
   /** Step two: delete for good, only with a token from prepareDelete. */
-  async deleteForever(token: string): Promise<{ deleted: number }> {
+  async deleteForever(token: string): Promise<{ deleted: number; unavailable: string[] }> {
     const p = typeof token === 'string' ? this.pending.get(token) : undefined
     if (!p) throw new Error('Deleting for good needs a fresh confirmation.')
     this.pending.delete(token)
@@ -691,36 +809,40 @@ export class TrashService {
   }
 
   /** Items in the Trash for longer than `days` (only when you turned on automatic emptying). */
-  purgeOlderThan(days: number): Promise<{ deleted: number }> {
+  purgeOlderThan(days: number): Promise<{ deleted: number; unavailable: string[] }> {
     return this.serial(async () => {
-      if (!(days > 0)) return { deleted: 0 }
+      if (!(days > 0)) return { deleted: 0, unavailable: [] }
       const cutoff = this.now() - days * 86_400_000
       const old = this.store.value.items.filter((i) => i.trashedAt < cutoff).map((i) => i.id)
-      if (!old.length) return { deleted: 0 }
+      if (!old.length) return { deleted: 0, unavailable: [] }
       log.info(`Emptying ${old.length} Trash item(s) older than ${days} days (setting is on)`)
       return this.remove(old)
     })
   }
 
   /** Deleting for good, journaled: once confirmed, an interrupted delete is finished at the next start. */
-  private async remove(ids: string[]): Promise<{ deleted: number }> {
+  private async remove(ids: string[]): Promise<{ deleted: number; unavailable: string[] }> {
     await this.writeJournal({ op: 'delete', ids, at: this.now() })
     const out = await this.removeNow(ids)
     await this.clearJournal()
     return out
   }
 
-  private async removeNow(ids: string[]): Promise<{ deleted: number }> {
+  private async removeNow(ids: string[]): Promise<{ deleted: number; unavailable: string[] }> {
     const wanted = new Set(ids)
     const items = this.store.value.items.filter((i) => wanted.has(i.id))
     const done = new Set<string>()
+    const unavailable: string[] = []
     for (const item of items) {
       try {
         for (const f of item.files) {
           const root = item.trashRoot ?? dirname(dirname(f.to))
+          // Its library isn't there (a disconnected drive): the item stays, so the
+          // file isn't left behind without a record; deleting works once it's back.
+          if (!(await exists(dirname(root)))) throw new FileUnavailableError(item.label, f.to)
           // Only files the Trash moved, inside the library's own .trash folder (no links).
           const real = await trustedTrashDir(root, dirname(root), false)
-          if (!real) continue // the Trash folder is gone: nothing left to delete
+          if (!real) continue // the library is here but its Trash folder is gone: nothing left
           await assertTrashFile(f.to, root, item.id)
           await unlink(f.to).catch((err: NodeJS.ErrnoException) => {
             if (err.code !== 'ENOENT') throw err
@@ -729,6 +851,7 @@ export class TrashService {
         }
         done.add(item.id)
       } catch (err) {
+        if (err instanceof FileUnavailableError) unavailable.push(item.label)
         log.warn(`Couldn't delete Trash item ${item.id}: ${(err as Error).message}`)
       }
     }
@@ -736,7 +859,7 @@ export class TrashService {
       d.items = d.items.filter((i) => !done.has(i.id))
     })
     await this.store.flush()
-    return { deleted: done.size }
+    return { deleted: done.size, unavailable }
   }
 
   /** Bytes the Trash's files take. */
