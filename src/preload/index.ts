@@ -38,6 +38,13 @@ const api: StudioApi = {
   openExternal: (url) => invoke('shell:openExternal', url),
   copyText: (text) => invoke('clipboard:write', text),
 
+  onModelsChanged: (cb) => {
+    const listener = (_e: unknown, s: unknown): void => {
+      if (s && typeof s === 'object') cb(s as Parameters<typeof cb>[0])
+    }
+    ipcRenderer.on('models:changed', listener)
+    return () => ipcRenderer.removeListener('models:changed', listener)
+  },
   onNavigate: (cb) => {
     const listener = (_e: unknown, dir: unknown): void => {
       if (dir === 'back' || dir === 'forward') cb(dir)

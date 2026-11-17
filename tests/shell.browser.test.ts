@@ -142,6 +142,22 @@ describe('app shell', () => {
   })
 })
 
+describe('models refreshing at start', () => {
+  it('the controls come back when the main process’s refresh ends', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { startRefreshing: true })
+    try {
+      await page.keyboard.press('Control+,')
+      const button = page.locator('[data-test-connection]')
+      await button.waitFor({ state: 'attached' })
+      expect(await button.isDisabled()).toBe(true)
+      await expect.poll(() => button.isDisabled()).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
 describe('first-run setup', () => {
   it('key, connection, defaults', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)

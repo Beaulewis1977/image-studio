@@ -28,6 +28,7 @@ import { api, errorMessage } from '@/lib/api'
 import { applySettingsPatch, openSettingsTarget } from '@/lib/settings-actions'
 import { openProject, openSession, refreshModels, useApp } from '@/lib/store'
 import { MOD } from '@/lib/utils'
+import { testConnection } from '@/lib/account'
 import { ProjectDot } from './brand'
 import { Shortcut } from './ui/kbd'
 
@@ -117,14 +118,7 @@ function PaletteBody() {
       openSettingsTarget('account.api-key')
       return
     }
-    void api.testConnection().then(async (r) => {
-      useApp.getState().set({ connection: r, models: await api.models() })
-      if (r.ok)
-        toast.success('Connected to OpenAI', {
-          description: `${r.modelCount ?? 0} models available`
-        })
-      else toast.error(r.error?.title ?? 'Connection failed', { description: r.error?.message })
-    })
+    void testConnection()
   })
 
   const recent = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)

@@ -74,40 +74,61 @@ export class ModelsService {
     const generation = this.generation
     const current = (): boolean => generation === this.generation
     const result = (async (): Promise<ConnectionResult> => {
-      try {
-        const models = await this.client().listModels()
-        const at = this.now().getTime()
-        const conn: ConnectionResult = { ok: true, at, modelCount: models.length }
-        if (current()) {
-          this.store.update((d) => {
-            d.models = models
-            d.fetchedAt = at
-            d.lastConnection = conn
-          })
-          this.lastError = undefined
-        }
-        return conn
-      } catch (err) {
-        const info =
-          err instanceof OpenAIError
-            ? err.info
-            : { kind: 'unknown', title: 'Couldn’t list models', message: String(err) }
-        const error = { kind: info.kind, title: info.title, message: info.message }
-        const conn: ConnectionResult = { ok: false, at: this.now().getTime(), error }
-        if (current()) {
-          this.lastError = error
-          this.store.update((d) => {
-            d.lastConnection = conn
-          })
-          log.warn(`Models list failed: ${info.title}: ${info.message}`)
-        }
-        return conn
-      } finally {
-        if (this.inFlight?.generation === generation) this.inFlight = null
-      }
+      const conn = await this.fetch(current)
+      if (this.inFlight?.generation === generation) this.inFlight = null
+      // The window hears about every finished request for the current key (a
+      // background refresh at start included), so "refreshing" never sticks.
+      if (current()) this.emit()
+      // A request for an older key never answers as if it were the new key's.
+      return current() ? conn : { ...conn, superseded: true }
     })()
     this.inFlight = { generation, result }
+    this.emit()
     return result
+  }
+
+  private async fetch(current: () => boolean): Promise<ConnectionResult> {
+    try {
+      const models = await this.client().listModels()
+      const at = this.now().getTime()
+      const conn: ConnectionResult = { ok: true, at, modelCount: models.length }
+      if (current()) {
+        this.store.update((d) => {
+          d.models = models
+          d.fetchedAt = at
+          d.lastConnection = conn
+        })
+        this.lastError = undefined
+      }
+      return conn
+    } catch (err) {
+      const info =
+        err instanceof OpenAIError
+          ? err.info
+          : { kind: 'unknown', title: 'Couldn’t list models', message: String(err) }
+      const error = { kind: info.kind, title: info.title, message: info.message }
+      const conn: ConnectionResult = { ok: false, at: this.now().getTime(), error }
+      if (current()) {
+        this.lastError = error
+        this.store.update((d) => {
+          d.lastConnection = conn
+        })
+        log.warn(`Models list failed: ${info.title}: ${info.message}`)
+      }
+      return conn
+    }
+  }
+
+  private listeners = new Set<() => void>()
+
+  /** Called whenever what state() returns changes (a request starts or ends, the cache is cleared). */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  private emit(): void {
+    for (const l of this.listeners) l()
   }
 
   /** The connection test: the models list for the key saved now, kept for the Settings page. */
@@ -125,6 +146,7 @@ export class ModelsService {
       d.fetchedAt = 0
       d.lastConnection = null
     })
+    this.emit()
   }
 
   async flush(): Promise<void> {

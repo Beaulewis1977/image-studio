@@ -57,6 +57,14 @@ export interface StudioApi {
   openExternal(url: string): Promise<void>
   copyText(text: string): Promise<void>
 
+  /**
+   * The models state changed in the main process (a refresh started or ended,
+   * including the background one at start, or the key changed).
+   */
+  onModelsChanged(
+    cb: (s: { models: ModelsState; connection: ConnectionResult | null }) => void
+  ): () => void
+
   /** Windows' Back / Forward (mouse side buttons, keyboard Back key). */
   onNavigate(cb: (dir: 'back' | 'forward') => void): () => void
 }

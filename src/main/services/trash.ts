@@ -22,14 +22,15 @@
 //   the next start.
 
 import { randomBytes, randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
 import {
   copyFile,
+  link,
   lstat,
   mkdir,
   readdir,
   readFile,
   realpath,
-  rename,
   rmdir,
   stat,
   unlink
@@ -83,6 +84,8 @@ export interface TrashOptions {
   now?: () => number
   /** Tests: runs after an operation's files moved, before its records are saved. */
   beforeCommit?: (op: Journal['op']) => void | Promise<void>
+  /** Tests: runs before a journal is recovered (to make recovery fail). */
+  beforeRecover?: () => void | Promise<void>
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -95,19 +98,71 @@ async function exists(p: string): Promise<boolean> {
 const same = (a: string, b: string): boolean =>
   resolve(a).toLowerCase() === resolve(b).toLowerCase()
 
+export class WontOverwriteError extends Error {
+  constructor(path: string) {
+    super(`Won’t overwrite ${path}`)
+    this.name = 'WontOverwriteError'
+  }
+}
+
+/** Errors that mean "no hard links here" (another drive, FAT/exFAT, some network shares). */
+const NO_LINKS = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL'])
+
 /**
- * Move a file without ever replacing one (rename would). Across drives: copy
- * (refusing an existing target), then remove the original.
+ * Move a file without ever replacing one. rename() would replace an existing
+ * target, and checking first leaves a gap, so the new name is made with an
+ * operation that refuses an existing target atomically: a hard link (then the
+ * old name is removed), or where links aren't possible an exclusive copy
+ * (COPYFILE_EXCL, then the original is removed). Interrupted in between, both
+ * names exist; recovery tells that case apart (sameFile) and keeps the file.
  */
-async function moveNoOverwrite(from: string, to: string): Promise<void> {
-  if (await exists(to)) throw new Error(`Won’t overwrite ${to}`)
+export async function moveNoOverwrite(from: string, to: string): Promise<void> {
   try {
-    await rename(from, to)
+    await link(from, to)
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
-    // COPYFILE_EXCL: fails if the target appeared meanwhile.
-    await copyFile(from, to, 1)
-    await unlink(from)
+    const code = (err as NodeJS.ErrnoException).code ?? ''
+    if (code === 'EEXIST') throw new WontOverwriteError(to)
+    if (!NO_LINKS.has(code)) throw err
+    try {
+      await copyFile(from, to, constants.COPYFILE_EXCL)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new WontOverwriteError(to)
+      throw e
+    }
+  }
+  await unlink(from)
+}
+
+/** Two names for one file (a hard link left by an interrupted move). */
+export async function sameFile(a: string, b: string): Promise<boolean> {
+  const [x, y] = await Promise.all([
+    stat(a, { bigint: true }).catch(() => null),
+    stat(b, { bigint: true }).catch(() => null)
+  ])
+  return !!x && !!y && x.ino !== 0n && x.ino === y.ino && x.dev === y.dev
+}
+
+/** A free name for `path` in its folder: itself, or with a suffix (never an existing name). */
+async function freeName(path: string): Promise<string> {
+  const dir = dirname(path)
+  const ext = extname(path)
+  const names = new Set(
+    (await readdir(dir).catch(() => [] as string[])).map((n) => n.toLowerCase())
+  )
+  return join(
+    dir,
+    uniqueName(basename(path, ext), ext, (n) => names.has(n.toLowerCase()))
+  )
+}
+
+export class TrashBlockedError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `The Trash is still finishing an earlier operation that was interrupted, and couldn’t yet (${
+        (cause as Error)?.message ?? String(cause)
+      }). Nothing else in the Trash changes until it can: try again, or restart the app.`
+    )
+    this.name = 'TrashBlockedError'
   }
 }
 
@@ -191,25 +246,48 @@ export class TrashService {
   /** Load the Trash, then finish or undo an operation a crash interrupted. Load the database first. */
   async load(): Promise<void> {
     await this.store.load()
-    let journal: Journal
+    // The app still starts if this fails: the journal stays, and Trash
+    // operations wait until it can be recovered (recoverPending).
+    await this.recoverPending().catch((err: unknown) => log.error((err as Error).message))
+  }
+
+  /**
+   * A journal left on disk (a crash, or a rollback that failed) is recovered
+   * before anything else in the Trash happens. Until it can be, every Trash
+   * operation is refused (TrashBlockedError), so no new journal ever replaces
+   * the only record of how to put an earlier operation right.
+   */
+  private async recoverPending(): Promise<void> {
+    let text: string
     try {
-      journal = JSON.parse(await readFile(this.journalPath, 'utf8')) as Journal
+      text = await readFile(this.journalPath, 'utf8')
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
-      log.warn(`The Trash journal couldn't be read; kept as is: ${(err as Error).message}`)
-      return
+      throw new TrashBlockedError(err)
     }
-    log.warn(`Recovering an interrupted Trash operation (${journal.op})`)
-    await this.recover(journal)
+    try {
+      const journal = JSON.parse(text) as Journal
+      log.warn(`Recovering an interrupted Trash operation (${journal.op})`)
+      await this.o.beforeRecover?.()
+      await this.recover(journal)
+    } catch (err) {
+      throw new TrashBlockedError(err)
+    }
   }
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn)
+    const step = async (): Promise<T> => {
+      await this.recoverPending()
+      return fn()
+    }
+    const run = this.queue.then(step, step)
     this.queue = run.catch(() => undefined)
     return run
   }
 
   private async writeJournal(j: Journal): Promise<void> {
+    // Never over another journal (operations are serial and recover first; this is the backstop).
+    if (await exists(this.journalPath)) throw new TrashBlockedError('a journal is already there')
     await writeFileAtomic(this.journalPath, JSON.stringify(j), this.o.roots())
   }
 
@@ -237,15 +315,24 @@ export class TrashService {
     const library = item.trashRoot ? dirname(item.trashRoot) : this.o.libraryDir()
     const root = item.trashRoot ?? join(library, TRASH_DIR)
     if (j.op === 'trash') {
-      // Files back where they were (only those that moved).
+      // Every file that reached the Trash comes back: where it was, or, if another
+      // file has taken that name since, next to it under a new name (never over it).
+      const newPaths = new Map<string, string>()
       for (const f of item.files) {
-        if (!(await exists(f.to)) || (await exists(f.from))) continue
+        if (!(await exists(f.to))) continue
         const real = await trustedTrashDir(root, library, false)
         if (!real) continue
         await assertTrashFile(f.to, root, item.id)
         await assertRealInside(f.from, [...this.o.roots(), library])
         await mkdir(dirname(f.from), { recursive: true })
-        await moveNoOverwrite(f.to, f.from)
+        if (await sameFile(f.from, f.to)) {
+          // The move stopped after linking: one file, two names. Drop the Trash's name.
+          await unlink(f.to)
+        } else {
+          const target = (await exists(f.from)) ? await freeName(f.from) : f.from
+          await moveNoOverwrite(f.to, target)
+          if (target !== f.from) newPaths.set(f.from, target)
+        }
         await removeIfEmpty(dirname(f.to))
       }
       // Records back in their lists; the item out of the Trash list.
@@ -257,7 +344,12 @@ export class TrashService {
           db.projects.put(e.record as Project)
         else if (e.kind === 'session' && !db.sessions.get(e.record.id))
           db.sessions.put(e.record as Session)
-        else if (e.kind === 'image' && !db.assets.get(e.record.id)) db.assets.put(e.record as Asset)
+        else if (e.kind === 'image') {
+          const a = e.record as Asset
+          const current = db.assets.get(a.id)
+          const moved = newPaths.get(a.path)
+          if (!current || moved) db.assets.put({ ...(current ?? a), path: moved ?? a.path })
+        }
       }
       this.store.update((d) => {
         d.items = d.items.filter((i) => i.id !== item.id)
@@ -265,7 +357,13 @@ export class TrashService {
     } else {
       // Files back into the Trash (only those that moved out).
       for (const m of j.moves) {
-        if (!(await exists(m.to)) || (await exists(m.from))) continue
+        if (!(await exists(m.to))) continue
+        if (await exists(m.from)) {
+          // One file with two names (the move stopped after linking): drop the
+          // library's name. Two different files: the library's is someone else's, left alone.
+          if (await sameFile(m.from, m.to)) await unlink(m.to)
+          continue
+        }
         const real = await trustedTrashDir(root, library, true)
         if (!real) continue
         await mkdir(dirname(m.from), { recursive: true })
@@ -295,11 +393,9 @@ export class TrashService {
       await this.clearJournal()
       return out
     } catch (err) {
+      // If this fails too, the journal stays: the next operation (or start) recovers first.
       await this.recover(j).catch((e: unknown) =>
-        log.error(
-          `Couldn't undo a failed Trash operation; it's undone at the next start`,
-          e as Error
-        )
+        log.error(`Couldn't undo a failed Trash operation yet; the journal is kept`, e as Error)
       )
       throw err
     }

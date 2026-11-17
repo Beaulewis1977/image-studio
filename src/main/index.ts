@@ -14,7 +14,7 @@ import {
   OPENAI_BASE,
   rendererRequestAllowed
 } from './core/net-guard'
-import { setOutgoingFilter } from './outgoing'
+import { setOutgoingFilter, toRenderer } from './outgoing'
 import { setAppPage } from './ipc-guard'
 import { registerIpc } from './ipc'
 import { OpenAIClient } from './openai/client'
@@ -210,6 +210,16 @@ async function main(): Promise<void> {
     trash,
     window: () => mainWindow,
     applyTheme
+  })
+
+  // The window hears whenever the models state changes, so its controls never stay "busy".
+  models.onChange(() => {
+    const w = mainWindow
+    if (!w || w.isDestroyed()) return
+    w.webContents.send(
+      'models:changed',
+      toRenderer({ models: models.state(), connection: models.lastConnection() })
+    )
   })
 
   // The models list (free) refreshes in the background when a key is saved.

@@ -98,6 +98,40 @@ describe('ModelsService', () => {
   })
 })
 
+describe('ModelsService (second review)', () => {
+  let fake: FakeOpenAI
+  let key = 'sk-fake-slow-oldkeyoldkeyoldkey'
+  beforeAll(async () => {
+    fake = await startFakeOpenAI({ slowMs: 500 })
+  })
+  afterAll(async () => {
+    await fake.close()
+  })
+  it('an old key’s test is marked superseded for its caller, and the window is told when requests end', async () => {
+    const client = new OpenAIClient({
+      base: checkApiBase(fake.base, true),
+      fetcher: createFetcher(guardFetch(fetch, () => fake.base)),
+      getKey: async () => key
+    })
+    const s = new ModelsService(join(dir, 'models-cache.json'), [dir], () => client)
+    await s.load()
+    const seen: boolean[] = []
+    s.onChange(() => seen.push(s.state().refreshing))
+    const oldTest = s.testConnection()
+    expect(s.state().refreshing).toBe(true)
+    key = 'sk-fake-ok-newkeynewkeynewkey'
+    s.clear()
+    const fresh = await s.testConnection()
+    expect(fresh.superseded).toBeUndefined()
+    expect(fresh.ok).toBe(true)
+    const stale = await oldTest
+    expect(stale.superseded).toBe(true)
+    // The last thing the window heard: not refreshing.
+    expect(seen.at(-1)).toBe(false)
+    await s.flush()
+  })
+})
+
 describe('fixtures folder', () => {
   it('the packaged app (read-only app.asar) keeps fixtures in a writable folder of its own', () => {
     const asar = 'C:\\Program Files\\Image Studio\\resources\\app.asar'

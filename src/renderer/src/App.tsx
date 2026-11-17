@@ -4,6 +4,7 @@
 
 import { lazy, Suspense, useEffect } from 'react'
 import { Toaster } from 'sonner'
+import { api } from '@/lib/api'
 import { loadAll, useApp } from '@/lib/store'
 import { useNavigation } from '@/lib/navigation'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -53,6 +54,13 @@ export function App() {
   const view = useApp((s) => s.view)
   const set = useApp((s) => s.set)
   const resolved = useThemeEffect(theme)
+
+  useEffect(
+    () =>
+      // A refresh in the main process (e.g. the one at start) tells the window when it ends.
+      api.onModelsChanged?.(({ models, connection }) => set({ models, connection })),
+    [set]
+  )
 
   useEffect(() => {
     void loadAll()

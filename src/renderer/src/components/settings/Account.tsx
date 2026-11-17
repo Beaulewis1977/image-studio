@@ -21,7 +21,7 @@ import { formatRelative } from '@shared/format'
 import type { KeyKind } from '@shared/types'
 import { api, errorMessage } from '@/lib/api'
 import { refreshModels, useApp } from '@/lib/store'
-import { testConnection } from '@/lib/account'
+import { keyChanged, testConnection } from '@/lib/account'
 import { cn } from '@/lib/utils'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { Badge } from '../ui/badge'
@@ -49,6 +49,7 @@ export function KeyField({ kind, onSaved }: { kind: KeyKind; onSaved?: () => voi
     setError(null)
     try {
       const status = await api.setKey(kind, value)
+      if (kind === 'api') keyChanged()
       useApp.getState().set({ keys: status })
       setValue('')
       setEditing(false)
@@ -65,6 +66,7 @@ export function KeyField({ kind, onSaved }: { kind: KeyKind; onSaved?: () => voi
   const remove = async (): Promise<void> => {
     try {
       const status = await api.removeKey(kind)
+      if (kind === 'api') keyChanged()
       useApp.getState().set({
         keys: status,
         ...(kind === 'api' ? { connection: null, models: await api.models() } : {})

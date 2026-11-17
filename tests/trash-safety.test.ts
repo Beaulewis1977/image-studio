@@ -2,14 +2,26 @@
 // a delete outside the library, and a failure or crash in the middle of an
 // operation leaves everything as it was (or finishes a confirmed delete).
 
-import { mkdir, readFile, rename, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  link as hardLink,
+  mkdir,
+  readFile,
+  rename,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { UnsafeWriteError } from '../src/main/core/safe-paths'
 import { Database } from '../src/main/services/db'
 import {
   JOURNAL_FILE,
+  moveNoOverwrite,
+  sameFile,
+  TrashBlockedError,
   TrashService,
+  WontOverwriteError,
   type Journal,
   type TrashOptions
 } from '../src/main/services/trash'
@@ -204,5 +216,86 @@ describe('one at a time', () => {
     expect(trash.list()).toHaveLength(2)
     expect(db.assets.list()).toHaveLength(0)
     expect(await exists(join(data, JOURNAL_FILE))).toBe(false)
+  })
+})
+
+describe('second review', () => {
+  it('a journal that can’t be recovered blocks every Trash operation, and is never replaced', async () => {
+    let failCommit = true
+    let failRecover = true
+    const { trash } = await open({
+      beforeCommit: () => {
+        if (failCommit) throw new Error('disk error')
+      },
+      beforeRecover: () => {
+        if (failRecover) throw new Error('disk still failing')
+      }
+    })
+    // The in-process rollback also fails: the journal is all that's left.
+    const realRecover = (trash as unknown as { recover: (j: Journal) => Promise<void> }).recover
+    ;(trash as unknown as { recover: (j: Journal) => Promise<void> }).recover = async () => {
+      throw new Error('rollback failed')
+    }
+    await expect(trash.trash('image', 'a1')).rejects.toThrow('disk error')
+    ;(trash as unknown as { recover: typeof realRecover }).recover = realRecover
+    const journal = await readFile(join(data, JOURNAL_FILE), 'utf8')
+    expect(JSON.parse(journal).op).toBe('trash')
+    // Another operation is refused while the journal can't be recovered…
+    await expect(trash.trash('session', 's1')).rejects.toThrow(TrashBlockedError)
+    expect(await readFile(join(data, JOURNAL_FILE), 'utf8')).toBe(journal)
+    // …and once recovery works, it runs first, then the new operation.
+    failRecover = false
+    failCommit = false
+    await trash.trash('session', 's1')
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+    expect(trash.list().map((i) => i.label)).toEqual(['Chat “Fox”'])
+    expect(await exists(join(data, JOURNAL_FILE))).toBe(false)
+  })
+
+  it('undoing a move to the Trash keeps the image when its old name was taken meanwhile', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // After the crash, another file appears under the old name.
+    await writeFile(img, 'SOMEONE ELSE')
+    const journal: Journal = {
+      op: 'trash',
+      item: { ...item, trashRoot: join(library, '.trash') },
+      at: 1
+    }
+    await writeFile(join(data, JOURNAL_FILE), JSON.stringify(journal))
+    const after = await open()
+    const renamed = join(library, 'Brand kit', 'fox_1 (2).png')
+    expect(await readFile(img, 'utf8')).toBe('SOMEONE ELSE')
+    expect(await readFile(renamed, 'utf8')).toBe('PNGDATA')
+    expect(after.db.assets.get('a1')?.path).toBe(renamed)
+    expect(after.trash.list()).toHaveLength(0)
+  })
+
+  it('a move interrupted after linking (one file, two names) is undone without losing it', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // Crash state: the file has both names.
+    await hardLink(item.files[0].to, img).catch(() => undefined)
+    if (!(await sameFile(img, item.files[0].to))) return // no hard links on this drive
+    const journal: Journal = {
+      op: 'trash',
+      item: { ...item, trashRoot: join(library, '.trash') },
+      at: 1
+    }
+    await writeFile(join(data, JOURNAL_FILE), JSON.stringify(journal))
+    const after = await open()
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+    expect(await exists(item.files[0].to)).toBe(false)
+    expect(after.db.assets.get('a1')?.path).toBe(img)
+  })
+
+  it('moves refuse an existing target atomically, touching neither file', async () => {
+    const other = join(library, 'Brand kit', 'other.png')
+    await writeFile(other, 'OTHER')
+    await expect(moveNoOverwrite(img, other)).rejects.toThrow(WontOverwriteError)
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+    expect(await readFile(other, 'utf8')).toBe('OTHER')
   })
 })

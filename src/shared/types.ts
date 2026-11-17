@@ -165,6 +165,8 @@ export interface ConnectionResult {
   /** How many models the key can use. */
   modelCount?: number
   error?: { kind: string; title: string; message: string }
+  /** The key changed while this test ran: the result is for the old key and must not be shown. */
+  superseded?: boolean
 }
 
 export interface StorageUsage {

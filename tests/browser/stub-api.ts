@@ -152,7 +152,16 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     : { ok: true, at: NOW - 60_000, modelCount: FAKE_MODELS.length }
   let catalog = opts.noKey ? null : buildCatalog(FAKE_MODELS, new Date())
   let pending: { token: string; ids: string[] } | null = null
-  const models = (): ModelsState => ({ catalog, refreshing: false })
+  let refreshing = !!opts.startRefreshing
+  const models = (): ModelsState => ({ catalog, refreshing })
+  const modelListeners = new Set<
+    (s: { models: ModelsState; connection: ConnectionResult | null }) => void
+  >()
+  if (refreshing)
+    setTimeout(() => {
+      refreshing = false
+      for (const l of modelListeners) l({ models: models(), connection })
+    }, 2000)
   const log = (name: string, ...args: unknown[]): void => {
     state.calls.push({ name, args })
   }
@@ -243,6 +252,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }),
     openExternal: async (url) => log('openExternal', url),
     copyText: async () => undefined,
+    onModelsChanged: (cb) => {
+      modelListeners.add(cb)
+      return () => modelListeners.delete(cb)
+    },
     onNavigate: () => () => undefined
   }
   window.studio = api
