@@ -1,0 +1,208 @@
+// Fixtures mode (`npm run dev -- --fixtures`): sample projects, chats, images
+// and Trash items, the fake OpenAI server instead of the real API, and fake
+// names and paths only. Nothing here can reach a real key or api.openai.com:
+//  - the data lives in `.fixtures-data/` (never %APPDATA%\ImageStudio);
+//  - keys are only accepted in the fake form `sk-fake-…`;
+//  - the API base must be the local fake server (checkApiBase).
+//
+// Sample data is written once, only where nothing exists yet (never
+// overwriting). STUDIO_FIXTURES_DIR points it elsewhere (the screenshot
+// script's temp folder); STUDIO_FIXTURES_EMPTY=1 starts without sample data
+// (the first-run setup).
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Asset, Project, Session, TrashItem } from '@shared/entities'
+import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
+import type { KeyBox } from '../services/secrets'
+import { sampleImage } from './png'
+
+/** The key fixtures mode starts with (the fake server answers "ok" to it). */
+export const FIXTURES_KEY = 'sk-fake-ok-fixtures4b7Q2mZx9Lp'
+
+export interface FixturesLayout {
+  root: string
+  dataDir: string
+  libraryDir: string
+}
+
+export function fixturesLayout(appRoot: string, env: NodeJS.ProcessEnv = process.env): FixturesLayout {
+  const root = env.STUDIO_FIXTURES_DIR || join(appRoot, '.fixtures-data')
+  return { root, dataDir: join(root, 'appdata'), libraryDir: join(root, 'library') }
+}
+
+/**
+ * Fixtures mode's stand-in for Windows encryption: reversible, so it only
+ * ever accepts fake keys (a real key pasted in fixtures mode is refused, as
+ * it would otherwise be saved without real encryption).
+ */
+export const fixturesKeyBox: KeyBox = {
+  available: () => true,
+  encrypt: async (plain) => {
+    if (!plain.startsWith('sk-fake-'))
+      throw new Error('Fixtures mode only takes fake keys (sk-fake-…), never a real one.')
+    return Buffer.from(`fixtures:${[...plain].reverse().join('')}`, 'utf8')
+  },
+  decrypt: async (data) => {
+    const s = data.toString('utf8')
+    if (!s.startsWith('fixtures:')) throw new Error('Not a fixtures key')
+    return { result: [...s.slice('fixtures:'.length)].reverse().join('') }
+  }
+}
+
+/** Write a file only if it doesn't exist (never overwrite). */
+async function writeNew(path: string, data: string | Buffer): Promise<void> {
+  await mkdir(join(path, '..'), { recursive: true })
+  await writeFile(path, data, { flag: 'wx' }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'EEXIST') throw err
+  })
+}
+
+const DAY = 86_400_000
+const HOUR = 3_600_000
+
+export interface SampleData {
+  projects: Project[]
+  sessions: Session[]
+  assets: Asset[]
+  trash: (TrashItem & { trashRoot: string })[]
+  /** Image files to write: path → bytes. */
+  files: [string, Buffer][]
+}
+
+export function sampleData(layout: FixturesLayout, now: number): SampleData {
+  const lib = layout.libraryDir
+  const project = (id: string, name: string, color: string, icon: string, order: number, extra: Partial<Project> = {}): Project => ({
+    id,
+    name,
+    color,
+    icon,
+    order,
+    createdAt: now - 40 * DAY,
+    updatedAt: now - order * HOUR,
+    ...extra
+  })
+  const projects = [
+    project('p-brand', 'Brand kit', 'violet', 'palette', 0, { pinned: true, description: 'Logo, colors and mascot for Fieldstone Coffee.' }),
+    project('p-book', 'Picture book', 'amber', 'book-open', 1, { description: 'Illustrations for “The Lantern Fox”.' }),
+    project('p-shop', 'Product shots', 'sky', 'shopping-bag', 2)
+  ]
+  let n = 0
+  const session = (title: string, projectId: string | null, ago: number, extra: Partial<Session> = {}): Session => ({
+    id: `s-${++n}`,
+    title,
+    projectId,
+    createdAt: now - ago - 2 * DAY,
+    updatedAt: now - ago,
+    messageCount: 4 + ((n * 7) % 19),
+    costUsd: Math.round((0.04 + ((n * 13) % 40) / 100) * 100) / 100,
+    ...extra
+  })
+  const sessions = [
+    session('Mascot: friendly fox barista', 'p-brand', 2 * HOUR, { pinned: true }),
+    session('Logo wordmark explorations', 'p-brand', 26 * HOUR),
+    session('Seasonal cup sleeves', 'p-brand', 4 * DAY),
+    session('Chapter 1: the lantern', 'p-book', 5 * HOUR),
+    session('Forest at dusk, watercolor', 'p-book', 2 * DAY),
+    session('Ceramic mug on linen', 'p-shop', 3 * DAY),
+    session('Sneaker on transparent background', 'p-shop', 9 * DAY),
+    session('Cozy reading nook', null, 40 * 60_000),
+    session('Isometric city block', null, 30 * HOUR, { pinned: true }),
+    session('Retro travel poster: Lisbon', null, 6 * DAY),
+    session('Pixel art sword icons', null, 12 * DAY, { archived: true }),
+    session('Wedding invite florals', null, 31 * DAY, { archived: true })
+  ]
+  const palettes: [[number, number, number], [number, number, number]][] = [
+    [[38, 52, 120], [214, 120, 86]],
+    [[24, 90, 96], [236, 196, 120]],
+    [[92, 40, 110], [250, 160, 140]],
+    [[18, 30, 48], [96, 140, 200]]
+  ]
+  const files: [string, Buffer][] = []
+  const assets: Asset[] = []
+  const image = (name: string, sessionId: string, ago: number, i: number, path: string): Asset => {
+    const [a, b] = palettes[i % palettes.length]
+    const bytes = sampleImage(96, a, b, i)
+    files.push([path, bytes])
+    return {
+      id: `a-${i}`,
+      path,
+      name,
+      width: 1024,
+      height: 1024,
+      bytes: bytes.length,
+      format: 'png',
+      prompt: `${name}, soft light, detailed`,
+      imageModel: 'gpt-image-2.6-sunburst',
+      chatModel: 'gpt-6.2-sol',
+      sessionId,
+      createdAt: now - ago
+    }
+  }
+  assets.push(
+    image('Fox barista', 's-1', 2 * HOUR, 1, join(lib, 'Brand kit', 'fox barista_1.png')),
+    image('Lantern glow', 's-4', 5 * HOUR, 2, join(lib, 'Picture book', 'lantern glow_1.png'))
+  )
+
+  // The Trash: an image, a chat, and a project that took two chats with it.
+  const trashRoot = join(lib, '.trash')
+  const t1 = randomUUID()
+  const harbor = image('Moonlit harbor', 's-8', 3 * DAY, 3, join(lib, 'No project', 'moonlit harbor_1.png'))
+  const harborTo = join(trashRoot, t1, 'moonlit harbor_1.png')
+  // Its file sits in the Trash folder, not where it came from.
+  files[files.length - 1] = [harborTo, files[files.length - 1][1]]
+  const oldLogo = session('Old logo ideas', 'p-brand', 8 * DAY)
+  const holiday = project('p-holiday', 'Holiday cards', 'rose', 'gift', 3)
+  const h1 = session('Snowy cabin card', 'p-holiday', 20 * DAY)
+  const h2 = session('Gingerbread family', 'p-holiday', 21 * DAY)
+  const trash: SampleData['trash'] = [
+    {
+      id: t1,
+      entries: [{ kind: 'image', record: harbor }],
+      files: [{ from: harbor.path, to: harborTo, bytes: harbor.bytes ?? 0 }],
+      label: 'Image “Moonlit harbor”',
+      trashedAt: now - 3 * HOUR,
+      trashRoot
+    },
+    {
+      id: randomUUID(),
+      entries: [{ kind: 'session', record: oldLogo }],
+      files: [],
+      label: 'Chat “Old logo ideas”',
+      trashedAt: now - 2 * DAY,
+      trashRoot
+    },
+    {
+      id: randomUUID(),
+      entries: [
+        { kind: 'project', record: holiday },
+        { kind: 'session', record: h1 },
+        { kind: 'session', record: h2 }
+      ],
+      files: [],
+      label: 'Project “Holiday cards” and 2 chats',
+      trashedAt: now - 6 * DAY,
+      trashRoot
+    }
+  ]
+  return { projects, sessions, assets, trash, files }
+}
+
+/** Write the sample data where none exists yet. */
+export async function prepareFixtures(layout: FixturesLayout, opts: { empty?: boolean; now?: number } = {}): Promise<void> {
+  await mkdir(layout.dataDir, { recursive: true })
+  await mkdir(layout.libraryDir, { recursive: true })
+  if (opts.empty) return
+  const now = opts.now ?? Date.now()
+  const data = sampleData(layout, now)
+  const db = join(layout.dataDir, 'db')
+  const file = (items: unknown[]): string => JSON.stringify({ schemaVersion: 1, items }, null, 2)
+  await writeNew(join(db, 'projects.json'), file(data.projects))
+  await writeNew(join(db, 'sessions.json'), file(data.sessions))
+  await writeNew(join(db, 'assets.json'), file(data.assets))
+  await writeNew(join(layout.dataDir, 'trash.json'), JSON.stringify({ version: 1, items: data.trash }, null, 2))
+  for (const [path, bytes] of data.files) await writeNew(path, bytes)
+  const settings: AppSettings = { ...structuredClone(DEFAULT_SETTINGS), onboarded: true, theme: 'dark' }
+  await writeNew(join(layout.dataDir, 'settings.json'), JSON.stringify(settings, null, 2))
+}

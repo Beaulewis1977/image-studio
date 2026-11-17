@@ -1,0 +1,178 @@
+// Browser test: the Settings page — every setting on the page once, search,
+// folding, the menu, "Changed" with reset and Undo, and options that follow
+// the chosen model (unsupported ones disabled, values adjusted).
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { SETTINGS } from '../src/shared/settings-registry'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+
+beforeAll(async () => {
+  h = await startApp('settings-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+async function openSettings(page: Page): Promise<void> {
+  await page.keyboard.press('Control+,')
+  await page.locator('[data-setting-id="advanced.about"]').waitFor({ state: 'attached' })
+}
+
+const saved = (page: Page) =>
+  page.evaluate(
+    () =>
+      (globalThis as unknown as { stub: { settings: Record<string, Record<string, unknown>> } })
+        .stub.settings
+  )
+
+describe('Settings page', () => {
+  it('every setting in the registry is on the page exactly once', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      for (const d of SETTINGS)
+        expect(await page.locator(`[data-setting-id="${d.id}"]`).count(), d.id).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('search filters as you type, and clearing brings everything back', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const search = page.locator('[data-settings-sidebar] [data-settings-search]')
+      await search.fill('transparent')
+      await expect
+        .poll(() => page.locator('[data-settings-count]').first().textContent())
+        .toBe('1 result')
+      expect(await page.locator('[data-setting-id="generation.background"]').isVisible()).toBe(true)
+      expect(await page.locator('[data-setting-id="general.theme"]').isVisible()).toBe(false)
+      await search.press('Escape')
+      await expect
+        .poll(() => page.locator('[data-setting-id="general.theme"]').isVisible())
+        .toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('sections fold, and the menu jumps to a section', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      await page.locator('[data-collapse="general"]').click()
+      await expect
+        .poll(() => page.locator('[data-setting-id="general.theme"]').isVisible())
+        .toBe(false)
+      await page.locator('[data-collapse="general"]').click()
+      await page.locator('[data-menu-item="data"]').click()
+      await expect
+        .poll(() => page.locator('[data-menu-item="data"]').getAttribute('aria-current'))
+        .toBe('location')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('“Changed”, reset, and Undo', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const item = page.locator('[data-setting-id="generation.quality"]')
+      await item.getByRole('radio', { name: 'High', exact: true }).click()
+      await expect.poll(async () => (await saved(page)).generation.quality).toBe('high')
+      await expect.poll(() => item.locator('[data-changed-marker]').count()).toBe(1)
+      await expect
+        .poll(() => page.locator('[data-changed-count="generation"]').textContent())
+        .toBe('1 changed')
+      await page.locator('[data-reset-setting="generation.quality"]').click()
+      await expect.poll(async () => (await saved(page)).generation.quality).toBe('auto')
+      await page.getByRole('button', { name: 'Undo' }).click()
+      await expect.poll(async () => (await saved(page)).generation.quality).toBe('high')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('options follow the image model: unsupported ones are disabled, values adjusted', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const quality = page.locator('[data-setting-id="generation.quality"]')
+      await quality.getByRole('radio', { name: 'Max', exact: true }).click()
+      await expect.poll(async () => (await saved(page)).generation.quality).toBe('max')
+      await page.locator('[data-model-select="image"]').click()
+      await page.locator('[role="option"][data-model-id="gpt-image-2"]').click()
+      await expect.poll(async () => (await saved(page)).generation.imageModel).toBe('gpt-image-2')
+      // Max isn't there on GPT-Image 2: moved to High, and Max/XHigh are disabled.
+      await expect.poll(async () => (await saved(page)).generation.quality).toBe('high')
+      expect(await quality.getByRole('radio', { name: 'Max', exact: true }).isDisabled()).toBe(true)
+      expect(
+        await page
+          .locator('[data-setting-id="generation.complexity"]')
+          .getByRole('radio', { name: 'Low' })
+          .isDisabled()
+      ).toBe(true)
+      // The retiring model shows its date.
+      await expect
+        .poll(() => page.locator('[data-setting-id="generation.image-model"]').textContent())
+        .toMatch(/Retiring Feb 10, 2027/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('reasoning effort only offers what the chat model accepts', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const effort = page.getByRole('combobox', { name: 'Reasoning effort' })
+      await effort.click()
+      const sol = await page.getByRole('option').allTextContents()
+      expect(sol).toContain('Max')
+      expect(sol).not.toContain('None')
+      await page.keyboard.press('Escape')
+      await page.locator('[data-model-select="chat"]').click()
+      await page.getByRole('option', { name: /GPT-6.1 Terra/ }).click()
+      await expect.poll(async () => (await saved(page)).chat.model).toBe('gpt-6.1-terra')
+      await effort.click()
+      const terra = await page.getByRole('option').allTextContents()
+      expect(terra).not.toContain('Max')
+      expect(terra).toContain('High')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a failed save shows what the app has, and says so', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: { failSettings: boolean } }).stub.failSettings = true
+      })
+      const theme = page.locator('[data-setting-id="general.theme"]')
+      await theme.getByRole('radio', { name: 'Light' }).click()
+      await expect.poll(() => page.getByText('Couldn’t save the setting').count()).toBe(1)
+      expect(await theme.getByRole('radio', { name: 'System' }).getAttribute('data-state')).toBe(
+        'on'
+      )
+    } finally {
+      await closePage(page)
+    }
+  })
+})

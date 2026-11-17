@@ -1,0 +1,38 @@
+// Adapted from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
+import { resolve } from 'node:path'
+import { defineConfig } from 'electron-vite'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+
+const shared = resolve(import.meta.dirname, 'src/shared')
+const tools = resolve(import.meta.dirname, 'tools')
+
+export default defineConfig({
+  main: {
+    resolve: { alias: { '@shared': shared, '@tools': tools } },
+    build: {
+      // Dependencies are bundled into out/main, so the app ships no node_modules.
+      externalizeDeps: false
+    }
+  },
+  preload: {
+    resolve: { alias: { '@shared': shared } },
+    build: {
+      externalizeDeps: true,
+      rollupOptions: {
+        // Sandboxed preload scripts must be CommonJS.
+        output: { format: 'cjs', entryFileNames: '[name].cjs' }
+      }
+    }
+  },
+  renderer: {
+    root: resolve(import.meta.dirname, 'src/renderer'),
+    resolve: {
+      alias: {
+        '@': resolve(import.meta.dirname, 'src/renderer/src'),
+        '@shared': shared
+      }
+    },
+    plugins: [react(), tailwindcss()]
+  }
+})

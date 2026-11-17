@@ -1,6 +1,6 @@
 # Image Studio: Build Spec
 
-A Windows desktop app for generating and editing images (and later short videos and animations) with OpenAI's API, organized like ChatGPT, Claude desktop or the Codex desktop app:
+A Windows desktop app for generating and editing images (and later animated images) with OpenAI's API, organized like ChatGPT, Claude desktop or the Codex desktop app:
 - **projects** that hold **chat sessions**;
 - every image saved, browsable and reusable;
 - usable from my phone over Tailscale.
@@ -23,9 +23,9 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - Shown masked in the UI.
 3. **Network:** only `https://api.openai.com`, plus the opt-in local phone companion (localhost or my Tailscale tailnet only).
    - No telemetry and no other services.
-   - No runtime downloads, except an explicitly approved one-time download such as ffmpeg (see Phase 6).
+   - No runtime downloads, except an explicitly approved one-time download such as ffmpeg (see Phase 7).
 4. **Spending safety:**
-   - Show the estimated cost before anything expensive (high quality, many images, video).
+   - Show the estimated cost before anything expensive (high quality, many images, animations).
    - Enforce my budget limits (see Billing & budget).
    - **Tests and fixtures mode never call the real API.**
 5. **No native Node modules**, so `npm install` works on Windows without build tools. Use pure JS or WASM, e.g. `sql.js` if a database is needed, or JSON/NDJSON files written atomically.
@@ -91,6 +91,10 @@ Make it feel like generating images in ChatGPT.
   - variations;
   - transparent backgrounds.
 - **Options per message:** model, size/aspect ratio, quality, number of images, output format, background, and any other option the current API offers. These come from session → project → global defaults.
+- **Model selectors:**
+  - **Image model** in the composer (per message), in project defaults and in Settings → Generation defaults. Default: `gpt-image-2.6-sunburst` (best quality). Offer every image model `/v1/models` lists that the capability map knows (e.g. 2.6 Flare for fast, the 2.5 versions), with a warning and the shutdown date for models being retired. Hide or disable options a model doesn't support.
+  - **Chat model** in the composer, project defaults and Settings → Chat model. Default: `gpt-6.2-sol`; `gpt-6.2-astra` and the other available chat models selectable. Show reasoning effort only with the values each model allows.
+  - Show the selected models and the estimated cost next to Send, and record the models used on every message and image.
 - **Revised prompt.** When the model rewrote my prompt, show the prompt actually used and let me copy it.
 - **Results:** each image is an asset with:
   - full-quality file, prompt, revised prompt, model, options, cost and time;
@@ -167,7 +171,7 @@ Make it feel like generating images in ChatGPT.
   - Settings: a monthly budget, a per-request warning threshold, and a hard stop option.
   - Warn at 75% and 90%. Above the hard limit, block generation unless I confirm.
   - The phone can't override a hard stop.
-- **What the credit covers:** show which products count against the monthly API credit (per OpenAI's terms; images are covered). If a feature isn't covered (check video), label it **"billed to card"** and confirm before running.
+- **What the credit covers:** show which products count against the monthly API credit (per OpenAI's terms; images are covered). If a feature isn't covered, label it **"billed to card"** and confirm before running.
 
 ---
 
@@ -188,22 +192,19 @@ Make it feel like generating images in ChatGPT.
 
 ---
 
-## Video & animated images (Phase 6, research first)
+## Animated images (Phase 7; OpenAI's video API is gone)
 
-- **Research before building:**
-  - whether OpenAI offers a video generation API to my account (models, parameters, durations, sizes, prices);
-  - whether video is covered by the monthly API credit;
-  - generation time and polling.
-- **If available:**
-  - text-to-video and image-to-video in a session;
-  - progress with polling;
-  - a cost preview with a confirm;
-  - results saved like images, with a player, thumbnails and metadata.
-- **Animated images:**
-  - convert a video (or a sequence of generated frames) to **GIF / animated WebP / MP4** locally, with ffmpeg;
+- **No video generation.** OpenAI shut down the Sora 2 models and the Videos API (`/v1/videos`) on **September 24, 2026**, with no replacement (checked 2026-11-17: developers.openai.com/api/docs/guides/video-generation and the deprecations page). The app doesn't generate video; Settings → Video & animation says so.
+- **Animated GIF output from the image models:**
+  - GPT-Image 2.5 / 2.6 (Sunburst and Flare) take `output_format: "gif"` on `/v1/images/generations` and `/v1/images/edits`, with `frame_count` (2–16) and `frame_duration_ms` (20–2000);
+  - it may need preview access on the account; no streaming, partial images or mask with GIF;
+  - check the current docs again before building (details may have changed).
+- **Local conversion with ffmpeg:**
+  - turn a GIF (or a sequence of generated frames) into **GIF / animated WebP / MP4**;
   - ffmpeg is a bundled binary or a one-time approved download, not a Node native module;
   - options for trim, fps, size and loop.
-- If the API isn't available or isn't covered by credit, say so clearly in the UI and keep the feature hidden or marked **"billed to card"**.
+- Decide the details when Phase 7 starts (plan first, as always).
+- If OpenAI adds a video API again, research it first (models, prices, whether the monthly API credit covers it) and label anything not covered **"billed to card"**.
 
 ---
 
@@ -224,7 +225,7 @@ Make it feel like generating images in ChatGPT.
   - **Library & files:** library folder, file name pattern, metadata export, auto-save.
   - **Gallery:** default view and size.
   - **Phone & remote:** the wizard, paired devices, push, read-only mode, confirm on PC.
-  - **Video & animation:** when available.
+  - **Video & animation:** says video generation isn't available (OpenAI shut it down); animated-image options in Phase 7.
   - **Data:** backup/export and import, Trash retention (never auto-empty unless I enable it), storage usage.
   - **Advanced:** logs, cache, about.
 - `Ctrl+,` opens Settings.
@@ -277,7 +278,7 @@ Make it feel like generating images in ChatGPT.
    - style presets;
    - monthly credit tracking, optional Admin Costs API, budget guard.
 6. **Phone companion:** the Tailscale wizard, pairing, PWA, generation from the phone with the budget guard, push on completion.
-7. **Video & animated images** (research first).
+7. **Animated images:** GIF output from the image models, and local ffmpeg conversion to GIF / animated WebP / MP4 (details decided when the phase starts).
 8. **Polish & release 1.0:**
    - README with a table of contents and every feature (screenshots from fixtures);
    - performance pass (measure on a large library);

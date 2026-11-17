@@ -1,0 +1,260 @@
+/* Tokens and base styles. Structure adapted from Claude Session Dashboard
+   (MIT, Copyright (c) 2026 Beau Lewis); Image Studio has its own palette. */
+
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ------------------------------------------------------------------ tokens */
+
+:root {
+  --radius: 0.5rem;
+
+  --chrome: #f6f6f7; /* title bar + sidebar */
+  --surface: #fbfbfc;
+  --background: #ffffff;
+  --foreground: #17171c;
+  --muted-foreground: #66666f;
+  --subtle-foreground: #9e9ea8;
+  --border: #e6e6ea;
+  --border-strong: #d4d4da;
+  --hover: rgb(23 23 28 / 0.045);
+  --selected: rgb(23 23 28 / 0.075);
+
+  --popover: #ffffff;
+  --popover-foreground: #17171c;
+  --card: #ffffff;
+  --input: #e2e2e7;
+  --ring: #5b5bd6;
+
+  --primary: #5b5bd6;
+  --primary-hover: #4f4fc4;
+  --primary-foreground: #ffffff;
+  --accent-soft: rgb(91 91 214 / 0.1);
+  --secondary: #f0f0f3;
+  --secondary-hover: #e8e8ec;
+
+  --destructive: #dc2626;
+  --warning: #b45309;
+  --warning-soft: rgb(217 119 6 / 0.1);
+  --success: #15803d;
+  --success-soft: rgb(21 128 61 / 0.09);
+  --info: #2563eb;
+  --kbd: #ffffff;
+
+  --scrollbar: rgb(23 23 28 / 0.16);
+  --scrollbar-hover: rgb(23 23 28 / 0.3);
+
+  --proj-violet: #7c3aed;
+  --proj-amber: #d97706;
+  --proj-sky: #0284c7;
+  --proj-rose: #e11d48;
+  --proj-emerald: #059669;
+  --proj-slate: #64748b;
+
+  --card-shadow: 0 1px 2px rgb(23 23 28 / 0.04), 0 2px 8px rgb(23 23 28 / 0.04);
+  color-scheme: light;
+}
+
+.dark {
+  --chrome: #111113;
+  --surface: #151518;
+  --background: #19191d;
+  --foreground: #ececf1;
+  --muted-foreground: #9b9ba6;
+  --subtle-foreground: #6b6b76;
+  --border: #29292f;
+  --border-strong: #3a3a42;
+  --hover: rgb(255 255 255 / 0.045);
+  --selected: rgb(255 255 255 / 0.08);
+
+  --popover: #1f1f24;
+  --popover-foreground: #ececf1;
+  --card: #1e1e23;
+  --input: #34343c;
+  --ring: #8e8cf7;
+
+  --primary: #6e6ade;
+  --primary-hover: #7d7aea;
+  --primary-foreground: #ffffff;
+  --accent-soft: rgb(142 140 247 / 0.14);
+  --secondary: #25252b;
+  --secondary-hover: #2d2d34;
+
+  --destructive: #f87171;
+  --warning: #fbbf24;
+  --warning-soft: rgb(251 191 36 / 0.1);
+  --success: #4ade80;
+  --success-soft: rgb(74 222 128 / 0.1);
+  --info: #60a5fa;
+  --kbd: #26262c;
+
+  --scrollbar: rgb(255 255 255 / 0.14);
+  --scrollbar-hover: rgb(255 255 255 / 0.26);
+
+  --proj-violet: #a78bfa;
+  --proj-amber: #fbbf24;
+  --proj-sky: #38bdf8;
+  --proj-rose: #fb7185;
+  --proj-emerald: #34d399;
+  --proj-slate: #94a3b8;
+
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 2px 10px rgb(0 0 0 / 0.2);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'Cascadia Code', Consolas, ui-monospace, monospace;
+
+  --color-chrome: var(--chrome);
+  --color-surface: var(--surface);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-card: var(--card);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent-soft: var(--accent-soft);
+  --color-secondary: var(--secondary);
+  --color-secondary-hover: var(--secondary-hover);
+  --color-destructive: var(--destructive);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-info: var(--info);
+  --color-kbd: var(--kbd);
+  --color-proj-violet: var(--proj-violet);
+  --color-proj-amber: var(--proj-amber);
+  --color-proj-sky: var(--proj-sky);
+  --color-proj-rose: var(--proj-rose);
+  --color-proj-emerald: var(--proj-emerald);
+  --color-proj-slate: var(--proj-slate);
+  --shadow-card: var(--card-shadow);
+
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 6px);
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+}
+
+/* -------------------------------------------------------------------- base */
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--chrome);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    font-feature-settings: 'cv11', 'ss01', 'ss03';
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+    user-select: none;
+    cursor: default;
+  }
+  input,
+  textarea,
+  [contenteditable='true'],
+  .selectable,
+  .selectable * {
+    user-select: text;
+    cursor: auto;
+  }
+  .selectable button,
+  .selectable button * {
+    user-select: none;
+    cursor: default;
+  }
+  button {
+    cursor: default;
+  }
+  ::selection {
+    background: rgb(91 91 214 / 0.25);
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar);
+    border-radius: 10px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-hover);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+.font-mono,
+code,
+pre,
+kbd {
+  font-variant-ligatures: none;
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Keep title bar content clear of the native window controls overlay. */
+.titlebar {
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);
+}
+
+/* Settings search matches (CSS Custom Highlight API). */
+::highlight(settings-search) {
+  background-color: rgb(250 204 21 / 0.45);
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

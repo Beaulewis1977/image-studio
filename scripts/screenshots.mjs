@@ -1,0 +1,196 @@
+/* global window, document */
+// Screenshots for the docs, in fixtures mode only (sample data, the fake
+// OpenAI server, fake names and paths). Adapted from Claude Session
+// Dashboard's screenshot script (MIT, Copyright (c) 2026 Beau Lewis).
+//
+// Usage: npm run screenshots   (builds first; writes docs/screenshots/*.png)
+//
+// The "no real data" check: before every capture, the page's whole HTML is
+// searched for this PC's user name, home folder and checkout path (in any
+// slash form) and for anything that looks like a real OpenAI key. If any is
+// found, the script stops and nothing more is saved.
+//
+// Each run uses its own temp fixtures folder (STUDIO_FIXTURES_DIR), removed
+// at the end, so it never touches .fixtures-data or the real app data.
+
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { homedir, tmpdir, userInfo } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { _electron as electron } from 'playwright'
+import electronPath from 'electron'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const out = join(root, 'docs', 'screenshots')
+mkdirSync(out, { recursive: true })
+
+const user = userInfo().username
+const forms = (p) => [p, p.replace(/\\/g, '/'), p.replace(/\\/g, '\\\\')]
+const forbidden = [...forms(homedir()), ...forms(root), ...(user.length >= 3 ? [user] : [])].map(
+  (s) => s.toLowerCase()
+)
+const realKey = /\bsk-(?!fake-)[A-Za-z0-9_-]{12,}/
+
+async function assertNoRealData(win, name) {
+  const html = (await win.evaluate(() => document.documentElement.outerHTML)).toLowerCase()
+  const hit = forbidden.find((f) => html.includes(f))
+  if (hit)
+    throw new Error(
+      `Screenshot “${name}” would show real data (${hit === user.toLowerCase() ? 'the user name' : 'a real path'}). Nothing saved.`
+    )
+  if (realKey.test(html))
+    throw new Error(`Screenshot “${name}” would show something like a real API key. Nothing saved.`)
+}
+
+async function launch(opts = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-shots-'))
+  const app = await electron.launch({
+    executablePath: electronPath,
+    args: [root, '--fixtures'],
+    env: {
+      ...process.env,
+      STUDIO_FIXTURES: '1',
+      STUDIO_FIXTURES_DIR: dir,
+      ...(opts.empty ? { STUDIO_FIXTURES_EMPTY: '1' } : {})
+    }
+  })
+  const win = await app.firstWindow()
+  const problems = []
+  win.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
+  win.on('console', (m) => {
+    if (m.type() === 'error') problems.push(`console: ${m.text()}`)
+  })
+  // Size the real window (viewport emulation breaks reloads in Electron).
+  await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0]
+    w.unmaximize()
+    w.setContentSize(1440, 900)
+    w.center()
+  })
+  await win.waitForSelector('[data-loaded]', { timeout: 30_000 })
+  await win.waitForTimeout(600)
+  const close = async () => {
+    await app.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+  return { app, win, problems, close }
+}
+
+const shot = async (win, name, { keepMouse = false } = {}) => {
+  // Out of the way, so no hover highlight shows (unless the shot is of a menu under it).
+  if (!keepMouse) await win.mouse.move(1435, 600)
+  await win.waitForTimeout(350)
+  await assertNoRealData(win, name)
+  await win.screenshot({ path: join(out, `${name}.png`) })
+  console.log('saved', name)
+}
+
+const setTheme = async (win, theme) => {
+  await win.evaluate((t) => window.studio.updateSettings({ theme: t }), theme)
+  await win.reload()
+  await win.waitForSelector('[data-loaded]')
+  await win.waitForTimeout(500)
+}
+
+const go = async (win, view) => {
+  await win.evaluate(async (v) => {
+    // The renderer's store isn't on window: click the sidebar's item.
+    const names = {
+      home: 'New chat',
+      gallery: 'Gallery',
+      trash: 'Trash',
+      settings: 'Settings',
+      archived: 'Archived'
+    }
+    const btn = [
+      ...document.querySelectorAll('[data-main-sidebar] button, [data-back-to-app]')
+    ].find((b) => b.textContent?.trim().startsWith(names[v] ?? v))
+    btn?.click()
+  }, view)
+  await win.waitForTimeout(400)
+}
+
+const failures = []
+
+// 1. The first-run setup (no key yet).
+{
+  const { win, problems, close } = await launch({ empty: true })
+  try {
+    await setTheme(win, 'dark')
+    await shot(win, 'first-run')
+    await win.locator('[data-key-input="api"]').fill('sk-fake-ok-screenshot0000000000')
+    await win.locator('[data-key-form="api"] button[type="submit"]').click()
+    await win.waitForSelector('[data-setup-step="3"]:not([data-done])')
+    await win.waitForTimeout(900)
+    await shot(win, 'first-run-connected')
+  } finally {
+    failures.push(...problems)
+    await close()
+  }
+}
+
+// 2. The app with sample data.
+{
+  const { win, problems, close } = await launch()
+  try {
+    for (const theme of ['dark', 'light']) {
+      await setTheme(win, theme)
+      const suffix = theme === 'dark' ? '' : '-light'
+      await go(win, 'home')
+      // Open a project's chats in the sidebar.
+      const expand = win.locator('[aria-label="Expand Brand kit"]')
+      if (await expand.count()) await expand.click()
+      await shot(win, `home${suffix}`)
+
+      await go(win, 'settings')
+      await win.evaluate(() => document.querySelector('[data-menu-item="generation"]')?.click())
+      await win.waitForTimeout(900)
+      await shot(win, `settings-generation${suffix}`)
+
+      await go(win, 'trash')
+      await shot(win, `trash${suffix}`)
+    }
+
+    await setTheme(win, 'dark')
+    await go(win, 'settings')
+    await win.evaluate(() => document.querySelector('[data-menu-item="account"]')?.click())
+    await win.waitForTimeout(900)
+    await shot(win, 'settings-account')
+
+    await win.locator('[data-model-select="image"]').first().click()
+    await win.waitForTimeout(400)
+    await shot(win, 'model-picker', { keepMouse: true })
+    await win.keyboard.press('Escape')
+
+    await win.locator('[data-settings-search]').first().fill('transparent')
+    await win.waitForTimeout(500)
+    await shot(win, 'settings-search')
+    await win.locator('[data-settings-search]').first().fill('')
+
+    await go(win, 'home')
+    await win.keyboard.press('Control+k')
+    await win.waitForTimeout(300)
+    await win.keyboard.type('set')
+    await shot(win, 'command-palette')
+    await win.keyboard.press('Escape')
+
+    await go(win, 'trash')
+    await win.locator('[data-empty-trash]').click()
+    await win.waitForSelector('[data-delete-preview]')
+    await shot(win, 'trash-empty-confirm')
+    await win.keyboard.press('Escape')
+
+    await win.keyboard.press('?')
+    await win.waitForTimeout(300)
+    await shot(win, 'shortcuts')
+    await win.keyboard.press('Escape')
+  } finally {
+    failures.push(...problems)
+    await close()
+  }
+}
+
+if (failures.length) {
+  console.error(`Page errors while capturing:\n  ${failures.join('\n  ')}`)
+  process.exitCode = 1
+}
