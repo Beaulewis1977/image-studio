@@ -3,10 +3,10 @@
 A Windows desktop app for generating and editing images (and later animated images and video) and for general AI chat, organized like ChatGPT, Claude desktop or the Codex desktop app:
 - **projects** that hold **chat sessions**;
 - every image saved, browsable and reusable;
-- **more than one AI provider**: OpenAI and Google Gemini, each with its own API key, behind one provider interface (see Providers);
+- **more than one AI provider**, each with its own API key, behind one provider interface (see Providers): OpenAI and Google Gemini, then Runway Dev (Runway models plus Kling, Seedance and others), Atlas Cloud (Seedance, Seedream, Kling and many other image/video models), Microsoft Foundry (Microsoft's MAI models), and custom endpoints I add myself;
 - usable from my phone over Tailscale.
 
-Billing goes through my **API keys**: OpenAI first, Gemini from Phase 9. So OpenAI image generation uses my monthly OpenAI API credit, not my ChatGPT plan. Using my ChatGPT and Gemini subscriptions gets researched in Phase 12 and is built only if the providers' terms allow it. API keys stay the main path.
+Billing goes through my **API keys**: OpenAI first, Gemini from Phase 9, the other providers from Phase 10. So OpenAI image generation uses my monthly OpenAI API credit, not my ChatGPT plan. Using my ChatGPT and Gemini subscriptions gets researched in Phase 13 and is built only if the providers' terms allow it. API keys stay the main path.
 
 Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11** · Owner: Beau Lewis
 
@@ -24,10 +24,13 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - Shown masked in the UI.
 3. **Network:** only these, plus the opt-in local phone companion (localhost or my Tailscale tailnet only):
    - `https://api.openai.com`;
-   - from Phase 9, the Gemini API (`https://generativelanguage.googleapis.com`). Check Google's docs for the exact hosts, including where generated videos download from, and add only those to the allow-list.
+   - from Phase 9, the Gemini API (`https://generativelanguage.googleapis.com`). Check Google's docs for the exact hosts, including where generated videos download from, and add only those to the allow-list;
+   - from Phase 10, the API hosts of Runway Dev, Atlas Cloud and my own Microsoft Foundry resource (its address is specific to my Azure account, so I enter it in Settings). Check each provider's docs for the exact hosts;
+   - **custom endpoints** (Phase 10): only hosts I add myself in Settings, HTTPS only, shown in a list I can review and remove. Never `http://` except `localhost` (for a local model server, if I add one);
+   - **result downloads:** generated images and videos are often served from a provider's storage or CDN. The app may download a result only from an HTTPS URL that the provider returned for my own job, and never sends my API key to that URL.
    - No telemetry and no other services.
    - No runtime downloads, except an explicitly approved one-time download such as ffmpeg (see Phase 7).
-   - Official provider CLIs (Phase 12, only if allowed) run as separate programs with their own connections. The app never reads, copies or reuses their sign-in tokens.
+   - Official provider CLIs (Phase 13, only if allowed) run as separate programs with their own connections. The app never reads, copies or reuses their sign-in tokens.
 4. **Spending safety:**
    - Show the estimated cost before anything expensive (high quality, many images, animations, any video).
    - Enforce my budget limits, per provider and overall (see Billing & budget).
@@ -43,7 +46,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - prices, and which products each credit covers.
 
    Design for models and options changing: read the available models from each provider's API where possible.
-9. **PC file access (Phase 11):**
+9. **PC file access (Phase 12):**
    - The AI may only search and read files inside folders I've approved in Settings → File access. It's read-only by default.
    - Every file access is shown in the chat.
    - Before any file content goes to a provider, I see a preview of exactly what will be sent and can cancel.
@@ -69,7 +72,7 @@ My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\clau
   - the **phone companion**: Tailscale wizard, `tailscale serve`, pairing and tokens, the phone web app (PWA) setup, Web Push with minimal payloads, read-only mode, confirm-on-PC;
   - fixtures mode with fake paths and screenshot capture with the "no real username/path" check;
   - test setup: Vitest and Playwright config, temp-folder cleanup, timing fixes;
-  - for Phase 12 only: how it runs `claude -p` in the background, as a pattern.
+  - for Phase 13 only: how it runs `claude -p` in the background, as a pattern.
 - **Before copying, check what that code depends on,** and simplify. Image Studio doesn't need sessions scanning, usage logs, hooks or git links.
 - **In each phase plan, list what you'll reuse from the dashboard and what's new.**
 
@@ -87,13 +90,24 @@ My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\clau
 
 ---
 
-## Providers (interface designed in Phase 2; Gemini added in Phase 9)
+## Providers (interface designed in Phase 2; Gemini added in Phase 9; more providers in Phase 10)
 
-- **One provider interface.** OpenAI is the first implementation. Gemini must plug in later without rewriting chat, sessions, the gallery, billing or the phone companion. No OpenAI-specific types outside the OpenAI provider.
+- **One provider interface.** OpenAI is the first implementation. Gemini and the Phase 10 providers must plug in later without rewriting chat, sessions, the gallery, billing or the phone companion. No OpenAI-specific types outside the OpenAI provider.
+- **Planned providers** (check each one's current docs, models, prices and terms when its phase starts; never invent details):
+  - **OpenAI** (Phase 2): chat, images.
+  - **Google Gemini** (Phase 9): chat, images, Veo video.
+  - **Runway Dev** (Phase 10), Runway's developer API: Runway's own image and video models plus third-party models it offers (e.g. Kling, Seedance). Pay-as-you-go developer credits, separate from any Runway app subscription.
+  - **Atlas Cloud** (Phase 10): one key for hundreds of image, video and chat models (e.g. Seedance, Seedream, Kling, Wan). Its chat is OpenAI-compatible; check whether its image/video calls are too, or need their own adapter.
+  - **Microsoft Foundry** (Phase 10): Microsoft's MAI models (e.g. MAI-Image, and MAI chat models if available) through my own Azure Foundry resource: I enter its endpoint, my deployment names and an API key.
+  - **Custom endpoint** (Phase 10): any **OpenAI-compatible** API that I add with a name, base URL and key (e.g. another aggregator or a local model server). The app reads its models list if it has one, otherwise I add model names myself, and I tick what each model can do (chat, image, video). Prices can't be read automatically, so I enter them, or costs show as "unknown" and the budget guard asks before each run.
+- **Same model, several providers:** a model like Kling or GPT Image may be available from more than one provider at different prices. The model picker groups by provider and shows the price per provider.
+- **Third-party aggregators** (Runway's third-party models, Atlas Cloud, custom endpoints) pass my prompts and images on to another company. Label them in the model picker and in Settings, with a link to their terms and privacy page.
 - **Each provider supplies:**
   - **auth:** its key(s) and a connection test;
   - **models:** read from the provider's API where possible, plus a **capability map** saying what each model can do: chat, streaming, image generation, image edit/mask, reference images, partial previews, video, reasoning effort (and its allowed values), sizes, qualities and formats;
-  - **operations:** chat (streaming), image generate/edit and video (Phase 9). Each one is optional, depending on capability;
+  - **operations:** chat (streaming), image generate/edit and video (Phase 9 on). Each one is optional, depending on capability;
+  - **long-running jobs:** many image and video models work as "submit a job, check until it's done, download the result" instead of one quick reply. The interface supports both styles, with progress, cancel where the provider allows it, and resuming the check after an app restart (so a paid job is never lost or paid twice);
+  - **pricing units:** costs may be per token, per image, per second of video, per megapixel or in a provider's own credits. The price table supports all of these, converting credits to dollars with a rate I can edit;
   - **conversation state:** its own way to continue a conversation (e.g. OpenAI's `previous_response_id`). The app's own local copy of every session must always be complete enough to rebuild the context without the provider, for switching provider or model mid-session, branching, or when the provider's stored state has expired;
   - **usage → cost:** read usage from responses, using its own dated price table;
   - **errors** mapped to the app's common types: safety refusal, rate limit, out of credit/quota, network, model retired.
@@ -113,7 +127,7 @@ Make it feel like generating images in ChatGPT.
   - Stream the text replies.
   - Show partial image previews while generating, if the API supports them.
 - **Direct mode** (a toggle per message or per session). Send my exact prompt to the Images API (or the provider's equivalent) with no rewriting, for full control.
-- **General chat mode (Phase 10).** A text chat with any chat model (GPT or Gemini) with no image tool, so it costs nothing in images unless I switch modes. I can attach images and files to discuss them. Later, it can use the PC file tools (Phase 11).
+- **General chat mode (Phase 11).** A text chat with any chat model (GPT, Gemini, or another provider's) with no image tool, so it costs nothing in images unless I switch modes. I can attach images and files to discuss them. Later, it can use the PC file tools (Phase 12).
 - **Edits:**
   - edit any image in the session or gallery;
   - upload or paste reference images;
@@ -157,7 +171,7 @@ Make it feel like generating images in ChatGPT.
 ## Chat screen
 
 - **Header:** session title (inline rename), project chip, cost so far for this session, and a ⋯ menu.
-- **Messages:** my messages and the assistant's replies with Markdown, plus image cards (and, from Phase 11, file-access cards).
+- **Messages:** my messages and the assistant's replies with Markdown, plus image cards (and, from Phase 12, file-access cards).
 - **Image card actions:** open full size (zoom, pan, compare), edit, mask edit, variations, regenerate, use as reference, favorite, tags, rename, download, copy image, copy prompt, open in folder, show lineage.
 - **Composer:**
   - multiline input;
@@ -165,6 +179,15 @@ Make it feel like generating images in ChatGPT.
   - an options popover (provider and model, size, quality, count, format, background, Chat/Direct/General mode, style preset);
   - an estimated cost shown before sending;
   - Send (`Ctrl+Enter`) and Stop.
+- **Working while the model works** (like Claude's chat):
+  - I can keep typing and sending while a reply is still streaming. New messages wait in a visible **queue** under the composer and are sent in order once the current reply finishes. I can edit or remove a queued message, or choose **"Stop and send now"**.
+  - Slow jobs (big images, video) run in the background as a progress card in the chat. They don't block the chat: I can keep talking, and the result appears in its card when done.
+  - Several sessions can be working at the same time; the sidebar shows which ones are busy or finished.
+  - The cost estimate and budget guard apply to each queued message when it's actually sent.
+- **Nothing gets lost:**
+  - Every message, reply, image and video is saved as it arrives (text while it streams, files as soon as they're downloaded). Chats, images and videos are still there after closing and reopening the app.
+  - If the app closes or crashes mid-reply, the partial reply is kept and marked "interrupted", with a Retry button. Queued messages are kept too, and wait for me to resume them; they're never sent automatically after a restart.
+  - Background jobs that were already paid for resume checking after a restart, and their results are downloaded (never paid twice).
 - **Style presets:** saved prompt snippets and option sets (e.g. "Product photo", "Pixel art", "Brand style"). Global or per project.
 - **Branch from any message**, to explore alternatives without losing the original.
 
@@ -199,6 +222,7 @@ Make it feel like generating images in ChatGPT.
   - Optionally, with an **OpenAI Admin API key**, pull actual spend from the official Costs API (read-only) for accuracy, plus a "Match my balance" correction from the Billing page.
   - There's no official API for the remaining balance, so don't scrape the website.
 - **Gemini (Phase 9):** check how Gemini API billing works at that time (paid tier, any free tier, any Google Cloud credits on my account). Treat Gemini spend as **"billed to card"** unless I set up a Gemini credit in Settings.
+- **Runway Dev, Atlas Cloud, Microsoft Foundry, custom endpoints (Phase 10):** check how each one bills (prepaid credits, card, Azure subscription). Where I've prepaid, I can enter the balance in Settings like the OpenAI credit; otherwise it's **"billed to card"**. Use a provider's official balance or usage API if it has one (read-only), never scrape websites.
 - **Budget guard:**
   - Settings: a monthly budget (per provider and overall), a per-request warning threshold, and a hard stop option.
   - Warn at 75% and 90%. Above the hard limit, block generation unless I confirm.
@@ -220,7 +244,7 @@ Make it feel like generating images in ChatGPT.
   - favorite, rename, tag, download or share images to the phone.
 - **Push notification** when a generation finishes, opt-in. Minimal payload: no prompts or image content in the push; the details load over Tailscale.
 - **Keys never leave the PC.** All API calls are made by the PC.
-- The phone can't approve PC file access or file writes (Phase 11); those are confirmed on the PC.
+- The phone can't approve PC file access or file writes (Phase 12); those are confirmed on the PC.
 - A **setup wizard** in Settings (detect Tailscale, sign-in, phone app QR codes, pairing), like my session dashboard.
 
 ---
@@ -240,6 +264,7 @@ Make it feel like generating images in ChatGPT.
   - When Phase 9 starts, check the current Veo models, options (length, resolution, aspect ratio, audio, image-to-video), prices and retirement dates. Google retires preview models often.
   - Video is expensive. Always show the estimated cost and ask before each run, even under the budget.
   - Videos are generated in the background (show progress), saved to the library and shown in the gallery with their prompt, model, options and cost.
+- **More video models (Phase 10):** Runway Dev (Runway's models, Kling, Seedance and others) and Atlas Cloud (Seedance, Kling, Wan and others), with the same rules as Veo: a cost estimate and a confirmation before each run, background progress, and results saved to the library and gallery.
 - Decide the details when each phase starts (plan first, as always).
 - If OpenAI adds a video API again, research it first (models, prices, whether the monthly API credit covers it) and label anything not covered **"billed to card"**.
 
@@ -257,13 +282,15 @@ Make it feel like generating images in ChatGPT.
   - **Providers & accounts:**
     - **OpenAI:** API key(s), Admin key (optional), test connection, models available;
     - **Google Gemini** (Phase 9): API key(s), test connection, models available;
-    - **Subscriptions** (Phase 12, only if allowed): see Phase 12.
+    - **Runway Dev, Atlas Cloud, Microsoft Foundry** (Phase 10): key(s), endpoint and deployment names where needed (Foundry), test connection, models available, link to each provider's terms;
+    - **Custom endpoints** (Phase 10): add/edit/remove (name, base URL, key, models, what each model can do, prices), with a test connection button;
+    - **Subscriptions** (Phase 13, only if allowed): see Phase 13.
   - **Generation defaults:** provider and model, size, quality, count, format, background, Chat/Direct mode, streaming/partials.
   - **Chat model:** provider and model, reasoning effort if supported, system instructions.
   - **Style presets.**
   - **Billing & budget:** per provider (credit balance, renewal day, budget, price table) and overall (budget, warning thresholds, hard stop).
   - **Library & files:** library folder, file name pattern, metadata export, auto-save.
-  - **File access** (Phase 11): approved folders (add/remove), read-only or "may suggest writes" per folder, the app's output folder for written files, and the file-access log.
+  - **File access** (Phase 12): approved folders (add/remove), read-only or "may suggest writes" per folder, the app's output folder for written files, and the file-access log.
   - **Gallery:** default view and size.
   - **Phone & remote:** the wizard, paired devices, push, read-only mode, confirm on PC.
   - **Video & animation:** says OpenAI video isn't available (shut down); animated-image options in Phase 7; Veo video options in Phase 9.
@@ -285,18 +312,23 @@ Make it feel like generating images in ChatGPT.
 
 ## Testing
 
-- **A fake server per provider** (local mocks: OpenAI now, Gemini from Phase 9) for tests and `npm run dev -- --fixtures`. Sample sessions, images, videos and costs make every screen look real **without spending anything**. Fixtures mode shows fake paths and names only.
+- **A fake server per provider** (local mocks: OpenAI now, Gemini from Phase 9, the Phase 10 providers and a fake OpenAI-compatible custom endpoint from Phase 10, including slow "submit, check, download" jobs) for tests and `npm run dev -- --fixtures`. Sample sessions, images, videos and costs make every screen look real **without spending anything**. Fixtures mode shows fake paths and names only.
 - **Unit tests** for:
   - cost math, budget guard (per provider and overall), credit period math (month boundaries, proration, time zones);
   - **provider contract tests**: every provider passes the same tests against its fake server;
   - rebuilding a conversation from the local copy alone (no provider-side state);
+  - long-running jobs: progress, cancel, resuming after an app restart, never paying twice;
+  - the message queue: order kept, edit/remove, "Stop and send now", budget check at send time, queue kept (not auto-sent) after a restart;
+  - a crash mid-stream keeps the partial reply as "interrupted";
+  - cost math for every pricing unit (tokens, images, seconds, megapixels, credits) and "unknown price" handling;
+  - result downloads only from URLs the provider returned, without the API key;
   - file naming and never-overwrite;
   - the Trash;
   - lineage;
   - key storage (no plain text);
   - the network allow-list;
   - phone pairing and auth;
-  - the file-access guard (Phase 11): outside folders, `..`, symlinks/junctions, credential files, writes only to the output folder after confirmation, and the preview matching exactly what's sent.
+  - the file-access guard (Phase 12): outside folders, `..`, symlinks/junctions, credential files, writes only to the output folder after confirmation, and the preview matching exactly what's sent.
 - **Playwright** browser tests for the chat, gallery, settings and phone screens. They clean up their own temp folders.
 - Screenshots for docs: fixtures mode only, never real data.
 
@@ -311,9 +343,11 @@ Make it feel like generating images in ChatGPT.
    - fake API server and fixtures mode;
    - Settings page framework.
 2. **Chat sessions & image generation:**
-   - the **provider interface** (see Providers), with OpenAI as the first provider. A test-only fake second provider proves that sessions, chat and images don't depend on OpenAI-specific code;
+   - the **provider interface** (see Providers), with OpenAI as the first provider. A test-only fake second provider proves that sessions, chat and images don't depend on OpenAI-specific code. The interface (types only, not the providers themselves) already covers long-running "submit, check, download" jobs, every pricing unit, custom endpoints and user-entered hosts, so Phases 9–10 don't need a redesign;
    - sessions (create, rename, pin, archive, branch, search);
    - Chat mode via the Responses API image tool with streaming;
+   - sending while the model works: the message queue, "Stop and send now", background progress cards, several sessions busy at once (see Chat screen);
+   - saving as it streams, "interrupted" replies with Retry, queued messages kept after a restart;
    - Direct mode;
    - image cards, auto-save to the library, costs per message and session (stored per provider).
 3. **Edits & references:** reference images (attach, paste, drag), edit an existing image, mask editor, variations, transparent backgrounds, lineage.
@@ -334,13 +368,19 @@ Make it feel like generating images in ChatGPT.
    - Gemini chat models in Chat mode, and Gemini image models for generation and edits;
    - **Veo video** (text-to-video and image-to-video) with cost preview and confirmation, background progress, saved to the library and gallery;
    - fake Gemini server, Gemini price table, per-provider credit and budget, network allow-list update.
-10. **General chat mode (release 1.2):** text chat with GPT and Gemini models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
-11. **PC file access tools (release 1.3):**
+10. **More providers & custom endpoints (release 1.2):**
+    - **Runway Dev**, **Atlas Cloud** and **Microsoft Foundry (MAI)** providers: keys, models, capability maps, price tables, fake servers, allow-list hosts;
+    - their image and video models (e.g. Kling, Seedance, Seedream, MAI-Image), using the long-running job support;
+    - **custom OpenAI-compatible endpoints** added in Settings;
+    - the model picker grouped by provider, with prices per provider and third-party labels.
+    - Research each provider's current API, models, prices and terms first, and put the findings with links in the plan. If a provider needs many models, start with a short list I pick from and add the rest later.
+11. **General chat mode (release 1.3):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
+12. **PC file access tools (release 1.4):**
     - Settings → File access (approved folders, read-only by default, the output folder for writes);
     - AI tools to search files and read files (text first; images and PDFs if the provider supports them), through each provider's tool/function calling;
     - a card in the chat for every file access, a preview of exactly what will be sent with Cancel, writes only to the output folder after my confirmation, and a full access log;
     - follows hard rule 9.
-12. **Subscriptions (research first; build only if allowed; release 1.4):** Research, write up the findings and the terms with links, and wait for my OK before building anything. Starting points (found 2026-11-17, re-check all of them):
+13. **Subscriptions (research first; build only if allowed; release 1.5):** Research, write up the findings and the terms with links, and wait for my OK before building anything. Starting points (found 2026-11-17, re-check all of them):
     - **OpenAI "Sign in with ChatGPT" with plan usage** (launched September 29, 2026). An official sign-in that lets apps use a Plus/Pro plan's included usage for Responses API requests. It's self-serve for open-source apps and needs approval for others. I set a per-app weekly cap in ChatGPT settings. Check: whether a private personal desktop app qualifies, which models and tools count (does the image tool?), and the developer terms.
     - **Codex CLI:** `codex exec` runs without a UI and reuses its saved ChatGPT sign-in. It's a coding agent, so check whether driving it from this app is allowed and whether it can do anything useful here (e.g. images).
     - **Gemini CLI:** Google's terms say third-party software must not use Gemini CLI's subscription sign-in to reach Google's services, and Google recommends an API key for third-party tools. Treat a Gemini subscription path as not allowed unless Google's terms clearly allow this use.
