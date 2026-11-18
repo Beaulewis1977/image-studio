@@ -6,24 +6,23 @@ import {
   ArrowRight,
   Check,
   FolderOpen,
-  ImagePlus,
   Images,
   KeyRound,
   PlugZap,
   SlidersHorizontal
 } from 'lucide-react'
 import { formatRelative, formatUsd } from '@shared/format'
-import { chatCapsFor, imageCapsFor } from '@shared/openai/models'
-import { coerceChat, coerceGeneration } from '@shared/openai/options'
+import { coerceEffort, coerceImageOptions } from '@shared/options'
+import type { Draft } from '@shared/chat'
 import type { ReactNode } from 'react'
 import { api, errorMessage } from '@/lib/api'
-import { openSession, useApp } from '@/lib/store'
+import { openSession, reloadLists, useApp } from '@/lib/store'
+import { imageCapsOf, modelInfo } from '@/lib/models'
 import { applySettingsPatch, openSettingsTarget } from '@/lib/settings-actions'
-import { cn, MOD } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Kbd } from '@/components/ui/kbd'
-import { ModelSelect } from '@/components/models/ModelSelect'
+import { ModelPicker } from '@/components/models/ModelPicker'
+import { Composer } from '@/components/chat/Composer'
 import { KeyField } from '@/components/settings/Account'
 import { testConnection } from '@/lib/account'
 import { StudioMark } from '@/components/brand'
@@ -92,7 +91,7 @@ function Setup() {
       await applySettingsPatch({ onboarded: true })
       if (connected)
         toast.success('You’re set up', {
-          description: 'Chat and image generation arrive in Phase 2.'
+          description: 'Describe an image to start your first chat.'
         })
     } catch (e) {
       toast.error('Couldn’t save', { description: errorMessage(e) })
@@ -168,31 +167,41 @@ function Setup() {
           <div className="space-y-3">
             <label className="flex items-center justify-between gap-4">
               <span className="text-[13px]">Image model</span>
-              <ModelSelect
-                kind="image"
+              <ModelPicker
+                kinds={['image']}
                 ariaLabel="Image model"
-                value={settings.generation.imageModel}
-                catalog={catalog}
-                onChange={(id) =>
+                value={{ image: settings.generation.imageModel }}
+                align="end"
+                className="w-[260px]"
+                onPick={(_k, ref) =>
                   void applySettingsPatch({
-                    generation: coerceGeneration(
-                      { ...settings.generation, imageModel: id },
-                      imageCapsFor(id)
-                    ).value
+                    generation: {
+                      ...settings.generation,
+                      ...coerceImageOptions(settings.generation, imageCapsOf(catalog, ref)).value,
+                      imageModel: ref
+                    }
                   })
                 }
               />
             </label>
             <label className="flex items-center justify-between gap-4">
               <span className="text-[13px]">Chat model</span>
-              <ModelSelect
-                kind="chat"
+              <ModelPicker
+                kinds={['chat']}
                 ariaLabel="Chat model"
-                value={settings.chat.model}
-                catalog={catalog}
-                onChange={(id) =>
+                value={{ chat: settings.chat.model }}
+                align="end"
+                className="w-[260px]"
+                onPick={(_k, ref) =>
                   void applySettingsPatch({
-                    chat: coerceChat({ ...settings.chat, model: id }, chatCapsFor(id)).value
+                    chat: {
+                      ...settings.chat,
+                      model: ref,
+                      reasoningEffort: coerceEffort(
+                        settings.chat.reasoningEffort,
+                        modelInfo(catalog, ref)?.chat
+                      ).value
+                    }
                   })
                 }
               />
@@ -237,59 +246,33 @@ function Setup() {
 }
 
 function Start() {
-  const settings = useApp((s) => s.settings)
   const sessions = useApp((s) => s.sessions)
-  const catalog = useApp((s) => s.models.catalog)
   const keys = useApp((s) => s.keys)
   const set = useApp((s) => s.set)
   const recent = [...sessions]
     .filter((s) => !s.archived)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 4)
-  const imageLabel =
-    catalog?.image.find((m) => m.id === settings.generation.imageModel)?.label ??
-    imageCapsFor(settings.generation.imageModel).label
-  const chatLabel =
-    catalog?.chat.find((m) => m.id === settings.chat.model)?.label ??
-    chatCapsFor(settings.chat.model).label
+  // The chat is made when you send (so an empty one is never left behind).
+  const send = async (draft: Draft): Promise<void> => {
+    const s = await api.createSession(null)
+    try {
+      await api.send(s.id, draft)
+    } finally {
+      await reloadLists()
+      openSession(s.id)
+    }
+  }
   return (
     <div className="mx-auto flex w-full max-w-[720px] flex-col px-8 pt-[12vh] pb-12" data-home>
       <h1 className="text-center text-[26px] font-semibold tracking-[-0.02em]">
         What will you create?
       </h1>
       <p className="mt-2 text-center text-[13px] text-muted-foreground">
-        Describe an image, or attach one to edit. Follow-ups like “make the sky darker” edit the
-        right image.
+        Describe an image. Follow-ups like “make the sky darker” edit the right image.
       </p>
-      <div
-        className="mt-8 rounded-2xl border border-border bg-card p-3 shadow-card"
-        data-composer-preview
-      >
-        <div className="min-h-[72px] px-2 py-1.5 text-[14px] text-subtle-foreground">
-          A cozy reading nook by a rainy window, warm lamp light…
-        </div>
-        <div className="flex items-center gap-2 border-t border-border pt-2.5">
-          <Button size="icon-sm" variant="ghost" disabled aria-label="Attach images">
-            <ImagePlus />
-          </Button>
-          <Badge variant="muted" title="Image model">
-            {imageLabel}
-          </Badge>
-          {settings.generation.mode === 'chat' && (
-            <Badge variant="muted" title="Chat model">
-              {chatLabel}
-            </Badge>
-          )}
-          <Badge variant="muted">
-            {settings.generation.mode === 'chat' ? 'Chat mode' : 'Direct mode'}
-          </Badge>
-          <span className="ml-auto text-2xs text-subtle-foreground">
-            Generation arrives in Phase 2
-          </span>
-          <Button size="sm" variant="primary" disabled>
-            Send <Kbd className="border-white/30 bg-transparent text-white/80">{MOD}↵</Kbd>
-          </Button>
-        </div>
+      <div className="mt-8">
+        <Composer sessionId={null} busy={false} onSend={send} autoFocus />
       </div>
       {!keys?.api && (
         <div className="mt-4 text-center text-xs text-warning">

@@ -3,9 +3,9 @@
 // (checked against https://developers.openai.com/api/reference on
 // 2026-11-17) and never costs anything.
 //
-// Phase 1: GET /v1/models, and every error the app must handle. Later phases
-// add /v1/responses (SSE), /v1/images/generations, /v1/images/edits and
-// /v1/organization/costs here.
+// GET /v1/models, every error the app must handle, and (Phase 2) the
+// Responses API with streaming and background mode, and the Images API
+// (responses.ts). /v1/organization/costs arrives in Phase 5.
 //
 // Choosing what happens (first match wins):
 //   1. an `x-fake-scenario: <name>` request header (tests);
@@ -16,8 +16,9 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { ApiModel } from '../../src/shared/openai/models'
+import type { ApiModel } from '../../src/main/providers/openai/catalog'
 import { FAKE_MODELS } from './models'
+import { handleImages, handleResponses, newResponsesState, type ResponsesState } from './responses'
 
 export const SCENARIOS = [
   'ok',
@@ -32,7 +33,13 @@ export const SCENARIOS = [
   'redirect',
   'slow',
   'drop',
-  'empty'
+  'empty',
+  'slowdown',
+  'drop_mid',
+  'moderation_image',
+  'tool26',
+  'slow_job',
+  'fail_stream'
 ] as const
 export type Scenario = (typeof SCENARIOS)[number]
 
@@ -49,6 +56,8 @@ export interface FakeOpenAI {
   /** e.g. http://127.0.0.1:52344/v1 */
   base: string
   calls: RecordedCall[]
+  /** Responses kept (background mode) and the request bodies the app sent. */
+  responses: ResponsesState
   setScenario(s: Scenario): void
   close(): Promise<void>
 }
@@ -191,6 +200,14 @@ function errorFor(s: Scenario, res: ServerResponse): boolean {
     case 'drop':
       res.socket?.destroy()
       return true
+    case 'slowdown':
+      sendJson(
+        res,
+        429,
+        apiError('Please slow down your request rate.', 'rate_limit_error', 'slow_down'),
+        { 'retry-after': '2' }
+      )
+      return true
     default:
       return false
   }
@@ -213,6 +230,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
   let current: Scenario = opts.scenario ?? 'ok'
   const calls: RecordedCall[] = []
   const models = opts.models ?? FAKE_MODELS
+  const responses = newResponsesState()
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -224,9 +242,26 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
       authorized,
       at: Date.now()
     })
-    // Drain any request body.
-    req.resume()
-    const go = (): void => {
+    // The request body (JSON), capped.
+    const chunks: Buffer[] = []
+    let size = 0
+    let tooBig = false
+    req.on('data', (c: Buffer) => {
+      size += c.length
+      if (size > 600 * 1024 * 1024) tooBig = true
+      else chunks.push(c)
+    })
+    const bodyReady = new Promise<Record<string, unknown> | null>((resolve) =>
+      req.on('end', () => {
+        if (tooBig || !chunks.length) return resolve(null)
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>)
+        } catch {
+          resolve(null)
+        }
+      })
+    )
+    const go = async (): Promise<void> => {
       if (!authorized) {
         sendJson(
           res,
@@ -240,6 +275,9 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
         sendJson(res, 200, { object: 'list', data: scenario === 'empty' ? [] : models })
         return
       }
+      const body = await bodyReady
+      if (await handleResponses(responses, req, res, url, body, scenario)) return
+      if (await handleImages(responses, req, res, url, body)) return
       const m = /^\/v1\/models\/([^/]+)$/.exec(url.pathname)
       if (req.method === 'GET' && m) {
         const found = models.find((x) => x.id === decodeURIComponent(m[1]))
@@ -262,8 +300,15 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
         )
       )
     }
-    if (scenario === 'slow') setTimeout(go, opts.slowMs ?? 3000)
-    else go()
+    const run = (): void => {
+      go().catch(() => {
+        if (!res.headersSent)
+          sendJson(res, 500, apiError('Fake server error', 'server_error', null))
+        else res.end()
+      })
+    }
+    if (scenario === 'slow') setTimeout(run, opts.slowMs ?? 3000)
+    else run()
   })
 
   await new Promise<void>((resolve, reject) => {
@@ -274,6 +319,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
   return {
     base: `http://127.0.0.1:${port}/v1`,
     calls,
+    responses,
     setScenario: (s) => {
       current = s
     },

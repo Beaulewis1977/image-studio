@@ -1,4 +1,4 @@
-// What each OpenAI model can do, for the model pickers.
+// What each OpenAI model can do (the OpenAI provider's capability map).
 //
 // GET /v1/models only lists model ids (with `created`, `owned_by` and a
 // `shutdown_date`): it says nothing about capabilities. So the app keeps this
@@ -6,44 +6,41 @@
 // both listed for the key AND known here (or recognisably part of a known
 // family, offered with a "not fully known" note).
 //
-// Checked against OpenAI's docs on 2026-11-17:
+// Checked against OpenAI's docs on 2026-11-18:
 //   https://developers.openai.com/api/docs/models/all
 //   https://developers.openai.com/api/docs/guides/image-generation
+//   https://developers.openai.com/api/docs/guides/tools-image-generation
 //   https://developers.openai.com/api/reference/resources/images/methods/generate
+//   https://developers.openai.com/api/reference/resources/images/methods/edit
+//   https://developers.openai.com/api/reference/resources/responses/methods/create
 //   https://developers.openai.com/api/docs/guides/reasoning
 //   https://developers.openai.com/api/docs/deprecations
+// Where the docs disagree (2026-11-18), the entry says so in `unconfirmed`:
+//  - GPT-Image 2.6 in the Responses image tool: the reference lists it (and
+//    makes it the default); the tool guide lists only up to 2.5. The app tries
+//    2.6 and falls back to 2.5 Sunburst if the API refuses it (see
+//    tool-fallback.ts), re-checking at most weekly.
+//  - GIF, SVG and complexity on 2.5: the guide names only 2.6 for them.
+//  - SVG on edits: the guide says generations only; the edit reference lists it.
 // Update it when OpenAI adds or changes models.
 
-import type {
-  ImageBackground,
-  ImageComplexity,
-  ImageFormat,
-  ImageQuality,
-  ReasoningEffort
-} from '../types'
+import type { ImageBackground, ImageFormat, ImageQuality, ReasoningEffort } from '@shared/types'
+import type { CustomSizeRules } from '@shared/providers/types'
 
-export const CAPABILITIES_CHECKED = '2026-11-17'
+export type { CustomSizeRules }
+export type ImageComplexity = 'low' | 'medium' | 'high'
+
+export const CAPABILITIES_CHECKED = '2026-11-18'
 export const CAPABILITIES_SOURCES = [
   'https://developers.openai.com/api/docs/models/all',
   'https://developers.openai.com/api/docs/guides/image-generation',
+  'https://developers.openai.com/api/docs/guides/tools-image-generation',
   'https://developers.openai.com/api/docs/guides/reasoning',
   'https://developers.openai.com/api/docs/deprecations'
 ]
 
 /** The sizes every GPT Image model takes. */
 export const STANDARD_SIZES = ['1024x1024', '1536x1024', '1024x1536'] as const
-
-/** Limits for custom `WIDTHxHEIGHT` sizes (GPT-Image 2.5 / 2.6 Sunburst and Flare). */
-export interface CustomSizeRules {
-  multipleOf: number
-  maxEdge: number
-  minPixels: number
-  maxPixels: number
-  /** Long edge / short edge. */
-  maxAspect: number
-  /** Sizes above this many pixels are marked experimental. */
-  experimentalAbovePixels?: number
-}
 
 export interface ImageCapabilities {
   family: string
@@ -68,6 +65,15 @@ export interface ImageCapabilities {
   markup: boolean
   /** Formats that may need extra access on the account (preview). */
   previewFormats?: ImageFormat[]
+  /** Formats only for new images (no edits). */
+  generateOnlyFormats?: ImageFormat[]
+  /** Details the docs don't confirm for this model. */
+  unconfirmed?: string[]
+  /**
+   * Usable in the Responses API image tool. 'unconfirmed': the docs disagree,
+   * so the app tries it and falls back when refused.
+   */
+  inTool: boolean | 'unconfirmed'
   /** Planned shutdown (also read from /v1/models when it says so). */
   shutdownDate?: string
   recommended?: boolean
@@ -86,13 +92,15 @@ const NEW_GEN: Omit<ImageCapabilities, 'family' | 'label' | 'blurb'> = {
   customSize: SUNBURST_FLARE_SIZE,
   formats: ['png', 'webp', 'jpeg', 'gif', 'svg'],
   previewFormats: ['gif', 'svg'],
+  generateOnlyFormats: ['svg'],
   backgrounds: ['auto', 'opaque', 'transparent'],
   complexity: ['low', 'medium', 'high'],
   maxCount: 10,
   maxPartialImages: 3,
   maxInputImages: 16,
   mask: true,
-  markup: true
+  markup: true,
+  inTool: true
 }
 
 const OLD_GEN: Omit<ImageCapabilities, 'family' | 'label' | 'blurb'> = {
@@ -103,7 +111,8 @@ const OLD_GEN: Omit<ImageCapabilities, 'family' | 'label' | 'blurb'> = {
   maxPartialImages: 3,
   maxInputImages: 16,
   mask: true,
-  markup: false
+  markup: false,
+  inTool: true
 }
 
 /** Image model families, most preferred first. A dated snapshot (`…-2026-09-08`) belongs to its family. */
@@ -113,27 +122,31 @@ export const IMAGE_FAMILIES: ImageCapabilities[] = [
     family: 'gpt-image-2.6-sunburst',
     label: 'GPT-Image 2.6 Sunburst',
     blurb: 'Best quality, for detailed work',
-    recommended: true
+    recommended: true,
+    inTool: 'unconfirmed'
   },
   {
     ...NEW_GEN,
     family: 'gpt-image-2.6-flare',
     label: 'GPT-Image 2.6 Flare',
-    blurb: 'Fast, for quick iterations'
+    blurb: 'Fast, for quick iterations',
+    inTool: 'unconfirmed'
   },
   {
     ...NEW_GEN,
     customSize: { ...SUNBURST_FLARE_SIZE, experimentalAbovePixels: 2560 * 1440 },
     family: 'gpt-image-2.5-sunburst',
     label: 'GPT-Image 2.5 Sunburst',
-    blurb: 'Previous generation, detailed'
+    blurb: 'Previous generation, detailed',
+    unconfirmed: ['GIF output', 'SVG output', 'complexity']
   },
   {
     ...NEW_GEN,
     customSize: { ...SUNBURST_FLARE_SIZE, experimentalAbovePixels: 2560 * 1440 },
     family: 'gpt-image-2.5-flare',
     label: 'GPT-Image 2.5 Flare',
-    blurb: 'Previous generation, fast'
+    blurb: 'Previous generation, fast',
+    unconfirmed: ['GIF output', 'SVG output', 'complexity']
   },
   {
     ...OLD_GEN,
@@ -292,7 +305,8 @@ export const CHAT_FAMILIES: ChatCapabilities[] = [
     blurb: 'Deprecated',
     efforts: ['minimal', 'low', 'medium', 'high'],
     defaultEffort: 'medium',
-    imageTool: true,
+    // Not in the image tool guide's list of supported models (2026-11-18).
+    imageTool: false,
     shutdownDate: '2026-12-11',
     effortsUnconfirmed: true
   },
@@ -302,7 +316,8 @@ export const CHAT_FAMILIES: ChatCapabilities[] = [
     blurb: 'Deprecated',
     efforts: ['minimal', 'low', 'medium', 'high'],
     defaultEffort: 'medium',
-    imageTool: true,
+    // Not in the image tool guide's list of supported models (2026-11-18).
+    imageTool: false,
     shutdownDate: '2026-12-11',
     effortsUnconfirmed: true
   }
@@ -357,37 +372,4 @@ export function fallbackChatCapabilities(id: string): ChatCapabilities {
     imageTool: true,
     effortsUnconfirmed: true
   }
-}
-
-// ─── Custom sizes ────────────────────────────────────────────────────────
-
-export function parseSize(size: string): { width: number; height: number } | null {
-  const m = /^(\d{2,5})x(\d{2,5})$/.exec(size.trim())
-  if (!m) return null
-  return { width: Number(m[1]), height: Number(m[2]) }
-}
-
-/** Why a size isn't allowed for a model, or null when it is. */
-export function sizeProblem(size: string, caps: ImageCapabilities): string | null {
-  if (size === 'auto' || (STANDARD_SIZES as readonly string[]).includes(size)) return null
-  const rules = caps.customSize
-  if (!rules) return `${caps.label} only takes the standard sizes (${STANDARD_SIZES.join(', ')}).`
-  const s = parseSize(size)
-  if (!s) return 'Write the size as WIDTHxHEIGHT, e.g. 1536x864.'
-  const { width: w, height: h } = s
-  if (w % rules.multipleOf || h % rules.multipleOf)
-    return `Width and height must be multiples of ${rules.multipleOf}.`
-  if (Math.max(w, h) > rules.maxEdge) return `Neither edge may be over ${rules.maxEdge} px.`
-  if (Math.max(w, h) / Math.min(w, h) > rules.maxAspect)
-    return `The aspect ratio must be between 1:${rules.maxAspect} and ${rules.maxAspect}:1.`
-  const px = w * h
-  if (px < rules.minPixels || px > rules.maxPixels)
-    return `The total must be between ${rules.minPixels.toLocaleString('en-US')} and ${rules.maxPixels.toLocaleString('en-US')} pixels.`
-  return null
-}
-
-export function sizeIsExperimental(size: string, caps: ImageCapabilities): boolean {
-  const s = parseSize(size)
-  const limit = caps.customSize?.experimentalAbovePixels
-  return !!s && !!limit && s.width * s.height > limit
 }

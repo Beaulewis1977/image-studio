@@ -1,0 +1,63 @@
+// Checking what the window sends for chats (every value from the renderer is
+// checked before it's used).
+
+import { z } from 'zod'
+import type { Draft, SendOptions } from '@shared/chat'
+import type { ModelRef } from '@shared/providers/types'
+import { modelRef } from '@shared/settings-schema'
+
+const word = z.string().regex(/^[a-z0-9][a-z0-9_:-]{0,30}$/)
+const size = z.string().regex(/^(auto|\d{2,5}x\d{2,5}|\d{1,2}:\d{1,2})$/)
+const optionValue = z.union([z.string().max(200), z.number().finite(), z.boolean()])
+
+const imageOptions = z.object({
+  size,
+  quality: word,
+  count: z.number().int().min(1).max(10),
+  format: word,
+  background: word,
+  partialImages: z.number().int().min(0).max(3),
+  extras: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,40}$/), optionValue)
+})
+
+const sendOptions = z.object({
+  mode: z.enum(['chat', 'direct']),
+  chatModel: modelRef,
+  imageModel: modelRef,
+  videoModel: modelRef.nullable(),
+  image: imageOptions,
+  reasoningEffort: z.union([z.literal('default'), word]),
+  stream: z.boolean()
+})
+
+const draft = sendOptions.extend({ text: z.string().max(100_000) })
+
+export function checkDraft(v: unknown): Draft {
+  const r = draft.safeParse(v)
+  if (!r.success) throw new Error(`Invalid message: ${r.error.issues[0]?.path.join('.') ?? ''}`)
+  return r.data as Draft
+}
+
+export function checkOverrides(v: unknown): Partial<SendOptions> {
+  const r = sendOptions.partial().safeParse(v)
+  if (!r.success) throw new Error('Invalid options')
+  return r.data as Partial<SendOptions>
+}
+
+export function checkRef(v: unknown): ModelRef {
+  const r = modelRef.safeParse(v)
+  if (!r.success) throw new Error('Invalid model')
+  return r.data
+}
+
+export function checkId(v: unknown, name = 'id'): string {
+  if (typeof v !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(v)) throw new Error(`Invalid ${name}`)
+  return v
+}
+
+/** A reply item key (a provider's call or item id, or the app's own). */
+export function checkKey(v: unknown): string | null {
+  if (v === null) return null
+  if (typeof v !== 'string' || !/^[A-Za-z0-9_#:.-]{1,200}$/.test(v)) throw new Error('Invalid item')
+  return v
+}

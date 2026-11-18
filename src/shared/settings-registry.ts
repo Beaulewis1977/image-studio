@@ -95,9 +95,9 @@ export const SECTIONS: SectionDef[] = [
   {
     id: 'billing',
     title: 'Billing & budget',
-    description: 'Your monthly API credit, spend this period, budget limits and the price table.',
+    description:
+      'When to ask before spending, and a daily cap. Monthly credit and budgets arrive in Phase 5.',
     icon: 'wallet',
-    later: 'Phase 5',
     keywords: ['cost', 'credit', 'budget', 'price']
   },
   {
@@ -240,17 +240,26 @@ export const SETTINGS: SettingDef[] = [
       'shutdown'
     ]
   },
+  {
+    id: 'account.notes',
+    section: 'account',
+    sub: 'account-models',
+    label: 'Model checks',
+    description:
+      'What the app learned while using your models (e.g. GPT-Image 2.6 in the chat image tool).',
+    keywords: ['2.6', 'tool', 'fallback', 'check']
+  },
 
   // Generation defaults
   {
     id: 'generation.image-model',
     section: 'generation',
     sub: 'generation-model',
-    label: 'Image model',
+    label: 'Image and video model',
     description:
-      'Sunburst is the most detailed; Flare is faster. Retiring models show their shutdown date.',
-    keywords: ['gpt-image', 'sunburst', 'flare', 'model'],
-    keys: ['generation.imageModel']
+      'The models the chat uses when it makes something, from any provider you have a key for. Retiring models show their shutdown date.',
+    keywords: ['gpt-image', 'sunburst', 'flare', 'model', 'video', 'create', 'provider'],
+    keys: ['generation.imageModel', 'generation.videoModel']
   },
   {
     id: 'generation.size',
@@ -296,7 +305,7 @@ export const SETTINGS: SettingDef[] = [
     label: 'File format',
     description: 'PNG keeps every detail; JPEG and WebP are smaller.',
     keywords: ['png', 'jpeg', 'jpg', 'webp', 'gif', 'svg', 'compression'],
-    keys: ['generation.format', 'generation.compression']
+    keys: ['generation.format']
   },
   {
     id: 'generation.background',
@@ -308,23 +317,14 @@ export const SETTINGS: SettingDef[] = [
     keys: ['generation.background']
   },
   {
-    id: 'generation.complexity',
+    id: 'generation.extras',
     section: 'generation',
     sub: 'generation-output',
-    label: 'Complexity',
+    label: 'Model options',
     description:
-      'How much the model plans before rendering (GPT-Image 2.5 and 2.6). Lower suits quick edits; no extra fee.',
-    keywords: ['planning', 'detail'],
-    keys: ['generation.complexity']
-  },
-  {
-    id: 'generation.moderation',
-    section: 'generation',
-    sub: 'generation-output',
-    label: 'Moderation',
-    description: 'Auto is OpenAI’s standard filtering; Low is less restrictive.',
-    keywords: ['safety', 'filter', 'content'],
-    keys: ['generation.moderation']
+      'Options only the chosen model has (e.g. compression, moderation and complexity on GPT-Image).',
+    keywords: ['compression', 'moderation', 'safety', 'filter', 'complexity', 'planning', 'style'],
+    keys: ['generation.extras']
   },
   {
     id: 'generation.mode',
@@ -332,7 +332,7 @@ export const SETTINGS: SettingDef[] = [
     sub: 'generation-mode',
     label: 'Mode',
     description:
-      'Chat: a GPT model improves your prompt and keeps the conversation’s context. Direct: your exact prompt goes to the Images API.',
+      'Chat: the chat model improves your prompt and keeps the conversation’s context. Direct: your exact prompt goes to the image model.',
     keywords: ['chat mode', 'direct mode', 'rewrite', 'prompt'],
     keys: ['generation.mode']
   },
@@ -380,6 +380,23 @@ export const SETTINGS: SettingDef[] = [
     section: 'presets',
     label: 'Style presets',
     keywords: ['preset', 'snippet']
+  },
+  {
+    id: 'billing.ask-above',
+    section: 'billing',
+    label: 'Ask before sending above',
+    description:
+      'Every message shows its estimate; the app asks first above this amount, for an unknown price, or for video.',
+    keywords: ['budget', 'limit', 'threshold', 'confirm', 'cost', 'estimate', 'warning'],
+    keys: ['spending.askAboveUsd']
+  },
+  {
+    id: 'billing.daily-cap',
+    section: 'billing',
+    label: 'Daily spending cap',
+    description: 'A hard stop for the day. Off by default.',
+    keywords: ['budget', 'limit', 'hard stop', 'cap', 'day', 'spend'],
+    keys: ['spending.dailyCap']
   },
   {
     id: 'billing.later',
@@ -484,6 +501,15 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['logs', 'appdata', 'data folder', 'debug']
   },
   {
+    id: 'advanced.resumable',
+    section: 'advanced',
+    label: 'Keep replies resumable at the provider',
+    description:
+      'Replies survive the app closing and are never paid for twice; the provider keeps them (OpenAI: at least 30 days).',
+    keywords: ['store', 'background', 'resume', 'privacy', 'retention', 'crash'],
+    keys: ['advanced.resumableChats']
+  },
+  {
     id: 'advanced.capabilities',
     section: 'advanced',
     label: 'Model information',
@@ -501,6 +527,8 @@ export const SETTINGS: SettingDef[] = [
 
 /** AppSettings keys with their own control elsewhere (not on the Settings page). */
 export const SET_ELSEWHERE: Record<string, string> = {
+  schemaVersion: 'The settings file’s version (upgrades keep a backup of the old file)',
+  pickers: 'The model pickers (favorites and recent models)',
   onboarded: 'The first-run setup',
   window: 'The window’s size and place (saved when you move it)'
 }

@@ -14,6 +14,9 @@ files:
   - resources/icon.png
   - package.json
   - '!**/*.map'
+  # The fake second provider (tests and `--fixtures --fake-providers` only) is
+  # its own chunk, and never packed (check-asar.cjs fails the build if it is).
+  - '!out/main/fake-provider-b-*.js'
 afterPack: scripts/check-asar.cjs
 npmRebuild: false
 # The app is in English: only Electron's en-US locale ships.

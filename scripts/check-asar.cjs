@@ -3,7 +3,8 @@
 // electron-builder afterPack hook: the packaged app.asar holds only the built
 // app (out/main, out/preload, out/renderer), its package.json and the icon.
 // Anything else (a log or notes file left in out/, a node_modules folder,
-// source maps) fails the build, before an installer is made. Tested in
+// source maps, the fake second provider's chunk) fails the build, before an
+// installer is made. Tested in
 // tests/check-asar.test.ts.
 
 const { join } = require('node:path')
@@ -17,8 +18,12 @@ function unexpectedEntries(list) {
   const out = []
   for (const raw of list) {
     const p = `/${String(raw).replace(/\\/g, '/').replace(/^\/+/, '')}`
+    // The fake second provider never ships (it's for tests and screenshots only).
+    const fake = /fake-provider-b/i.test(p)
     const allowed =
-      !p.endsWith('.map') && (EXACT.has(p) || TREES.some((t) => p === t || p.startsWith(`${t}/`)))
+      !fake &&
+      !p.endsWith('.map') &&
+      (EXACT.has(p) || TREES.some((t) => p === t || p.startsWith(`${t}/`)))
     if (!allowed) out.push(p)
   }
   return out

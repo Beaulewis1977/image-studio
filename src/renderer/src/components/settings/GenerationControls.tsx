@@ -1,26 +1,25 @@
 // Controls for the generation options, limited to what the chosen model
-// supports: options it doesn't have are disabled, with the reason as their
-// tooltip. Reused by the composer's options popover in Phase 2.
+// supports (its capability map, whatever its provider): options it doesn't
+// have are disabled, with the reason as their tooltip. Used by Settings →
+// Generation defaults and the composer's options popover.
 
 import { useState } from 'react'
 import { Minus, Plus } from 'lucide-react'
 import {
-  STANDARD_SIZES,
+  alphaFormats,
+  canPreview,
+  coerceExtra,
+  extraApplies,
+  optionLabel,
   sizeIsExperimental,
   sizeProblem,
-  type ImageCapabilities
-} from '@shared/openai/capabilities'
-import { ALPHA_FORMATS, canStream, optionLabel } from '@shared/openai/options'
-import type {
-  ImageBackground,
-  ImageComplexity,
-  ImageFormat,
-  ImageModeration,
-  ImageQuality
-} from '@shared/types'
+  type ImageOptionValues
+} from '@shared/options'
+import type { ImageCaps, OptionSpec, OptionValue } from '@shared/providers/types'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
 import { Segmented } from '../ui/segmented'
+import { Switch } from '../ui/checkbox'
 import {
   Select,
   SelectContent,
@@ -31,31 +30,34 @@ import {
   SelectValue
 } from '../ui/select'
 
-const QUALITIES: ImageQuality[] = ['auto', 'low', 'medium', 'high', 'xhigh', 'max']
-const FORMATS: ImageFormat[] = ['png', 'webp', 'jpeg', 'gif', 'svg']
-const BACKGROUNDS: ImageBackground[] = ['auto', 'opaque', 'transparent']
+const QUALITIES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max']
 
 export function QualityControl({
   value,
   caps,
+  label,
   onChange
 }: {
-  value: ImageQuality
-  caps: ImageCapabilities
-  onChange: (q: ImageQuality) => void
+  value: string
+  caps: ImageCaps
+  label: string
+  onChange: (q: string) => void
 }) {
+  if (!caps.qualities.length)
+    return <span className="text-[13px] text-muted-foreground">Not used by {label}</span>
+  const list = [...QUALITIES, ...caps.qualities.filter((q) => !QUALITIES.includes(q))]
   return (
     <Segmented
       ariaLabel="Quality"
       value={value}
       onChange={onChange}
-      options={QUALITIES.map((q) => ({
+      options={list.map((q) => ({
         value: q,
         label: optionLabel(q),
         disabled: !caps.qualities.includes(q),
         title: caps.qualities.includes(q)
           ? undefined
-          : `${caps.label} goes up to ${optionLabel(caps.qualities[caps.qualities.length - 1])}`
+          : `${label} goes up to ${optionLabel(caps.qualities[caps.qualities.length - 1])}`
       }))}
     />
   )
@@ -70,24 +72,39 @@ const SIZE_NAMES: Record<string, string> = {
   '864x1536': 'Tall 9:16 · 864 × 1536',
   '2048x2048': 'Square 2K · 2048 × 2048',
   '2560x1440': 'QHD 16:9 · 2560 × 1440',
-  '3840x2160': '4K 16:9 · 3840 × 2160'
+  '3840x2160': '4K 16:9 · 3840 × 2160',
+  '1:1': 'Square 1:1',
+  '16:9': 'Wide 16:9',
+  '9:16': 'Tall 9:16',
+  '4:3': 'Landscape 4:3',
+  '3:4': 'Portrait 3:4'
 }
-const CUSTOM_PRESETS = ['1536x864', '864x1536', '2048x2048', '2560x1440', '3840x2160']
+
+const sizeName = (s: string): string =>
+  SIZE_NAMES[s] ?? (/^\d+x\d+$/.test(s) ? `Custom · ${s.replace('x', ' × ')}` : s)
 
 export function SizeControl({
   value,
   caps,
-  onChange
+  label,
+  onChange,
+  width = 250
 }: {
   value: string
-  caps: ImageCapabilities
+  caps: ImageCaps
+  label: string
   onChange: (size: string) => void
+  width?: number
 }) {
-  const known = ['auto', ...STANDARD_SIZES, ...(caps.customSize ? CUSTOM_PRESETS : [])]
-  const isCustom = !known.includes(value)
+  const rules = caps.sizes
+  const isCustom = !rules.presets.includes(value)
   const [custom, setCustom] = useState(isCustom ? value : '')
   const [editing, setEditing] = useState(isCustom)
-  const problem = custom ? sizeProblem(custom, caps) : null
+  const problem = custom ? sizeProblem(custom, rules, label) : null
+  const standard = rules.presets.filter(
+    (s) => ['auto', '1024x1024', '1536x1024', '1024x1536'].includes(s) || /:/.test(s)
+  )
+  const extra = rules.presets.filter((s) => !standard.includes(s))
   return (
     <div className="flex flex-col items-end gap-1.5">
       <Select
@@ -101,42 +118,38 @@ export function SizeControl({
           onChange(v)
         }}
       >
-        <SelectTrigger aria-label="Size" className="w-[250px]">
+        <SelectTrigger aria-label="Size" style={{ width }}>
           <SelectValue>
-            {isCustom
-              ? `Custom · ${value.replace('x', ' × ')}`
-              : editing
-                ? 'Custom…'
-                : SIZE_NAMES[value]}
+            {isCustom ? sizeName(value) : editing ? 'Custom…' : sizeName(value)}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
-            <SelectLabel>Every model</SelectLabel>
-            {['auto', ...STANDARD_SIZES].map((s) => (
+            <SelectLabel>{label}</SelectLabel>
+            {standard.map((s) => (
               <SelectItem key={s} value={s}>
-                {SIZE_NAMES[s]}
+                {sizeName(s)}
               </SelectItem>
             ))}
           </SelectGroup>
-          {caps.customSize && (
+          {(extra.length > 0 || rules.custom) && (
             <SelectGroup>
-              <SelectLabel>{caps.label}</SelectLabel>
-              {CUSTOM_PRESETS.map((s) => (
+              <SelectLabel>Larger and custom</SelectLabel>
+              {extra.map((s) => (
                 <SelectItem
                   key={s}
                   value={s}
-                  hint={sizeIsExperimental(s, caps) ? 'Experimental on this model' : undefined}
+                  hint={sizeIsExperimental(s, rules) ? 'Experimental on this model' : undefined}
                 >
-                  {SIZE_NAMES[s]}
+                  {sizeName(s)}
                 </SelectItem>
               ))}
-              <SelectItem value="custom">Custom…</SelectItem>
+              {rules.custom && <SelectItem value="custom">Custom…</SelectItem>}
             </SelectGroup>
           )}
         </SelectContent>
       </Select>
-      {(editing || isCustom) && caps.customSize && (
+      {(editing || isCustom) && rules.custom && (
         <form
           className="flex items-start gap-1.5"
           onSubmit={(e) => {
@@ -144,18 +157,16 @@ export function SizeControl({
             if (custom && !problem) onChange(custom.trim())
           }}
         >
-          <div>
-            <Input
-              value={custom}
-              onChange={(e) =>
-                setCustom(e.target.value.replace(/\s|×/g, (m) => (m === '×' ? 'x' : '')))
-              }
-              placeholder="1920x1088"
-              aria-label="Custom size"
-              aria-invalid={!!problem}
-              className="h-7 w-[130px] font-mono text-xs"
-            />
-          </div>
+          <Input
+            value={custom}
+            onChange={(e) =>
+              setCustom(e.target.value.replace(/\s|×/g, (m) => (m === '×' ? 'x' : '')))
+            }
+            placeholder="1920x1088"
+            aria-label="Custom size"
+            aria-invalid={!!problem}
+            className="h-7 w-[130px] font-mono text-xs"
+          />
           <Button type="submit" size="sm" variant="outline" disabled={!custom || !!problem}>
             Use size
           </Button>
@@ -164,10 +175,8 @@ export function SizeControl({
       {(editing || isCustom) && problem && (
         <div className="max-w-[300px] text-right text-2xs text-destructive">{problem}</div>
       )}
-      {sizeIsExperimental(value, caps) && (
-        <div className="text-2xs text-warning">
-          Sizes above 2560 × 1440 are experimental on {caps.label}.
-        </div>
+      {sizeIsExperimental(value, rules) && (
+        <div className="text-2xs text-warning">This size is experimental on {label}.</div>
       )}
     </div>
   )
@@ -213,46 +222,55 @@ export function CountControl({
   )
 }
 
+const FORMATS = ['png', 'webp', 'jpeg', 'gif', 'svg']
+
 export function FormatControl({
   value,
   caps,
+  label,
   onChange
 }: {
-  value: ImageFormat
-  caps: ImageCapabilities
-  onChange: (f: ImageFormat) => void
+  value: string
+  caps: ImageCaps
+  label: string
+  onChange: (f: string) => void
 }) {
+  const list = [...new Set([...FORMATS, ...caps.formats])]
   return (
     <Segmented
       ariaLabel="File format"
       value={value}
       onChange={onChange}
-      options={FORMATS.map((f) => ({
+      options={list.map((f) => ({
         value: f,
         label: optionLabel(f),
         disabled: !caps.formats.includes(f),
         title: !caps.formats.includes(f)
-          ? `${caps.label} doesn’t make ${optionLabel(f)} files`
+          ? `${label} doesn’t make ${optionLabel(f)} files`
           : caps.previewFormats?.includes(f)
-            ? `${optionLabel(f)} may need preview access on your OpenAI account`
+            ? `${optionLabel(f)} may need preview access on your account`
             : undefined
       }))}
     />
   )
 }
 
+const BACKGROUNDS = ['auto', 'opaque', 'transparent']
+
 export function BackgroundControl({
   value,
   format,
   caps,
+  label,
   onChange
 }: {
-  value: ImageBackground
-  format: ImageFormat
-  caps: ImageCapabilities
-  onChange: (b: ImageBackground) => void
+  value: string
+  format: string
+  caps: ImageCaps
+  label: string
+  onChange: (b: string) => void
 }) {
-  const alpha = (ALPHA_FORMATS as readonly string[]).includes(format)
+  const alpha = alphaFormats(caps).includes(format)
   return (
     <Segmented
       ariaLabel="Background"
@@ -266,75 +284,28 @@ export function BackgroundControl({
           label: optionLabel(b),
           disabled: unsupported || noAlpha,
           title: unsupported
-            ? `${caps.label} doesn’t support it`
+            ? `${label} doesn’t support it`
             : noAlpha
               ? 'Transparent needs PNG or WebP'
-              : b === 'transparent' && caps.transparentPreview
-                ? `A preview feature on ${caps.label}`
-                : undefined
+              : undefined
         }
       })}
     />
   )
 }
 
-export function ComplexityControl({
-  value,
-  caps,
-  onChange
-}: {
-  value: ImageComplexity
-  caps: ImageCapabilities
-  onChange: (c: ImageComplexity) => void
-}) {
-  const levels: ImageComplexity[] = ['low', 'medium', 'high']
-  return (
-    <Segmented
-      ariaLabel="Complexity"
-      value={value}
-      onChange={onChange}
-      options={levels.map((c) => ({
-        value: c,
-        label: optionLabel(c),
-        disabled: !caps.complexity?.includes(c),
-        title: caps.complexity ? undefined : `Not used by ${caps.label}`
-      }))}
-    />
-  )
-}
-
-export function ModerationControl({
-  value,
-  onChange
-}: {
-  value: ImageModeration
-  onChange: (m: ImageModeration) => void
-}) {
-  return (
-    <Segmented
-      ariaLabel="Moderation"
-      value={value}
-      onChange={onChange}
-      options={[
-        { value: 'auto', label: 'Auto' },
-        { value: 'low', label: 'Low' }
-      ]}
-    />
-  )
-}
-
 export function PartialsControl({
   value,
-  max,
+  caps,
   format,
   onChange
 }: {
   value: number
-  max: number
-  format: ImageFormat
+  caps: ImageCaps
+  format: string
   onChange: (n: number) => void
 }) {
-  const streams = canStream(format)
+  const streams = canPreview(format, caps)
   return (
     <Segmented
       ariaLabel="Previews"
@@ -343,9 +314,97 @@ export function PartialsControl({
       options={[0, 1, 2, 3].map((n) => ({
         value: String(n),
         label: n === 0 ? 'None' : String(n),
-        disabled: n > max || (!streams && n > 0),
-        title: !streams ? `${optionLabel(format)} output doesn’t stream previews` : undefined
+        disabled: n > caps.maxPartialImages || (!streams && n > 0),
+        title: !streams
+          ? caps.maxPartialImages === 0
+            ? 'This model doesn’t send previews'
+            : `${optionLabel(format)} output doesn’t stream previews`
+          : undefined
       }))}
     />
+  )
+}
+
+/** One extra option (a model's own: e.g. compression, moderation, complexity, style). */
+export function ExtraControl({
+  spec,
+  value,
+  onChange
+}: {
+  spec: OptionSpec
+  value: OptionValue | undefined
+  onChange: (v: OptionValue) => void
+}) {
+  const v = coerceExtra(spec, value)
+  if (spec.kind === 'choice')
+    return spec.choices.length <= 4 ? (
+      <Segmented
+        ariaLabel={spec.label}
+        value={String(v)}
+        onChange={onChange}
+        options={spec.choices.map((c) => ({ value: c.value, label: c.label, title: c.hint }))}
+      />
+    ) : (
+      <Select value={String(v)} onValueChange={onChange}>
+        <SelectTrigger aria-label={spec.label} className="w-[200px]">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {spec.choices.map((c) => (
+            <SelectItem key={c.value} value={c.value} hint={c.hint}>
+              {c.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    )
+  if (spec.kind === 'number')
+    return (
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <input
+          type="range"
+          min={spec.min}
+          max={spec.max}
+          step={spec.step ?? 1}
+          value={Number(v)}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="w-32 accent-[var(--primary)]"
+          aria-label={spec.label}
+        />
+        <span className="w-9 text-right tabular-nums">{String(v)}</span>
+      </label>
+    )
+  return (
+    <Switch checked={v === true} onCheckedChange={(on) => onChange(on)} aria-label={spec.label} />
+  )
+}
+
+/** Every extra option of a model that applies with these values. */
+export function ExtrasControls({
+  values,
+  caps,
+  onChange,
+  row
+}: {
+  values: ImageOptionValues
+  caps: ImageCaps
+  onChange: (id: string, v: OptionValue) => void
+  row: (spec: OptionSpec, control: React.ReactNode) => React.ReactNode
+}) {
+  return (
+    <>
+      {caps.extras
+        .filter((s) => extraApplies(s, values))
+        .map((s) =>
+          row(
+            s,
+            <ExtraControl
+              spec={s}
+              value={values.extras[s.id]}
+              onChange={(v) => onChange(s.id, v)}
+            />
+          )
+        )}
+    </>
   )
 }

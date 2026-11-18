@@ -1,0 +1,310 @@
+// The provider interface's shared half: what every provider (OpenAI now;
+// Gemini, Runway, Atlas Cloud, Microsoft Foundry and custom endpoints later)
+// describes about itself and its models, in the same terms. The renderer only
+// ever sees these types, never a provider's own (CLAUDE.md, Providers).
+//
+// Pure types and small helpers: no Node, no DOM, no provider names.
+// The operations half (chat, images, jobs) is src/main/providers/types.ts.
+
+export type ProviderId = string
+
+/** A model at a provider: recorded on every message, image, job and cost line. */
+export interface ModelRef {
+  provider: ProviderId
+  model: string
+}
+
+export function refKey(r: ModelRef): string {
+  return `${r.provider}:${r.model}`
+}
+
+export function sameRef(a: ModelRef | null | undefined, b: ModelRef | null | undefined): boolean {
+  return !!a && !!b && a.provider === b.provider && a.model === b.model
+}
+
+export type ModelKind = 'chat' | 'image' | 'video'
+
+/** builtin: the company's own API. aggregator: passes requests on to other companies. custom: added by you. */
+export type ProviderKind = 'builtin' | 'aggregator' | 'custom'
+
+/** Requests go to another company (an aggregator's third-party models, a custom endpoint). */
+export interface ThirdPartyInfo {
+  /** Who receives the prompt and images ("Kuaishou (Kling) via Runway"). */
+  vendor: string
+  termsUrl?: string
+  privacyUrl?: string
+}
+
+/** Where a provider's requests may go (the network allow-list is built from these). */
+export interface ProviderHost {
+  /** An origin: `https://api.example.com`. */
+  origin: string
+  /** fixed: from the provider's docs. user: entered in Settings (custom endpoints, Foundry). */
+  source: 'fixed' | 'user'
+}
+
+/** What the renderer knows about a provider (never its keys). */
+export interface ProviderSummary {
+  id: ProviderId
+  label: string
+  kind: ProviderKind
+  /** A key is saved (providers without one are hidden from the pickers). */
+  hasKey: boolean
+  thirdParty?: ThirdPartyInfo
+  /** The models list failed (the cached one, if any, is shown). */
+  error?: ErrorInfo
+  refreshing?: boolean
+  fetchedAt?: number
+  /** A fake provider for tests and `--fixtures --fake-providers` (never in the packaged app). */
+  testOnly?: boolean
+}
+
+// ─── Options and capabilities ───────────────────────────────────────────
+
+export type OptionValue = string | number | boolean
+
+export interface OptionChoice {
+  value: string
+  label: string
+  hint?: string
+  /** May need preview access on the account. */
+  preview?: boolean
+  /**
+   * Picking this value needs other options to have one of these values
+   * (e.g. a transparent background needs PNG or WebP), and caps number
+   * options (e.g. SVG makes one image).
+   */
+  requires?: Record<string, string[]>
+  limits?: Record<string, number>
+}
+
+/** A provider-specific option the composer and Settings draw from its description. */
+export type OptionSpec =
+  | {
+      id: string
+      kind: 'choice'
+      label: string
+      help?: string
+      choices: OptionChoice[]
+      default: string
+      /** Only shown (and sent) when another option has one of these values. */
+      when?: Record<string, string[]>
+    }
+  | {
+      id: string
+      kind: 'number'
+      label: string
+      help?: string
+      min: number
+      max: number
+      step?: number
+      default: number
+      when?: Record<string, string[]>
+    }
+  | {
+      id: string
+      kind: 'boolean'
+      label: string
+      help?: string
+      default: boolean
+      when?: Record<string, string[]>
+    }
+
+/** Custom `WIDTHxHEIGHT` sizes a model accepts. */
+export interface CustomSizeRules {
+  multipleOf: number
+  maxEdge: number
+  minPixels: number
+  maxPixels: number
+  /** Long edge / short edge. */
+  maxAspect: number
+  /** Sizes above this many pixels are marked experimental. */
+  experimentalAbovePixels?: number
+}
+
+export interface SizeRules {
+  /** Sizes offered as presets (`auto`, `1024x1024`, or aspect ratios like `16:9`). */
+  presets: string[]
+  custom?: CustomSizeRules
+}
+
+export interface ImageCaps {
+  generate: boolean
+  edit: boolean
+  mask: boolean
+  /** Reference / input images per request (0: none). */
+  maxInputImages: number
+  /** Partial previews while generating (0: none). */
+  maxPartialImages: number
+  /** sync: one request answers. job: submit, check, download. */
+  style: 'sync' | 'job'
+  /** Quality values in order, worst to best ([] when the model has none). */
+  qualities: string[]
+  sizes: SizeRules
+  formats: string[]
+  backgrounds: string[]
+  maxCount: number
+  /** Formats that can't stream partial previews. */
+  noPreviewFormats?: string[]
+  /** Formats that only work for new images (no edits). */
+  generateOnlyFormats?: string[]
+  /** Formats with transparency. */
+  alphaFormats?: string[]
+  /** Formats that make one image per request. */
+  singleImageFormats?: string[]
+  /** Formats that may need preview access. */
+  previewFormats?: string[]
+  /** The model's own extra options (e.g. compression, moderation). */
+  extras: OptionSpec[]
+  /** Some of these details aren't confirmed by the provider's docs. */
+  unconfirmed?: string[]
+}
+
+export interface ChatCaps {
+  streaming: boolean
+  /** The model can call the app's own tools (create/edit image, create video). */
+  functionTools: boolean
+  /** The model can look at images. */
+  imageInput: boolean
+  /** Reasoning effort values the model accepts (absent: no effort setting). */
+  efforts?: { values: string[]; default: string; unconfirmed?: boolean }
+  /**
+   * The provider's own image tool, which this chat model can drive with the
+   * same provider's image models (OpenAI: the Responses API image_generation
+   * tool). Absent: images go through the app's own tools.
+   */
+  nativeImageTool?: { imageModels: string[] }
+}
+
+export interface VideoCaps {
+  /** Lengths in seconds. */
+  durations: number[]
+  resolutions: string[]
+  aspectRatios: string[]
+  audio: boolean
+  imageToVideo: boolean
+  extras: OptionSpec[]
+}
+
+export interface ModelInfo {
+  ref: ModelRef
+  label: string
+  /** "What it's good at", one short line. */
+  blurb: string
+  chat?: ChatCaps
+  image?: ImageCaps
+  video?: VideoCaps
+  /** In the provider's capability map (false: a newer model, offered with common options only). */
+  known: boolean
+  /** A dated snapshot of a model. */
+  snapshot?: boolean
+  /** Planned shutdown (YYYY-MM-DD). */
+  shutdownDate?: string
+  recommended?: boolean
+  thirdParty?: ThirdPartyInfo
+  /** A short price line for the picker ("≈ $0.05 / image · medium 1024²"). */
+  priceHint?: string
+}
+
+/** Every model of every provider with a key, for the pickers. */
+export interface Catalog {
+  providers: ProviderSummary[]
+  models: ModelInfo[]
+}
+
+export function findModel(
+  catalog: Catalog | null,
+  ref: ModelRef | null | undefined
+): ModelInfo | undefined {
+  if (!catalog || !ref) return undefined
+  return catalog.models.find((m) => sameRef(m.ref, ref))
+}
+
+// ─── Errors ─────────────────────────────────────────────────────────────
+
+/** Every provider's errors map to these (CLAUDE.md, Providers → errors). */
+export type ErrorKind =
+  | 'invalid_key'
+  | 'permission'
+  | 'rate_limit'
+  | 'credit_exhausted'
+  | 'spend_limit'
+  | 'quota'
+  | 'moderation'
+  | 'bad_request'
+  | 'not_found'
+  | 'model_retired'
+  | 'overloaded'
+  | 'server'
+  | 'network'
+  | 'timeout'
+  | 'redirect'
+  | 'cancelled'
+  | 'blocked'
+  | 'budget'
+  | 'unknown'
+
+export interface ErrorInfo {
+  kind: ErrorKind | string
+  status?: number
+  code?: string
+  /** A short title ("The key was rejected"). */
+  title: string
+  /** What happened and what to do. Never contains a key. */
+  message: string
+  /** A retry may work (after retryAfterMs when given). Billing and safety errors never retry. */
+  retryable?: boolean
+  retryAfterMs?: number
+  /** Safety details from the provider, when it sent them. */
+  moderation?: { stage?: string; categories?: string[] }
+}
+
+// ─── Pricing ────────────────────────────────────────────────────────────
+
+/** What a provider charges for (CLAUDE.md, Providers → pricing units). */
+export type PriceUnit =
+  | 'input_token'
+  | 'cached_input_token'
+  | 'cache_write_token'
+  | 'cache_write_long_token'
+  | 'output_token'
+  | 'image_input_token'
+  | 'cached_image_input_token'
+  | 'image_output_token'
+  | 'image_text_input_token'
+  | 'cached_image_text_input_token'
+  | 'image'
+  | 'second'
+  | 'megapixel'
+  | 'credit'
+
+export type CostCategory = 'chat' | 'image' | 'video'
+
+/** Usage a provider reported (or the app estimated), in the provider's own units. */
+export interface UsageLine {
+  category: CostCategory
+  model: ModelRef
+  unit: PriceUnit
+  quantity: number
+  /** The request's input tokens (long-context prices depend on it). */
+  contextTokens?: number
+  /** The provider didn't report this: the app estimated it (shown as "estimate"). */
+  estimated?: boolean
+}
+
+/** A usage line with its price: usd is null when the price isn't known. */
+export interface CostLine extends UsageLine {
+  usd: number | null
+}
+
+export interface Cost {
+  lines: CostLine[]
+  /** The sum of the known prices. */
+  usd: number
+  /** Some lines have no known price (shown as "unknown", never $0). */
+  unknown: boolean
+  /** An estimate (before sending, or from your earlier usage), not what the provider reported. */
+  estimated?: boolean
+}
+
+export const ZERO_COST: Cost = { lines: [], usd: 0, unknown: false }

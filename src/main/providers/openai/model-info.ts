@@ -1,0 +1,195 @@
+// OpenAI's catalog (GET /v1/models + the capability map) in the app's common
+// terms: ModelInfo with ChatCaps / ImageCaps and the extra options the
+// composer draws (complexity, moderation, compression, input fidelity).
+
+import type { ChatCaps, ImageCaps, ModelInfo, OptionSpec } from '@shared/providers/types'
+import {
+  CHAT_FAMILIES,
+  IMAGE_FAMILIES,
+  STANDARD_SIZES,
+  type ChatCapabilities,
+  type ImageCapabilities
+} from './capabilities'
+import type { ChatModelOption, ImageModelOption, ModelCatalog } from './catalog'
+import { OPENAI_ID } from './ids'
+import { imageOutputTokens } from './prices'
+
+/** Custom sizes offered as presets on models that take custom sizes. */
+export const CUSTOM_PRESETS = ['1536x864', '864x1536', '2048x2048', '2560x1440', '3840x2160']
+
+function extrasFor(c: ImageCapabilities): OptionSpec[] {
+  const out: OptionSpec[] = []
+  if (c.complexity?.length)
+    out.push({
+      id: 'complexity',
+      kind: 'choice',
+      label: 'Complexity',
+      help: 'How much the model plans the image (it overrides the reasoning effort for the image).',
+      choices: c.complexity.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
+      default: c.complexity.includes('high') ? 'high' : c.complexity[c.complexity.length - 1]
+    })
+  out.push({
+    id: 'moderation',
+    kind: 'choice',
+    label: 'Moderation',
+    help: 'Low filters less strictly (OpenAI’s policies still apply).',
+    choices: [
+      { value: 'auto', label: 'Auto' },
+      { value: 'low', label: 'Low' }
+    ],
+    default: 'auto'
+  })
+  out.push({
+    id: 'compression',
+    kind: 'number',
+    label: 'Compression',
+    help: 'JPEG and WebP quality (100: least compression).',
+    min: 0,
+    max: 100,
+    step: 5,
+    default: 100,
+    when: { format: ['jpeg', 'webp'] }
+  })
+  if (c.inputFidelity?.length)
+    out.push({
+      id: 'inputFidelity',
+      kind: 'choice',
+      label: 'Input fidelity',
+      help: 'For edits: how closely the input image’s details are kept.',
+      choices: c.inputFidelity.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
+      default: c.inputFidelity.includes('high') ? 'high' : c.inputFidelity[0]
+    })
+  return out
+}
+
+export function imageCaps(c: ImageCapabilities): ImageCaps {
+  return {
+    generate: true,
+    edit: true,
+    mask: c.mask,
+    maxInputImages: c.maxInputImages,
+    maxPartialImages: c.maxPartialImages,
+    style: 'sync',
+    qualities: c.qualities,
+    sizes: {
+      presets: ['auto', ...STANDARD_SIZES, ...(c.customSize ? CUSTOM_PRESETS : [])],
+      ...(c.customSize ? { custom: c.customSize } : {})
+    },
+    formats: c.formats,
+    backgrounds: c.backgrounds,
+    maxCount: c.maxCount,
+    noPreviewFormats: ['gif', 'svg'],
+    generateOnlyFormats: c.generateOnlyFormats,
+    alphaFormats: ['png', 'webp'],
+    singleImageFormats: ['svg'],
+    previewFormats: c.previewFormats,
+    extras: extrasFor(c),
+    ...(c.unconfirmed?.length ? { unconfirmed: c.unconfirmed } : {})
+  }
+}
+
+export function chatCaps(c: ChatCapabilities, toolImageModels: string[]): ChatCaps {
+  return {
+    streaming: true,
+    functionTools: true,
+    imageInput: true,
+    efforts: {
+      values: c.efforts,
+      default: c.defaultEffort,
+      ...(c.effortsUnconfirmed ? { unconfirmed: true } : {})
+    },
+    ...(c.imageTool ? { nativeImageTool: { imageModels: toolImageModels } } : {})
+  }
+}
+
+function usd(n: number): string {
+  return n < 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`
+}
+
+/** "≈ $0.03 / image (medium, 1024²)" from the calculator formula. */
+export function imagePriceHint(id: string, outputUsdPerM = 30): string | undefined {
+  const t = imageOutputTokens(id, 1024, 1024, 'medium')
+  if (t === null) return undefined
+  return `≈ ${usd((t * outputUsdPerM) / 1e6)} / image (medium, 1024²)`
+}
+
+function imageInfo(o: ImageModelOption): ModelInfo {
+  return {
+    ref: { provider: OPENAI_ID, model: o.id },
+    label: o.label,
+    blurb: o.blurb,
+    image: imageCaps(o.caps),
+    known: o.known,
+    ...(o.snapshot ? { snapshot: true } : {}),
+    ...(o.shutdownDate ? { shutdownDate: o.shutdownDate } : {}),
+    ...(o.recommended ? { recommended: true } : {}),
+    ...(imagePriceHint(o.id) ? { priceHint: imagePriceHint(o.id) } : {})
+  }
+}
+
+function chatInfo(o: ChatModelOption, toolImageModels: string[], hint?: string): ModelInfo {
+  return {
+    ref: { provider: OPENAI_ID, model: o.id },
+    label: o.label,
+    blurb: o.blurb,
+    chat: chatCaps(o.caps, toolImageModels),
+    known: o.known,
+    ...(o.snapshot ? { snapshot: true } : {}),
+    ...(o.shutdownDate ? { shutdownDate: o.shutdownDate } : {}),
+    ...(o.recommended ? { recommended: true } : {}),
+    ...(hint ? { priceHint: hint } : {})
+  }
+}
+
+/** The catalog as ModelInfo. `chatHint`: the price line for a chat model ("$2 in · $10 out / 1M"). */
+export function catalogInfo(
+  cat: ModelCatalog,
+  chatHint: (id: string) => string | undefined
+): ModelInfo[] {
+  const toolModels = cat.image.filter((m) => m.caps.inTool !== false).map((m) => m.id)
+  return [
+    ...cat.chat.map((m) => chatInfo(m, toolModels, chatHint(m.id))),
+    ...cat.image.map(imageInfo)
+  ]
+}
+
+/** The known models (no key yet, or offline): the capability map's families. */
+export function knownInfo(
+  chatHint: (id: string) => string | undefined,
+  isGone: (date?: string) => boolean
+): ModelInfo[] {
+  const images = IMAGE_FAMILIES.filter((f) => !isGone(f.shutdownDate))
+  const toolModels = images.filter((f) => f.inTool !== false).map((f) => f.family)
+  return [
+    ...CHAT_FAMILIES.filter((f) => !isGone(f.shutdownDate)).map((f) =>
+      chatInfo(
+        {
+          kind: 'chat',
+          id: f.family,
+          label: f.label,
+          blurb: f.blurb,
+          known: true,
+          snapshot: false,
+          shutdownDate: f.shutdownDate,
+          recommended: !!f.recommended,
+          caps: f
+        },
+        toolModels,
+        chatHint(f.family)
+      )
+    ),
+    ...images.map((f) =>
+      imageInfo({
+        kind: 'image',
+        id: f.family,
+        label: f.label,
+        blurb: f.blurb,
+        known: true,
+        snapshot: false,
+        shutdownDate: f.shutdownDate,
+        recommended: !!f.recommended,
+        caps: f
+      })
+    )
+  ]
+}

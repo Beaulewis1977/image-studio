@@ -1,0 +1,226 @@
+// OpenAI's prices (Standard tier), bundled and dated, and the estimates the
+// app shows before sending.
+//
+// Prices from https://developers.openai.com/api/docs/pricing (checked
+// 2026-11-18; per 1M tokens). Requests with more than 272K input tokens use
+// the "long context" column (https://developers.openai.com/api/docs/models/gpt-6.2-sol).
+//
+// Image output tokens: OpenAI publishes no per-image price for GPT-Image 2,
+// 2.5 and 2.6, only a calculator in the image generation guide
+// (https://developers.openai.com/api/docs/guides/image-generation#calculating-costs).
+// imageOutputTokens() below is that calculator's formula, read from its page
+// on 2026-11-18 (GptImageTokenCalculator.react.DYPC2yT7.js) and bundled here:
+// the app never fetches it. Models before gpt-image-2 use the guide's own
+// table ("Older-model pricing examples"). Each partial preview adds 100 image
+// output tokens (the guide, "Partial images cost").
+
+import type { PriceTable, PriceEntry } from '@shared/pricing'
+import { familyOf, usage } from '@shared/pricing'
+import type { PriceUnit, UsageLine } from '@shared/providers/types'
+import type { ImageOptions } from '../types'
+import { OPENAI_ID } from './ids'
+
+export const PRICES_CHECKED = '2026-11-18'
+export const PRICE_SOURCES = [
+  'https://developers.openai.com/api/docs/pricing',
+  'https://developers.openai.com/api/docs/guides/image-generation#calculating-costs'
+]
+
+/** The long-context threshold (input tokens per request). */
+export const LONG_CONTEXT_TOKENS = 272_000
+
+const M = 1_000_000
+
+/** [model, input, output, cached input, 30m cache write, 12h cache write, long input, long output, long cached, long 30m, long 12h] */
+type ChatRow = [
+  string,
+  number,
+  number,
+  number,
+  number?,
+  number?,
+  number?,
+  number?,
+  number?,
+  number?,
+  number?
+]
+
+const CHAT_ROWS: ChatRow[] = [
+  ['gpt-6.2-astra', 8, 40, 0.4, 10, 20, 16, 60, 0.8, 20, 40],
+  ['gpt-6.2-sol', 2, 10, 0.1, 2.5, 5, 4, 15, 0.2, 5, 10],
+  ['gpt-6-astra', 10, 50, 1, 12.5, 25, 20, 75, 2, 25, 50],
+  ['gpt-6.1-sol', 2, 10, 0.1, 2.5, 5, 4, 15, 0.2, 5, 10],
+  ['gpt-6.1-terra', 1, 5, 0.05, 1.25, 2.5, 2, 7.5, 0.1, 2.5, 5],
+  ['gpt-6-luna', 0.1, 0.5, 0.01, 0.125, 0.25, 0.2, 0.75, 0.02, 0.25, 0.5],
+  ['gpt-6-sol', 2, 10, 0.2, 2.5, 5, 4, 15, 0.4, 5, 10],
+  ['gpt-5.6-sol', 4, 20, 0.4, 5, 10, 8, 30, 0.8, 10, 20],
+  ['gpt-5.6-terra', 2, 12, 0.2, 2.5, 5, 4, 18, 0.4, 5, 10],
+  ['gpt-5.6-luna', 0.2, 1.2, 0.02, 0.25, 0.5, 0.4, 1.8, 0.04, 0.5, 1],
+  ['gpt-5.5', 5, 30, 0.5, undefined, undefined, 10, 45, 1],
+  ['gpt-5.4', 2.5, 15, 0.25, undefined, undefined, 5, 22.5, 0.5],
+  ['gpt-5.4-mini', 0.75, 4.5, 0.075],
+  ['gpt-5.2', 1.75, 14, 0.175]
+]
+
+/** [model, image input, image output, cached image input, text input, text output, cached text input] */
+type ImageRow = [string, number, number, number, number, number | undefined, number]
+
+const IMAGE_ROWS: ImageRow[] = [
+  ['gpt-image-2.6-sunburst', 8, 30, 2, 5, undefined, 1.25],
+  ['gpt-image-2.6-flare', 8, 30, 2, 5, undefined, 1.25],
+  ['gpt-image-2.5-sunburst', 8, 30, 2, 5, undefined, 1.25],
+  ['gpt-image-2.5-flare', 8, 30, 2, 5, undefined, 1.25],
+  ['gpt-image-2', 8, 30, 2, 5, undefined, 1.25],
+  ['gpt-image-1.5', 8, 32, 2, 5, 10, 1.25],
+  ['gpt-image-1-mini', 2.5, 8, 0.25, 2, undefined, 0.2],
+  ['chatgpt-image-latest', 8, 32, 2, 5, 10, 1.25]
+]
+
+function entry(
+  model: string,
+  unit: PriceUnit,
+  usd: number | undefined,
+  long?: number
+): PriceEntry[] {
+  if (usd === undefined) return []
+  return [
+    {
+      model,
+      unit,
+      usd,
+      per: M,
+      ...(long !== undefined
+        ? { longContext: { aboveTokens: LONG_CONTEXT_TOKENS, usd: long } }
+        : {})
+    }
+  ]
+}
+
+export function openaiPrices(): PriceTable {
+  const entries: PriceEntry[] = []
+  for (const [m, i, o, c, w30, w12, li, lo, lc, lw30, lw12] of CHAT_ROWS)
+    entries.push(
+      ...entry(m, 'input_token', i, li),
+      ...entry(m, 'output_token', o, lo),
+      ...entry(m, 'cached_input_token', c, lc),
+      ...entry(m, 'cache_write_token', w30, lw30),
+      ...entry(m, 'cache_write_long_token', w12, lw12)
+    )
+  for (const [m, ii, io, ic, ti, to, tc] of IMAGE_ROWS)
+    entries.push(
+      ...entry(m, 'image_input_token', ii),
+      ...entry(m, 'image_output_token', io),
+      ...entry(m, 'cached_image_input_token', ic),
+      ...entry(m, 'image_text_input_token', ti),
+      // gpt-image-1.5 and chatgpt-image-latest also list a text output price.
+      ...entry(m, 'output_token', to),
+      ...entry(m, 'cached_image_text_input_token', tc)
+    )
+  return { provider: OPENAI_ID, checked: PRICES_CHECKED, sources: PRICE_SOURCES, entries }
+}
+
+// ─── Image output tokens (the guide's calculator) ───────────────────────
+
+const TILES_NEW: Record<string, number> = { low: 16, medium: 24, high: 48, xhigh: 64, max: 96 }
+const TILES_V2: Record<string, number> = { low: 16, medium: 48, high: 96 }
+/** GPT-Image 2.6's per-quality multiplier in the calculator. */
+const MULT_26: Record<string, number> = { low: 4.2, medium: 3.3, high: 1, xhigh: 1, max: 1 }
+
+/** Round half to even (the calculator's rounding for a .5 tile count). */
+function roundHalfEven(x: number): number {
+  const f = Math.floor(x)
+  return x - f === 0.5 ? f + (f % 2) : Math.round(x)
+}
+
+/** The calculator's family: 'gpt-image-2.6', 'gpt-image-2.5' or 'gpt-image-2'. */
+function calculatorFamily(model: string): 'gpt-image-2.6' | 'gpt-image-2.5' | 'gpt-image-2' | null {
+  const f = familyOf(model)
+  if (f.startsWith('gpt-image-2.6')) return 'gpt-image-2.6'
+  if (f.startsWith('gpt-image-2.5')) return 'gpt-image-2.5'
+  if (f === 'gpt-image-2') return 'gpt-image-2'
+  return null
+}
+
+/** Models before gpt-image-2 (the guide's table). */
+const OLD_TOKENS: Record<string, Record<string, number>> = {
+  low: { '1024x1024': 272, '1024x1536': 408, '1536x1024': 400 },
+  medium: { '1024x1024': 1056, '1024x1536': 1584, '1536x1024': 1568 },
+  high: { '1024x1024': 4160, '1024x1536': 6240, '1536x1024': 6208 }
+}
+
+/**
+ * Image output tokens for one image, or null when it can't be estimated
+ * (`auto` quality or size depend on the image). For an estimate the app uses
+ * the largest standard size for `auto` size and `high` for `auto` quality
+ * (see estimateImage), so a guess is never low.
+ */
+export function imageOutputTokens(
+  model: string,
+  width: number,
+  height: number,
+  quality: string
+): number | null {
+  const fam = calculatorFamily(model)
+  if (fam) {
+    const tiles = (fam === 'gpt-image-2' ? TILES_V2 : TILES_NEW)[quality]
+    if (tiles === undefined) return null
+    const long = Math.max(width, height)
+    const short = Math.min(width, height)
+    const d = roundHalfEven(tiles / (long / short))
+    const count = (width >= height ? tiles : d) * (width >= height ? d : tiles)
+    const p = Math.ceil((count * (2e6 + width * height)) / 4e6)
+    return fam === 'gpt-image-2.6' ? Math.round(p * (MULT_26[quality] ?? 1)) : p
+  }
+  return OLD_TOKENS[quality]?.[`${width}x${height}`] ?? null
+}
+
+/** A text's tokens, roughly (4 characters each): for estimates only. */
+export function roughTokens(chars: number): number {
+  return Math.ceil(Math.max(0, chars) / 4)
+}
+
+/** Tokens an input image adds, roughly (high detail, ~1–2 MP): for estimates only. */
+export const ROUGH_IMAGE_INPUT_TOKENS = 1_500
+
+/**
+ * What one image request will use (an estimate): image output tokens per
+ * image (plus partial previews), and the prompt's text tokens and any input
+ * images. Returns null when the quality isn't known to the calculator.
+ */
+export function estimateImage(
+  model: string,
+  o: ImageOptions,
+  promptChars: number,
+  inputs: number
+): UsageLine[] | null {
+  const ref = { provider: OPENAI_ID, model }
+  const quality = !o.quality || o.quality === 'auto' ? 'high' : o.quality
+  let w = 1536
+  let h = 1024
+  const m = /^(\d+)x(\d+)$/.exec(o.size ?? '')
+  if (m) {
+    w = Number(m[1])
+    h = Number(m[2])
+  }
+  const per = imageOutputTokens(model, w, h, quality)
+  if (per === null) return null
+  const count = Math.max(1, o.count)
+  const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
+  return usage('image', ref, {
+    image_output_token: (per + partials * 100) * count,
+    image_text_input_token: roughTokens(promptChars),
+    image_input_token: inputs * ROUGH_IMAGE_INPUT_TOKENS
+  })
+}
+
+/** A chat turn (an estimate): its input, and a typical reply of ~800 output tokens. */
+export function estimateChat(model: string, inputChars: number, imageInputs: number): UsageLine[] {
+  const input = roughTokens(inputChars) + imageInputs * ROUGH_IMAGE_INPUT_TOKENS
+  return usage(
+    'chat',
+    { provider: OPENAI_ID, model },
+    { input_token: input, output_token: 800 },
+    input
+  )
+}

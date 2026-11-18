@@ -1,0 +1,102 @@
+// The providers this run of the app has, and the catalog the pickers show.
+// Structure adapted from Claude Session Dashboard's provider registry (MIT,
+// Copyright (c) 2026 Beau Lewis).
+//
+// Providers are registered once at startup (OpenAI; the fake second provider
+// only in tests and `--fixtures --fake-providers`). Later phases add Gemini,
+// Runway, Atlas Cloud, Foundry and custom endpoints the same way.
+
+import type {
+  Catalog,
+  ModelInfo,
+  ModelRef,
+  ProviderId,
+  ProviderSummary
+} from '@shared/providers/types'
+import type { PriceTables } from '@shared/pricing'
+import type { NetPolicy, DownloadGrants } from '../core/net-guard'
+import type { Provider } from './types'
+
+export class ProviderRegistry {
+  private readonly byId = new Map<ProviderId, Provider>()
+  private readonly listeners = new Set<() => void>()
+
+  constructor(providers: readonly Provider[]) {
+    for (const p of providers) {
+      if (this.byId.has(p.info.id)) throw new Error(`Provider ${p.info.id} is registered twice`)
+      this.byId.set(p.info.id, p)
+      p.onModelsChanged(() => this.emit())
+    }
+    if (!this.byId.size) throw new Error('At least one provider is needed')
+  }
+
+  all(): Provider[] {
+    return [...this.byId.values()]
+  }
+
+  get(id: ProviderId): Provider | undefined {
+    return this.byId.get(id)
+  }
+
+  /** The provider of a model ref (throws when this app doesn't have it). */
+  of(ref: { provider: ProviderId }): Provider {
+    const p = this.byId.get(ref.provider)
+    if (!p) throw new Error(`Unknown provider: ${ref.provider}`)
+    return p
+  }
+
+  model(ref: ModelRef | null | undefined): ModelInfo | undefined {
+    if (!ref) return undefined
+    return this.byId
+      .get(ref.provider)
+      ?.models()
+      .find((m) => m.ref.model === ref.model)
+  }
+
+  /** Every provider (summaries), and the models of those with a key. */
+  catalog(): Catalog {
+    const providers: ProviderSummary[] = []
+    const models: ModelInfo[] = []
+    for (const p of this.byId.values()) {
+      const hasKey = p.hasKey()
+      providers.push({
+        id: p.info.id,
+        label: p.info.label,
+        kind: p.info.kind,
+        hasKey,
+        ...(p.info.thirdParty ? { thirdParty: p.info.thirdParty } : {}),
+        ...(p.modelsError() ? { error: p.modelsError() } : {}),
+        refreshing: p.refreshing(),
+        ...(p.fetchedAt() ? { fetchedAt: p.fetchedAt() } : {}),
+        ...(p.info.testOnly ? { testOnly: true } : {})
+      })
+      models.push(...p.models())
+    }
+    return { providers, models }
+  }
+
+  prices(): PriceTables {
+    const out: PriceTables = {}
+    for (const p of this.byId.values()) out[p.info.id] = p.prices()
+    return out
+  }
+
+  /** Hosts of the providers' terms and privacy pages (for links that open in the browser). */
+  linkHosts(): string[] {
+    return this.all().flatMap((p) => p.info.linkHosts ?? [])
+  }
+
+  /** The network policy: every provider's API bases, plus granted result downloads. */
+  policy(bases: Record<ProviderId, string>, grants: DownloadGrants): NetPolicy {
+    return { bases: Object.values(bases), grants }
+  }
+
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  private emit(): void {
+    for (const l of this.listeners) l()
+  }
+}

@@ -121,6 +121,11 @@ export interface TrashOptions {
   beforeCommit?: (op: Journal['op']) => void | Promise<void>
   /** Tests: runs before a journal is recovered (to make recovery fail). */
   beforeRecover?: () => void | Promise<void>
+  /**
+   * After a permanent delete you confirmed: the app's own data for what was
+   * deleted (a chat's messages file in the data folder) is removed too.
+   */
+  onDeleted?: (entries: TrashEntry[]) => Promise<void>
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -926,6 +931,10 @@ export class TrashService {
       d.items = d.items.filter((i) => !done.has(i.id))
     })
     await this.store.flush()
+    if (this.o.onDeleted && done.size)
+      await this.o
+        .onDeleted(items.filter((i) => done.has(i.id)).flatMap((i) => i.entries))
+        .catch((err: unknown) => log.warn(`After deleting: ${(err as Error).message}`))
     return { deleted: done.size, unavailable, failed }
   }
 

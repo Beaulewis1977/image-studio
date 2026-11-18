@@ -7,7 +7,7 @@ import {
   parseRetryAfter,
   redactKeys,
   transportError
-} from '../src/shared/openai/errors'
+} from '../src/main/providers/openai/errors'
 
 const body = (code: string | null, type = 'invalid_request_error', message = 'x') => ({
   error: { message, type, code, param: null }

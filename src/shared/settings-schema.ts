@@ -3,31 +3,55 @@
 // whole result must be valid, or nothing is saved.
 
 import { z } from 'zod'
-import { DEFAULT_SETTINGS, type AppSettings } from './types'
+import { DEFAULT_SETTINGS, SETTINGS_VERSION, type AppSettings } from './types'
 
-const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/, 'Not a model id')
+const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/, 'Not a model id')
+const providerId = z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,63}$/, 'Not a provider id')
+export const modelRef = z.object({ provider: providerId, model: modelId }).strict()
+
+const optionValue = z.union([z.string().max(200), z.number().finite(), z.boolean()])
+const extras = z
+  .record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,40}$/), optionValue)
+  .refine((r) => Object.keys(r).length <= 50, { message: 'Too many options' })
+const word = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,30}$/, 'Not an option value')
 
 const size = z.string().regex(/^(auto|\d{2,5}x\d{2,5})$/, 'Write the size as auto or WIDTHxHEIGHT')
 
 export const generationSchema = z.object({
-  imageModel: modelId,
-  size,
+  imageModel: modelRef,
+  videoModel: modelRef.nullable(),
+  size: size.or(z.string().regex(/^\d{1,2}:\d{1,2}$/, 'Not a size')),
+  // The common quality ladder (each model takes some of these; see its capability map).
   quality: z.enum(['auto', 'low', 'medium', 'high', 'xhigh', 'max']),
   count: z.number().int().min(1).max(10),
-  format: z.enum(['png', 'webp', 'jpeg', 'gif', 'svg']),
-  compression: z.number().int().min(0).max(100),
-  background: z.enum(['auto', 'opaque', 'transparent']),
-  moderation: z.enum(['auto', 'low']),
-  complexity: z.enum(['low', 'medium', 'high']),
+  format: word,
+  background: word,
   mode: z.enum(['chat', 'direct']),
   stream: z.boolean(),
-  partialImages: z.number().int().min(0).max(3)
+  partialImages: z.number().int().min(0).max(3),
+  extras
 })
 
 export const chatSchema = z.object({
-  model: modelId,
-  reasoningEffort: z.enum(['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+  model: modelRef,
+  reasoningEffort: z.union([z.literal('default'), word]),
   systemInstructions: z.string().max(20_000)
+})
+
+export const spendingSchema = z.object({
+  askAboveUsd: z.number().finite().min(0).max(10_000),
+  dailyCap: z.object({
+    enabled: z.boolean(),
+    usd: z.number().finite().min(0.01).max(100_000)
+  })
+})
+
+export const advancedSchema = z.object({ resumableChats: z.boolean() })
+
+const refKeyString = z.string().max(300)
+export const pickersSchema = z.object({
+  favorites: z.array(refKeyString).max(100),
+  recent: z.array(refKeyString).max(20)
 })
 
 /** {project}, {session}, {date}, {time}, {title}, {model}, {n}; folders with / (no .., no drive). */
@@ -50,11 +74,15 @@ export const librarySchema = z.object({
 })
 
 export const settingsSchema = z.object({
+  schemaVersion: z.literal(SETTINGS_VERSION),
   theme: z.enum(['light', 'dark', 'system']),
   restoreLastView: z.boolean(),
   language: z.literal('en'),
   generation: generationSchema,
   chat: chatSchema,
+  spending: spendingSchema,
+  advanced: advancedSchema,
+  pickers: pickersSchema,
   library: librarySchema,
   data: z.object({ trashRetentionDays: z.number().int().min(0).max(3650) }),
   onboarded: z.boolean(),
@@ -101,8 +129,39 @@ export function applySettingsPatch(base: AppSettings, patch: unknown): AppSettin
 }
 
 /**
- * Settings read from disk: each group that's valid is kept, anything invalid
- * goes back to its default (a hand-edited file can't stop the app starting).
+ * Version 1 settings (Phase 1) → version 2: model ids become provider +
+ * model (they were all OpenAI's), and OpenAI-only image options (compression,
+ * moderation, complexity) move into `extras`. Anything else is kept as is
+ * (invalid values are fixed by loadSettings). The settings service keeps a
+ * backup copy of the version 1 file (never deleted automatically).
+ */
+export function migrateSettings(raw: unknown): { value: unknown; from: number | null } {
+  if (!isObject(raw)) return { value: raw, from: null }
+  const version = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 1
+  if (version >= SETTINGS_VERSION) return { value: raw, from: null }
+  const out: Record<string, unknown> = { ...raw, schemaVersion: SETTINGS_VERSION }
+  if (isObject(raw.generation)) {
+    const g: Record<string, unknown> = { ...raw.generation }
+    const ex: Record<string, unknown> = isObject(g.extras) ? { ...g.extras } : {}
+    for (const k of ['compression', 'moderation', 'complexity'])
+      if (k in g) {
+        ex[k] = g[k]
+        delete g[k]
+      }
+    g.extras = ex
+    if (typeof g.imageModel === 'string') g.imageModel = { provider: 'openai', model: g.imageModel }
+    if (!('videoModel' in g)) g.videoModel = null
+    out.generation = g
+  }
+  if (isObject(raw.chat) && typeof raw.chat.model === 'string')
+    out.chat = { ...raw.chat, model: { provider: 'openai', model: raw.chat.model } }
+  return { value: out, from: version }
+}
+
+/**
+ * Settings read from disk (after migrateSettings): each group that's valid is
+ * kept, anything invalid goes back to its default (a hand-edited file can't
+ * stop the app starting).
  */
 export function loadSettings(raw: unknown): AppSettings {
   const out: Record<string, unknown> = structuredClone(DEFAULT_SETTINGS) as unknown as Record<

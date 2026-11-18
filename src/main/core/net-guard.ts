@@ -1,13 +1,19 @@
-// The network allow-list (CLAUDE.md hard rule 3): the app talks to
-// https://api.openai.com and nothing else. In fixtures mode and tests it
-// talks to the local fake OpenAI server instead, and never to the real API.
+// The network allow-list (CLAUDE.md hard rule 3). The main process talks to
+// the API bases of the providers it has (https://api.openai.com/v1 now; the
+// hosts of Gemini, Runway, Atlas Cloud, Foundry and the custom endpoints you
+// add in later phases) and nothing else. In fixtures mode and tests it talks
+// to the local fake servers instead, and never to a real API.
 //
-// Enforced in three places:
-//  1. The OpenAI client builds URLs only from the API base + allowed paths
-//     (src/main/openai/client.ts).
+// Enforced in four places:
+//  1. Each provider's client builds URLs only from its API base + allowed
+//     paths (e.g. src/main/providers/openai/client.ts).
 //  2. Every fetch in the main process goes through guardFetch: any other
 //     origin is refused before a connection is made.
-//  3. The window's own requests (renderer) are cancelled unless they're the
+//  3. Result downloads (a generated image or video a provider serves from its
+//     storage or CDN) are allowed only for the exact HTTPS URL the provider
+//     returned for your own job, while that job's grant lasts (DownloadGrants),
+//     and they never carry a key (src/main/net/downloader.ts).
+//  4. The window's own requests (renderer) are cancelled unless they're the
 //     app's files or the dev server (rendererRequestAllowed).
 
 import { isDevServerUrl } from './app-url'
@@ -74,15 +80,91 @@ export function outboundAllowed(url: string, apiBase: string): boolean {
 type FetchFn = typeof globalThis.fetch
 
 /**
- * A fetch that refuses every URL outside the API base. `getBase` is read on
- * each call (fixtures mode sets it once the fake server has started).
+ * A base URL you enter in Settings (a custom endpoint, your Foundry
+ * resource): HTTPS only, or http:// on this PC (a local model server). No
+ * user name or password in it, no query or fragment. Returns it cleaned
+ * (no trailing slash), or throws.
  */
-export function guardFetch(inner: FetchFn, getBase: () => string | null): FetchFn {
+export function checkUserBase(url: string): string {
+  const u = parse(url.trim())
+  if (!u) throw new Error('That isn’t a web address.')
+  if (u.username || u.password)
+    throw new Error('Leave the user name and password out of the address.')
+  if (u.search || u.hash) throw new Error('Leave out anything after ? or #.')
+  if (u.protocol === 'http:') {
+    if (!isLoopbackOrigin(u.href))
+      throw new Error('Only https:// addresses (or http://localhost for a server on this PC).')
+  } else if (u.protocol !== 'https:') throw new Error('Only https:// addresses.')
+  return `${u.origin}${u.pathname.replace(/\/+$/, '')}`
+}
+
+/**
+ * One-time permissions to download a provider's result from the exact URL it
+ * returned for your job (images and videos are often served from storage or a
+ * CDN). Only HTTPS URLs (loopback ones too in fixtures mode and tests, for the
+ * fake servers); each grant expires.
+ */
+export class DownloadGrants {
+  private readonly grants = new Map<string, number>()
+
+  constructor(
+    private readonly allowLoopback = false,
+    private readonly now: () => number = Date.now
+  ) {}
+
+  /** Allow downloading `url` for `ttlMs` (default 1 hour). Throws for a URL that can't be allowed. */
+  grant(url: string, ttlMs = 60 * 60_000): string {
+    const u = parse(url)
+    if (!u || u.username || u.password) throw new NetworkBlockedError(url)
+    const loopback = isLoopbackOrigin(u.href)
+    if (loopback ? !this.allowLoopback : u.protocol !== 'https:') throw new NetworkBlockedError(url)
+    this.grants.set(u.href, this.now() + ttlMs)
+    return u.href
+  }
+
+  has(url: string): boolean {
+    const u = parse(url)
+    if (!u) return false
+    const until = this.grants.get(u.href)
+    if (until === undefined) return false
+    if (until < this.now()) {
+      this.grants.delete(u.href)
+      return false
+    }
+    return true
+  }
+
+  revoke(url: string): void {
+    const u = parse(url)
+    if (u) this.grants.delete(u.href)
+  }
+}
+
+/** What the main process may connect to right now. */
+export interface NetPolicy {
+  /** API bases (each with its path): a URL must be under one of them. */
+  bases: string[]
+  /** Exact result-download URLs a provider returned. */
+  grants?: DownloadGrants
+}
+
+/** May the main process open `url` under this policy? */
+export function policyAllows(url: string, policy: NetPolicy | string | null): boolean {
+  if (!policy) return false
+  if (typeof policy === 'string') return outboundAllowed(url, policy)
+  if (policy.bases.some((b) => outboundAllowed(url, b))) return true
+  return !!policy.grants?.has(url)
+}
+
+/**
+ * A fetch that refuses every URL the policy doesn't allow. `getPolicy` is
+ * read on each call (fixtures mode sets it once the fake servers have started).
+ */
+export function guardFetch(inner: FetchFn, getPolicy: () => NetPolicy | string | null): FetchFn {
   return (input, init) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
-    const base = getBase()
-    if (!base || !outboundAllowed(url, base)) return Promise.reject(new NetworkBlockedError(url))
+    if (!policyAllows(url, getPolicy())) return Promise.reject(new NetworkBlockedError(url))
     return inner(input, init)
   }
 }
@@ -90,16 +172,20 @@ export function guardFetch(inner: FetchFn, getBase: () => string | null): FetchF
 let installed = false
 
 /** Replace the main process's global fetch with the guarded one (once, at startup). */
-export function installFetchGuard(getBase: () => string | null): void {
+export function installFetchGuard(getPolicy: () => NetPolicy | string | null): void {
   if (installed) return
   installed = true
-  globalThis.fetch = guardFetch(globalThis.fetch.bind(globalThis), getBase)
+  globalThis.fetch = guardFetch(globalThis.fetch.bind(globalThis), getPolicy)
 }
+
+/** The app's own protocol for images (studio-asset://<id>), served only for known assets. */
+export const ASSET_SCHEME = 'studio-asset'
 
 /** The window's own requests: only the app's files, data/blob URLs, devtools and the dev server. */
 export function rendererRequestAllowed(url: string, devUrl: string | undefined): boolean {
   return (
     url.startsWith('file:') ||
+    url.startsWith(`${ASSET_SCHEME}:`) ||
     url.startsWith('devtools:') ||
     url.startsWith('data:') ||
     url.startsWith('blob:') ||
@@ -107,15 +193,18 @@ export function rendererRequestAllowed(url: string, devUrl: string | undefined):
   )
 }
 
-/** Links the app opens in your browser: OpenAI's own pages only. */
-export function externalAllowed(url: string): boolean {
+/**
+ * Links the app opens in your browser: OpenAI's own pages, and the terms and
+ * privacy pages of the providers you have (`extraHosts`, from their info).
+ */
+export function externalAllowed(url: string, extraHosts: readonly string[] = []): boolean {
   try {
     const u = new URL(url)
+    if (u.protocol !== 'https:' || u.username || u.password) return false
+    const host = u.hostname.toLowerCase()
     return (
-      u.protocol === 'https:' &&
-      !u.username &&
-      !u.password &&
-      /(^|\.)openai\.com$/i.test(u.hostname)
+      /(^|\.)openai\.com$/.test(host) ||
+      extraHosts.some((h) => host === h.toLowerCase() || host.endsWith(`.${h.toLowerCase()}`))
     )
   } catch {
     return false

@@ -7,9 +7,9 @@ import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { checkApiBase, guardFetch } from '../src/main/core/net-guard'
-import { OpenAIClient } from '../src/main/openai/client'
-import { createFetcher } from '../src/main/openai/http'
-import { ModelsService } from '../src/main/services/models'
+import { OpenAIClient } from '../src/main/providers/openai/client'
+import { createFetcher } from '../src/main/net/http'
+import { ModelsService } from '../src/main/providers/openai/models-service'
 import { fixturesLayout, prepareFixtures, sampleData } from '../src/main/fixtures'
 import {
   createFixturesDisplay,

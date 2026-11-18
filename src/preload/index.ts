@@ -8,6 +8,18 @@ import type { StudioApi } from '@shared/api'
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
   ipcRenderer.invoke(channel, ...args) as Promise<T>
 
+function subscribe<T>(
+  channel: string,
+  cb: (v: T) => void,
+  valid: (v: unknown) => boolean = (v) => !!v && typeof v === 'object'
+): () => void {
+  const listener = (_e: unknown, v: unknown): void => {
+    if (valid(v)) cb(v as T)
+  }
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
 const api: StudioApi = {
   getInfo: () => invoke('app:info'),
   getSettings: () => invoke('settings:get'),
@@ -22,9 +34,43 @@ const api: StudioApi = {
 
   models: () => invoke('models:get'),
   refreshModels: () => invoke('models:refresh'),
+  providerNotes: () => invoke('providers:notes'),
+  providerDates: () => invoke('providers:dates'),
+  pickedModel: (kind, ref) => invoke('pickers:picked', kind, ref),
+  setFavorite: (ref, on) => invoke('pickers:favorite', ref, on),
 
   listProjects: () => invoke('db:projects'),
   listSessions: () => invoke('db:sessions'),
+  sessionActivity: () => invoke('sessions:activity'),
+
+  createSession: (projectId) => invoke('sessions:create', projectId ?? null),
+  renameSession: (id, title) => invoke('sessions:rename', id, title),
+  pinSession: (id, pinned) => invoke('sessions:pin', id, pinned),
+  archiveSession: (id, archived) => invoke('sessions:archive', id, archived),
+  moveSession: (id, projectId) => invoke('sessions:move', id, projectId),
+  branchSession: (id, messageId) => invoke('sessions:branch', id, messageId),
+  setSessionOptions: (id, overrides) => invoke('sessions:options', id, overrides),
+  trashSession: (id) => invoke('sessions:trash', id),
+  searchSessions: (query) => invoke('sessions:search', query),
+
+  openChat: (sessionId) => invoke('chat:open', sessionId),
+  sendDefaults: (sessionId) => invoke('chat:defaults', sessionId),
+  estimate: (sessionId, draft) => invoke('chat:estimate', sessionId, draft),
+  send: (sessionId, draft) => invoke('chat:send', sessionId, draft),
+  stop: (sessionId) => invoke('chat:stop', sessionId),
+  stopAndSendNow: (sessionId, messageId) => invoke('chat:stopAndSend', sessionId, messageId),
+  editQueued: (sessionId, messageId, text) => invoke('chat:editQueued', sessionId, messageId, text),
+  removeQueued: (sessionId, messageId) => invoke('chat:removeQueued', sessionId, messageId),
+  resumeQueue: (sessionId) => invoke('chat:resumeQueue', sessionId),
+  confirm: (sessionId, messageId, key, ok) => invoke('chat:confirm', sessionId, messageId, key, ok),
+  retry: (sessionId, messageId) => invoke('chat:retry', sessionId, messageId),
+  confirmRetry: (sessionId, messageId, ok) => invoke('chat:confirmRetry', sessionId, messageId, ok),
+  markSeen: (sessionId) => invoke('chat:seen', sessionId),
+
+  getAsset: (id) => invoke('assets:get', id),
+  copyImage: (id) => invoke('assets:copy', id),
+  showImageInFolder: (id) => invoke('assets:show', id),
+  saveImageCopy: (id) => invoke('assets:saveCopy', id),
 
   listTrash: () => invoke('trash:list'),
   restoreFromTrash: (ids) => invoke('trash:restore', ids),
@@ -38,20 +84,17 @@ const api: StudioApi = {
   openExternal: (url) => invoke('shell:openExternal', url),
   copyText: (text) => invoke('clipboard:write', text),
 
-  onModelsChanged: (cb) => {
-    const listener = (_e: unknown, s: unknown): void => {
-      if (s && typeof s === 'object') cb(s as Parameters<typeof cb>[0])
-    }
-    ipcRenderer.on('models:changed', listener)
-    return () => ipcRenderer.removeListener('models:changed', listener)
-  },
-  onNavigate: (cb) => {
-    const listener = (_e: unknown, dir: unknown): void => {
-      if (dir === 'back' || dir === 'forward') cb(dir)
-    }
-    ipcRenderer.on('app:navigate', listener)
-    return () => ipcRenderer.removeListener('app:navigate', listener)
-  }
+  onModelsChanged: (cb) => subscribe('models:changed', cb),
+  onChatChanged: (cb) => subscribe('chat:changed', cb),
+  onPartial: (cb) => subscribe('chat:partial', cb),
+  onSessionsChanged: (cb) =>
+    subscribe(
+      'sessions:changed',
+      () => cb(),
+      () => true
+    ),
+  onNavigate: (cb) =>
+    subscribe<'back' | 'forward'>('app:navigate', cb, (d) => d === 'back' || d === 'forward')
 }
 
 contextBridge.exposeInMainWorld('studio', api)

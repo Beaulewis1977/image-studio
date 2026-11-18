@@ -1,0 +1,336 @@
+// One message in a chat. Your messages on the right; replies with their text
+// (Markdown), the images and tool calls in it where they happened, and what
+// happened to it: still arriving, stopped, interrupted (kept, with Retry),
+// failed (the reason, with Retry), or a Retry that may charge again.
+
+import { memo } from 'react'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  Clapperboard,
+  GitBranch,
+  ImagePlus,
+  Info,
+  Loader2,
+  Pencil,
+  RefreshCw
+} from 'lucide-react'
+import type { Message, ReplyImage, ReplyItem, ReplyTool } from '@shared/chat'
+import { api, errorMessage } from '@/lib/api'
+import { formatCost, costBreakdown } from '@/lib/cost'
+import { modelLabel, useCatalog } from '@/lib/models'
+import { openSession, useApp } from '@/lib/store'
+import { cn } from '@/lib/utils'
+import { Button } from '../ui/button'
+import { Tooltip } from '../ui/tooltip'
+import { ImageCard } from './ImageCard'
+import { Markdown } from './Markdown'
+
+const run = (p: Promise<unknown>): void => {
+  p.catch((e: unknown) => toast.error('Didn’t work', { description: errorMessage(e) }))
+}
+
+const TOOL_LABEL: Record<string, string> = {
+  create_image: 'Create image',
+  edit_image: 'Edit image',
+  create_video: 'Create video'
+}
+
+function ToolCard({
+  item,
+  sessionId,
+  messageId
+}: {
+  item: ReplyTool
+  sessionId: string
+  messageId: string
+}) {
+  const catalog = useCatalog()
+  const Icon =
+    item.name === 'create_video' ? Clapperboard : item.name === 'edit_image' ? Pencil : ImagePlus
+  return (
+    <div
+      className={cn(
+        'my-2 w-full max-w-[560px] rounded-xl border bg-card px-3 py-2.5 text-[13px]',
+        item.status === 'waiting'
+          ? 'border-warning/50'
+          : item.status === 'failed' || item.status === 'refused'
+            ? 'border-destructive/30'
+            : 'border-border'
+      )}
+      data-tool-card={item.status}
+    >
+      <div className="flex items-center gap-2">
+        <Icon className="size-4 text-muted-foreground" />
+        <span className="font-medium">{TOOL_LABEL[item.name] ?? item.name}</span>
+        {item.model && (
+          <span className="text-2xs text-muted-foreground">
+            with {modelLabel(catalog, item.model)}
+          </span>
+        )}
+        <span className="ml-auto text-2xs text-muted-foreground">
+          {item.status === 'running' && (
+            <span className="inline-flex items-center gap-1">
+              <Loader2 className="size-3 animate-spin" />
+              {typeof item.progress === 'number'
+                ? `${Math.round(item.progress * 100)}%`
+                : 'Working…'}
+            </span>
+          )}
+          {item.status === 'done' && 'Done'}
+          {item.status === 'refused' && 'Not done'}
+          {item.status === 'cancelled' && 'Stopped'}
+          {item.status === 'failed' && 'Failed'}
+          {item.estimate && item.status !== 'waiting' && ` · ≈ ${formatCost(item.estimate)}`}
+        </span>
+      </div>
+      {item.prompt && (
+        <div className="mt-1 line-clamp-3 text-2xs text-muted-foreground selectable">
+          {item.prompt}
+        </div>
+      )}
+      {item.note && <div className="mt-1 text-2xs text-warning">{item.note}</div>}
+      {item.error && (
+        <div className="mt-1 text-2xs text-destructive">
+          {item.error.title}: {item.error.message}
+        </div>
+      )}
+      {item.status === 'waiting' && item.confirm && (
+        <div className="mt-2 flex items-center gap-2 rounded-lg bg-warning-soft px-2.5 py-2">
+          <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+          <span className="flex-1 text-2xs">{item.confirm.message}</span>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => run(api.confirm(sessionId, messageId, item.key, false))}
+          >
+            Skip
+          </Button>
+          <Button
+            size="xs"
+            variant="primary"
+            onClick={() => run(api.confirm(sessionId, messageId, item.key, true))}
+          >
+            Send
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The reply's text split around its images and tool calls (each at its place). */
+function segments(
+  text: string,
+  items: ReplyItem[]
+): ({ kind: 'text'; text: string } | { kind: 'item'; item: ReplyItem })[] {
+  const sorted = [...items].sort((a, b) => a.at - b.at)
+  const out: ({ kind: 'text'; text: string } | { kind: 'item'; item: ReplyItem })[] = []
+  let pos = 0
+  for (const it of sorted) {
+    const at = Math.min(Math.max(it.at, pos), text.length)
+    if (at > pos) out.push({ kind: 'text', text: text.slice(pos, at) })
+    out.push({ kind: 'item', item: it })
+    pos = at
+  }
+  if (pos < text.length) out.push({ kind: 'text', text: text.slice(pos) })
+  return out
+}
+
+function Reply({ m }: { m: Message }) {
+  const parts = segments(m.text, m.items ?? [])
+  const streaming = m.status === 'sending' || m.status === 'streaming'
+  // Images in a row together, tool cards on their own.
+  const blocks: (
+    | { kind: 'text'; text: string }
+    | { kind: 'images'; items: ReplyImage[] }
+    | { kind: 'tool'; item: ReplyTool }
+  )[] = []
+  for (const p of parts) {
+    if (p.kind === 'text') blocks.push(p)
+    else if (p.item.type === 'image') {
+      const last = blocks[blocks.length - 1]
+      if (last?.kind === 'images') last.items.push(p.item)
+      else blocks.push({ kind: 'images', items: [p.item] })
+    } else blocks.push({ kind: 'tool', item: p.item })
+  }
+  return (
+    <div className="min-w-0">
+      {blocks.map((b, i) =>
+        b.kind === 'text' ? (
+          <Markdown key={i} text={b.text} />
+        ) : b.kind === 'images' ? (
+          <div key={i} className="my-2 flex flex-wrap gap-2">
+            {b.items.map((it) => (
+              <ImageCard key={it.key} item={it} messageId={m.id} />
+            ))}
+          </div>
+        ) : (
+          <ToolCard key={i} item={b.item} sessionId={m.sessionId} messageId={m.id} />
+        )
+      )}
+      {streaming && !m.text && !(m.items ?? []).length && (
+        <div className="flex items-center gap-2 text-[13px] text-muted-foreground" data-thinking>
+          <Loader2 className="size-3.5 animate-spin" />{' '}
+          {m.status === 'sending' ? 'Sending…' : 'Thinking…'}
+        </div>
+      )}
+      {streaming && m.text && (
+        <span
+          className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-foreground/40 align-middle"
+          aria-hidden
+        />
+      )}
+    </div>
+  )
+}
+
+function Status({ m }: { m: Message }) {
+  const retry = (): void => run(api.retry(m.sessionId, m.id))
+  if (m.confirm && (m.status === 'failed' || m.status === 'interrupted' || m.status === 'stopped'))
+    return (
+      <div
+        className="mt-2 flex items-center gap-2 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-2xs"
+        data-retry-confirm
+      >
+        <AlertTriangle className="size-3.5 text-warning" />
+        <span className="flex-1">{m.confirm.message}</span>
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => run(api.confirmRetry(m.sessionId, m.id, false))}
+        >
+          Cancel
+        </Button>
+        {!m.confirm.blocked && (
+          <Button
+            size="xs"
+            variant="primary"
+            onClick={() => run(api.confirmRetry(m.sessionId, m.id, true))}
+          >
+            Retry anyway
+          </Button>
+        )}
+      </div>
+    )
+  if (m.status === 'interrupted')
+    return (
+      <div className="mt-2 flex items-center gap-2 text-2xs text-warning" data-status="interrupted">
+        <AlertTriangle className="size-3.5" />
+        The app closed before this reply finished
+        {m.charged === 'maybe' ? ' (it may have been charged)' : ''}. What arrived is kept.
+        <Button size="xs" variant="outline" onClick={retry}>
+          <RefreshCw /> Retry
+        </Button>
+      </div>
+    )
+  if (m.status === 'failed')
+    return (
+      <div
+        className="mt-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[13px]"
+        data-status="failed"
+      >
+        <div className="font-medium text-destructive">{m.error?.title ?? 'The reply failed'}</div>
+        {m.error?.message && (
+          <div className="mt-0.5 text-2xs text-muted-foreground">{m.error.message}</div>
+        )}
+        {m.error?.moderation?.categories?.length ? (
+          <div className="mt-0.5 text-2xs text-muted-foreground">
+            Flagged: {m.error.moderation.categories.join(', ')}
+          </div>
+        ) : null}
+        <Button size="xs" variant="outline" className="mt-2" onClick={retry}>
+          <RefreshCw /> Retry
+        </Button>
+      </div>
+    )
+  if (m.status === 'stopped')
+    return (
+      <div
+        className="mt-1 flex items-center gap-2 text-2xs text-muted-foreground"
+        data-status="stopped"
+      >
+        Stopped.
+        <button type="button" className="text-primary hover:underline" onClick={retry}>
+          Retry
+        </button>
+      </div>
+    )
+  return null
+}
+
+export const MessageView = memo(function MessageView({ m }: { m: Message }) {
+  const catalog = useCatalog()
+  const set = useApp((s) => s.set)
+  if (m.role === 'user')
+    return (
+      <div className="group flex justify-end" data-message="user" data-message-id={m.id}>
+        <div className="max-w-[78%]">
+          <div className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap">
+            {m.text}
+          </div>
+          <div className="mt-1 flex justify-end gap-2 text-2xs text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100">
+            {m.send && (
+              <span>
+                {m.send.mode === 'direct'
+                  ? 'Direct · '
+                  : `${modelLabel(catalog, m.send.chatModel)} · `}
+                {modelLabel(catalog, m.send.imageModel)}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  return (
+    <div className="group" data-message="assistant" data-message-id={m.id} data-status={m.status}>
+      {m.notices?.map((n) => (
+        <div
+          key={n}
+          className="mb-2 flex items-start gap-2 rounded-lg bg-secondary px-3 py-2 text-2xs text-muted-foreground"
+          data-notice
+        >
+          <Info className="mt-px size-3.5 shrink-0" /> {n}
+        </div>
+      ))}
+      <Reply m={m} />
+      <Status m={m} />
+      <div className="mt-1 flex items-center gap-2 text-2xs text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100">
+        {m.cost && (
+          <span title={costBreakdown(m.cost)} data-message-cost>
+            {formatCost(m.cost)}
+          </span>
+        )}
+        {m.text && (
+          <button
+            type="button"
+            className="hover:text-foreground"
+            onClick={() => run(api.copyText(m.text))}
+          >
+            Copy
+          </button>
+        )}
+        {(m.status === 'done' || m.status === 'stopped') && (
+          <Tooltip content="A new chat with everything up to here">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 hover:text-foreground"
+              onClick={() =>
+                api.branchSession(m.sessionId, m.id).then(
+                  (s) => {
+                    toast.success('Branched', { description: s.title })
+                    void api.listSessions().then((sessions) => set({ sessions }))
+                    openSession(s.id)
+                  },
+                  (e: unknown) => toast.error('Couldn’t branch', { description: errorMessage(e) })
+                )
+              }
+            >
+              <GitBranch className="size-3" /> Branch
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    </div>
+  )
+})

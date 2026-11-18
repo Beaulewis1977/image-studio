@@ -1,6 +1,8 @@
-// The app's records: projects, sessions (chats), and image assets. Phase 1
-// stores them and moves them to the Trash; later phases fill in the rest
-// (messages, generation, the gallery).
+// The app's records: projects, sessions (chats), and image assets. A
+// session's messages live in their own file (src/main/chat/session-log.ts).
+
+import type { SendOptions } from './chat'
+import type { Cost, ModelRef } from './providers/types'
 
 export interface Project {
   id: string
@@ -29,8 +31,17 @@ export interface Session {
   updatedAt: number
   /** Number of messages (for the sidebar's tooltip; the messages live in their own file). */
   messageCount: number
-  /** Cost so far, in USD. */
+  /** Cost so far, in USD (known prices). */
   costUsd?: number
+  /** Cost so far per provider (USD), and whether some prices are unknown. */
+  costByProvider?: Record<string, number>
+  costUnknown?: boolean
+  /** The session's own choices (over the global defaults; Phase 5 adds the project's in between). */
+  overrides?: Partial<SendOptions>
+  /** Branched (or duplicated) from this session and message. */
+  branchedFrom?: { sessionId: string; messageId: string | null }
+  /** The title was set by you (so it's never replaced by the automatic one). */
+  titleEdited?: boolean
 }
 
 export interface Asset {
@@ -44,9 +55,18 @@ export interface Asset {
   format: string
   prompt?: string
   revisedPrompt?: string
-  /** The models used (recorded on every image). */
+  /** The models used (recorded on every image): ids, and provider + model. */
   imageModel?: string
   chatModel?: string
+  imageRef?: ModelRef
+  chatRef?: ModelRef
+  /** The options it was made with. */
+  options?: Record<string, unknown>
+  /** What it cost (the provider's usage, priced), when known. */
+  cost?: Cost
+  mime?: string
+  /** Saved in the app's data folder, waiting for the library folder (it moves there when it's back). */
+  pending?: boolean
   sessionId?: string | null
   messageId?: string | null
   parentId?: string | null

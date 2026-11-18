@@ -1,0 +1,510 @@
+// The fake OpenAI server's Responses API and Images API (tests and fixtures
+// mode; never the real API, never any cost). Shapes follow the reference as
+// checked on 2026-11-18:
+//   https://developers.openai.com/api/reference/resources/responses/methods/create
+//   https://developers.openai.com/api/reference/resources/responses/streaming-events
+//   https://developers.openai.com/api/docs/guides/background
+//   https://developers.openai.com/api/reference/resources/images/methods/generate
+//
+// What it does, so the app's chat paths can be tested end to end:
+//  - a short text reply, streamed as output_text deltas;
+//  - with the image_generation tool and a prompt that asks for a picture: an
+//    image_generation_call with partial previews and a final PNG;
+//  - with the app's own create_image / edit_image function tools instead: a
+//    function_call, then (after the function_call_output comes back) a text
+//    reply;
+//  - background mode: the response is kept, GET /responses/{id} returns it
+//    (?stream=true&starting_after=N replays the rest), and /cancel stops it.
+// Scenarios (x-fake-scenario header or the key's sk-fake-<name>- prefix):
+//  drop_mid      the stream is cut after a few events (the response still finishes)
+//  moderation_image  the image call fails with moderation_blocked
+//  tool26        a 2.6 model in the image tool is refused (400)
+//  slow_job      a background response stays in progress for a few checks
+//  fail_stream   the stream sends response.failed (server_error)
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { encodePng } from '../../src/main/fixtures/png'
+
+type Json = Record<string, unknown>
+
+export interface StoredResponse {
+  id: string
+  events: Json[]
+  final: Json
+  /** Checks left before a slow background response is done. */
+  pendingChecks: number
+  cancelled: boolean
+}
+
+export interface ResponsesState {
+  stored: Map<string, StoredResponse>
+  /** Request bodies the app sent (for tests: what was sent, never a key). */
+  bodies: { path: string; body: Json }[]
+  counter: number
+}
+
+export function newResponsesState(): ResponsesState {
+  return { stored: new Map(), bodies: [], counter: 0 }
+}
+
+const IMAGE_WORDS =
+  /\b(image|picture|draw|photo|paint|illustrat|logo|render|make|create|edit|change|darker|brighter|remove|add)\w*/i
+
+/** A small sample PNG (a gradient whose colors depend on the prompt). */
+export function fakePng(seed: string, size = 64, alpha = false): Buffer {
+  let h = 0
+  for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  const a: [number, number, number] = [(h >> 16) & 0xff, (h >> 8) & 0xff, h & 0xff]
+  const b: [number, number, number] = [255 - a[0], 255 - a[1], 255 - a[2]]
+  return encodePng(size, size, (x, y) => {
+    const t = (x + y) / (2 * size)
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t),
+      alpha && x < size / 4 ? 0 : 255
+    ]
+  })
+}
+
+function lastUserText(input: unknown): string {
+  if (typeof input === 'string') return input
+  if (!Array.isArray(input)) return ''
+  for (let i = input.length - 1; i >= 0; i--) {
+    const it = input[i] as Json
+    if (it?.role !== 'user') continue
+    if (typeof it.content === 'string') return it.content
+    if (Array.isArray(it.content)) {
+      const t = (it.content as Json[]).filter(
+        (c) => c.type === 'input_text' && typeof c.text === 'string'
+      )
+      const text = t
+        .map((c) => c.text as string)
+        .filter((s) => !s.startsWith('[Image '))
+        .join(' ')
+      if (text.trim()) return text
+    }
+  }
+  return ''
+}
+
+function endsWithToolOutput(input: unknown): boolean {
+  return (
+    Array.isArray(input) &&
+    (input[input.length - 1] as Json | undefined)?.type === 'function_call_output'
+  )
+}
+
+function words(text: string): string[] {
+  return text.match(/\S+\s*/g) ?? []
+}
+
+/** Build the events (and final response) for one request. */
+export function buildResponse(st: ResponsesState, body: Json, scenario: string): StoredResponse {
+  const id = `resp_fake${(++st.counter).toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const model = String(body.model ?? 'gpt-6.2-sol')
+  const tools = Array.isArray(body.tools) ? (body.tools as Json[]) : []
+  const imageTool = tools.find((t) => t.type === 'image_generation')
+  const fnNames = tools.filter((t) => t.type === 'function').map((t) => String(t.name))
+  const prompt = lastUserText(body.input)
+  const wantsImage = IMAGE_WORDS.test(prompt)
+  const afterTool = endsWithToolOutput(body.input)
+  const events: Json[] = []
+  let seq = 0
+  const ev = (type: string, rest: Json = {}): void => {
+    events.push({ type, sequence_number: seq++, ...rest })
+  }
+  const base: Json = {
+    id,
+    object: 'response',
+    created_at: Math.floor(Date.now() / 1000),
+    model,
+    status: 'in_progress',
+    background: !!body.background,
+    store: body.store !== false,
+    output: []
+  }
+  ev('response.created', { response: { ...base } })
+  ev('response.in_progress', { response: { ...base } })
+  const output: Json[] = []
+  let outIndex = 0
+  const text = afterTool
+    ? 'Done — here it is. Want any changes?'
+    : wantsImage
+      ? `Sure, here’s ${prompt.length > 60 ? 'your image' : `“${prompt.trim()}”`}.`
+      : `You said: ${prompt.trim() || 'nothing'}. How can I help with images today?`
+  // The message.
+  const msgId = `msg_fake${seq}`
+  ev('response.output_item.added', {
+    output_index: outIndex,
+    item: { type: 'message', id: msgId, role: 'assistant', status: 'in_progress', content: [] }
+  })
+  ev('response.content_part.added', {
+    item_id: msgId,
+    output_index: outIndex,
+    content_index: 0,
+    part: { type: 'output_text', text: '' }
+  })
+  for (const w of words(text))
+    ev('response.output_text.delta', {
+      item_id: msgId,
+      output_index: outIndex,
+      content_index: 0,
+      delta: w
+    })
+  ev('response.output_text.done', {
+    item_id: msgId,
+    output_index: outIndex,
+    content_index: 0,
+    text
+  })
+  const message = {
+    type: 'message',
+    id: msgId,
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text, annotations: [] }]
+  }
+  ev('response.output_item.done', { output_index: outIndex, item: message })
+  output.push(message)
+  outIndex++
+  let imageOutputTokens = 0
+  if (imageTool && wantsImage && !afterTool) {
+    const igId = `ig_fake${seq}${Math.random().toString(36).slice(2, 6)}`
+    const fmt = String(imageTool.output_format ?? 'png')
+    ev('response.output_item.added', {
+      output_index: outIndex,
+      item: { type: 'image_generation_call', id: igId, status: 'in_progress' }
+    })
+    ev('response.image_generation_call.in_progress', { item_id: igId, output_index: outIndex })
+    ev('response.image_generation_call.generating', { item_id: igId, output_index: outIndex })
+    const partials = Math.min(3, Number(imageTool.partial_images ?? 0) || 0)
+    for (let i = 0; i < partials; i++)
+      ev('response.image_generation_call.partial_image', {
+        item_id: igId,
+        output_index: outIndex,
+        partial_image_index: i,
+        partial_image_b64: fakePng(`${prompt}#${i}`, 16).toString('base64'),
+        output_format: fmt
+      })
+    if (scenario === 'moderation_image') {
+      const failed = {
+        type: 'image_generation_call',
+        id: igId,
+        status: 'failed',
+        result: null,
+        error: {
+          code: 'moderation_blocked',
+          message: 'Your request was rejected by the safety system.',
+          moderation_details: { moderation_stage: 'input', categories: ['violence'] }
+        }
+      }
+      ev('response.output_item.done', { output_index: outIndex, item: failed })
+      output.push(failed)
+    } else {
+      const item = {
+        type: 'image_generation_call',
+        id: igId,
+        status: 'completed',
+        result: fakePng(prompt, 64, imageTool.background === 'transparent').toString('base64'),
+        revised_prompt: `A detailed image of ${prompt.trim()}, soft light`,
+        output_format: fmt,
+        size: String(imageTool.size ?? '1024x1024'),
+        quality: String(imageTool.quality ?? 'medium'),
+        background: String(imageTool.background ?? 'opaque')
+      }
+      ev('response.image_generation_call.completed', { item_id: igId, output_index: outIndex })
+      ev('response.output_item.done', { output_index: outIndex, item })
+      output.push(item)
+      imageOutputTokens = 1056 + partials * 100
+    }
+    outIndex++
+  }
+  const wantsEdit = /\b(edit|change|darker|brighter|remove|same)\b/i.test(prompt)
+  const fn =
+    !afterTool && wantsImage
+      ? wantsEdit && fnNames.includes('edit_image')
+        ? 'edit_image'
+        : fnNames.includes('create_image')
+          ? 'create_image'
+          : null
+      : null
+  if (fn && !imageTool) {
+    const callId = `call_fake${seq}${Math.random().toString(36).slice(2, 6)}`
+    const fcId = `fc_fake${seq}`
+    const args = JSON.stringify(
+      fn === 'edit_image'
+        ? { prompt: `Edit: ${prompt.trim()}`, image_ids: ['img_1'] }
+        : { prompt: `A detailed image of ${prompt.trim()}`, count: null }
+    )
+    ev('response.output_item.added', {
+      output_index: outIndex,
+      item: {
+        type: 'function_call',
+        id: fcId,
+        call_id: callId,
+        name: fn,
+        arguments: '',
+        status: 'in_progress'
+      }
+    })
+    ev('response.function_call_arguments.delta', {
+      item_id: fcId,
+      output_index: outIndex,
+      delta: args
+    })
+    ev('response.function_call_arguments.done', {
+      item_id: fcId,
+      output_index: outIndex,
+      arguments: args
+    })
+    const item = {
+      type: 'function_call',
+      id: fcId,
+      call_id: callId,
+      name: fn,
+      arguments: args,
+      status: 'completed'
+    }
+    ev('response.output_item.done', { output_index: outIndex, item })
+    output.push(item)
+  }
+  const inputChars = JSON.stringify(body.input ?? '').length
+  const final: Json = {
+    ...base,
+    status: 'completed',
+    output,
+    usage: {
+      input_tokens: Math.ceil(inputChars / 4),
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens: Math.ceil(text.length / 4) + 40,
+      output_tokens_details: { reasoning_tokens: 32 },
+      total_tokens: Math.ceil(inputChars / 4) + Math.ceil(text.length / 4) + 40
+    },
+    ...(imageOutputTokens
+      ? {
+          tool_usage: {
+            image_gen: {
+              input_tokens: 60,
+              input_tokens_details: { image_tokens: 0, text_tokens: 60 },
+              output_tokens: imageOutputTokens,
+              total_tokens: 60 + imageOutputTokens
+            }
+          }
+        }
+      : {})
+  }
+  if (scenario === 'fail_stream') {
+    events.splice(4)
+    const failed = {
+      ...base,
+      status: 'failed',
+      error: { code: 'server_error', message: 'The server had an error.' }
+    }
+    events.push({ type: 'response.failed', sequence_number: 4, response: failed })
+    return { id, events, final: failed, pendingChecks: 0, cancelled: false }
+  }
+  ev('response.completed', { response: final })
+  return { id, events, final, pendingChecks: scenario === 'slow_job' ? 3 : 0, cancelled: false }
+}
+
+function sse(res: ServerResponse): void {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+    'x-request-id': `req_fake${Date.now()}`
+  })
+}
+
+async function writeEvents(res: ServerResponse, events: Json[], dropAfter?: number): Promise<void> {
+  // A keep-alive first (the app must skip it).
+  res.write(`event: keepalive\ndata: {"type":"keepalive","sequence_number":-1}\n\n`)
+  let n = 0
+  for (const e of events) {
+    if (dropAfter !== undefined && n >= dropAfter) {
+      res.socket?.destroy()
+      return
+    }
+    res.write(`event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`)
+    n++
+    await new Promise((r) => setTimeout(r, 2))
+  }
+  res.end()
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(text),
+    'x-request-id': `req_fake${Date.now()}`
+  })
+  res.end(text)
+}
+
+function apiErr(
+  message: string,
+  type: string,
+  code: string | null,
+  param: string | null = null
+): Json {
+  return { error: { message, type, code, param } }
+}
+
+/** Handle /v1/responses…; returns false when the path isn't one of these. */
+export async function handleResponses(
+  st: ResponsesState,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  body: Json | null,
+  scenario: string
+): Promise<boolean> {
+  if (req.method === 'POST' && url.pathname === '/v1/responses') {
+    const b = body ?? {}
+    st.bodies.push({ path: url.pathname, body: b })
+    const tool = (Array.isArray(b.tools) ? (b.tools as Json[]) : []).find(
+      (t) => t.type === 'image_generation'
+    )
+    if (scenario === 'tool26' && tool && /^gpt-image-2\.6/.test(String(tool.model ?? ''))) {
+      json(
+        res,
+        400,
+        apiErr(
+          `The image_generation tool does not support model '${String(tool.model)}' yet.`,
+          'invalid_request_error',
+          'invalid_value',
+          'tools[0].model'
+        )
+      )
+      return true
+    }
+    const r = buildResponse(st, b, scenario)
+    if (b.store !== false || b.background) st.stored.set(r.id, r)
+    if (b.stream) {
+      sse(res)
+      await writeEvents(res, r.events, scenario === 'drop_mid' ? 6 : undefined)
+    } else json(res, 200, r.final)
+    return true
+  }
+  const m = /^\/v1\/responses\/(resp_[A-Za-z0-9_-]+)(\/cancel)?$/.exec(url.pathname)
+  if (!m) return false
+  const r = st.stored.get(m[1])
+  if (!r) {
+    json(res, 404, apiErr(`No response found with id '${m[1]}'.`, 'invalid_request_error', null))
+    return true
+  }
+  if (m[2]) {
+    if (req.method !== 'POST') return false
+    r.cancelled = true
+    json(res, 200, { ...r.final, status: 'cancelled' })
+    return true
+  }
+  if (req.method !== 'GET') return false
+  if (r.cancelled) {
+    json(res, 200, { ...r.final, status: 'cancelled' })
+    return true
+  }
+  if (r.pendingChecks > 0) {
+    r.pendingChecks--
+    json(res, 200, { ...r.final, status: 'in_progress', output: [] })
+    return true
+  }
+  if (url.searchParams.get('stream') === 'true') {
+    const after = Number(url.searchParams.get('starting_after') ?? '-1')
+    sse(res)
+    await writeEvents(
+      res,
+      r.events.filter((e) => Number(e.sequence_number) > after)
+    )
+    return true
+  }
+  json(res, 200, r.final)
+  return true
+}
+
+/** Handle /v1/images/generations and /v1/images/edits; false for other paths. */
+export async function handleImages(
+  st: ResponsesState,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  body: Json | null
+): Promise<boolean> {
+  const gen = url.pathname === '/v1/images/generations'
+  const edit = url.pathname === '/v1/images/edits'
+  if (req.method !== 'POST' || (!gen && !edit)) return false
+  const b = body ?? {}
+  st.bodies.push({
+    path: url.pathname,
+    body: {
+      ...b,
+      images: Array.isArray(b.images) ? `[${(b.images as unknown[]).length} images]` : undefined
+    }
+  })
+  if (edit && (!Array.isArray(b.images) || !b.images.length)) {
+    json(
+      res,
+      400,
+      apiErr(
+        'An image is required for edits.',
+        'invalid_request_error',
+        'missing_required_parameter',
+        'images'
+      )
+    )
+    return true
+  }
+  const n = Math.max(1, Math.min(10, Number(b.n ?? 1) || 1))
+  const prompt = String(b.prompt ?? '')
+  const fmt = String(b.output_format ?? 'png')
+  const usage = {
+    input_tokens: 40 + (edit ? 1000 : 0),
+    input_tokens_details: { text_tokens: 40, image_tokens: edit ? 1000 : 0 },
+    output_tokens: 1056 * n,
+    output_tokens_details: { image_tokens: 1056 * n, text_tokens: 0 },
+    total_tokens: 40 + 1056 * n + (edit ? 1000 : 0)
+  }
+  const images = Array.from({ length: n }, (_, i) =>
+    fakePng(`${prompt}#${i}`, 64, b.background === 'transparent').toString('base64')
+  )
+  if (b.stream) {
+    sse(res)
+    const kind = edit ? 'image_edit' : 'image_generation'
+    const events: Json[] = []
+    const partials = Math.min(3, Number(b.partial_images ?? 0) || 0)
+    for (let i = 0; i < n; i++) {
+      for (let p = 0; p < partials; p++)
+        events.push({
+          type: `${kind}.partial_image`,
+          b64_json: fakePng(`${prompt}#${i}p${p}`, 16).toString('base64'),
+          partial_image_index: p,
+          output_format: fmt
+        })
+      events.push({
+        type: `${kind}.completed`,
+        b64_json: images[i],
+        output_format: fmt,
+        usage: {
+          ...usage,
+          output_tokens: 1056,
+          output_tokens_details: { image_tokens: 1056, text_tokens: 0 }
+        }
+      })
+    }
+    for (const e of events) {
+      res.write(`event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`)
+      await new Promise((r) => setTimeout(r, 2))
+    }
+    res.end()
+    return true
+  }
+  json(res, 200, {
+    created: Math.floor(Date.now() / 1000),
+    output_format: fmt,
+    data: images.map((b64_json) => ({ b64_json })),
+    usage
+  })
+  return true
+}

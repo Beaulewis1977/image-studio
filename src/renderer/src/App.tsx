@@ -5,7 +5,8 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Toaster } from 'sonner'
 import { api } from '@/lib/api'
-import { applyModelsEvent, loadAll, useApp } from '@/lib/store'
+import { applyModelsEvent, loadAll, reloadLists, useApp } from '@/lib/store'
+import { applyChatChange, applyPartial, loadActivity } from '@/lib/chat'
 import { useNavigation } from '@/lib/navigation'
 import { useHotkeys } from '@/lib/hotkeys'
 import { useThemeEffect } from '@/lib/theme'
@@ -18,7 +19,8 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { HomeView } from '@/views/HomeView'
 import { TrashView } from '@/views/TrashView'
-import { ArchivedView, GalleryView, ProjectView, SessionView } from '@/views/PlaceholderViews'
+import { ArchivedView, GalleryView, ProjectView } from '@/views/PlaceholderViews'
+import { ChatView } from '@/views/ChatView'
 
 const SettingsView = lazy(() =>
   import('@/views/SettingsView').then((m) => ({ default: m.SettingsView }))
@@ -38,7 +40,7 @@ function Screen() {
     case 'gallery':
       return <GalleryView />
     case 'session':
-      return <SessionView />
+      return <ChatView />
     case 'project':
       return <ProjectView />
     case 'archived':
@@ -61,6 +63,21 @@ export function App() {
       api.onModelsChanged?.(applyModelsEvent),
     []
   )
+
+  // Chats: messages as they arrive, partial previews, and the sessions list
+  // with each session's activity (busy, waiting for you, finished).
+  useEffect(() => {
+    const offs = [
+      api.onChatChanged?.(applyChatChange),
+      api.onPartial?.(applyPartial),
+      api.onSessionsChanged?.(() => {
+        void reloadLists().catch(() => undefined)
+        void loadActivity().catch(() => undefined)
+      })
+    ]
+    void loadActivity().catch(() => undefined)
+    return () => offs.forEach((off) => off?.())
+  }, [])
 
   useEffect(() => {
     void loadAll()

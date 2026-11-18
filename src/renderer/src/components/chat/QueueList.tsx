@@ -1,0 +1,158 @@
+// The queue under the composer: messages you sent while a reply was under
+// way, in order. Edit or remove one, or "Stop and send now". A message that
+// needs your OK (over your per-request limit, unknown price, video) waits
+// here with Send / Remove; the daily cap can't be confirmed past. After a
+// restart the queue waits for you ("Resume queue"), never sending by itself.
+
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { AlertTriangle, Pause, Pencil, Play, SkipForward, X } from 'lucide-react'
+import type { Message } from '@shared/chat'
+import { api, errorMessage } from '@/lib/api'
+import { Button } from '../ui/button'
+import { Textarea } from '../ui/input'
+import { Tooltip } from '../ui/tooltip'
+
+const run = (p: Promise<unknown>): void => {
+  p.catch((e: unknown) => toast.error('Didn’t work', { description: errorMessage(e) }))
+}
+
+function Row({ m, busy }: { m: Message; busy: boolean }) {
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState(m.text)
+  return (
+    <li className="rounded-lg border border-border bg-card px-3 py-2" data-queued={m.status}>
+      {editing ? (
+        <div className="space-y-1.5">
+          <Textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={2}
+            aria-label="Edit queued message"
+            autoFocus
+          />
+          <div className="flex justify-end gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                setText(m.text)
+                setEditing(false)
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => {
+                run(api.editQueued(m.sessionId, m.id, text))
+                setEditing(false)
+              }}
+            >
+              Save
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1 truncate text-[13px]" title={m.text}>
+            {m.text}
+          </div>
+          <Tooltip content="Edit">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Edit"
+              onClick={() => setEditing(true)}
+            >
+              <Pencil />
+            </Button>
+          </Tooltip>
+          <Tooltip content={busy ? 'Stop the reply and send this now' : 'Send this next'}>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Stop and send now"
+              onClick={() => run(api.stopAndSendNow(m.sessionId, m.id))}
+            >
+              <SkipForward />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Remove">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Remove"
+              onClick={() => run(api.removeQueued(m.sessionId, m.id))}
+            >
+              <X />
+            </Button>
+          </Tooltip>
+        </div>
+      )}
+      {m.status === 'waiting' && m.confirm && (
+        <div
+          className="mt-1.5 flex items-center gap-2 rounded-md bg-warning-soft px-2 py-1.5 text-2xs"
+          data-needs-ok
+        >
+          <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+          <span className="flex-1">{m.confirm.message}</span>
+          {!m.confirm.blocked && (
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => run(api.confirm(m.sessionId, m.id, null, true))}
+            >
+              Send
+            </Button>
+          )}
+        </div>
+      )}
+    </li>
+  )
+}
+
+export function QueueList({
+  sessionId,
+  queue,
+  paused,
+  busy
+}: {
+  sessionId: string
+  queue: Message[]
+  paused: boolean
+  busy: boolean
+}) {
+  if (!queue.length) return null
+  return (
+    <div className="mb-2" data-queue>
+      <div className="mb-1 flex items-center gap-2 px-1 text-2xs text-muted-foreground">
+        {paused ? <Pause className="size-3" /> : null}
+        <span>
+          {queue.length} waiting
+          {paused
+            ? ' · the queue is paused'
+            : busy
+              ? ' · sent in order when the reply finishes'
+              : ''}
+        </span>
+        {paused && (
+          <Button
+            size="xs"
+            variant="outline"
+            className="ml-auto"
+            onClick={() => run(api.resumeQueue(sessionId))}
+          >
+            <Play /> Resume queue
+          </Button>
+        )}
+      </div>
+      <ol className="space-y-1.5">
+        {queue.map((m) => (
+          <Row key={m.id} m={m} busy={busy} />
+        ))}
+      </ol>
+    </div>
+  )
+}

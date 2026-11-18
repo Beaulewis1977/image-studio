@@ -2,9 +2,8 @@
 // and where a click takes you. Pure rules over what the renderer knows.
 
 import type { SectionId } from './settings-registry'
-import type { ModelCatalog } from './openai/models'
-import { daysUntil } from './openai/models'
-import { pickerOptions } from './openai/picker'
+import { daysUntil, isShutDown, retirementNote } from './dates'
+import { findModel, type Catalog, type ModelRef } from './providers/types'
 import type { AppSettings, ConnectionResult, KeyStatus } from './types'
 
 export interface Attention {
@@ -17,7 +16,7 @@ export interface AttentionInput {
   settings: AppSettings
   keys: KeyStatus | null
   connection: ConnectionResult | null
-  catalog: ModelCatalog | null
+  catalog: Catalog | null
   /** The library folder exists and can be written. null: not known yet. */
   libraryOk: boolean | null
   now: Date
@@ -53,40 +52,38 @@ export function settingsAttention(input: AttentionInput): Partial<Record<Section
       target: 'account.test'
     })
 
-  if (catalog) {
-    const img = catalog.image.find((m) => m.id === settings.generation.imageModel)
-    if (!img)
-      add('generation', {
-        message: `${settings.generation.imageModel} isn’t available for your key.`,
-        target: 'generation.image-model'
-      })
-    else if (img.shutdownDate && daysUntil(img.shutdownDate, now) <= RETIRING_DAYS)
-      add('generation', {
-        message: `${img.label} retires in ${daysUntil(img.shutdownDate, now)} days.`,
-        target: 'generation.image-model'
-      })
-    const chat = catalog.chat.find((m) => m.id === settings.chat.model)
-    if (!chat)
-      add('chat', {
-        message: `${settings.chat.model} isn’t available for your key.`,
-        target: 'chat.model'
-      })
-    else if (chat.shutdownDate && daysUntil(chat.shutdownDate, now) <= RETIRING_DAYS)
-      add('chat', {
-        message: `${chat.label} retires in ${daysUntil(chat.shutdownDate, now)} days.`,
-        target: 'chat.model'
-      })
-  } else {
-    // No models list yet (no key, or offline): still flag a model that has shut down.
-    for (const [section, kind, id, target] of [
-      ['generation', 'image', settings.generation.imageModel, 'generation.image-model'],
-      ['chat', 'chat', settings.chat.model, 'chat.model']
-    ] as const) {
-      const option = pickerOptions(kind, null, id, now).find((o) => o.id === id)
-      if (option?.group === 'missing')
-        add(section, { message: `${option.label}: ${option.hint}.`, target })
+  for (const [section, ref, target] of [
+    ['generation', settings.generation.imageModel, 'generation.image-model'],
+    ['chat', settings.chat.model, 'chat.model']
+  ] as [SectionId, ModelRef, string][]) {
+    const provider = catalog?.providers.find((p) => p.id === ref.provider)
+    const m = findModel(catalog, ref)
+    // The models list hasn't been fetched yet (no key, or offline): only a shutdown is flagged.
+    const listed = !!provider?.hasKey && !!provider.fetchedAt
+    if (!m) {
+      if (listed) add(section, { message: `${ref.model} isn’t available for your key.`, target })
+      continue
     }
+    if (isShutDown(m.shutdownDate, now))
+      add(section, {
+        message: `${m.label}: ${retirementNote(m.shutdownDate, now)}. Pick another model.`,
+        target
+      })
+    else if (m.shutdownDate && daysUntil(m.shutdownDate, now) <= RETIRING_DAYS)
+      add(section, {
+        message: `${m.label} retires in ${daysUntil(m.shutdownDate, now)} days.`,
+        target
+      })
   }
+
+  if (
+    settings.spending.dailyCap.enabled &&
+    settings.spending.dailyCap.usd < settings.spending.askAboveUsd
+  )
+    add('billing', {
+      message: 'The daily cap is below the per-request limit, so larger requests always stop.',
+      target: 'billing.daily-cap'
+    })
 
   if (input.libraryOk === false)
     add('library', {

@@ -12,4 +12,8 @@ export interface StubOptions {
   raceRefresh?: boolean
   /** Deleting for good can't remove the files (e.g. open in another app): every item stays. */
   deleteFails?: boolean
+  /** The fake second provider (Fakeco) is there too, as with `--fixtures --fake-providers`. */
+  fakeProviders?: boolean
+  /** Replies stream slowly (so messages can be queued behind them). */
+  slowReplies?: boolean
 }

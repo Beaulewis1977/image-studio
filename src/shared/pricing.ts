@@ -1,0 +1,121 @@
+// Cost math for every pricing unit (tokens, images, seconds, megapixels,
+// provider credits), from each provider's dated price table. A price that
+// isn't in the table is "unknown", never $0. Pure functions.
+
+import type { Cost, CostLine, ModelRef, PriceUnit, ProviderId, UsageLine } from './providers/types'
+
+export interface PriceEntry {
+  /** A model id, or a family (a dated snapshot `…-2026-09-08` matches its family). */
+  model: string
+  unit: PriceUnit
+  /** USD per `per` units. */
+  usd?: number
+  /** Provider credits per `per` units (converted with the table's creditUsd). */
+  credits?: number
+  /** e.g. 1_000_000 for "per 1M tokens", 1 for "per image". */
+  per: number
+  /** When the request's input is over `aboveTokens` tokens, this price applies instead. */
+  longContext?: { aboveTokens: number; usd: number }
+}
+
+export interface PriceTable {
+  provider: ProviderId
+  /** When the prices were checked (YYYY-MM-DD). */
+  checked: string
+  /** Where they came from. */
+  sources: string[]
+  /** USD per provider credit, for providers that bill in credits (editable). */
+  creditUsd?: number
+  entries: PriceEntry[]
+}
+
+/** A dated snapshot id → its family (`gpt-image-2.5-sunburst-2026-09-08` → `gpt-image-2.5-sunburst`). */
+export function familyOf(id: string): string {
+  return id.replace(/-\d{4}-\d{2}-\d{2}$/, '')
+}
+
+export function findPrice(
+  table: PriceTable | undefined,
+  model: string,
+  unit: PriceUnit
+): PriceEntry | undefined {
+  if (!table) return undefined
+  return (
+    table.entries.find((e) => e.unit === unit && e.model === model) ??
+    table.entries.find((e) => e.unit === unit && e.model === familyOf(model))
+  )
+}
+
+/** The price of one usage line in USD, or null when the table doesn't have it. */
+export function priceUsd(line: UsageLine, table: PriceTable | undefined): number | null {
+  if (!Number.isFinite(line.quantity) || line.quantity < 0) return null
+  if (line.quantity === 0) return 0
+  const e = findPrice(table, line.model.model, line.unit)
+  if (!e || !(e.per > 0)) return null
+  let usd: number | undefined
+  if (e.longContext && (line.contextTokens ?? 0) > e.longContext.aboveTokens)
+    usd = e.longContext.usd
+  else if (e.usd !== undefined) usd = e.usd
+  else if (e.credits !== undefined) {
+    const rate = table?.creditUsd
+    if (rate === undefined || !(rate >= 0)) return null
+    usd = e.credits * rate
+  }
+  if (usd === undefined || !Number.isFinite(usd)) return null
+  return (line.quantity / e.per) * usd
+}
+
+export type PriceTables = Record<ProviderId, PriceTable | undefined>
+
+/** Usage lines → a cost, each provider's lines priced with its own table. */
+export function costOf(lines: UsageLine[], tables: PriceTables, estimated = false): Cost {
+  const priced: CostLine[] = lines.map((l) => ({
+    ...l,
+    usd: priceUsd(l, tables[l.model.provider])
+  }))
+  return {
+    lines: priced,
+    usd: priced.reduce((s, l) => s + (l.usd ?? 0), 0),
+    unknown: priced.some((l) => l.usd === null),
+    ...(estimated || priced.some((l) => l.estimated) ? { estimated: true } : {})
+  }
+}
+
+/** Two costs added up (an estimate stays an estimate). */
+export function addCosts(a: Cost, b: Cost): Cost {
+  return {
+    lines: [...a.lines, ...b.lines],
+    usd: a.usd + b.usd,
+    unknown: a.unknown || b.unknown,
+    ...(a.estimated || b.estimated ? { estimated: true } : {})
+  }
+}
+
+/** Spend per provider (USD of known prices). */
+export function byProvider(cost: Cost): Record<ProviderId, number> {
+  const out: Record<ProviderId, number> = {}
+  for (const l of cost.lines) out[l.model.provider] = (out[l.model.provider] ?? 0) + (l.usd ?? 0)
+  return out
+}
+
+/** Spend per category (chat tokens, images, video) shown separately. */
+export function byCategory(cost: Cost): Record<'chat' | 'image' | 'video', number> {
+  const out = { chat: 0, image: 0, video: 0 }
+  for (const l of cost.lines) out[l.category] += l.usd ?? 0
+  return out
+}
+
+/** Usage lines with a zero quantity dropped (they cost nothing and clutter the breakdown). */
+export function usage(
+  category: UsageLine['category'],
+  model: ModelRef,
+  parts: Partial<Record<PriceUnit, number | undefined>>,
+  contextTokens?: number
+): UsageLine[] {
+  const out: UsageLine[] = []
+  for (const [unit, q] of Object.entries(parts) as [PriceUnit, number | undefined][]) {
+    if (q === undefined || !Number.isFinite(q) || q <= 0) continue
+    out.push({ category, model, unit, quantity: q, ...(contextTokens ? { contextTokens } : {}) })
+  }
+  return out
+}
