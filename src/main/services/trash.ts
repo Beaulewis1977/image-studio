@@ -19,7 +19,8 @@
 //   is about to do. If it fails, or the app stops in the middle, the journal
 //   puts things back as they were (moving to the Trash and restoring are
 //   rolled back; a confirmed delete for good is finished), right away or at
-//   the next start.
+//   the next start. If the library's drive isn't connected then, the journal
+//   is kept and the Trash waits (nothing else in it changes) until it is.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -310,6 +311,29 @@ export class TrashBlockedError extends Error {
   }
 }
 
+/**
+ * Whether a folder can be reached now:
+ * - `here`: it opens;
+ * - `gone`: it isn't there, but the nearest folder above it that is opens (its
+ *   drive is connected: the folder was deleted, or never made);
+ * - `unreachable`: it, or the nearest thing above it, is there but can't be
+ *   opened (a mount point or link whose volume isn't connected, a share that's
+ *   offline, access denied), or not even its drive is there.
+ * Something unreachable may come back, so nothing is concluded from what's missing in it.
+ */
+export async function reachability(dir: string): Promise<'here' | 'gone' | 'unreachable'> {
+  const start = resolve(dir)
+  for (let p = start; ;) {
+    const st = await stat(p).catch((e: NodeJS.ErrnoException) => e)
+    if (!(st instanceof Error)) return p === start && st.isDirectory() ? 'here' : 'gone'
+    if (st.code !== 'ENOENT' && st.code !== 'ENOTDIR') return 'unreachable'
+    if (await lstat(p).then(Boolean, () => false)) return 'unreachable' // leads nowhere now
+    const up = dirname(p)
+    if (up === p) return 'unreachable' // the drive itself isn't there
+    p = up
+  }
+}
+
 /** Remove a folder only if it's empty (never anything in it). */
 async function removeIfEmpty(dir: string): Promise<void> {
   const entries = await readdir(dir).catch(() => null)
@@ -458,6 +482,13 @@ export class TrashService {
     const item = j.item
     const library = item.trashRoot ? dirname(item.trashRoot) : this.o.libraryDir()
     const root = item.trashRoot ?? join(library, TRASH_DIR)
+    // The drive must be connected: a file missing from a drive that isn't there
+    // isn't gone. Until it's back, recovery stops here, the journal stays, and
+    // the Trash waits (recoverPending), so nothing loses track of the file.
+    const places = j.op === 'trash' ? item.files.map((f) => f.from) : j.moves.map((m) => m.to)
+    for (const dir of new Set([library, ...places.map((p) => dirname(p))]))
+      if ((await reachability(dir)) === 'unreachable')
+        throw new FileUnavailableError(item.label, dir)
     if (j.op === 'trash') {
       // Every file that reached the Trash comes back: where it was, or, if another
       // file has taken that name since, next to it under a new name (never over it).
@@ -868,9 +899,12 @@ export class TrashService {
       try {
         for (const f of item.files) {
           const root = item.trashRoot ?? dirname(dirname(f.to))
-          // Its library isn't there (a disconnected drive): the item stays, so the
-          // file isn't left behind without a record; deleting works once it's back.
-          if (!(await exists(dirname(root)))) throw new FileUnavailableError(item.label, f.to)
+          // Its library can't be reached (a disconnected drive): the item stays, so
+          // the file isn't left behind without a record; deleting works once it's
+          // back. (A library folder that was deleted, on a drive that's here, has
+          // nothing left to delete.)
+          if ((await reachability(dirname(root))) === 'unreachable')
+            throw new FileUnavailableError(item.label, f.to)
           // Only files the Trash moved, inside the library's own .trash folder (no links).
           const real = await trustedTrashDir(root, dirname(root), false)
           if (!real) continue // the library is here but its Trash folder is gone: nothing left

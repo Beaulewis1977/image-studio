@@ -11,6 +11,7 @@ import {
   symlink,
   writeFile
 } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { UnsafeWriteError } from '../src/main/core/safe-paths'
@@ -19,6 +20,7 @@ import {
   copyMove,
   JOURNAL_FILE,
   moveNoOverwrite,
+  reachability,
   sameContent,
   sameFile,
   TrashBlockedError,
@@ -64,6 +66,29 @@ async function link(target: string, at: string): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+/**
+ * Put the library on a "drive" that can be disconnected: the library folder
+ * becomes a junction to a folder elsewhere (like a mount point). Disconnecting
+ * moves that folder away, so the junction leads nowhere, as when its volume
+ * isn't there; connecting moves it back. Null if junctions can't be made here.
+ */
+async function removableLibrary(): Promise<{
+  disconnect(): Promise<void>
+  connect(): Promise<void>
+} | null> {
+  const volume = join(outside, 'volume')
+  const away = join(outside, 'volume-away')
+  await rename(library, volume)
+  if (!(await link(volume, library))) {
+    await rename(volume, library)
+    return null
+  }
+  return {
+    disconnect: () => rename(volume, away),
+    connect: () => rename(away, volume)
   }
 }
 
@@ -461,11 +486,11 @@ describe('fourth review', () => {
   })
 
   it('an item on a disconnected drive stays in the Trash when restored or deleted, and says so', async () => {
+    const drive = await removableLibrary()
+    if (!drive) return
     const { db, trash } = await open()
     const item = await trash.trash('image', 'a1')
-    // The library it was in is gone (a disconnected drive): move it out of reach.
-    const away = join(outside, 'library-away')
-    await rename(library, away)
+    await drive.disconnect()
     const r = await trash.restore([item.id])
     expect(r).toEqual({ restored: 0, renamed: [], unavailable: [item.label] })
     expect(trash.list().map((i) => i.id)).toEqual([item.id])
@@ -478,8 +503,118 @@ describe('fourth review', () => {
     })
     expect(trash.list()).toHaveLength(1)
     // The drive is back: restoring works.
-    await rename(away, library)
+    await drive.connect()
     expect((await trash.restore([item.id])).restored).toBe(1)
     expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+  })
+
+  it('deleting for good an item whose library folder was deleted (its drive is here) removes the entry, and nothing else', async () => {
+    const { trash } = await open()
+    const item = await trash.trash('image', 'a1')
+    // The folder is gone from where it was (here: moved elsewhere, to check nothing there is touched).
+    const moved = join(outside, 'deleted-library')
+    await rename(library, moved)
+    const p = await trash.prepareDelete([item.id])
+    expect(await trash.deleteForever(p.token)).toEqual({ deleted: 1, unavailable: [], failed: [] })
+    expect(trash.list()).toHaveLength(0)
+    expect(await readFile(join(moved, '.trash', item.id, 'fox_1.png'), 'utf8')).toBe('PNGDATA')
+  })
+})
+
+describe('a disconnected drive during recovery', () => {
+  const asJournal = (j: object): string => JSON.stringify(j)
+  const trashJournal = (item: Awaited<ReturnType<TrashService['trash']>>): string =>
+    asJournal({ op: 'trash', item: { ...item, trashRoot: join(library, '.trash') }, at: 1 })
+  const restoreJournal = (
+    item: Awaited<ReturnType<TrashService['trash']>>,
+    target: string
+  ): string =>
+    asJournal({
+      op: 'restore',
+      item: { ...item, trashRoot: join(library, '.trash') },
+      moves: [{ from: item.files[0].to, to: target }],
+      at: 1
+    })
+  const journal = (): string => join(data, JOURNAL_FILE)
+
+  it('tells a connected folder, a deleted one and an unreachable one apart', async () => {
+    expect(await reachability(library)).toBe('here')
+    expect(await reachability(join(library, 'deleted', 'deeper'))).toBe('gone')
+    const drive = await removableLibrary()
+    if (!drive) return
+    await drive.disconnect()
+    expect(await reachability(library)).toBe('unreachable')
+    expect(await reachability(join(library, 'Brand kit'))).toBe('unreachable')
+    await drive.connect()
+    expect(await reachability(join(library, 'Brand kit'))).toBe('here')
+    // A drive letter that isn't there at all.
+    if (process.platform === 'win32') {
+      const letter = [...'QRSTUVWXYZ'].find((l) => !existsSync(`${l}:\\`))
+      if (letter)
+        expect(await reachability(`${letter}:\\Pictures\\Image Studio`)).toBe('unreachable')
+    }
+  })
+
+  it('an interrupted move to the Trash waits for the drive, then finishes', async () => {
+    const drive = await removableLibrary()
+    if (!drive) return
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // The app stopped before clearing the journal, and at the next start the drive isn't connected.
+    await writeFile(journal(), trashJournal(item))
+    await drive.disconnect()
+    const after = await open()
+    // Nothing is concluded from the missing files: the journal stays, the item
+    // stays in the Trash, and no Trash change happens until the drive is back.
+    expect(await exists(journal())).toBe(true)
+    expect(after.trash.list().map((i) => i.id)).toEqual([item.id])
+    expect(after.db.assets.get('a1')).toBeUndefined()
+    await expect(after.trash.restore([item.id])).rejects.toThrow(TrashBlockedError)
+    await expect(after.trash.trash('session', 's1')).rejects.toThrow(TrashBlockedError)
+    expect(await exists(journal())).toBe(true)
+    // Reconnected: the next Trash operation finishes the recovery first.
+    await drive.connect()
+    await after.trash.trash('session', 's1')
+    expect(await exists(journal())).toBe(false)
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+    expect(after.db.assets.get('a1')?.path).toBe(img)
+    expect(after.trash.list().map((i) => i.id)).not.toContain(item.id)
+  })
+
+  it('an interrupted restore waits for the drive, then puts the file back in the Trash', async () => {
+    const drive = await removableLibrary()
+    if (!drive) return
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    // The restore had moved the file back, then the app stopped before saving the records.
+    await rename(item.files[0].to, img)
+    await writeFile(journal(), restoreJournal(item, img))
+    await drive.disconnect()
+    const blocked = await open()
+    expect(await exists(journal())).toBe(true)
+    expect(blocked.trash.list().map((i) => i.id)).toEqual([item.id])
+    await expect(blocked.trash.restore([item.id])).rejects.toThrow(TrashBlockedError)
+    // Reconnected, and the app started again: the recovery finishes.
+    await drive.connect()
+    const after = await open()
+    expect(await exists(journal())).toBe(false)
+    expect(await readFile(item.files[0].to, 'utf8')).toBe('PNGDATA')
+    expect(await exists(img)).toBe(false)
+    expect((await after.trash.restore([item.id])).restored).toBe(1)
+    expect(await readFile(img, 'utf8')).toBe('PNGDATA')
+    expect(after.db.assets.get('a1')?.path).toBe(img)
+  })
+
+  it('a library folder that was deleted (its drive is here) doesn’t hold up the Trash forever', async () => {
+    const first = await open()
+    const item = await first.trash.trash('image', 'a1')
+    await first.trash.flush()
+    await writeFile(journal(), trashJournal(item))
+    await rename(library, join(outside, 'deleted-library'))
+    const after = await open()
+    expect(await exists(journal())).toBe(false)
+    await expect(after.trash.trash('session', 's1')).resolves.toBeDefined()
   })
 })
