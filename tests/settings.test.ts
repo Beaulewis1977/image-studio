@@ -1,0 +1,196 @@
+// Settings: validation of every change, repairing a damaged settings.json,
+// and the Settings page's registry (search, "Changed", reset and Undo).
+
+import { describe, expect, it } from 'vitest'
+import {
+  applySettingsPatch,
+  loadSettings,
+  mergeSettings,
+  SettingsError
+} from '../src/shared/settings-schema'
+import {
+  APP_DEFAULTS,
+  getPath,
+  isChanged,
+  resetPatch,
+  resolveTarget,
+  searchSettings,
+  SECTIONS,
+  SET_ELSEWHERE,
+  SETTINGS,
+  settingDef,
+  undoPatch
+} from '../src/shared/settings-registry'
+import { settingsAttention } from '../src/shared/settings-attention'
+import { buildCatalog } from '../src/shared/openai/models'
+import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
+
+const base = (): AppSettings => structuredClone(DEFAULT_SETTINGS)
+
+describe('settings validation', () => {
+  it('merges a group change over the current group', () => {
+    const s = applySettingsPatch(base(), { generation: { quality: 'high' } })
+    expect(s.generation.quality).toBe('high')
+    expect(s.generation.imageModel).toBe(DEFAULT_SETTINGS.generation.imageModel)
+  })
+  it('refuses invalid values (nothing saved)', () => {
+    expect(() => applySettingsPatch(base(), { generation: { count: 11 } })).toThrow(SettingsError)
+    expect(() => applySettingsPatch(base(), { theme: 'neon' })).toThrow(/theme/)
+    expect(() => applySettingsPatch(base(), { chat: { model: 'a b' } })).toThrow()
+    expect(() => applySettingsPatch(base(), { generation: { size: '1024 x 1024' } })).toThrow()
+  })
+  it('keeps file name patterns inside the library and unique', () => {
+    expect(() => applySettingsPatch(base(), { library: { namePattern: '../{n}' } })).toThrow(
+      /inside/
+    )
+    expect(() => applySettingsPatch(base(), { library: { namePattern: 'C:/x/{n}' } })).toThrow(
+      /inside/
+    )
+    expect(() => applySettingsPatch(base(), { library: { namePattern: '{title}' } })).toThrow(
+      /\{n\}/
+    )
+    expect(
+      applySettingsPatch(base(), { library: { namePattern: '{date}/{title} {time}' } }).library
+        .namePattern
+    ).toBe('{date}/{title} {time}')
+  })
+  it('ignores prototype keys', () => {
+    const merged = mergeSettings(
+      base(),
+      JSON.parse('{"__proto__":{"polluted":true},"theme":"dark"}')
+    )
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    expect(merged.theme).toBe('dark')
+  })
+  it('repairs a damaged settings.json field by field', () => {
+    const s = loadSettings({
+      theme: 'dark',
+      generation: { quality: 'ultra', count: 3 },
+      chat: 7,
+      extra: 1
+    })
+    expect(s.theme).toBe('dark')
+    expect(s.generation.quality).toBe(DEFAULT_SETTINGS.generation.quality)
+    expect(s.generation.count).toBe(3)
+    expect(s.chat).toEqual(DEFAULT_SETTINGS.chat)
+    expect((s as unknown as Record<string, unknown>).extra).toBeUndefined()
+    expect(loadSettings(null)).toEqual(DEFAULT_SETTINGS)
+  })
+})
+
+describe('settings registry', () => {
+  it('has unique ids, valid sections and sub-headings', () => {
+    const ids = SETTINGS.map((s) => s.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    const sections = new Set(SECTIONS.map((s) => s.id))
+    for (const d of SETTINGS) {
+      expect(sections.has(d.section), d.id).toBe(true)
+      if (d.sub)
+        expect(
+          SECTIONS.find((s) => s.id === d.section)?.subsections?.some((u) => u.id === d.sub),
+          d.id
+        ).toBe(true)
+    }
+  })
+  it('every key path exists, and every setting is on the page or listed elsewhere', () => {
+    const claimed = new Set<string>()
+    for (const d of SETTINGS)
+      for (const k of d.keys ?? []) {
+        expect(getPath(APP_DEFAULTS, k), k).not.toBeUndefined()
+        claimed.add(k)
+      }
+    const leaves = (o: Record<string, unknown>, prefix = ''): string[] =>
+      Object.entries(o).flatMap(([k, v]) =>
+        v && typeof v === 'object' && !Array.isArray(v)
+          ? leaves(v as Record<string, unknown>, `${prefix}${k}.`)
+          : [`${prefix}${k}`]
+      )
+    for (const leaf of leaves(DEFAULT_SETTINGS as unknown as Record<string, unknown>)) {
+      const top = leaf.split('.')[0]
+      expect(claimed.has(leaf) || top in SET_ELSEWHERE, leaf).toBe(true)
+    }
+  })
+  it('keys and other never-reset settings stay out of resets', () => {
+    expect(settingDef('account.api-key')?.never).toBeTruthy()
+    expect(
+      resetPatch([settingDef('account.api-key')!], base() as unknown as Record<string, unknown>)
+    ).toEqual({})
+  })
+  it('search finds settings by label, description, keywords and synonyms', () => {
+    expect(searchSettings('transparent').map((d) => d.id)).toContain('generation.background')
+    expect(searchSettings('sunburst').map((d) => d.id)).toContain('generation.image-model')
+    expect(searchSettings('secret').map((d) => d.id)).toContain('account.api-key')
+    expect(searchSettings('sora').map((d) => d.id)).toContain('video.status')
+    expect(searchSettings('zzz')).toHaveLength(0)
+  })
+  it('resolves links to sections, sub-headings and settings', () => {
+    expect(resolveTarget('generation-output')).toEqual({
+      kind: 'sub',
+      id: 'generation-output',
+      section: 'generation'
+    })
+    expect(resolveTarget('chat.effort')?.section).toBe('chat')
+    expect(resolveTarget('nope')).toBeNull()
+  })
+  it('reset and Undo patches', () => {
+    const changed = applySettingsPatch(base(), { generation: { quality: 'max', count: 4 } })
+    const def = settingDef('generation.quality')!
+    expect(isChanged(def, changed)).toBe(true)
+    const reset = resetPatch([def], changed as unknown as Record<string, unknown>)
+    const afterReset = applySettingsPatch(changed, reset)
+    expect(afterReset.generation.quality).toBe('auto')
+    expect(afterReset.generation.count).toBe(4) // only the reset setting changed
+    const undo = undoPatch(
+      [def],
+      changed as unknown as Record<string, unknown>,
+      afterReset as unknown as Record<string, unknown>
+    )
+    expect(applySettingsPatch(afterReset, undo).generation.quality).toBe('max')
+  })
+})
+
+describe('status dots', () => {
+  const now = new Date('2026-11-17T12:00:00Z')
+  const keys = { encryptionAvailable: true, api: null, admin: null, unreadable: [] }
+  it('flags a chosen model that has shut down, even without a models list', () => {
+    const s = applySettingsPatch(base(), { generation: { imageModel: 'gpt-image-1.5' } })
+    const a = settingsAttention({
+      settings: s,
+      keys,
+      connection: null,
+      catalog: null,
+      libraryOk: null,
+      now: new Date('2026-12-02T08:00:00Z')
+    })
+    expect(a.generation?.[0].message).toMatch(/Shut down on Dec 1, 2026/)
+    expect(a.chat).toBeUndefined()
+  })
+  it('asks for a key, and flags an unavailable or retiring model', () => {
+    expect(
+      settingsAttention({
+        settings: base(),
+        keys,
+        connection: null,
+        catalog: null,
+        libraryOk: null,
+        now
+      }).account?.[0].target
+    ).toBe('account.api-key')
+    const catalog = buildCatalog(
+      [{ id: 'gpt-image-1.5', created: 0, owned_by: 's', shutdown_date: '2026-12-01' }],
+      now
+    )
+    const s = applySettingsPatch(base(), { generation: { imageModel: 'gpt-image-1.5' } })
+    const a = settingsAttention({
+      settings: s,
+      keys: { ...keys, api: { kind: 'api', masked: 'sk-…', addedAt: 0 } },
+      connection: null,
+      catalog,
+      libraryOk: false,
+      now
+    })
+    expect(a.generation?.[0].message).toMatch(/retires in 14 days/)
+    expect(a.chat?.[0].message).toMatch(/isn’t available/)
+    expect(a.library).toHaveLength(1)
+  })
+})

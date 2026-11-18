@@ -1,0 +1,210 @@
+// Browser test: the app shell — sidebar, command palette, Back / Forward
+// (keyboard), collapsing and resizing the sidebar, the shortcuts sheet, and
+// the first-run setup.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+
+beforeAll(async () => {
+  h = await startApp('shell-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+const heading = (page: Page) => page.locator('main h1').first()
+
+describe('app shell', () => {
+  it('shows projects, pinned and recent chats', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      const side = page.locator('[data-main-sidebar]')
+      await expect.poll(() => side.getByText('Brand kit').count()).toBe(1)
+      await expect
+        .poll(() =>
+          side.locator('[data-sidebar-section="pinned"]').getByText('Isometric city block').count()
+        )
+        .toBe(1)
+      await expect
+        .poll(() =>
+          side.locator('[data-sidebar-section="recent"]').getByText('Cozy reading nook').count()
+        )
+        .toBe(1)
+      // Archived chats stay out of the sidebar's lists.
+      expect(
+        await side.locator('[data-sidebar-section="recent"]').getByText('Pixel art swords').count()
+      ).toBe(0)
+      // A project's chats show when it's expanded.
+      await page.getByRole('button', { name: 'Expand Brand kit' }).click()
+      await expect
+        .poll(() =>
+          side
+            .locator('[data-project-sessions="p-brand"]')
+            .getByText('Mascot: friendly fox')
+            .count()
+        )
+        .toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Back and Forward (Alt+← / Alt+→) go through the screens visited', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Cozy reading nook').click()
+      await expect.poll(() => heading(page).textContent()).toBe('Cozy reading nook')
+      await page
+        .locator('[data-main-sidebar]')
+        .getByRole('button', { name: /^Trash/ })
+        .click()
+      await expect.poll(() => heading(page).textContent()).toBe('Trash')
+      await page.keyboard.press('Alt+ArrowLeft')
+      await expect.poll(() => heading(page).textContent()).toBe('Cozy reading nook')
+      await page.keyboard.press('Alt+ArrowLeft')
+      await expect.poll(() => page.locator('[data-home]').count()).toBe(1)
+      await page.keyboard.press('Alt+ArrowRight')
+      await expect.poll(() => heading(page).textContent()).toBe('Cozy reading nook')
+      // The title bar's Back says where it leads.
+      expect(
+        await page
+          .getByRole('button', { name: 'Back', exact: true })
+          .getAttribute('data-nav-target')
+      ).toBe('Home')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the command palette jumps to screens, chats and settings', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('Isometric')
+      await page.keyboard.press('Enter')
+      await expect.poll(() => heading(page).textContent()).toBe('Isometric city block')
+      await page.keyboard.press('Control+k')
+      await page.getByRole('option', { name: /Open a setting/ }).click()
+      await page.keyboard.type('Reasoning effort')
+      await page.keyboard.press('Enter')
+      await expect
+        .poll(() => page.locator('[data-setting-id="chat.effort"][data-highlighted]').count())
+        .toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Ctrl+B collapses the sidebar; its edge resizes it', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      const slot = page.locator('[data-sidebar-slot]')
+      const width = async () => (await slot.boundingBox())?.width ?? -1
+      const start = await width()
+      expect(start).toBeGreaterThan(200)
+      const handle = page.locator('[data-sidebar-resize]')
+      await handle.focus()
+      await page.keyboard.press('ArrowRight')
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(width).toBeGreaterThan(start + 20)
+      await page
+        .locator('main')
+        .first()
+        .click({ position: { x: 5, y: 5 } })
+      await page.keyboard.press('Control+b')
+      await expect.poll(width).toBe(0)
+      await page.keyboard.press('Control+b')
+      await expect.poll(width).toBeGreaterThan(200)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('? opens the keyboard shortcuts', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.keyboard.press('?')
+      await expect
+        .poll(() => page.getByRole('dialog', { name: 'Keyboard shortcuts' }).count())
+        .toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
+describe('models refreshing at start', () => {
+  it('the controls come back when the main process’s refresh ends', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { startRefreshing: true })
+    try {
+      await page.keyboard.press('Control+,')
+      const button = page.locator('[data-test-connection]')
+      await button.waitFor({ state: 'attached' })
+      expect(await button.isDisabled()).toBe(true)
+      await expect.poll(() => button.isDisabled()).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
+describe('models refreshing at start (race)', () => {
+  it('an older snapshot from the first load never replaces the newer event', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { raceRefresh: true })
+    try {
+      await page.keyboard.press('Control+,')
+      const button = page.locator('[data-test-connection]')
+      await button.waitFor({ state: 'attached' })
+      await expect.poll(() => button.isDisabled()).toBe(false)
+      await page.waitForTimeout(500)
+      expect(await button.isDisabled()).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
+describe('first-run setup', () => {
+  it('key, connection, defaults', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { noKey: true })
+    try {
+      await expect.poll(() => page.locator('[data-first-run]').count()).toBe(1)
+      // The settings item warns until a key is added.
+      expect(await page.locator('[data-main-sidebar]').getByLabel('Needs attention').count()).toBe(
+        1
+      )
+      const input = page.locator('[data-key-input="api"]')
+      await input.fill('not-a-key-at-all')
+      await page.locator('[data-key-form="api"] button[type="submit"]').click()
+      await expect.poll(() => page.locator('[data-key-error]').textContent()).toMatch(/sk-/)
+      await input.fill('sk-fake-ok-browsertest1234')
+      await page.locator('[data-key-form="api"] button[type="submit"]').click()
+      // Saving the key tests the connection: steps 1 and 2 are done.
+      await expect.poll(() => page.locator('[data-setup-step][data-done]').count()).toBe(2)
+      // The key is never shown again, only its masked form.
+      expect(await page.content()).not.toContain('browsertest1234')
+      await page.locator('[data-finish-setup]').click()
+      await expect.poll(() => page.locator('[data-home]').count()).toBe(1)
+      const calls = await page.evaluate(() =>
+        (globalThis as unknown as { stub: { calls: { name: string }[] } }).stub.calls.map(
+          (c) => c.name
+        )
+      )
+      expect(calls).toEqual(expect.arrayContaining(['setKey', 'testConnection', 'updateSettings']))
+    } finally {
+      await closePage(page)
+    }
+  })
+})

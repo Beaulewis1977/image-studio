@@ -1,0 +1,163 @@
+// The renderer's state: what's on screen, and what it knows from the main
+// process (settings, keys, models, projects and chats). Every navigation is a
+// change here; lib/navigation.ts records them for Back / Forward.
+
+import { create } from 'zustand'
+import type { ModelsState } from '@shared/api'
+import type { Project, Session } from '@shared/entities'
+import {
+  DEFAULT_SETTINGS,
+  type AppInfo,
+  type AppSettings,
+  type ConnectionResult,
+  type KeyStatus
+} from '@shared/types'
+import { api } from './api'
+
+export type View = 'home' | 'session' | 'project' | 'gallery' | 'archived' | 'trash' | 'settings'
+
+export interface State {
+  loaded: boolean
+  info: AppInfo | null
+  settings: AppSettings
+  keys: KeyStatus | null
+  connection: ConnectionResult | null
+  models: ModelsState
+  /** Bumped by every models:changed event: older snapshots never replace a newer one. */
+  modelsVersion: number
+  projects: Project[]
+  sessions: Session[]
+  trashCount: number
+
+  view: View
+  sessionId: string | null
+  projectId: string | null
+  /** A Settings target to scroll to (cleared once there). */
+  settingsSection: string | null
+
+  sidebarOpen: boolean
+  paletteOpen: boolean
+  shortcutsOpen: boolean
+
+  set: (patch: Partial<State>) => void
+}
+
+export const useApp = create<State>((set) => ({
+  loaded: false,
+  info: null,
+  settings: DEFAULT_SETTINGS,
+  keys: null,
+  connection: null,
+  models: { catalog: null, refreshing: false },
+  modelsVersion: 0,
+  projects: [],
+  sessions: [],
+  trashCount: 0,
+  view: 'home',
+  sessionId: null,
+  projectId: null,
+  settingsSection: null,
+  sidebarOpen: true,
+  paletteOpen: false,
+  shortcutsOpen: false,
+  set: (patch) => set(patch)
+}))
+
+const LAST_VIEW_KEY = 'studio.lastView'
+
+/** The screen to open with (Settings → Reopen where I left off). */
+export function readLastView(): Pick<State, 'view' | 'sessionId' | 'projectId'> | null {
+  try {
+    const raw = localStorage.getItem(LAST_VIEW_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw) as Partial<State>
+    const views: View[] = ['home', 'session', 'project', 'gallery', 'archived', 'trash', 'settings']
+    if (!views.includes(v.view as View)) return null
+    return { view: v.view as View, sessionId: v.sessionId ?? null, projectId: v.projectId ?? null }
+  } catch {
+    return null
+  }
+}
+
+export function saveLastView(s: Pick<State, 'view' | 'sessionId' | 'projectId'>): void {
+  try {
+    localStorage.setItem(
+      LAST_VIEW_KEY,
+      JSON.stringify({ view: s.view, sessionId: s.sessionId, projectId: s.projectId })
+    )
+  } catch {
+    // per-viewer convenience only
+  }
+}
+
+/** Load everything the window shows from the main process. */
+export async function loadAll(): Promise<void> {
+  const version = useApp.getState().modelsVersion
+  const [info, settings, keys, connection, models, projects, sessions, trash] = await Promise.all([
+    api.getInfo(),
+    api.getSettings(),
+    api.keyStatus(),
+    api.lastConnection(),
+    api.models(),
+    api.listProjects(),
+    api.listSessions(),
+    api.listTrash()
+  ])
+  const patch: Partial<State> = {
+    info,
+    settings,
+    keys,
+    connection,
+    models,
+    projects,
+    sessions,
+    trashCount: trash.length,
+    loaded: true
+  }
+  // A models:changed event arrived while loading: it's newer than these snapshots.
+  if (useApp.getState().modelsVersion !== version) {
+    delete patch.models
+    delete patch.connection
+  }
+  if (settings.restoreLastView && settings.onboarded) {
+    const last = readLastView()
+    if (last) Object.assign(patch, last)
+  }
+  useApp.getState().set(patch)
+}
+
+export async function reloadLists(): Promise<void> {
+  const [projects, sessions, trash] = await Promise.all([
+    api.listProjects(),
+    api.listSessions(),
+    api.listTrash()
+  ])
+  useApp.getState().set({ projects, sessions, trashCount: trash.length })
+}
+
+/** Apply a models:changed event from the main process (always the newest state). */
+export function applyModelsEvent(s: {
+  models: ModelsState
+  connection: ConnectionResult | null
+}): void {
+  const st = useApp.getState()
+  st.set({ models: s.models, connection: s.connection, modelsVersion: st.modelsVersion + 1 })
+}
+
+/** Poll the models list while a refresh runs in the main process. */
+export async function refreshModels(): Promise<ModelsState> {
+  const st = useApp.getState()
+  st.set({ models: { ...st.models, refreshing: true } })
+  const models = await api.refreshModels()
+  const connection = await api.lastConnection()
+  useApp.getState().set({ models, connection })
+  return models
+}
+
+export function openSession(id: string): void {
+  useApp.getState().set({ view: 'session', sessionId: id })
+}
+
+export function openProject(id: string): void {
+  useApp.getState().set({ view: 'project', projectId: id })
+}

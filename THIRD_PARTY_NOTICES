@@ -1,0 +1,48 @@
+THIRD-PARTY NOTICES
+
+Image Studio includes or adapts material from the projects below.
+Their licenses follow.
+
+--------------------------------------------------------------------------------
+Claude Session Dashboard — https://github.com/Beaulewis1977/claude-session-dashboard
+--------------------------------------------------------------------------------
+
+Adapted (copied, then changed for Image Studio): the electron-vite and
+electron-builder setup and the app.asar check (electron.vite.config.ts,
+electron-builder.yml, scripts/check-asar.cjs), the ESLint, TypeScript and
+Vitest setup and the browser test harness (tests/browser-harness.ts,
+tests/browser-global-setup.ts, tests/browser-temp.ts, tests/temp-cleanup.ts,
+tests/temp-global-setup.ts), atomic JSON writes and the write guard
+(src/main/core/json-store.ts, src/main/core/safe-paths.ts), the IPC guard
+and app-page check (src/main/ipc-guard.ts, src/main/core/app-url.ts,
+src/main/outgoing.ts), the safeStorage key storage pattern and the
+allow-listed fetcher (src/main/services/secrets.ts, src/main/openai/http.ts),
+fixtures-mode path masking (src/main/fixtures/display.ts), the app shell
+(Back / Forward history and navigation, hotkeys, theme, title bar, sidebar
+slot, command palette, shortcuts sheet, ui/ components) and the Settings page
+framework (src/shared/settings-registry.ts, src/renderer/src/lib/settings-*.ts,
+src/renderer/src/components/settings/page.tsx and SettingsMenu.tsx,
+src/renderer/src/views/SettingsView.tsx), the screenshot and icon scripts.
+Each adapted file says so in its header.
+
+MIT License
+
+Copyright (c) 2026 Beau Lewis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

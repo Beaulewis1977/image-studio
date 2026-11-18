@@ -48,3 +48,6 @@ desktop.ini
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Fixtures mode working data (sample data copied from fixtures/)
+.fixtures-data/

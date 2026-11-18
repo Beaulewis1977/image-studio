@@ -1,0 +1,759 @@
+// Adapted from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
+//
+// The Settings page's map: its sections (in order), their sub-headings, and
+// every setting on it, with the words search finds it by and what "Reset to
+// default" may do.
+//
+// Each setting on the page is wrapped in <SettingItem id="…"> (renderer), and a
+// test checks that every id here is on the page exactly once, and that every
+// key of AppSettings is claimed here or listed in SET_ELSEWHERE.
+//
+// Pure data and functions: no React, no DOM, no Node.
+
+import { DEFAULT_SETTINGS, type AppSettings } from './types'
+
+export type SectionId =
+  | 'general'
+  | 'account'
+  | 'generation'
+  | 'chat'
+  | 'presets'
+  | 'billing'
+  | 'library'
+  | 'gallery'
+  | 'phone'
+  | 'video'
+  | 'data'
+  | 'advanced'
+
+export interface SubsectionDef {
+  /** Unique across the page (used in links and the menu). */
+  id: string
+  title: string
+}
+
+export interface SectionDef {
+  id: SectionId
+  title: string
+  description: string
+  /** A lucide icon name (the renderer maps it). */
+  icon: string
+  subsections?: SubsectionDef[]
+  /** Extra words for the section as a whole. */
+  keywords?: string[]
+  /** Arrives in a later phase: shown as a short note. */
+  later?: string
+}
+
+export const SECTIONS: SectionDef[] = [
+  {
+    id: 'general',
+    title: 'General',
+    description: 'How the app looks and starts.',
+    icon: 'sliders'
+  },
+  {
+    id: 'account',
+    title: 'OpenAI account',
+    description:
+      'Your API key, saved encrypted on this PC. Image generation is billed to your OpenAI API account (your monthly API credit), not your ChatGPT plan.',
+    icon: 'key',
+    subsections: [
+      { id: 'account-keys', title: 'API keys' },
+      { id: 'account-models', title: 'Models' }
+    ],
+    keywords: ['openai', 'billing', 'organization']
+  },
+  {
+    id: 'generation',
+    title: 'Generation defaults',
+    description:
+      'The options every new message starts with. Projects and chats can override them, and the composer can change them per message.',
+    icon: 'image',
+    subsections: [
+      { id: 'generation-model', title: 'Image model' },
+      { id: 'generation-output', title: 'Output' },
+      { id: 'generation-mode', title: 'Mode & streaming' }
+    ],
+    keywords: ['image', 'defaults', 'options']
+  },
+  {
+    id: 'chat',
+    title: 'Chat model',
+    description:
+      'In Chat mode a GPT model talks with you, improves your prompt and decides when to create or edit an image.',
+    icon: 'message',
+    keywords: ['gpt', 'assistant', 'responses']
+  },
+  {
+    id: 'presets',
+    title: 'Style presets',
+    description: 'Saved prompt snippets and option sets, global or per project.',
+    icon: 'palette',
+    later: 'Phase 5'
+  },
+  {
+    id: 'billing',
+    title: 'Billing & budget',
+    description: 'Your monthly API credit, spend this period, budget limits and the price table.',
+    icon: 'wallet',
+    later: 'Phase 5',
+    keywords: ['cost', 'credit', 'budget', 'price']
+  },
+  {
+    id: 'library',
+    title: 'Library & files',
+    description: 'Where images are saved and how their files are named.',
+    icon: 'folder',
+    keywords: ['folder', 'files', 'save', 'pictures']
+  },
+  {
+    id: 'gallery',
+    title: 'Gallery',
+    description: 'The gallery’s default view and thumbnail size.',
+    icon: 'grid',
+    later: 'Phase 4'
+  },
+  {
+    id: 'phone',
+    title: 'Phone & remote',
+    description:
+      'Use Image Studio from your phone over your Tailscale tailnet. Off by default; your keys never leave this PC.',
+    icon: 'phone',
+    later: 'Phase 6',
+    keywords: ['mobile', 'tailscale', 'pair']
+  },
+  {
+    id: 'video',
+    title: 'Video & animation',
+    description:
+      'Animated images: GIF output from the image models, and local conversion with ffmpeg.',
+    icon: 'film',
+    later: 'Phase 7',
+    keywords: ['gif', 'animation', 'ffmpeg', 'sora', 'mp4', 'webp']
+  },
+  {
+    id: 'data',
+    title: 'Data',
+    description: 'Storage used by the app, and the Trash.',
+    icon: 'database',
+    keywords: ['storage', 'disk', 'trash', 'backup']
+  },
+  {
+    id: 'advanced',
+    title: 'Advanced',
+    description: 'Logs, the app’s data folder and the model information it uses.',
+    icon: 'wrench'
+  }
+]
+
+export interface SettingDef {
+  id: string
+  section: SectionId
+  /** A sub-heading of the section (SubsectionDef.id). */
+  sub?: string
+  label: string
+  description?: string
+  /** Words a search finds it by besides its label and description. */
+  keywords?: string[]
+  /**
+   * The values it shows, as dotted paths (`generation.quality`). Empty for an
+   * action or information (no "Changed", no reset).
+   */
+  keys?: string[]
+  /** Never reset, with why (shown in its tooltip): keys, and your own data. */
+  never?: string
+}
+
+const KEYS = 'Keys are never reset: remove or replace them here'
+
+export const SETTINGS: SettingDef[] = [
+  // General
+  {
+    id: 'general.theme',
+    section: 'general',
+    label: 'Theme',
+    description: 'Light, dark, or follow Windows.',
+    keywords: ['appearance', 'dark mode', 'light mode', 'colors', 'system theme'],
+    keys: ['theme']
+  },
+  {
+    id: 'general.restore',
+    section: 'general',
+    label: 'Reopen where I left off',
+    description: 'Start on the screen that was open when the app closed.',
+    keywords: ['startup', 'start', 'last view', 'restore'],
+    keys: ['restoreLastView']
+  },
+  {
+    id: 'general.language',
+    section: 'general',
+    label: 'Language',
+    description: 'English for now.',
+    keywords: ['locale', 'translation'],
+    keys: ['language']
+  },
+
+  // OpenAI account
+  {
+    id: 'account.api-key',
+    section: 'account',
+    sub: 'account-keys',
+    label: 'API key',
+    description:
+      'Used for every request. Saved encrypted with Windows (DPAPI); shown masked, never logged, never sent anywhere but api.openai.com.',
+    keywords: ['sk-', 'secret', 'token', 'credentials', 'project key'],
+    never: KEYS
+  },
+  {
+    id: 'account.admin-key',
+    section: 'account',
+    sub: 'account-keys',
+    label: 'Admin key (optional)',
+    description:
+      'Read-only: lets Billing pull your actual spend from OpenAI’s Costs API (Phase 5). Never used to generate images.',
+    keywords: ['admin', 'costs api', 'spend', 'usage'],
+    never: KEYS
+  },
+  {
+    id: 'account.test',
+    section: 'account',
+    sub: 'account-keys',
+    label: 'Test connection',
+    description: 'Lists the models your key can use. Free: no image is generated.',
+    keywords: ['check', 'verify', 'connection', 'ping']
+  },
+  {
+    id: 'account.models',
+    section: 'account',
+    sub: 'account-models',
+    label: 'Models available',
+    description: 'The image and chat models your key can use, read from OpenAI.',
+    keywords: [
+      'models list',
+      'gpt-image',
+      'sunburst',
+      'flare',
+      'astra',
+      'sol',
+      'retiring',
+      'shutdown'
+    ]
+  },
+
+  // Generation defaults
+  {
+    id: 'generation.image-model',
+    section: 'generation',
+    sub: 'generation-model',
+    label: 'Image model',
+    description:
+      'Sunburst is the most detailed; Flare is faster. Retiring models show their shutdown date.',
+    keywords: ['gpt-image', 'sunburst', 'flare', 'model'],
+    keys: ['generation.imageModel']
+  },
+  {
+    id: 'generation.size',
+    section: 'generation',
+    sub: 'generation-output',
+    label: 'Size',
+    description:
+      'Auto lets the model choose. GPT-Image 2.5 and 2.6 also take custom sizes up to 4K.',
+    keywords: [
+      'aspect ratio',
+      'resolution',
+      'dimensions',
+      'width',
+      'height',
+      'portrait',
+      'landscape',
+      'square'
+    ],
+    keys: ['generation.size']
+  },
+  {
+    id: 'generation.quality',
+    section: 'generation',
+    sub: 'generation-output',
+    label: 'Quality',
+    description: 'Higher quality takes longer and costs more.',
+    keywords: ['detail', 'low', 'high', 'xhigh', 'max'],
+    keys: ['generation.quality']
+  },
+  {
+    id: 'generation.count',
+    section: 'generation',
+    sub: 'generation-output',
+    label: 'Images per message',
+    description: 'Each image is billed separately.',
+    keywords: ['number', 'count', 'n', 'variations'],
+    keys: ['generation.count']
+  },
+  {
+    id: 'generation.format',
+    section: 'generation',
+    sub: 'generation-output',
+    label: 'File format',
+    description: 'PNG keeps every detail; JPEG and WebP are smaller.',
+    keywords: ['png', 'jpeg', 'jpg', 'webp', 'gif', 'svg', 'compression'],
+    keys: ['generation.format', 'generation.compression']
+  },
+  {
+    id: 'generation.background',
+    section: 'generation',
+    sub: 'generation-output',
+    label: 'Background',
+    description: 'Transparent needs PNG or WebP.',
+    keywords: ['transparent', 'alpha', 'opaque', 'cutout'],
+    keys: ['generation.background']
+  },
+  {
+    id: 'generation.complexity',
+    section: 'generation',
+    sub: 'generation-output',
+    label: 'Complexity',
+    description:
+      'How much the model plans before rendering (GPT-Image 2.5 and 2.6). Lower suits quick edits; no extra fee.',
+    keywords: ['planning', 'detail'],
+    keys: ['generation.complexity']
+  },
+  {
+    id: 'generation.moderation',
+    section: 'generation',
+    sub: 'generation-output',
+    label: 'Moderation',
+    description: 'Auto is OpenAI’s standard filtering; Low is less restrictive.',
+    keywords: ['safety', 'filter', 'content'],
+    keys: ['generation.moderation']
+  },
+  {
+    id: 'generation.mode',
+    section: 'generation',
+    sub: 'generation-mode',
+    label: 'Mode',
+    description:
+      'Chat: a GPT model improves your prompt and keeps the conversation’s context. Direct: your exact prompt goes to the Images API.',
+    keywords: ['chat mode', 'direct mode', 'rewrite', 'prompt'],
+    keys: ['generation.mode']
+  },
+  {
+    id: 'generation.streaming',
+    section: 'generation',
+    sub: 'generation-mode',
+    label: 'Show previews while generating',
+    description:
+      'Partial images appear as the image renders. Each preview adds a little to the cost.',
+    keywords: ['stream', 'partial images', 'preview', 'progress'],
+    keys: ['generation.stream', 'generation.partialImages']
+  },
+
+  // Chat model
+  {
+    id: 'chat.model',
+    section: 'chat',
+    label: 'Chat model',
+    description: 'GPT-6.2 Sol is the everyday choice; Astra is the most capable.',
+    keywords: ['gpt', 'astra', 'sol', 'terra', 'luna', 'model'],
+    keys: ['chat.model']
+  },
+  {
+    id: 'chat.effort',
+    section: 'chat',
+    label: 'Reasoning effort',
+    description:
+      'How much the model thinks before answering. Only the values the model allows are shown.',
+    keywords: ['reasoning', 'thinking', 'effort', 'minimal', 'xhigh'],
+    keys: ['chat.reasoningEffort']
+  },
+  {
+    id: 'chat.instructions',
+    section: 'chat',
+    label: 'System instructions',
+    description: 'Added to every Chat-mode request, before project instructions.',
+    keywords: ['prompt', 'system prompt', 'style', 'custom instructions'],
+    keys: ['chat.systemInstructions']
+  },
+
+  // Later phases
+  {
+    id: 'presets.later',
+    section: 'presets',
+    label: 'Style presets',
+    keywords: ['preset', 'snippet']
+  },
+  {
+    id: 'billing.later',
+    section: 'billing',
+    label: 'Monthly credit and budget',
+    keywords: ['budget', 'credit', 'hard stop', 'warning', 'renewal', 'price table']
+  },
+  {
+    id: 'gallery.later',
+    section: 'gallery',
+    label: 'Gallery view',
+    keywords: ['thumbnails', 'grid']
+  },
+  {
+    id: 'phone.later',
+    section: 'phone',
+    label: 'Phone companion',
+    keywords: ['pair', 'qr', 'push', 'tailscale', 'read-only']
+  },
+  {
+    id: 'video.status',
+    section: 'video',
+    label: 'Video generation',
+    description:
+      'OpenAI shut down the Sora video API on September 24, 2026, with no replacement, so the app can’t generate video. Animated GIFs from the image models and ffmpeg conversion arrive in Phase 7.',
+    keywords: ['sora', 'video', 'gif', 'animation', 'mp4']
+  },
+
+  // Library & files
+  {
+    id: 'library.folder',
+    section: 'library',
+    label: 'Library folder',
+    description: 'Every image is saved here. The default is Pictures\\Image Studio.',
+    keywords: ['folder', 'location', 'path', 'pictures', 'directory'],
+    keys: ['library.folder']
+  },
+  {
+    id: 'library.pattern',
+    section: 'library',
+    label: 'File name pattern',
+    description:
+      'Use {project}, {session}, {date}, {time}, {title}, {model} and {n}; / makes folders. A name that’s taken gets a suffix, never overwritten.',
+    keywords: ['naming', 'file names', 'template', 'rename'],
+    keys: ['library.namePattern']
+  },
+  {
+    id: 'library.autosave',
+    section: 'library',
+    label: 'Save images automatically',
+    description: 'Save every generated image to the library folder as it arrives.',
+    keywords: ['auto save', 'download'],
+    keys: ['library.autoSave']
+  },
+  {
+    id: 'library.metadata',
+    section: 'library',
+    label: 'Metadata with exports',
+    description:
+      'Prompt, model and options with each exported image: in a sidecar .json file or inside the PNG.',
+    keywords: ['sidecar', 'json', 'png text', 'exif', 'export'],
+    keys: ['library.metadata']
+  },
+
+  // Data
+  {
+    id: 'data.storage',
+    section: 'data',
+    label: 'Storage used',
+    description: 'The app’s data, your image library and the Trash.',
+    keywords: ['disk', 'space', 'size', 'usage']
+  },
+  {
+    id: 'data.retention',
+    section: 'data',
+    label: 'Empty the Trash automatically',
+    description: 'Off by default: nothing is ever deleted unless you empty the Trash yourself.',
+    keywords: ['retention', 'auto delete', 'purge', 'days'],
+    keys: ['data.trashRetentionDays']
+  },
+  {
+    id: 'data.trash',
+    section: 'data',
+    label: 'Trash',
+    description: 'Deleted projects, chats and images, until you restore them or empty the Trash.',
+    keywords: ['deleted', 'restore', 'recycle bin', 'bin']
+  },
+  {
+    id: 'data.backup',
+    section: 'data',
+    label: 'Backup and import',
+    description: 'Arrives with a later phase.',
+    keywords: ['backup', 'export', 'import', 'restore']
+  },
+
+  // Advanced
+  {
+    id: 'advanced.folders',
+    section: 'advanced',
+    label: 'App folders',
+    description: 'The app’s data and log folders.',
+    keywords: ['logs', 'appdata', 'data folder', 'debug']
+  },
+  {
+    id: 'advanced.capabilities',
+    section: 'advanced',
+    label: 'Model information',
+    description:
+      'What each model can do comes from OpenAI’s docs, checked on a date and bundled with the app.',
+    keywords: ['capabilities', 'docs', 'sources', 'model map']
+  },
+  {
+    id: 'advanced.about',
+    section: 'advanced',
+    label: 'About',
+    keywords: ['version', 'about', 'build']
+  }
+]
+
+/** AppSettings keys with their own control elsewhere (not on the Settings page). */
+export const SET_ELSEWHERE: Record<string, string> = {
+  onboarded: 'The first-run setup',
+  window: 'The window’s size and place (saved when you move it)'
+}
+
+export type TargetKind = 'section' | 'sub' | 'setting'
+
+export interface ResolvedTarget {
+  kind: TargetKind
+  id: string
+  section: SectionId
+}
+
+const SECTION_BY_ID = new Map(SECTIONS.map((s) => [s.id as string, s]))
+const SUB_SECTION = new Map(
+  SECTIONS.flatMap((s) => (s.subsections ?? []).map((u) => [u.id, s.id] as const))
+)
+const SETTING_BY_ID = new Map(SETTINGS.map((s) => [s.id, s]))
+
+export function sectionDef(id: string): SectionDef | undefined {
+  return SECTION_BY_ID.get(id)
+}
+
+export function settingDef(id: string): SettingDef | undefined {
+  return SETTING_BY_ID.get(id)
+}
+
+export function subsectionTitle(id: string): string | undefined {
+  for (const s of SECTIONS) for (const u of s.subsections ?? []) if (u.id === id) return u.title
+  return undefined
+}
+
+/** A link target (a section, a sub-heading or a setting). */
+export function resolveTarget(target: string | null | undefined): ResolvedTarget | null {
+  if (!target) return null
+  if (SECTION_BY_ID.has(target))
+    return { kind: 'section', id: target, section: target as SectionId }
+  const sub = SUB_SECTION.get(target)
+  if (sub) return { kind: 'sub', id: target, section: sub }
+  const s = SETTING_BY_ID.get(target)
+  if (s) return { kind: 'setting', id: target, section: s.section }
+  return null
+}
+
+/** "Generation defaults › Quality": where a target is, in words (Back / Forward tooltips). */
+export function targetLabel(target: string): string {
+  const r = resolveTarget(target)
+  if (!r) return target
+  const section = SECTION_BY_ID.get(r.section)?.title ?? r.section
+  if (r.kind === 'section') return section
+  if (r.kind === 'sub') return `${section} › ${subsectionTitle(r.id) ?? r.id}`
+  return `${section} › ${SETTING_BY_ID.get(r.id)?.label ?? r.id}`
+}
+
+// ─── Search ──────────────────────────────────────────────────────────────
+
+/** Words that mean the same thing here: either side finds the other's settings. */
+export const SYNONYMS: [string, string[]][] = [
+  ['key', ['api key', 'secret', 'token', 'credentials']],
+  ['cost', ['price', 'pricing', 'dollars', 'billing', 'spend']],
+  ['phone', ['mobile', 'companion', 'push']],
+  ['model', ['gpt', 'sunburst', 'flare', 'astra', 'sol']],
+  ['dark', ['theme', 'appearance']],
+  ['folder', ['directory', 'location', 'path']],
+  ['delete', ['trash', 'remove', 'bin']],
+  ['transparent', ['background', 'alpha']],
+  ['video', ['sora', 'animation', 'gif']]
+]
+
+/** Lower case, no accents, curly quotes as straight. */
+export function normalize(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .toLowerCase()
+}
+
+/** The words of a query (quotes and punctuation that aren't part of a word dropped). */
+export function queryWords(query: string): string[] {
+  return normalize(query)
+    .split(/\s+/)
+    .map((w) => w.replace(/^["'(]+|["'),]+$/g, ''))
+    .filter(Boolean)
+}
+
+/** A word and what it also means (SYNONYMS, either direction). */
+function expand(word: string): string[] {
+  const out = new Set([word])
+  for (const [k, vs] of SYNONYMS) {
+    const group = [k, ...vs]
+    if (group.some((g) => g.startsWith(word) || (word.length >= 3 && word.startsWith(g))))
+      for (const g of group) out.add(g)
+  }
+  return [...out]
+}
+
+function haystackHas(text: string, word: string): boolean {
+  // A word's start: the beginning, or after a space or punctuation (so "api" finds "(API)").
+  let i = text.indexOf(word)
+  while (i >= 0) {
+    if (i === 0 || /[^a-z0-9]/.test(text[i - 1])) return true
+    i = text.indexOf(word, i + 1)
+  }
+  return false
+}
+
+export interface SettingMatch {
+  /** Every word matched. */
+  match: boolean
+  /** Words found only through keywords or synonyms (shown as "matches …"). */
+  viaKeyword: string[]
+}
+
+/** Does a setting match a query? Every word must start a word in it (or a synonym must). */
+export function matchSetting(def: SettingDef, query: string): SettingMatch {
+  const words = queryWords(query)
+  if (!words.length) return { match: true, viaKeyword: [] }
+  const section = SECTION_BY_ID.get(def.section)
+  const sub = def.sub ? subsectionTitle(def.sub) : undefined
+  const visible = normalize(
+    [def.label, def.description ?? '', section?.title ?? '', sub ?? ''].join(' \u0001 ')
+  )
+  const hidden = normalize([...(def.keywords ?? []), ...(section?.keywords ?? [])].join(' \u0001 '))
+  const viaKeyword: string[] = []
+  for (const w of words) {
+    if (haystackHas(visible, w)) continue
+    const alts = expand(w)
+    if (alts.some((a) => haystackHas(hidden, a) || (a !== w && haystackHas(visible, a)))) {
+      viaKeyword.push(w)
+      continue
+    }
+    return { match: false, viaKeyword: [] }
+  }
+  return { match: true, viaKeyword }
+}
+
+/** The settings that match, in page order. */
+export function searchSettings(query: string, defs: SettingDef[] = SETTINGS): SettingDef[] {
+  return defs.filter((d) => matchSetting(d, query).match)
+}
+
+/** The words of a query to highlight on the page. */
+export function highlightWords(query: string): string[] {
+  return [...new Set(queryWords(query))].sort((a, b) => b.length - a.length)
+}
+
+// ─── Changed from default, and reset ─────────────────────────────────────
+
+export const APP_DEFAULTS: AppSettings = DEFAULT_SETTINGS
+
+export function getPath(obj: unknown, path: string): unknown {
+  let cur: unknown = obj
+  for (const part of path.split('.')) {
+    if (cur === null || typeof cur !== 'object') return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return cur
+}
+
+/** A copy of `obj` with `path` set (objects along the way copied, never changed). */
+function setPath(
+  obj: Record<string, unknown>,
+  path: string,
+  value: unknown
+): Record<string, unknown> {
+  const [head, ...rest] = path.split('.')
+  const out = { ...obj }
+  if (!rest.length) {
+    out[head] = value
+    return out
+  }
+  const child = out[head]
+  out[head] = setPath(
+    child && typeof child === 'object' ? (child as Record<string, unknown>) : {},
+    rest.join('.'),
+    value
+  )
+  return out
+}
+
+/** Same value, order of object keys aside. */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a)) {
+    const bb = b as unknown[]
+    return a.length === bb.length && a.every((x, i) => sameValue(x, bb[i]))
+  }
+  const ao = a as Record<string, unknown>
+  const bo = b as Record<string, unknown>
+  const keys = new Set([...Object.keys(ao), ...Object.keys(bo)])
+  for (const k of keys) if (!sameValue(ao[k], bo[k])) return false
+  return true
+}
+
+function valueOf(path: string, values: unknown): unknown {
+  const v = getPath(values, path)
+  return v === undefined ? getPath(APP_DEFAULTS, path) : v
+}
+
+/** The setting differs from its default (false for actions, information and unknown values). */
+export function isChanged(def: SettingDef, values: unknown): boolean {
+  if (!def.keys?.length || values == null) return false
+  return def.keys.some((k) => !sameValue(valueOf(k, values), getPath(APP_DEFAULTS, k)))
+}
+
+export function canReset(def: SettingDef): boolean {
+  return !def.never && !!def.keys?.length
+}
+
+/**
+ * A patch that sets `keys` (dotted paths) to their values in `from`. Top-level
+ * keys only, each whole (nested groups merged from `current`), as the
+ * settings store takes them.
+ */
+export function patchFrom(
+  keys: string[],
+  from: unknown,
+  current: Record<string, unknown>
+): Record<string, unknown> {
+  let next: Record<string, unknown> = {}
+  for (const path of keys) {
+    const top = path.split('.')[0]
+    if (!(top in next)) {
+      const cur = current[top]
+      next[top] =
+        cur && typeof cur === 'object' && !Array.isArray(cur)
+          ? { ...(getPath(APP_DEFAULTS, top) as object), ...(cur as object) }
+          : cur
+    }
+    const v = valueOf(path, from)
+    next = setPath(next, path, v === undefined ? v : (JSON.parse(JSON.stringify(v)) as unknown))
+  }
+  return next
+}
+
+/** The patch that puts these settings back to their defaults. */
+export function resetPatch(
+  defs: SettingDef[],
+  current: Record<string, unknown>
+): Record<string, unknown> {
+  const keys = defs.filter(canReset).flatMap((d) => d.keys ?? [])
+  return patchFrom(keys, APP_DEFAULTS, current)
+}
+
+/** The patch that puts these settings back to what they were (`before`): an Undo. */
+export function undoPatch(
+  defs: SettingDef[],
+  before: Record<string, unknown>,
+  current: Record<string, unknown>
+): Record<string, unknown> {
+  const keys = [...new Set(defs.filter(canReset).flatMap((d) => d.keys ?? []))]
+  return patchFrom(keys, before, current)
+}

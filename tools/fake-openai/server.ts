@@ -1,0 +1,286 @@
+// A fake OpenAI API on 127.0.0.1, for tests and fixtures mode
+// (`npm run dev -- --fixtures`). It answers with the real API's shapes
+// (checked against https://developers.openai.com/api/reference on
+// 2026-11-17) and never costs anything.
+//
+// Phase 1: GET /v1/models, and every error the app must handle. Later phases
+// add /v1/responses (SSE), /v1/images/generations, /v1/images/edits and
+// /v1/organization/costs here.
+//
+// Choosing what happens (first match wins):
+//   1. an `x-fake-scenario: <name>` request header (tests);
+//   2. the key: `sk-fake-<name>-…` (e.g. sk-fake-ratelimit-1234567890abcd);
+//   3. the server's default scenario (setScenario).
+// Every request is recorded (method, path, scenario, whether it had a key),
+// so tests can check what the app sent, e.g. that nothing was retried.
+
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { ApiModel } from '../../src/shared/openai/models'
+import { FAKE_MODELS } from './models'
+
+export const SCENARIOS = [
+  'ok',
+  'invalid_key',
+  'ratelimit',
+  'credit',
+  'spendlimit',
+  'quota',
+  'moderation',
+  'overloaded',
+  'servererror',
+  'redirect',
+  'slow',
+  'drop',
+  'empty'
+] as const
+export type Scenario = (typeof SCENARIOS)[number]
+
+export interface RecordedCall {
+  method: string
+  path: string
+  scenario: Scenario
+  /** The request had a Bearer key (the key itself is never recorded). */
+  authorized: boolean
+  at: number
+}
+
+export interface FakeOpenAI {
+  /** e.g. http://127.0.0.1:52344/v1 */
+  base: string
+  calls: RecordedCall[]
+  setScenario(s: Scenario): void
+  close(): Promise<void>
+}
+
+export interface FakeOptions {
+  scenario?: Scenario
+  models?: ApiModel[]
+  /** Delay for the `slow` scenario (ms). */
+  slowMs?: number
+}
+
+/** The request IDs OpenAI sends (x-request-id), fake but the same form. */
+function requestId(): string {
+  return `req_fake${Math.random().toString(16).slice(2, 14)}`
+}
+
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {}
+): void {
+  const text = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(text),
+    'x-request-id': requestId(),
+    ...headers
+  })
+  res.end(text)
+}
+
+function apiError(
+  message: string,
+  type: string,
+  code: string | null,
+  param: string | null = null
+): unknown {
+  return { error: { message, type, param, code } }
+}
+
+/**
+ * The error answers, in the shapes the docs describe (error-codes guide, image
+ * guide). Where the docs give no `code` for an error, it's null here (the app
+ * goes by the status then).
+ */
+function errorFor(s: Scenario, res: ServerResponse): boolean {
+  switch (s) {
+    case 'invalid_key':
+      sendJson(
+        res,
+        401,
+        apiError(
+          'Incorrect API key provided: sk-fake…. You can find your API key at https://platform.openai.com/account/api-keys.',
+          'invalid_request_error',
+          null
+        )
+      )
+      return true
+    case 'ratelimit':
+      sendJson(
+        res,
+        429,
+        apiError(
+          'Your request rate increased too quickly. Slow down.',
+          'rate_limit_error',
+          'slow_down'
+        ),
+        { 'retry-after': '2' }
+      )
+      return true
+    case 'credit':
+      sendJson(
+        res,
+        429,
+        apiError(
+          'Your organization has no prepaid credits remaining.',
+          'insufficient_quota',
+          'credit_balance_exhausted'
+        )
+      )
+      return true
+    case 'spendlimit':
+      sendJson(
+        res,
+        429,
+        apiError(
+          'Your organization reached its enforced spend limit.',
+          'insufficient_quota',
+          'organization_spend_limit_exceeded'
+        )
+      )
+      return true
+    case 'quota':
+      sendJson(
+        res,
+        429,
+        apiError(
+          'You exceeded your current quota, please check your plan and billing details.',
+          'insufficient_quota',
+          null
+        )
+      )
+      return true
+    case 'moderation':
+      sendJson(res, 400, {
+        error: {
+          message: 'Your request was rejected by the safety system.',
+          type: 'image_generation_user_error',
+          param: null,
+          code: 'moderation_blocked',
+          moderation_details: { moderation_stage: 'input', categories: ['example'] }
+        }
+      })
+      return true
+    case 'overloaded':
+      sendJson(
+        res,
+        503,
+        apiError(
+          'The model is currently overloaded. Please try again later.',
+          'service_unavailable_error',
+          'server_is_overloaded'
+        ),
+        { 'retry-after': '1' }
+      )
+      return true
+    case 'servererror':
+      sendJson(
+        res,
+        500,
+        apiError('The server had an error while processing your request.', 'server_error', null)
+      )
+      return true
+    case 'redirect':
+      // The app must never follow this (it would send the key elsewhere).
+      res.writeHead(302, { Location: 'https://example.invalid/steal' })
+      res.end()
+      return true
+    case 'drop':
+      res.socket?.destroy()
+      return true
+    default:
+      return false
+  }
+}
+
+function scenarioOf(
+  req: IncomingMessage,
+  fallback: Scenario
+): { scenario: Scenario; authorized: boolean } {
+  const header = String(req.headers['x-fake-scenario'] ?? '')
+  const auth = String(req.headers.authorization ?? '')
+  const key = /^Bearer\s+(\S+)$/.exec(auth)?.[1]
+  const fromKey = key ? /^sk-fake-([a-z_]+)-/.exec(key)?.[1] : undefined
+  const pick = (v: string | undefined): Scenario | undefined =>
+    (SCENARIOS as readonly string[]).includes(v ?? '') ? (v as Scenario) : undefined
+  return { scenario: pick(header) ?? pick(fromKey) ?? fallback, authorized: !!key }
+}
+
+export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenAI> {
+  let current: Scenario = opts.scenario ?? 'ok'
+  const calls: RecordedCall[] = []
+  const models = opts.models ?? FAKE_MODELS
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const { scenario, authorized } = scenarioOf(req, current)
+    calls.push({
+      method: req.method ?? 'GET',
+      path: url.pathname,
+      scenario,
+      authorized,
+      at: Date.now()
+    })
+    // Drain any request body.
+    req.resume()
+    const go = (): void => {
+      if (!authorized) {
+        sendJson(
+          res,
+          401,
+          apiError('You didn’t provide an API key.', 'invalid_request_error', null)
+        )
+        return
+      }
+      if (errorFor(scenario, res)) return
+      if (req.method === 'GET' && url.pathname === '/v1/models') {
+        sendJson(res, 200, { object: 'list', data: scenario === 'empty' ? [] : models })
+        return
+      }
+      const m = /^\/v1\/models\/([^/]+)$/.exec(url.pathname)
+      if (req.method === 'GET' && m) {
+        const found = models.find((x) => x.id === decodeURIComponent(m[1]))
+        if (found) sendJson(res, 200, found)
+        else
+          sendJson(
+            res,
+            404,
+            apiError(`The model '${m[1]}' does not exist`, 'invalid_request_error', null, 'model')
+          )
+        return
+      }
+      sendJson(
+        res,
+        404,
+        apiError(
+          `Unknown request URL: ${req.method} ${url.pathname}. (Not in the fake server yet.)`,
+          'invalid_request_error',
+          null
+        )
+      )
+    }
+    if (scenario === 'slow') setTimeout(go, opts.slowMs ?? 3000)
+    else go()
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const { port } = server.address() as AddressInfo
+  return {
+    base: `http://127.0.0.1:${port}/v1`,
+    calls,
+    setScenario: (s) => {
+      current = s
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      })
+  }
+}
