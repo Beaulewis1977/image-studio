@@ -18,7 +18,8 @@
 // Scenarios (x-fake-scenario header or the key's sk-fake-<name>- prefix):
 //  drop_mid      the stream is cut after a few events (the response still finishes)
 //  moderation_image  the image call fails with moderation_blocked
-//  tool26        a 2.6 model in the image tool is refused (400)
+//  tool_refuse   a 2.6 model in the image tool is refused (400)
+//  slow_stream   the stream sends its events slowly (a reply stays under way)
 //  slow_job      a background response stays in progress for a few checks
 //  fail_stream   the stream sends response.failed (server_error)
 
@@ -317,7 +318,12 @@ function sse(res: ServerResponse): void {
   })
 }
 
-async function writeEvents(res: ServerResponse, events: Json[], dropAfter?: number): Promise<void> {
+async function writeEvents(
+  res: ServerResponse,
+  events: Json[],
+  dropAfter?: number,
+  delayMs = 2
+): Promise<void> {
   // A keep-alive first (the app must skip it).
   res.write(`event: keepalive\ndata: {"type":"keepalive","sequence_number":-1}\n\n`)
   let n = 0
@@ -328,7 +334,7 @@ async function writeEvents(res: ServerResponse, events: Json[], dropAfter?: numb
     }
     res.write(`event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`)
     n++
-    await new Promise((r) => setTimeout(r, 2))
+    await new Promise((r) => setTimeout(r, delayMs))
   }
   res.end()
 }
@@ -367,7 +373,7 @@ export async function handleResponses(
     const tool = (Array.isArray(b.tools) ? (b.tools as Json[]) : []).find(
       (t) => t.type === 'image_generation'
     )
-    if (scenario === 'tool26' && tool && /^gpt-image-2\.6/.test(String(tool.model ?? ''))) {
+    if (scenario === 'tool_refuse' && tool && /^gpt-image-2\.6/.test(String(tool.model ?? ''))) {
       json(
         res,
         400,
@@ -384,7 +390,12 @@ export async function handleResponses(
     if (b.store !== false || b.background) st.stored.set(r.id, r)
     if (b.stream) {
       sse(res)
-      await writeEvents(res, r.events, scenario === 'drop_mid' ? 6 : undefined)
+      await writeEvents(
+        res,
+        r.events,
+        scenario === 'drop_mid' ? 6 : undefined,
+        scenario === 'slow_stream' ? 60 : 2
+      )
     } else json(res, 200, r.final)
     return true
   }

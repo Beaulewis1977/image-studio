@@ -100,8 +100,8 @@ export class OpenAIProvider implements Provider {
       if (choice.notice) ctx.emit({ type: 'notice', text: choice.notice })
       try {
         const out = await runChat(this.d.client(), used, ctx, { imageModelUsed: choice.use })
-        if (choice.probing && out.usage.some((l) => l.category === 'image'))
-          this.d.fallback.record(req.nativeImage.model, 'ok')
+        // The request went through with this model in the tool: it's allowed there.
+        if (choice.probing) this.d.fallback.record(req.nativeImage.model, 'ok')
         return out
       } catch (err) {
         // A refusal before anything ran (HTTP 400): nothing was charged, so the

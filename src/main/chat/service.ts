@@ -361,7 +361,23 @@ export class ChatService {
 
   // ─── Opening a session ──────────────────────────────────────────────
 
-  private open(sid: string, resumable: (m: Message) => boolean = () => false): Promise<Runtime> {
+  /** A reply whose paid background job can be picked up (so it isn't marked interrupted). */
+  private resumable(m: Message): boolean {
+    if (!m.jobId) return false
+    const j = this.d.jobs.get(m.jobId)
+    if (!j || j.state !== 'running' || !j.handle) return false
+    const p = this.d.registry.get(j.provider)
+    return !!(j.op === 'chat'
+      ? p?.chat?.resume
+      : j.op === 'video'
+        ? p?.video?.resume
+        : p?.image?.resume)
+  }
+
+  private open(
+    sid: string,
+    resumable: (m: Message) => boolean = (m) => this.resumable(m)
+  ): Promise<Runtime> {
     const rt = this.rts.get(sid)
     if (rt) return Promise.resolve(rt)
     const p = this.opening.get(sid)
@@ -770,13 +786,16 @@ export class ChatService {
 
   private async startTurn(sid: string, rt: Runtime, user: Message, estimate: Cost): Promise<void> {
     const t = this.now()
+    // A message that waited in the queue takes its place in the chat when it's sent.
+    const wasQueued = user.status === 'queued' || user.status === 'waiting'
     rt.log.put({
       ...user,
       status: 'done',
       queueOrder: undefined,
       confirm: undefined,
       estimate,
-      updatedAt: t
+      updatedAt: t,
+      ...(wasQueued ? { createdAt: t } : {})
     })
     const asst: Message = {
       id: randomUUID(),

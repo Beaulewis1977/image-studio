@@ -266,7 +266,10 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
     return (
       <div className="group flex justify-end" data-message="user" data-message-id={m.id}>
         <div className="max-w-[78%]">
-          <div className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap">
+          <div
+            data-user-text
+            className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap"
+          >
             {m.text}
           </div>
           <div className="mt-1 flex justify-end gap-2 text-2xs text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100">

@@ -97,6 +97,13 @@ export function ChatView() {
       )
   }, [id, session?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The chat you're looking at never keeps a "finished" mark in the sidebar.
+  const activity = useChats((s) => (id ? s.activity[id] : undefined))
+  useEffect(() => {
+    if (id && (activity === 'finished' || activity === 'failed'))
+      void api.markSeen(id).catch(() => undefined)
+  }, [id, activity])
+
   const messages = chat ? shownMessages(chat.messages) : []
   const queue = chat ? queueOf(chat.messages) : []
   const virtual = useVirtualizer({
@@ -132,7 +139,9 @@ export function ChatView() {
   return (
     <main aria-label="Chat" className="flex h-full flex-col bg-background" data-chat={id}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
-        <Title key={session.title} id={id} title={session.title} />
+        <h1 className="flex min-w-0">
+          <Title key={session.title} id={id} title={session.title} />
+        </h1>
         {project ? (
           <span className="flex shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-2xs text-muted-foreground">
             <ProjectDot color={project.color} /> {project.name}

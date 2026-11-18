@@ -331,7 +331,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       replyTo: user.id,
       items: []
     }
-    put(sid, { ...user, status: 'done', queueOrder: undefined })
+    put(sid, { ...user, status: 'done', queueOrder: undefined, createdAt: Date.now() - 1 })
     put(sid, a)
     const words =
       (opts.slowReplies

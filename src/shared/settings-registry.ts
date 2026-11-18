@@ -506,7 +506,7 @@ export const SETTINGS: SettingDef[] = [
     label: 'Keep replies resumable at the provider',
     description:
       'Replies survive the app closing and are never paid for twice; the provider keeps them (OpenAI: at least 30 days).',
-    keywords: ['store', 'background', 'resume', 'privacy', 'retention', 'crash'],
+    keywords: ['store', 'resume', 'privacy', 'retention', 'crash', 'kept'],
     keys: ['advanced.resumableChats']
   },
   {

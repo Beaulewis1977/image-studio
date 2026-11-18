@@ -113,18 +113,25 @@ describe('Settings page', () => {
       const quality = page.locator('[data-setting-id="generation.quality"]')
       await quality.getByRole('radio', { name: 'Max', exact: true }).click()
       await expect.poll(async () => (await saved(page)).generation.quality).toBe('max')
-      await page.locator('[data-model-select="image"]').click()
-      await page.locator('[role="option"][data-model-id="gpt-image-2"]').click()
-      await expect.poll(async () => (await saved(page)).generation.imageModel).toBe('gpt-image-2')
+      await page.locator('[data-model-picker="image+video"]').click()
+      await page.locator('[data-model-option="openai:gpt-image-2"]').click()
+      await expect
+        .poll(async () => (await saved(page)).generation.imageModel)
+        .toEqual({ provider: 'openai', model: 'gpt-image-2' })
       // Max isn't there on GPT-Image 2: moved to High, and Max/XHigh are disabled.
       await expect.poll(async () => (await saved(page)).generation.quality).toBe('high')
       expect(await quality.getByRole('radio', { name: 'Max', exact: true }).isDisabled()).toBe(true)
+      // GPT-Image 2 has no complexity option: its own options don't show it.
+      await expect
+        .poll(() =>
+          page.locator('[data-setting-id="generation.extras"] [data-extra="complexity"]').count()
+        )
+        .toBe(0)
       expect(
         await page
-          .locator('[data-setting-id="generation.complexity"]')
-          .getByRole('radio', { name: 'Low' })
-          .isDisabled()
-      ).toBe(true)
+          .locator('[data-setting-id="generation.extras"] [data-extra="moderation"]')
+          .count()
+      ).toBe(1)
       // The retiring model shows its date.
       await expect
         .poll(() => page.locator('[data-setting-id="generation.image-model"]').textContent())
@@ -145,9 +152,11 @@ describe('Settings page', () => {
       expect(sol).toContain('Max')
       expect(sol).not.toContain('None')
       await page.keyboard.press('Escape')
-      await page.locator('[data-model-select="chat"]').click()
-      await page.getByRole('option', { name: /GPT-6.1 Terra/ }).click()
-      await expect.poll(async () => (await saved(page)).chat.model).toBe('gpt-6.1-terra')
+      await page.locator('[data-model-picker="chat"]').click()
+      await page.locator('[data-model-option="openai:gpt-6.1-terra"]').click()
+      await expect
+        .poll(async () => (await saved(page)).chat.model)
+        .toEqual({ provider: 'openai', model: 'gpt-6.1-terra' })
       await effort.click()
       const terra = await page.getByRole('option').allTextContents()
       expect(terra).not.toContain('Max')

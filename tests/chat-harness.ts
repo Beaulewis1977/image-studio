@@ -1,0 +1,196 @@
+// A chat service with everything real except the providers' servers: the fake
+// OpenAI server and the fake second provider (Fakeco), in a temp folder. Tests
+// never call a real API. `restart()` makes a fresh service over the same
+// files, as the app does after it closes or crashes.
+
+import { join } from 'node:path'
+import { vi } from 'vitest'
+import type { Draft, Message } from '../src/shared/chat'
+import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
+import { ChatService } from '../src/main/chat/service'
+import { ImageStore } from '../src/main/chat/image-store'
+import { JobJournal } from '../src/main/chat/jobs'
+import { SpendLedger } from '../src/main/chat/spend'
+import {
+  checkApiBase,
+  DownloadGrants,
+  guardFetch,
+  type NetPolicy
+} from '../src/main/core/net-guard'
+import { createFetcher, createStreamFetcher } from '../src/main/net/http'
+import { OpenAIClient } from '../src/main/providers/openai/client'
+import { ModelsService } from '../src/main/providers/openai/models-service'
+import { OpenAIProvider } from '../src/main/providers/openai/provider'
+import { ToolFallback } from '../src/main/providers/openai/tool-fallback'
+import { ProviderRegistry } from '../src/main/providers/registry'
+import { Database } from '../src/main/services/db'
+import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
+import {
+  FakecoProvider,
+  FAKECO_KEY,
+  startFakeco,
+  type FakecoServer
+} from '../tools/fake-provider-b'
+import { makeTemp, removeTemp } from './helpers'
+
+export interface ChatHarness {
+  dir: string
+  dataDir: string
+  library: string
+  fake: FakeOpenAI
+  fakeco: FakecoServer
+  settings: AppSettings
+  /** The OpenAI key (its sk-fake-<scenario>- prefix picks the fake server's scenario). */
+  key: { value: string }
+  db: Database
+  images: ImageStore
+  jobs: JobJournal
+  chat: ChatService
+  registry: ProviderRegistry
+  fallback: ToolFallback
+  grants: DownloadGrants
+  /** Every fetch the providers made went through this policy (as the app's guarded fetch). */
+  policy: NetPolicy
+  /** A fresh service over the same files (the app after a restart). */
+  restart(): Promise<void>
+  messages(sid: string): Promise<Message[]>
+  /** Wait until the session's reply (and its queue) is done. */
+  idle(sid: string, timeout?: number): Promise<Message[]>
+  draft(text: string, patch?: Partial<Draft>): Draft
+  close(): Promise<void>
+}
+
+export const OPENAI_CHAT = { provider: 'openai', model: 'gpt-6.2-sol' }
+export const OPENAI_IMAGE = { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
+export const FAKECO_CHAT = { provider: 'fakeco', model: 'fakeco-chat-1' }
+export const FAKECO_IMAGE = { provider: 'fakeco', model: 'fakeco-image-pro' }
+export const FAKECO_LITE = { provider: 'fakeco', model: 'fakeco-image-lite' }
+export const FAKECO_VIDEO = { provider: 'fakeco', model: 'fakeco-video-1' }
+
+export async function chatHarness(
+  name: string,
+  patch: Partial<AppSettings> = {}
+): Promise<ChatHarness> {
+  const dir = await makeTemp(name)
+  const dataDir = join(dir, 'data')
+  const library = join(dir, 'library')
+  const fake = await startFakeOpenAI()
+  const fakeco = await startFakeco()
+  const settings: AppSettings = {
+    ...structuredClone(DEFAULT_SETTINGS),
+    ...patch,
+    spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 100, ...(patch.spending ?? {}) }
+  }
+  const key = { value: 'sk-fake-ok-chattestchattest01' }
+  const grants = new DownloadGrants(true)
+  const policy: NetPolicy = {
+    bases: [checkApiBase(fake.base, true), checkApiBase(fakeco.base, true)],
+    grants
+  }
+  const guarded = guardFetch(fetch, () => policy)
+  const roots = (): string[] => [dataDir, library]
+  const client = new OpenAIClient({
+    base: checkApiBase(fake.base, true),
+    fetcher: createFetcher(guarded),
+    streamFetcher: createStreamFetcher(guarded),
+    getKey: async () => key.value
+  })
+  const h = {
+    dir,
+    dataDir,
+    library,
+    fake,
+    fakeco,
+    settings,
+    key,
+    grants,
+    policy
+  } as ChatHarness
+  const build = async (): Promise<void> => {
+    const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
+    await models.load()
+    await models.refresh()
+    const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
+    await fallback.load()
+    const openai = new OpenAIProvider({
+      client: () => client,
+      models,
+      fallback,
+      hasKey: () => true
+    })
+    const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
+    const registry = new ProviderRegistry([openai, fc])
+    const db = new Database(dataDir, roots())
+    await db.load()
+    const images = new ImageStore({
+      dataDir,
+      libraryDir: () => library,
+      library: () => settings.library,
+      db
+    })
+    const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
+    await jobs.load()
+    const spend = new SpendLedger(SpendLedger.pathIn(dataDir), roots)
+    await spend.load()
+    const chat = new ChatService({
+      dataDir,
+      roots,
+      db,
+      registry,
+      settings: () => settings,
+      images,
+      jobs,
+      spend,
+      grants
+    })
+    Object.assign(h, { db, images, jobs, chat, registry, fallback })
+  }
+  await build()
+  h.restart = async () => {
+    await h.chat.close()
+    h.images.stop()
+    await h.db.flush()
+    await build()
+  }
+  h.messages = async (sid) => (await h.chat.view(sid)).messages
+  h.idle = async (sid, timeout = 15_000) => {
+    await vi.waitFor(
+      async () => {
+        const v = await h.chat.view(sid)
+        if (v.busy || (!v.queuePaused && v.messages.some((m) => m.status === 'queued')))
+          throw new Error('busy')
+      },
+      { timeout, interval: 20 }
+    )
+    await h.chat.flush()
+    return h.messages(sid)
+  }
+  h.draft = (text, p = {}) => ({
+    text,
+    mode: 'chat',
+    chatModel: OPENAI_CHAT,
+    imageModel: OPENAI_IMAGE,
+    videoModel: null,
+    image: {
+      size: '1024x1024',
+      quality: 'medium',
+      count: 1,
+      format: 'png',
+      background: 'auto',
+      partialImages: 1,
+      extras: { moderation: 'auto' }
+    },
+    reasoningEffort: 'default',
+    stream: true,
+    ...p
+  })
+  h.close = async () => {
+    await h.chat.close().catch(() => undefined)
+    h.images.stop()
+    await h.db.flush().catch(() => undefined)
+    await fake.close()
+    await fakeco.close()
+    await removeTemp(dir)
+  }
+  return h
+}

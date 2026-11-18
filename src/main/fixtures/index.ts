@@ -13,7 +13,9 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { Message } from '@shared/chat'
 import type { Asset, Project, Session, TrashItem } from '@shared/entities'
+import { sampleChats } from './chats'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
 import type { KeyBox } from '../services/secrets'
 import { sampleImage } from './png'
@@ -87,6 +89,8 @@ export interface SampleData {
   trash: (TrashItem & { trashRoot: string })[]
   /** Image files to write: path → bytes. */
   files: [string, Buffer][]
+  /** Sample chats' messages (by session id). */
+  messages: Record<string, Message[]>
 }
 
 export function sampleData(layout: FixturesLayout, now: number): SampleData {
@@ -154,14 +158,28 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
       prompt: `${name}, soft light, detailed`,
       imageModel: 'gpt-image-2.6-sunburst',
       chatModel: 'gpt-6.2-sol',
+      imageRef: { provider: 'openai', model: 'gpt-image-2.6-sunburst' },
+      chatRef: { provider: 'openai', model: 'gpt-6.2-sol' },
+      mime: 'image/png',
       sessionId,
       createdAt: now - ago
     }
   }
   assets.push(
     image('Fox barista', 's-1', 2 * HOUR, 1, join(lib, 'Brand kit', 'fox barista_1.png')),
-    image('Lantern glow', 's-4', 5 * HOUR, 2, join(lib, 'Picture book', 'lantern glow_1.png'))
+    image('Lantern glow', 's-4', 5 * HOUR, 2, join(lib, 'Picture book', 'lantern glow_1.png')),
+    image('Fox barista, green apron', 's-1', 2 * HOUR, 4, join(lib, 'Brand kit', 'fox barista green apron_1.png'))
   )
+  // The green apron was made from the first fox.
+  assets[2].parentId = 'a-1'
+  const messages = sampleChats(now)
+  for (const s of sessions) {
+    const list = messages[s.id]
+    if (!list) continue
+    s.messageCount = list.length
+    s.costUsd = Math.round(list.reduce((t, m) => t + (m.cost?.usd ?? 0), 0) * 10_000) / 10_000
+    s.costByProvider = { openai: s.costUsd }
+  }
 
   // The Trash: an image, a chat, and a project that took two chats with it.
   const trashRoot = join(lib, '.trash')
@@ -204,7 +222,7 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
       trashRoot
     }
   ]
-  return { projects, sessions, assets, trash, files }
+  return { projects, sessions, assets, trash, files, messages }
 }
 
 /** Write the sample data where none exists yet. */
@@ -221,6 +239,11 @@ export async function prepareFixtures(layout: FixturesLayout, opts: { empty?: bo
   await writeNew(join(db, 'assets.json'), file(data.assets))
   await writeNew(join(layout.dataDir, 'trash.json'), JSON.stringify({ version: 1, items: data.trash }, null, 2))
   for (const [path, bytes] of data.files) await writeNew(path, bytes)
+  for (const [sid, list] of Object.entries(data.messages))
+    await writeNew(
+      join(db, 'messages', `${sid}.ndjson`),
+      list.map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
   const settings: AppSettings = { ...structuredClone(DEFAULT_SETTINGS), onboarded: true, theme: 'dark' }
   await writeNew(join(layout.dataDir, 'settings.json'), JSON.stringify(settings, null, 2))
 }

@@ -37,7 +37,8 @@ export const SCENARIOS = [
   'slowdown',
   'drop_mid',
   'moderation_image',
-  'tool26',
+  'tool_refuse',
+  'slow_stream',
   'slow_job',
   'fail_stream'
 ] as const
