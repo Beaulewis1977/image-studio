@@ -19,7 +19,7 @@
     "test:unit": "vitest run --project node",
     "test:browser": "vitest run --project browser",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run build",
     "screenshots": "npm run build && node scripts/screenshots.mjs",
     "icon": "node scripts/make-icon.mjs",
     "dist": "npm run build && electron-builder --win nsis portable",

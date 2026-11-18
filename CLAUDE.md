@@ -31,7 +31,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
 5. **No native Node modules**, so `npm install` works on Windows without build tools. Use pure JS or WASM, e.g. `sql.js` if a database is needed, or JSON/NDJSON files written atomically.
 6. **Git workflow:**
    - One feature per branch, a PR into `main`, and the agent never merges or pushes to `main`.
-   - No GitHub Actions workflows unless I ask.
+   - GitHub Actions and checks are allowed (approved 2026-11-17). `.github/workflows/ci.yml` runs the checks on every PR into `main`; keep them passing and up to date.
    - Releases are built locally with `npm run dist` and published with `gh release create`.
 7. **Use the latest stable versions** of dependencies (check with `npm view <pkg> version`, no betas), pinned exactly.
 8. **Never invent API details.** Check OpenAI's current API docs and the models list for:

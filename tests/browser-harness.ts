@@ -96,6 +96,8 @@ export async function launchBrowser(): Promise<Browser | undefined> {
     }
   }
   unavailableReason = `Browser integration tests need Playwright Chromium or Chrome/Edge. ${errors.join('; ')}`
+  // In CI a missing browser fails the run: skipped tests would look like a pass.
+  if (process.env.CI) throw new Error(unavailableReason)
   return undefined
 }
 

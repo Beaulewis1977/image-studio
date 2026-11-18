@@ -59,12 +59,17 @@ async function open(
   return { db, trash }
 }
 
-/** A junction (Windows) or a directory link elsewhere; false if links can't be made here. */
+/**
+ * A junction (Windows) or a directory link elsewhere; false if links can't be
+ * made here (those tests then pass without running). In CI that's a failure:
+ * the runner can make them, and skipped safety tests would look like a pass.
+ */
 async function link(target: string, at: string): Promise<boolean> {
   try {
     await symlink(target, at, 'junction')
     return true
-  } catch {
+  } catch (err) {
+    if (process.env.CI) throw err
     return false
   }
 }

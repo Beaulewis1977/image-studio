@@ -18,10 +18,12 @@ npm run dev -- --fixtures   # sample data and a fake OpenAI server: nothing real
 
 | Command               | What it does                                                                                                   |
 | --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `npm run check`       | typecheck, lint, all tests, build                                                                              |
+| `npm run check`       | typecheck, lint, formatting, all tests, build                                                                  |
 | `npm test`            | unit tests (Vitest) and browser tests (Playwright + Chromium)                                                  |
 | `npm run screenshots` | builds, then captures `docs/screenshots/` in fixtures mode (fails if a real user name, path or key would show) |
 | `npm run dist`        | NSIS installer and portable exe in `release/<version>/`                                                        |
+
+Every pull request into `main` (and `main` after a merge) runs the same checks on GitHub Actions, on Windows, plus packaging with the asar check: see [.github/workflows/ci.yml](.github/workflows/ci.yml). They use the fake OpenAI server only, so they need no secrets and never spend anything.
 
 ## Safety
 
