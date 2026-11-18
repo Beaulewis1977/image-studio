@@ -126,6 +126,11 @@ Make it feel like generating images in ChatGPT.
   - A chat model talks with me, decides when to create or edit an image, improves my prompt, and keeps the conversation's context. So follow-ups like "make the sky darker", "same character, now at night" or "remove the text" edit the right image.
   - Stream the text replies.
   - Show partial image previews while generating, if the API supports them.
+- **Mix and match:** the chat model and the image/video model are chosen separately and can come from different providers (e.g. GPT chat with a Seedream, MAI or Gemini image model, or with Kling, Seedance or Veo video).
+  - When the chat model and the image model are both OpenAI, use OpenAI's built-in image tool (best context and partial previews).
+  - Otherwise the app gives the chat model **its own tools** ("create image", "edit image", "create video"). The chat model writes the prompt and picks which earlier image to edit; the app runs it with the image or video model I selected, and sends the reference images that model needs.
+  - The chat model can't switch to a different image/video model on its own; it uses the ones I selected. Each tool call shows its cost estimate, and the budget guard applies.
+  - Not every image model can edit or take reference images. The capability map decides what's offered, and the app says so when a follow-up edit can't be done with the selected model.
 - **Direct mode** (a toggle per message or per session). Send my exact prompt to the Images API (or the provider's equivalent) with no rewriting, for full control.
 - **General chat mode (Phase 11).** A text chat with any chat model (GPT, Gemini, or another provider's) with no image tool, so it costs nothing in images unless I switch modes. I can attach images and files to discuss them. Later, it can use the PC file tools (Phase 12).
 - **Edits:**
@@ -135,9 +140,15 @@ Make it feel like generating images in ChatGPT.
   - variations;
   - transparent backgrounds.
 - **Options per message:** provider, model, size/aspect ratio, quality, number of images, output format, background, and any other option the current API offers. These come from session → project → global defaults.
-- **Model selectors:**
+- **Two model pickers in the composer:**
+  - **Chat** (e.g. "Chat: GPT-6.2 Sol"): every chat model from every provider I've added a key for, grouped by provider (OpenAI, Google Gemini, Microsoft, Atlas Cloud, custom endpoints).
+  - **Create** (e.g. "Create: GPT Image 2.6 Sunburst · Kling"): one picker with **Image** and **Video** tabs, also grouped by provider. It holds the image model and the video model the chat uses when it makes something.
+  - Both pickers: search, favorites and recent models at the top, a short "what it's good at" line, price per provider, third-party and "retiring soon" labels. Providers without a key are hidden (with an "Add a provider" link to Settings).
+  - Picking a model never changes the other picker.
+- **Model selectors (details):**
   - **Image model** in the composer (per message), in project defaults and in Settings → Generation defaults. Default: `gpt-image-2.6-sunburst` (best quality). Offer every image model `/v1/models` lists that the capability map knows (e.g. 2.6 Flare for fast, the 2.5 versions), plus Gemini image models from Phase 9, with a warning and the shutdown date for models being retired. Hide or disable options a model doesn't support.
   - **Chat model** in the composer, project defaults and Settings → Chat model. Default: `gpt-6.2-sol`; `gpt-6.2-astra`, the other available chat models and (from Phase 9) Gemini chat models are selectable. Show reasoning effort only with the values each model allows.
+  - **Video model** (from Phase 9) in the composer, project defaults and Settings, chosen separately in the same way.
   - Show the selected models and the estimated cost next to Send, and record the provider and models used on every message and image.
 - **Revised prompt.** When the model rewrote my prompt, show the prompt actually used and let me copy it.
 - **Results:** each image is an asset with:
@@ -318,6 +329,7 @@ Make it feel like generating images in ChatGPT.
   - **provider contract tests**: every provider passes the same tests against its fake server;
   - rebuilding a conversation from the local copy alone (no provider-side state);
   - long-running jobs: progress, cancel, resuming after an app restart, never paying twice;
+  - mix and match: a chat from one provider creating and editing images with another provider's model through the app's own tools (with the fake providers);
   - the message queue: order kept, edit/remove, "Stop and send now", budget check at send time, queue kept (not auto-sent) after a restart;
   - a crash mid-stream keeps the partial reply as "interrupted";
   - cost math for every pricing unit (tokens, images, seconds, megapixels, credits) and "unknown price" handling;
@@ -346,6 +358,7 @@ Make it feel like generating images in ChatGPT.
    - the **provider interface** (see Providers), with OpenAI as the first provider. A test-only fake second provider proves that sessions, chat and images don't depend on OpenAI-specific code. The interface (types only, not the providers themselves) already covers long-running "submit, check, download" jobs, every pricing unit, custom endpoints and user-entered hosts, so Phases 9–10 don't need a redesign;
    - sessions (create, rename, pin, archive, branch, search);
    - Chat mode via the Responses API image tool with streaming;
+   - chat model and image model chosen separately: OpenAI's built-in image tool when both are OpenAI, and the app's own "create/edit image" tools otherwise (see Mix and match). Tested now with the fake second provider; the real mixing arrives with Phases 9–10;
    - sending while the model works: the message queue, "Stop and send now", background progress cards, several sessions busy at once (see Chat screen);
    - saving as it streams, "interrupted" replies with Retry, queued messages kept after a restart;
    - Direct mode;
