@@ -1,12 +1,18 @@
 // The models the key can use (GET /v1/models), matched to the capability map
 // and cached in models-cache.json, so the pickers work offline and at start.
 
-import type { ModelsState } from '@shared/api'
-import { buildCatalog, type ApiModel, type ModelCatalog } from '@shared/openai/models'
+import { buildCatalog, type ApiModel, type ModelCatalog } from './catalog'
 import type { ConnectionResult } from '@shared/types'
-import { JsonStore } from '../core/json-store'
-import { log } from '../core/logger'
-import { OpenAIError, type OpenAIClient } from '../openai/client'
+import { JsonStore } from '../../core/json-store'
+import { log } from '../../core/logger'
+import { OpenAIError, type OpenAIClient } from './client'
+
+export interface OpenAIModelsState {
+  catalog: ModelCatalog | null
+  /** The last refresh failed (the catalog shown is the cached one, if any). */
+  error?: { kind: string; title: string; message: string }
+  refreshing: boolean
+}
 
 interface ModelsCache {
   version: 1
@@ -21,7 +27,7 @@ export class ModelsService {
   private inFlight: { generation: number; result: Promise<ConnectionResult> } | null = null
   /** Bumped when the key changes: answers for an older generation are dropped. */
   private generation = 0
-  private lastError: ModelsState['error']
+  private lastError: OpenAIModelsState['error']
 
   constructor(
     path: string,
@@ -47,7 +53,7 @@ export class ModelsService {
     return buildCatalog(c.models, this.now(), c.fetchedAt)
   }
 
-  state(): ModelsState {
+  state(): OpenAIModelsState {
     return {
       catalog: this.catalog(),
       error: this.lastError,
@@ -65,7 +71,7 @@ export class ModelsService {
    * it ends, so an old key's answer never fills the cache or the new key's
    * connection test.
    */
-  refresh(): Promise<ModelsState> {
+  refresh(): Promise<OpenAIModelsState> {
     return this.run().then(() => this.state())
   }
 

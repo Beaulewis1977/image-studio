@@ -1,5 +1,6 @@
-// The model pickers' lists: GET /v1/models (what the key can use) matched to
-// the capability map (what each model can do). Pure functions.
+// OpenAI's models: GET /v1/models (what the key can use) matched to the
+// capability map (what each model can do). Pure functions. toModelInfo (in
+// model-info.ts) turns these into the app's common ModelInfo.
 
 import {
   CHAT_FAMILIES,
@@ -15,6 +16,7 @@ import {
   type ChatCapabilities,
   type ImageCapabilities
 } from './capabilities'
+import { isShutDown, normalizeDate } from '@shared/dates'
 
 /** One entry of GET /v1/models (https://developers.openai.com/api/reference/resources/models/methods/list). */
 export interface ApiModel {
@@ -62,29 +64,6 @@ export interface ModelCatalog {
   otherCount: number
   /** Listed but already shut down (never offered). */
   shutDown: string[]
-}
-
-/** YYYY-MM-DD of a shutdown_date value (date string or unix seconds), or undefined. */
-export function normalizeDate(v: unknown): string | undefined {
-  if (typeof v === 'number' && Number.isFinite(v))
-    return new Date(v * 1000).toISOString().slice(0, 10)
-  if (typeof v !== 'string' || !v.trim()) return undefined
-  const m = /^(\d{4}-\d{2}-\d{2})/.exec(v.trim())
-  if (m) return m[1]
-  const t = Date.parse(v)
-  return Number.isNaN(t) ? undefined : new Date(t).toISOString().slice(0, 10)
-}
-
-/** Today (YYYY-MM-DD, UTC) is on or after the shutdown date. */
-export function isShutDown(date: string | undefined, now: Date): boolean {
-  return !!date && now.toISOString().slice(0, 10) >= date
-}
-
-/** Days until a shutdown date (0 on the day), for the "retiring" warning. */
-export function daysUntil(date: string, now: Date): number {
-  const end = Date.parse(`${date}T00:00:00Z`)
-  const today = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00Z`)
-  return Math.round((end - today) / 86_400_000)
 }
 
 function orderIn(list: { family: string }[], id: string): number {
@@ -166,24 +145,4 @@ export function imageCapsFor(id: string): ImageCapabilities {
 
 export function chatCapsFor(id: string): ChatCapabilities {
   return chatCapabilities(id) ?? fallbackChatCapabilities(id)
-}
-
-/** "Retiring Dec 1, 2026 (14 days)" style warning, or null. */
-export function retirementNote(date: string | undefined, now: Date): string | null {
-  if (!date) return null
-  const d = daysUntil(date, now)
-  if (d < 0) return `Shut down on ${formatDay(date)}`
-  const when = d === 0 ? 'today' : d === 1 ? 'tomorrow' : `in ${d} days`
-  return `Retiring ${formatDay(date)} (${when})`
-}
-
-export function formatDay(date: string): string {
-  const t = Date.parse(`${date}T12:00:00Z`)
-  if (Number.isNaN(t)) return date
-  return new Date(t).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC'
-  })
 }

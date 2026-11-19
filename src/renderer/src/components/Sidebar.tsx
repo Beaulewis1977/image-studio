@@ -8,6 +8,7 @@ import {
   Archive,
   ChevronRight,
   Images,
+  Loader2,
   MessageSquare,
   Pin,
   Settings,
@@ -15,7 +16,9 @@ import {
   Trash2,
   TriangleAlert
 } from 'lucide-react'
+import type { SessionActivity } from '@shared/chat'
 import type { Project, Session } from '@shared/entities'
+import { useChats } from '@/lib/chat'
 import { openProject, openSession, useApp } from '@/lib/store'
 import { cn, MOD } from '@/lib/utils'
 import { ProjectDot } from './brand'
@@ -157,6 +160,7 @@ function ProjectRow({ project, sessions }: { project: Project; sessions: Session
               onClick={() => openSession(s.id)}
               label={s.title}
               indent
+              trailing={<ActivityDot id={s.id} />}
             />
           ))}
         </div>
@@ -166,6 +170,38 @@ function ProjectRow({ project, sessions }: { project: Project; sessions: Session
 }
 
 const byActivity = (a: Session, b: Session): number => b.updatedAt - a.updatedAt
+
+const ACTIVITY_LABEL: Record<SessionActivity, string> = {
+  busy: 'Working…',
+  waiting: 'Waiting for your OK',
+  finished: 'Finished',
+  failed: 'Something went wrong'
+}
+
+/** Which sessions are working, waiting for you, or just finished (until you open them). */
+function ActivityDot({ id }: { id: string }) {
+  const a = useChats((s) => s.activity[id])
+  if (!a) return null
+  return (
+    <span
+      className="flex size-4 shrink-0 items-center justify-center"
+      title={ACTIVITY_LABEL[a]}
+      aria-label={ACTIVITY_LABEL[a]}
+      data-activity={a}
+    >
+      {a === 'busy' ? (
+        <Loader2 className="size-3 animate-spin text-muted-foreground" />
+      ) : (
+        <span
+          className={cn(
+            'size-1.5 rounded-full',
+            a === 'waiting' ? 'bg-warning' : a === 'failed' ? 'bg-destructive' : 'bg-primary'
+          )}
+        />
+      )}
+    </span>
+  )
+}
 
 export function Sidebar() {
   const view = useApp((s) => s.view)
@@ -240,6 +276,7 @@ export function Sidebar() {
                 onClick={() => openSession(s.id)}
                 icon={<Pin />}
                 label={s.title}
+                trailing={<ActivityDot id={s.id} />}
               />
             ))}
           </Section>
@@ -258,6 +295,7 @@ export function Sidebar() {
               onClick={() => openSession(s.id)}
               icon={<MessageSquare />}
               label={s.title}
+              trailing={<ActivityDot id={s.id} />}
             />
           ))}
         </Section>

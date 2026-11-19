@@ -1,0 +1,334 @@
+// The provider interface's operations half (main process only): what the app
+// asks of a provider. Every provider (OpenAI now; Gemini, Runway, Atlas Cloud,
+// Microsoft Foundry and custom OpenAI-compatible endpoints later) implements
+// the parts its models support, in these terms. Chat, sessions, the library,
+// costs and (later) the gallery and phone use only these types.
+//
+// Two styles of work are covered:
+//  - a quick reply (one request answers, possibly streamed), and
+//  - a long-running job (submit, check until done, download the result). A
+//    provider reports its job's id through `onJob` as soon as it has one, so
+//    the app can journal it and resume checking after a restart: a paid job is
+//    never lost or paid for twice.
+
+import type {
+  ErrorInfo,
+  ModelInfo,
+  ModelRef,
+  OptionValue,
+  ProviderHost,
+  ProviderId,
+  ProviderKind,
+  ThirdPartyInfo,
+  UsageLine
+} from '@shared/providers/types'
+import type { PriceTable } from '@shared/pricing'
+
+export interface ImageData {
+  mime: string
+  bytes: Uint8Array
+}
+
+/** An image in the conversation that may be sent to a provider. */
+export interface ContextImage {
+  assetId: string
+  /** The short name the chat model uses for it ("img_3"). */
+  handle: string
+  mime: string
+  load: () => Promise<Uint8Array>
+  /** The provider's own id for it, when that provider made it (e.g. an image_generation_call id). */
+  nativeId?: { provider: ProviderId; id: string }
+  /** The prompt it was made with (revised, when the model rewrote it). */
+  prompt?: string
+}
+
+export interface ToolCall {
+  /** The provider's call id (answered with the same id). */
+  id: string
+  name: string
+  /** The parsed arguments (null when they weren't valid JSON). */
+  args: unknown
+}
+
+/** One entry of the app's own copy of a conversation (always complete enough to rebuild it). */
+export type ContextItem =
+  | { key: string; role: 'user'; text: string; images: ContextImage[] }
+  | {
+      key: string
+      role: 'assistant'
+      text: string
+      /** Images the assistant made in this reply. */
+      images: ContextImage[]
+      toolCalls: ToolCall[]
+    }
+  | {
+      key: string
+      role: 'tool'
+      callId: string
+      name: string
+      output: string
+      images: ContextImage[]
+    }
+
+/** A tool the app offers the chat model (JSON Schema parameters). */
+export interface ToolDef {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+/** Image options after the session → project → global defaults and the model's limits. */
+export interface ImageOptions {
+  size?: string
+  quality?: string
+  count: number
+  format?: string
+  background?: string
+  /** Partial previews to stream (0: none). */
+  partialImages: number
+  /** The model's own extra options, by option id. */
+  extras: Record<string, OptionValue>
+}
+
+export interface VideoOptions {
+  duration?: number
+  resolution?: string
+  aspectRatio?: string
+  audio?: boolean
+  extras: Record<string, OptionValue>
+}
+
+/** The provider's note on how to continue a conversation (e.g. OpenAI's previous_response_id). */
+export interface ChatState {
+  provider: ProviderId
+  model: string
+  /** The key of the last context item the provider has (the chain is valid while that's unchanged). */
+  lastKey: string
+  /** How many context items it covers. */
+  count: number
+  at: number
+  data: Record<string, unknown>
+}
+
+export interface ChatRequest {
+  model: string
+  /** The app's, the session's and (Phase 5) the project's instructions. */
+  instructions: string
+  /** The whole conversation, from the app's own copy. */
+  context: ContextItem[]
+  reasoningEffort?: string
+  /** The app's own tools (mix and match: the image or video model is another provider's). */
+  tools: ToolDef[]
+  /** The provider's own image tool, with the image model you chose (same provider only). */
+  nativeImage?: { model: string; options: ImageOptions }
+  /** The note from the last turn of this branch, if any (the provider checks it still applies). */
+  state?: ChatState
+  /** Let the provider keep the response so an interrupted turn can resume (Settings → Advanced). */
+  resumable: boolean
+  /**
+   * The most output (and reasoning) tokens the reply may use: set from what's
+   * left under the daily cap, so the cap is a hard stop.
+   */
+  maxOutputTokens?: number
+}
+
+export interface JobHandle {
+  provider: ProviderId
+  op: 'chat' | 'image' | 'video'
+  /** The provider's id for the request or job. */
+  id: string
+  /** Where a resumed stream picks up (e.g. the last sequence number). */
+  cursor?: string
+  data?: Record<string, unknown>
+}
+
+export type ChatEvent =
+  | { type: 'text'; delta: string }
+  /** The whole reply text (a resumed reply read whole: it replaces what was saved while streaming). */
+  | { type: 'text-replace'; text: string }
+  | { type: 'image-start'; key: string }
+  | { type: 'image-partial'; key: string; index: number; image: ImageData }
+  | {
+      type: 'image-done'
+      key: string
+      image: ImageData
+      model: ModelRef
+      revisedPrompt?: string
+      size?: string
+      quality?: string
+      background?: string
+      nativeId?: string
+    }
+  | { type: 'image-failed'; key: string; error: ErrorInfo }
+  /** Something you should know ("GPT-Image 2.6 isn't available in chat yet; used 2.5 Sunburst"). */
+  | { type: 'notice'; text: string }
+
+export interface ChatOutcome {
+  status: 'completed' | 'incomplete'
+  /** Why it's incomplete ("max_output_tokens", "content_filter"…). */
+  reason?: string
+  /** The app's tools the model called: the app runs them, then continues the turn. */
+  toolCalls: ToolCall[]
+  usage: UsageLine[]
+  /** The note to continue from next turn. */
+  state?: ChatState
+}
+
+/** What the app gives every operation. */
+export interface OpContext {
+  signal: AbortSignal
+  /**
+   * The provider has an id for this request or job: the app journals it
+   * (awaited) before anything else happens, so a restart can resume it.
+   */
+  onJob(handle: JobHandle): Promise<void>
+  /** A newer resume position (saved now and then, not on every event). */
+  onCursor?(cursor: string): void
+  /** Progress of a long job (0–1, or null when the provider doesn't say). */
+  onProgress?(fraction: number | null, label?: string): void
+}
+
+export interface ChatContext extends OpContext {
+  emit(e: ChatEvent): void
+}
+
+export interface ImageRequest {
+  model: string
+  prompt: string
+  options: ImageOptions
+  /** Images to edit, or reference images (only as many as the model takes). */
+  inputs: ContextImage[]
+  mask?: ContextImage
+}
+
+export interface ImageContext extends OpContext {
+  onPartial?(index: number, image: ImageData): void
+}
+
+/** A result: the bytes, or a URL the provider returned for this job (downloaded without the key). */
+export type ResultRef =
+  | { kind: 'bytes'; image: ImageData; revisedPrompt?: string }
+  | { kind: 'url'; url: string; mime?: string; revisedPrompt?: string }
+
+export interface ImageOutcome {
+  results: ResultRef[]
+  usage: UsageLine[]
+  notices?: string[]
+}
+
+export interface VideoRequest {
+  model: string
+  prompt: string
+  options: VideoOptions
+  inputs: ContextImage[]
+}
+
+export interface VideoOutcome {
+  results: ResultRef[]
+  usage: UsageLine[]
+}
+
+/** A provider error, with whether the request may already have been charged. */
+export class ProviderError extends Error {
+  constructor(
+    readonly info: ErrorInfo,
+    /** no: nothing was accepted. maybe: the request may have reached the provider. */
+    readonly charged: 'no' | 'maybe' = 'no'
+  ) {
+    super(info.message)
+    this.name = 'ProviderError'
+  }
+}
+
+export interface ProviderInfo {
+  id: ProviderId
+  label: string
+  kind: ProviderKind
+  hosts: ProviderHost[]
+  thirdParty?: ThirdPartyInfo
+  /** Hosts of its terms and privacy pages (links open in the browser). */
+  linkHosts?: string[]
+  /** A fake provider (tests, `--fixtures --fake-providers`); never in the packaged app. */
+  testOnly?: boolean
+}
+
+/** What a provider estimates before a request (the app prices it with the provider's table). */
+/** An image's size, when it's known (for an upper bound on what it costs as an input). */
+export interface ImageDims {
+  width?: number
+  height?: number
+}
+
+/** What a chat request holds, for an upper bound on its input. */
+export interface RequestSize {
+  /** UTF-8 bytes of all its text (instructions, messages, tool calls and results, tool definitions). */
+  bytes: number
+  /** Items (messages, tool calls, tool results). */
+  items: number
+  images: ImageDims[]
+}
+
+export interface Estimator {
+  chat?(model: string, inputChars: number, imageInputs: number): UsageLine[]
+  /**
+   * Upper bounds, for the daily cap's hard stop: never less than the request
+   * can cost (output tokens: one, as the price per token; the app bounds how
+   * many). Absent: the cap works from the estimate.
+   */
+  chatBound?(model: string, input: RequestSize): UsageLine[] | null
+  /** null: this model's cost can't be bounded (with the daily cap on, it isn't sent). */
+  imageBound?(
+    model: string,
+    options: ImageOptions,
+    promptBytes: number,
+    inputs: ImageDims[]
+  ): UsageLine[] | null
+  image?(
+    model: string,
+    options: ImageOptions,
+    promptChars: number,
+    inputs: number
+  ): UsageLine[] | null
+  video?(model: string, options: VideoOptions): UsageLine[] | null
+}
+
+export interface ChatOps {
+  run(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
+  /** Pick up a turn after a restart (absent: the provider can't). `req`: the turn, rebuilt from the app's copy. */
+  resume?(handle: JobHandle, req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
+  /** Stop it at the provider too, where the provider allows it. */
+  cancel?(handle: JobHandle): Promise<void>
+}
+
+export interface ImageOps {
+  run(req: ImageRequest, ctx: ImageContext): Promise<ImageOutcome>
+  resume?(handle: JobHandle, ctx: ImageContext): Promise<ImageOutcome>
+  cancel?(handle: JobHandle): Promise<void>
+}
+
+export interface VideoOps {
+  run(req: VideoRequest, ctx: OpContext): Promise<VideoOutcome>
+  resume?(handle: JobHandle, ctx: OpContext): Promise<VideoOutcome>
+  cancel?(handle: JobHandle): Promise<void>
+}
+
+export interface Provider {
+  readonly info: ProviderInfo
+  /** The dated price table (bundled; editable from Phase 5). */
+  prices(): PriceTable
+  hasKey(): boolean
+  /** The models this key can use, with their capabilities (from the cache when offline). */
+  models(): ModelInfo[]
+  /** Fetch the models list again (the connection test). */
+  refreshModels(): Promise<void>
+  /** The models list state changed (refresh started or ended, key changed). */
+  onModelsChanged(fn: () => void): () => void
+  /** The last refresh's error, if it failed. */
+  modelsError(): ErrorInfo | undefined
+  refreshing(): boolean
+  fetchedAt(): number | undefined
+  readonly estimate: Estimator
+  readonly chat?: ChatOps
+  readonly image?: ImageOps
+  readonly video?: VideoOps
+}

@@ -1,27 +1,44 @@
-// Image Studio's main process: the window, its security, the app's data and
-// the OpenAI client. Window setup adapted from Claude Session Dashboard (MIT,
-// Copyright (c) 2026 Beau Lewis).
+// Image Studio's main process: the window, its security, the app's data, the
+// providers (OpenAI; the fake second provider only in tests and
+// `--fixtures --fake-providers`) and the chat runner. Window setup adapted
+// from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
 import { join } from 'node:path'
 import { app, BrowserWindow, nativeTheme, safeStorage, session, shell } from 'electron'
+import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
+import { ChatService } from './chat/service'
+import { ImageStore } from './chat/image-store'
+import { JobJournal } from './chat/jobs'
+import { SpendLedger } from './chat/spend'
 import { log, setLogDir } from './core/logger'
 import { isDevServerUrl } from './core/app-url'
 import {
   checkApiBase,
+  DownloadGrants,
   installFetchGuard,
   OPENAI_BASE,
-  rendererRequestAllowed
+  rendererRequestAllowed,
+  type NetPolicy
 } from './core/net-guard'
+import { createFetcher, createStreamFetcher } from './net/http'
 import { setOutgoingFilter, toRenderer } from './outgoing'
 import { setAppPage } from './ipc-guard'
-import { registerIpc } from './ipc'
-import { OpenAIClient } from './openai/client'
-import { createFetcher } from './openai/http'
+import { modelsState, registerIpc } from './ipc'
+import { OpenAIClient } from './providers/openai/client'
+import { ModelsService } from './providers/openai/models-service'
+import { OpenAIProvider } from './providers/openai/provider'
+import { PRICE_SOURCES } from './providers/openai/prices'
+import { CAPABILITIES_SOURCES } from './providers/openai/capabilities'
+import { ToolFallback } from './providers/openai/tool-fallback'
+import { EffortMemory } from './providers/openai/effort-memory'
+import { effortLabel } from '@shared/options'
+import { ProviderRegistry } from './providers/registry'
+import type { Provider } from './providers/types'
+import { handleAssetProtocol, registerAssetScheme } from './services/asset-protocol'
 import { Database } from './services/db'
 import { defaultLibraryDir, ensureLibrary } from './services/library'
-import { ModelsService } from './services/models'
 import { SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
@@ -33,6 +50,12 @@ import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'
 
 const FIXTURES = process.argv.includes('--fixtures') || process.env.STUDIO_FIXTURES === '1'
+// The fake second provider (Fakeco): `--fixtures --fake-providers` for
+// screenshots, never in the packaged app (its code isn't even packed there).
+const FAKE_PROVIDERS =
+  FIXTURES &&
+  !app.isPackaged &&
+  (process.argv.includes('--fake-providers') || process.env.STUDIO_FAKE_PROVIDERS === '1')
 const appRoot = app.getAppPath()
 // In the packaged app (read-only app.asar), fixtures get a folder of their own
 // next to the real data folder, never inside it.
@@ -55,8 +78,13 @@ const CHROME = {
 const RENDERER_INDEX = join(__dirname, '../renderer/index.html')
 
 let mainWindow: BrowserWindow | undefined
-/** The API base for this run, set once at startup (the guarded fetch reads it). */
+/** The API base for this run, set once at startup. */
 let apiBase: string | null = null
+/** What the main process may connect to (the guarded fetch reads it on every request). */
+let policy: NetPolicy | null = null
+
+// The window's images come through studio-asset:// (registered before ready).
+registerAssetScheme()
 
 function resolvedTheme(): 'light' | 'dark' {
   return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -121,13 +149,15 @@ async function main(): Promise<void> {
   })
 
   setLogDir(logsDir)
-  // Every fetch in this process is checked against the API base (rule 3).
-  installFetchGuard(() => apiBase)
+  // Every fetch in this process is checked against the providers' API bases
+  // and granted result downloads (rule 3).
+  installFetchGuard(() => policy)
   await app.whenReady()
   lockSession()
   log.info(`Image Studio ${app.getVersion()} starting${FIXTURES ? ' (fixtures mode)' : ''}`)
 
   let fake: FakeOpenAI | undefined
+  let fakeco: { close(): Promise<void> } | undefined
   if (layout) {
     await prepareFixtures(layout, { empty: process.env.STUDIO_FIXTURES_EMPTY === '1' })
     fake = await startFakeOpenAI()
@@ -138,6 +168,9 @@ async function main(): Promise<void> {
   } else {
     apiBase = checkApiBase(OPENAI_BASE, false)
   }
+  // Result downloads: only URLs a provider returned for your job (loopback ones only for the fakes).
+  const grants = new DownloadGrants(!!layout)
+  policy = { bases: [apiBase], grants }
 
   const settings = new SettingsService(join(dataDir, 'settings.json'), [dataDir])
   await settings.load()
@@ -168,20 +201,78 @@ async function main(): Promise<void> {
   const client = new OpenAIClient({
     base: apiBase,
     fetcher: createFetcher(),
+    streamFetcher: createStreamFetcher(),
     getKey: (kind) => secrets.get(kind),
     userAgent: `ImageStudio/${app.getVersion()}`
   })
   const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
   await models.load()
+  const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
+  await fallback.load()
+  const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
+  await efforts.load()
+  const optionMemory = new EffortMemory(join(dataDir, 'openai-options.json'), [dataDir])
+  await optionMemory.load()
+  const openai = new OpenAIProvider({
+    client: () => client,
+    models,
+    fallback,
+    efforts,
+    options: optionMemory,
+    hasKey: () => secrets.has('api')
+  })
+  const providers: Provider[] = [openai]
+  if (FAKE_PROVIDERS) {
+    // A separate chunk: the packaged app doesn't contain it (electron-builder.yml).
+    const fc = await import('@tools/fake-provider-b/index')
+    const server = await fc.startFakeco()
+    fakeco = server
+    providers.push(new fc.FakecoProvider({ base: server.base, key: fc.FAKECO_KEY }))
+    policy = { bases: [apiBase, checkApiBase(server.base, true)], grants }
+  }
+  const registry = new ProviderRegistry(providers)
 
   const db = new Database(dataDir, roots())
   await db.load()
-  const trash = new TrashService({ path: join(dataDir, 'trash.json'), roots, db, libraryDir })
+  const images = new ImageStore({
+    dataDir,
+    libraryDir,
+    library: () => settings.value.library,
+    db
+  })
+  const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
+  await jobs.load()
+  const spend = new SpendLedger(SpendLedger.pathIn(dataDir), roots)
+  await spend.load()
+  const chat = new ChatService({
+    dataDir,
+    roots,
+    db,
+    registry,
+    settings: () => settings.value,
+    images,
+    jobs,
+    spend,
+    grants
+  })
+  const trash = new TrashService({
+    path: join(dataDir, 'trash.json'),
+    roots,
+    db,
+    libraryDir,
+    // After a permanent delete you confirmed: a deleted chat's messages file goes too.
+    onDeleted: async (entries) => {
+      for (const e of entries) if (e.kind === 'session') await chat.forgetSession(e.record.id)
+    }
+  })
   await trash.load()
   await ensureLibrary(libraryDir())
+  // Older images learn which library folder they're in (before you can choose another).
+  await images.rememberLibraryRoots().catch(() => undefined)
   // Only when you turned on automatic emptying (off by default).
   if (settings.value.data.trashRetentionDays > 0)
     await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
+  handleAssetProtocol((id) => images.fileOf(id))
 
   const info = (): AppInfo => ({
     version: app.getVersion(),
@@ -191,8 +282,28 @@ async function main(): Promise<void> {
     libraryDir: libraryDir(),
     logsDir,
     encryptionAvailable: keyBox.available(),
-    apiBase: apiBase ?? OPENAI_BASE
+    apiBase: apiBase ?? OPENAI_BASE,
+    fakeProviders: FAKE_PROVIDERS
   })
+
+  const dates = (): ProviderDates[] => [
+    {
+      provider: openai.info.id,
+      label: openai.info.label,
+      capabilities: openai.checked.capabilities,
+      prices: openai.checked.prices,
+      sources: [...CAPABILITIES_SOURCES, ...PRICE_SOURCES]
+    },
+    ...registry
+      .all()
+      .filter((p) => p !== openai)
+      .map((p) => ({
+        provider: p.info.id,
+        label: p.info.label,
+        prices: p.prices().checked,
+        sources: p.prices().sources
+      }))
+  ]
 
   const devUrl = process.env.ELECTRON_RENDERER_URL
   setAppPage(RENDERER_INDEX, devUrl)
@@ -204,26 +315,70 @@ async function main(): Promise<void> {
     libraryDir,
     settings,
     secrets,
-    models,
-    client: () => client,
+    account: {
+      test: () => models.testConnection(),
+      last: () => models.lastConnection(),
+      clear: () => models.clear(),
+      notes: () => [
+        ...openai.toolStatus().map((t) => ({
+          provider: openai.info.id,
+          title: `${t.model} in the chat image tool`,
+          detail:
+            t.status === 'ok'
+              ? 'Works in the chat image tool.'
+              : 'OpenAI refused it in the chat image tool, so chat uses GPT-Image 2.5 instead (Direct mode still uses it).',
+          checkedAt: t.checkedAt,
+          nextCheck: t.nextCheck
+        })),
+        ...openai.effortStatus().map((e) => ({
+          provider: openai.info.id,
+          title: `${e.model}: reasoning effort “${effortLabel(e.effort)}”`,
+          detail:
+            'OpenAI refused this effort for the model, so the Chat picker doesn’t offer it and uses the nearest allowed one. It’s offered again after the next check.',
+          checkedAt: e.refusedAt,
+          nextCheck: e.nextCheck
+        })),
+        ...openai.optionStatus().map((o) => ({
+          provider: openai.info.id,
+          title: `${o.model}: option “${o.effort}”`,
+          detail:
+            'OpenAI refused this image option for the model, so the app doesn’t send it (it shows as unavailable). It’s sent again after the next check.',
+          checkedAt: o.refusedAt,
+          nextCheck: o.nextCheck
+        }))
+      ],
+      dates
+    },
+    registry,
+    chat,
     db,
     trash,
     window: () => mainWindow,
     applyTheme
   })
 
-  // The window hears whenever the models state changes, so its controls never stay "busy".
-  models.onChange(() => {
+  const send = (channel: string, value: unknown): void => {
     const w = mainWindow
     if (!w || w.isDestroyed()) return
-    w.webContents.send(
-      'models:changed',
-      toRenderer({ models: models.state(), connection: models.lastConnection() })
-    )
-  })
+    w.webContents.send(channel, toRenderer(value))
+  }
+  // The window hears whenever the models state changes, so its controls never stay "busy".
+  registry.onChange(() =>
+    send('models:changed', { models: modelsState(registry), connection: models.lastConnection() })
+  )
+  chat.onChange((c) => send('chat:changed', c))
+  chat.onPartial((p) => send('chat:partial', p))
+  chat.onSessions(() => send('sessions:changed', null))
+  images.onChange(() => send('sessions:changed', null))
 
   // The models list (free) refreshes in the background when a key is saved.
   if (secrets.has('api')) void models.refresh()
+  // Paid jobs that were under way when the app closed carry on; images waiting
+  // for the library folder move there when it's back.
+  void chat
+    .recover()
+    .catch((err: unknown) => log.warn(`Recovering jobs: ${(err as Error).message}`))
+  void images.retryPending().catch(() => undefined)
 
   let quitting = false
   app.on('before-quit', (e) => {
@@ -231,14 +386,20 @@ async function main(): Promise<void> {
     e.preventDefault()
     quitting = true
     void (async () => {
+      await chat.close().catch(() => undefined)
+      images.stop()
       await Promise.all([
         settings.flush(),
         secrets.flush(),
         models.flush(),
+        fallback.flush(),
+        efforts.flush(),
+        optionMemory.flush(),
         db.flush(),
         trash.flush()
       ]).catch(() => undefined)
       await fake?.close().catch(() => undefined)
+      await fakeco?.close().catch(() => undefined)
       await log.flush()
       app.quit()
     })()

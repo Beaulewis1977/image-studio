@@ -1,9 +1,20 @@
 // What the renderer can ask the main process for: the preload script exposes
 // exactly this object as `window.studio`. Keys never cross this boundary:
-// only their masked form does.
+// only their masked form does. Only the common provider types appear here.
 
-import type { Project, Session, TrashItem, DeletePreview, DeleteResult } from './entities'
-import type { ModelCatalog } from './openai/models'
+import type {
+  ChatChange,
+  Draft,
+  Estimate,
+  Message,
+  PartialPreview,
+  SearchHit,
+  SendOptions,
+  SessionActivity,
+  SessionView
+} from './chat'
+import type { Project, Session, TrashItem, DeletePreview, DeleteResult, Asset } from './entities'
+import type { Catalog, ModelKind, ModelRef } from './providers/types'
 import type {
   AppInfo,
   AppSettings,
@@ -15,10 +26,28 @@ import type {
 } from './types'
 
 export interface ModelsState {
-  catalog: ModelCatalog | null
+  catalog: Catalog | null
   /** The last refresh failed (the catalog shown is the cached one, if any). */
   error?: { kind: string; title: string; message: string }
   refreshing: boolean
+}
+
+/** Notes about a provider for Settings (e.g. "2.6 isn't in the chat image tool yet; next check …"). */
+export interface ProviderNote {
+  provider: string
+  title: string
+  detail: string
+  checkedAt?: number
+  nextCheck?: number
+}
+
+/** When each provider's capability map and prices were checked, with their sources. */
+export interface ProviderDates {
+  provider: string
+  label: string
+  capabilities?: string
+  prices: string
+  sources: string[]
 }
 
 export interface StudioApi {
@@ -37,11 +66,54 @@ export interface StudioApi {
   testConnection(): Promise<ConnectionResult>
   lastConnection(): Promise<ConnectionResult | null>
 
+  /** Every provider with a key, and their models (common types). */
   models(): Promise<ModelsState>
   refreshModels(): Promise<ModelsState>
+  providerNotes(): Promise<ProviderNote[]>
+  providerDates(): Promise<ProviderDates[]>
+  /** You picked a model in a picker (it goes to the top of Recent). */
+  pickedModel(kind: ModelKind, ref: ModelRef): Promise<void>
+  setFavorite(ref: ModelRef, on: boolean): Promise<AppSettings>
 
   listProjects(): Promise<Project[]>
   listSessions(): Promise<Session[]>
+  /** Which sessions are working, waiting for you, or just finished. */
+  sessionActivity(): Promise<Record<string, SessionActivity>>
+
+  createSession(projectId?: string | null): Promise<Session>
+  renameSession(id: string, title: string): Promise<Session>
+  pinSession(id: string, pinned: boolean): Promise<Session>
+  archiveSession(id: string, archived: boolean): Promise<Session>
+  moveSession(id: string, projectId: string | null): Promise<Session>
+  /** Copy a session: up to `messageId` (branch), or all of it (null: duplicate). */
+  branchSession(id: string, messageId: string | null): Promise<Session>
+  /** The session's own model and option choices. */
+  setSessionOptions(id: string, overrides: Partial<SendOptions>): Promise<Session>
+  /** Move a session to the Trash (anything running in it stops first). */
+  trashSession(id: string): Promise<TrashItem>
+  searchSessions(query: string): Promise<SearchHit[]>
+
+  openChat(sessionId: string): Promise<SessionView>
+  /** The options a new message starts with (session → global defaults). */
+  sendDefaults(sessionId: string | null): Promise<SendOptions>
+  estimate(sessionId: string | null, draft: Draft): Promise<Estimate>
+  send(sessionId: string, draft: Draft): Promise<Message>
+  stop(sessionId: string): Promise<void>
+  stopAndSendNow(sessionId: string, messageId: string): Promise<void>
+  editQueued(sessionId: string, messageId: string, text: string): Promise<void>
+  removeQueued(sessionId: string, messageId: string): Promise<void>
+  resumeQueue(sessionId: string): Promise<void>
+  /** Your answer to "needs your OK" (a waiting message, or `key`: a tool call in a reply). */
+  confirm(sessionId: string, messageId: string, key: string | null, ok: boolean): Promise<void>
+  retry(sessionId: string, messageId: string): Promise<void>
+  confirmRetry(sessionId: string, messageId: string, ok: boolean): Promise<void>
+  markSeen(sessionId: string): Promise<void>
+
+  getAsset(id: string): Promise<Asset | null>
+  copyImage(assetId: string): Promise<void>
+  showImageInFolder(assetId: string): Promise<void>
+  /** Save a copy elsewhere (a Save dialog). Resolves to where, or null if cancelled. */
+  saveImageCopy(assetId: string): Promise<string | null>
 
   listTrash(): Promise<TrashItem[]>
   /** `unavailable`: items whose file isn't reachable now (a disconnected drive); they stay in the Trash. */
@@ -60,13 +132,16 @@ export interface StudioApi {
   openExternal(url: string): Promise<void>
   copyText(text: string): Promise<void>
 
-  /**
-   * The models state changed in the main process (a refresh started or ended,
-   * including the background one at start, or the key changed).
-   */
+  /** The models state changed (a refresh started or ended, or a key changed). */
   onModelsChanged(
     cb: (s: { models: ModelsState; connection: ConnectionResult | null }) => void
   ): () => void
+  /** An open chat changed (messages arriving, queue, status). */
+  onChatChanged(cb: (c: ChatChange) => void): () => void
+  /** A partial preview of an image being made (never saved). */
+  onPartial(cb: (p: PartialPreview) => void): () => void
+  /** The sessions list or the sessions' activity changed. */
+  onSessionsChanged(cb: () => void): () => void
 
   /** Windows' Back / Forward (mouse side buttons, keyboard Back key). */
   onNavigate(cb: (dir: 'back' | 'forward') => void): () => void

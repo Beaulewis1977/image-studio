@@ -47,6 +47,33 @@ export default tseslint.config(
     }
   },
   {
+    // No OpenAI-specific code outside the OpenAI provider (CLAUDE.md,
+    // Providers): chat, sessions, the library, costs and the window use only
+    // the common provider types. The entry point (src/main/index.ts) is where
+    // providers are put together, so it may import them.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/main/providers/openai/**', 'src/main/index.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/providers/openai',
+                '**/providers/openai/*',
+                '**/fake-provider-b/*',
+                '**/fake-openai/*'
+              ],
+              message:
+                'Only the OpenAI provider (and the app’s entry point) may use OpenAI-specific code, and only tests and the entry point load the fakes. Use the common provider types (src/shared/providers/types.ts, src/main/providers/types.ts).'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     // shadcn-style primitives export their variant helpers next to the component.
     files: ['src/renderer/src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' }

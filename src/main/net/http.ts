@@ -1,4 +1,4 @@
-// The HTTP layer under the OpenAI client. Adapted from Claude Session
+// The HTTP layer under the providers' clients. Adapted from Claude Session
 // Dashboard's report fetcher (MIT, Copyright (c) 2026 Beau Lewis).
 //
 // Redirects are never followed: the key travels in a header, and following
@@ -66,5 +66,31 @@ export function createFetcher(fetchFn: typeof fetch = (...a) => globalThis.fetch
       header: (n) => res.headers.get(n),
       text
     }
+  }
+}
+
+export interface StreamResult {
+  ok: boolean
+  status: number
+  header(name: string): string | null
+  /** The body, unread (the caller reads it as a stream, or reads it bounded for an error). */
+  body: ReadableStream<Uint8Array> | null
+}
+
+export type StreamFetcher = (url: string, init: FetchInit) => Promise<StreamResult>
+
+/** Like createFetcher, for streamed answers (SSE): no redirects, the body left for the caller. */
+export function createStreamFetcher(
+  fetchFn: typeof fetch = (...a) => globalThis.fetch(...a)
+): StreamFetcher {
+  return async (url, init) => {
+    const res = await fetchFn(url, {
+      method: init.method,
+      headers: init.headers,
+      body: init.body,
+      signal: init.signal,
+      redirect: 'manual'
+    })
+    return { ok: res.ok, status: res.status, header: (n) => res.headers.get(n), body: res.body }
   }
 }

@@ -1,21 +1,35 @@
 // The IPC handlers behind window.studio (src/shared/api.ts). Every value from
 // the renderer is checked here before it's used.
 
-import { stat } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
-import { clipboard, dialog, shell, type BrowserWindow } from 'electron'
-import type { ModelsState } from '@shared/api'
-import type { AppInfo, KeyKind, ThemePref } from '@shared/types'
+import { copyFile, stat } from 'node:fs/promises'
+import { basename, extname, isAbsolute } from 'node:path'
+import { clipboard, ClipboardItem, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
+import type { ModelsState, ProviderDates, ProviderNote } from '@shared/api'
+import { pushRecent } from '@shared/picker'
+import { refKey, type ModelKind } from '@shared/providers/types'
+import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/types'
+import type { ChatService } from './chat/service'
+import { checkDraft, checkId, checkKey, checkOverrides, checkRef } from './chat/validate'
 import { log } from './core/logger'
 import { externalAllowed } from './core/net-guard'
 import { handle } from './ipc-guard'
-import type { OpenAIClient } from './openai/client'
+import type { ProviderRegistry } from './providers/registry'
 import type { Database } from './services/db'
 import { storageUsage } from './services/library'
-import type { ModelsService } from './services/models'
 import type { SecretsService } from './services/secrets'
 import type { SettingsService } from './services/settings'
 import type { TrashService } from './services/trash'
+
+/** The OpenAI account's parts (Settings → OpenAI account), behind plain functions. */
+export interface AccountDeps {
+  /** The connection test (GET /v1/models). */
+  test: () => Promise<ConnectionResult>
+  last: () => ConnectionResult | null
+  /** Forget the models list (the key changed). */
+  clear: () => void
+  notes: () => ProviderNote[]
+  dates: () => ProviderDates[]
+}
 
 export interface IpcDeps {
   info: () => AppInfo
@@ -25,16 +39,32 @@ export interface IpcDeps {
   libraryDir: () => string
   settings: SettingsService
   secrets: SecretsService
-  models: ModelsService
-  client: () => OpenAIClient
+  account: AccountDeps
+  registry: ProviderRegistry
+  chat: ChatService
   db: Database
   trash: TrashService
   window: () => BrowserWindow | undefined
   applyTheme: (pref: ThemePref, resolved: 'light' | 'dark') => void
 }
 
+/** The models state for the window: every provider, and the models of those with a key. */
+export function modelsState(r: ProviderRegistry): ModelsState {
+  const catalog = r.catalog()
+  const errored = r.all().find((p) => p.modelsError())
+  const error = errored?.modelsError()
+  return {
+    catalog,
+    ...(error
+      ? { error: { kind: String(error.kind), title: error.title, message: error.message } }
+      : {}),
+    refreshing: r.all().some((p) => p.refreshing())
+  }
+}
+
 const THEMES: ThemePref[] = ['light', 'dark', 'system']
 const KINDS: KeyKind[] = ['api', 'admin']
+const MODEL_KINDS: ModelKind[] = ['chat', 'image', 'video']
 
 function oneOf<T extends string>(v: unknown, list: readonly T[], name: string): T {
   if (typeof v !== 'string' || !list.includes(v as T)) throw new Error(`Invalid ${name}`)
@@ -62,6 +92,9 @@ async function isFolder(p: string): Promise<boolean> {
     () => false
   )
 }
+
+const optionalId = (v: unknown, name: string): string | null =>
+  v === null || v === undefined ? null : checkId(v, name)
 
 export function registerIpc(d: IpcDeps): void {
   handle('app:info', () => d.info())
@@ -94,22 +127,143 @@ export function registerIpc(d: IpcDeps): void {
   handle('keys:set', async (_e, kind: unknown, key: unknown) => {
     const k = oneOf(kind, KINDS, 'key kind')
     const status = await d.secrets.set(k, str(key, 'key', 600))
-    if (k === 'api') d.models.clear()
+    if (k === 'api') d.account.clear()
     return status
   })
   handle('keys:remove', async (_e, kind: unknown) => {
     const k = oneOf(kind, KINDS, 'key kind')
     const status = await d.secrets.remove(k)
-    if (k === 'api') d.models.clear()
+    if (k === 'api') d.account.clear()
     return status
   })
-  handle('openai:test', () => d.models.testConnection())
-  handle('openai:lastConnection', () => d.models.lastConnection())
-  handle('models:get', (): ModelsState => d.models.state())
-  handle('models:refresh', () => d.models.refresh())
+  handle('openai:test', () => d.account.test())
+  handle('openai:lastConnection', () => d.account.last())
+  handle('models:get', (): ModelsState => modelsState(d.registry))
+  handle('models:refresh', async () => {
+    await Promise.all(
+      d.registry
+        .all()
+        .filter((p) => p.hasKey())
+        .map((p) => p.refreshModels().catch(() => undefined))
+    )
+    return modelsState(d.registry)
+  })
+  handle('providers:notes', () => d.account.notes())
+  handle('providers:dates', () => d.account.dates())
+  handle('pickers:picked', (_e, kind: unknown, ref: unknown) => {
+    oneOf(kind, MODEL_KINDS, 'kind')
+    const r = checkRef(ref)
+    const p = d.settings.value.pickers
+    d.settings.update({ pickers: { ...p, recent: pushRecent(p.recent, r) } })
+  })
+  handle('pickers:favorite', (_e, ref: unknown, on: unknown) => {
+    const k = refKey(checkRef(ref))
+    const p = d.settings.value.pickers
+    const favorites =
+      on === true
+        ? [...p.favorites.filter((f) => f !== k), k].slice(-100)
+        : p.favorites.filter((f) => f !== k)
+    return d.settings.update({ pickers: { ...p, favorites } })
+  })
 
   handle('db:projects', () => d.db.projects.list())
   handle('db:sessions', () => d.db.sessions.list())
+  handle('sessions:activity', () => d.chat.activities())
+  handle('sessions:create', (_e, projectId: unknown) =>
+    d.chat.createSession(optionalId(projectId, 'project'))
+  )
+  handle('sessions:rename', (_e, id: unknown, title: unknown) =>
+    d.chat.renameSession(checkId(id), str(title, 'title', 500))
+  )
+  handle('sessions:pin', (_e, id: unknown, on: unknown) =>
+    d.chat.setPinned(checkId(id), on === true)
+  )
+  handle('sessions:archive', (_e, id: unknown, on: unknown) =>
+    d.chat.setArchived(checkId(id), on === true)
+  )
+  handle('sessions:move', (_e, id: unknown, projectId: unknown) =>
+    d.chat.moveSession(checkId(id), optionalId(projectId, 'project'))
+  )
+  handle('sessions:branch', (_e, id: unknown, messageId: unknown) =>
+    d.chat.branchSession(checkId(id), optionalId(messageId, 'message'))
+  )
+  handle('sessions:options', (_e, id: unknown, o: unknown) =>
+    d.chat.setOverrides(checkId(id), checkOverrides(o))
+  )
+  handle('sessions:trash', async (_e, id: unknown) => {
+    const sid = checkId(id)
+    await d.chat.stopAll(sid)
+    return d.trash.trash('session', sid)
+  })
+  handle('sessions:search', (_e, q: unknown) => d.chat.search(str(q, 'query', 500)))
+
+  handle('chat:open', (_e, sid: unknown) => d.chat.view(checkId(sid)))
+  handle('chat:defaults', (_e, sid: unknown) => d.chat.defaults(optionalId(sid, 'session')))
+  handle('chat:estimate', (_e, sid: unknown, draft: unknown) =>
+    d.chat.estimate(optionalId(sid, 'session'), checkDraft(draft))
+  )
+  handle('chat:send', (_e, sid: unknown, draft: unknown) =>
+    d.chat.send(checkId(sid), checkDraft(draft))
+  )
+  handle('chat:stop', (_e, sid: unknown) => d.chat.stop(checkId(sid)))
+  handle('chat:stopAndSend', (_e, sid: unknown, mid: unknown) =>
+    d.chat.stopAndSendNow(checkId(sid), checkId(mid, 'message'))
+  )
+  handle('chat:editQueued', (_e, sid: unknown, mid: unknown, text: unknown) =>
+    d.chat.editQueued(checkId(sid), checkId(mid, 'message'), str(text, 'text', 100_000))
+  )
+  handle('chat:removeQueued', (_e, sid: unknown, mid: unknown) =>
+    d.chat.removeQueued(checkId(sid), checkId(mid, 'message'))
+  )
+  handle('chat:resumeQueue', (_e, sid: unknown) => d.chat.resumeQueue(checkId(sid)))
+  handle('chat:confirm', (_e, sid: unknown, mid: unknown, key: unknown, ok: unknown) =>
+    d.chat.confirm(checkId(sid), checkId(mid, 'message'), checkKey(key), ok === true)
+  )
+  handle('chat:retry', (_e, sid: unknown, mid: unknown) =>
+    d.chat.retry(checkId(sid), checkId(mid, 'message'))
+  )
+  handle('chat:confirmRetry', (_e, sid: unknown, mid: unknown, ok: unknown) =>
+    d.chat.confirmRetry(checkId(sid), checkId(mid, 'message'), ok === true)
+  )
+  handle('chat:seen', (_e, sid: unknown) => d.chat.markSeen(checkId(sid)))
+
+  const asset = (id: unknown) => {
+    const a = d.db.assets.get(checkId(id, 'image'))
+    if (!a) throw new Error('That image isn’t there any more.')
+    return a
+  }
+  handle('assets:get', (_e, id: unknown) => d.db.assets.get(checkId(id, 'image')) ?? null)
+  handle('assets:copy', async (_e, id: unknown) => {
+    const img = nativeImage.createFromPath(asset(id).path)
+    if (img.isEmpty())
+      throw new Error('This image can’t be copied (the clipboard doesn’t take its format).')
+    const png = img.toPNG()
+    await clipboard.write([
+      new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })
+    ])
+  })
+  handle('assets:show', (_e, id: unknown) => {
+    const a = asset(id)
+    // Fixtures mode shows fake paths only: no real folder is opened.
+    if (!d.fixtures) shell.showItemInFolder(a.path)
+  })
+  handle('assets:saveCopy', async (_e, id: unknown) => {
+    const a = asset(id)
+    if (d.fixtures) return null
+    const win = d.window()
+    const ext = extname(a.path).slice(1)
+    const opts = {
+      title: 'Save a copy',
+      defaultPath: basename(a.path),
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }]
+    }
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return null
+    // A copy only. Windows' Save dialog asks before replacing a file you picked.
+    await copyFile(a.path, r.filePath)
+    log.info('Saved a copy of an image')
+    return r.filePath
+  })
 
   handle('trash:list', () => d.trash.list())
   handle('trash:restore', (_e, v: unknown) => d.trash.restore(ids(v)))
@@ -146,10 +300,11 @@ export function registerIpc(d: IpcDeps): void {
 
   handle('shell:openExternal', async (_e, url: unknown) => {
     const u = str(url, 'url', 2000)
-    if (!externalAllowed(u)) throw new Error('Only OpenAI’s pages open from here.')
+    if (!externalAllowed(u, d.registry.linkHosts()))
+      throw new Error('Only the providers’ own pages open from here.')
     await shell.openExternal(u)
   })
-  handle('clipboard:write', (_e, text: unknown) => {
-    clipboard.writeText(str(text, 'text', 100_000))
+  handle('clipboard:write', async (_e, text: unknown) => {
+    await clipboard.writeText(str(text, 'text', 100_000))
   })
 }

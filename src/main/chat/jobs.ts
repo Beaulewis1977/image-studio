@@ -1,0 +1,228 @@
+// The background jobs journal (db/jobs.ndjson): every request that may cost
+// money is written down, synced to disk, BEFORE it's sent ("submitting"), and
+// the provider's id for it as soon as that arrives ("running"). After a
+// restart:
+//   - a job with a provider id carries on: the app checks it and downloads the
+//     result (a paid job is never lost);
+//   - a job that never got an id is "unknown": it may or may not have reached
+//     the provider, so it's never sent again by itself (you decide: Retry asks
+//     first, and says it may charge again).
+// Rows: {"t":"job","j":{…}} (the latest row for an id wins). Finished jobs
+// are dropped when the file is rewritten (after a week).
+
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { log } from '../core/logger'
+import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
+import type { Cost } from '@shared/providers/types'
+import type { JobHandle } from '../providers/types'
+
+export type JobState = 'submitting' | 'running' | 'done' | 'failed' | 'cancelled' | 'unknown'
+
+export interface JobRecord {
+  id: string
+  sessionId: string
+  /** The assistant message it belongs to. */
+  messageId: string
+  /** The reply item (a tool call or image), when it's one part of a reply. */
+  key?: string
+  op: 'chat' | 'image' | 'video'
+  provider: string
+  model: string
+  state: JobState
+  handle?: JobHandle
+  /** Paid, but some results couldn't be saved: kept open so they're fetched again (never made again). */
+  unsaved?: boolean
+  /**
+   * It completed: what it cost, and whether it was its reply's last request.
+   * Written (synced) before the cost is counted and the reply saved, so the
+   * next start can finish both from here, even with no provider id to ask.
+   */
+  settle?: { cost: Cost; final: boolean; at?: number }
+  /** What was held against the daily cap for it (USD): kept while it may still be running, until it's settled or over. */
+  hold?: number
+  /** A chat request: how images were to be made (the provider's own tool, the app's tools, none), so a resumed one is handled the same way. */
+  chatMode?: 'native' | 'tools' | 'none'
+  createdAt: number
+  updatedAt: number
+}
+
+const KEEP_FINISHED_MS = 7 * 86_400_000
+const CURSOR_SAVE_MS = 2_000
+
+export class JobJournal {
+  private jobs = new Map<string, JobRecord>()
+  private writing: Promise<void> = Promise.resolve()
+  private cursorTimer: NodeJS.Timeout | undefined
+  private dirtyCursors = new Set<string>()
+  private closeListeners = new Set<(id: string) => void>()
+
+  constructor(
+    readonly path: string,
+    private readonly roots: () => readonly string[],
+    private readonly now: () => number = Date.now
+  ) {}
+
+  static pathIn(dataDir: string): string {
+    return join(dataDir, 'db', 'jobs.ndjson')
+  }
+
+  /** Read the journal. Jobs that were submitting when the app stopped become "unknown". */
+  async load(): Promise<void> {
+    const { rows } = await readNdjson<{ t: string; j: JobRecord }>(this.path)
+    for (const r of rows)
+      if (r?.t === 'job' && r.j && typeof r.j.id === 'string') this.jobs.set(r.j.id, r.j)
+    const changed: JobRecord[] = []
+    for (const j of this.jobs.values())
+      if (j.state === 'submitting') {
+        const u = { ...j, state: 'unknown' as const, updatedAt: this.now() }
+        this.jobs.set(j.id, u)
+        changed.push(u)
+      }
+    // Rewrite compactly without old finished jobs.
+    const keep = [...this.jobs.values()].filter(
+      (j) =>
+        !['done', 'failed', 'cancelled'].includes(j.state) ||
+        this.now() - j.updatedAt < KEEP_FINISHED_MS
+    )
+    this.jobs = new Map(keep.map((j) => [j.id, j]))
+    if (changed.length || keep.length !== rows.length)
+      await this.serial(() =>
+        writeNdjson(
+          this.path,
+          keep.map((j) => ({ t: 'job', j })),
+          this.roots()
+        )
+      )
+  }
+
+  private serial(fn: () => Promise<unknown>): Promise<void> {
+    const next = this.writing.then(fn, fn).then(() => undefined)
+    this.writing = next.catch((err: unknown) => log.warn(`Jobs journal: ${(err as Error).message}`))
+    return next
+  }
+
+  private write(j: JobRecord, sync: boolean): Promise<void> {
+    return this.serial(() => appendNdjson(this.path, [{ t: 'job', j }], this.roots(), sync))
+  }
+
+  /** A job was settled or ended: whatever was held for it can go. */
+  onClose(fn: (id: string) => void): () => void {
+    this.closeListeners.add(fn)
+    return () => this.closeListeners.delete(fn)
+  }
+
+  private closed(id: string): void {
+    for (const l of this.closeListeners) l(id)
+  }
+
+  get(id: string): JobRecord | undefined {
+    return this.jobs.get(id)
+  }
+
+  /** Jobs still to finish (running, or unknown: waiting for your decision). */
+  open(): JobRecord[] {
+    return [...this.jobs.values()].filter((j) => j.state === 'running' || j.state === 'unknown')
+  }
+
+  forMessage(messageId: string): JobRecord[] {
+    return [...this.jobs.values()].filter((j) => j.messageId === messageId)
+  }
+
+  /** Write the job down (synced) before its request is sent. Rejects if it can't be saved: then nothing is sent. */
+  async begin(j: Omit<JobRecord, 'id' | 'state' | 'createdAt' | 'updatedAt'>): Promise<JobRecord> {
+    const t = this.now()
+    const rec: JobRecord = {
+      ...j,
+      id: randomUUID(),
+      state: 'submitting',
+      createdAt: t,
+      updatedAt: t
+    }
+    this.jobs.set(rec.id, rec)
+    await this.write(rec, true)
+    return rec
+  }
+
+  /** The provider's id for it (synced before anything else happens). */
+  async attach(id: string, handle: JobHandle): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
+  /** It completed: its settlement, synced before anything else is done with it. */
+  async settling(
+    id: string,
+    cost: Cost,
+    final: boolean,
+    unsaved = false,
+    at = this.now()
+  ): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const u: JobRecord = {
+      ...j,
+      settle: { cost, final, at },
+      ...(unsaved ? { unsaved: true } : {}),
+      updatedAt: this.now()
+    }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+    // Its cost is known (and counted next): the hold for it goes.
+    this.closed(id)
+  }
+
+  /** Some of its results couldn't be saved: it stays open, to be fetched again (synced). */
+  async markUnsaved(id: string): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const u: JobRecord = { ...j, unsaved: true, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
+  /** A newer resume position (saved every few seconds, not on each event). */
+  cursor(id: string, cursor: string): void {
+    const j = this.jobs.get(id)
+    if (!j?.handle) return
+    this.jobs.set(id, { ...j, handle: { ...j.handle, cursor }, updatedAt: this.now() })
+    this.dirtyCursors.add(id)
+    if (!this.cursorTimer)
+      this.cursorTimer = setTimeout(() => {
+        this.cursorTimer = undefined
+        const ids = [...this.dirtyCursors]
+        this.dirtyCursors.clear()
+        for (const i of ids) {
+          const r = this.jobs.get(i)
+          if (r && r.state === 'running') void this.write(r, false).catch(() => undefined)
+        }
+      }, CURSOR_SAVE_MS)
+  }
+
+  /** It ended (synced). */
+  async end(id: string, state: Exclude<JobState, 'submitting' | 'running'>): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const u: JobRecord = { ...j, state, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    this.dirtyCursors.delete(id)
+    this.closed(id)
+    await this.write(u, true)
+  }
+
+  async flush(): Promise<void> {
+    if (this.cursorTimer) {
+      clearTimeout(this.cursorTimer)
+      this.cursorTimer = undefined
+      for (const i of this.dirtyCursors) {
+        const r = this.jobs.get(i)
+        if (r) void this.write(r, true).catch(() => undefined)
+      }
+      this.dirtyCursors.clear()
+    }
+    await this.writing
+  }
+}

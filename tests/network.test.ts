@@ -11,8 +11,8 @@ import {
   outboundAllowed,
   rendererRequestAllowed
 } from '../src/main/core/net-guard'
-import { OpenAIClient, OpenAIError } from '../src/main/openai/client'
-import { createFetcher } from '../src/main/openai/http'
+import { OpenAIClient, OpenAIError } from '../src/main/providers/openai/client'
+import { createFetcher } from '../src/main/net/http'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
 
 describe('allow-list', () => {

@@ -1,6 +1,8 @@
-// The model pickers' lists: /v1/models matched to the capability map, with
-// shut-down models left out, retiring ones dated, newer ones offered with
-// common options only; and options kept valid when the model changes.
+// The OpenAI provider's model list (/v1/models matched to its capability
+// map: shut-down models left out, retiring ones dated, newer ones offered with
+// common options only), the same in the app's common terms (ModelInfo), the
+// pickers (grouped by provider, favorites, recent, keys), and options kept
+// valid when the model changes (whatever its provider).
 
 import { describe, expect, it } from 'vitest'
 import {
@@ -8,23 +10,27 @@ import {
   IMAGE_FAMILIES,
   familyOf,
   imageCapabilities,
-  looksLikeChatModel,
-  sizeIsExperimental,
-  sizeProblem
-} from '../src/shared/openai/capabilities'
+  looksLikeChatModel
+} from '../src/main/providers/openai/capabilities'
 import {
   buildCatalog,
   chatCapsFor,
-  daysUntil,
   imageCapsFor,
-  normalizeDate,
-  retirementNote,
   type ApiModel
-} from '../src/shared/openai/models'
-import { coerceChat, coerceGeneration } from '../src/shared/openai/options'
-import { pickerOptions } from '../src/shared/openai/picker'
+} from '../src/main/providers/openai/catalog'
+import { catalogInfo, imageCaps, knownInfo } from '../src/main/providers/openai/model-info'
+import { daysUntil, isShutDown, normalizeDate, retirementNote } from '../src/shared/dates'
+import {
+  coerceEffort,
+  coerceImageOptions,
+  sizeIsExperimental,
+  sizeProblem
+} from '../src/shared/options'
+import { pickerGroups, pushRecent } from '../src/shared/picker'
+import type { Catalog, ModelInfo } from '../src/shared/providers/types'
 import { DEFAULT_CHAT_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
 import { FAKE_MODELS } from '../tools/fake-openai/models'
+import { FAKECO_MODELS } from '../tools/fake-provider-b/provider'
 
 const NOW = new Date('2026-11-17T12:00:00Z')
 const m = (id: string, shutdown_date: string | null = null): ApiModel => ({
@@ -34,10 +40,33 @@ const m = (id: string, shutdown_date: string | null = null): ApiModel => ({
   shutdown_date
 })
 
-describe('capability map', () => {
+function catalogOf(models: ModelInfo[], keyed: string[] = ['openai', 'fakeco']): Catalog {
+  return {
+    providers: [
+      {
+        id: 'openai',
+        label: 'OpenAI',
+        kind: 'builtin',
+        hasKey: keyed.includes('openai'),
+        fetchedAt: 1
+      },
+      {
+        id: 'fakeco',
+        label: 'Fakeco',
+        kind: 'aggregator',
+        hasKey: keyed.includes('fakeco'),
+        thirdParty: { vendor: 'Fake Labs' }
+      },
+      { id: 'later', label: 'Later Inc', kind: 'builtin', hasKey: false }
+    ],
+    models
+  }
+}
+
+describe('OpenAI capability map', () => {
   it('knows the defaults, and every family once', () => {
-    expect(imageCapabilities(DEFAULT_IMAGE_MODEL)?.recommended).toBe(true)
-    expect(chatCapsFor(DEFAULT_CHAT_MODEL).recommended).toBe(true)
+    expect(imageCapabilities(DEFAULT_IMAGE_MODEL.model)?.recommended).toBe(true)
+    expect(chatCapsFor(DEFAULT_CHAT_MODEL.model).recommended).toBe(true)
     const ids = [...IMAGE_FAMILIES, ...CHAT_FAMILIES].map((f) => f.family)
     expect(new Set(ids).size).toBe(ids.length)
   })
@@ -60,6 +89,19 @@ describe('capability map', () => {
     expect(imageCapsFor('gpt-image-1.5').customSize).toBeUndefined()
   })
 
+  it('records what the docs don’t confirm (2026-11-18)', () => {
+    // 2.6 in the Responses image tool: the docs disagree, so the app tries it and falls back.
+    expect(imageCapsFor('gpt-image-2.6-sunburst').inTool).toBe('unconfirmed')
+    expect(imageCapsFor('gpt-image-2.5-flare').unconfirmed).toEqual(
+      expect.arrayContaining(['GIF output', 'SVG output'])
+    )
+    // SVG is for new images only (the guide: generations only).
+    expect(imageCapsFor('gpt-image-2.6-sunburst').generateOnlyFormats).toEqual(['svg'])
+    // gpt-5 and gpt-5-mini aren't in the image tool guide's list.
+    expect(chatCapsFor('gpt-5').imageTool).toBe(false)
+    expect(chatCapsFor('gpt-6.2-sol').imageTool).toBe(true)
+  })
+
   it('tells special-purpose models from chat models', () => {
     expect(looksLikeChatModel('gpt-7-nova')).toBe(true)
     for (const id of [
@@ -73,28 +115,38 @@ describe('capability map', () => {
   })
 })
 
-describe('custom sizes', () => {
-  const caps = imageCapsFor('gpt-image-2.6-sunburst')
+describe('sizes (common rules)', () => {
+  const caps = imageCaps(imageCapsFor('gpt-image-2.6-sunburst'))
   it('takes valid sizes and the standard ones', () => {
     for (const s of ['auto', '1024x1024', '1536x864', '3840x2160', '2048x2048'])
-      expect(sizeProblem(s, caps)).toBeNull()
+      expect(sizeProblem(s, caps.sizes)).toBeNull()
   })
   it('explains what is wrong', () => {
-    expect(sizeProblem('1000x1000', caps)).toMatch(/multiples of 16/)
-    expect(sizeProblem('4096x2048', caps)).toMatch(/3840/)
-    expect(sizeProblem('3840x1088', caps)).toMatch(/aspect ratio/)
-    expect(sizeProblem('512x512', caps)).toMatch(/pixels/)
-    expect(sizeProblem('big', caps)).toMatch(/WIDTHxHEIGHT/)
-    expect(sizeProblem('1536x864', imageCapsFor('gpt-image-2'))).toMatch(/standard sizes/)
+    expect(sizeProblem('1000x1000', caps.sizes)).toMatch(/multiples of 16/)
+    expect(sizeProblem('4096x2048', caps.sizes)).toMatch(/3840/)
+    expect(sizeProblem('3840x1088', caps.sizes)).toMatch(/aspect ratio/)
+    expect(sizeProblem('512x512', caps.sizes)).toMatch(/pixels/)
+    expect(sizeProblem('big', caps.sizes)).toMatch(/WIDTHxHEIGHT/)
+    expect(
+      sizeProblem('1536x864', imageCaps(imageCapsFor('gpt-image-2')).sizes, 'GPT-Image 2')
+    ).toMatch(/only takes these sizes/)
+    // Aspect-ratio sizes (another provider's): only those presets.
+    const fake = FAKECO_MODELS.find((x) => x.image?.sizes.presets.includes('16:9'))!.image!
+    expect(sizeProblem('16:9', fake.sizes)).toBeNull()
+    expect(sizeProblem('1024x1024', fake.sizes)).toMatch(/only takes/)
   })
   it('marks 2.5 sizes above 2560 × 1440 experimental, not 2.6', () => {
-    expect(sizeIsExperimental('3840x2160', imageCapsFor('gpt-image-2.5-flare'))).toBe(true)
-    expect(sizeIsExperimental('2560x1440', imageCapsFor('gpt-image-2.5-flare'))).toBe(false)
-    expect(sizeIsExperimental('3840x2160', caps)).toBe(false)
+    expect(
+      sizeIsExperimental('3840x2160', imageCaps(imageCapsFor('gpt-image-2.5-flare')).sizes)
+    ).toBe(true)
+    expect(
+      sizeIsExperimental('2560x1440', imageCaps(imageCapsFor('gpt-image-2.5-flare')).sizes)
+    ).toBe(false)
+    expect(sizeIsExperimental('3840x2160', caps.sizes)).toBe(false)
   })
 })
 
-describe('buildCatalog', () => {
+describe('buildCatalog (OpenAI)', () => {
   const catalog = buildCatalog(FAKE_MODELS, NOW)
 
   it('lists image and chat models, recommended first', () => {
@@ -113,7 +165,6 @@ describe('buildCatalog', () => {
     expect(c.image.find((x) => x.id === 'gpt-image-1.5')?.shutdownDate).toBe('2026-12-01')
     expect(c.shutDown).toEqual(expect.arrayContaining(['gpt-image-1', 'dall-e-3']))
     expect(c.image.some((x) => x.id === 'gpt-image-1')).toBe(false)
-    // A model shut down on the day: gone.
     const today = buildCatalog([m('gpt-image-1.5')], new Date('2026-12-01T08:00:00Z'))
     expect(today.image).toHaveLength(0)
   })
@@ -133,87 +184,163 @@ describe('buildCatalog', () => {
   })
 })
 
-describe('picker options', () => {
-  it('groups current, snapshot and retiring models', () => {
-    const opts = pickerOptions('image', buildCatalog(FAKE_MODELS, NOW), DEFAULT_IMAGE_MODEL)
-    expect(opts.find((o) => o.id === 'gpt-image-2.6-sunburst')?.group).toBe('current')
-    expect(opts.find((o) => o.id === 'gpt-image-2.5-sunburst-2026-09-08')?.group).toBe('snapshot')
-    expect(opts.find((o) => o.id === 'gpt-image-2')?.group).toBe('retiring')
-  })
-  it('shows the chosen model even when the key can’t use it', () => {
-    const opts = pickerOptions('chat', buildCatalog([m('gpt-6.2-sol')], NOW), 'gpt-6.2-astra')
-    expect(opts.find((o) => o.id === 'gpt-6.2-astra')?.group).toBe('missing')
-  })
-  it('offers the known models before the list was read', () => {
-    const opts = pickerOptions('chat', null, DEFAULT_CHAT_MODEL, NOW)
-    expect(opts.every((o) => o.group === 'unchecked' || o.group === 'retiring')).toBe(true)
-    expect(opts[0].id).toBe('gpt-6.2-sol')
-  })
-  it('without a models list, still never offers a model after its shutdown (PR #1 review)', () => {
-    const dec2 = new Date('2026-12-02T08:00:00Z')
-    const image = pickerOptions('image', null, DEFAULT_IMAGE_MODEL, dec2).map((o) => o.id)
-    for (const gone of ['gpt-image-1.5', 'gpt-image-1-mini', 'chatgpt-image-latest', 'gpt-image-1'])
-      expect(image).not.toContain(gone)
-    expect(image).toContain('gpt-image-2') // retires Feb 10, 2027: still offered, dated
-    const chat = pickerOptions('chat', null, DEFAULT_CHAT_MODEL, new Date('2026-12-12T00:00:00Z'))
-    expect(chat.map((o) => o.id)).not.toContain('gpt-5')
-    expect(chat.map((o) => o.id)).not.toContain('gpt-5-mini')
-    // A chosen model that has shut down shows as unavailable, with its date.
-    const chosen = pickerOptions('image', null, 'gpt-image-1.5', dec2).find(
-      (o) => o.id === 'gpt-image-1.5'
+describe('the common catalog (what the window sees)', () => {
+  const info = catalogInfo(buildCatalog(FAKE_MODELS, NOW), () => undefined)
+
+  it('every model records its provider; chat models can drive the image tool with OpenAI image models', () => {
+    expect(info.every((x) => x.ref.provider === 'openai')).toBe(true)
+    const sol = info.find((x) => x.ref.model === 'gpt-6.2-sol')!
+    expect(sol.chat?.functionTools).toBe(true)
+    expect(sol.chat?.nativeImageTool?.imageModels).toContain('gpt-image-2.6-sunburst')
+    const img = info.find((x) => x.ref.model === 'gpt-image-2.6-sunburst')!
+    expect(img.image?.extras.map((e) => e.id)).toEqual(
+      expect.arrayContaining(['complexity', 'moderation', 'compression'])
     )
-    expect(chosen).toMatchObject({
-      group: 'missing',
-      hint: 'Shut down on Dec 1, 2026: pick another'
+    // Compression only applies to JPEG and WebP.
+    expect(img.image?.extras.find((e) => e.id === 'compression')?.when).toEqual({
+      format: ['jpeg', 'webp']
     })
-    // And before its date it's offered, as retiring.
-    expect(pickerOptions('image', null, DEFAULT_IMAGE_MODEL, NOW).map((o) => o.id)).toContain(
-      'gpt-image-1.5'
+    // A price line from the calculator formula.
+    expect(img.priceHint).toMatch(/^≈ \$\d/)
+  })
+
+  it('without a models list, the known models are offered (shut-down ones never)', () => {
+    const dec2 = new Date('2026-12-02T08:00:00Z')
+    const known = knownInfo(
+      () => undefined,
+      (d) => isShutDown(d, dec2)
     )
+    const ids = known.map((x) => x.ref.model)
+    for (const gone of ['gpt-image-1.5', 'gpt-image-1-mini', 'chatgpt-image-latest'])
+      expect(ids).not.toContain(gone)
+    expect(ids).toContain('gpt-image-2')
   })
 })
 
-describe('coercing options to a model', () => {
-  const gen = { ...DEFAULT_SETTINGS.generation }
-  it('moves quality down to the best the model has', () => {
-    const r = coerceGeneration({ ...gen, quality: 'max' }, imageCapsFor('gpt-image-2'))
-    expect(r.value.quality).toBe('high')
-    expect(r.changes).toEqual(['Quality: Max → High'])
+describe('pickers', () => {
+  const openai = catalogInfo(buildCatalog(FAKE_MODELS, NOW), () => undefined)
+  const all = catalogOf([...openai, ...FAKECO_MODELS])
+  const prefs = { favorites: [] as string[], recent: [] as string[] }
+
+  it('groups by provider, hides providers without a key, labels third-party ones', () => {
+    const r = pickerGroups(all, 'image', DEFAULT_IMAGE_MODEL, prefs, '', NOW)
+    expect(r.groups.map((g) => g.id)).toEqual(['provider:openai', 'provider:fakeco'])
+    expect(r.groups[1].title).toBe('Fakeco (third-party)')
+    expect(r.hiddenProviders).toBe(1)
+    const noFake = pickerGroups(
+      catalogOf([...openai, ...FAKECO_MODELS], ['openai']),
+      'image',
+      DEFAULT_IMAGE_MODEL,
+      prefs,
+      '',
+      NOW
+    )
+    expect(noFake.groups.map((g) => g.id)).toEqual(['provider:openai'])
   })
-  it('drops a custom size the model can’t make', () => {
+
+  it('a kind shows only its models (chat, image, video)', () => {
+    const video = pickerGroups(all, 'video', null, prefs, '', NOW)
+    expect(video.groups.flatMap((g) => g.items).map((i) => i.ref.model)).toEqual(['fakeco-video-1'])
+    const chat = pickerGroups(all, 'chat', DEFAULT_CHAT_MODEL, prefs, '', NOW)
     expect(
-      coerceGeneration({ ...gen, size: '1536x864' }, imageCapsFor('gpt-image-1.5')).value.size
-    ).toBe('auto')
+      chat.groups.flatMap((g) => g.items).every((i) => !i.ref.model.startsWith('gpt-image'))
+    ).toBe(true)
+  })
+
+  it('favorites and recent go on top; search filters', () => {
+    const p = {
+      favorites: ['fakeco:fakeco-image-pro'],
+      recent: pushRecent([], { provider: 'openai', model: 'gpt-image-2.6-flare' })
+    }
+    const r = pickerGroups(all, 'image', DEFAULT_IMAGE_MODEL, p, '', NOW)
+    expect(r.groups[0]).toMatchObject({ id: 'favorites' })
+    expect(r.groups[0].items[0].ref.model).toBe('fakeco-image-pro')
+    expect(r.groups[1]).toMatchObject({ id: 'recent' })
+    expect(r.groups[1].items[0].ref.model).toBe('gpt-image-2.6-flare')
+    const q = pickerGroups(all, 'image', DEFAULT_IMAGE_MODEL, p, 'flare 2.6', NOW)
+    expect(q.groups.flatMap((g) => g.items).map((i) => i.ref.model)).toEqual([
+      'gpt-image-2.6-flare'
+    ])
+  })
+
+  it('shows the chosen model when the key can’t use it, and retiring ones dated', () => {
+    const r = pickerGroups(all, 'chat', { provider: 'openai', model: 'gpt-9-gone' }, prefs, '', NOW)
+    expect(r.current?.unavailable).toMatch(/can’t use/)
+    const later = pickerGroups(all, 'chat', { provider: 'later', model: 'x' }, prefs, '', NOW)
+    expect(later.current?.unavailable).toMatch(/Add a Later Inc key/)
+    const img = pickerGroups(all, 'image', DEFAULT_IMAGE_MODEL, prefs, '', NOW)
+    const retiring = img.groups.flatMap((g) => g.items).find((i) => i.ref.model === 'gpt-image-1.5')
+    expect(retiring).toMatchObject({ shutdownDate: '2026-12-01', retiringSoon: true })
+  })
+})
+
+describe('coercing options to a model (any provider)', () => {
+  const gen = { ...DEFAULT_SETTINGS.generation }
+  const caps = (id: string) => imageCaps(imageCapsFor(id))
+  it('moves quality down to the best the model has', () => {
+    const r = coerceImageOptions({ ...gen, quality: 'max' }, caps('gpt-image-2'))
+    expect(r.value.quality).toBe('high')
+    expect(r.changes[0]).toBe('Quality: Max → High')
+    // GPT-Image 2 has no complexity setting: the default one is dropped, and said so.
+    expect(r.changes).toContain('Complexity: not used with This model (was High)')
+    expect(r.value.extras.complexity).toBeUndefined()
+  })
+  it('drops a size the model can’t make', () => {
+    expect(coerceImageOptions({ ...gen, size: '1536x864' }, caps('gpt-image-1.5')).value.size).toBe(
+      'auto'
+    )
     expect(
-      coerceGeneration({ ...gen, size: '1536x864' }, imageCapsFor('gpt-image-2.6-flare')).changes
+      coerceImageOptions({ ...gen, size: '1536x864' }, caps('gpt-image-2.6-flare')).changes
     ).toEqual([])
+    // A provider with aspect ratios: its first preset.
+    const fake = FAKECO_MODELS.find((x) => x.ref.model === 'fakeco-image-pro')!.image!
+    expect(coerceImageOptions({ ...gen, size: '1536x864' }, fake).value.size).toBe('1:1')
   })
   it('keeps format, background and count consistent', () => {
     expect(
-      coerceGeneration({ ...gen, format: 'svg', count: 4 }, imageCapsFor('gpt-image-2.6-sunburst'))
-        .value.count
+      coerceImageOptions({ ...gen, format: 'svg', count: 4 }, caps('gpt-image-2.6-sunburst')).value
+        .count
     ).toBe(1)
+    expect(coerceImageOptions({ ...gen, format: 'gif' }, caps('gpt-image-2')).value.format).toBe(
+      'png'
+    )
     expect(
-      coerceGeneration({ ...gen, format: 'gif' }, imageCapsFor('gpt-image-2')).value.format
-    ).toBe('png')
-    expect(
-      coerceGeneration(
+      coerceImageOptions(
         { ...gen, format: 'jpeg', background: 'transparent' },
-        imageCapsFor('gpt-image-2.6-sunburst')
+        caps('gpt-image-2.6-sunburst')
       ).value.background
     ).toBe('auto')
-  })
-  it('resets a reasoning effort the new chat model doesn’t take', () => {
-    const r = coerceChat(
-      { ...DEFAULT_SETTINGS.chat, reasoningEffort: 'max' },
-      chatCapsFor('gpt-6.1-terra')
-    )
-    expect(r.value.reasoningEffort).toBe('default')
+    // SVG isn't for edits.
     expect(
-      coerceChat(
-        { ...DEFAULT_SETTINGS.chat, reasoningEffort: 'minimal' },
-        chatCapsFor('gpt-6.2-astra')
-      ).changes
-    ).toEqual([])
+      coerceImageOptions({ ...gen, format: 'svg' }, caps('gpt-image-2.6-sunburst'), 'x', true).value
+        .format
+    ).toBe('png')
+  })
+  it('fills and checks a model’s own options', () => {
+    const fake = FAKECO_MODELS.find((x) => x.ref.model === 'fakeco-image-pro')!.image!
+    expect(coerceImageOptions({ ...gen, extras: { style: 'neon' } }, fake).value.extras.style).toBe(
+      'vivid'
+    )
+    expect(
+      coerceImageOptions({ ...gen, extras: { compression: 500 } }, caps('gpt-image-2.6-sunburst'))
+        .value.extras.compression
+    ).toBe(100)
+  })
+  it('moves a reasoning effort the new chat model doesn’t take to the nearest one it does', () => {
+    // GPT-6.1 Sol: low … max (no none); GPT-5.5: none … xhigh (no max).
+    const sol = catalogInfo(buildCatalog([m('gpt-6.1-sol')], NOW), () => undefined)[0].chat
+    expect(coerceEffort('none', sol)).toEqual({
+      value: 'low',
+      changes: ['Reasoning effort: None (instant) → Low']
+    })
+    const gpt55 = catalogInfo(buildCatalog([m('gpt-5.5')], NOW), () => undefined)[0].chat
+    expect(coerceEffort('max', gpt55).value).toBe('xhigh')
+    const terra = catalogInfo(buildCatalog([m('gpt-6.1-terra')], NOW), () => undefined)[0].chat
+    expect(coerceEffort('max', terra).changes).toEqual([])
+    // Pro models: medium, high, xhigh only.
+    const pro = catalogInfo(buildCatalog([m('gpt-5.5-pro')], NOW), () => undefined)[0].chat
+    expect(coerceEffort('low', pro).value).toBe('medium')
+    // A model with no effort setting at all.
+    expect(coerceEffort('high', FAKECO_MODELS[0].chat).value).toBe('default')
   })
 })

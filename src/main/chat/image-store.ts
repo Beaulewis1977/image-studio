@@ -1,0 +1,401 @@
+// Saving generated images (CLAUDE.md: Gallery → Files, and "Nothing gets
+// lost"). The moment an image's bytes arrive:
+//   1. they're written (atomically, synced) to the app's data folder,
+//      pending/<asset id>.<ext>: that folder is always there;
+//   2. the image's record is saved (pointing at that file);
+//   3. the file moves into the library folder under the name pattern
+//      (Settings → Library & files), never overwriting anything: a taken name
+//      gets a suffix, and the move itself refuses an existing target
+//      (moveNoOverwrite). A sidecar .json with its metadata goes next to it
+//      when that's chosen.
+// If the library folder can't be reached (a disconnected drive), the image
+// stays in pending/ ("waiting for your library folder"), is shown as usual,
+// and moves there later (retried every minute and at start).
+
+import { existsSync } from 'node:fs'
+import { lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
+import type { Asset } from '@shared/entities'
+import { renderPattern, uniqueName } from '@shared/naming'
+import type { Cost, ModelRef } from '@shared/providers/types'
+import type { LibrarySettings } from '@shared/types'
+import { writeFileAtomic } from '../core/json-store'
+import { log } from '../core/logger'
+import { assertRealInside } from '../core/safe-paths'
+import type { Database } from '../services/db'
+import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../services/trash'
+
+export const PENDING_DIR = 'pending'
+
+export function extFor(mime: string): string {
+  const m = mime.toLowerCase()
+  if (m.includes('jpeg') || m.includes('jpg')) return 'jpg'
+  if (m.includes('svg')) return 'svg'
+  if (m.includes('webp')) return 'webp'
+  if (m.includes('gif')) return 'gif'
+  if (m.includes('mp4')) return 'mp4'
+  if (m.includes('webm')) return 'webm'
+  return 'png'
+}
+
+/** Width and height from a PNG, JPEG, GIF or WebP header (undefined when unknown). */
+export function imageSize(b: Uint8Array): { width: number; height: number } | undefined {
+  const u = Buffer.from(b.buffer, b.byteOffset, b.byteLength)
+  if (u.length > 24 && u.readUInt32BE(0) === 0x89504e47)
+    return { width: u.readUInt32BE(16), height: u.readUInt32BE(20) }
+  if (u.length > 10 && u.toString('ascii', 0, 3) === 'GIF')
+    return { width: u.readUInt16LE(6), height: u.readUInt16LE(8) }
+  if (
+    u.length > 30 &&
+    u.toString('ascii', 0, 4) === 'RIFF' &&
+    u.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    const kind = u.toString('ascii', 12, 16)
+    if (kind === 'VP8X') return { width: 1 + u.readUIntLE(24, 3), height: 1 + u.readUIntLE(27, 3) }
+    if (kind === 'VP8 ')
+      return { width: u.readUInt16LE(26) & 0x3fff, height: u.readUInt16LE(28) & 0x3fff }
+    if (kind === 'VP8L') {
+      const bits = u.readUInt32LE(21)
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
+    }
+  }
+  if (u.length > 4 && u[0] === 0xff && u[1] === 0xd8) {
+    let i = 2
+    while (i + 9 < u.length) {
+      if (u[i] !== 0xff) return undefined
+      const marker = u[i + 1]
+      const len = u.readUInt16BE(i + 2)
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc)
+        return { width: u.readUInt16BE(i + 7), height: u.readUInt16BE(i + 5) }
+      i += 2 + len
+    }
+  }
+  return undefined
+}
+
+export interface NewImage {
+  bytes: Uint8Array
+  mime: string
+  sessionId: string
+  messageId: string
+  sessionTitle: string
+  projectName?: string
+  /** The image's number in its message (1-based). */
+  n: number
+  prompt?: string
+  revisedPrompt?: string
+  imageRef: ModelRef
+  chatRef?: ModelRef
+  options?: Record<string, unknown>
+  cost?: Cost
+  parentId?: string | null
+}
+
+export interface ImageStoreDeps {
+  dataDir: string
+  libraryDir: () => string
+  library: () => LibrarySettings
+  db: Database
+  now?: () => Date
+}
+
+export class ImageStore {
+  private retryTimer: NodeJS.Timeout | undefined
+  private moving = new Set<string>()
+  private listeners = new Set<(a: Asset) => void>()
+
+  constructor(private readonly d: ImageStoreDeps) {}
+
+  private roots(): string[] {
+    return [this.d.dataDir, this.d.libraryDir()]
+  }
+
+  /** An asset changed (moved into the library). */
+  onChange(fn: (a: Asset) => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  /** Save an image now (steps 1–2), then move it into the library (step 3; never fails the save). */
+  async save(img: NewImage): Promise<Asset> {
+    const id = randomUUID()
+    const ext = extFor(img.mime)
+    const pending = join(this.d.dataDir, PENDING_DIR, `${id}.${ext}`)
+    await writeFileAtomic(pending, img.bytes, [this.d.dataDir])
+    const size = imageSize(img.bytes)
+    const now = (this.d.now?.() ?? new Date()).getTime()
+    const title = (img.revisedPrompt ?? img.prompt ?? 'image').split(/\s+/).slice(0, 8).join(' ')
+    const asset: Asset = {
+      id,
+      path: pending,
+      name: title.slice(0, 80) || 'image',
+      ...(size ? { width: size.width, height: size.height } : {}),
+      bytes: img.bytes.byteLength,
+      format: ext,
+      mime: img.mime,
+      ...(img.prompt ? { prompt: img.prompt } : {}),
+      ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {}),
+      imageModel: img.imageRef.model,
+      imageRef: img.imageRef,
+      ...(img.chatRef ? { chatModel: img.chatRef.model, chatRef: img.chatRef } : {}),
+      ...(img.options ? { options: img.options } : {}),
+      ...(img.cost ? { cost: img.cost, costUsd: img.cost.usd } : {}),
+      sessionId: img.sessionId,
+      messageId: img.messageId,
+      parentId: img.parentId ?? null,
+      pending: true,
+      createdAt: now
+    }
+    this.d.db.assets.put(asset)
+    await this.d.db.assets.flush()
+    const placed = await this.place(asset, img).catch((err: unknown) => {
+      log.warn(`Image ${id} waits for the library folder: ${(err as Error).message}`)
+      this.scheduleRetry()
+      return asset
+    })
+    return placed
+  }
+
+  /** Move a pending image into the library under the name pattern. */
+  private async place(
+    asset: Asset,
+    img?: Pick<NewImage, 'sessionTitle' | 'projectName' | 'n'>
+  ): Promise<Asset> {
+    const lib = this.d.library()
+    if (!lib.autoSave) return asset
+    if (this.moving.has(asset.id)) return asset
+    this.moving.add(asset.id)
+    try {
+      const library = this.d.libraryDir()
+      const session = img?.sessionTitle ?? this.d.db.sessions.get(asset.sessionId ?? '')?.title
+      const projectId = this.d.db.sessions.get(asset.sessionId ?? '')?.projectId
+      const project =
+        img?.projectName ?? (projectId ? this.d.db.projects.get(projectId)?.name : undefined)
+      const rel = renderPattern(lib.namePattern, {
+        project,
+        session,
+        title: asset.name,
+        model: asset.imageModel,
+        n: img?.n ?? 1,
+        date: new Date(asset.createdAt)
+      })
+      const folder = join(
+        library,
+        ...dirname(rel)
+          .split('/')
+          .filter((s) => s && s !== '.')
+      )
+      const base = basename(rel)
+      const ext = extname(asset.path).slice(1) || asset.format
+      await assertRealInside(join(folder, 'x'), [library])
+      await mkdir(folder, { recursive: true })
+      let target = ''
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const name = uniqueName(base, ext, (n) => this.taken(join(folder, n)))
+        target = join(folder, name)
+        await assertRealInside(target, [library])
+        // Where it's going is saved first: a crash in the middle of the move
+        // (pending copy gone, record not updated yet) is reconciled at start.
+        this.d.db.assets.put({ ...asset, placingTo: target, placingRoot: library })
+        await this.d.db.assets.flush()
+        try {
+          await moveNoOverwrite(asset.path, target)
+          break
+        } catch (err) {
+          // Someone made that name in between: try the next one.
+          if (err instanceof WontOverwriteError) {
+            this.takenNow.add(target.toLowerCase())
+            target = ''
+            continue
+          }
+          throw err
+        }
+      }
+      if (!target) throw new Error('No free file name in the library folder.')
+      const placed: Asset = { ...asset, path: target, libraryRoot: library }
+      delete (placed as Partial<Asset>).pending
+      delete (placed as Partial<Asset>).placingTo
+      delete (placed as Partial<Asset>).placingRoot
+      this.d.db.assets.put(placed)
+      await this.d.db.assets.flush()
+      if (lib.metadata === 'sidecar') await this.writeSidecar(placed).catch(() => undefined)
+      for (const l of this.listeners) l(placed)
+      return placed
+    } finally {
+      this.moving.delete(asset.id)
+      this.takenNow.clear()
+    }
+  }
+
+  /** Names found taken during one placement (a race lost to another program). */
+  private takenNow = new Set<string>()
+
+  /** A likely-free name check (moveNoOverwrite is the real, atomic check). */
+  private taken(p: string): boolean {
+    return this.takenNow.has(p.toLowerCase()) || existsSync(p)
+  }
+
+  /** A sidecar JSON next to the image (never over an existing file). */
+  private async writeSidecar(a: Asset): Promise<void> {
+    const path = a.path.replace(/\.[^.\\/]+$/, '') + '.json'
+    await assertRealInside(path, [this.d.libraryDir()])
+    const meta = {
+      prompt: a.prompt,
+      revisedPrompt: a.revisedPrompt,
+      provider: a.imageRef?.provider,
+      model: a.imageRef?.model,
+      chatModel: a.chatRef?.model,
+      options: a.options,
+      costUsd: a.cost?.usd,
+      createdAt: new Date(a.createdAt).toISOString(),
+      app: 'Image Studio'
+    }
+    const fh = await open(path, 'wx').catch(() => null)
+    if (!fh) return
+    try {
+      const buf = Buffer.from(JSON.stringify(meta, null, 2), 'utf8')
+      await writeFully(fh, buf, buf.length, 0)
+    } finally {
+      await fh.close()
+    }
+  }
+
+  /** Move every waiting image into the library (at start, and every minute while some wait). */
+  async retryPending(): Promise<number> {
+    let moved = 0
+    for (const a of this.d.db.assets.list()) {
+      if (!a.pending) continue
+      const exists = (p: string): Promise<boolean> =>
+        lstat(p).then(
+          () => true,
+          () => false
+        )
+      const here = await exists(a.path)
+      if (a.placingTo) {
+        const settled = await this.finishMove(a, here)
+        if (settled === 'moved') {
+          moved++
+          continue
+        }
+      }
+      if (!here) continue
+      try {
+        await this.place(a)
+        moved++
+      } catch {
+        this.scheduleRetry()
+      }
+    }
+    return moved
+  }
+
+  /**
+   * An image whose move into the library was cut short (the app stopped in the
+   * middle). Checked against the library folder it was going to (saved with
+   * it), before anything is touched:
+   *   - the file is at its destination and the staged copy is gone (or is the
+   *     same file under its old name, the move's last step): the record points
+   *     there, and only then does the staged name (the app's own, in its data
+   *     folder) go;
+   *   - the staged copy is gone and the destination can't be seen (its drive
+   *     may be offline): the record keeps it, and it's checked again later;
+   *   - otherwise the move never happened (or the name is someone else's
+   *     file): the record forgets it and the image is placed as usual.
+   */
+  private async finishMove(a: Asset, here: boolean): Promise<'moved' | 'retry'> {
+    const target = a.placingTo!
+    const root = a.placingRoot ?? this.d.libraryDir()
+    const inside = await assertRealInside(target, [root]).then(
+      () => true,
+      () => false
+    )
+    const there =
+      inside &&
+      (await lstat(target).then(
+        (s) => s.isFile(),
+        () => false
+      ))
+    const same = here && there && (await sameFile(a.path, target).catch(() => false))
+    if (there && (!here || same)) {
+      const fixed: Asset = { ...a, path: target, libraryRoot: root }
+      delete (fixed as Partial<Asset>).pending
+      delete (fixed as Partial<Asset>).placingTo
+      delete (fixed as Partial<Asset>).placingRoot
+      this.d.db.assets.put(fixed)
+      await this.d.db.assets.flush()
+      if (same) {
+        const staged = await assertRealInside(a.path, [join(this.d.dataDir, PENDING_DIR)]).then(
+          () => true,
+          () => false
+        )
+        if (staged) await unlink(a.path).catch(() => undefined)
+      }
+      for (const l of this.listeners) l(fixed)
+      return 'moved'
+    }
+    // Only the staged copy can be placed again: without it, never forget where it went.
+    if (!here) {
+      this.scheduleRetry()
+      return 'retry'
+    }
+    const cleared: Asset = { ...a }
+    delete (cleared as Partial<Asset>).placingTo
+    delete (cleared as Partial<Asset>).placingRoot
+    this.d.db.assets.put(cleared)
+    await this.d.db.assets.flush()
+    return 'retry'
+  }
+
+  /**
+   * Images saved before the library folder was recorded with each one: they're
+   * in the current folder (checked at start, before you can choose another).
+   */
+  async rememberLibraryRoots(): Promise<number> {
+    const library = this.d.libraryDir()
+    let n = 0
+    for (const a of this.d.db.assets.list()) {
+      if (a.pending || a.libraryRoot) continue
+      const rel = relative(library, a.path)
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue
+      this.d.db.assets.put({ ...a, libraryRoot: library })
+      n++
+    }
+    if (n) await this.d.db.assets.flush()
+    return n
+  }
+
+  private scheduleRetry(): void {
+    if (this.retryTimer) return
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      void this.retryPending().catch(() => undefined)
+    }, 60_000)
+    this.retryTimer.unref?.()
+  }
+
+  stop(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+  }
+
+  /** An image's file and type (for the window's studio-asset:// protocol). Known assets only. */
+  async fileOf(id: string): Promise<{ path: string; mime: string } | null> {
+    const a = this.d.db.assets.get(id)
+    if (!a) return null
+    try {
+      // The library folder it was saved to counts too (you may have chosen another since).
+      await assertRealInside(a.path, [...this.roots(), ...(a.libraryRoot ? [a.libraryRoot] : [])])
+    } catch {
+      return null
+    }
+    return { path: a.path, mime: a.mime ?? `image/${a.format === 'jpg' ? 'jpeg' : a.format}` }
+  }
+
+  /** The bytes of an image the app has (to send it back to a provider). */
+  async bytesOf(id: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
+    const f = await this.fileOf(id)
+    if (!f) return null
+    return { bytes: new Uint8Array(await readFile(f.path)), mime: f.mime }
+  }
+}

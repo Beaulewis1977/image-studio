@@ -4,7 +4,7 @@
 
 import { appendFile, mkdir, rename, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { redactKeys } from '@shared/openai/errors'
+import { redactKeys } from '@shared/errors'
 
 const MAX_BYTES = 2 * 1024 * 1024
 

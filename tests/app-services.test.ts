@@ -7,9 +7,9 @@ import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { checkApiBase, guardFetch } from '../src/main/core/net-guard'
-import { OpenAIClient } from '../src/main/openai/client'
-import { createFetcher } from '../src/main/openai/http'
-import { ModelsService } from '../src/main/services/models'
+import { OpenAIClient } from '../src/main/providers/openai/client'
+import { createFetcher } from '../src/main/net/http'
+import { ModelsService } from '../src/main/providers/openai/models-service'
 import { fixturesLayout, prepareFixtures, sampleData } from '../src/main/fixtures'
 import {
   createFixturesDisplay,
@@ -57,7 +57,7 @@ describe('ModelsService', () => {
     await s.load()
     expect(s.catalog()).toBeNull()
     const r = await s.testConnection()
-    expect(r).toMatchObject({ ok: true, modelCount: 17 })
+    expect(r).toMatchObject({ ok: true, modelCount: 18 })
     await s.flush()
     const again = service(join(dir, 'models-cache.json'))
     await again.load()

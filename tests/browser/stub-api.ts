@@ -1,10 +1,17 @@
 // An in-memory window.studio for the browser tests: the real settings
-// validation and model catalog, sample projects and chats, a Trash, and a
-// call log the tests read. No Electron, no disk, no network.
+// validation and model catalog (the OpenAI provider's, in the common terms the
+// window sees; plus the fake second provider with `fakeProviders`), sample
+// projects and chats, a small chat simulator (streaming replies, the queue,
+// Stop, interrupted replies and Retry), a Trash, and a call log the tests
+// read. No Electron, no disk, no network.
 
 import type { ModelsState, StudioApi } from '../../src/shared/api'
+import type { ChatChange, Draft, Message, SessionActivity } from '../../src/shared/chat'
 import type { Project, Session, TrashItem } from '../../src/shared/entities'
-import { buildCatalog } from '../../src/shared/openai/models'
+import { pushRecent } from '../../src/shared/picker'
+import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers/types'
+import { buildCatalog } from '../../src/main/providers/openai/catalog'
+import { catalogInfo } from '../../src/main/providers/openai/model-info'
 import { applySettingsPatch } from '../../src/shared/settings-schema'
 import {
   DEFAULT_SETTINGS,
@@ -15,10 +22,96 @@ import {
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
 
+/** The fake second provider's models (as tools/fake-provider-b/provider.ts describes them). */
+const FAKECO: ModelInfo[] = [
+  {
+    ref: { provider: 'fakeco', model: 'fakeco-chat-1' },
+    label: 'Fakeco Chat 1',
+    blurb: 'Test chat model',
+    known: true,
+    chat: { streaming: true, functionTools: true, imageInput: true }
+  },
+  {
+    ref: { provider: 'fakeco', model: 'fakeco-image-pro' },
+    label: 'Fakeco Image Pro',
+    blurb: 'Test image model: edits',
+    known: true,
+    thirdParty: { vendor: 'Fake Labs (test only)' },
+    image: {
+      generate: true,
+      edit: true,
+      mask: false,
+      maxInputImages: 4,
+      maxPartialImages: 0,
+      style: 'job',
+      qualities: [],
+      sizes: { presets: ['1:1', '16:9', '9:16'] },
+      formats: ['png'],
+      backgrounds: ['auto'],
+      maxCount: 4,
+      extras: [
+        {
+          id: 'style',
+          kind: 'choice',
+          label: 'Style',
+          choices: [
+            { value: 'vivid', label: 'Vivid' },
+            { value: 'natural', label: 'Natural' }
+          ],
+          default: 'vivid'
+        }
+      ]
+    },
+    priceHint: '2 credits / megapixel'
+  },
+  {
+    ref: { provider: 'fakeco', model: 'fakeco-video-1' },
+    label: 'Fakeco Video 1',
+    blurb: 'Test video model',
+    known: true,
+    video: {
+      durations: [4, 8],
+      resolutions: ['720p'],
+      aspectRatios: ['16:9'],
+      audio: false,
+      imageToVideo: true,
+      extras: []
+    }
+  }
+]
+
+function stubCatalog(hasKey: boolean, fake: boolean): Catalog {
+  const fetchedAt = Date.now()
+  const openai = catalogInfo(
+    buildCatalog(FAKE_MODELS, new Date(), fetchedAt),
+    () => '$2 in · $10 out / 1M tokens'
+  )
+  return {
+    providers: [
+      { id: 'openai', label: 'OpenAI', kind: 'builtin', hasKey, ...(hasKey ? { fetchedAt } : {}) },
+      ...(fake
+        ? [
+            {
+              id: 'fakeco',
+              label: 'Fakeco',
+              kind: 'aggregator' as const,
+              hasKey: true,
+              testOnly: true,
+              fetchedAt
+            }
+          ]
+        : [])
+    ],
+    models: [...openai, ...(fake ? FAKECO : [])]
+  }
+}
+
 export type { StubOptions }
 
 export interface StubState {
   calls: { name: string; args: unknown[] }[]
+  /** The chats' messages (by session). */
+  chats: Record<string, Message[]>
   settings: AppSettings
   keys: KeyStatus
   trash: TrashItem[]
@@ -145,12 +238,37 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         trashedAt: NOW - 30 * H
       }
     ],
-    failSettings: false
+    failSettings: false,
+    chats: {
+      's-3': [
+        {
+          id: 'm-u1',
+          sessionId: 's-3',
+          role: 'user',
+          createdAt: NOW - H,
+          updatedAt: NOW - H,
+          status: 'done',
+          text: 'A cozy reading nook by a rainy window'
+        },
+        {
+          id: 'm-a1',
+          sessionId: 's-3',
+          role: 'assistant',
+          createdAt: NOW - H + 1,
+          updatedAt: NOW - H + 1,
+          status: 'interrupted',
+          charged: 'maybe',
+          text: 'Here’s a warm, quiet nook with',
+          replyTo: 'm-u1',
+          items: []
+        }
+      ]
+    }
   }
   let connection: ConnectionResult | null = opts.noKey
     ? null
     : { ok: true, at: NOW - 60_000, modelCount: FAKE_MODELS.length }
-  let catalog = opts.noKey ? null : buildCatalog(FAKE_MODELS, new Date())
+  let catalog: Catalog | null = opts.noKey ? null : stubCatalog(true, !!opts.fakeProviders)
   let pending: { token: string; ids: string[] } | null = null
   let refreshing = !!opts.startRefreshing || !!opts.raceRefresh
   const models = (): ModelsState => ({ catalog, refreshing })
@@ -170,6 +288,111 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     state.calls.push({ name, args })
   }
 
+  // ─── The chat simulator ──────────────────────────────────────────────
+  const chatListeners = new Set<(c: ChatChange) => void>()
+  const sessionListeners = new Set<() => void>()
+  const busy = new Map<string, { assistantId: string; timer: number | undefined }>()
+  const paused = new Set<string>()
+  const activity: Record<string, SessionActivity> = {}
+  let n = 0
+  const msgs = (sid: string): Message[] => (state.chats[sid] ??= [])
+  const emit = (sid: string, changed: Message[], removed?: string[]): void => {
+    const c: ChatChange = {
+      sessionId: sid,
+      messages: changed,
+      ...(removed ? { removed } : {}),
+      queuePaused: paused.has(sid),
+      busy: busy.has(sid)
+    }
+    for (const l of chatListeners) l(c)
+  }
+  const put = (sid: string, m: Message): Message => {
+    const list = msgs(sid)
+    const i = list.findIndex((x) => x.id === m.id)
+    if (i >= 0) list[i] = m
+    else list.push(m)
+    emit(sid, [m])
+    return m
+  }
+  const setActivity = (sid: string, a: SessionActivity | null): void => {
+    if (a) activity[sid] = a
+    else delete activity[sid]
+    for (const l of sessionListeners) l()
+  }
+  const reply = (sid: string, user: Message): void => {
+    const a: Message = {
+      id: `m-a${++n}`,
+      sessionId: sid,
+      role: 'assistant',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      status: 'streaming',
+      text: '',
+      replyTo: user.id,
+      items: []
+    }
+    put(sid, { ...user, status: 'done', queueOrder: undefined, createdAt: Date.now() - 1 })
+    put(sid, a)
+    const words =
+      (opts.slowReplies
+        ? 'Here is a long reply that streams slowly so the queue can be tested. '
+        : 'Here you go. '
+      ).match(/\S+\s*/g) ?? []
+    let i = 0
+    const job = { assistantId: a.id, timer: undefined as number | undefined }
+    busy.set(sid, job)
+    setActivity(sid, 'busy')
+    const tick = (): void => {
+      const cur = msgs(sid).find((m) => m.id === a.id)!
+      if (i < words.length) {
+        put(sid, { ...cur, text: cur.text + words[i++] })
+        job.timer = window.setTimeout(tick, opts.slowReplies ? 150 : 20)
+        return
+      }
+      put(sid, { ...cur, status: 'done', cost: { lines: [], usd: 0.0123, unknown: false } })
+      busy.delete(sid)
+      setActivity(sid, 'finished')
+      emit(sid, [])
+      pump(sid)
+    }
+    job.timer = window.setTimeout(tick, 20)
+  }
+  const queued = (sid: string): Message[] =>
+    msgs(sid)
+      .filter((m) => m.status === 'queued' || m.status === 'waiting')
+      .sort((a, b) => (a.queueOrder ?? 0) - (b.queueOrder ?? 0))
+  const pump = (sid: string): void => {
+    if (busy.has(sid) || paused.has(sid)) return
+    const next = queued(sid)[0]
+    if (next) reply(sid, next)
+  }
+  const stopNow = (sid: string): void => {
+    const b = busy.get(sid)
+    if (!b) return
+    window.clearTimeout(b.timer)
+    busy.delete(sid)
+    const cur = msgs(sid).find((m) => m.id === b.assistantId)
+    if (cur) put(sid, { ...cur, status: 'stopped' })
+    setActivity(sid, null)
+  }
+  const defaults = () => ({
+    mode: state.settings.generation.mode,
+    chatModel: state.settings.chat.model,
+    imageModel: state.settings.generation.imageModel,
+    videoModel: state.settings.generation.videoModel,
+    image: {
+      size: state.settings.generation.size,
+      quality: state.settings.generation.quality,
+      count: state.settings.generation.count,
+      format: state.settings.generation.format,
+      background: state.settings.generation.background,
+      partialImages: state.settings.generation.partialImages,
+      extras: state.settings.generation.extras
+    },
+    reasoningEffort: state.settings.chat.reasoningEffort,
+    stream: state.settings.generation.stream
+  })
+
   const api: StudioApi = {
     getInfo: async () => ({
       version: '0.1.0',
@@ -179,7 +402,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       libraryDir: 'C:\\Users\\alex\\Pictures\\Image Studio',
       logsDir: 'C:\\Users\\alex\\AppData\\Roaming\\ImageStudio\\logs',
       encryptionAvailable: true,
-      apiBase: 'http://127.0.0.1:1/v1'
+      apiBase: 'http://127.0.0.1:1/v1',
+      fakeProviders: !!opts.fakeProviders
     }),
     getSettings: async () => state.settings,
     updateSettings: async (patch) => {
@@ -210,7 +434,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     testConnection: async () => {
       log('testConnection')
-      catalog = buildCatalog(FAKE_MODELS, new Date())
+      catalog = stubCatalog(true, !!opts.fakeProviders)
       connection = { ok: true, at: Date.now(), modelCount: FAKE_MODELS.length }
       return connection
     },
@@ -225,8 +449,227 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return snapshot
     },
     refreshModels: async () => models(),
+    providerNotes: async () => [],
+    providerDates: async () => [
+      {
+        provider: 'openai',
+        label: 'OpenAI',
+        capabilities: '2026-11-18',
+        prices: '2026-11-18',
+        sources: ['https://developers.openai.com/api/docs/pricing']
+      }
+    ],
+    pickedModel: async (kind, ref) => {
+      log('pickedModel', kind, ref)
+      state.settings = {
+        ...state.settings,
+        pickers: {
+          ...state.settings.pickers,
+          recent: pushRecent(state.settings.pickers.recent, ref)
+        }
+      }
+    },
+    setFavorite: async (ref, on) => {
+      log('setFavorite', ref, on)
+      const k = refKey(ref)
+      const favorites = on
+        ? [...state.settings.pickers.favorites.filter((f) => f !== k), k]
+        : state.settings.pickers.favorites.filter((f) => f !== k)
+      state.settings = { ...state.settings, pickers: { ...state.settings.pickers, favorites } }
+      return state.settings
+    },
     listProjects: async () => projects,
     listSessions: async () => sessions,
+    sessionActivity: async () => ({ ...activity }),
+    createSession: async (projectId) => {
+      log('createSession', projectId)
+      const s: Session = {
+        id: `s-new${++n}`,
+        title: 'New chat',
+        projectId: projectId ?? null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messageCount: 0
+      }
+      sessions.push(s)
+      return s
+    },
+    renameSession: async (id, title) => {
+      log('renameSession', id, title)
+      const s = sessions.find((x) => x.id === id)!
+      s.title = title
+      return s
+    },
+    pinSession: async (id, pinned) => {
+      const s = sessions.find((x) => x.id === id)!
+      s.pinned = pinned
+      return s
+    },
+    archiveSession: async (id, archived) => {
+      const s = sessions.find((x) => x.id === id)!
+      s.archived = archived
+      return s
+    },
+    moveSession: async (id, projectId) => {
+      const s = sessions.find((x) => x.id === id)!
+      s.projectId = projectId
+      return s
+    },
+    branchSession: async (id, messageId) => {
+      log('branchSession', id, messageId)
+      const src = sessions.find((x) => x.id === id)!
+      const s: Session = {
+        ...src,
+        id: `s-br${++n}`,
+        title: `${src.title} (branch)`,
+        titleEdited: true
+      }
+      sessions.push(s)
+      state.chats[s.id] = msgs(id).map((m) => ({ ...m, sessionId: s.id }))
+      return s
+    },
+    setSessionOptions: async (id, overrides) => {
+      log('setSessionOptions', id, overrides)
+      const s = sessions.find((x) => x.id === id)!
+      s.overrides = overrides
+      return s
+    },
+    trashSession: async (id) => {
+      log('trashSession', id)
+      const i = sessions.findIndex((x) => x.id === id)
+      const [s] = sessions.splice(i, 1)
+      const item: TrashItem = {
+        id: `t-${id}`,
+        entries: [{ kind: 'session', record: s }],
+        files: [],
+        label: `Chat “${s.title}”`,
+        trashedAt: Date.now()
+      }
+      state.trash.push(item)
+      return item
+    },
+    searchSessions: async (q) =>
+      sessions
+        .filter((s) => s.title.toLowerCase().includes(q.toLowerCase()))
+        .map((s) => ({ sessionId: s.id, title: s.title, snippet: null })),
+    openChat: async (sid) => ({
+      sessionId: sid,
+      messages: [...msgs(sid)],
+      queuePaused: paused.has(sid),
+      busy: busy.has(sid)
+    }),
+    sendDefaults: async () => defaults(),
+    estimate: async (_sid, draft) => ({
+      cost: {
+        lines: [],
+        usd: draft.mode === 'direct' ? 0.04 : 0.05,
+        unknown: false,
+        estimated: true
+      },
+      models: draft.mode === 'direct' ? 'Direct' : 'Chat · Create',
+      ...(state.settings.spending.askAboveUsd < 0.05
+        ? {
+            confirm: {
+              reason: 'over-limit' as const,
+              estimateUsd: 0.05,
+              message: 'About $0.05, over your limit.'
+            }
+          }
+        : {})
+    }),
+    send: async (sid, draft: Draft) => {
+      log('send', sid, draft.text, {
+        mode: draft.mode,
+        reasoningEffort: draft.reasoningEffort,
+        chatModel: draft.chatModel
+      })
+      const { text, ...send } = draft
+      const order = Math.max(0, ...queued(sid).map((m) => m.queueOrder ?? 0)) + 1
+      const m: Message = {
+        id: `m-u${++n}`,
+        sessionId: sid,
+        role: 'user',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        status: 'queued',
+        text,
+        send,
+        queueOrder: order
+      }
+      put(sid, m)
+      const s = sessions.find((x) => x.id === sid)
+      if (s && s.title === 'New chat') s.title = text.split(' ').slice(0, 6).join(' ')
+      pump(sid)
+      return m
+    },
+    stop: async (sid) => {
+      log('stop', sid)
+      if (queued(sid).length) paused.add(sid)
+      stopNow(sid)
+      emit(sid, [])
+    },
+    stopAndSendNow: async (sid, id) => {
+      log('stopAndSendNow', sid, id)
+      const m = msgs(sid).find((x) => x.id === id)!
+      const first = Math.min(...queued(sid).map((x) => x.queueOrder ?? 0)) - 1
+      put(sid, { ...m, status: 'queued', queueOrder: first })
+      paused.delete(sid)
+      stopNow(sid)
+      pump(sid)
+    },
+    editQueued: async (sid, id, text) => {
+      log('editQueued', sid, id, text)
+      const m = msgs(sid).find((x) => x.id === id)!
+      put(sid, { ...m, text })
+    },
+    removeQueued: async (sid, id) => {
+      log('removeQueued', sid, id)
+      state.chats[sid] = msgs(sid).filter((x) => x.id !== id)
+      emit(sid, [], [id])
+    },
+    resumeQueue: async (sid) => {
+      log('resumeQueue', sid)
+      paused.delete(sid)
+      emit(sid, [])
+      pump(sid)
+    },
+    confirm: async (sid, id, key, ok) => log('confirm', sid, id, key, ok),
+    retry: async (sid, id) => {
+      log('retry', sid, id)
+      const a = msgs(sid).find((x) => x.id === id)!
+      if (a.charged === 'maybe' && !a.confirm) {
+        put(sid, {
+          ...a,
+          confirm: {
+            reason: 'may-charge-again',
+            estimateUsd: 0.05,
+            message: 'The first try may already have been charged.'
+          }
+        })
+        return
+      }
+      const user = msgs(sid).find((x) => x.id === a.replyTo)!
+      put(sid, { ...a, confirm: undefined })
+      reply(sid, user)
+    },
+    confirmRetry: async (sid, id, ok) => {
+      log('confirmRetry', sid, id, ok)
+      const a = msgs(sid).find((x) => x.id === id)!
+      if (!ok) {
+        put(sid, { ...a, confirm: undefined })
+        return
+      }
+      const user = msgs(sid).find((x) => x.id === a.replyTo)!
+      put(sid, { ...a, confirm: undefined, charged: undefined })
+      reply(sid, user)
+    },
+    markSeen: async (sid) => {
+      if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
+    },
+    getAsset: async () => null,
+    copyImage: async (id) => log('copyImage', id),
+    showImageInFolder: async (id) => log('showImageInFolder', id),
+    saveImageCopy: async () => null,
     listTrash: async () => state.trash,
     restoreFromTrash: async (ids) => {
       log('restoreFromTrash', ids)
@@ -271,6 +714,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     onModelsChanged: (cb) => {
       modelListeners.add(cb)
       return () => modelListeners.delete(cb)
+    },
+    onChatChanged: (cb) => {
+      chatListeners.add(cb)
+      return () => chatListeners.delete(cb)
+    },
+    onPartial: () => () => undefined,
+    onSessionsChanged: (cb) => {
+      sessionListeners.add(cb)
+      return () => sessionListeners.delete(cb)
     },
     onNavigate: () => () => undefined
   }

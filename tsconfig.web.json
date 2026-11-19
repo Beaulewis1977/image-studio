@@ -28,6 +28,12 @@
     "src/shared/**/*",
     "tests/browser/stub-api.ts",
     "tests/browser/types.ts",
-    "tools/fake-openai/models.ts"
+    "tools/fake-openai/models.ts",
+    "src/main/providers/types.ts",
+    "src/main/providers/openai/ids.ts",
+    "src/main/providers/openai/capabilities.ts",
+    "src/main/providers/openai/catalog.ts",
+    "src/main/providers/openai/model-info.ts",
+    "src/main/providers/openai/prices.ts"
   ]
 }

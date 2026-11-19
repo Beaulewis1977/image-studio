@@ -22,7 +22,17 @@ import {
   undoPatch
 } from '../src/shared/settings-registry'
 import { settingsAttention } from '../src/shared/settings-attention'
-import { buildCatalog } from '../src/shared/openai/models'
+import { buildCatalog } from '../src/main/providers/openai/catalog'
+import { catalogInfo, knownInfo } from '../src/main/providers/openai/model-info'
+import type { Catalog } from '../src/shared/providers/types'
+
+const known = (): Catalog => ({
+  providers: [{ id: 'openai', label: 'OpenAI', kind: 'builtin', hasKey: false }],
+  models: knownInfo(
+    () => undefined,
+    () => false
+  )
+})
 import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
 
 const base = (): AppSettings => structuredClone(DEFAULT_SETTINGS)
@@ -31,7 +41,7 @@ describe('settings validation', () => {
   it('merges a group change over the current group', () => {
     const s = applySettingsPatch(base(), { generation: { quality: 'high' } })
     expect(s.generation.quality).toBe('high')
-    expect(s.generation.imageModel).toBe(DEFAULT_SETTINGS.generation.imageModel)
+    expect(s.generation.imageModel).toEqual(DEFAULT_SETTINGS.generation.imageModel)
   })
   it('refuses invalid values (nothing saved)', () => {
     expect(() => applySettingsPatch(base(), { generation: { count: 11 } })).toThrow(SettingsError)
@@ -107,7 +117,9 @@ describe('settings registry', () => {
       )
     for (const leaf of leaves(DEFAULT_SETTINGS as unknown as Record<string, unknown>)) {
       const top = leaf.split('.')[0]
-      expect(claimed.has(leaf) || top in SET_ELSEWHERE, leaf).toBe(true)
+      // A setting may claim a whole group (a model ref, a model's own options, the daily cap).
+      const covered = [...claimed].some((k) => leaf === k || leaf.startsWith(`${k}.`))
+      expect(covered || top in SET_ELSEWHERE, leaf).toBe(true)
     }
   })
   it('keys and other never-reset settings stay out of resets', () => {
@@ -153,12 +165,14 @@ describe('status dots', () => {
   const now = new Date('2026-11-17T12:00:00Z')
   const keys = { encryptionAvailable: true, api: null, admin: null, unreadable: [] }
   it('flags a chosen model that has shut down, even without a models list', () => {
-    const s = applySettingsPatch(base(), { generation: { imageModel: 'gpt-image-1.5' } })
+    const s = applySettingsPatch(base(), {
+      generation: { imageModel: { provider: 'openai', model: 'gpt-image-1.5' } }
+    })
     const a = settingsAttention({
       settings: s,
       keys,
       connection: null,
-      catalog: null,
+      catalog: known(),
       libraryOk: null,
       now: new Date('2026-12-02T08:00:00Z')
     })
@@ -176,11 +190,19 @@ describe('status dots', () => {
         now
       }).account?.[0].target
     ).toBe('account.api-key')
-    const catalog = buildCatalog(
-      [{ id: 'gpt-image-1.5', created: 0, owned_by: 's', shutdown_date: '2026-12-01' }],
-      now
-    )
-    const s = applySettingsPatch(base(), { generation: { imageModel: 'gpt-image-1.5' } })
+    const catalog: Catalog = {
+      providers: [{ id: 'openai', label: 'OpenAI', kind: 'builtin', hasKey: true, fetchedAt: 1 }],
+      models: catalogInfo(
+        buildCatalog(
+          [{ id: 'gpt-image-1.5', created: 0, owned_by: 's', shutdown_date: '2026-12-01' }],
+          now
+        ),
+        () => undefined
+      )
+    }
+    const s = applySettingsPatch(base(), {
+      generation: { imageModel: { provider: 'openai', model: 'gpt-image-1.5' } }
+    })
     const a = settingsAttention({
       settings: s,
       keys: { ...keys, api: { kind: 'api', masked: 'sk-…', addedAt: 0 } },

@@ -2,7 +2,8 @@
 // Settings section or setting, and run actions. Shell adapted from Claude
 // Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { SearchHit } from '@shared/chat'
 import { Command } from 'cmdk'
 import { Dialog as D } from 'radix-ui'
 import { toast } from 'sonner'
@@ -95,6 +96,27 @@ function PaletteBody() {
   /** "Open setting…": the palette lists the settings instead. */
   const [page, setPage] = useState<'root' | 'settings'>('root')
   const inputRef = useRef<HTMLInputElement>(null)
+  // Chats whose messages match (searched in the main process, a moment after you stop typing).
+  const [found, setFound] = useState<{ q: string; hits: SearchHit[] }>({ q: '', hits: [] })
+  useEffect(() => {
+    const q = search.trim()
+    if (page !== 'root' || q.length < 2) return
+    // A search that's been replaced by a newer one is ignored when it answers late.
+    let current = true
+    const t = window.setTimeout(() => {
+      api.searchSessions(q).then(
+        (hits) => {
+          if (current) setFound({ q, hits: hits.filter((h) => h.snippet) })
+        },
+        () => undefined
+      )
+    }, 200)
+    return () => {
+      current = false
+      window.clearTimeout(t)
+    }
+  }, [search, page])
+  const messageHits = found.q === search.trim() ? found.hits : []
   const openPage = (p: 'root' | 'settings'): void => {
     setSearch('')
     setPage(p)
@@ -232,6 +254,22 @@ function PaletteBody() {
               </Command.Group>
             )}
 
+            {messageHits.length > 0 && (
+              <Command.Group heading="In messages" className={groupClass} data-message-hits>
+                {messageHits.map((h) => (
+                  <Item
+                    key={`${h.sessionId}:${h.messageId ?? ''}`}
+                    // The search words are part of its value, so the palette's own filter keeps it.
+                    value={`message ${search} ${h.sessionId}`}
+                    icon={<MessageSquare />}
+                    hint={h.snippet}
+                    onSelect={run(() => openSession(h.sessionId))}
+                  >
+                    {h.title}
+                  </Item>
+                ))}
+              </Command.Group>
+            )}
             {recent.length > 0 && (
               <Command.Group heading="Chats" className={groupClass}>
                 {recent.map((s) => (

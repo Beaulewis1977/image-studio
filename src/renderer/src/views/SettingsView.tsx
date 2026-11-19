@@ -8,9 +8,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ArrowUp, ExternalLink, FolderOpen, Monitor, Moon, Sun, Trash2 } from 'lucide-react'
-import { CAPABILITIES_CHECKED, CAPABILITIES_SOURCES } from '@shared/openai/capabilities'
-import { chatCapsFor, imageCapsFor, retirementNote } from '@shared/openai/models'
-import { canStream, coerceChat, coerceGeneration, optionLabel } from '@shared/openai/options'
+import type { ProviderDates, ProviderNote } from '@shared/api'
+import { formatDay, retirementNote } from '@shared/dates'
+import {
+  alphaFormats,
+  canPreview,
+  coerceEffort,
+  defaultEffortLabel,
+  effortLabel,
+  coerceImageOptions,
+  optionLabel
+} from '@shared/options'
+import { refKey, type ModelKind, type ModelRef } from '@shared/providers/types'
 import { matchSetting, resolveTarget, settingDef } from '@shared/settings-registry'
 import { formatBytes, plural } from '@shared/format'
 import { renderPattern } from '@shared/naming'
@@ -18,8 +27,10 @@ import type {
   AppSettings,
   ChatModelSettings,
   GenerationDefaults,
+  SpendingSettings,
   StorageUsage
 } from '@shared/types'
+import { imageCapsOf, modelInfo } from '@/lib/models'
 import { api, errorMessage } from '@/lib/api'
 import { useApp } from '@/lib/store'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -47,14 +58,13 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { ModelSelect } from '@/components/models/ModelSelect'
+import { ModelPicker } from '@/components/models/ModelPicker'
 import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
 import {
   BackgroundControl,
-  ComplexityControl,
   CountControl,
+  ExtrasControls,
   FormatControl,
-  ModerationControl,
   PartialsControl,
   QualityControl,
   SizeControl
@@ -245,34 +255,48 @@ export function SettingsView() {
 
   const searching = query.trim() !== ''
   const gen = settings.generation
-  const imageCaps = imageCapsFor(gen.imageModel)
-  const chatCaps = chatCapsFor(settings.chat.model)
   const now = new Date()
-  const imageOption = catalog?.image.find((m) => m.id === gen.imageModel)
-  const chatOption = catalog?.chat.find((m) => m.id === settings.chat.model)
+  const imageInfo = modelInfo(catalog, gen.imageModel)
+  const imageCaps = imageCapsOf(catalog, gen.imageModel)
+  const imageLabel = imageInfo?.label ?? gen.imageModel.model
+  const videoInfo = modelInfo(catalog, gen.videoModel)
+  const chatInfo = modelInfo(catalog, settings.chat.model)
+  const efforts = chatInfo?.chat?.efforts
+  const imageProvider = catalog?.providers.find((p) => p.id === gen.imageModel.provider)
+  const chatProvider = catalog?.providers.find((p) => p.id === settings.chat.model.provider)
 
   const updateGen = (patch: Partial<GenerationDefaults>): void => {
     void save({ generation: { ...settings.generation, ...patch } })
   }
-  const pickImageModel = (id: string): void => {
-    const { value, changes } = coerceGeneration(
-      { ...settings.generation, imageModel: id },
-      imageCapsFor(id)
+  const pickCreateModel = (kind: ModelKind, ref: ModelRef): void => {
+    if (kind === 'video') {
+      updateGen({ videoModel: ref })
+      return
+    }
+    const info = modelInfo(catalog, ref)
+    const { value, changes } = coerceImageOptions(
+      settings.generation,
+      imageCapsOf(catalog, ref),
+      info?.label
     )
-    void save({ generation: value }).then((ok) => {
+    void save({ generation: { ...settings.generation, ...value, imageModel: ref } }).then((ok) => {
       if (ok && changes.length)
-        toast(`Adjusted for ${imageCapsFor(id).label}`, { description: changes.join(' · ') })
+        toast(`Adjusted for ${info?.label ?? ref.model}`, { description: changes.join(' · ') })
     })
   }
   const updateChat = (patch: Partial<ChatModelSettings>): void => {
     void save({ chat: { ...settings.chat, ...patch } })
   }
-  const pickChatModel = (id: string): void => {
-    const { value, changes } = coerceChat({ ...settings.chat, model: id }, chatCapsFor(id))
-    void save({ chat: value }).then((ok) => {
+  const pickChatModel = (_kind: ModelKind, ref: ModelRef): void => {
+    const info = modelInfo(catalog, ref)
+    const { value, changes } = coerceEffort(settings.chat.reasoningEffort, info?.chat)
+    void save({ chat: { ...settings.chat, model: ref, reasoningEffort: value } }).then((ok) => {
       if (ok && changes.length)
-        toast(`Adjusted for ${chatCapsFor(id).label}`, { description: changes.join(' · ') })
+        toast(`Adjusted for ${info?.label ?? ref.model}`, { description: changes.join(' · ') })
     })
+  }
+  const updateSpending = (patch: Partial<SpendingSettings>): void => {
+    void save({ spending: { ...settings.spending, ...patch } })
   }
 
   return (
@@ -289,7 +313,8 @@ export function SettingsView() {
         <div ref={pageRef} className="mx-auto max-w-[780px] px-10 pt-8 pb-[40vh]">
           <h1 className="text-[20px] font-semibold tracking-[-0.015em]">Settings</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            Everything stays on this PC. The app only talks to api.openai.com, with your key.
+            Everything stays on this PC. The app only talks to the providers you add (now:
+            api.openai.com), each with its own key.
           </p>
           {!sidebarOpen && (
             <div className="mt-4 max-w-sm">
@@ -372,6 +397,9 @@ export function SettingsView() {
                   <ModelsAvailable />
                 </Row>
               </SettingItem>
+              <SettingItem id="account.notes">
+                <ProviderNotes />
+              </SettingItem>
             </SettingsSub>
           </SettingsSection>
 
@@ -379,30 +407,32 @@ export function SettingsView() {
             <SettingsSub id="generation-model">
               <SettingItem id="generation.image-model">
                 <Row
-                  label="Image model"
+                  label="Image and video model"
                   hint={
                     <>
-                      {imageOption?.blurb ?? imageCaps.blurb}.
-                      {retirementNote(imageOption?.shutdownDate ?? imageCaps.shutdownDate, now) && (
+                      {imageInfo?.blurb ?? 'Not in the models list yet'}
+                      {imageProvider ? ` · ${imageProvider.label}` : ''}.
+                      {retirementNote(imageInfo?.shutdownDate, now) && (
                         <span className="ml-1 text-warning">
-                          {retirementNote(imageOption?.shutdownDate ?? imageCaps.shutdownDate, now)}
-                          .
+                          {retirementNote(imageInfo?.shutdownDate, now)}.
                         </span>
                       )}
-                      {catalog && !imageOption && (
+                      {imageProvider?.fetchedAt && !imageInfo && (
                         <span className="ml-1 text-destructive">
                           Your key can’t use this model.
                         </span>
                       )}
+                      {videoInfo && <span className="ml-1">Video: {videoInfo.label}.</span>}
                     </>
                   }
                 >
-                  <ModelSelect
-                    kind="image"
+                  <ModelPicker
+                    kinds={['image', 'video']}
                     ariaLabel="Image model"
-                    value={gen.imageModel}
-                    catalog={catalog}
-                    onChange={pickImageModel}
+                    value={{ image: gen.imageModel, video: gen.videoModel }}
+                    onPick={pickCreateModel}
+                    align="end"
+                    className="w-[280px]"
                   />
                 </Row>
               </SettingItem>
@@ -412,15 +442,16 @@ export function SettingsView() {
                 <Row
                   label="Size"
                   hint={
-                    imageCaps.customSize
+                    imageCaps.sizes.custom
                       ? 'Auto, a standard size, or a custom size up to 4K.'
-                      : 'Auto or a standard size.'
+                      : 'The sizes this model takes.'
                   }
                 >
                   <SizeControl
-                    key={gen.imageModel}
+                    key={refKey(gen.imageModel)}
                     value={gen.size}
                     caps={imageCaps}
+                    label={imageLabel}
                     onChange={(size) => updateGen({ size })}
                   />
                 </Row>
@@ -433,6 +464,7 @@ export function SettingsView() {
                   <QualityControl
                     value={gen.quality}
                     caps={imageCaps}
+                    label={imageLabel}
                     onChange={(quality) => updateGen({ quality })}
                   />
                 </Row>
@@ -441,14 +473,16 @@ export function SettingsView() {
                 <Row
                   label="Images per message"
                   hint={
-                    gen.format === 'svg'
-                      ? 'SVG output is one image per request.'
+                    imageCaps.singleImageFormats?.includes(gen.format)
+                      ? `${optionLabel(gen.format)} output is one image per request.`
                       : `Each image is billed separately (up to ${imageCaps.maxCount}).`
                   }
                 >
                   <CountControl
                     value={gen.count}
-                    max={gen.format === 'svg' ? 1 : imageCaps.maxCount}
+                    max={
+                      imageCaps.singleImageFormats?.includes(gen.format) ? 1 : imageCaps.maxCount
+                    }
                     onChange={(count) => updateGen({ count })}
                   />
                 </Row>
@@ -464,87 +498,70 @@ export function SettingsView() {
                         : 'PNG keeps every detail; JPEG and WebP are smaller.'
                   }
                 >
-                  <div className="flex flex-col items-end gap-2">
-                    <FormatControl
-                      value={gen.format}
-                      caps={imageCaps}
-                      onChange={(format) => {
-                        const patch: Partial<GenerationDefaults> = { format }
-                        if (format === 'svg') patch.count = 1
-                        if (
-                          gen.background === 'transparent' &&
-                          format !== 'png' &&
-                          format !== 'webp'
-                        ) {
-                          patch.background = 'auto'
-                          toast('Background set to Auto', {
-                            description: `${optionLabel(format)} has no transparency.`
-                          })
-                        }
-                        updateGen(patch)
-                      }}
-                    />
-                    {(gen.format === 'jpeg' || gen.format === 'webp') && (
-                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                        Compression
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={5}
-                          value={gen.compression}
-                          onChange={(e) => updateGen({ compression: Number(e.target.value) })}
-                          className="w-32 accent-[var(--primary)]"
-                          aria-label="Compression"
-                        />
-                        <span className="w-9 text-right tabular-nums">{gen.compression}%</span>
-                      </label>
-                    )}
-                  </div>
+                  <FormatControl
+                    value={gen.format}
+                    caps={imageCaps}
+                    label={imageLabel}
+                    onChange={(format) => {
+                      const patch: Partial<GenerationDefaults> = { format }
+                      if (imageCaps.singleImageFormats?.includes(format)) patch.count = 1
+                      if (
+                        gen.background === 'transparent' &&
+                        !alphaFormats(imageCaps).includes(format)
+                      ) {
+                        patch.background = 'auto'
+                        toast('Background set to Auto', {
+                          description: `${optionLabel(format)} has no transparency.`
+                        })
+                      }
+                      updateGen(patch)
+                    }}
+                  />
                 </Row>
               </SettingItem>
               <SettingItem id="generation.background">
-                <Row
-                  label="Background"
-                  hint={
-                    imageCaps.transparentPreview
-                      ? `Transparent is a preview feature on ${imageCaps.label}.`
-                      : 'Transparent needs PNG or WebP.'
-                  }
-                >
+                <Row label="Background" hint="Transparent needs PNG or WebP.">
                   <BackgroundControl
                     value={gen.background}
                     format={gen.format}
                     caps={imageCaps}
+                    label={imageLabel}
                     onChange={(background) => updateGen({ background })}
                   />
                 </Row>
               </SettingItem>
-              <SettingItem id="generation.complexity">
+              <SettingItem id="generation.extras">
                 <Row
-                  label="Complexity"
+                  stack
+                  label={`${imageLabel} options`}
                   hint={
-                    imageCaps.complexity
-                      ? 'How much the model plans before rendering. No extra fee.'
-                      : `${imageCaps.label} doesn’t use it (only GPT-Image 2.5 and 2.6).`
+                    imageCaps.extras.length
+                      ? 'Options only this model has (from its provider’s docs).'
+                      : 'This model has no extra options.'
                   }
                 >
-                  <ComplexityControl
-                    value={gen.complexity}
-                    caps={imageCaps}
-                    onChange={(complexity) => updateGen({ complexity })}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="generation.moderation">
-                <Row
-                  label="Moderation"
-                  hint="Auto is OpenAI’s standard filtering; Low is less restrictive."
-                >
-                  <ModerationControl
-                    value={gen.moderation}
-                    onChange={(moderation) => updateGen({ moderation })}
-                  />
+                  <div className="space-y-2">
+                    <ExtrasControls
+                      values={gen}
+                      caps={imageCaps}
+                      onChange={(id, v) => updateGen({ extras: { ...gen.extras, [id]: v } })}
+                      row={(spec, control) => (
+                        <div
+                          key={spec.id}
+                          className="flex items-center justify-between gap-4"
+                          data-extra={spec.id}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13px]">{spec.label}</div>
+                            {spec.help && (
+                              <div className="text-2xs text-muted-foreground">{spec.help}</div>
+                            )}
+                          </div>
+                          {control}
+                        </div>
+                      )}
+                    />
+                  </div>
                 </Row>
               </SettingItem>
             </SettingsSub>
@@ -554,8 +571,8 @@ export function SettingsView() {
                   label="Mode"
                   hint={
                     gen.mode === 'chat'
-                      ? 'A GPT model improves your prompt and keeps the conversation’s context, so follow-ups edit the right image.'
-                      : 'Your exact prompt goes to the Images API, with no rewriting.'
+                      ? 'The chat model improves your prompt and keeps the conversation’s context, so follow-ups edit the right image.'
+                      : 'Your exact prompt goes to the image model, with no rewriting.'
                   }
                 >
                   <Segmented
@@ -573,15 +590,17 @@ export function SettingsView() {
                 <Row
                   label="Show previews while generating"
                   hint={
-                    canStream(gen.format)
+                    canPreview(gen.format, imageCaps)
                       ? 'Partial images while it renders. Each preview adds a little to the cost.'
-                      : `${optionLabel(gen.format)} output doesn’t stream previews.`
+                      : imageCaps.maxPartialImages === 0
+                        ? `${imageLabel} doesn’t send previews.`
+                        : `${optionLabel(gen.format)} output doesn’t stream previews.`
                   }
                 >
                   <div className="flex items-center gap-3">
                     <PartialsControl
                       value={gen.stream ? gen.partialImages : 0}
-                      max={imageCaps.maxPartialImages}
+                      caps={imageCaps}
                       format={gen.format}
                       onChange={(n) => updateGen({ partialImages: n, stream: n > 0 })}
                     />
@@ -597,48 +616,53 @@ export function SettingsView() {
                 label="Chat model"
                 hint={
                   <>
-                    {chatOption?.blurb ?? chatCaps.blurb}.
-                    {retirementNote(chatOption?.shutdownDate ?? chatCaps.shutdownDate, now) && (
+                    {chatInfo?.blurb ?? 'Not in the models list yet'}
+                    {chatProvider ? ` · ${chatProvider.label}` : ''}.
+                    {retirementNote(chatInfo?.shutdownDate, now) && (
                       <span className="ml-1 text-warning">
-                        {retirementNote(chatOption?.shutdownDate ?? chatCaps.shutdownDate, now)}.
+                        {retirementNote(chatInfo?.shutdownDate, now)}.
                       </span>
                     )}
-                    {catalog && !chatOption && (
+                    {chatProvider?.fetchedAt && !chatInfo && (
                       <span className="ml-1 text-destructive">Your key can’t use this model.</span>
                     )}
                   </>
                 }
               >
-                <ModelSelect
-                  kind="chat"
+                <ModelPicker
+                  kinds={['chat']}
                   ariaLabel="Chat model"
-                  value={settings.chat.model}
-                  catalog={catalog}
-                  onChange={pickChatModel}
+                  value={{ chat: settings.chat.model }}
+                  onPick={pickChatModel}
+                  align="end"
+                  className="w-[280px]"
                 />
               </Row>
             </SettingItem>
             <SettingItem id="chat.effort">
               <Row
                 label="Reasoning effort"
-                hint={`Values ${chatCaps.label} accepts, per OpenAI’s docs. The default is ${optionLabel(chatCaps.defaultEffort)}.`}
+                hint={
+                  efforts
+                    ? `The default for new chats (each chat can change it in its Chat picker). Values ${chatInfo?.label ?? 'this model'} accepts${efforts.unconfirmed ? ' (not all listed in OpenAI’s docs)' : ''}${efforts.defaultUnconfirmed ? '' : `; its default is ${effortLabel(efforts.default)}`}.`
+                    : 'This model has no effort setting.'
+                }
               >
                 <Select
                   value={settings.chat.reasoningEffort}
-                  onValueChange={(v) =>
-                    updateChat({ reasoningEffort: v as ChatModelSettings['reasoningEffort'] })
-                  }
+                  onValueChange={(v) => updateChat({ reasoningEffort: v })}
+                  disabled={!efforts}
                 >
                   <SelectTrigger aria-label="Reasoning effort" className="w-[200px]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="default">
-                      Model default ({optionLabel(chatCaps.defaultEffort)})
+                      {efforts ? defaultEffortLabel(efforts) : 'Default'}
                     </SelectItem>
-                    {chatCaps.efforts.map((e) => (
+                    {(efforts?.values ?? []).map((e) => (
                       <SelectItem key={e} value={e}>
-                        {optionLabel(e)}
+                        {effortLabel(e)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -664,12 +688,28 @@ export function SettingsView() {
           </SettingsSection>
 
           <SettingsSection id="billing">
+            <SettingItem id="billing.ask-above">
+              <UsdField
+                key={settings.spending.askAboveUsd}
+                label="Ask before sending above"
+                hint="Every message and tool call shows its estimated cost. The app asks first only above this amount, when the price isn’t known, or for video."
+                value={settings.spending.askAboveUsd}
+                min={0}
+                onSave={(askAboveUsd) => updateSpending({ askAboveUsd })}
+              />
+            </SettingItem>
+            <SettingItem id="billing.daily-cap">
+              <DailyCapField
+                key={settings.spending.dailyCap.usd}
+                value={settings.spending.dailyCap}
+                onSave={(dailyCap) => updateSpending({ dailyCap })}
+              />
+            </SettingItem>
             <SettingItem id="billing.later">
               <LaterNote>
                 Phase 5 adds your monthly API credit (balance and renewal day), spend this period,
-                burn rate, budget warnings at 75% and 90%, a hard stop, and the bundled, dated price
-                table. Images count against the monthly API credit (OpenAI help article “API credits
-                benefit for eligible ChatGPT subscriptions”).
+                burn rate, monthly budgets per provider and overall with warnings at 75% and 90%,
+                and an editable price table. Images count against the OpenAI monthly API credit.
               </LaterNote>
             </SettingItem>
           </SettingsSection>
@@ -802,26 +842,23 @@ export function SettingsView() {
                 </div>
               </Row>
             </SettingItem>
-            <SettingItem id="advanced.capabilities">
+            <SettingItem id="advanced.resumable">
               <Row
                 stack
-                label="Model information"
-                hint={`What each model can do comes from OpenAI’s docs, checked on ${CAPABILITIES_CHECKED}. The models list itself is read from your account.`}
+                label="Keep replies resumable at the provider"
+                hint="On: chat replies run as background responses the provider keeps (OpenAI keeps them at least 30 days), so a reply survives the app closing or crashing and is never paid for twice, and follow-ups don’t resend the whole chat. Off: nothing is kept at the provider, but a reply cut off by a crash is lost (and may still have been charged), and every message sends the whole conversation again (more input tokens)."
               >
-                <ul className="space-y-0.5">
-                  {CAPABILITIES_SOURCES.map((u) => (
-                    <li key={u}>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
-                        onClick={() => void api.openExternal(u).catch(() => undefined)}
-                      >
-                        {u.replace('https://', '')} <ExternalLink className="size-3" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <Switch
+                  checked={settings.advanced.resumableChats}
+                  onCheckedChange={(v) =>
+                    void save({ advanced: { ...settings.advanced, resumableChats: v } })
+                  }
+                  aria-label="Keep replies resumable at the provider"
+                />
               </Row>
+            </SettingItem>
+            <SettingItem id="advanced.capabilities">
+              <ModelInformation />
             </SettingItem>
             <SettingItem id="advanced.about">
               <Row label="About" hint={<span className="font-mono">{info?.apiBase}</span>}>
@@ -1085,6 +1122,168 @@ function RetentionSetting() {
           if (pending) await save({ data: { trashRetentionDays: pending } })
         }}
       />
+    </Row>
+  )
+}
+
+function UsdField({
+  label,
+  hint,
+  value,
+  min,
+  onSave
+}: {
+  label: string
+  hint: string
+  value: number
+  min: number
+  onSave: (v: number) => void
+}) {
+  const [text, setText] = useState(String(value))
+  const n = Number(text)
+  const bad = !Number.isFinite(n) || n < min || n > 10_000
+  return (
+    <Row label={label} hint={hint}>
+      <form
+        className="flex items-center gap-1.5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!bad && n !== value) onSave(Math.round(n * 100) / 100)
+        }}
+      >
+        <span className="text-[13px] text-muted-foreground">$</span>
+        <Input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => {
+            if (!bad && n !== value) onSave(Math.round(n * 100) / 100)
+          }}
+          inputMode="decimal"
+          aria-label={label}
+          aria-invalid={bad}
+          className="h-8 w-[90px] text-right tabular-nums"
+        />
+      </form>
+    </Row>
+  )
+}
+
+function DailyCapField({
+  value,
+  onSave
+}: {
+  value: SpendingSettings['dailyCap']
+  onSave: (v: SpendingSettings['dailyCap']) => void
+}) {
+  const [text, setText] = useState(String(value.usd))
+  const n = Number(text)
+  const bad = !Number.isFinite(n) || n < 0.01 || n > 100_000
+  const commit = (): void => {
+    if (!bad && n !== value.usd) onSave({ ...value, usd: Math.round(n * 100) / 100 })
+  }
+  return (
+    <Row
+      label="Daily spending cap"
+      hint="A hard stop for the day (your PC’s calendar day): above it nothing is sent, and it can’t be confirmed past (raise it here). Off by default."
+    >
+      <div className="flex items-center gap-2">
+        <span className="text-[13px] text-muted-foreground">$</span>
+        <Input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit()
+          }}
+          inputMode="decimal"
+          aria-label="Daily cap amount"
+          aria-invalid={bad}
+          disabled={!value.enabled}
+          className="h-8 w-[90px] text-right tabular-nums"
+        />
+        <Switch
+          checked={value.enabled}
+          onCheckedChange={(enabled) => onSave({ ...value, enabled })}
+          aria-label="Daily spending cap"
+        />
+      </div>
+    </Row>
+  )
+}
+
+function ProviderNotes() {
+  const [notes, setNotes] = useState<ProviderNote[] | null>(null)
+  useEffect(() => {
+    void api.providerNotes().then(setNotes, () => setNotes([]))
+  }, [])
+  return (
+    <Row
+      stack
+      label="Model checks"
+      hint="What the app found out about your models while using them (it checks again by itself)."
+    >
+      {!notes?.length ? (
+        <div className="text-xs text-muted-foreground">Nothing to report yet.</div>
+      ) : (
+        <ul className="space-y-1.5" data-provider-notes>
+          {notes.map((n) => (
+            <li key={`${n.provider}:${n.title}`} className="text-xs">
+              <div className="font-medium">{n.title}</div>
+              <div className="text-muted-foreground">
+                {n.detail}
+                {n.checkedAt
+                  ? ` Checked ${formatDay(new Date(n.checkedAt).toISOString().slice(0, 10))}`
+                  : ''}
+                {n.nextCheck
+                  ? `; checked again after ${formatDay(new Date(n.nextCheck).toISOString().slice(0, 10))}.`
+                  : ''}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Row>
+  )
+}
+
+function ModelInformation() {
+  const [dates, setDates] = useState<ProviderDates[] | null>(null)
+  useEffect(() => {
+    void api.providerDates().then(setDates, () => setDates([]))
+  }, [])
+  return (
+    <Row
+      stack
+      label="Model information and prices"
+      hint="What each model can do and costs comes from each provider’s docs (dated, bundled with the app). The models list itself is read from your account."
+    >
+      <div className="space-y-2">
+        {(dates ?? []).map((d) => (
+          <div key={d.provider}>
+            <div className="text-xs font-medium">
+              {d.label}: {d.capabilities ? `capabilities checked ${d.capabilities}, ` : ''}prices
+              checked {d.prices}
+            </div>
+            <ul className="space-y-0.5">
+              {d.sources.map((u) => (
+                <li key={u}>
+                  {u.startsWith('https://') ? (
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+                      onClick={() => void api.openExternal(u).catch(() => undefined)}
+                    >
+                      {u.replace('https://', '')} <ExternalLink className="size-3" />
+                    </button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">{u}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
     </Row>
   )
 }

@@ -157,10 +157,21 @@ const failures = []
     await win.waitForTimeout(900)
     await shot(win, 'settings-account')
 
-    await win.locator('[data-model-select="image"]').first().click()
+    // A sample chat (replies, images, costs), and the Create picker in its composer.
+    await go(win, 'home')
+    await win
+      .locator('[data-main-sidebar]')
+      .locator('[data-sidebar-section="pinned"]')
+      .getByText('Mascot: friendly fox barista')
+      .click()
+    await win.waitForSelector('[data-image-card="done"] img')
+    await win.waitForTimeout(900)
+    await shot(win, 'chat')
+    await win.locator('[data-composer] [data-model-picker="image+video"]').click()
     await win.waitForTimeout(400)
     await shot(win, 'model-picker', { keepMouse: true })
     await win.keyboard.press('Escape')
+    await go(win, 'settings')
 
     await win.locator('[data-settings-search]').first().fill('transparent')
     await win.waitForTimeout(500)

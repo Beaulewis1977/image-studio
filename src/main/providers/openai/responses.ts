@@ -1,0 +1,759 @@
+// Chat mode on OpenAI: POST /v1/responses, streamed, with the built-in
+// image_generation tool (when the image model is OpenAI's too) or the app's
+// own function tools (mix and match).
+//
+// Checked 2026-11-18 against:
+//   https://developers.openai.com/api/reference/resources/responses/methods/create
+//   https://developers.openai.com/api/reference/resources/responses/streaming-events
+//   https://developers.openai.com/api/docs/guides/background
+//   https://developers.openai.com/api/docs/guides/conversation-state
+//   https://developers.openai.com/api/docs/guides/tools-image-generation
+//   https://developers.openai.com/api/docs/guides/function-calling
+//   https://developers.openai.com/api/docs/guides/latest-model
+//
+// - Resumable (Settings → Advanced, on by default): `background: true,
+//   store: true, stream: true`. The response id arrives in the first event and
+//   is journaled before anything else; after a dropped stream or a restart the
+//   reply continues with GET /responses/{id}?stream=true&starting_after=<seq>,
+//   or is read whole with GET /responses/{id} once it's done. Never sent twice.
+// - Not resumable: `store: false`, and the whole conversation is sent each
+//   turn (no previous_response_id).
+// - The app's instructions go in a `developer` message at the start of the
+//   input: on GPT-6.2 the top-level `instructions` are added after the input,
+//   and aren't carried over by previous_response_id.
+// - previous_response_id is used while the chain is valid (same model, same
+//   branch, the same instructions, under 29 days old: stored responses are kept
+//   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
+//   (GPT-6.2 drops reasoning items when earlier history or the model changes).
+
+import { complexityConfirmed } from './capabilities'
+import { createHash } from 'node:crypto'
+import { familyOf, usage } from '@shared/pricing'
+import type { UsageLine } from '@shared/providers/types'
+import { parseSse } from '../../net/sse'
+import {
+  ProviderError,
+  type ChatContext,
+  type ChatOutcome,
+  type ChatRequest,
+  type ChatState,
+  type ContextImage,
+  type ContextItem,
+  type ImageOptions,
+  type JobHandle,
+  type ToolCall
+} from '../types'
+import { OpenAIError, type OpenAIClient } from './client'
+import { classifyResponseError, transportError } from './errors'
+import { OPENAI_ID } from './ids'
+import { estimateImage } from './prices'
+
+/** Stored responses are kept "at least 30 days": the chain is trusted for 29. */
+const CHAIN_MAX_AGE_MS = 29 * 86_400_000
+/** Images sent as pixels when the context is rebuilt (older ones as a text line). */
+const REBUILD_IMAGES = 3
+/** Nothing at all (not even a keep-alive) for this long: the stream is treated as dropped. */
+const IDLE_MS = 120_000
+/** Reconnects to a dropped resumable stream before giving up (it stays resumable later). */
+const RECONNECTS = 3
+
+type Json = Record<string, unknown>
+
+function b64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString('base64')
+}
+
+function hash(s: string): string {
+  return createHash('sha256').update(s).digest('hex').slice(0, 16)
+}
+
+async function inputImage(img: ContextImage): Promise<Json> {
+  return {
+    type: 'input_image',
+    image_url: `data:${img.mime};base64,${b64(await img.load())}`,
+    detail: 'auto'
+  }
+}
+
+function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
+  return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
+}
+
+/** The app's copy of a conversation → Responses input items. */
+export async function toInput(items: ContextItem[]): Promise<Json[]> {
+  // Only the newest few images are sent as pixels.
+  const all = items.flatMap((i) => i.images)
+  const pixels = new Set(all.slice(-REBUILD_IMAGES).map((i) => i.assetId))
+  const out: Json[] = []
+  for (const it of items) {
+    if (it.role === 'user') {
+      const content: Json[] = [{ type: 'input_text', text: it.text || ' ' }]
+      for (const img of it.images)
+        content.push(
+          pixels.has(img.assetId)
+            ? await inputImage(img)
+            : { type: 'input_text', text: imageLine(img, 'the user') }
+        )
+      out.push({ role: 'user', content })
+    } else if (it.role === 'assistant') {
+      if (it.text) out.push({ role: 'assistant', content: it.text })
+      for (const c of it.toolCalls)
+        out.push({
+          type: 'function_call',
+          call_id: c.id,
+          name: c.name,
+          arguments: JSON.stringify(c.args ?? {})
+        })
+      // Images it made: shown to it again (as a user message: only users send images).
+      if (it.images.length) {
+        const content: Json[] = []
+        for (const img of it.images) {
+          content.push({ type: 'input_text', text: imageLine(img, 'you') })
+          if (pixels.has(img.assetId)) content.push(await inputImage(img))
+        }
+        out.push({ role: 'user', content })
+      }
+    } else {
+      const parts: Json[] = [{ type: 'input_text', text: it.output || 'Done.' }]
+      for (const img of it.images) parts.push(await inputImage(img))
+      out.push({ type: 'function_call_output', call_id: it.callId, output: parts })
+    }
+  }
+  return out
+}
+
+/** The image_generation tool's config from the image options (no `n`: one image per call). */
+export function imageToolConfig(model: string, o: ImageOptions): Json {
+  const t: Json = { type: 'image_generation', model }
+  if (o.size) t.size = o.size
+  if (o.quality) t.quality = o.quality
+  if (o.format) t.output_format = o.format
+  if (o.background) t.background = o.background
+  const streams = o.format !== 'gif' && o.format !== 'svg'
+  if (streams && o.partialImages > 0) t.partial_images = Math.min(3, o.partialImages)
+  const ex = o.extras
+  if (typeof ex.moderation === 'string') t.moderation = ex.moderation
+  // `complexity` is documented on the image_generation tool in the Responses
+  // reference (checked 2026-11-18: it overrides the outer reasoning.effort for
+  // the image's planning). It's only sent for a tool model the docs confirm has
+  // it (2.6, not 2.5), so a 2.6 → 2.5 fallback drops it.
+  if (typeof ex.complexity === 'string' && complexityConfirmed(model, ex.complexity))
+    t.complexity = ex.complexity
+  if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
+    t.output_compression = ex.compression
+  if (typeof ex.inputFidelity === 'string') t.input_fidelity = ex.inputFidelity
+  return t
+}
+
+/** Does the note from the last turn still describe this conversation? */
+export function chainValid(req: ChatRequest, now: number): boolean {
+  const s = req.state
+  if (!req.resumable || !s || s.provider !== OPENAI_ID || s.model !== req.model) return false
+  if (now - s.at > CHAIN_MAX_AGE_MS) return false
+  if (typeof s.data.responseId !== 'string') return false
+  // A response sent with store: false (resumable replies off) isn't kept at
+  // OpenAI: it can't be continued, even after the setting is turned on.
+  if (s.data.stored !== true) return false
+  if (s.data.instructions !== hash(req.instructions)) return false
+  if (s.count < 1 || s.count > req.context.length) return false
+  return req.context[s.count - 1]?.key === s.lastKey
+}
+
+export async function buildBody(
+  req: ChatRequest,
+  now = Date.now(),
+  o: { stream?: boolean } = {}
+): Promise<{ body: Json; chained: boolean }> {
+  const stream = o.stream !== false
+  const chained = chainValid(req, now)
+  const items = chained ? req.context.slice(req.state!.count) : req.context
+  const input: Json[] = []
+  if (!chained && req.instructions.trim())
+    input.push({ role: 'developer', content: req.instructions })
+  input.push(...(await toInput(items)))
+  const tools: Json[] = req.tools.map((t) => ({
+    type: 'function',
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+    strict: true
+  }))
+  if (req.nativeImage) {
+    const tool = imageToolConfig(req.nativeImage.model, req.nativeImage.options)
+    // Partial previews come only in a stream.
+    if (!stream) delete tool.partial_images
+    tools.push(tool)
+  }
+  const body: Json = {
+    model: req.model,
+    input,
+    stream,
+    store: req.resumable,
+    ...(req.resumable ? { background: true } : {}),
+    ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
+    // The estimate (and the spending gate) covers one image per reply: the
+    // built-in image tool may run once (max_tool_calls caps built-in tool
+    // calls). The app's own tools are gated one call at a time instead.
+    ...(req.nativeImage ? { max_tool_calls: 1 } : {}),
+    ...(req.reasoningEffort ? { reasoning: { effort: req.reasoningEffort } } : {}),
+    // The daily cap's bound (output and reasoning tokens; the reference's minimum is 16).
+    ...(req.maxOutputTokens
+      ? { max_output_tokens: Math.max(16, Math.floor(req.maxOutputTokens)) }
+      : {}),
+    ...(chained ? { previous_response_id: req.state!.data.responseId } : {})
+  }
+  return { body, chained }
+}
+
+// ─── Usage ──────────────────────────────────────────────────────────────
+
+function num(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
+}
+
+/** Response.usage (and tool_usage.image_gen) → usage lines. */
+export function responseUsage(
+  resp: Json,
+  chatModel: string,
+  imageModel: string | undefined
+): UsageLine[] {
+  const u = (resp.usage ?? {}) as Json
+  const inDet = (u.input_tokens_details ?? {}) as Json
+  const ttl = (inDet.cache_write_tokens_details ?? {}) as Json
+  const input = num(u.input_tokens)
+  const cached = num(inDet.cached_tokens)
+  const w30 = num(ttl.ttl_30m_tokens)
+  const w12 = num(ttl.ttl_12h_tokens)
+  const writes = w30 + w12 || num(inDet.cache_write_tokens)
+  const lines = usage(
+    'chat',
+    { provider: OPENAI_ID, model: chatModel },
+    {
+      // input_tokens counts cached and cache-written tokens too: each is priced at its own rate.
+      input_token: Math.max(0, input - cached - writes),
+      cached_input_token: cached,
+      cache_write_token: w30 || (w12 ? 0 : writes),
+      cache_write_long_token: w12,
+      output_token: num(u.output_tokens)
+    },
+    input
+  )
+  const ig = ((resp.tool_usage ?? {}) as Json).image_gen as Json | undefined
+  if (ig && imageModel) {
+    const det = (ig.input_tokens_details ?? {}) as Json
+    lines.push(
+      ...usage(
+        'image',
+        { provider: OPENAI_ID, model: imageModel },
+        {
+          image_input_token: num(det.image_tokens),
+          image_text_input_token:
+            num(det.text_tokens) || (det.image_tokens === undefined ? num(ig.input_tokens) : 0),
+          cached_image_input_token: num(ig.cached_tokens),
+          image_output_token: num(ig.output_tokens)
+        }
+      )
+    )
+  }
+  return lines
+}
+
+// ─── The stream ─────────────────────────────────────────────────────────
+
+interface Turn {
+  req: Pick<ChatRequest, 'model' | 'nativeImage'>
+  ctx: ChatContext
+  responseId?: string
+  cursor?: number
+  text: string
+  toolCalls: Map<string, ToolCall>
+  images: Set<string>
+  finished?: ChatOutcome & { response: Json }
+  /** The image model the tool used (it may have fallen back). */
+  imageModel?: string
+}
+
+function decodeImage(
+  b64data: string,
+  format: string | undefined
+): { mime: string; bytes: Uint8Array } {
+  const fmt = (format ?? 'png').toLowerCase()
+  const mime =
+    fmt === 'jpeg' || fmt === 'jpg'
+      ? 'image/jpeg'
+      : fmt === 'svg'
+        ? 'image/svg+xml'
+        : `image/${fmt}`
+  return { mime, bytes: new Uint8Array(Buffer.from(b64data, 'base64')) }
+}
+
+function outputItems(resp: Json): Json[] {
+  return Array.isArray(resp.output) ? (resp.output as Json[]) : []
+}
+
+/** One output item that's done (from response.output_item.done, or the final response). */
+function itemDone(t: Turn, item: Json): void {
+  const id = typeof item.id === 'string' ? item.id : undefined
+  if (item.type === 'image_generation_call' && id) {
+    if (t.images.has(id)) return
+    if (item.status === 'failed' || (item.error && !item.result)) {
+      t.images.add(id)
+      t.ctx.emit({ type: 'image-failed', key: id, error: classifyResponseError(item.error) })
+      return
+    }
+    if (typeof item.result !== 'string' || !item.result) return
+    t.images.add(id)
+    const fmt =
+      typeof item.output_format === 'string'
+        ? item.output_format
+        : t.req.nativeImage?.options.format
+    t.ctx.emit({
+      type: 'image-done',
+      key: id,
+      image: decodeImage(item.result, fmt),
+      model: { provider: OPENAI_ID, model: t.imageModel ?? t.req.nativeImage?.model ?? 'unknown' },
+      ...(typeof item.revised_prompt === 'string' ? { revisedPrompt: item.revised_prompt } : {}),
+      ...(typeof item.size === 'string' ? { size: item.size } : {}),
+      ...(typeof item.quality === 'string' ? { quality: item.quality } : {}),
+      ...(typeof item.background === 'string' ? { background: item.background } : {}),
+      nativeId: id
+    })
+  } else if (item.type === 'function_call') {
+    const callId = typeof item.call_id === 'string' ? item.call_id : id
+    if (!callId || t.toolCalls.has(callId)) return
+    let args: unknown
+    try {
+      args = JSON.parse(typeof item.arguments === 'string' ? item.arguments : 'null')
+    } catch {
+      args = null
+    }
+    t.toolCalls.set(callId, { id: callId, name: String(item.name ?? ''), args })
+  }
+}
+
+function finish(t: Turn, resp: Json, status: ChatOutcome['status'], reason?: string): void {
+  for (const item of outputItems(resp)) itemDone(t, item)
+  const imageModel = t.imageModel ?? t.req.nativeImage?.model
+  let lines = responseUsage(resp, t.req.model, imageModel)
+  // Images made, but the tool's usage wasn't reported ("can be omitted"): estimated.
+  if (
+    t.images.size &&
+    imageModel &&
+    !lines.some((l) => l.category === 'image') &&
+    t.req.nativeImage
+  ) {
+    const est = estimateImage(
+      imageModel,
+      { ...t.req.nativeImage.options, count: t.images.size },
+      0,
+      0
+    )
+    if (est) lines = [...lines, ...est.map((l) => ({ ...l, estimated: true }))]
+  }
+  t.finished = {
+    status,
+    ...(reason ? { reason } : {}),
+    toolCalls: [...t.toolCalls.values()],
+    usage: lines,
+    response: resp
+  }
+}
+
+/** Handle one event. Returns true at the end of the reply. */
+async function onEvent(t: Turn, type: string, ev: Json): Promise<boolean> {
+  if (typeof ev.sequence_number === 'number') {
+    t.cursor = ev.sequence_number
+    t.ctx.onCursor?.(String(ev.sequence_number))
+  }
+  const resp = (ev.response ?? {}) as Json
+  switch (type) {
+    case 'response.created':
+    case 'response.queued':
+    case 'response.in_progress':
+      if (!t.responseId && typeof resp.id === 'string') {
+        t.responseId = resp.id
+        await t.ctx.onJob({
+          provider: OPENAI_ID,
+          op: 'chat',
+          id: resp.id,
+          cursor: String(t.cursor ?? 0),
+          ...(t.imageModel ? { data: { imageModel: t.imageModel } } : {})
+        })
+      }
+      return false
+    case 'response.output_text.delta':
+      if (typeof ev.delta === 'string' && ev.delta) {
+        t.text += ev.delta
+        t.ctx.emit({ type: 'text', delta: ev.delta })
+      }
+      return false
+    case 'response.refusal.delta':
+      if (typeof ev.delta === 'string' && ev.delta) {
+        t.text += ev.delta
+        t.ctx.emit({ type: 'text', delta: ev.delta })
+      }
+      return false
+    case 'response.output_item.added': {
+      const item = (ev.item ?? {}) as Json
+      if (item.type === 'image_generation_call' && typeof item.id === 'string')
+        t.ctx.emit({ type: 'image-start', key: item.id })
+      return false
+    }
+    case 'response.image_generation_call.partial_image': {
+      const key = typeof ev.item_id === 'string' ? ev.item_id : undefined
+      if (key && typeof ev.partial_image_b64 === 'string')
+        t.ctx.emit({
+          type: 'image-partial',
+          key,
+          index: num(ev.partial_image_index),
+          image: decodeImage(
+            ev.partial_image_b64,
+            typeof ev.output_format === 'string'
+              ? ev.output_format
+              : t.req.nativeImage?.options.format
+          )
+        })
+      return false
+    }
+    case 'response.output_item.done':
+      itemDone(t, (ev.item ?? {}) as Json)
+      return false
+    case 'response.completed':
+      finish(t, resp, 'completed')
+      return true
+    case 'response.incomplete': {
+      const reason = String(((resp.incomplete_details ?? {}) as Json).reason ?? 'unknown')
+      finish(t, resp, 'incomplete', reason)
+      return true
+    }
+    case 'response.failed':
+      throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
+    case 'response.cancelled':
+      throw new ProviderError({ ...transportError('cancelled'), terminal: true }, 'maybe')
+    case 'error':
+      throw new ProviderError(classifyResponseError(ev), 'maybe')
+    default:
+      return false
+  }
+}
+
+/** Read one SSE stream into the turn. Returns true when the reply ended. */
+async function readStream(
+  t: Turn,
+  body: ReadableStream<Uint8Array>,
+  stop: () => void
+): Promise<boolean> {
+  let idle: NodeJS.Timeout | undefined
+  const arm = (): void => {
+    if (idle) clearTimeout(idle)
+    idle = setTimeout(stop, IDLE_MS)
+  }
+  arm()
+  try {
+    for await (const e of parseSse(body)) {
+      arm()
+      if (!e.data || e.data === '[DONE]') continue
+      let ev: Json
+      try {
+        ev = JSON.parse(e.data) as Json
+      } catch {
+        continue
+      }
+      const type = typeof ev.type === 'string' ? ev.type : (e.event ?? '')
+      if (type === 'keepalive') continue
+      if (await onEvent(t, type, ev)) return true
+    }
+    return false
+  } finally {
+    if (idle) clearTimeout(idle)
+  }
+}
+
+function outcome(
+  t: Turn,
+  req: { context: ContextItem[]; instructions: string; model: string; resumable?: boolean }
+): ChatOutcome {
+  const f = t.finished!
+  const last = req.context[req.context.length - 1]
+  const state: ChatState | undefined =
+    t.responseId && last
+      ? {
+          provider: OPENAI_ID,
+          model: req.model,
+          lastKey: last.key,
+          count: req.context.length,
+          at: Date.now(),
+          // Only a stored response (resumable replies on) can be continued by id.
+          data: {
+            responseId: t.responseId,
+            instructions: hash(req.instructions),
+            stored: !!req.resumable
+          }
+        }
+      : undefined
+  return {
+    status: f.status,
+    ...(f.reason ? { reason: f.reason } : {}),
+    toolCalls: f.toolCalls,
+    usage: f.usage,
+    ...(state ? { state } : {})
+  }
+}
+
+function asProviderError(err: unknown, reached: boolean): ProviderError {
+  if (err instanceof ProviderError) return err
+  if (err instanceof OpenAIError)
+    return new ProviderError(err.info, err.reached || reached ? 'maybe' : 'no')
+  return new ProviderError(
+    transportError('network', (err as Error)?.message),
+    reached ? 'maybe' : 'no'
+  )
+}
+
+/** Continue a resumable response from the turn's cursor (stream), or read it whole once it's done. */
+async function continueResponse(client: OpenAIClient, t: Turn): Promise<boolean> {
+  const id = t.responseId!
+  try {
+    const { res, done } = await client.stream('GET', `/responses/${id}`, {
+      query: [
+        ['stream', 'true'],
+        ['starting_after', String(t.cursor ?? 0)]
+      ],
+      signal: t.ctx.signal
+    })
+    if (res.body && (await readStream(t, res.body, done))) return true
+  } catch (err) {
+    if (t.ctx.signal.aborted) throw err
+    // Fall through to reading it whole.
+  }
+  const resp = await client.request<Json>('GET', `/responses/${id}`, {
+    signal: t.ctx.signal,
+    maxBytes: 256 * 1024 * 1024
+  })
+  const status = String(resp.status ?? '')
+  if (status === 'completed' || status === 'incomplete') {
+    // The whole reply: the text may differ from what was saved while streaming.
+    const text = outputItems(resp)
+      .filter((i) => i.type === 'message')
+      .flatMap((i) => (Array.isArray(i.content) ? (i.content as Json[]) : []))
+      .filter((c) => c.type === 'output_text' && typeof c.text === 'string')
+      .map((c) => c.text as string)
+      .join('')
+    if (text && text !== t.text) {
+      t.ctx.emit({ type: 'text-replace', text })
+      t.text = text
+    }
+    finish(
+      t,
+      resp,
+      status as 'completed' | 'incomplete',
+      status === 'incomplete'
+        ? String(((resp.incomplete_details ?? {}) as Json).reason ?? '')
+        : undefined
+    )
+    return true
+  }
+  if (status === 'failed')
+    throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
+  if (status === 'cancelled') throw new ProviderError(transportError('cancelled'), 'maybe')
+  return false
+}
+
+export interface RunOptions {
+  /** The tool's image model may be swapped (2.6 → 2.5 fallback): the one actually used. */
+  imageModelUsed?: string
+}
+
+/** Run a chat turn. */
+export async function runChat(
+  client: OpenAIClient,
+  req: ChatRequest,
+  ctx: ChatContext,
+  opts: RunOptions = {}
+): Promise<ChatOutcome> {
+  const { body } = await buildBody(req)
+  const t: Turn = {
+    req,
+    ctx,
+    text: '',
+    toolCalls: new Map(),
+    images: new Set(),
+    imageModel: opts.imageModelUsed ?? req.nativeImage?.model
+  }
+  let reached = false
+  try {
+    const { res, done } = await client.stream('POST', '/responses', {
+      body,
+      signal: ctx.signal,
+      timeoutMs: 120_000
+    })
+    reached = true
+    if (res.body && (await readStream(t, res.body, done))) return outcome(t, req)
+  } catch (err) {
+    if (!t.responseId || !req.resumable || ctx.signal.aborted) throw asProviderError(err, reached)
+  }
+  // The stream dropped before the end: a resumable reply picks up where it was.
+  if (t.responseId && req.resumable) {
+    for (let i = 0; i < RECONNECTS; i++) {
+      if (ctx.signal.aborted) throw new ProviderError(transportError('cancelled'), 'maybe')
+      try {
+        if (await continueResponse(client, t)) return outcome(t, req)
+      } catch (err) {
+        if (err instanceof ProviderError) throw err
+        if (ctx.signal.aborted) throw asProviderError(err, true)
+      }
+      await new Promise((r) => setTimeout(r, 1000 * (i + 1)))
+    }
+  }
+  throw new ProviderError(
+    {
+      ...transportError('network', 'the reply stopped before it ended'),
+      ...(t.responseId && req.resumable
+        ? {
+            message:
+              'The connection dropped. The reply is kept at OpenAI and continues when the connection is back (Retry).'
+          }
+        : {})
+    },
+    'maybe'
+  )
+}
+
+/**
+ * Pick up a turn after a restart. The response is read whole once it's done
+ * (GET /responses/{id}, checked every few seconds while it's queued or in
+ * progress), and its full text replaces what was saved while it streamed:
+ * the saved text and the stream position can't be guaranteed to match after a
+ * crash, so nothing is appended twice. Images already saved are recognised by
+ * their item id (the app skips them).
+ */
+export async function resumeChat(
+  client: OpenAIClient,
+  handle: JobHandle,
+  req: ChatRequest,
+  ctx: ChatContext
+): Promise<ChatOutcome> {
+  const t: Turn = {
+    req,
+    ctx,
+    responseId: handle.id,
+    text: '',
+    toolCalls: new Map(),
+    images: new Set(),
+    imageModel:
+      typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : req.nativeImage?.model
+  }
+  let wait = 2_000
+  for (;;) {
+    if (ctx.signal.aborted) throw new ProviderError(transportError('cancelled'), 'maybe')
+    let resp: Json
+    try {
+      resp = await client.request<Json>('GET', `/responses/${handle.id}`, {
+        signal: ctx.signal,
+        maxBytes: 256 * 1024 * 1024
+      })
+    } catch (err) {
+      throw asProviderError(err, true)
+    }
+    const status = String(resp.status ?? '')
+    if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
+    if (status === 'failed')
+      throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
+    if (status === 'cancelled') throw new ProviderError(transportError('cancelled'), 'maybe')
+    ctx.onProgress?.(null, status === 'queued' ? 'Queued at OpenAI' : 'Still working at OpenAI')
+    await new Promise<void>((r) => {
+      const timer = setTimeout(r, wait)
+      ctx.signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        r()
+      })
+    })
+    wait = Math.min(15_000, Math.round(wait * 1.5))
+  }
+}
+
+/** A finished response, read whole: its text replaces what was saved, its images and tool calls are taken. */
+function wholeResponse(t: Turn, req: ChatRequest, ctx: ChatContext, resp: Json): ChatOutcome {
+  const status = resp.status === 'incomplete' ? 'incomplete' : 'completed'
+  const text = outputItems(resp)
+    .filter((i) => i.type === 'message')
+    .flatMap((i) => (Array.isArray(i.content) ? (i.content as Json[]) : []))
+    .filter((c) => c.type === 'output_text' && typeof c.text === 'string')
+    .map((c) => c.text as string)
+    .join('')
+  ctx.emit({ type: 'text-replace', text })
+  t.text = text
+  finish(
+    t,
+    resp,
+    status,
+    status === 'incomplete'
+      ? String(((resp.incomplete_details ?? {}) as Json).reason ?? '')
+      : undefined
+  )
+  return outcome(t, req)
+}
+
+/**
+ * A chat turn for a model that doesn't stream (GPT-5.5 Pro: its page doesn't
+ * list streaming). With resumable replies it's sent in the background and
+ * checked every few seconds until it's done (it can take minutes), exactly as
+ * a reply is picked up after a restart; otherwise the answer comes whole.
+ */
+export async function runChatNoStream(
+  client: OpenAIClient,
+  req: ChatRequest,
+  ctx: ChatContext,
+  opts: RunOptions = {}
+): Promise<ChatOutcome> {
+  const { body } = await buildBody(req, Date.now(), { stream: false })
+  const imageModel = opts.imageModelUsed ?? req.nativeImage?.model
+  let resp: Json
+  try {
+    resp = await client.request<Json>('POST', '/responses', {
+      body,
+      signal: ctx.signal,
+      // Without background mode the answer arrives whole, which can take minutes.
+      timeoutMs: req.resumable ? 120_000 : 30 * 60_000,
+      maxBytes: 256 * 1024 * 1024
+    })
+  } catch (err) {
+    throw asProviderError(err, false)
+  }
+  const id = typeof resp.id === 'string' ? resp.id : undefined
+  const handle: JobHandle | undefined = id
+    ? {
+        provider: OPENAI_ID,
+        op: 'chat',
+        id,
+        cursor: '0',
+        ...(imageModel ? { data: { imageModel } } : {})
+      }
+    : undefined
+  if (handle && req.resumable) {
+    await ctx.onJob(handle)
+    return resumeChat(client, handle, req, ctx)
+  }
+  const t: Turn = {
+    req,
+    ctx,
+    ...(id ? { responseId: id } : {}),
+    text: '',
+    toolCalls: new Map(),
+    images: new Set(),
+    imageModel
+  }
+  const status = String(resp.status ?? '')
+  if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
+  throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
+}
+
+/** POST /responses/{id}/cancel (background responses only; cancelling twice is fine). */
+export async function cancelChat(client: OpenAIClient, handle: JobHandle): Promise<void> {
+  await client.request('POST', `/responses/${handle.id}/cancel`, { timeoutMs: 15_000 })
+}
+
+/** The image model family, for the 2.6-in-the-tool check. */
+export function isTwoSix(model: string): boolean {
+  return familyOf(model).startsWith('gpt-image-2.6')
+}

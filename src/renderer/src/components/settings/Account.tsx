@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   TriangleAlert
 } from 'lucide-react'
-import { formatDay, retirementNote } from '@shared/openai/models'
+import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
 import type { KeyKind } from '@shared/types'
 import { api, errorMessage } from '@/lib/api'
@@ -234,6 +234,9 @@ export function ModelsAvailable() {
   const keys = useApp((s) => s.keys)
   const catalog = models.catalog
   const now = new Date()
+  const openai = catalog?.providers.find((p) => p.id === 'openai')
+  const mine = (catalog?.models ?? []).filter((m) => m.ref.provider === 'openai')
+  const fetched = openai?.fetchedAt
   if (!keys?.api)
     return (
       <p className="text-xs text-muted-foreground">
@@ -243,8 +246,8 @@ export function ModelsAvailable() {
   return (
     <div className="space-y-3" data-models-list>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {catalog ? (
-          <span>Read from OpenAI {formatRelative(catalog.fetchedAt)}</span>
+        {fetched ? (
+          <span>Read from OpenAI {formatRelative(fetched)}</span>
         ) : (
           <span>Not read yet.</span>
         )}
@@ -266,10 +269,10 @@ export function ModelsAvailable() {
           {models.error.title}: {models.error.message}
         </div>
       )}
-      {catalog && (
+      {fetched && (
         <div className="grid grid-cols-2 gap-3">
           {(['image', 'chat'] as const).map((kind) => {
-            const list = kind === 'image' ? catalog.image : catalog.chat
+            const list = mine.filter((m) => (kind === 'image' ? !!m.image : !!m.chat))
             return (
               <div key={kind} className="rounded-lg border border-border bg-surface p-3">
                 <div className="mb-2 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
@@ -279,7 +282,11 @@ export function ModelsAvailable() {
                   {list.map((m) => {
                     const note = retirementNote(m.shutdownDate, now)
                     return (
-                      <li key={m.id} className="flex items-center gap-2 text-[12.5px]" title={m.id}>
+                      <li
+                        key={m.ref.model}
+                        className="flex items-center gap-2 text-[12.5px]"
+                        title={m.ref.model}
+                      >
                         <span className="min-w-0 flex-1 truncate">{m.label}</span>
                         {!m.known && <Badge variant="muted">new</Badge>}
                         {note && (
@@ -298,14 +305,6 @@ export function ModelsAvailable() {
             )
           })}
         </div>
-      )}
-      {catalog && (catalog.otherCount > 0 || catalog.shutDown.length > 0) && (
-        <p className="text-2xs text-subtle-foreground">
-          {catalog.otherCount > 0 &&
-            `${catalog.otherCount} other models (audio, embeddings…) aren’t used here. `}
-          {catalog.shutDown.length > 0 &&
-            `Not offered (shut down): ${catalog.shutDown.join(', ')}.`}
-        </p>
       )}
     </div>
   )

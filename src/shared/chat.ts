@@ -1,0 +1,185 @@
+// A chat's records, shared by the main process and the renderer. The app's
+// local copy of every session is always complete enough to rebuild the
+// conversation without any provider (switching provider or model mid-session,
+// branching, or when a provider's stored state has expired).
+
+import type { ImageOptionValues } from './options'
+import type { Cost, ErrorInfo, ModelRef } from './providers/types'
+import type { GenerationMode } from './types'
+
+/**
+ * queued:      waiting its turn behind the reply that's streaming (kept after a
+ *              restart, and never sent by itself then)
+ * waiting:     needs your OK first (over the per-request limit, unknown price,
+ *              video, or a Retry that may charge again)
+ * sending:     on its way; streaming: the reply is arriving
+ * done, stopped (you pressed Stop), interrupted (the app closed or crashed
+ * mid-reply: the partial reply is kept, with Retry), failed (an error, with
+ * the reason)
+ */
+export type MessageStatus =
+  'queued' | 'waiting' | 'sending' | 'streaming' | 'done' | 'stopped' | 'interrupted' | 'failed'
+
+/** What a message is sent with (the composer's choices, fixed when it's sent). */
+export interface SendOptions {
+  mode: GenerationMode
+  chatModel: ModelRef
+  imageModel: ModelRef
+  videoModel: ModelRef | null
+  image: ImageOptionValues
+  reasoningEffort: string
+  /** Stream partial previews. */
+  stream: boolean
+}
+
+export interface Draft extends SendOptions {
+  text: string
+  /**
+   * "Send now" while a reply is under way: added at its next step (after a
+   * tool call, before the model is asked again). Mid-stream it waits until the
+   * reply ends. Never stops the reply.
+   */
+  steer?: boolean
+}
+
+/** Why a message waits for your OK. */
+export interface ConfirmNeed {
+  reason: 'over-limit' | 'unknown-price' | 'video' | 'may-charge-again' | 'daily-cap'
+  /** The estimate (USD of the known prices). */
+  estimateUsd: number
+  /** Over this per-request limit. */
+  limitUsd?: number
+  message: string
+  /** The daily cap is a hard stop: it can't be confirmed past (raise it in Settings). */
+  blocked?: boolean
+}
+
+/** An image in a reply (from the provider's image tool, the app's tools, or Direct mode). */
+export interface ReplyImage {
+  type: 'image'
+  key: string
+  /** Where in the reply's text it appears (characters). */
+  at: number
+  status: 'pending' | 'done' | 'failed'
+  assetId?: string
+  /** The image model that made it. */
+  model?: ModelRef
+  prompt?: string
+  revisedPrompt?: string
+  /** The app tool call that made it, if any. */
+  callId?: string
+  error?: ErrorInfo
+  /** Saved in the app's data folder, waiting for the library folder (a drive that's not connected). */
+  waitingForLibrary?: boolean
+  /** Made with the app's own image tool because the daily cap is on (the provider's built-in tool otherwise). */
+  capTool?: boolean
+}
+
+/** One of the app's own tools the chat model called (mix and match). */
+export interface ReplyTool {
+  type: 'tool'
+  key: string
+  at: number
+  name: 'create_image' | 'edit_image' | 'create_video' | string
+  status: 'waiting' | 'running' | 'done' | 'failed' | 'refused' | 'cancelled'
+  /** The model it ran with (the one you chose, never the chat model's pick). */
+  model?: ModelRef
+  prompt?: string
+  /** It failed before any work at the provider: nothing was charged for it. */
+  charged?: 'no'
+  /** Images it edited (asset ids). */
+  inputs?: string[]
+  estimate?: Cost
+  confirm?: ConfirmNeed
+  error?: ErrorInfo
+  /** What the chat model was told (e.g. "This model can't edit images."). */
+  note?: string
+  /** Progress of a long job (0–1). */
+  progress?: number | null
+}
+
+export type ReplyItem = ReplyImage | ReplyTool
+
+export interface Message {
+  id: string
+  sessionId: string
+  role: 'user' | 'assistant'
+  createdAt: number
+  updatedAt: number
+  status: MessageStatus
+  text: string
+  /** User messages: what it's sent with. */
+  send?: SendOptions
+  /** Queued messages: their place in the queue. */
+  queueOrder?: number
+  /** Queued with "Send now": added at the reply's next step (it goes before the rest of the queue). */
+  steer?: boolean
+  /** The estimate when it was (or will be) sent. */
+  estimate?: Cost
+  confirm?: ConfirmNeed
+  /** Assistant messages: the user message it answers. */
+  replyTo?: string
+  items?: ReplyItem[]
+  cost?: Cost
+  /** The requests (journal ids) already counted in `cost`: each counts once, even when picked up again. */
+  costJobs?: string[]
+  error?: ErrorInfo
+  /** A reply that stopped early may still have been charged. */
+  charged?: 'no' | 'maybe'
+  /** Things you should know ("2.6 isn't available in chat yet; used 2.5"). */
+  notices?: string[]
+  /** The background job (journal) for this reply, while it runs. */
+  jobId?: string
+}
+
+/** What the sidebar shows for a session that's working or just finished. */
+export type SessionActivity = 'busy' | 'waiting' | 'finished' | 'failed'
+
+/** A chat's contents for the chat screen. */
+export interface SessionView {
+  sessionId: string
+  messages: Message[]
+  /** The queue is paused (after a restart, or when a queued message needs your OK). */
+  queuePaused: boolean
+  busy: boolean
+}
+
+/** A change to an open chat (sent to the window as it happens). */
+export interface ChatChange {
+  sessionId: string
+  messages: Message[]
+  removed?: string[]
+  queuePaused?: boolean
+  busy?: boolean
+}
+
+/** A partial preview while an image is generated (never saved). */
+export interface PartialPreview {
+  sessionId: string
+  messageId: string
+  key: string
+  index: number
+  dataUrl: string
+}
+
+/** A search hit. */
+export interface SearchHit {
+  sessionId: string
+  title: string
+  /** Where the words matched ("…a red fox at night…"), or null for a title match. */
+  snippet: string | null
+  messageId?: string
+}
+
+/** What the estimate next to Send says. */
+export interface Estimate {
+  cost: Cost
+  /** It would need your OK (and why). */
+  confirm?: ConfirmNeed
+  /** "Chat: GPT-6.2 Sol · Create: GPT-Image 2.6 Sunburst" */
+  models: string
+  /** Chat mode with images: the estimate includes one image (the model may make none, or more). */
+  includesImage?: boolean
+  /** Today's spend so far and the cap, when the daily cap is on. */
+  today?: { usd: number; capUsd: number }
+}

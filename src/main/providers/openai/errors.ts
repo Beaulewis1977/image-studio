@@ -1,42 +1,23 @@
-// OpenAI API errors → what the app tells you, and whether it may retry.
+// OpenAI API errors → the app's common error kinds, what the app tells you,
+// and whether it may retry.
 //
 // The app branches on `error.code` (the docs say billing errors can all share
-// `error.type: insufficient_quota`). Source, checked 2026-11-17:
-// https://developers.openai.com/api/docs/guides/error-codes and the image
-// generation guide (moderation_blocked).
+// `error.type: insufficient_quota`). Sources, checked 2026-11-18:
+// https://developers.openai.com/api/docs/guides/error-codes (incl. slow_down),
+// https://developers.openai.com/api/docs/guides/rate-limits (model_not_found),
+// the image generation guide (moderation_blocked) and the Responses reference
+// (Response.error codes, incomplete_details).
 
-export type ApiErrorKind =
-  | 'invalid_key'
-  | 'permission'
-  | 'rate_limit'
-  | 'credit_exhausted'
-  | 'spend_limit'
-  | 'quota'
-  | 'moderation'
-  | 'bad_request'
-  | 'not_found'
-  | 'overloaded'
-  | 'server'
-  | 'network'
-  | 'timeout'
-  | 'redirect'
-  | 'cancelled'
-  | 'blocked'
-  | 'unknown'
+import type { ErrorInfo, ErrorKind } from '@shared/providers/types'
+import { parseRetryAfter, redactKeys } from '@shared/errors'
 
-export interface ApiErrorInfo {
-  kind: ApiErrorKind
-  status?: number
-  code?: string
-  /** A short title ("The key was rejected"). */
-  title: string
-  /** What happened and what to do. Never contains the key. */
-  message: string
-  /** A retry may work (after retryAfterMs when given). Billing and safety errors never retry. */
+export { parseRetryAfter, redactKeys }
+
+/** The app's common error kinds (src/shared/providers/types.ts). */
+export type ApiErrorKind = ErrorKind
+export interface ApiErrorInfo extends ErrorInfo {
+  kind: ErrorKind
   retryable: boolean
-  retryAfterMs?: number
-  /** Moderation details from the API, when it sent them. */
-  moderation?: { stage?: string; categories?: string[] }
 }
 
 interface ErrorBody {
@@ -53,28 +34,6 @@ function str(v: unknown): string | undefined {
   return typeof v === 'string' && v ? v : undefined
 }
 
-/** Never show a key that an error message may echo (e.g. "Incorrect API key provided: sk-…"). */
-export function redactKeys(text: string): string {
-  return (
-    text
-      // Only the key's kind prefix stays (sk-proj-…): never any of the key itself.
-      .replace(/\b(sk-(?:proj-|admin-|svcacct-|fake-)?)[A-Za-z0-9_*.-]{6,}/g, '$1…')
-      .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer …')
-  )
-}
-
-/** Retry-After (seconds, or an HTTP date) → milliseconds. */
-export function parseRetryAfter(
-  v: string | null | undefined,
-  now = Date.now()
-): number | undefined {
-  if (!v) return undefined
-  const s = Number(v)
-  if (Number.isFinite(s) && s >= 0) return Math.round(s * 1000)
-  const t = Date.parse(v)
-  return Number.isNaN(t) ? undefined : Math.max(0, t - now)
-}
-
 /** Classify an HTTP error from the API. `body` is the parsed JSON (or text) of the response. */
 export function classifyApiError(
   status: number,
@@ -87,7 +46,8 @@ export function classifyApiError(
   const apiMessage = str(b.error?.message)
   const detail = apiMessage ? redactKeys(apiMessage).slice(0, 400) : undefined
   const retryAfterMs = parseRetryAfter(retryAfter)
-  const base = { status, code, retryAfterMs }
+  const param = str(b.error?.param)
+  const base = { status, code, retryAfterMs, ...(param ? { param } : {}) }
 
   if (code === 'moderation_blocked' || type === 'image_generation_user_error') {
     const md = b.error?.moderation_details
@@ -160,6 +120,14 @@ export function classifyApiError(
         'Your organization’s quota or billing limit was reached. Check billing in the OpenAI dashboard.',
       retryable: false
     }
+  if (status === 429 && code === 'slow_down')
+    return {
+      ...base,
+      kind: 'rate_limit',
+      title: 'Slow down',
+      message: `OpenAI asked the app to send requests more slowly${retryAfterMs !== undefined ? ` (try again in ${Math.ceil(retryAfterMs / 1000)} s)` : ''}.`,
+      retryable: true
+    }
   if (status === 429)
     return {
       ...base,
@@ -183,6 +151,16 @@ export function classifyApiError(
       title: 'OpenAI had a problem',
       message: `The server had an error (${status}). Try again in a moment.`,
       retryable: true
+    }
+  if (code === 'model_not_found')
+    return {
+      ...base,
+      kind: 'not_found',
+      title: 'Model not available',
+      message:
+        detail ??
+        'This key can’t use that model (it may be retired, or need verification). Pick another model.',
+      retryable: false
     }
   if (status === 404)
     return {
@@ -246,5 +224,93 @@ export function transportError(
         message: `There’s no connection to api.openai.com${detail ? ` (${redactKeys(detail).slice(0, 120)})` : ''}. Check your internet connection.`,
         retryable: true
       }
+  }
+}
+
+/**
+ * An error inside a Responses API answer (not an HTTP error): `response.failed`
+ * (Response.error), a failed image_generation_call, an SSE `error` event, or
+ * an incomplete response. `where` names it in the log.
+ */
+export function classifyResponseError(err: unknown): ApiErrorInfo {
+  const e = (typeof err === 'object' && err ? err : {}) as {
+    code?: unknown
+    message?: unknown
+    moderation_details?: { moderation_stage?: unknown; categories?: unknown }
+  }
+  const code = typeof e.code === 'string' ? e.code : undefined
+  const raw = typeof e.message === 'string' ? redactKeys(e.message).slice(0, 400) : undefined
+  if (
+    code === 'moderation_blocked' ||
+    code === 'image_content_policy_violation' ||
+    code === 'content_filter'
+  ) {
+    const md = e.moderation_details
+    return {
+      kind: 'moderation',
+      code,
+      title: 'Blocked by the safety system',
+      message:
+        'OpenAI’s safety system declined this request. Rephrase the prompt or change the image, then try again.',
+      retryable: false,
+      ...(md
+        ? {
+            moderation: {
+              stage: typeof md.moderation_stage === 'string' ? md.moderation_stage : undefined,
+              categories: Array.isArray(md.categories)
+                ? md.categories.filter((c): c is string => typeof c === 'string')
+                : undefined
+            }
+          }
+        : {})
+    }
+  }
+  if (code === 'rate_limit_exceeded' || code === 'slow_down')
+    return {
+      kind: 'rate_limit',
+      code,
+      title: 'Rate limited',
+      message: 'OpenAI asked the app to slow down. Try again in a moment.',
+      retryable: true
+    }
+  if (code === 'insufficient_quota')
+    return {
+      kind: 'quota',
+      code,
+      title: 'Out of quota',
+      message:
+        'Your organization’s quota or billing limit was reached. Check billing in the OpenAI dashboard.',
+      retryable: false
+    }
+  if (code === 'server_error' || code === 'server_is_overloaded')
+    return {
+      kind: code === 'server_error' ? 'server' : 'overloaded',
+      code,
+      title: 'OpenAI had a problem',
+      message: 'The request failed on OpenAI’s side. Try again in a moment.',
+      retryable: true
+    }
+  if (code === 'model_not_found')
+    return {
+      kind: 'not_found',
+      code,
+      title: 'Model not available',
+      message: raw ?? 'This key can’t use that model. Pick another model.',
+      retryable: false
+    }
+  if (code && /^invalid_|image_too_|failed_to_download_image|empty_image_file/.test(code))
+    return {
+      kind: 'bad_request',
+      code,
+      title: 'The request was refused',
+      message: raw ?? `OpenAI couldn’t use the request (${code}).`,
+      retryable: false
+    }
+  return {
+    kind: 'unknown',
+    code,
+    title: 'The reply failed',
+    message: raw ?? `OpenAI couldn’t finish the reply${code ? ` (${code})` : ''}.`,
+    retryable: true
   }
 }
