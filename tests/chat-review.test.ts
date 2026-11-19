@@ -996,6 +996,19 @@ describe('the cap’s bounds at the highest rate that can apply', () => {
     expect(names).toContain('create_image')
     expect(names).not.toContain('image_generation')
     expect(tools(a)[0]).toMatchObject({ name: 'create_image', status: 'done' })
+    // The image card says why.
+    expect(images(a)[0]).toMatchObject({ status: 'done', capTool: true })
+  })
+
+  it('the note is only for that case: the app’s tools for another provider’s image model don’t get it', async () => {
+    h = await chatHarness('review4-no-note', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    expect(images(a)[0].status).toBe('done')
+    expect(images(a)[0].capTool).toBeUndefined()
   })
 })
 

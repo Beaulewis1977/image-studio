@@ -65,6 +65,8 @@ export interface ReplyImage {
   error?: ErrorInfo
   /** Saved in the app's data folder, waiting for the library folder (a drive that's not connected). */
   waitingForLibrary?: boolean
+  /** Made with the app's own image tool because the daily cap is on (the provider's built-in tool otherwise). */
+  capTool?: boolean
 }
 
 /** One of the app's own tools the chat model called (mix and match). */

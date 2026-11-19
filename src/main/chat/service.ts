@@ -539,7 +539,11 @@ export class ChatService {
     // prompt is known before each image request is sent, so its cost is
     // bounded exactly (the built-in tool's prompt, written by the chat model,
     // has no documented limit).
-    if (this.capOn()) return false
+    return !this.capOn() && this.nativeTool(send, chatInfo)
+  }
+
+  /** The chat model can drive its provider's own image tool with this image model (cap or not). */
+  private nativeTool(send: SendOptions, chatInfo: ModelInfo | undefined): boolean {
     const tool = chatInfo?.chat?.nativeImageTool
     if (!tool || send.imageModel.provider !== send.chatModel.provider) return false
     return tool.imageModels.some(
@@ -1434,6 +1438,8 @@ export class ChatService {
     const imageInfo = this.d.registry.model(send.imageModel)
     const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
     const native = this.native(send, chatInfo)
+    // The built-in tool would have made the images, but the daily cap is on.
+    const capTool = !native && this.nativeTool(send, chatInfo)
     const mode: 'native' | 'tools' | 'none' = native
       ? 'native'
       : chatInfo?.chat?.functionTools && imageInfo?.image
@@ -1574,7 +1580,8 @@ export class ChatService {
           send,
           imageInfo,
           videoInfo,
-          !!chatInfo?.chat?.imageInput
+          !!chatInfo?.chat?.imageInput,
+          capTool
         )
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
@@ -1660,7 +1667,8 @@ export class ChatService {
     send: SendOptions,
     imageInfo: ModelInfo | undefined,
     videoInfo: ModelInfo | undefined,
-    chatSeesImages: boolean
+    chatSeesImages: boolean,
+    capTool = false
   ): Promise<{ item: ContextItem; cost: Cost }> {
     const video = call.name === CREATE_VIDEO
     const ref = video ? send.videoModel : send.imageModel
@@ -1880,7 +1888,8 @@ export class ChatService {
           chatRef: send.chatModel,
           prompt: parsed.prompt,
           parentId: inputs[0]?.assetId ?? null,
-          options: opts
+          options: opts,
+          capTool
         }
       )
       const cost = costOf(outcome.usage, this.d.registry.prices())
@@ -1921,6 +1930,8 @@ export class ChatService {
       prompt: string
       parentId?: string | null
       options?: ImageOptions
+      /** Made with the app's own tool because the daily cap is on (said on the image card). */
+      capTool?: boolean
     }
   ): Promise<{ ids: string[]; failed: number }> {
     const s = this.session(sid)
@@ -1942,7 +1953,8 @@ export class ChatService {
         status: 'pending',
         model: meta.ref,
         prompt: meta.prompt,
-        ...(callId ? { callId } : {})
+        ...(callId ? { callId } : {}),
+        ...(meta.capTool ? { capTool: true } : {})
       })
       try {
         let bytes: Uint8Array

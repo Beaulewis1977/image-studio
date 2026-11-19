@@ -262,6 +262,14 @@ export function ImageCard({ item, messageId }: { item: ReplyImage; messageId: st
         {item.waitingForLibrary && (
           <span className="text-warning">Saved in the app; waiting for your library folder</span>
         )}
+        {item.capTool && (
+          <span
+            data-cap-tool
+            title="The built-in image tool’s prompt can’t be bounded, so the cap uses the app’s own tool"
+          >
+            Made with the app’s image tool because the daily cap is on
+          </span>
+        )}
         {item.revisedPrompt && (
           <button
             type="button"
