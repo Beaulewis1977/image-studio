@@ -298,6 +298,9 @@ export function boundImage(
   inputs: ImageDims[]
 ): UsageLine[] | null {
   const ref = { provider: OPENAI_ID, model }
+  // GPT Image 1.5 (and chatgpt-image-latest) also bill text output, which has
+  // no documented limit: no bound (with the daily cap on, it isn't sent).
+  if (IMAGE_ROWS.some(([m, , , , , to]) => m === familyOf(model) && to !== undefined)) return null
   const qualities = (imageCapabilities(model)?.qualities ?? ['high']).filter((q) => q !== 'auto')
   const quality = !o.quality || o.quality === 'auto' ? (qualities.at(-1) ?? 'high') : o.quality
   const m = /^(\d+)x(\d+)$/.exec(o.size ?? '')

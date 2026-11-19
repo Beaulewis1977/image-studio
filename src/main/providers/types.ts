@@ -276,6 +276,7 @@ export interface Estimator {
    * many). Absent: the cap works from the estimate.
    */
   chatBound?(model: string, input: RequestSize): UsageLine[] | null
+  /** null: this model's cost can't be bounded (with the daily cap on, it isn't sent). */
   imageBound?(
     model: string,
     options: ImageOptions,

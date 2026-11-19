@@ -98,6 +98,8 @@ interface Live {
   stopping?: 'stop' | 'now'
   /** The reply's last request was settled and the reply saved as done: nothing after that can fail it. */
   finished?: boolean
+  /** The chat round or Direct request under way, and what was held for it. */
+  current?: { jobId: string; hold: number }
 }
 
 interface Runtime {
@@ -130,6 +132,8 @@ export class ChatService {
   private readonly loader: ImageLoader
 
   constructor(private readonly d: ChatServiceDeps) {
+    // A job's hold goes when it's settled or ends (its cost is known, or it's over).
+    d.jobs.onClose((id) => d.spend.release(holdKey(id)))
     this.now = d.now ?? Date.now
     this.loader = {
       bytesOf: (id) => d.images.bytesOf(id),
@@ -888,6 +892,18 @@ export class ChatService {
     return run
   }
 
+  /**
+   * A request ended here but its job may still be running at the provider (a
+   * background reply whose checks failed, say): what was held for it stays
+   * held, under the job, until the job is settled or over.
+   */
+  private keepHold(jobId: string, hold: number): void {
+    const j = this.d.jobs.get(jobId)
+    if (!j || j.settle || !(hold > 0)) return
+    if (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
+      this.d.spend.reserve(holdKey(jobId), hold)
+  }
+
   /** The daily cap is on (its checks use upper bounds, not estimates). */
   private capOn(): boolean {
     return this.d.settings().spending.dailyCap.enabled
@@ -919,10 +935,11 @@ export class ChatService {
     inputs: ImageDims[],
     estimate: Cost
   ): Cost {
-    const lines = this.d.registry
-      .get(ref.provider)
-      ?.estimate.imageBound?.(ref.model, opts, promptBytes, inputs)
-    return lines ? costOf(lines, this.d.registry.prices(), true) : estimate
+    const bound = this.d.registry.get(ref.provider)?.estimate.imageBound
+    // A provider with no bounds at all: its estimate. One that can't bound this model: unknown (blocked).
+    if (!bound) return estimate
+    const lines = bound(ref.model, opts, promptBytes, inputs)
+    return lines ? costOf(lines, this.d.registry.prices(), true) : { ...estimate, unknown: true }
   }
 
   /**
@@ -1064,7 +1081,7 @@ export class ChatService {
     estimate: Cost,
     bound: Cost | null,
     modelMax: number | undefined
-  ): { block?: ConfirmNeed; maxOutputTokens?: number } {
+  ): { block?: ConfirmNeed; maxOutputTokens?: number; held?: number } {
     this.d.spend.release(key)
     const cap = this.d.settings().spending.dailyCap
     // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
@@ -1076,7 +1093,7 @@ export class ChatService {
     if (!cap.enabled || !out) {
       const block = this.capBlock(est)
       if (!block) this.d.spend.reserve(key, est.usd)
-      return block ? { block } : {}
+      return block ? { block } : { held: est.usd }
     }
     const perToken = out.usd! / out.quantity
     const fixed = est.usd - out.usd!
@@ -1089,7 +1106,7 @@ export class ChatService {
     }
     const allowed = Math.max(MIN_OUTPUT_TOKENS, tokens)
     this.d.spend.reserve(key, fixed + allowed * perToken)
-    return { maxOutputTokens: allowed }
+    return { maxOutputTokens: allowed, held: fixed + allowed * perToken }
   }
 
   /** Results of a paid request that couldn't be saved: kept for later when the provider can hand them over again. */
@@ -1240,6 +1257,9 @@ export class ChatService {
       }))
       this.setActivity(sid, stopped ? null : 'failed')
     } finally {
+      // A chat round or Direct request whose job is left open (it may still be
+      // running at the provider) keeps what was held for it.
+      if (live.current) this.keepHold(live.current.jobId, live.current.hold)
       this.d.spend.release(asstId)
       if (rt.live === live) rt.live = undefined
       const s = this.d.db.sessions.get(sid)
@@ -1437,14 +1457,18 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
-    const native = this.native(send, chatInfo)
+    // A resumed request is handled the way it was sent (its returned tool calls
+    // run, through today's cap checks); a new one by today's settings.
+    const mode: 'native' | 'tools' | 'none' =
+      resume?.chatMode ??
+      (this.native(send, chatInfo)
+        ? 'native'
+        : chatInfo?.chat?.functionTools && imageInfo?.image
+          ? 'tools'
+          : 'none')
+    const native = mode === 'native'
     // The built-in tool would have made the images, but the daily cap is on.
-    const capTool = !native && this.nativeTool(send, chatInfo)
-    const mode: 'native' | 'tools' | 'none' = native
-      ? 'native'
-      : chatInfo?.chat?.functionTools && imageInfo?.image
-        ? 'tools'
-        : 'none'
+    const capTool = mode === 'tools' && this.nativeTool(send, chatInfo)
     const opts = this.imageOptions(send, imageInfo)
     const effort =
       send.reasoningEffort !== 'default'
@@ -1486,16 +1510,18 @@ export class ChatService {
     let toolCost = ZERO_COST
     let usedTools = false
     let lastOutcome: ChatOutcome | undefined
+    let roundHold = 0
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       // Every request (follow-ups after tools too) is held against the cap just before it's sent.
       if (!(round === 0 && resume)) {
-        const { block, maxOutputTokens } = this.claimChat(
+        const { block, maxOutputTokens, held } = this.claimChat(
           asstId,
           this.roundEstimate(send, req, native, opts),
           this.capOn() ? this.roundBound(send, req) : null,
           chatInfo?.chat?.maxOutputTokens
         )
         req = { ...req, maxOutputTokens }
+        roundHold = held ?? 0
         if (block) {
           if (round === 0) throw this.capError(block)
           this.patch(sid, rt, asstId, (m) => ({
@@ -1516,8 +1542,11 @@ export class ChatService {
               messageId: asstId,
               op: 'chat',
               provider: provider.info.id,
-              model: send.chatModel.model
+              model: send.chatModel.model,
+              chatMode: mode,
+              ...(roundHold > 0 ? { hold: roundHold } : {})
             })
+      live.current = { jobId: job.id, hold: job.hold ?? roundHold }
       this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
       const ctx = this.chatContext(sid, rt, asstId, live, job.id, {
         imageModel: native ? send.imageModel : undefined,
@@ -1796,8 +1825,7 @@ export class ChatService {
     const reserveKey = `${asstId}:${call.id}`
     // The daily cap, right before it's sent (an OK given earlier never gets past it),
     // against its upper bound when the cap is on.
-    const capNow = this.claim(
-      reserveKey,
+    const toolCost =
       this.capOn() && !video
         ? this.imageBound(
             ref,
@@ -1807,7 +1835,7 @@ export class ChatService {
             estimate
           )
         : estimate
-    )
+    const capNow = this.claim(reserveKey, toolCost)
     if (capNow) {
       this.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
@@ -1822,6 +1850,7 @@ export class ChatService {
         cost: ZERO_COST
       }
     }
+    let toolJob: string | undefined
     try {
       const job = await this.d.jobs.begin({
         sessionId: sid,
@@ -1829,8 +1858,10 @@ export class ChatService {
         key: call.id,
         op: video ? 'video' : 'image',
         provider: provider.info.id,
-        model: ref.model
+        model: ref.model,
+        ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
       })
+      toolJob = job.id
       const ctx = {
         signal: live.abort.signal,
         onJob: (h: JobHandle) => this.d.jobs.attach(job.id, h),
@@ -1913,6 +1944,8 @@ export class ChatService {
         : []
       return { item: answer(`Done: made ${names} with ${info.label}.`, images), cost }
     } finally {
+      // Left open (it may still be running, or its results are still to fetch): its hold stays.
+      if (toolJob) this.keepHold(toolJob, toolCost.usd)
       this.d.spend.release(reserveKey)
     }
   }
@@ -2022,12 +2055,10 @@ export class ChatService {
     const info = this.d.registry.model(send.imageModel)
     const opts = this.imageOptions(send, info)
     const est = this.imageEstimate(send.imageModel, opts, user.text.length, 0)
-    const block = this.claim(
-      asstId,
-      this.capOn()
-        ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), [], est)
-        : est
-    )
+    const directCost = this.capOn()
+      ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), [], est)
+      : est
+    const block = this.claim(asstId, directCost)
     if (block) throw this.capError(block)
     this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
     const job = await this.d.jobs.begin({
@@ -2035,8 +2066,10 @@ export class ChatService {
       messageId: asstId,
       op: 'image',
       provider: provider.info.id,
-      model: send.imageModel.model
+      model: send.imageModel.model,
+      ...(directCost.usd > 0 ? { hold: directCost.usd } : {})
     })
+    live.current = { jobId: job.id, hold: directCost.usd }
     this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
     for (let i = 0; i < opts.count; i++)
       this.addItem(sid, rt, asstId, {
@@ -2130,6 +2163,9 @@ export class ChatService {
    */
   async recover(): Promise<void> {
     const open = this.d.jobs.open().sort((a, b) => a.createdAt - b.createdAt)
+    // What was held for requests that may still be running is held again, until
+    // each is settled or over (the cap counts them as when they were sent).
+    for (const j of open) if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold)
     // A reply's requests run one after another: an earlier one still open when a
     // later one exists had finished (it was counted before the next was sent;
     // only closing it didn't make it to disk), so it's closed, never run again.
@@ -2403,6 +2439,11 @@ function fetchAgainNotices(notices: string[] | undefined, err: unknown, keep: bo
       ? `The images couldn’t be fetched again (${why}); the app tries again the next time it starts${err instanceof ProviderError && (err.info.kind === 'invalid_key' || err.info.kind === 'permission') ? ' (check the key in Settings first)' : ''}.`
       : `The images couldn’t be fetched again (${why}): they’re no longer available from the provider.`
   ]
+}
+
+/** The spend ledger's key for what's held for a job. */
+function holdKey(jobId: string): string {
+  return `job:${jobId}`
 }
 
 const UNSAVED =

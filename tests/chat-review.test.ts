@@ -976,10 +976,11 @@ describe('the cap’s bounds at the highest rate that can apply', () => {
         extras: {}
       }) as never
     const out = (size: string) =>
-      boundImage('gpt-image-1.5', o(size), 0, [])!.find((l) => l.unit === 'image_output_token')!
+      boundImage('gpt-image-2', o(size), 0, [])!.find((l) => l.unit === 'image_output_token')!
         .quantity
     expect(out('auto')).toBe(Math.max(out('1024x1024'), out('1536x1024'), out('1024x1536')))
-    expect(out('auto')).toBe(out('1024x1536'))
+    // GPT Image 1.5 also bills text output, which has no documented limit: it can't be bounded.
+    expect(boundImage('gpt-image-1.5', o('1024x1536'), 0, [])).toBeNull()
   })
 
   it('with the cap on, OpenAI chat makes images with the app’s own tools (their prompt is known before they’re sent)', async () => {
@@ -1099,5 +1100,109 @@ describe('a charge put right after midnight', () => {
       .map((l) => JSON.parse(l) as { at: number; usd: number })
     expect(row.at).toBe(late.getTime())
     expect(row.usd).toBeGreaterThan(0)
+  })
+})
+
+// ─── Review of 1e51a09 ───────────────────────────────────────────────────
+
+const PRO = { provider: 'openai', model: 'gpt-5.5-pro' }
+
+/** Every check of a background response fails (the network), until restored. */
+function failChecks(): void {
+  const request = OpenAIClient.prototype.request
+  vi.spyOn(OpenAIClient.prototype, 'request').mockImplementation(function (
+    this: OpenAIClient,
+    method,
+    path,
+    o
+  ) {
+    if (method === 'GET' && String(path).startsWith('/responses/'))
+      return Promise.reject(new Error('socket hang up'))
+    return request.call(this, method, path, o) as never
+  })
+}
+
+describe('what’s held for a request that may still be running', () => {
+  it('stays held while its job is open (at start too), so a second request can’t go past the cap', async () => {
+    h = await chatHarness('review5-hold', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
+    })
+    failChecks()
+    const first = h.chat.createSession()
+    await h.chat.send(first.id, h.draft('Write a haiku', { chatModel: PRO }))
+    const a = reply(await h.idle(first.id))
+    expect(a.status).toBe('failed')
+    const job = h.jobs.forMessage(a.id)[0]
+    expect(h.jobs.get(job.id)).toMatchObject({ state: 'running' })
+    expect(job.hold).toBeGreaterThan(0)
+    // Still held: the job may finish at OpenAI and be charged.
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+    const second = h.chat.createSession()
+    const m = await h.chat.send(second.id, h.draft('Write a haiku', { chatModel: PRO }))
+    await vi.waitFor(async () => {
+      if ((await h!.messages(second.id)).find((x) => x.id === m.id)?.status !== 'waiting')
+        throw new Error('not yet')
+    })
+    expect((await h.chat.waiting(second.id))[0].confirm).toMatchObject({ reason: 'daily-cap' })
+    expect(responsePosts(h)).toBe(1)
+    // After a restart it's held again (the checks still fail).
+    await h.restart()
+    await h.chat.recover()
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+    // The network is back: it's picked up, counted, and the hold goes.
+    vi.restoreAllMocks()
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(h.spend.today().reserved).toBe(0)
+    expect(h.spend.today().spent).toBeGreaterThan(0)
+    expect(responsePosts(h)).toBe(1)
+  })
+})
+
+describe('a resumed request is handled the way it was sent', () => {
+  it('sent with the app’s tools (cap on), resumed with the cap off: its create_image call still runs', async () => {
+    h = await chatHarness('review5-mode', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    failChecks()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { chatModel: PRO }))
+    const a = reply(await h.idle(s.id))
+    const job = h.jobs.forMessage(a.id)[0]
+    expect(job.chatMode).toBe('tools')
+    vi.restoreAllMocks()
+    h.settings.spending.dailyCap = { enabled: false, usd: 5 }
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
+    })
+    const back = reply(await h.messages(s.id))
+    expect(tools(back)[0]).toMatchObject({ name: 'create_image', status: 'done' })
+    expect(images(back)[0]).toMatchObject({ status: 'done' })
+    expect(imagePosts(h)).toBe(1)
+  })
+})
+
+describe('an image model that bills text output under the cap', () => {
+  it('GPT Image 1.5 can’t be bounded, so it isn’t sent while the cap is on', async () => {
+    h = await chatHarness('review5-image-15', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('a red fox', {
+        mode: 'direct',
+        imageModel: { provider: 'openai', model: 'gpt-image-1.5' }
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.error?.title).toBe('Daily cap reached')
+    expect(imagePosts(h)).toBe(0)
   })
 })

@@ -39,6 +39,10 @@ export interface JobRecord {
    * next start can finish both from here, even with no provider id to ask.
    */
   settle?: { cost: Cost; final: boolean; at?: number }
+  /** What was held against the daily cap for it (USD): kept while it may still be running, until it's settled or over. */
+  hold?: number
+  /** A chat request: how images were to be made (the provider's own tool, the app's tools, none), so a resumed one is handled the same way. */
+  chatMode?: 'native' | 'tools' | 'none'
   createdAt: number
   updatedAt: number
 }
@@ -51,6 +55,7 @@ export class JobJournal {
   private writing: Promise<void> = Promise.resolve()
   private cursorTimer: NodeJS.Timeout | undefined
   private dirtyCursors = new Set<string>()
+  private closeListeners = new Set<(id: string) => void>()
 
   constructor(
     readonly path: string,
@@ -99,6 +104,16 @@ export class JobJournal {
 
   private write(j: JobRecord, sync: boolean): Promise<void> {
     return this.serial(() => appendNdjson(this.path, [{ t: 'job', j }], this.roots(), sync))
+  }
+
+  /** A job was settled or ended: whatever was held for it can go. */
+  onClose(fn: (id: string) => void): () => void {
+    this.closeListeners.add(fn)
+    return () => this.closeListeners.delete(fn)
+  }
+
+  private closed(id: string): void {
+    for (const l of this.closeListeners) l(id)
   }
 
   get(id: string): JobRecord | undefined {
@@ -156,6 +171,8 @@ export class JobJournal {
     }
     this.jobs.set(id, u)
     await this.write(u, true)
+    // Its cost is known (and counted next): the hold for it goes.
+    this.closed(id)
   }
 
   /** Some of its results couldn't be saved: it stays open, to be fetched again (synced). */
@@ -192,6 +209,7 @@ export class JobJournal {
     const u: JobRecord = { ...j, state, updatedAt: this.now() }
     this.jobs.set(id, u)
     this.dirtyCursors.delete(id)
+    this.closed(id)
     await this.write(u, true)
   }
 
