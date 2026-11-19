@@ -151,6 +151,9 @@ export function chainValid(req: ChatRequest, now: number): boolean {
   if (!req.resumable || !s || s.provider !== OPENAI_ID || s.model !== req.model) return false
   if (now - s.at > CHAIN_MAX_AGE_MS) return false
   if (typeof s.data.responseId !== 'string') return false
+  // A response sent with store: false (resumable replies off) isn't kept at
+  // OpenAI: it can't be continued, even after the setting is turned on.
+  if (s.data.stored !== true) return false
   if (s.data.instructions !== hash(req.instructions)) return false
   if (s.count < 1 || s.count > req.context.length) return false
   return req.context[s.count - 1]?.key === s.lastKey
@@ -468,7 +471,7 @@ async function readStream(
 
 function outcome(
   t: Turn,
-  req: { context: ContextItem[]; instructions: string; model: string }
+  req: { context: ContextItem[]; instructions: string; model: string; resumable?: boolean }
 ): ChatOutcome {
   const f = t.finished!
   const last = req.context[req.context.length - 1]
@@ -480,7 +483,12 @@ function outcome(
           lastKey: last.key,
           count: req.context.length,
           at: Date.now(),
-          data: { responseId: t.responseId, instructions: hash(req.instructions) }
+          // Only a stored response (resumable replies on) can be continued by id.
+          data: {
+            responseId: t.responseId,
+            instructions: hash(req.instructions),
+            stored: !!req.resumable
+          }
         }
       : undefined
   return {

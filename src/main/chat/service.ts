@@ -760,7 +760,13 @@ export class ChatService {
   }
 
   /** Retry a reply that stopped, failed or was interrupted. A paid background reply is resumed first (free). */
-  async retry(sid: string, assistantId: string): Promise<void> {
+  retry(sid: string, assistantId: string): Promise<void> {
+    // Serialized per chat: a second Retry arriving at once finds the first under
+    // way (or finished) and never starts another paid request.
+    return this.locked(`retry:${sid}`, () => this.retryNow(sid, assistantId))
+  }
+
+  private async retryNow(sid: string, assistantId: string): Promise<void> {
     const rt = await this.open(sid)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
@@ -880,6 +886,15 @@ export class ChatService {
    */
   private capBlock(cost: Cost): ConfirmNeed | null {
     const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
+    if (spending.dailyCap.enabled && this.d.spend.unreadable)
+      return {
+        reason: 'daily-cap',
+        estimateUsd: cost.usd,
+        limitUsd: spending.dailyCap.usd,
+        blocked: true,
+        message:
+          'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
+      }
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
     const n = gate({ estimate: cost, spending, today: this.d.spend.today() })
     return n?.blocked ? n : null
@@ -1257,7 +1272,8 @@ export class ChatService {
         ...m,
         status: stopped ? 'stopped' : 'failed',
         ...(stopped ? {} : { error: info }),
-        charged: pe?.charged ?? 'maybe',
+        // "Not charged" only when nothing in this reply was: earlier requests were paid.
+        charged: pe?.charged === 'no' && !m.costJobs?.length ? 'no' : 'maybe',
         items: (m.items ?? []).map((i) =>
           i.type === 'image' && i.status === 'pending'
             ? { ...i, status: 'failed' as const }

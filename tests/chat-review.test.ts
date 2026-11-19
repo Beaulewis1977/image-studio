@@ -876,7 +876,10 @@ describe('two Retries at once', () => {
     await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
     const a = reply(await h.idle(s.id))
     await rm(path, { recursive: true })
-    await Promise.all([h.chat.retry(s.id, a.id), h.chat.retry(s.id, a.id)])
+    const both = await Promise.allSettled([h.chat.retry(s.id, a.id), h.chat.retry(s.id, a.id)])
+    // One at a time: the second finds the reply already finished, and sends nothing.
+    expect(both.map((r) => r.status)).toEqual(['fulfilled', 'rejected'])
+    expect(String((both[1] as PromiseRejectedResult).reason)).toMatch(/finished/)
     const back = reply(await h.messages(s.id))
     const job = h.jobs.forMessage(a.id)[0]
     expect(back.costJobs).toEqual([job.id])

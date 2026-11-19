@@ -9,12 +9,16 @@ import { dirname } from 'node:path'
 import { writeFileAtomic } from './json-store'
 import { assertRealInside } from './safe-paths'
 
-export async function readNdjson<T>(path: string): Promise<{ rows: T[]; bytes: number }> {
+export async function readNdjson<T>(
+  path: string
+): Promise<{ rows: T[]; bytes: number; unreadable?: boolean }> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
-  } catch {
-    return { rows: [], bytes: 0 }
+  } catch (err) {
+    // A file that isn't there is empty; one that's there but can't be read says so.
+    const missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT'
+    return { rows: [], bytes: 0, ...(missing ? {} : { unreadable: true }) }
   }
   const rows: T[] = []
   for (const line of text.split('\n')) {

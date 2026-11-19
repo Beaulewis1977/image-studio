@@ -30,7 +30,7 @@ const sendOptions = z.object({
   stream: z.boolean()
 })
 
-const draft = sendOptions.extend({ text: z.string().max(100_000) })
+const draft = sendOptions.extend({ text: z.string().max(100_000), steer: z.boolean().optional() })
 
 export function checkDraft(v: unknown): Draft {
   const r = draft.safeParse(v)

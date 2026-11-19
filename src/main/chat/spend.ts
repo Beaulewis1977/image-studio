@@ -40,8 +40,12 @@ export class SpendLedger {
     return join(dataDir, 'db', 'spend.ndjson')
   }
 
+  /** The file is there but couldn't be read: today's spend isn't known. */
+  unreadable = false
+
   async load(): Promise<void> {
-    const { rows } = await readNdjson<SpendRow>(this.path)
+    const { rows, unreadable } = await readNdjson<SpendRow>(this.path)
+    this.unreadable = !!unreadable
     for (const r of rows)
       if (r && typeof r.day === 'string' && typeof r.usd === 'number' && Number.isFinite(r.usd)) {
         if (typeof r.jobId === 'string') {

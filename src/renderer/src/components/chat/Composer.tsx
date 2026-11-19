@@ -149,13 +149,17 @@ export function Composer({
     if (!text.trim() || sending) return
     setSending(true)
     try {
-      if (how === 'stop' && sessionId) await api.stop(sessionId)
-      await onSend({
+      const draft = {
         ...opts,
         reasoningEffort: effort,
         text,
         ...(how === 'steer' && busy ? { steer: true } : {})
-      })
+      }
+      if (how === 'stop' && sessionId && busy) {
+        // Queued, then sent at once: the reply is stopped and this goes now.
+        const m = await api.send(sessionId, draft)
+        await api.stopAndSendNow(sessionId, m.id)
+      } else await onSend(draft)
       setText('')
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })

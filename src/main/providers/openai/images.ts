@@ -124,7 +124,9 @@ export async function runImages(
         maxBytes: MAX_ANSWER_BYTES
       })
     } catch (err) {
-      throw wrap(err, true)
+      // An API error says itself whether it may have been charged (a 400 refusal
+      // isn't); anything else after sending may have been.
+      throw wrap(err, !(err instanceof OpenAIError))
     }
     const data = Array.isArray(res.data) ? (res.data as Json[]) : []
     const results: ResultRef[] = data
