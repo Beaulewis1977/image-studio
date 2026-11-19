@@ -6,7 +6,7 @@
 import type { Message } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import type { ContextImage, ContextItem } from '../providers/types'
-import { sentWithoutLocation } from '../edits/inputs'
+import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 
 export interface ImageLoader {
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
@@ -97,6 +97,10 @@ export function buildContext(
           sendId,
           // From the asset records and their copy history, not only the saved marker.
           ...(sentWithoutLocation(a, get) ? { locationFree: true } : {}),
+          // A copy meant to have no location that's been found to have some.
+          ...(get && meantWithoutLocation(a, get) && !sentWithoutLocation(a, get)
+            ? { withheld: true }
+            : {}),
           mime: loader.mimeOf(sendId) ?? 'image/png',
           load: async () => {
             const b = await loader.bytesOf(sendId)

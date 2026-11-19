@@ -267,6 +267,84 @@ export const isExifSegment = (s: JpegSegment): boolean =>
 export const isXmpSegment = (s: JpegSegment): boolean =>
   s.marker === 0xe1 && s.data.toString('latin1', 0, XMP_HEADER.length) === XMP_HEADER
 
+// Extended XMP (Adobe XMP Specification Part 3, "Extended XMP in JPEG"): XMP
+// too big for one segment continues in APP1 segments with this signature,
+// then a 32-character GUID, the full length (4 bytes), this part's offset
+// (4 bytes) and the part. The parts with the same GUID make one XMP text.
+export const XMP_EXT_HEADER = 'http://ns.adobe.com/xmp/extension/\0'
+const XMP_EXT_PART = XMP_EXT_HEADER.length + 32 + 8
+
+export const isExtendedXmpSegment = (s: JpegSegment): boolean =>
+  s.marker === 0xe1 && s.data.toString('latin1', 0, XMP_EXT_HEADER.length) === XMP_EXT_HEADER
+
+export interface ExtendedXmp {
+  guid: string
+  /** The whole text, when every part is there and fits; null: it can't be checked. */
+  text: string | null
+}
+
+/** The Extended XMP texts in these segments, put back together from their parts. */
+export function extendedXmp(segments: JpegSegment[]): ExtendedXmp[] {
+  const by = new Map<
+    string,
+    { full: number; parts: { off: number; data: Buffer }[]; bad: boolean }
+  >()
+  for (const s of segments) {
+    if (!isExtendedXmpSegment(s)) continue
+    const at = XMP_EXT_HEADER.length
+    if (s.data.length < XMP_EXT_PART) {
+      by.set(`bad-${s.at}`, { full: 0, parts: [], bad: true })
+      continue
+    }
+    const guid = s.data.toString('latin1', at, at + 32)
+    const full = s.data.readUInt32BE(at + 32)
+    const off = s.data.readUInt32BE(at + 36)
+    const g = by.get(guid) ?? { full, parts: [], bad: false }
+    if (g.full !== full) g.bad = true
+    g.parts.push({ off, data: s.data.subarray(XMP_EXT_PART) })
+    by.set(guid, g)
+  }
+  const out: ExtendedXmp[] = []
+  for (const [guid, g] of by) {
+    // At most 64 MB (a JPEG holds far less): bigger is treated as unreadable.
+    if (g.bad || g.full <= 0 || g.full > 64 * 1024 * 1024) {
+      out.push({ guid, text: null })
+      continue
+    }
+    const buf = Buffer.alloc(g.full)
+    const seen = new Uint8Array(g.full)
+    let ok = true
+    for (const p of g.parts) {
+      if (p.off + p.data.length > g.full) {
+        ok = false
+        break
+      }
+      p.data.copy(buf, p.off)
+      seen.fill(1, p.off, p.off + p.data.length)
+    }
+    out.push({ guid, text: ok && seen.every((x) => x === 1) ? buf.toString('utf8') : null })
+  }
+  return out
+}
+
+/** Facts about Extended XMP (one that can't be checked counts as holding location). */
+export function readExtendedXmp(segments: JpegSegment[]): MetadataFact[] {
+  const out: MetadataFact[] = []
+  for (const x of extendedXmp(segments)) {
+    if (x.text === null) {
+      out.push({ kind: 'XMP', label: 'Extended XMP that couldn’t be checked', location: true })
+      continue
+    }
+    const loc = xmpLocation(x.text)
+    out.push({ kind: 'XMP', label: 'Extended XMP data' })
+    if (loc === 'gps')
+      out.push({ kind: 'XMP', label: 'Location (GPS, extended XMP)', location: true })
+    else if (loc === 'place')
+      out.push({ kind: 'XMP', label: 'Place names (extended XMP)', location: true })
+  }
+  return out
+}
+
 export interface WebpChunk {
   fourcc: string
   /** Offset of the chunk header. */
@@ -353,7 +431,9 @@ export function inspectImage(bytes: Uint8Array): ImageFacts {
   let hasAlpha: boolean | undefined
   if (mime === 'image/jpeg') {
     hasAlpha = false
-    for (const s of jpegSegments(u)) {
+    const segments = jpegSegments(u)
+    metadata.push(...readExtendedXmp(segments))
+    for (const s of segments) {
       if (isExifSegment(s)) {
         const e = readExif(s.data.subarray(6))
         metadata.push(...e.facts)

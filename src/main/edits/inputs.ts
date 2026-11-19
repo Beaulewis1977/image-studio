@@ -112,10 +112,13 @@ export function sentWithoutLocation(
   get?: (id: string) => Asset | undefined
 ): boolean {
   if (!a.sendAssetId || a.sendAssetId === a.assetId) return false
+  // What's known about the file itself wins over its history: a copy whose
+  // findings say it holds location never counts as one without it.
+  const send = get?.(a.sendAssetId)
+  if (send?.facts?.location) return false
   if (a.changes?.includes('no-location')) return true
   if (!get) return false
-  let cur = get(a.sendAssetId)
-  const send = cur
+  let cur = send
   let fromIt = false
   for (let i = 0; i < 4 && cur?.derivedFrom; i++) {
     if (cur.derivedFrom.changes.includes('no-location')) return true
@@ -144,6 +147,25 @@ export function sendIdIn(
         if (sentWithoutLocation(a, get)) clean = a.sendAssetId
       }
   return clean ?? last ?? assetId
+}
+
+/**
+ * Meant to go without location (a "no-location" copy, by its marker or its
+ * history), whatever its findings say now: such a file found to hold
+ * location must never be sent; a fresh copy is made, or nothing goes.
+ */
+export function meantWithoutLocation(
+  a: Pick<MessageAttachment, 'assetId' | 'sendAssetId' | 'changes'>,
+  get: (id: string) => Asset | undefined
+): boolean {
+  if (!a.sendAssetId || a.sendAssetId === a.assetId) return false
+  if (a.changes?.includes('no-location')) return true
+  let cur = get(a.sendAssetId)
+  for (let i = 0; i < 4 && cur?.derivedFrom; i++) {
+    if (cur.derivedFrom.changes.includes('no-location')) return true
+    cur = get(cur.derivedFrom.assetId)
+  }
+  return false
 }
 
 /** The attachment you painted a mask or markup on, if this message has one. */

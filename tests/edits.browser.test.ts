@@ -302,8 +302,20 @@ describe('image card actions', () => {
       await expect
         .poll(() => dialog.locator('[data-action-estimate]').textContent())
         .toMatch(/≈ \$0\.02/)
+      // A new count: Make waits until the estimate is for that count.
+      const run = dialog.locator('[data-action-run]')
+      await dialog.getByRole('combobox', { name: 'How many' }).click()
+      await page.getByRole('option', { name: '10', exact: true }).click()
+      expect(await run.textContent()).toContain('Make 10')
+      expect(await run.isDisabled()).toBe(true)
+      await expect.poll(() => run.isDisabled()).toBe(false)
+      await dialog.getByRole('combobox', { name: 'How many' }).click()
+      await page.getByRole('option', { name: '2', exact: true }).click()
+      await expect.poll(() => run.isDisabled()).toBe(false)
       await dialog.getByRole('textbox', { name: 'What to vary' }).fill('in winter')
-      await dialog.locator('[data-action-run]').click()
+      expect(await run.isDisabled()).toBe(true)
+      await expect.poll(() => run.isDisabled()).toBe(false)
+      await run.click()
       await expect.poll(async () => (await calls(page, 'runImageAction')).length).toBe(1)
       const [, action, o] = (await calls(page, 'runImageAction'))[0].args as [
         string,

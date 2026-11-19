@@ -72,7 +72,7 @@ import type { ImageStore } from './image-store'
 import type { JobJournal, JobRecord } from './jobs'
 import { messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
-import { layered, lineageFor, requestInputs, sendIdIn } from '../edits/inputs'
+import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
@@ -212,6 +212,53 @@ export class ChatService {
 
   activities(): Record<string, SessionActivity> {
     return Object.fromEntries(this.activity)
+  }
+
+  /**
+   * The file that really goes for an attachment. A copy meant to go without
+   * location (by its marker or its history) is checked again from its bytes:
+   * if it's found to hold location after all (made by an older check, say),
+   * a fresh copy without it is made from it (same size, so a mask still
+   * fits), or nothing is sent. Anything else goes as it is.
+   */
+  private async verifiedSend(
+    a: Pick<MessageAttachment, 'assetId' | 'sendAssetId' | 'changes'>
+  ): Promise<string> {
+    const sendId = a.sendAssetId ?? a.assetId
+    const get = (id: string) => this.d.db.assets.get(id)
+    if (!this.d.uploads || !meantWithoutLocation(a, get)) return sendId
+    const fresh = await this.d.uploads.refreshFacts(sendId)
+    if (!fresh || !fresh.location) return sendId
+    const copy = await this.d.uploads.withoutLocation(sendId)
+    if (!copy || copy.facts.location)
+      throw new Error(
+        'A copy that should have had no location data still has some, and a clean copy couldn’t be made, so nothing was sent. Attach the image again.'
+      )
+    log.info('A copy meant to have no location data still had some: a clean copy was made')
+    return copy.asset.id
+  }
+
+  /** The message's attachments as they really go (see verifiedSend), saved on it when one changed. */
+  private async verifyAttachments(sid: string, rt: Runtime, user: Message): Promise<Message> {
+    const atts = user.attachments
+    if (!atts?.length) return user
+    let changed = false
+    const next: MessageAttachment[] = []
+    for (const a of atts) {
+      const sendId = await this.verifiedSend(a)
+      if (sendId === (a.sendAssetId ?? a.assetId)) next.push(a)
+      else {
+        changed = true
+        next.push({
+          ...a,
+          sendAssetId: sendId,
+          changes: [...new Set([...(a.changes ?? []), 'no-location' as const])]
+        })
+      }
+    }
+    if (!changed) return user
+    this.patch(sid, rt, user.id, (m) => ({ ...m, attachments: next }))
+    return rt.log.get(user.id) ?? { ...user, attachments: next }
   }
 
   /** The newest image in a chat before a message (and the file that goes for it). */
@@ -1502,6 +1549,8 @@ export class ChatService {
     const send = user.send!
     let result: TurnResult | undefined
     try {
+      // The files that go, checked first (a copy meant to have no location never goes with some).
+      if (!resume) user = await this.verifyAttachments(sid, rt, user)
       result =
         send.mode === 'direct'
           ? await this.runDirect(sid, rt, user, asstId, live)
@@ -2110,18 +2159,36 @@ export class ChatService {
       this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
       return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
     }
-    // The images to edit or animate, by handle.
-    const messages = rt.log.list()
+    // The images to edit or animate, by handle: from this turn and the
+    // messages sent before it only (a message queued meanwhile, with another
+    // copy of the same photo, never changes what this call sends).
+    const all = rt.log.list()
+    const upTo = all.findIndex((m) => m.id === asstId)
+    const turnUser = user?.id ?? rt.log.get(asstId)?.replyTo
+    const messages = (upTo >= 0 ? all.slice(0, upTo + 1) : all).filter(
+      (m) => m.id === turnUser || (m.status !== 'queued' && m.status !== 'waiting')
+    )
     const inputs: ContextImage[] = []
     for (const id of parsed.imageIds) {
-      const r = resolveImage(messages, id)
+      const r = resolveImage(messages, id, turnUser)
       if (!r) {
         const note = `There’s no image called ${id}.`
         this.addItem(sid, rt, asstId, { ...tool, status: 'failed', note })
         return { item: answer(`Error: ${note} Use the img_N names.`), cost: ZERO_COST }
       }
-      // An image you attached goes as the file you attached it as (a copy without location…).
-      const sendId = sendIdIn(messages, r.assetId, (x) => this.d.db.assets.get(x))
+      // An image you attached goes as the file you attached it as (a copy
+      // without location…), checked again when it's meant to have none.
+      let sendId: string
+      try {
+        sendId = await this.verifiedSend({
+          assetId: r.assetId,
+          sendAssetId: sendIdIn(messages, r.assetId, (x) => this.d.db.assets.get(x))
+        })
+      } catch (e) {
+        const note = (e as Error).message
+        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
+        return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
+      }
       inputs.push({
         assetId: r.assetId,
         handle: r.handle,

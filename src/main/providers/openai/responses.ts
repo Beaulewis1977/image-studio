@@ -98,6 +98,8 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
   const clean = new Set(all.filter((i) => i.locationFree).map((i) => i.assetId))
   for (const img of [...pixels])
     if (!current.has(img) && clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
+  // A copy that should have had no location but has some: never as pixels.
+  for (const img of [...pixels]) if (img.withheld) pixels.delete(img)
   const out: Json[] = []
   for (const it of items) {
     if (it.role === 'user') {

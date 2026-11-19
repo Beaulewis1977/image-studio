@@ -76,6 +76,10 @@ export function ImageActionDialog({
     ...(confirmInferred ? { confirmInferred: true } : {})
   }
   const needs = est?.inputs?.filter((p) => p.needs.length) ?? []
+  /** The options the shown estimate is for: Run waits until it matches what you've picked. */
+  const optionsKey = JSON.stringify([kind, asset.id, sessionId, count, note, copies])
+  const [estFor, setEstFor] = useState<string | null>(null)
+  const current = estFor === optionsKey
 
   useEffect(() => {
     if (!open) return
@@ -105,10 +109,12 @@ export function ImageActionDialog({
       // The estimate is shown before you OK a guessed source (it sends nothing);
       // Regenerate itself waits for the OK.
       const forEstimate = inferred ? { ...extra, confirmInferred: true } : extra
+      const key = optionsKey
       api.estimateImageAction(sessionId, base, action, forEstimate).then(
         (e) => {
           if (!live) return
           setEst(e)
+          setEstFor(key)
           // A copy the model needs is offered below (not a problem you can't fix here).
           const fixable = e.inputs?.some((p) => p.needs.length)
           setProblem(fixable ? null : (e.inputProblem ?? null))
@@ -116,6 +122,7 @@ export function ImageActionDialog({
         (e) => {
           if (!live) return
           setEst(null)
+          setEstFor(key)
           setProblem(errorMessage(e))
         }
       )
@@ -128,7 +135,7 @@ export function ImageActionDialog({
   }, [base, count, note, kind, asset.id, sessionId, copies])
 
   const run = async (): Promise<void> => {
-    if (!base) return
+    if (!base || !current) return
     setBusy(true)
     try {
       await api.runImageAction(sessionId, base, action, extra)
@@ -217,7 +224,9 @@ export function ImageActionDialog({
             />
           )}
           <div className="flex items-center gap-1.5 text-[12.5px]" data-action-estimate>
-            {!est && !problem ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {(!est && !problem) || (est && !current) ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : null}
             {est && (
               <>
                 <span className="font-medium tabular-nums">≈ {formatCost(est.cost)}</span>
@@ -301,6 +310,7 @@ export function ImageActionDialog({
             disabled={
               busy ||
               !est ||
+              !current ||
               !!problem ||
               needs.length > 0 ||
               !!est.confirm?.blocked ||

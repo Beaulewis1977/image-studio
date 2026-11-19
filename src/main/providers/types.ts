@@ -44,6 +44,8 @@ export interface ContextImage {
   sendId?: string
   /** That file is a copy without location data. */
   locationFree?: boolean
+  /** Never sent as pixels (a copy meant to have no location that has some): a text line only. */
+  withheld?: boolean
 }
 
 export interface ToolCall {

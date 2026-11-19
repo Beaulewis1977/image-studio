@@ -10,12 +10,17 @@
 //  - XMP that holds GPS or place names: the whole XMP block (it can't be
 //    edited safely without an XML library). Said so in `removed`.
 //  - IPTC (JPEG APP13) with place names: the whole block, said so.
+//  - JPEG Extended XMP (XMP continued over several segments) that holds GPS
+//    or place names, or can't be checked (parts missing): all its segments.
 // The pixels are untouched (no re-encoding).
 
 import {
   GPS_IFD_TAG,
   iptcHasPlace,
+  extendedXmp,
+  XMP_EXT_HEADER,
   isExifSegment,
+  isExtendedXmpSegment,
   isXmpSegment,
   jpegSegments,
   sniffType,
@@ -73,8 +78,23 @@ function jpeg(src: Buffer): LocationRemoved {
   const out = Buffer.from(src)
   const removed: string[] = []
   const drop: [number, number][] = []
-  for (const s of jpegSegments(out)) {
-    if (isExifSegment(s)) {
+  const segments = jpegSegments(out)
+  // Extended XMP is checked as a whole (its parts together), then dropped part by part.
+  const badExt = new Set(
+    extendedXmp(segments)
+      .filter((x) => x.text === null || xmpHasLocation(x.text))
+      .map((x) => x.guid)
+  )
+  const xl = XMP_EXT_HEADER.length
+  let extDropped = false
+  for (const s of segments) {
+    if (isExtendedXmpSegment(s)) {
+      const guid = s.data.length >= xl + 32 ? s.data.toString('latin1', xl, xl + 32) : `bad-${s.at}`
+      if (badExt.has(guid)) {
+        drop.push([s.at, s.total])
+        extDropped = true
+      }
+    } else if (isExifSegment(s)) {
       // The segment's TIFF block, in the copy.
       const tiff = out.subarray(s.at + 4 + 6, s.at + s.total)
       if (zeroGps(tiff)) removed.push('GPS location (EXIF)')
@@ -86,6 +106,7 @@ function jpeg(src: Buffer): LocationRemoved {
       removed.push('IPTC data (it held place names)')
     }
   }
+  if (extDropped) removed.push('Extended XMP data (it held location, or couldn’t be checked)')
   if (!drop.length) return { bytes: out, removed }
   const parts: Buffer[] = []
   let o = 0
