@@ -23,8 +23,10 @@ import {
   boundImage,
   estimateChat,
   estimateImage,
-  imageInputTokenBound
+  imageInputTokenBound,
+  openaiPrices
 } from '../src/main/providers/openai/prices'
+import { costOf } from '../src/shared/pricing'
 import {
   chatHarness,
   FAKECO_IMAGE,
@@ -792,7 +794,8 @@ describe('the daily cap works from upper bounds, and blocks what it can’t pric
     })
     const tokens = (l: { unit: string; quantity: number }[], u: string) =>
       l.filter((x) => x.unit === u).reduce((s, x) => s + x.quantity, 0)
-    expect(tokens(bound, 'input_token')).toBeGreaterThan(tokens(est, 'input_token'))
+    // GPT-6.2 Sol charges for cache writes: the bound holds every input token at that rate.
+    expect(tokens(bound, 'cache_write_token')).toBeGreaterThan(tokens(est, 'input_token'))
     // A 1024² image: 32 × 32 patches; an unknown size: the 30,000-patch limit (× the largest multiplier).
     expect(imageInputTokenBound('gpt-5.5', { width: 1024, height: 1024 })).toBe(
       Math.ceil(1024 * 1.2)
@@ -944,5 +947,144 @@ describe('a paid result that’s gone at the provider', () => {
     const notes = reply(await h.messages(s.id)).notices?.join(' ') ?? ''
     expect(notes).toMatch(/no longer available from the provider/)
     expect(notes).not.toMatch(/fetches them again|tries again/)
+  })
+})
+
+// ─── Review of a4dfb30 ───────────────────────────────────────────────────
+
+describe('the cap’s bounds at the highest rate that can apply', () => {
+  it('chat input is held at the cache-write rate where the model charges for writes (1.25x)', () => {
+    const lines = boundChat('gpt-6.2-sol', { bytes: 12_000, items: 1, images: [] })
+    const cost = costOf(lines, { openai: openaiPrices() }, true)
+    const input = cost.lines.find((l) => l.unit === 'cache_write_token')!
+    // 12,016 tokens at $2.50 / 1M (GPT-6.2 Sol's 30-minute write), not $2.00.
+    expect(input.quantity).toBe(12_016)
+    expect(input.usd).toBeCloseTo(0.03004, 9)
+    // A model without cache-write charges keeps the input rate.
+    expect(boundChat('gpt-5.5', { bytes: 10, items: 1, images: [] })[0].unit).toBe('input_token')
+  })
+
+  it('an “auto” size is held at the largest size it can come back as', () => {
+    const o = (size: string) =>
+      ({
+        size,
+        quality: 'high',
+        count: 1,
+        format: 'png',
+        background: 'auto',
+        partialImages: 0,
+        extras: {}
+      }) as never
+    const out = (size: string) =>
+      boundImage('gpt-image-1.5', o(size), 0, [])!.find((l) => l.unit === 'image_output_token')!
+        .quantity
+    expect(out('auto')).toBe(Math.max(out('1024x1024'), out('1536x1024'), out('1024x1536')))
+    expect(out('auto')).toBe(out('1024x1536'))
+  })
+
+  it('with the cap on, OpenAI chat makes images with the app’s own tools (their prompt is known before they’re sent)', async () => {
+    h = await chatHarness('review4-cap-tools', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const names = (responseBodies(h)[0].tools as { type: string; name?: string }[]).map(
+      (t) => t.name ?? t.type
+    )
+    expect(names).toContain('create_image')
+    expect(names).not.toContain('image_generation')
+    expect(tools(a)[0]).toMatchObject({ name: 'create_image', status: 'done' })
+  })
+})
+
+describe('a Retry of a reply that already finished', () => {
+  it('is refused: nothing is sent', async () => {
+    h = await chatHarness('review4-stale-retry')
+    const path = SpendLedger.pathIn(h.dataDir)
+    await mkdir(path, { recursive: true })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    await rm(path, { recursive: true })
+    await h.chat.retry(s.id, a.id)
+    expect(reply(await h.messages(s.id)).status).toBe('done')
+    const sent = imagePosts(h)
+    await expect(h.chat.retry(s.id, a.id)).rejects.toThrow(/finished/)
+    await expect(h.chat.confirmRetry(s.id, a.id, true)).rejects.toThrow(/finished/)
+    expect(imagePosts(h)).toBe(sent)
+  })
+})
+
+describe('a key problem while fetching a paid image again', () => {
+  it('isn’t treated as the image being gone: it stays open and is fetched once the key works', async () => {
+    h = await chatHarness('review4-bad-key')
+    vi.spyOn(h.images, 'save').mockRejectedValueOnce(new Error('disk full'))
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    vi.restoreAllMocks()
+    await h.restart()
+    vi.spyOn(h.registry.get('fakeco')!.image!, 'resume').mockRejectedValueOnce(
+      new ProviderError(
+        { kind: 'invalid_key', status: 401, title: 'The key was rejected', message: 'Bad key.' },
+        'no'
+      )
+    )
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      if (!reply(await h!.messages(s.id)).notices?.some((n) => /couldn’t be fetched/.test(n)))
+        throw new Error('not yet')
+    })
+    expect(h.jobs.get(tool.id)?.state).toBe('running')
+    const notes = reply(await h.messages(s.id)).notices!.join(' ')
+    expect(notes).toMatch(/tries again the next time it starts \(check the key in Settings first\)/)
+    expect(notes).not.toMatch(/no longer available/)
+    vi.restoreAllMocks()
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(images(reply(await h.messages(s.id)))[0]).toMatchObject({ status: 'done' })
+  })
+})
+
+describe('a charge put right after midnight', () => {
+  it('counts on the day the request completed, not the day it’s put right', async () => {
+    h = await chatHarness('review4-midnight')
+    const path = SpendLedger.pathIn(h.dataDir)
+    await mkdir(path, { recursive: true })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    await rm(path, { recursive: true })
+    // It completed yesterday at 11:55 p.m. (as the journal says).
+    const job = h.jobs.forMessage(a.id)[0]
+    const late = new Date()
+    late.setDate(late.getDate() - 1)
+    late.setHours(23, 55, 0, 0)
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({
+        t: 'job',
+        j: { ...h.jobs.get(job.id), settle: { ...h.jobs.get(job.id)!.settle, at: late.getTime() } }
+      }) + '\n'
+    )
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
+    })
+    // Today's cap isn't touched; the row is yesterday's.
+    expect(h.spend.today().spent).toBe(0)
+    const [row] = (await readFile(path, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { at: number; usd: number })
+    expect(row.at).toBe(late.getTime())
+    expect(row.usd).toBeGreaterThan(0)
   })
 })

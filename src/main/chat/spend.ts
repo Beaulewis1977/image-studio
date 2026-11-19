@@ -79,7 +79,9 @@ export class SpendLedger {
     by: Record<string, number>,
     sessionId: string,
     messageId: string,
-    jobId?: string
+    jobId?: string,
+    /** When it completed (a charge put right later still counts on that day). */
+    at?: number
   ): Promise<boolean> {
     if (jobId && this.counted.has(jobId)) return false
     const busy = jobId ? this.inflight.get(jobId) : undefined
@@ -87,8 +89,8 @@ export class SpendLedger {
       await busy.catch(() => undefined)
       return false
     }
-    if (!jobId) return this.addRow(cost, by, sessionId, messageId)
-    const run = this.addRow(cost, by, sessionId, messageId, jobId)
+    if (!jobId) return this.addRow(cost, by, sessionId, messageId, undefined, at)
+    const run = this.addRow(cost, by, sessionId, messageId, jobId, at)
     this.inflight.set(jobId, run)
     try {
       return await run
@@ -102,12 +104,13 @@ export class SpendLedger {
     by: Record<string, number>,
     sessionId: string,
     messageId: string,
-    jobId?: string
+    jobId?: string,
+    when?: number
   ): Promise<boolean> {
     const again = jobId ? this.unsaved.get(jobId) : undefined
     if (again) return this.write(again, jobId)
     if (!(cost.usd > 0)) return true
-    const at = this.now()
+    const at = when ?? this.now()
     const row: SpendRow = {
       at,
       day: localDay(at),

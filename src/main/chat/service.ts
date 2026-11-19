@@ -535,6 +535,11 @@ export class ChatService {
 
   /** The chat model drives its provider's own image tool with this image model. */
   private native(send: SendOptions, chatInfo: ModelInfo | undefined): boolean {
+    // With the daily cap on, images go through the app's own tools: their
+    // prompt is known before each image request is sent, so its cost is
+    // bounded exactly (the built-in tool's prompt, written by the chat model,
+    // has no documented limit).
+    if (this.capOn()) return false
     const tool = chatInfo?.chat?.nativeImageTool
     if (!tool || send.imageModel.provider !== send.chatModel.provider) return false
     return tool.imageModels.some(
@@ -749,6 +754,10 @@ export class ChatService {
     if (!a || a.role !== 'assistant') throw new Error('That reply isn’t in this chat.')
     const user = a.replyTo ? rt.log.get(a.replyTo) : undefined
     if (!user?.send) throw new Error('The message it answered isn’t there any more.')
+    // Only a reply that stopped, failed or was interrupted can be retried: a
+    // late second Retry (after the first finished it) never sends anything.
+    if (a.status !== 'failed' && a.status !== 'interrupted' && a.status !== 'stopped')
+      throw new Error('That reply has finished: there’s nothing to retry.')
     // A request that completed (its settlement is in the journal) but wasn't
     // finished off: it's finished from there, never sent again.
     const settled = this.d.jobs
@@ -913,38 +922,17 @@ export class ChatService {
   }
 
   /**
-   * A chat request's upper bound for the daily cap (input, the built-in image
-   * with every image it could edit, and the output price per token), or null
-   * when the provider gives none.
+   * A chat request's upper bound for the daily cap (its input, and the output
+   * price per token), or null when the provider gives none. Never with the
+   * built-in image tool: with the cap on it isn't used (see native()).
    */
-  private roundBound(
-    send: SendOptions,
-    req: ChatRequest,
-    native: boolean,
-    opts: ImageOptions
-  ): Cost | null {
+  private roundBound(send: SendOptions, req: ChatRequest): Cost | null {
     const size = this.requestBound(req)
     const lines = this.d.registry
       .get(send.chatModel.provider)
       ?.estimate.chatBound?.(send.chatModel.model, size)
     if (!lines) return null
-    let cost = costOf(lines, this.d.registry.prices(), true)
-    if (native) {
-      const max =
-        this.d.registry.model(send.imageModel)?.image?.maxInputImages ?? size.images.length
-      const est = this.imageEstimate(send.imageModel, { ...opts, count: 1 }, 400, 0)
-      cost = addCosts(
-        cost,
-        this.imageBound(
-          send.imageModel,
-          { ...opts, count: 1 },
-          NATIVE_PROMPT_BYTES,
-          size.images.slice(-Math.max(0, max)),
-          { ...est, unknown: true }
-        )
-      )
-    }
-    return cost
+    return costOf(lines, this.d.registry.prices(), true)
   }
 
   /**
@@ -970,9 +958,10 @@ export class ChatService {
     rt: Runtime,
     asstId: string,
     jobId: string,
-    cost: Cost
+    cost: Cost,
+    at?: number
   ): Promise<void> {
-    return this.locked(`charge:${jobId}`, () => this.chargeOnce(sid, rt, asstId, jobId, cost))
+    return this.locked(`charge:${jobId}`, () => this.chargeOnce(sid, rt, asstId, jobId, cost, at))
   }
 
   private async chargeOnce(
@@ -980,11 +969,12 @@ export class ChatService {
     rt: Runtime,
     asstId: string,
     jobId: string,
-    cost: Cost
+    cost: Cost,
+    at?: number
   ): Promise<void> {
     const m = rt.log.get(asstId)
     if (!m || m.costJobs?.includes(jobId)) return
-    if (cost.lines.length) await this.recordCost(sid, asstId, cost, jobId)
+    if (cost.lines.length) await this.recordCost(sid, asstId, cost, jobId, at)
     this.patch(sid, rt, asstId, (x) => ({
       ...x,
       cost: addCosts(x.cost ?? ZERO_COST, cost),
@@ -1011,8 +1001,9 @@ export class ChatService {
     // What it cost goes into the journal first: if counting it or saving the
     // reply fails, the next start finishes both from there (a request with no
     // provider id to ask, like an Images API call, included).
-    await this.d.jobs.settling(jobId, cost, !!o.final, !!o.keepOpen)
-    await this.charge(sid, rt, asstId, jobId, cost)
+    const at = this.now()
+    await this.d.jobs.settling(jobId, cost, !!o.final, !!o.keepOpen, at)
+    await this.charge(sid, rt, asstId, jobId, cost, at)
     if (o.final) this.patch(sid, rt, asstId, finished)
     await rt.log.flush()
     if (o.final && o.live) o.live.finished = true
@@ -1047,7 +1038,8 @@ export class ChatService {
       await this.d.jobs.end(job.id, 'done')
       return
     }
-    await this.charge(sid, rt, a.id, job.id, job.settle.cost)
+    // On the day it completed (not the day it's put right).
+    await this.charge(sid, rt, a.id, job.id, job.settle.cost, job.settle.at)
     if (job.settle.final) {
       if (a.status !== 'done') this.patch(sid, rt, a.id, finished)
     } else if (a.status === 'streaming' || a.status === 'sending')
@@ -1259,11 +1251,12 @@ export class ChatService {
     sid: string,
     messageId: string,
     cost: Cost,
-    jobId?: string
+    jobId?: string,
+    at?: number
   ): Promise<void> {
     const by = byProvider(cost)
     // Already counted (the same request, picked up again): nothing more.
-    if (!(await this.d.spend.add(cost, by, sid, messageId, jobId))) return
+    if (!(await this.d.spend.add(cost, by, sid, messageId, jobId, at))) return
     const s = this.d.db.sessions.get(sid)
     if (!s) return
     const merged: Record<string, number> = { ...(s.costByProvider ?? {}) }
@@ -1493,7 +1486,7 @@ export class ChatService {
         const { block, maxOutputTokens } = this.claimChat(
           asstId,
           this.roundEstimate(send, req, native, opts),
-          this.capOn() ? this.roundBound(send, req, native, opts) : null,
+          this.capOn() ? this.roundBound(send, req) : null,
           chatInfo?.chat?.maxOutputTokens
         )
         req = { ...req, maxOutputTokens }
@@ -2366,33 +2359,25 @@ export class ChatService {
 const RESUMED =
   'The app closed while this reply was under way; it was picked up again (not sent twice).'
 
-/**
- * The built-in image tool's prompt is written by the chat model: the bound
- * allows this many bytes for it (there's no documented limit in the tool).
- */
-const NATIVE_PROMPT_BYTES = 8_000
-
 /** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */
 const MIN_OUTPUT_TOKENS = 1_000
 
 const CAP_CUT =
   'The reply was cut short to stay under your daily cap (raise it in Settings → Billing & budget for longer replies).'
 
-/** A failure that may pass (the network, the provider busy or down): a paid request stays open for it. */
+/**
+ * A paid request stays open unless the provider confirmed its result is gone:
+ * it failed or was cancelled there, it doesn't know the id (404), or it refused
+ * the request itself. Anything else (the network, the key, quota, a busy
+ * provider, a local failure) may pass, and it's tried again at the next start.
+ */
 function transient(err: unknown): boolean {
   if (!(err instanceof ProviderError)) return true
-  // Over at the provider (failed or cancelled there): asking again can't get its result.
   if (err.info.terminal) return false
-  const k = err.info.kind
-  return (
-    !!err.info.retryable ||
-    k === 'network' ||
-    k === 'server' ||
-    k === 'overloaded' ||
-    k === 'rate_limit' ||
-    k === 'timeout'
-  )
+  return !GONE_KINDS.has(err.info.kind)
 }
+
+const GONE_KINDS = new Set(['not_found', 'cancelled', 'bad_request', 'moderation', 'model_retired'])
 
 /** The reply's notices after fetching paid images again failed: tried again later, or gone for good. */
 function fetchAgainNotices(notices: string[] | undefined, err: unknown, keep: boolean): string[] {
@@ -2403,7 +2388,7 @@ function fetchAgainNotices(notices: string[] | undefined, err: unknown, keep: bo
   return [
     ...(keep ? [...rest, UNSAVED] : rest),
     keep
-      ? `The images couldn’t be fetched again (${why}); the app tries again the next time it starts.`
+      ? `The images couldn’t be fetched again (${why}); the app tries again the next time it starts${err instanceof ProviderError && (err.info.kind === 'invalid_key' || err.info.kind === 'permission') ? ' (check the key in Settings first)' : ''}.`
       : `The images couldn’t be fetched again (${why}): they’re no longer available from the provider.`
   ]
 }

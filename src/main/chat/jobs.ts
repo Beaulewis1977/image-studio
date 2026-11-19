@@ -38,7 +38,7 @@ export interface JobRecord {
    * Written (synced) before the cost is counted and the reply saved, so the
    * next start can finish both from here, even with no provider id to ask.
    */
-  settle?: { cost: Cost; final: boolean }
+  settle?: { cost: Cost; final: boolean; at?: number }
   createdAt: number
   updatedAt: number
 }
@@ -139,12 +139,18 @@ export class JobJournal {
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */
-  async settling(id: string, cost: Cost, final: boolean, unsaved = false): Promise<void> {
+  async settling(
+    id: string,
+    cost: Cost,
+    final: boolean,
+    unsaved = false,
+    at = this.now()
+  ): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
     const u: JobRecord = {
       ...j,
-      settle: { cost, final },
+      settle: { cost, final, at },
       ...(unsaved ? { unsaved: true } : {}),
       updatedAt: this.now()
     }

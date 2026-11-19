@@ -257,6 +257,19 @@ export function imageInputTokenBound(model: string, d: ImageDims): number {
   return Math.ceil(patches * (MULTIPLIER[familyOf(model)] ?? MAX_MULTIPLIER))
 }
 
+// Prompt caching is on by default, and for GPT-5.6 and later a cache write
+// (30 minutes, the default lifetime; the app never asks for 12 hours) costs
+// 1.25x the input rate: https://developers.openai.com/api/docs/guides/prompt-caching
+// (checked 2026-11-19). Models with a cache-write price are bounded at it.
+const CACHE_WRITE_MODELS = new Set(CHAT_ROWS.filter((r) => r[4] !== undefined).map((r) => r[0]))
+
+/** The sizes "auto" can come back as (the Images reference's `size` on results). */
+const AUTO_SIZES: [number, number][] = [
+  [1024, 1024],
+  [1536, 1024],
+  [1024, 1536]
+]
+
 /**
  * The most a chat request's input can cost: the tokenizer works on bytes, so
  * a token is at least one UTF-8 byte; plus each item's framing and each
@@ -268,12 +281,9 @@ export function boundChat(model: string, input: RequestSize): UsageLine[] {
     input.bytes +
     ITEM_TOKENS * input.items +
     input.images.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
-  return usage(
-    'chat',
-    { provider: OPENAI_ID, model },
-    { input_token: tokens, output_token: 1 },
-    tokens
-  )
+  // Every input token may be a cache write (at 1.25x) where the model charges for them.
+  const unit = CACHE_WRITE_MODELS.has(familyOf(model)) ? 'cache_write_token' : 'input_token'
+  return usage('chat', { provider: OPENAI_ID, model }, { [unit]: tokens, output_token: 1 }, tokens)
 }
 
 /**
@@ -290,15 +300,12 @@ export function boundImage(
   const ref = { provider: OPENAI_ID, model }
   const qualities = (imageCapabilities(model)?.qualities ?? ['high']).filter((q) => q !== 'auto')
   const quality = !o.quality || o.quality === 'auto' ? (qualities.at(-1) ?? 'high') : o.quality
-  let w = 1536
-  let h = 1024
   const m = /^(\d+)x(\d+)$/.exec(o.size ?? '')
-  if (m) {
-    w = Number(m[1])
-    h = Number(m[2])
-  }
-  const per = imageOutputTokens(model, w, h, quality)
-  if (per === null) return null
+  // "auto": the largest of the sizes it can come back as.
+  const sizes: [number, number][] = m ? [[Number(m[1]), Number(m[2])]] : AUTO_SIZES
+  const each = sizes.map(([w, h]) => imageOutputTokens(model, w, h, quality))
+  if (each.some((t) => t === null)) return null
+  const per = Math.max(...(each as number[]))
   const count = Math.max(1, o.count)
   const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
   return usage('image', ref, {
