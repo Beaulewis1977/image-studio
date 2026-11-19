@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react'
 import type { Message, ReplyImage, ReplyItem, ReplyTool } from '@shared/chat'
+import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
 import { modelLabel, useCatalog } from '@/lib/models'
@@ -280,6 +281,45 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
     return (
       <div className="group flex justify-end" data-message="user" data-message-id={m.id}>
         <div className="max-w-[78%]">
+          {!!m.attachments?.length && (
+            <ul
+              className="mb-1.5 flex flex-wrap justify-end gap-1.5"
+              aria-label="Images sent with this message"
+              data-user-attachments
+            >
+              {m.attachments.map((a) => (
+                <li
+                  key={a.assetId}
+                  className="checkerboard relative size-14 overflow-hidden rounded-lg border border-border"
+                  title={`${a.role === 'edit' ? 'Edited' : 'Reference'}${a.maskId ? ' · with a mask' : a.markupId ? ' · with markup' : ''}${a.changes?.length ? ` · sent as a copy (${a.changes.map((c) => COPY_CHANGE_LABEL[c]).join(', ')})` : ''}`}
+                >
+                  <img
+                    src={`studio-asset://${a.assetId}`}
+                    alt={a.role === 'edit' ? 'The image to edit' : 'A reference image'}
+                    className="size-full object-cover"
+                  />
+                  <span className="absolute top-0.5 left-0.5 rounded bg-background/85 px-1 text-[10px]">
+                    {a.role === 'edit'
+                      ? a.maskId
+                        ? 'Mask'
+                        : a.markupId
+                          ? 'Markup'
+                          : 'Edit'
+                      : 'Ref'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {m.action && (
+            <div className="mb-1 text-right text-2xs text-muted-foreground" data-user-action>
+              {m.action.kind === 'variation'
+                ? 'Variations'
+                : m.action.kind === 'regenerate'
+                  ? 'Regenerate'
+                  : 'Remove background'}
+            </div>
+          )}
           <div
             data-user-text
             className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap"

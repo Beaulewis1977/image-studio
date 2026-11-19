@@ -1,0 +1,141 @@
+// Browser test: the composer's attachment tray over the in-memory stub —
+// attaching shows each image's job (Edit / Ref) and "contains location" (a
+// copy without it goes, by default); Details lists what's sent; HEIC is
+// refused with what to do; an image the model can't take as it is asks
+// before a copy is made, then sends the copy.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+beforeAll(async () => {
+  h = await startApp('edits-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+type Call = { name: string; args: unknown[] }
+const calls = (page: Page, name: string): Promise<Call[]> =>
+  page.evaluate(
+    (n) =>
+      (globalThis as unknown as { stub: { calls: Call[] } }).stub.calls.filter((c) => c.name === n),
+    name
+  )
+const nextAttach = (page: Page, names: string[]): Promise<void> =>
+  page.evaluate((list) => {
+    ;(globalThis as unknown as { stub: { nextAttach: string[] } }).stub.nextAttach = list
+  }, names)
+
+describe('attachment tray', () => {
+  it('shows each image’s job and location, lists what’s sent, and sends the copy without location', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await nextAttach(page, ['Holiday gps.jpg', 'ref.png'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(2)
+      const tray = page.locator('[data-attachment-tray]')
+      expect(await tray.locator('[data-tray-item]').first().textContent()).toContain('Edit')
+      expect(await tray.locator('[data-tray-item]').nth(1).textContent()).toContain('Ref')
+      expect(await page.locator('[data-location-badge]').textContent()).toMatch(
+        /removed before sending/
+      )
+      await page.locator('[data-tray-details-toggle]').click()
+      await expect
+        .poll(() => page.locator('[data-tray-details]').textContent())
+        .toMatch(/Sends a copy: PNG 1024×768.*Metadata sent: EXIF: Camera: PhoneCo/s)
+      await page.getByRole('textbox', { name: 'Message' }).fill('make it night')
+      await page.keyboard.press('Control+Enter')
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const sent = (await calls(page, 'send'))[0].args[2] as {
+        attachments: { assetId: string; role: string; sendAssetId?: string }[]
+      }
+      expect(sent.attachments).toHaveLength(2)
+      expect(sent.attachments[0].role).toBe('edit')
+      expect(sent.attachments[0].sendAssetId).toMatch(/-noloc$/)
+      expect(sent.attachments[1].sendAssetId).toBeUndefined()
+      // The tray is empty after sending; the message shows its images.
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(0)
+      await expect.poll(() => page.locator('[data-user-attachments] li').count()).toBe(2)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('“Send with its location” sends the image as it is (and says so)', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await nextAttach(page, ['gps.jpg'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(1)
+      await page.locator('[data-tray-item]').hover()
+      await page.getByRole('button', { name: /Options for gps/ }).click()
+      await page.getByRole('menuitem', { name: 'Send with its location' }).click()
+      await expect
+        .poll(() => page.locator('[data-location-badge]').textContent())
+        .toMatch(/will be sent/)
+      await page.getByRole('textbox', { name: 'Message' }).fill('x')
+      await page.keyboard.press('Control+Enter')
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const sent = (await calls(page, 'send'))[0].args[2] as {
+        attachments: { sendAssetId?: string }[]
+      }
+      expect(sent.attachments[0].sendAssetId).toBeUndefined()
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('refuses HEIC with what to do instead', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await nextAttach(page, ['IMG_0001.HEIC'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect
+        .poll(() => page.locator('[data-sonner-toast]').textContent())
+        .toMatch(/Save it as JPEG or PNG first/)
+      expect(await page.locator('[data-tray-item]').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('asks before making a copy the model needs, then sends the copy', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await nextAttach(page, ['big.png'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(1)
+      await page.getByRole('textbox', { name: 'Message' }).fill('brighter')
+      await page.keyboard.press('Control+Enter')
+      const dialog = page.getByRole('alertdialog')
+      await expect.poll(() => dialog.textContent()).toMatch(/smaller copy \(3000×2000\)/)
+      // Nothing made or sent before you OK it.
+      expect(await calls(page, 'addImageCopy')).toHaveLength(0)
+      expect(await calls(page, 'send')).toHaveLength(0)
+      await dialog.getByRole('button', { name: 'Make copies and send' }).click()
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const copy = (await calls(page, 'addImageCopy'))[0].args
+      expect(copy[2]).toEqual(['smaller'])
+      const sent = (await calls(page, 'send'))[0].args[2] as {
+        attachments: { sendAssetId?: string; changes?: string[] }[]
+      }
+      expect(sent.attachments[0].sendAssetId).toMatch(/-copy/)
+      expect(sent.attachments[0].changes).toEqual(['smaller'])
+    } finally {
+      await closePage(page)
+    }
+  })
+})
