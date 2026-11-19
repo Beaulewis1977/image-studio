@@ -89,8 +89,8 @@ export type OptionSpec =
       default: string
       /** Only shown (and sent) when another option has one of these values. */
       when?: Record<string, string[]>
-      /** The provider's own chat image tool doesn't take it for this model: hidden in Chat mode there. */
-      notInChatTool?: boolean
+      /** Why it can't be used with this model ("not confirmed in the docs"): shown, never sent. */
+      unavailable?: string
     }
   | {
       id: string
@@ -102,6 +102,8 @@ export type OptionSpec =
       step?: number
       default: number
       when?: Record<string, string[]>
+      /** Why it can't be used with this model ("not confirmed in the docs"): shown, never sent. */
+      unavailable?: string
     }
   | {
       id: string
@@ -110,6 +112,8 @@ export type OptionSpec =
       help?: string
       default: boolean
       when?: Record<string, string[]>
+      /** Why it can't be used with this model ("not confirmed in the docs"): shown, never sent. */
+      unavailable?: string
     }
 
 /** Custom `WIDTHxHEIGHT` sizes a model accepts. */
@@ -156,6 +160,8 @@ export interface ImageCaps {
   singleImageFormats?: string[]
   /** Formats that may need preview access. */
   previewFormats?: string[]
+  /** Formats the docs don't confirm for this model (shown as unavailable, never sent). */
+  unconfirmedFormats?: string[]
   /** The model's own extra options (e.g. compression, moderation). */
   extras: OptionSpec[]
   /** Some of these details aren't confirmed by the provider's docs. */
@@ -276,6 +282,8 @@ export interface ErrorInfo {
   param?: string
   /** The request is over at the provider (it failed or was cancelled there): asking again for its result can't work. */
   terminal?: boolean
+  /** The model refused one of the options it was sent (`option`: its id, `label`: its name). */
+  optionRefused?: { model: string; option: string; label: string }
   /** The chat model refused this reasoning effort; `next` is the nearest one it allows. */
   effortRefused?: { model: string; effort: string; next: string }
 }

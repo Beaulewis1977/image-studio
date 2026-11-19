@@ -81,7 +81,9 @@ function ToolCard({
           {item.status === 'refused' && 'Not done'}
           {item.status === 'cancelled' && 'Stopped'}
           {item.status === 'failed' && 'Failed'}
-          {item.estimate && item.status !== 'waiting' && ` · ≈ ${formatCost(item.estimate)}`}
+          {item.charged === 'no'
+            ? ' · Not charged ($0)'
+            : item.estimate && item.status !== 'waiting' && ` · ≈ ${formatCost(item.estimate)}`}
         </span>
       </div>
       {item.prompt && (
@@ -175,6 +177,13 @@ function Reply({ m }: { m: Message }) {
           {m.status === 'sending' ? 'Sending…' : 'Thinking…'}
         </div>
       )}
+      {!streaming && !m.text.trim() && (m.status === 'done' || m.status === 'stopped') && (
+        <div className="text-[13px] text-muted-foreground" data-empty-reply>
+          {m.status === 'stopped'
+            ? 'Stopped before the chat model wrote a reply.'
+            : 'The chat model didn’t write any text.'}
+        </div>
+      )}
       {streaming && m.text && (
         <span
           className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-foreground/40 align-middle"
@@ -233,6 +242,11 @@ function Status({ m }: { m: Message }) {
         <div className="font-medium text-destructive">{m.error?.title ?? 'The reply failed'}</div>
         {m.error?.message && (
           <div className="mt-0.5 text-2xs text-muted-foreground">{m.error.message}</div>
+        )}
+        {m.charged === 'no' && (
+          <div className="mt-0.5 text-2xs text-muted-foreground" data-not-charged>
+            Not charged.
+          </div>
         )}
         {m.error?.moderation?.categories?.length ? (
           <div className="mt-0.5 text-2xs text-muted-foreground">

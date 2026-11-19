@@ -1902,9 +1902,17 @@ export class ChatService {
         this.patchItem(sid, rt, asstId, call.id, (i) => ({
           ...(i as ReplyTool),
           status: live.abort.signal.aborted ? 'cancelled' : 'failed',
-          error: info2
+          error: info2,
+          // Refused before any work: not charged (and nothing stays held).
+          ...(err instanceof ProviderError && err.charged === 'no'
+            ? { charged: 'no' as const }
+            : {})
         }))
         if (live.abort.signal.aborted) throw err
+        // The model refused an option: the reply ends here with the reason and
+        // Retry (which sends it without that option). The chat model isn't told,
+        // so it doesn't call the tool again with the same options.
+        if (info2.optionRefused) throw err
         return { item: answer(`Failed: ${info2.title}. ${info2.message}`), cost: ZERO_COST }
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).

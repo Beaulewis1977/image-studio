@@ -211,11 +211,14 @@ async function main(): Promise<void> {
   await fallback.load()
   const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
   await efforts.load()
+  const optionMemory = new EffortMemory(join(dataDir, 'openai-options.json'), [dataDir])
+  await optionMemory.load()
   const openai = new OpenAIProvider({
     client: () => client,
     models,
     fallback,
     efforts,
+    options: optionMemory,
     hasKey: () => secrets.has('api')
   })
   const providers: Provider[] = [openai]
@@ -334,6 +337,14 @@ async function main(): Promise<void> {
             'OpenAI refused this effort for the model, so the Chat picker doesn’t offer it and uses the nearest allowed one. It’s offered again after the next check.',
           checkedAt: e.refusedAt,
           nextCheck: e.nextCheck
+        })),
+        ...openai.optionStatus().map((o) => ({
+          provider: openai.info.id,
+          title: `${o.model}: option “${o.effort}”`,
+          detail:
+            'OpenAI refused this image option for the model, so the app doesn’t send it (it shows as unavailable). It’s sent again after the next check.',
+          checkedAt: o.refusedAt,
+          nextCheck: o.nextCheck
         }))
       ],
       dates
@@ -383,6 +394,7 @@ async function main(): Promise<void> {
         models.flush(),
         fallback.flush(),
         efforts.flush(),
+        optionMemory.flush(),
         db.flush(),
         trash.flush()
       ]).catch(() => undefined)

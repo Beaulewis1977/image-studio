@@ -28,8 +28,10 @@ function extrasFor(c: ImageCapabilities): OptionSpec[] {
       help: 'How much the model plans the image (it overrides the reasoning effort for the image).',
       choices: c.complexity.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
       default: c.complexity.includes('high') ? 'high' : c.complexity[c.complexity.length - 1],
-      // The chat image tool takes it only where the docs confirm the model has it (2.6).
-      ...(c.unconfirmed?.includes('complexity') ? { notInChatTool: true } : {})
+      // Sent only where the docs confirm the model has it (2.6).
+      ...(c.unconfirmed?.includes('complexity')
+        ? { unavailable: 'Not confirmed in the docs for this model' }
+        : {})
     })
   out.push({
     id: 'moderation',
@@ -86,6 +88,7 @@ export function imageCaps(c: ImageCapabilities): ImageCaps {
     alphaFormats: ['png', 'webp'],
     singleImageFormats: ['svg'],
     previewFormats: c.previewFormats,
+    ...(c.unconfirmedFormats?.length ? { unconfirmedFormats: c.unconfirmedFormats } : {}),
     extras: extrasFor(c),
     ...(c.unconfirmed?.length ? { unconfirmed: c.unconfirmed } : {})
   }

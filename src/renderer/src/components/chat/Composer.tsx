@@ -103,12 +103,6 @@ export function Composer({
   const imageLabel = imageInfo?.label ?? opts.imageModel.model
   // The effort as the chat model allows it now: one OpenAI refused (remembered
   // for the model) shows, and is sent, as the nearest allowed value.
-  // Chat mode with the chat provider's own image tool (some options don't go there).
-  const chatCaps = modelInfo(catalog, opts.chatModel)?.chat
-  const nativeTool =
-    opts.mode !== 'direct' &&
-    opts.chatModel.provider === opts.imageModel.provider &&
-    !!chatCaps?.nativeImageTool?.imageModels.includes(opts.imageModel.model)
   const effort = coerceEffort(opts.reasoningEffort, modelInfo(catalog, opts.chatModel)?.chat).value
 
   const change = (patch: Partial<SendOptions>): void => {
@@ -292,16 +286,7 @@ export function Composer({
             )}
             <ExtrasControls
               values={opts.image}
-              caps={
-                nativeTool
-                  ? {
-                      ...imageCaps,
-                      extras: imageCaps.extras.filter(
-                        (x) => !('notInChatTool' in x && x.notInChatTool)
-                      )
-                    }
-                  : imageCaps
-              }
+              caps={imageCaps}
               onChange={(id, v) =>
                 change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
               }

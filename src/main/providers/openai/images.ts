@@ -11,6 +11,7 @@
 // still have been charged: the message says so, and Retry asks first).
 // Every result is base64 (GPT Image models never return URLs).
 
+import { complexityConfirmed } from './capabilities'
 import { usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
 import { parseSse } from '../../net/sse'
@@ -71,7 +72,9 @@ export async function requestBody(
   if (o.background) body.background = o.background
   const ex = o.extras
   if (typeof ex.moderation === 'string') body.moderation = ex.moderation
-  if (typeof ex.complexity === 'string') body.complexity = ex.complexity
+  // Only where the docs confirm the model has it (2.6).
+  if (typeof ex.complexity === 'string' && complexityConfirmed(req.model, ex.complexity))
+    body.complexity = ex.complexity
   if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
     body.output_compression = ex.compression
   const streams = o.partialImages > 0 && o.format !== 'gif' && o.format !== 'svg'

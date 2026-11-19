@@ -92,6 +92,35 @@ export class EffortMemory {
   }
 }
 
+/** The same memory, for image options a model refused (openai-options.json). */
+export { EffortMemory as RefusalMemory }
+
+/** The app's image options by the API field they're sent as. */
+const OPTION_FIELDS: Record<string, string> = {
+  complexity: 'complexity',
+  moderation: 'moderation',
+  output_compression: 'compression',
+  input_fidelity: 'inputFidelity'
+}
+
+/**
+ * Which of the options sent the API refused (HTTP 400 naming the field, as
+ * `param` or in the message: "Complexity 'high' is not supported for this
+ * image model."), or null.
+ */
+export function refusedOption(
+  info: { kind: string; status?: number; param?: string; message?: string },
+  sent: Record<string, unknown> | undefined
+): string | null {
+  if (!sent || (info.kind !== 'bad_request' && info.status !== 400)) return null
+  const param = (info.param ?? '').replace(/^tools\[\d+\]\./, '')
+  if (OPTION_FIELDS[param] && OPTION_FIELDS[param] in sent) return OPTION_FIELDS[param]
+  const msg = (info.message ?? '').toLowerCase()
+  for (const [field, id] of Object.entries(OPTION_FIELDS))
+    if (id in sent && (msg.includes(field) || msg.includes(field.replace('_', ' ')))) return id
+  return null
+}
+
 /** Does this refusal look like "the model doesn't accept that reasoning effort"? */
 export function isEffortRefusal(
   info: { kind: string; status?: number; param?: string; message?: string },

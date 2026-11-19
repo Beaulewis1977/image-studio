@@ -26,7 +26,7 @@
 //   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
 //   (GPT-6.2 drops reasoning items when earlier history or the model changes).
 
-import { imageCapabilities } from './capabilities'
+import { complexityConfirmed } from './capabilities'
 import { createHash } from 'node:crypto'
 import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
@@ -123,12 +123,6 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
 }
 
 /** The image_generation tool's config from the image options (no `n`: one image per call). */
-/** The image model has this complexity level, confirmed in the docs. */
-function complexityConfirmed(model: string, level: string): boolean {
-  const c = imageCapabilities(model)
-  return !!c?.complexity?.includes(level as never) && !c.unconfirmed?.includes('complexity')
-}
-
 export function imageToolConfig(model: string, o: ImageOptions): Json {
   const t: Json = { type: 'image_generation', model }
   if (o.size) t.size = o.size

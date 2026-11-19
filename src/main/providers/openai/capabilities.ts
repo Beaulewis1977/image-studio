@@ -68,8 +68,10 @@ export interface ImageCapabilities {
   previewFormats?: ImageFormat[]
   /** Formats only for new images (no edits). */
   generateOnlyFormats?: ImageFormat[]
-  /** Details the docs don't confirm for this model. */
+  /** Details the docs don't confirm for this model (never sent: shown as unavailable). */
   unconfirmed?: string[]
+  /** Formats the docs don't confirm for this model: not offered (shown as unavailable). */
+  unconfirmedFormats?: ImageFormat[]
   /**
    * Usable in the Responses API image tool. 'unconfirmed': the docs disagree,
    * so the app tries it and falls back when refused.
@@ -116,6 +118,27 @@ const OLD_GEN: Omit<ImageCapabilities, 'family' | 'label' | 'blurb'> = {
   inTool: true
 }
 
+/**
+ * The image guide names only GPT-Image 2.6 for GIF, SVG and complexity
+ * (2026-11-18): on 2.5 they're never sent (shown as "not confirmed in the docs").
+ */
+const NOT_CONFIRMED_ON_25: Pick<
+  ImageCapabilities,
+  'formats' | 'previewFormats' | 'generateOnlyFormats' | 'unconfirmed' | 'unconfirmedFormats'
+> = {
+  formats: ['png', 'webp', 'jpeg'],
+  previewFormats: [],
+  generateOnlyFormats: [],
+  unconfirmed: ['GIF output', 'SVG output', 'complexity'],
+  unconfirmedFormats: ['gif', 'svg']
+}
+
+/** This model has this complexity level, confirmed in the docs (only then is it sent). */
+export function complexityConfirmed(model: string, level: string): boolean {
+  const c = imageCapabilities(model)
+  return !!c?.complexity?.includes(level as never) && !c.unconfirmed?.includes('complexity')
+}
+
 /** Image model families, most preferred first. A dated snapshot (`…-2026-09-08`) belongs to its family. */
 export const IMAGE_FAMILIES: ImageCapabilities[] = [
   {
@@ -139,7 +162,7 @@ export const IMAGE_FAMILIES: ImageCapabilities[] = [
     family: 'gpt-image-2.5-sunburst',
     label: 'GPT-Image 2.5 Sunburst',
     blurb: 'Previous generation, detailed',
-    unconfirmed: ['GIF output', 'SVG output', 'complexity']
+    ...NOT_CONFIRMED_ON_25
   },
   {
     ...NEW_GEN,
@@ -147,7 +170,7 @@ export const IMAGE_FAMILIES: ImageCapabilities[] = [
     family: 'gpt-image-2.5-flare',
     label: 'GPT-Image 2.5 Flare',
     blurb: 'Previous generation, fast',
-    unconfirmed: ['GIF output', 'SVG output', 'complexity']
+    ...NOT_CONFIRMED_ON_25
   },
   {
     ...OLD_GEN,

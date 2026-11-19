@@ -120,11 +120,14 @@ export async function chatHarness(
     await fallback.load()
     const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
     await efforts.load()
+    const optionMemory = new EffortMemory(join(dataDir, 'openai-options.json'), [dataDir])
+    await optionMemory.load()
     const openai = new OpenAIProvider({
       client: () => client,
       models,
       fallback,
       efforts,
+      options: optionMemory,
       hasKey: () => true
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })

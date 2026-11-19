@@ -25,6 +25,7 @@
 //  short_images  an Images stream ends normally after the first image (of several asked for)
 //  cut_images    an Images stream sends the first image, then an error event
 //  effort_refuse a reasoning effort other than low / medium / high gets a 400 (param reasoning.effort)
+//  option_refuse `complexity` gets a 400 on any image model (it always does on GPT-Image 2.5)
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
@@ -394,6 +395,23 @@ export async function handleResponses(
       )
       return true
     }
+    if (
+      tool &&
+      tool.complexity !== undefined &&
+      (scenario === 'option_refuse' || /^gpt-image-2\.5/.test(String(tool.model ?? '')))
+    ) {
+      json(
+        res,
+        400,
+        apiErr(
+          `Complexity '${String(tool.complexity)}' is not supported for this image model.`,
+          'invalid_request_error',
+          'invalid_value',
+          'tools[0].complexity'
+        )
+      )
+      return true
+    }
     if (scenario === 'tool_refuse' && tool && /^gpt-image-2\.6/.test(String(tool.model ?? ''))) {
       json(
         res,
@@ -485,6 +503,22 @@ export async function handleImages(
         'invalid_request_error',
         'missing_required_parameter',
         'images'
+      )
+    )
+    return true
+  }
+  if (
+    b.complexity !== undefined &&
+    (scenario === 'option_refuse' || /^gpt-image-2\.5/.test(String(b.model ?? '')))
+  ) {
+    json(
+      res,
+      400,
+      apiErr(
+        `Complexity '${String(b.complexity)}' is not supported for this image model.`,
+        'invalid_request_error',
+        'invalid_value',
+        'complexity'
       )
     )
     return true

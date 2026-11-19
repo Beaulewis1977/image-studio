@@ -158,6 +158,66 @@ describe('chat screen', () => {
     }
   })
 
+  it('a reply with no text says why, and a refused tool call shows “Not charged” (not its estimate)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      // The real-data case: the tool call was refused, then the reply was stopped with no text.
+      await page.evaluate(() => {
+        const now = Date.now()
+        const stub = (globalThis as unknown as { stub: { chats: Record<string, unknown[]> } }).stub
+        stub.chats['s-4'] = [
+          {
+            id: 'u-x',
+            sessionId: 's-4',
+            role: 'user',
+            createdAt: now - 2,
+            updatedAt: now - 2,
+            status: 'done',
+            text: 'make an image of a red bicycle'
+          },
+          {
+            id: 'a-x',
+            sessionId: 's-4',
+            role: 'assistant',
+            createdAt: now - 1,
+            updatedAt: now - 1,
+            status: 'stopped',
+            text: '',
+            replyTo: 'u-x',
+            items: [
+              {
+                type: 'tool',
+                key: 'call-1',
+                at: 0,
+                name: 'create_image',
+                status: 'failed',
+                charged: 'no',
+                estimate: { lines: [], usd: 0.0472, unknown: false },
+                error: {
+                  kind: 'bad_request',
+                  title: 'Option not accepted',
+                  message: 'GPT-Image 2.5 Sunburst doesn’t accept Complexity.'
+                }
+              }
+            ]
+          }
+        ]
+      })
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await expect
+        .poll(() => page.locator('[data-empty-reply]').textContent())
+        .toMatch(/Stopped before the chat model wrote a reply/)
+      const card = page.locator('[data-tool-card="failed"]')
+      expect(await card.textContent()).toMatch(/Not charged \(\$0\)/)
+      expect(await card.textContent()).not.toMatch(/≈ \$/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('an interrupted reply keeps its text and offers Retry, which warns it may charge again', async ({
     skip
   }) => {

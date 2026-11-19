@@ -189,7 +189,18 @@ export function coerceImageOptions(
   }
   if (out.partialImages > caps.maxPartialImages) out.partialImages = caps.maxPartialImages
   if (out.partialImages < 0) out.partialImages = 0
-  for (const spec of caps.extras) {
+  // Extras this model doesn't take (or can't use: not confirmed in the docs,
+  // refused by the provider) are dropped, and said so.
+  const usable = new Map(caps.extras.filter((x) => !x.unavailable).map((x) => [x.id, x]))
+  for (const [id, before] of Object.entries(out.extras)) {
+    if (usable.has(id)) continue
+    delete out.extras[id]
+    const spec = caps.extras.find((x) => x.id === id)
+    changes.push(
+      `${spec?.label ?? id.charAt(0).toUpperCase() + id.slice(1)}: not used with ${label}${spec?.unavailable ? ` (${spec.unavailable.toLowerCase()})` : ''} (was ${optionLabel(String(before))})`
+    )
+  }
+  for (const spec of usable.values()) {
     const before = out.extras[spec.id]
     const after = coerceExtra(spec, before)
     if (before !== undefined && before !== after)
@@ -206,7 +217,8 @@ export function appliedExtras(
 ): Record<string, OptionValue> {
   const out: Record<string, OptionValue> = {}
   for (const spec of caps.extras)
-    if (extraApplies(spec, values)) out[spec.id] = coerceExtra(spec, values.extras[spec.id])
+    if (!spec.unavailable && extraApplies(spec, values))
+      out[spec.id] = coerceExtra(spec, values.extras[spec.id])
   return out
 }
 

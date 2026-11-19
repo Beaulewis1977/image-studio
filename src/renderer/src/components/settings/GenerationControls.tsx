@@ -245,11 +245,13 @@ export function FormatControl({
         value: f,
         label: optionLabel(f),
         disabled: !caps.formats.includes(f),
-        title: !caps.formats.includes(f)
-          ? `${label} doesn’t make ${optionLabel(f)} files`
-          : caps.previewFormats?.includes(f)
-            ? `${optionLabel(f)} may need preview access on your account`
-            : undefined
+        title: caps.unconfirmedFormats?.includes(f)
+          ? `${optionLabel(f)} on ${label}: not confirmed in the docs`
+          : !caps.formats.includes(f)
+            ? `${label} doesn’t make ${optionLabel(f)} files`
+            : caps.previewFormats?.includes(f)
+              ? `${optionLabel(f)} may need preview access on your account`
+              : undefined
       }))}
     />
   )
@@ -394,15 +396,21 @@ export function ExtrasControls({
   return (
     <>
       {caps.extras
-        .filter((s) => extraApplies(s, values))
+        .filter((s) => s.unavailable || extraApplies(s, values))
         .map((s) =>
           row(
             s,
-            <ExtraControl
-              spec={s}
-              value={values.extras[s.id]}
-              onChange={(v) => onChange(s.id, v)}
-            />
+            s.unavailable ? (
+              <span className="text-2xs text-muted-foreground" data-option-unavailable={s.id}>
+                Unavailable: {s.unavailable.charAt(0).toLowerCase() + s.unavailable.slice(1)}
+              </span>
+            ) : (
+              <ExtraControl
+                spec={s}
+                value={values.extras[s.id]}
+                onChange={(v) => onChange(s.id, v)}
+              />
+            )
           )
         )}
     </>

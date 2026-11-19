@@ -280,7 +280,10 @@ describe('coercing options to a model (any provider)', () => {
   it('moves quality down to the best the model has', () => {
     const r = coerceImageOptions({ ...gen, quality: 'max' }, caps('gpt-image-2'))
     expect(r.value.quality).toBe('high')
-    expect(r.changes).toEqual(['Quality: Max → High'])
+    expect(r.changes[0]).toBe('Quality: Max → High')
+    // GPT-Image 2 has no complexity setting: the default one is dropped, and said so.
+    expect(r.changes).toContain('Complexity: not used with This model (was High)')
+    expect(r.value.extras.complexity).toBeUndefined()
   })
   it('drops a size the model can’t make', () => {
     expect(coerceImageOptions({ ...gen, size: '1536x864' }, caps('gpt-image-1.5')).value.size).toBe(
