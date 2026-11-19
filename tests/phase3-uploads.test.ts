@@ -371,3 +371,26 @@ describe('lineage', () => {
     expect(loop.count).toBe(2)
   })
 })
+
+describe('fixtures mode samples', () => {
+  it('every image the sample chats show or attach exists, and the edit family has lineage', async () => {
+    const { sampleData } = await import('../src/main/fixtures')
+    const { lineageTree } = await import('../src/main/edits/lineage')
+    const data = sampleData({ root: 'R', dataDir: 'R/appdata', libraryDir: 'R/library' }, 0)
+    const ids = new Set(data.assets.map((a) => a.id))
+    for (const list of Object.values(data.messages))
+      for (const m of list) {
+        for (const a of m.attachments ?? [])
+          for (const id of [a.assetId, a.sendAssetId, a.maskId].filter(Boolean))
+            expect(ids.has(id!), id).toBe(true)
+        for (const it of m.items ?? [])
+          if (it.type === 'image' && it.assetId) expect(ids.has(it.assetId), it.assetId).toBe(true)
+      }
+    const t = lineageTree(data.assets, 'a-6')!
+    expect(t.path).toEqual(['a-u1', 'a-5', 'a-6'])
+    expect(t.count).toBe(4)
+    // Uploads and layers live in the app's data folder, never the library.
+    for (const a of data.assets.filter((x) => x.source && x.source !== 'generated'))
+      expect(a.path.split('\\').join('/').startsWith('R/appdata')).toBe(true)
+  })
+})

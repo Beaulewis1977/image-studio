@@ -252,7 +252,7 @@ export function AttachmentTray({
       <div className="mt-1.5 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
         <span data-tray-count>
           {items.length}
-          {max > 0 ? ` / ${max}` : ''} image{items.length === 1 ? '' : 's'}
+          {max > 0 ? ` of ${max}` : ''} image{items.length === 1 && !max ? '' : 's'}
         </span>
         {items.some((i) => i.facts?.location) && (
           <Badge

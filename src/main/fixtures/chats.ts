@@ -7,6 +7,7 @@ import type { Cost, ModelRef } from '@shared/providers/types'
 
 const HOUR = 3_600_000
 const MIN = 60_000
+const DAY = 24 * HOUR
 
 const sol: ModelRef = { provider: 'openai', model: 'gpt-6.2-sol' }
 const sunburst: ModelRef = { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
@@ -83,6 +84,40 @@ export function sampleChats(now: number): Record<string, Message[]> {
         cost: cost(1_100, 140, 1_756)
       }),
       msg('m-7', 's-4', 4 * HOUR, { role: 'user', status: 'queued', queueOrder: 1, text: 'Now the same scene from above, the lantern a tiny dot of light', send })
+    ],
+    's-6': [
+      msg('m-10', 's-6', 3 * DAY - 45 * MIN, {
+        role: 'user',
+        text: 'Replace the kitchen table with natural linen, soft morning light',
+        send: { ...send, mode: 'direct' },
+        attachments: [
+          { assetId: 'a-u1', role: 'edit', sendAssetId: 'a-u1c', changes: ['no-location'], maskId: 'a-m1' }
+        ]
+      }),
+      msg('m-11', 's-6', 3 * DAY - 40 * MIN, {
+        role: 'assistant',
+        replyTo: 'm-10',
+        text: '',
+        items: [{ type: 'image', key: 'direct#0', at: 0, status: 'done', assetId: 'a-5', model: sunburst, prompt: 'Replace the kitchen table with natural linen, soft morning light' }],
+        cost: cost(0, 0, 1_756)
+      }),
+      msg('m-12', 's-6', 3 * DAY - 25 * MIN, {
+        role: 'user',
+        text: 'Make a variation of this image. Keep its subject, style and composition, and vary the details.',
+        send: { ...send, mode: 'direct', image: { ...send.image, count: 2 } },
+        attachments: [{ assetId: 'a-5', role: 'edit' }],
+        action: { kind: 'variation', sourceId: 'a-5' }
+      }),
+      msg('m-13', 's-6', 3 * DAY - 20 * MIN, {
+        role: 'assistant',
+        replyTo: 'm-12',
+        text: '',
+        items: [
+          { type: 'image', key: 'direct#0', at: 0, status: 'done', assetId: 'a-6', model: sunburst },
+          { type: 'image', key: 'direct#1', at: 0, status: 'done', assetId: 'a-8', model: sunburst }
+        ],
+        cost: cost(0, 0, 3_512)
+      })
     ],
     's-8': [
       msg('m-8', 's-8', 41 * MIN, { role: 'user', text: 'A cozy reading nook by a rainy window, warm lamp light', send }),

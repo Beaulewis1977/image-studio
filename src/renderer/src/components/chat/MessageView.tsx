@@ -178,13 +178,17 @@ function Reply({ m }: { m: Message }) {
           {m.status === 'sending' ? 'Sending…' : 'Thinking…'}
         </div>
       )}
-      {!streaming && !m.text.trim() && (m.status === 'done' || m.status === 'stopped') && (
-        <div className="text-[13px] text-muted-foreground" data-empty-reply>
-          {m.status === 'stopped'
-            ? 'Stopped before the chat model wrote a reply.'
-            : 'The chat model didn’t write any text.'}
-        </div>
-      )}
+      {!streaming &&
+        !m.text.trim() &&
+        // A reply that made images (a Direct one, say) needs no note.
+        !(m.items ?? []).some((i) => i.type === 'image') &&
+        (m.status === 'done' || m.status === 'stopped') && (
+          <div className="text-[13px] text-muted-foreground" data-empty-reply>
+            {m.status === 'stopped'
+              ? 'Stopped before the chat model wrote a reply.'
+              : 'The chat model didn’t write any text.'}
+          </div>
+        )}
       {streaming && m.text && (
         <span
           className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-foreground/40 align-middle"
