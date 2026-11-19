@@ -73,7 +73,8 @@ export const SECTIONS: SectionDef[] = [
     subsections: [
       { id: 'generation-model', title: 'Image model' },
       { id: 'generation-output', title: 'Output' },
-      { id: 'generation-mode', title: 'Mode & streaming' }
+      { id: 'generation-mode', title: 'Mode & streaming' },
+      { id: 'generation-edits', title: 'Edits & references' }
     ],
     keywords: ['image', 'defaults', 'options']
   },
@@ -345,6 +346,35 @@ export const SETTINGS: SettingDef[] = [
       'Partial images appear as the image renders. Each preview adds a little to the cost.',
     keywords: ['stream', 'partial images', 'preview', 'progress'],
     keys: ['generation.stream', 'generation.partialImages']
+  },
+  {
+    id: 'edits.location',
+    section: 'generation',
+    sub: 'generation-edits',
+    label: 'Remove location before sending',
+    description:
+      'When an image you attach has GPS or place data, a copy without it is sent. Your file is never changed.',
+    keywords: ['gps', 'exif', 'metadata', 'privacy', 'location', 'attach', 'upload', 'photo'],
+    keys: ['edits.removeLocation']
+  },
+  {
+    id: 'edits.reference-size',
+    section: 'generation',
+    sub: 'generation-edits',
+    label: 'Send references at most 2048 px',
+    description:
+      'Offers a smaller copy of larger references, to save on input tokens. Off by default: images are only made smaller when they’re over the model’s limits.',
+    keywords: ['resize', 'downscale', 'reference', 'attach', 'size', 'input tokens', 'cost'],
+    keys: ['edits.maxReferenceEdge']
+  },
+  {
+    id: 'edits.variations',
+    section: 'generation',
+    sub: 'generation-edits',
+    label: 'Variations',
+    description: 'How many variations “Variations…” makes by default (each is billed).',
+    keywords: ['variation', 'alternatives', 'count'],
+    keys: ['edits.variationCount']
   },
 
   // Chat model

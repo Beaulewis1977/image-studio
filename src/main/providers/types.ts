@@ -40,6 +40,12 @@ export interface ContextImage {
   nativeId?: { provider: ProviderId; id: string }
   /** The prompt it was made with (revised, when the model rewrote it). */
   prompt?: string
+  /** The file that goes for it (a copy without location…), resolved once. */
+  sendId?: string
+  /** That file is a copy without location data. */
+  locationFree?: boolean
+  /** Never sent as pixels (a copy meant to have no location that has some): a text line only. */
+  withheld?: boolean
 }
 
 export interface ToolCall {
@@ -119,6 +125,8 @@ export interface ChatRequest {
   reasoningEffort?: string
   /** The app's own tools (mix and match: the image or video model is another provider's). */
   tools: ToolDef[]
+  /** Make the model call this one of the app's tools (a masked edit goes through edit_image). */
+  toolChoice?: string
   /** The provider's own image tool, with the image model you chose (same provider only). */
   nativeImage?: { model: string; options: ImageOptions }
   /** The note from the last turn of this branch, if any (the provider checks it still applies). */
@@ -158,6 +166,8 @@ export type ChatEvent =
       quality?: string
       background?: string
       nativeId?: string
+      /** The provider's tool said whether it made a new image or edited one. */
+      action?: 'generate' | 'edit'
     }
   | { type: 'image-failed'; key: string; error: ErrorInfo }
   /** Something you should know ("GPT-Image 2.6 isn't available in chat yet; used 2.5 Sunburst"). */
@@ -196,9 +206,12 @@ export interface ImageRequest {
   model: string
   prompt: string
   options: ImageOptions
-  /** Images to edit, or reference images (only as many as the model takes). */
+  /** Images to edit, or reference images (only as many as the model takes). The first is the one edited. */
   inputs: ContextImage[]
+  /** A mask on the first input (transparent where it may change). Only where the model's caps say `mask`. */
   mask?: ContextImage
+  /** A markup layer on the first input. Only where the caps say `markup`; never with a mask. */
+  markup?: ContextImage
 }
 
 export interface ImageContext extends OpContext {
@@ -283,11 +296,12 @@ export interface Estimator {
     promptBytes: number,
     inputs: ImageDims[]
   ): UsageLine[] | null
+  /** `inputs`: the input images that go (their sizes, when known), or how many. */
   image?(
     model: string,
     options: ImageOptions,
     promptChars: number,
-    inputs: number
+    inputs: number | ImageDims[]
   ): UsageLine[] | null
   video?(model: string, options: VideoOptions): UsageLine[] | null
 }

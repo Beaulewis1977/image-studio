@@ -25,6 +25,8 @@ import { ToolFallback } from '../src/main/providers/openai/tool-fallback'
 import { EffortMemory } from '../src/main/providers/openai/effort-memory'
 import { ProviderRegistry } from '../src/main/providers/registry'
 import { Database } from '../src/main/services/db'
+import { UploadStore } from '../src/main/edits/uploads'
+import { InputTokenMemory } from '../src/main/edits/input-memory'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
 import {
   FakecoProvider,
@@ -45,6 +47,8 @@ export interface ChatHarness {
   key: { value: string }
   db: Database
   images: ImageStore
+  uploads: UploadStore
+  inputMemory: InputTokenMemory
   jobs: JobJournal
   spend: SpendLedger
   chat: ChatService
@@ -140,6 +144,9 @@ export async function chatHarness(
       library: () => settings.library,
       db
     })
+    const uploads = new UploadStore({ dataDir, db })
+    const inputMemory = new InputTokenMemory(join(dataDir, 'input-tokens.json'), [dataDir])
+    await inputMemory.load()
     const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
     await jobs.load()
     const spend = new SpendLedger(SpendLedger.pathIn(dataDir), roots)
@@ -153,9 +160,23 @@ export async function chatHarness(
       images,
       jobs,
       spend,
-      grants
+      grants,
+      inputMemory,
+      uploads
     })
-    Object.assign(h, { db, images, jobs, spend, chat, registry, fallback, efforts, openai })
+    Object.assign(h, {
+      db,
+      images,
+      uploads,
+      inputMemory,
+      jobs,
+      spend,
+      chat,
+      registry,
+      fallback,
+      efforts,
+      openai
+    })
   }
   await build()
   h.restart = async () => {

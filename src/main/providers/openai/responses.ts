@@ -26,7 +26,7 @@
 //   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
 //   (GPT-6.2 drops reasoning items when earlier history or the model changes).
 
-import { complexityConfirmed } from './capabilities'
+import { complexityConfirmed, fidelityConfirmed } from './capabilities'
 import { createHash } from 'node:crypto'
 import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
@@ -81,16 +81,32 @@ function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
 
 /** The app's copy of a conversation → Responses input items. */
 export async function toInput(items: ContextItem[]): Promise<Json[]> {
-  // Only the newest few images are sent as pixels.
+  // Only the newest few images are sent as pixels, and always the ones you
+  // attached to the message being answered.
+  // Chosen by occurrence (each one loads the file that went that time: a copy
+  // without location, say), never by image id: today's attachment can't pull
+  // an earlier occurrence of the same photo into the request.
   const all = items.flatMap((i) => i.images)
-  const pixels = new Set(all.slice(-REBUILD_IMAGES).map((i) => i.assetId))
+  const pixels = new Set<ContextImage>(all.slice(-REBUILD_IMAGES))
+  const lastUser = [...items].reverse().find((i) => i.role === 'user')
+  const current = new Set(lastUser?.images ?? [])
+  for (const img of current) pixels.add(img)
+  // A photo you've sent as a copy without location: its earlier occurrences
+  // (the original, sent before) go as a text line only, never as pixels. The
+  // message being answered is never changed: it goes as you attached it (an
+  // original you chose to send with its location stays in).
+  const clean = new Set(all.filter((i) => i.locationFree).map((i) => i.assetId))
+  for (const img of [...pixels])
+    if (!current.has(img) && clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
+  // A copy that should have had no location but has some: never as pixels.
+  for (const img of [...pixels]) if (img.withheld) pixels.delete(img)
   const out: Json[] = []
   for (const it of items) {
     if (it.role === 'user') {
       const content: Json[] = [{ type: 'input_text', text: it.text || ' ' }]
       for (const img of it.images)
         content.push(
-          pixels.has(img.assetId)
+          pixels.has(img)
             ? await inputImage(img)
             : { type: 'input_text', text: imageLine(img, 'the user') }
         )
@@ -109,7 +125,7 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
         const content: Json[] = []
         for (const img of it.images) {
           content.push({ type: 'input_text', text: imageLine(img, 'you') })
-          if (pixels.has(img.assetId)) content.push(await inputImage(img))
+          if (pixels.has(img)) content.push(await inputImage(img))
         }
         out.push({ role: 'user', content })
       }
@@ -141,7 +157,8 @@ export function imageToolConfig(model: string, o: ImageOptions): Json {
     t.complexity = ex.complexity
   if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
     t.output_compression = ex.compression
-  if (typeof ex.inputFidelity === 'string') t.input_fidelity = ex.inputFidelity
+  if (typeof ex.inputFidelity === 'string' && fidelityConfirmed(model, ex.inputFidelity))
+    t.input_fidelity = ex.inputFidelity
   return t
 }
 
@@ -190,7 +207,15 @@ export async function buildBody(
     stream,
     store: req.resumable,
     ...(req.resumable ? { background: true } : {}),
-    ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
+    ...(tools.length
+      ? {
+          tools,
+          tool_choice:
+            req.toolChoice && req.tools.some((t) => t.name === req.toolChoice)
+              ? { type: 'function', name: req.toolChoice }
+              : 'auto'
+        }
+      : {}),
     // The estimate (and the spending gate) covers one image per reply: the
     // built-in image tool may run once (max_tool_calls caps built-in tool
     // calls). The app's own tools are gated one call at a time instead.
@@ -316,6 +341,8 @@ function itemDone(t: Turn, item: Json): void {
       ...(typeof item.size === 'string' ? { size: item.size } : {}),
       ...(typeof item.quality === 'string' ? { quality: item.quality } : {}),
       ...(typeof item.background === 'string' ? { background: item.background } : {}),
+      // "generate" or "edit": the Responses reference lists `action` on the call.
+      ...(item.action === 'edit' || item.action === 'generate' ? { action: item.action } : {}),
       nativeId: id
     })
   } else if (item.type === 'function_call') {

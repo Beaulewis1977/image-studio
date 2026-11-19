@@ -30,7 +30,27 @@ const sendOptions = z.object({
   stream: z.boolean()
 })
 
-const draft = sendOptions.extend({ text: z.string().max(100_000), steer: z.boolean().optional() })
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
+const attachment = z.object({
+  assetId: id,
+  role: z.enum(['edit', 'reference']),
+  sendAssetId: id.optional(),
+  changes: z
+    .array(z.enum(['no-location', 'png', 'smaller']))
+    .max(3)
+    .optional(),
+  maskId: id.optional(),
+  markupId: id.optional()
+})
+
+const draft = sendOptions.extend({
+  text: z.string().max(100_000),
+  steer: z.boolean().optional(),
+  attachments: z.array(attachment).max(32).optional(),
+  action: z
+    .object({ kind: z.enum(['variation', 'regenerate', 'background']), sourceId: id })
+    .optional()
+})
 
 export function checkDraft(v: unknown): Draft {
   const r = draft.safeParse(v)

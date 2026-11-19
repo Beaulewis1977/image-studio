@@ -7,6 +7,9 @@ import {
   CHAT_FAMILIES,
   DEFAULT_MAX_OUTPUT_TOKENS,
   IMAGE_FAMILIES,
+  INPUT_TYPES,
+  MARKUP_MAX_PIXELS,
+  MAX_INPUT_BYTES,
   STANDARD_SIZES,
   type ChatCapabilities,
   type ImageCapabilities
@@ -61,6 +64,7 @@ function extrasFor(c: ImageCapabilities): OptionSpec[] {
       kind: 'choice',
       label: 'Input fidelity',
       help: 'For edits: how closely the input image’s details are kept.',
+      // Only sent with an edit (the request has input images).
       choices: c.inputFidelity.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
       default: c.inputFidelity.includes('high') ? 'high' : c.inputFidelity[0]
     })
@@ -72,7 +76,16 @@ export function imageCaps(c: ImageCapabilities): ImageCaps {
     generate: true,
     edit: true,
     mask: c.mask,
+    markup: c.markup,
     maxInputImages: c.maxInputImages,
+    inputs: {
+      types: INPUT_TYPES,
+      maxBytes: MAX_INPUT_BYTES,
+      ...(c.markup ? { markupMaxPixels: MARKUP_MAX_PIXELS } : {}),
+      maskSameFormat: true
+    },
+    // "GIF output does not support … masks" (the edit reference).
+    noMaskFormats: ['gif'],
     maxPartialImages: c.maxPartialImages,
     style: 'sync',
     qualities: c.qualities,

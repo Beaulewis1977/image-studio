@@ -2,6 +2,7 @@
 // session's messages live in their own file (src/main/chat/session-log.ts).
 
 import type { SendOptions } from './chat'
+import type { CopyChange, ImageFacts, Lineage } from './edits'
 import type { Cost, ModelRef } from './providers/types'
 
 export interface Project {
@@ -44,9 +45,17 @@ export interface Session {
   titleEdited?: boolean
 }
 
+/**
+ * generated: made by an image model (in the library folder).
+ * upload: an image you attached (a copy in the app's data folder; your file is only read).
+ * mask, markup: a layer you painted for an edit (in the app's data folder; not a gallery item).
+ * Absent on older records: generated.
+ */
+export type AssetSource = 'generated' | 'upload' | 'mask' | 'markup'
+
 export interface Asset {
   id: string
-  /** The file, inside the library folder. */
+  /** The file: in the library folder (generated), or the app's data folder (uploads, layers). */
   path: string
   name: string
   width?: number
@@ -80,6 +89,25 @@ export interface Asset {
   favorite?: boolean
   tags?: string[]
   createdAt: number
+  source?: AssetSource
+  /** Uploads: the file's name when you attached it (never its folder). */
+  originalName?: string
+  /** Uploads: sha256 of the bytes (the same file attached twice is one copy). */
+  sha256?: string
+  /** Uploads: what the app found in the file. */
+  facts?: ImageFacts
+  /** A copy the app made of another upload (with your OK, or the location setting). */
+  derivedFrom?: { assetId: string; changes: CopyChange[]; removed?: string[] }
+  /** Layers: the image the mask or markup is for. */
+  layerFor?: string
+  /** Layers: how much of it is transparent (0–1). */
+  transparentShare?: number
+  /** How it was made from earlier images (edits, variations…). */
+  lineage?: Lineage
+}
+
+export function assetSource(a: Pick<Asset, 'source'>): AssetSource {
+  return a.source ?? 'generated'
 }
 
 export type EntityKind = 'project' | 'session' | 'image'

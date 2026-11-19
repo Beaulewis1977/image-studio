@@ -1,0 +1,188 @@
+// Images attached to the composer (Phase 3): what the tray holds, how image
+// cards add to it ("Edit", "Use as reference", "Mask edit"), and the copies
+// the window makes when an image can't go as it is (a PNG copy, a smaller
+// copy, and the mask or markup scaled to match). Copies are made only after
+// you OK them, from the app's own copy of the image; your file is never touched.
+
+import { useEffect } from 'react'
+import type { AttachResult } from '@shared/api'
+import type { InputPlan } from '@shared/chat'
+import type { Asset } from '@shared/entities'
+import type { CopyChange, ImageFacts, MessageAttachment } from '@shared/edits'
+import { api } from './api'
+
+export interface TrayItem extends MessageAttachment {
+  /** For the tray: the name you'd recognise ("Holiday photo.jpg", or the image's title). */
+  name: string
+  facts?: ImageFacts
+  /** A copy without location the app made (sent unless you keep the location). */
+  noLocationId?: string
+  /** You chose to send the location data. */
+  keepLocation?: boolean
+}
+
+export const assetUrl = (id: string): string => `studio-asset://${id}`
+
+/** What the app drags when you drag an image card (the composer adds it). */
+export const ASSET_DRAG = 'application/x-studio-asset'
+
+/** A tray item from an attach result (null when it failed). */
+export function fromResult(r: AttachResult, role: 'edit' | 'reference'): TrayItem | null {
+  if (!r.ok) return null
+  return {
+    assetId: r.asset.id,
+    role,
+    name: r.asset.originalName ?? r.asset.name,
+    facts: r.facts,
+    ...(r.noLocation ? { noLocationId: r.noLocation.id, sendAssetId: r.noLocation.id } : {})
+  }
+}
+
+/** A tray item for an image already in the app (from the chat or the gallery). */
+export function fromAsset(a: Asset, role: 'edit' | 'reference'): TrayItem {
+  return { assetId: a.id, role, name: a.name, ...(a.facts ? { facts: a.facts } : {}) }
+}
+
+/** The attachments to send (the tray's extra fields left out), the one being edited first. */
+export function toAttachments(items: TrayItem[]): MessageAttachment[] {
+  const ordered = [
+    ...items.filter((i) => i.role === 'edit'),
+    ...items.filter((i) => i.role !== 'edit')
+  ]
+  return ordered.map((i) => ({
+    assetId: i.assetId,
+    role: i.role,
+    ...(i.sendAssetId ? { sendAssetId: i.sendAssetId } : {}),
+    ...(i.changes?.length ? { changes: i.changes } : {}),
+    ...(i.maskId ? { maskId: i.maskId } : {}),
+    ...(i.markupId ? { markupId: i.markupId } : {})
+  }))
+}
+
+/** One image may be the one edited: making another one "edit" makes the rest references. */
+export function setEditTarget(items: TrayItem[], assetId: string): TrayItem[] {
+  return items.map((i) =>
+    i.assetId === assetId
+      ? { ...i, role: 'edit' as const }
+      : i.role === 'edit'
+        ? { ...i, role: 'reference' as const, maskId: undefined, markupId: undefined }
+        : i
+  )
+}
+
+// ─── The composer's inbox (image cards → the composer) ──────────────────
+
+type Inbox = (item: TrayItem, o?: { openMask?: 'mask' | 'markup' }) => void
+const inboxes = new Map<string, Inbox>()
+const pending = new Map<string, { item: TrayItem; openMask?: 'mask' | 'markup' }[]>()
+
+/** Add an image to a chat's composer (it's held until that composer is shown). */
+export function sendToComposer(
+  sessionId: string,
+  item: TrayItem,
+  o?: { openMask?: 'mask' | 'markup' }
+): void {
+  const box = inboxes.get(sessionId)
+  if (box) box(item, o)
+  else pending.set(sessionId, [...(pending.get(sessionId) ?? []), { item, ...o }])
+}
+
+export function useComposerInbox(sessionId: string | null, fn: Inbox): void {
+  useEffect(() => {
+    const key = sessionId ?? ''
+    inboxes.set(key, fn)
+    for (const p of pending.get(key) ?? [])
+      fn(p.item, p.openMask ? { openMask: p.openMask } : undefined)
+    pending.delete(key)
+    return () => {
+      if (inboxes.get(key) === fn) inboxes.delete(key)
+    }
+  }, [sessionId, fn])
+}
+
+// ─── Copies made in the window ──────────────────────────────────────────
+
+/** Decode an image as it's shown (its EXIF orientation applied). */
+async function decode(bytes: Uint8Array, mime: string): Promise<ImageBitmap> {
+  return createImageBitmap(new Blob([bytes as BlobPart], { type: mime }), {
+    imageOrientation: 'from-image'
+  })
+}
+
+async function encode(
+  src: CanvasImageSource,
+  w: number,
+  h: number,
+  mime: 'image/png' | 'image/jpeg',
+  smooth = true
+): Promise<Uint8Array> {
+  const c = new OffscreenCanvas(w, h)
+  const g = c.getContext('2d')!
+  g.imageSmoothingEnabled = smooth
+  g.imageSmoothingQuality = 'high'
+  g.drawImage(src, 0, 0, w, h)
+  const blob = await c.convertToBlob({ type: mime, quality: 0.92 })
+  return new Uint8Array(await blob.arrayBuffer())
+}
+
+/** What the copy for one plan entry will be, in words (the confirm dialog). */
+export function copyWords(p: InputPlan): string {
+  const parts: string[] = []
+  for (const n of p.needs) {
+    if (n.change === 'png') parts.push('a PNG copy (same pixels)')
+    else parts.push(`a smaller copy (${n.width}×${n.height})`)
+  }
+  return parts.join(' and ')
+}
+
+/**
+ * Make the copies a plan entry needs and save them (checked in the main
+ * process). Returns the tray item pointing at the copy, with its layer
+ * scaled to match when the copy is smaller.
+ */
+export async function makeCopy(item: TrayItem, p: InputPlan, shrink = 1): Promise<TrayItem> {
+  const from = item.sendAssetId ?? item.assetId
+  const bytes = await api.imageBytes(from)
+  const bmp = await decode(bytes, p.send.mime || 'image/png')
+  const smaller = p.needs.find((n) => n.change === 'smaller')
+  const png =
+    p.needs.some((n) => n.change === 'png') ||
+    p.send.mime === 'image/png' ||
+    !!item.maskId ||
+    !!item.markupId
+  const w = smaller?.width ? Math.max(16, Math.floor(smaller.width * shrink)) : bmp.width
+  const h = smaller?.height ? Math.max(16, Math.floor(smaller.height * shrink)) : bmp.height
+  const out = await encode(bmp, w, h, png ? 'image/png' : 'image/jpeg')
+  bmp.close()
+  const changes: CopyChange[] = [
+    ...(png && p.send.mime !== 'image/png' ? (['png'] as const) : []),
+    ...(smaller ? (['smaller'] as const) : []),
+    ...(item.sendAssetId === item.noLocationId && item.noLocationId
+      ? (['no-location'] as const)
+      : [])
+  ]
+  const r = await api.addImageCopy(item.assetId, out, changes.length ? changes : ['png'])
+  if (!r.ok) throw new Error(r.error)
+  const next: TrayItem = {
+    ...item,
+    sendAssetId: r.asset.id,
+    changes: changes.length ? changes : ['png']
+  }
+  // A layer painted at the image's size, scaled to the copy's (hard edges kept).
+  const layerId = item.maskId ?? item.markupId
+  if (layerId && smaller) {
+    const lb = await api.imageBytes(layerId)
+    const lbmp = await decode(lb, 'image/png')
+    const scaled = await encode(lbmp, w, h, 'image/png', false)
+    lbmp.close()
+    const layer = await api.saveLayer(item.maskId ? 'mask' : 'markup', r.asset.id, scaled)
+    if (item.maskId) next.maskId = layer.id
+    else next.markupId = layer.id
+  }
+  return next
+}
+
+/** Read a pasted or dropped image file's bytes (a pasted screenshot has no path). */
+export async function fileBytes(f: File): Promise<Uint8Array> {
+  return new Uint8Array(await f.arrayBuffer())
+}

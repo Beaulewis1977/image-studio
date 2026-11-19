@@ -18,7 +18,7 @@ import type { Asset, Project, Session, TrashItem } from '@shared/entities'
 import { sampleChats } from './chats'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
 import type { KeyBox } from '../services/secrets'
-import { sampleImage } from './png'
+import { encodePng, sampleImage } from './png'
 
 /** The key fixtures mode starts with (the fake server answers "ok" to it). */
 export const FIXTURES_KEY = 'sk-fake-ok-fixtures4b7Q2mZx9Lp'
@@ -145,7 +145,7 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
   const assets: Asset[] = []
   const image = (name: string, sessionId: string, ago: number, i: number, path: string): Asset => {
     const [a, b] = palettes[i % palettes.length]
-    const bytes = sampleImage(96, a, b, i)
+    const bytes = sampleImage(1024, a, b, i)
     files.push([path, bytes])
     return {
       id: `a-${i}`,
@@ -172,6 +172,80 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
   )
   // The green apron was made from the first fox.
   assets[2].parentId = 'a-1'
+  assets[2].lineage = { kind: 'edit', parentId: 'a-1', inputIds: ['a-1'] }
+
+  // Phase 3: a photo you attached (fake location data, sent as a copy
+  // without it), the mask you painted on it, the masked edit, and two
+  // variations of that edit, in "Ceramic mug on linen".
+  const up = join(layout.dataDir, 'uploads')
+  const photoBytes = sampleImage(1024, [120, 96, 80], [230, 220, 205], 7)
+  files.push([join(up, 'a-u1.png'), photoBytes], [join(up, 'a-u1c.png'), photoBytes])
+  const facts = (location: boolean) => ({
+    mime: 'image/png',
+    width: 1024,
+    height: 1024,
+    bytes: photoBytes.length,
+    shownWidth: 1024,
+    shownHeight: 1024,
+    metadata: [
+      { kind: 'EXIF', label: 'Camera: PhoneCo P9' },
+      ...(location ? [{ kind: 'EXIF', label: 'Location (GPS)', location: true }] : [])
+    ],
+    location
+  })
+  const upload: Asset = {
+    id: 'a-u1',
+    path: join(up, 'a-u1.png'),
+    name: 'Mug on the kitchen table',
+    width: 1024,
+    height: 1024,
+    bytes: photoBytes.length,
+    format: 'png',
+    mime: 'image/png',
+    createdAt: now - 3 * DAY - HOUR,
+    source: 'upload',
+    originalName: 'Mug on the kitchen table.png',
+    facts: facts(true)
+  }
+  const copy: Asset = {
+    ...upload,
+    id: 'a-u1c',
+    path: join(up, 'a-u1c.png'),
+    facts: facts(false),
+    derivedFrom: { assetId: 'a-u1', changes: ['no-location'], removed: ['GPS location (EXIF)'] }
+  }
+  const maskBytes = encodePng(1024, 1024, (_x, y) => [0, 0, 0, y > 640 ? 0 : 255])
+  files.push([join(layout.dataDir, 'layers', 'a-m1.png'), maskBytes])
+  const mask: Asset = {
+    id: 'a-m1',
+    path: join(layout.dataDir, 'layers', 'a-m1.png'),
+    name: 'mask for Mug on the kitchen table',
+    width: 1024,
+    height: 1024,
+    bytes: maskBytes.length,
+    format: 'png',
+    mime: 'image/png',
+    createdAt: now - 3 * DAY - 50 * 60_000,
+    source: 'mask',
+    layerFor: 'a-u1',
+    transparentShare: 0.36
+  }
+  const linen = image('Mug on linen', 's-6', 3 * DAY - 40 * 60_000, 5, join(lib, 'Product shots', 'mug on linen_1.png'))
+  linen.parentId = 'a-u1'
+  linen.lineage = {
+    kind: 'mask',
+    parentId: 'a-u1',
+    inputIds: ['a-u1'],
+    sentIds: ['a-u1c'],
+    maskId: 'a-m1'
+  }
+  const v1 = image('Mug on linen, variation', 's-6', 3 * DAY - 20 * 60_000, 6, join(lib, 'Product shots', 'mug on linen_2.png'))
+  const v2 = image('Mug on linen, variation', 's-6', 3 * DAY - 20 * 60_000, 8, join(lib, 'Product shots', 'mug on linen_3.png'))
+  for (const v of [v1, v2]) {
+    v.parentId = linen.id
+    v.lineage = { kind: 'variation', parentId: linen.id, inputIds: [linen.id] }
+  }
+  assets.push(upload, copy, mask, linen, v1, v2)
   const messages = sampleChats(now)
   for (const s of sessions) {
     const list = messages[s.id]

@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react'
 import type { Message, ReplyImage, ReplyItem, ReplyTool } from '@shared/chat'
+import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
 import { modelLabel, useCatalog } from '@/lib/models'
@@ -164,7 +165,7 @@ function Reply({ m }: { m: Message }) {
         ) : b.kind === 'images' ? (
           <div key={i} className="my-2 flex flex-wrap gap-2">
             {b.items.map((it) => (
-              <ImageCard key={it.key} item={it} messageId={m.id} />
+              <ImageCard key={it.key} item={it} messageId={m.id} sessionId={m.sessionId} />
             ))}
           </div>
         ) : (
@@ -177,13 +178,17 @@ function Reply({ m }: { m: Message }) {
           {m.status === 'sending' ? 'Sending…' : 'Thinking…'}
         </div>
       )}
-      {!streaming && !m.text.trim() && (m.status === 'done' || m.status === 'stopped') && (
-        <div className="text-[13px] text-muted-foreground" data-empty-reply>
-          {m.status === 'stopped'
-            ? 'Stopped before the chat model wrote a reply.'
-            : 'The chat model didn’t write any text.'}
-        </div>
-      )}
+      {!streaming &&
+        !m.text.trim() &&
+        // A reply that made images (a Direct one, say) needs no note.
+        !(m.items ?? []).some((i) => i.type === 'image') &&
+        (m.status === 'done' || m.status === 'stopped') && (
+          <div className="text-[13px] text-muted-foreground" data-empty-reply>
+            {m.status === 'stopped'
+              ? 'Stopped before the chat model wrote a reply.'
+              : 'The chat model didn’t write any text.'}
+          </div>
+        )}
       {streaming && m.text && (
         <span
           className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-foreground/40 align-middle"
@@ -280,6 +285,45 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
     return (
       <div className="group flex justify-end" data-message="user" data-message-id={m.id}>
         <div className="max-w-[78%]">
+          {!!m.attachments?.length && (
+            <ul
+              className="mb-1.5 flex flex-wrap justify-end gap-1.5"
+              aria-label="Images sent with this message"
+              data-user-attachments
+            >
+              {m.attachments.map((a) => (
+                <li
+                  key={a.assetId}
+                  className="checkerboard relative size-14 overflow-hidden rounded-lg border border-border"
+                  title={`${a.role === 'edit' ? 'Edited' : 'Reference'}${a.maskId ? ' · with a mask' : a.markupId ? ' · with markup' : ''}${a.changes?.length ? ` · sent as a copy (${a.changes.map((c) => COPY_CHANGE_LABEL[c]).join(', ')})` : ''}`}
+                >
+                  <img
+                    src={`studio-asset://${a.assetId}`}
+                    alt={a.role === 'edit' ? 'The image to edit' : 'A reference image'}
+                    className="size-full object-cover"
+                  />
+                  <span className="absolute top-0.5 left-0.5 rounded bg-background/85 px-1 text-[10px]">
+                    {a.role === 'edit'
+                      ? a.maskId
+                        ? 'Mask'
+                        : a.markupId
+                          ? 'Markup'
+                          : 'Edit'
+                      : 'Ref'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {m.action && (
+            <div className="mb-1 text-right text-2xs text-muted-foreground" data-user-action>
+              {m.action.kind === 'variation'
+                ? 'Variations'
+                : m.action.kind === 'regenerate'
+                  ? 'Regenerate'
+                  : 'Remove background'}
+            </div>
+          )}
           <div
             data-user-text
             className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap"

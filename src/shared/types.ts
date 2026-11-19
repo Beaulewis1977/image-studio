@@ -2,6 +2,7 @@
 // Pure types and constants: no Node, no DOM, no React.
 
 import type { ModelRef, OptionValue } from './providers/types'
+import { DEFAULT_EDIT_SETTINGS, type EditSettings } from './edits'
 
 export type ThemePref = 'light' | 'dark' | 'system'
 
@@ -113,6 +114,8 @@ export interface AppSettings {
   chat: ChatModelSettings
   spending: SpendingSettings
   advanced: AdvancedSettings
+  /** Edits & references (Phase 3): location removal, reference size, variations. */
+  edits: EditSettings
   pickers: PickerSettings
   library: LibrarySettings
   data: DataSettings
@@ -151,6 +154,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   spending: { askAboveUsd: 0.5, dailyCap: { enabled: false, usd: 5 } },
   advanced: { resumableChats: true },
+  edits: { ...DEFAULT_EDIT_SETTINGS },
   pickers: { favorites: [], recent: [] },
   library: {
     folder: null,

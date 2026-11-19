@@ -24,6 +24,32 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
     ]
   },
   {
+    group: 'Chat',
+    items: [
+      [`${MOD}+Enter`, 'Send (queued while a reply works)'],
+      [`${MOD}+V`, 'Paste an image into the message']
+    ]
+  },
+  {
+    group: 'Mask & markup editor',
+    items: [
+      ['B', 'Brush (or pen)'],
+      ['E', 'Eraser'],
+      ['R', 'Rectangle'],
+      ['O', 'Ellipse'],
+      ['[+]', 'Smaller / bigger'],
+      ['I', 'Invert the mask'],
+      ['P', 'Preview what changes'],
+      [`${MOD}+Z`, 'Undo'],
+      [`${MOD}+Shift+Z`, 'Redo'],
+      ['+', 'Zoom in'],
+      ['-', 'Zoom out'],
+      ['0', 'Fit'],
+      ['Space', 'Hold and drag to pan'],
+      ['Enter', 'Add the shape (Alt+Enter erases)']
+    ]
+  },
+  {
     group: 'Mouse',
     items: [
       ['Back button', 'Back'],

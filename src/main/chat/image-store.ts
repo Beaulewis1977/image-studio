@@ -17,6 +17,7 @@ import { lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { Asset } from '@shared/entities'
+import type { Lineage } from '@shared/edits'
 import { renderPattern, uniqueName } from '@shared/naming'
 import type { Cost, ModelRef } from '@shared/providers/types'
 import type { LibrarySettings } from '@shared/types'
@@ -90,6 +91,8 @@ export interface NewImage {
   options?: Record<string, unknown>
   cost?: Cost
   parentId?: string | null
+  /** How it was made from earlier images (edits, variations…). */
+  lineage?: Lineage
 }
 
 export interface ImageStoreDeps {
@@ -144,6 +147,7 @@ export class ImageStore {
       sessionId: img.sessionId,
       messageId: img.messageId,
       parentId: img.parentId ?? null,
+      ...(img.lineage ? { lineage: img.lineage } : {}),
       pending: true,
       createdAt: now
     }

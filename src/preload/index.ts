@@ -68,6 +68,16 @@ const api: StudioApi = {
   markSeen: (sessionId) => invoke('chat:seen', sessionId),
 
   getAsset: (id) => invoke('assets:get', id),
+  attachFiles: () => invoke('attach:pick'),
+  attachBytes: (bytes, name) => invoke('attach:bytes', bytes, name),
+  noLocationCopy: (id) => invoke('attach:noLocation', id),
+  addImageCopy: (id, bytes, changes) => invoke('attach:copy', id, bytes, changes),
+  saveLayer: (kind, id, bytes) => invoke('attach:layer', kind, id, bytes),
+  imageBytes: (id) => invoke('assets:bytes', id),
+  lineage: (id) => invoke('assets:lineage', id),
+  estimateImageAction: (sid, base, action, o) =>
+    invoke('chat:estimateAction', sid, base, action, o),
+  runImageAction: (sid, base, action, o) => invoke('chat:runAction', sid, base, action, o),
   copyImage: (id) => invoke('assets:copy', id),
   showImageInFolder: (id) => invoke('assets:show', id),
   saveImageCopy: (id) => invoke('assets:saveCopy', id),

@@ -48,6 +48,12 @@ export const spendingSchema = z.object({
 
 export const advancedSchema = z.object({ resumableChats: z.boolean() })
 
+export const editsSchema = z.object({
+  removeLocation: z.boolean(),
+  maxReferenceEdge: z.number().int().min(512).max(8192).nullable(),
+  variationCount: z.number().int().min(1).max(10)
+})
+
 const refKeyString = z.string().max(300)
 export const pickersSchema = z.object({
   favorites: z.array(refKeyString).max(100),
@@ -82,6 +88,7 @@ export const settingsSchema = z.object({
   chat: chatSchema,
   spending: spendingSchema,
   advanced: advancedSchema,
+  edits: editsSchema,
   pickers: pickersSchema,
   library: librarySchema,
   data: z.object({ trashRetentionDays: z.number().int().min(0).max(3650) }),

@@ -192,6 +192,18 @@ export function roughTokens(chars: number): number {
 export const ROUGH_IMAGE_INPUT_TOKENS = 1_500
 
 /**
+ * An input image's tokens, for an estimate (labelled so). GPT Image models
+ * have no documented input rule (the vision calculator "does not estimate
+ * their input or output costs", checked 2026-11-19): the vision guide's patch
+ * count (32-pixel patches, times the usual 1.2) is used, or the rough figure
+ * when the size isn't known. The app corrects it from your own edits.
+ */
+export function estimateInputTokens(d: ImageDims): number {
+  if (!d.width || !d.height) return ROUGH_IMAGE_INPUT_TOKENS
+  return Math.ceil(Math.min(30_000, Math.ceil(d.width / 32) * Math.ceil(d.height / 32)) * 1.2)
+}
+
+/**
  * What one image request will use (an estimate): image output tokens per
  * image (plus partial previews), and the prompt's text tokens and any input
  * images. Returns null when the quality isn't known to the calculator.
@@ -200,9 +212,11 @@ export function estimateImage(
   model: string,
   o: ImageOptions,
   promptChars: number,
-  inputs: number
+  inputs: number | ImageDims[]
 ): UsageLine[] | null {
   const ref = { provider: OPENAI_ID, model }
+  const list: ImageDims[] =
+    typeof inputs === 'number' ? Array.from({ length: inputs }, () => ({})) : inputs
   const quality = !o.quality || o.quality === 'auto' ? 'high' : o.quality
   let w = 1536
   let h = 1024
@@ -218,7 +232,7 @@ export function estimateImage(
   return usage('image', ref, {
     image_output_token: (per + partials * 100) * count,
     image_text_input_token: roughTokens(promptChars),
-    image_input_token: inputs * ROUGH_IMAGE_INPUT_TOKENS
+    image_input_token: list.reduce((s, d) => s + estimateInputTokens(d), 0)
   })
 }
 

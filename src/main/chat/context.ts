@@ -4,22 +4,47 @@
 // short handle (img_1, img_2 …) so the chat model can say which one to edit.
 
 import type { Message } from '@shared/chat'
+import type { Asset } from '@shared/entities'
 import type { ContextImage, ContextItem } from '../providers/types'
+import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 
 export interface ImageLoader {
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
   mimeOf(assetId: string): string | undefined
 }
 
-/** Every finished image in the chat, in order, with its handle. */
-export function imageHandles(messages: Message[]): Map<string, string> {
+/** Messages that are in the conversation (queued and waiting ones aren't yet). */
+const inChat = (m: Message): boolean => m.status !== 'queued' && m.status !== 'waiting'
+
+/**
+ * Every image in the chat, in order, with its handle: images you attached
+ * (sent messages only) and finished images in replies. `upTo`: a queued
+ * message being sent counts too.
+ */
+export function imageHandles(messages: Message[], upTo?: string): Map<string, string> {
   const out = new Map<string, string>()
   let n = 0
-  for (const m of messages)
+  for (const m of messages) {
+    if (m.role === 'user' && (inChat(m) || m.id === upTo))
+      for (const a of m.attachments ?? []) if (!out.has(a.assetId)) out.set(a.assetId, `img_${++n}`)
     for (const it of m.items ?? [])
       if (it.type === 'image' && it.status === 'done' && it.assetId && !out.has(it.assetId))
         out.set(it.assetId, `img_${++n}`)
+  }
   return out
+}
+
+/** "[Attached: img_4 (to edit, with a mask), img_5 (reference)]" for the chat model. */
+export function attachmentLine(m: Message, handles: Map<string, string>): string {
+  const parts = (m.attachments ?? []).map((a) => {
+    const h = handles.get(a.assetId) ?? 'img'
+    const what =
+      a.role === 'edit'
+        ? `to edit${a.maskId ? ', with a mask the user painted' : a.markupId ? ', with the user’s markup' : ''}`
+        : 'reference'
+    return `${h} (${what})`
+  })
+  return parts.length ? `[Attached: ${parts.join(', ')}]` : ''
 }
 
 function contextImage(
@@ -52,16 +77,46 @@ function contextImage(
 export function buildContext(
   messages: Message[],
   upTo: string,
-  loader: ImageLoader
+  loader: ImageLoader,
+  get?: (id: string) => Asset | undefined
 ): ContextItem[] {
-  const handles = imageHandles(messages)
+  const handles = imageHandles(messages, upTo)
   const out: ContextItem[] = []
   for (const m of messages) {
     if (m.role === 'user') {
       if (m.status === 'queued' || m.status === 'waiting') {
         if (m.id !== upTo) continue
       }
-      out.push({ key: m.id, role: 'user', text: m.text, images: [] })
+      // Images you attached: named, and sent as the file that goes (a copy
+      // without location, a PNG copy…), never the original when there's a copy.
+      const images: ContextImage[] = (m.attachments ?? []).map((a) => {
+        const sendId = a.sendAssetId ?? a.assetId
+        return {
+          assetId: a.assetId,
+          handle: handles.get(a.assetId) ?? 'img',
+          sendId,
+          // From the asset records and their copy history, not only the saved marker.
+          ...(sentWithoutLocation(a, get) ? { locationFree: true } : {}),
+          // A copy meant to have no location that's been found to have some.
+          ...(get && meantWithoutLocation(a, get) && !sentWithoutLocation(a, get)
+            ? { withheld: true }
+            : {}),
+          mime: loader.mimeOf(sendId) ?? 'image/png',
+          load: async () => {
+            const b = await loader.bytesOf(sendId)
+            if (!b)
+              throw new Error(`Image ${handles.get(a.assetId) ?? ''} isn’t available any more.`)
+            return b.bytes
+          }
+        }
+      })
+      const line = attachmentLine(m, handles)
+      out.push({
+        key: m.id,
+        role: 'user',
+        text: line ? [m.text, line].join('\n\n') : m.text,
+        images
+      })
     } else {
       const images: ContextImage[] = []
       for (const it of m.items ?? [])
@@ -100,9 +155,10 @@ export function buildContext(
 /** Find an image by its handle (img_3) or asset id. */
 export function resolveImage(
   messages: Message[],
-  ref: string
+  ref: string,
+  upTo?: string
 ): { assetId: string; handle: string } | null {
-  const handles = imageHandles(messages)
+  const handles = imageHandles(messages, upTo)
   for (const [assetId, handle] of handles)
     if (handle === ref.trim() || assetId === ref.trim()) return { assetId, handle }
   return null
@@ -116,6 +172,7 @@ export function contextSize(messages: Message[]): { chars: number; images: numbe
     if (m.status === 'queued' || m.status === 'waiting') continue
     chars += m.text.length
     images += (m.items ?? []).filter((i) => i.type === 'image' && i.status === 'done').length
+    images += m.attachments?.length ?? 0
   }
   return { chars, images: Math.min(images, 3) }
 }

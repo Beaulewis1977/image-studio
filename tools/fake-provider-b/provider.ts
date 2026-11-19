@@ -72,6 +72,27 @@ export const FAKECO_MODELS: ModelInfo[] = [
     priceHint: '2 credits / megapixel'
   },
   {
+    ref: { provider: FAKECO_ID, model: 'fakeco-inpaint' },
+    label: 'Fakeco Inpaint',
+    blurb: 'Test image model: masked edits, up to 2 images',
+    known: true,
+    image: {
+      generate: true,
+      edit: true,
+      mask: true,
+      maxInputImages: 2,
+      maxPartialImages: 0,
+      style: 'job',
+      qualities: [],
+      sizes: { presets: ['1:1'] },
+      formats: ['png'],
+      backgrounds: ['auto'],
+      maxCount: 2,
+      extras: []
+    },
+    priceHint: '$0.01 / image'
+  },
+  {
     ref: { provider: FAKECO_ID, model: 'fakeco-image-lite' },
     label: 'Fakeco Image Lite',
     blurb: 'Test image model: new images only (no edits)',
@@ -120,6 +141,7 @@ export function fakecoPrices(): PriceTable {
       { model: 'fakeco-chat-1', unit: 'output_token', usd: 1, per: 1_000_000 },
       { model: 'fakeco-image-pro', unit: 'megapixel', credits: 2, per: 1 },
       { model: 'fakeco-image-lite', unit: 'image', usd: 0.004, per: 1 },
+      { model: 'fakeco-inpaint', unit: 'image', usd: 0.01, per: 1 },
       { model: 'fakeco-video-1', unit: 'second', usd: 0.1, per: 1 }
     ]
   }
@@ -298,7 +320,8 @@ export class FakecoProvider implements Provider {
           model: req.model,
           system: req.instructions,
           messages: await this.messages(req.context),
-          tools: req.tools.map((t) => ({ name: t.name, schema: t.parameters }))
+          tools: req.tools.map((t) => ({ name: t.name, schema: t.parameters })),
+          ...(req.toolChoice ? { force: req.toolChoice } : {})
         },
         ctx.signal
       )
@@ -394,7 +417,10 @@ export class FakecoProvider implements Provider {
         model: req.model,
         prompt: req.prompt,
         count: 'count' in req.options ? req.options.count : 1,
-        refs
+        refs,
+        ...('mask' in req && req.mask
+          ? { mask: Buffer.from(await req.mask.load()).toString('base64') }
+          : {})
       },
       ctx.signal
     )

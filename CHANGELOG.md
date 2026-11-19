@@ -3,6 +3,80 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 0.3.0: Edits & references (Phase 3)
+
+### New
+
+- **Attach images.** Use the paperclip, paste (`Ctrl+V`) or drop images onto the
+  composer, or drag an image from the chat. Each one is copied into the app's
+  data folder: your file is only ever read, never moved, changed or deleted.
+  PNG, JPEG, WebP and GIF are taken; HEIC/HEIF is refused with "save it as JPEG
+  or PNG first".
+- **The tray shows exactly what's sent.** For each image:
+  - its job: the one to edit, or a reference (switch, reorder, remove);
+  - its mask or markup;
+  - "contains location", with a copy without it sent by default
+    (Settings → Edits & references → Remove location before sending);
+  - Details: the file that goes (type, size, bytes), what a copy left out, and
+    the other metadata it carries;
+  - problems with the selected model (too many images, no mask support…).
+    When a model can't take an image as it is (too big, GIF, a mask on a JPEG), the
+    app asks before it makes a PNG or smaller copy ("Make copies and send").
+- **Mask editor.** Paint where the image may change: brush, eraser, size slider
+  and `[` `]`, rectangles and ellipses you can place with the keyboard alone,
+  invert, clear, undo / redo, zoom and pan, and a preview of exactly what
+  changes. Masks follow OpenAI's rules (a PNG with transparency, the image's own
+  size, on the image being edited).
+- **Markup.** Draw on an image (coloured pens) to show what to change, on
+  GPT-Image 2.5 and 2.6 through the Image API. Never together with a mask.
+- **Image card actions.** Edit, Mask edit, Mark up, Variations, Regenerate,
+  Remove background, Use as reference, and Versions.
+  - **Variations** make new versions with the image as input (OpenAI retired
+    its variations endpoint and recommends edits). 2 by default (up to 10).
+  - **Regenerate** repeats the same request: an edit repeats the same edit, with
+    the same images, mask and prompt; a new image repeats its prompt.
+  - **Remove background** is an AI edit to a transparent PNG.
+  - Each shows its estimate (with the image going in) before it's sent, and goes
+    through the spending gate and the daily cap like any other message.
+- **Versions (lineage).** Every edit records the image it came from. A small
+  tree (keyboard: ↑ ↓ → ← Home End Enter) shows the whole family, from the
+  original or your photo to every edit, variation and regeneration; the
+  full-size viewer shows it too.
+- **Edits in every mode.**
+  - Direct mode sends your images, mask or markup to OpenAI's edit endpoint.
+  - In Chat mode the images you attach are named (img_N) for the chat model and
+    sent with your message. A masked or marked-up edit goes through the app's
+    own edit tool, so the mask goes with the image you painted it on.
+  - Mix and match: another provider's chat model edits with your image model,
+    using the copies you attached (without location); a mask goes only to a
+    model that takes one.
+- **Input images cost money too.** The estimate counts them from their size
+  (and later from what your own edits actually used), the cost lines show them
+  separately, and the daily cap's bound counts every input and the mask.
+- Transparent images show on a checkerboard.
+- The shortcuts sheet (`?`) lists the chat and mask editor shortcuts.
+
+### Fixed
+
+- `input_fidelity` was offered on chatgpt-image-latest, which OpenAI's docs don't
+  list for it. It's now sent only where the docs list it (gpt-image-1.5,
+  gpt-image-1-mini); those models, with chatgpt-image-latest, show "Retires
+  Dec 1, 2026" in the Create picker.
+
+### Checked against OpenAI's docs (2026-11-19)
+
+- Edits take up to 16 images, each as a data URL of at most 20,971,520
+  characters (about 15 MB of file).
+- A mask must have an alpha channel and the image's size and format, applies
+  to the first image, is "entirely prompt-based", and can't be used with GIF
+  output.
+- Markup is an Image API feature for GPT-Image 2.5 / 2.6 (at most 16,777,216
+  pixels; never with a mask).
+- Transparent backgrounds need PNG or WebP output.
+- The variations endpoint is retired.
+- GPT Image input images are billed at $8 per million image tokens; the docs give
+  no formula for how many tokens an input image uses.
+
 ## 0.2.0: Chat sessions & image generation (Phase 2)
 
 ### New

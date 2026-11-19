@@ -22,6 +22,24 @@
 //    tool-fallback.ts), re-checking at most weekly.
 //  - GIF, SVG and complexity on 2.5: the guide names only 2.6 for them.
 //  - SVG on edits: the guide says generations only; the edit reference lists it.
+// Edits, masks, markup and inputs re-checked on 2026-11-19 (Phase 3):
+//  - /v1/images/edits takes up to 16 images; each `image_url` (a base64 data
+//    URL) is at most 20,971,520 characters, so about 15 MB of file.
+//  - A mask: "same format and size" as the image, with an alpha channel, on
+//    the first image; "entirely prompt-based"; not with GIF output. The docs'
+//    example mask is transparent exactly where the image changes.
+//  - Markup (a transparent PNG annotation layer): Image API only, first image
+//    and layer at most 16,777,216 pixels, never with a mask. The guide names
+//    2.5 and 2.6; the reference says "Supports GPT Image 2.5".
+//  - input_fidelity: only gpt-image-1.5 (high, low) and gpt-image-1-mini (low);
+//    omitted for gpt-image-2; not stated for 2.5, 2.6 or chatgpt-image-latest,
+//    so it's never sent to them.
+//  - Transparent backgrounds: the reference names 2.5 (and gpt-image-2 in
+//    preview); the guide's output section, which covers Sunburst and Flare,
+//    includes them. Offered on 2.6 too: a refusal is remembered and Retry
+//    sends it without.
+//  - Input file types for edits aren't stated; the vision guide lists PNG,
+//    JPEG, WebP and non-animated GIF for model inputs. GIF goes as a PNG copy.
 // Update it when OpenAI adds or changes models.
 
 import type { ImageBackground, ImageFormat, ImageQuality, ReasoningEffort } from '@shared/types'
@@ -30,15 +48,25 @@ import type { CustomSizeRules } from '@shared/providers/types'
 export type { CustomSizeRules }
 export type ImageComplexity = 'low' | 'medium' | 'high'
 
-export const CAPABILITIES_CHECKED = '2026-11-18'
+export const CAPABILITIES_CHECKED = '2026-11-19'
 export const CAPABILITIES_SOURCES = [
   'https://developers.openai.com/api/docs/models/all',
   'https://developers.openai.com/api/docs/guides/image-generation',
   'https://developers.openai.com/api/docs/guides/tools-image-generation',
+  'https://developers.openai.com/api/docs/guides/images-vision',
+  'https://developers.openai.com/api/reference/resources/images/methods/edit',
+  'https://developers.openai.com/api/reference/resources/images/methods/create_variation',
   'https://developers.openai.com/api/docs/guides/reasoning',
   'https://developers.openai.com/api/docs/guides/latest-model',
   'https://developers.openai.com/api/docs/deprecations'
 ]
+
+/** The longest file one input image may be: a base64 data URL of at most 20,971,520 characters. */
+export const MAX_INPUT_BYTES = Math.floor((20_971_520 - 64) / 4) * 3
+/** The most pixels the first image and a markup layer may have. */
+export const MARKUP_MAX_PIXELS = 16_777_216
+/** Input types the app sends as they are (GIF goes as a PNG copy: edits don't list it). */
+export const INPUT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 
 /** The sizes every GPT Image model takes. */
 export const STANDARD_SIZES = ['1024x1024', '1536x1024', '1024x1536'] as const
@@ -56,7 +84,7 @@ export interface ImageCapabilities {
   /** Transparent backgrounds are a preview feature on this model. */
   transparentPreview?: boolean
   complexity?: ImageComplexity[]
-  /** input_fidelity values; absent: the parameter must be omitted. */
+  /** input_fidelity values (only where the docs list them); absent: the parameter is never sent. */
   inputFidelity?: ('low' | 'high')[]
   maxCount: number
   maxPartialImages: number
@@ -139,6 +167,11 @@ export function complexityConfirmed(model: string, level: string): boolean {
   return !!c?.complexity?.includes(level as never) && !c.unconfirmed?.includes('complexity')
 }
 
+/** This model takes this input_fidelity value, per the docs (only then is it sent). */
+export function fidelityConfirmed(model: string, value: string): boolean {
+  return !!imageCapabilities(model)?.inputFidelity?.includes(value as never)
+}
+
 /** Image model families, most preferred first. A dated snapshot (`…-2026-09-08`) belongs to its family. */
 export const IMAGE_FAMILIES: ImageCapabilities[] = [
   {
@@ -193,7 +226,8 @@ export const IMAGE_FAMILIES: ImageCapabilities[] = [
     family: 'chatgpt-image-latest',
     label: 'chatgpt-image-latest',
     blurb: 'Deprecated',
-    inputFidelity: ['low', 'high'],
+    // The docs list input_fidelity only for gpt-image-1.5 and gpt-image-1-mini
+    // (checked 2026-11-19): never sent here.
     shutdownDate: '2026-12-01'
   },
   {

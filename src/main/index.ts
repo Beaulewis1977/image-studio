@@ -10,6 +10,8 @@ import type { AppInfo, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
 import { ChatService } from './chat/service'
 import { ImageStore } from './chat/image-store'
+import { UploadStore } from './edits/uploads'
+import { InputTokenMemory } from './edits/input-memory'
 import { JobJournal } from './chat/jobs'
 import { SpendLedger } from './chat/spend'
 import { log, setLogDir } from './core/logger'
@@ -240,6 +242,9 @@ async function main(): Promise<void> {
     library: () => settings.value.library,
     db
   })
+  const uploads = new UploadStore({ dataDir, db })
+  const inputMemory = new InputTokenMemory(join(dataDir, 'input-tokens.json'), [dataDir])
+  await inputMemory.load()
   const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
   await jobs.load()
   const spend = new SpendLedger(SpendLedger.pathIn(dataDir), roots)
@@ -253,7 +258,9 @@ async function main(): Promise<void> {
     images,
     jobs,
     spend,
-    grants
+    grants,
+    inputMemory,
+    uploads
   })
   const trash = new TrashService({
     path: join(dataDir, 'trash.json'),
@@ -352,6 +359,7 @@ async function main(): Promise<void> {
     registry,
     chat,
     db,
+    uploads,
     trash,
     window: () => mainWindow,
     applyTheme
@@ -394,6 +402,7 @@ async function main(): Promise<void> {
         models.flush(),
         fallback.flush(),
         efforts.flush(),
+        inputMemory.flush(),
         optionMemory.flush(),
         db.flush(),
         trash.flush()

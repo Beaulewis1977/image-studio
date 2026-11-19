@@ -3,21 +3,44 @@
 // for the image model (drawn from its capability map), Chat / Direct mode, the estimated cost next to Send, and
 // Send (Ctrl+Enter) / Stop. While a reply is under way you can keep sending:
 // messages wait in the queue under the composer.
+//
+// Images: attach (the paperclip), paste or drop them, or add them from an
+// image card. They're copied into the app's data folder (your files are only
+// read) and shown in the tray, which says exactly how each will be sent. A
+// copy the model needs (a PNG copy, a smaller copy) is made only after you OK
+// it when you send.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   ArrowUp,
   ChevronDown,
   Loader2,
+  Paperclip,
   SlidersHorizontal,
   Square,
   TriangleAlert
 } from 'lucide-react'
-import type { Draft, Estimate, SendOptions } from '@shared/chat'
+import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
+import type { AttachResult } from '@shared/api'
+import {
+  ASSET_DRAG,
+  copyWords,
+  fileBytes,
+  fromAsset,
+  fromResult,
+  makeCopy,
+  setEditTarget,
+  toAttachments,
+  useComposerInbox,
+  type TrayItem
+} from '@/lib/attachments'
+import { ConfirmDialog } from '../ConfirmDialog'
+import { AttachmentTray, type TrayActions } from './AttachmentTray'
+import { MaskEditor } from '../edit/MaskEditor'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
 import { cn, MOD } from '@/lib/utils'
 import { formatCost } from '@/lib/cost'
@@ -58,6 +81,8 @@ function OptionRow({ label, children }: { label: string; children: React.ReactNo
  * chats unmounts the composer, and coming back brings your draft back.
  */
 const drafts = new Map<string, string>()
+/** Attached images per chat, kept the same way. */
+const trays = new Map<string, TrayItem[]>()
 
 export function Composer({
   sessionId,
@@ -82,7 +107,66 @@ export function Composer({
   const [opts, setOpts] = useState<SendOptions | null>(null)
   const [estimate, setEstimate] = useState<Estimate | null>(null)
   const [sending, setSending] = useState(false)
+  const [items, setItemsState] = useState<TrayItem[]>(() => trays.get(draftKey) ?? [])
+  const itemsRef = useRef(items)
+  const setItems = useCallback(
+    (fn: (cur: TrayItem[]) => TrayItem[]): void => {
+      const next = fn(itemsRef.current)
+      itemsRef.current = next
+      setItemsState(next)
+      if (next.length) trays.set(draftKey, next)
+      else trays.delete(draftKey)
+    },
+    [draftKey]
+  )
+  const [copies, setCopies] = useState<null | {
+    how: 'queue' | 'steer' | 'stop'
+    keys: string[]
+    lines: string[]
+  }>(null)
+  const sendingRef = useRef(false)
+  const [dragging, setDragging] = useState(false)
+  /** The image whose mask or markup you're painting. */
+  const [painting, setPainting] = useState<null | { assetId: string; kind: 'mask' | 'markup' }>(
+    null
+  )
   const ref = useRef<HTMLTextAreaElement>(null)
+
+  /** Add an image (from a file, a paste, or an image card); the first one is the one to edit. */
+  const addItem = useCallback(
+    (it: TrayItem): void =>
+      setItems((cur) => {
+        if (cur.some((x) => x.assetId === it.assetId))
+          return it.role === 'edit' ? setEditTarget(cur, it.assetId) : cur
+        const next = [...cur, it]
+        return it.role === 'edit' ? setEditTarget(next, it.assetId) : next
+      }),
+    [setItems]
+  )
+  const addResults = useCallback(
+    (rs: AttachResult[]): void => {
+      for (const r of rs) {
+        if (!r.ok) {
+          toast.error(`${r.name} wasn’t attached`, { description: r.error })
+          continue
+        }
+        const hasEdit = itemsRef.current.some((x) => x.role === 'edit')
+        const it = fromResult(r, hasEdit ? 'reference' : 'edit')
+        if (it) addItem(it)
+      }
+    },
+    [addItem]
+  )
+  useComposerInbox(
+    sessionId,
+    useCallback(
+      (it: TrayItem, o?: { openMask?: 'mask' | 'markup' }) => {
+        addItem(it)
+        if (o?.openMask) setPainting({ assetId: it.assetId, kind: o.openMask })
+      },
+      [addItem]
+    )
+  )
 
   useEffect(() => {
     let live = true
@@ -102,13 +186,19 @@ export function Composer({
   useEffect(() => {
     if (!opts) return
     const t = window.setTimeout(() => {
-      api.estimate(sessionId, { ...opts, text: text || ' ' }).then(
-        (e) => setEstimate(e),
-        () => undefined
-      )
+      api
+        .estimate(sessionId, {
+          ...opts,
+          text: text || ' ',
+          ...(items.length ? { attachments: toAttachments(items) } : {})
+        })
+        .then(
+          (e) => setEstimate(e),
+          () => undefined
+        )
     }, 300)
     return () => window.clearTimeout(t)
-  }, [opts, text, sessionId])
+  }, [opts, text, sessionId, items])
 
   if (!opts) return <div className="h-[120px]" />
 
@@ -145,14 +235,55 @@ export function Composer({
    * now": Ctrl+Enter queues (sent when the reply finishes), "Send now" adds it
    * at the reply's next step (between tool calls), or when it finishes.
    */
-  const send = async (how: 'queue' | 'steer' | 'stop' = 'queue'): Promise<void> => {
-    if (!text.trim() || sending) return
+  /** What a copy a plan entry needs is ("png" at a size, "smaller" to a size): asked about once. */
+  const needKeys = (p: InputPlan): string[] =>
+    p.needs.map((n) => `${p.assetId}:${n.change}:${n.width ?? ''}x${n.height ?? ''}`)
+
+  const send = async (
+    how: 'queue' | 'steer' | 'stop' = 'queue',
+    /** The copies you OK'd (anything else, or another size, asks again). */
+    approved: string[] = []
+  ): Promise<void> => {
+    // Taken at once, before anything is awaited: a second Send (or Ctrl+Enter)
+    // while this one works never sends the draft twice.
+    if (!text.trim() || sendingRef.current) return
+    sendingRef.current = true
     setSending(true)
     try {
+      let tray = itemsRef.current
+      for (let round = 0; round < 4 && tray.length; round++) {
+        const est = await api.estimate(sessionId, {
+          ...opts,
+          text,
+          attachments: toAttachments(tray)
+        })
+        const left = est.inputs?.filter((p) => p.needs.length) ?? []
+        if (!left.length) break
+        if (left.some((p) => needKeys(p).some((k) => !approved.includes(k)))) {
+          setItems(() => tray)
+          setCopies({
+            how,
+            keys: [...approved, ...left.flatMap(needKeys)],
+            lines: left.map((p) => {
+              const it = tray.find((x) => x.assetId === p.assetId)
+              return `${it?.name ?? 'An image'}: ${copyWords(p)}. ${p.needs.map((n) => n.why).join(' ')}`
+            })
+          })
+          return
+        }
+        for (const p of left) {
+          const it = tray.find((x) => x.assetId === p.assetId)
+          if (!it) continue
+          const next = await makeCopy(it, p)
+          tray = tray.map((x) => (x.assetId === it.assetId ? next : x))
+        }
+        setItems(() => tray)
+      }
       const draft = {
         ...opts,
         reasoningEffort: effort,
         text,
+        ...(tray.length ? { attachments: toAttachments(tray) } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
       if (how === 'stop' && sessionId && busy) {
@@ -161,9 +292,11 @@ export function Composer({
         await api.stopAndSendNow(sessionId, m.id)
       } else await onSend(draft)
       setText('')
+      setItems(() => [])
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })
     } finally {
+      sendingRef.current = false
       setSending(false)
       ref.current?.focus()
     }
@@ -171,13 +304,189 @@ export function Composer({
 
   const direct = opts.mode === 'direct'
   const confirm = estimate?.confirm
+  // A problem nothing can fix at Send (too many images, a model that can't
+  // take them): Send waits until you change the model or remove images.
+  const inputBlocked =
+    !!estimate?.inputProblem && !(estimate.inputs ?? []).some((p) => p.needs.length)
+  const canSend = !!text.trim() && !sending && !inputBlocked
+  const trayActions: TrayActions = {
+    remove: (id) => setItems((cur) => cur.filter((x) => x.assetId !== id)),
+    makeEdit: (id) => setItems((cur) => setEditTarget(cur, id)),
+    makeReference: (id) =>
+      setItems((cur) =>
+        cur.map((x) =>
+          x.assetId === id ? { ...x, role: 'reference', maskId: undefined, markupId: undefined } : x
+        )
+      ),
+    move: (id, by) =>
+      setItems((cur) => {
+        const i = cur.findIndex((x) => x.assetId === id)
+        const j = i + by
+        if (i < 0 || j < 0 || j >= cur.length) return cur
+        const next = [...cur]
+        ;[next[i], next[j]] = [next[j], next[i]]
+        return next
+      }),
+    setLocation: (id, remove) => {
+      const it = itemsRef.current.find((x) => x.assetId === id)
+      if (!it) return
+      if (!remove) {
+        setItems((cur) =>
+          cur.map((x) =>
+            x.assetId === id ? { ...x, sendAssetId: undefined, keepLocation: true } : x
+          )
+        )
+        return
+      }
+      if (it.noLocationId) {
+        setItems((cur) =>
+          cur.map((x) =>
+            x.assetId === id ? { ...x, sendAssetId: x.noLocationId, keepLocation: false } : x
+          )
+        )
+        return
+      }
+      void api.noLocationCopy(id).then(
+        (r) => {
+          if (r?.ok)
+            setItems((cur) =>
+              cur.map((x) =>
+                x.assetId === id
+                  ? { ...x, noLocationId: r.asset.id, sendAssetId: r.asset.id, keepLocation: false }
+                  : x
+              )
+            )
+          else if (r && !r.ok) toast.error('Location wasn’t removed', { description: r.error })
+        },
+        (e) => toast.error('Location wasn’t removed', { description: errorMessage(e) })
+      )
+    },
+    paint: (id, kind) => setPainting({ assetId: id, kind }),
+    clearLayer: (id) =>
+      setItems((cur) =>
+        cur.map((x) => (x.assetId === id ? { ...x, maskId: undefined, markupId: undefined } : x))
+      )
+  }
+  const attachPicked = async (): Promise<void> => {
+    try {
+      addResults(await api.attachFiles())
+    } catch (e) {
+      toast.error('Images weren’t attached', { description: errorMessage(e) })
+    }
+  }
+  const onPaste = (e: React.ClipboardEvent): void => {
+    const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
+    if (!files.length) return
+    e.preventDefault()
+    void (async () => {
+      for (const f of files.slice(0, 16))
+        addResults([await api.attachBytes(await fileBytes(f), f.name || 'Pasted image')])
+    })().catch((err) =>
+      toast.error('The image wasn’t attached', { description: errorMessage(err) })
+    )
+  }
+  const onDrop = (e: React.DragEvent): void => {
+    setDragging(false)
+    const asset = e.dataTransfer.getData(ASSET_DRAG)
+    if (asset) {
+      e.preventDefault()
+      void api.getAsset(asset).then((a) => {
+        if (a)
+          addItem(
+            fromAsset(a, itemsRef.current.some((x) => x.role === 'edit') ? 'reference' : 'edit')
+          )
+      })
+      return
+    }
+    const files = Array.from(e.dataTransfer.files)
+    if (!files.length) return
+    e.preventDefault()
+    // Dropped files go in as their bytes (the window never sends a path to read).
+    void (async () => {
+      for (const f of files.slice(0, 16))
+        if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name))
+          addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
+    })().catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
+  }
 
   return (
-    <div className="rounded-2xl border border-border bg-card shadow-card" data-composer>
+    <div
+      className={cn(
+        'rounded-2xl border bg-card shadow-card transition-colors',
+        dragging ? 'border-primary ring-2 ring-primary/30' : 'border-border'
+      )}
+      data-composer
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files') || e.dataTransfer.types.includes(ASSET_DRAG)) {
+          e.preventDefault()
+          setDragging(true)
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false)
+      }}
+      onDrop={onDrop}
+    >
+      <AttachmentTray
+        items={items}
+        plans={estimate?.inputs}
+        problem={estimate?.inputProblem}
+        max={imageCaps.maxInputImages}
+        canMask={imageCaps.mask}
+        canMarkup={!!imageCaps.markup}
+        actions={trayActions}
+      />
+      {painting && (
+        <MaskEditor
+          open
+          assetId={painting.assetId}
+          kind={painting.kind}
+          layerId={(() => {
+            const it = items.find((x) => x.assetId === painting.assetId)
+            return painting.kind === 'mask' ? it?.maskId : it?.markupId
+          })()}
+          name={items.find((x) => x.assetId === painting.assetId)?.name ?? 'Image'}
+          onClose={() => setPainting(null)}
+          onSaved={(layerId) => {
+            const { assetId, kind } = painting
+            setPainting(null)
+            // The painted image becomes the one to edit; a mask and markup never go together.
+            setItems((cur) =>
+              setEditTarget(cur, assetId).map((x) =>
+                x.assetId === assetId
+                  ? kind === 'mask'
+                    ? { ...x, maskId: layerId, markupId: undefined }
+                    : { ...x, markupId: layerId, maskId: undefined }
+                  : x
+              )
+            )
+          }}
+        />
+      )}
+      <ConfirmDialog
+        open={!!copies}
+        onOpenChange={(o) => !o && setCopies(null)}
+        title="Send copies of these images?"
+        description="Your images can’t go as they are, so the app makes copies (your originals stay as they are). Copies made here keep no metadata."
+        confirmLabel="Make copies and send"
+        onConfirm={async () => {
+          const how = copies?.how ?? 'queue'
+          const keys = copies?.keys ?? []
+          setCopies(null)
+          await send(how, keys)
+        }}
+      >
+        <ul className="list-disc space-y-1 pl-4" data-copies-list>
+          {copies?.lines.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      </ConfirmDialog>
       <textarea
         ref={ref}
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onPaste={onPaste}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault()
@@ -197,6 +506,16 @@ export function Composer({
         className="block max-h-[40vh] min-h-[72px] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] outline-none placeholder:text-subtle-foreground"
       />
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-2.5">
+        <Tooltip content="Attach images (or paste or drop them)">
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="Attach images"
+            onClick={() => void attachPicked()}
+          >
+            <Paperclip />
+          </Button>
+        </Tooltip>
         <Segmented
           ariaLabel="Mode"
           value={opts.mode}
@@ -366,7 +685,7 @@ export function Composer({
                   size="sm"
                   variant="primary"
                   className="rounded-r-none"
-                  disabled={!text.trim() || sending}
+                  disabled={!canSend}
                   onClick={() => void send('steer')}
                   aria-label="Send now"
                 >
@@ -380,7 +699,7 @@ export function Composer({
                     size="sm"
                     variant="primary"
                     className="rounded-l-none border-l border-white/20 px-1.5"
-                    disabled={!text.trim() || sending}
+                    disabled={!canSend}
                     aria-label="More ways to send"
                   >
                     <ChevronDown />
@@ -401,7 +720,7 @@ export function Composer({
             <Button
               size="sm"
               variant="primary"
-              disabled={!text.trim() || sending}
+              disabled={!canSend}
               onClick={() => void send()}
               aria-label="Send"
             >

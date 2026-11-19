@@ -5,9 +5,10 @@
 // Stop, interrupted replies and Retry), a Trash, and a call log the tests
 // read. No Electron, no disk, no network.
 
-import type { ModelsState, StudioApi } from '../../src/shared/api'
-import type { ChatChange, Draft, Message, SessionActivity } from '../../src/shared/chat'
-import type { Project, Session, TrashItem } from '../../src/shared/entities'
+import type { AttachResult, ModelsState, StudioApi } from '../../src/shared/api'
+import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
+import type { Asset, Project, Session, TrashItem } from '../../src/shared/entities'
+import type { ImageFacts } from '../../src/shared/edits'
 import { pushRecent } from '../../src/shared/picker'
 import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers/types'
 import { buildCatalog } from '../../src/main/providers/openai/catalog'
@@ -116,6 +117,8 @@ export interface StubState {
   keys: KeyStatus
   trash: TrashItem[]
   failSettings: boolean
+  /** What the next "Attach images" dialog picks (file names; see stubAttach). */
+  nextAttach: string[]
 }
 
 const NOW = Date.now()
@@ -190,6 +193,7 @@ const sessions: Session[] = [
 export function installStubApi(opts: StubOptions = {}): StubState {
   const state: StubState = {
     calls: [],
+    nextAttach: [],
     settings: { ...structuredClone(DEFAULT_SETTINGS), onboarded: opts.onboarded ?? !opts.noKey },
     keys: {
       encryptionAvailable: true,
@@ -393,6 +397,94 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     stream: state.settings.generation.stream
   })
 
+  // ─── Attachments (Phase 3) ─────────────────────────────────────────
+  const stubAssets = new Map<string, Asset>()
+  /** A file name → an attach result: "heic" refused; "gps" has location; "big" needs a smaller copy; "gif" a PNG copy. */
+  const stubAttach = (name: string): AttachResult => {
+    if (/heic/i.test(name))
+      return {
+        ok: false,
+        name,
+        error: 'HEIC/HEIF photos can’t be used yet. Save it as JPEG or PNG first.'
+      }
+    const id = `up${++n}`
+    const facts: ImageFacts = {
+      mime: /gif/i.test(name) ? 'image/gif' : 'image/png',
+      width: /big/i.test(name) ? 6000 : 1024,
+      height: /big/i.test(name) ? 4000 : 768,
+      bytes: /big/i.test(name) ? 30_000_000 : 400_000,
+      metadata: /gps/i.test(name)
+        ? [
+            { kind: 'EXIF', label: 'Camera: PhoneCo' },
+            { kind: 'EXIF', label: 'Location (GPS)', location: true }
+          ]
+        : [],
+      location: /gps/i.test(name)
+    }
+    const asset: Asset = {
+      id,
+      path: `C:\\Users\\alex\\AppData\\Roaming\\ImageStudio\\uploads\\${id}.png`,
+      name: name.replace(/\.[a-z]+$/i, ''),
+      originalName: name,
+      format: 'png',
+      createdAt: Date.now(),
+      source: 'upload',
+      facts
+    }
+    stubAssets.set(id, asset)
+    let noLocation: Asset | undefined
+    if (facts.location && state.settings.edits.removeLocation) {
+      noLocation = {
+        ...asset,
+        id: `${id}-noloc`,
+        facts: { ...facts, location: false, metadata: [facts.metadata[0]] },
+        derivedFrom: { assetId: id, changes: ['no-location'] }
+      }
+      stubAssets.set(noLocation.id, noLocation)
+    }
+    return { ok: true, asset, facts, ...(noLocation ? { noLocation } : {}) }
+  }
+  /** The tray's plan, like the main process makes it (a few rules, enough for the tests). */
+  const stubInputs = (draft: Draft): { inputs?: InputPlan[]; inputProblem?: string } => {
+    const list = draft.attachments ?? []
+    if (!list.length) return {}
+    const inputs: InputPlan[] = list.map((a) => {
+      const send = stubAssets.get(a.sendAssetId ?? a.assetId)
+      const f = send?.facts
+      const copied =
+        !!send?.derivedFrom && send.derivedFrom.changes.some((c) => c !== 'no-location')
+      const needs: InputPlan['needs'] = []
+      if (!copied && f?.mime === 'image/gif')
+        needs.push({ change: 'png', why: 'GIF goes as a PNG copy.' })
+      if (!copied && (f?.bytes ?? 0) > 15_000_000)
+        needs.push({ change: 'smaller', why: 'It’s over 15 MB.', width: 3000, height: 2000 })
+      return {
+        assetId: a.assetId,
+        role: a.role,
+        send: {
+          assetId: send?.id ?? a.assetId,
+          mime: f?.mime ?? 'image/png',
+          width: f?.width ?? 0,
+          height: f?.height ?? 0,
+          bytes: f?.bytes ?? 0
+        },
+        needs,
+        ...(stubAssets.get(a.assetId)?.facts?.location
+          ? { location: f?.location ? ('kept' as const) : ('removed' as const) }
+          : {}),
+        metadata: f?.metadata ?? []
+      }
+    })
+    const max = draft.mode === 'direct' ? 16 : 16
+    return {
+      inputs,
+      ...(list.length > max ? { inputProblem: `This model takes at most ${max} images.` } : {}),
+      ...(inputs.some((i) => i.needs.length)
+        ? { inputProblem: 'An attached image needs a copy first (send again to OK it).' }
+        : {})
+    }
+  }
+
   const api: StudioApi = {
     getInfo: async () => ({
       version: '0.1.0',
@@ -560,6 +652,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }),
     sendDefaults: async () => defaults(),
     estimate: async (_sid, draft) => ({
+      ...stubInputs(draft),
       cost: {
         lines: [],
         usd: draft.mode === 'direct' ? 0.04 : 0.05,
@@ -581,9 +674,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       log('send', sid, draft.text, {
         mode: draft.mode,
         reasoningEffort: draft.reasoningEffort,
-        chatModel: draft.chatModel
+        chatModel: draft.chatModel,
+        ...(draft.attachments ? { attachments: draft.attachments } : {})
       })
-      const { text, ...send } = draft
+      const { text, attachments, action: _x, ...send } = draft
+      void _x
       const order = Math.max(0, ...queued(sid).map((m) => m.queueOrder ?? 0)) + 1
       const m: Message = {
         id: `m-u${++n}`,
@@ -594,6 +689,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         status: 'queued',
         text,
         send,
+        ...(attachments?.length ? { attachments } : {}),
         queueOrder: order
       }
       put(sid, m)
@@ -666,7 +762,121 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     markSeen: async (sid) => {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
-    getAsset: async () => null,
+    getAsset: async (id) => {
+      const a = stubAssets.get(id)
+      if (a) return a
+      // Generated images in the tests' chats: gen-1 → gen-2 (an edit).
+      if (!/^gen-\d+$/.test(id)) return null
+      return {
+        id,
+        path: `C:\\Users\\alex\\Pictures\\Image Studio\\${id}.png`,
+        name: id === 'gen-1' ? 'A red fox' : 'A red fox at night',
+        format: 'png',
+        width: 1024,
+        height: 1024,
+        prompt: id === 'gen-1' ? 'a red fox' : 'make it night',
+        createdAt: Date.now() - (id === 'gen-1' ? 2000 : 1000),
+        ...(id === 'gen-2'
+          ? {
+              parentId: 'gen-1',
+              // A built-in tool edit: its source is the app's guess (Regenerate asks first).
+              lineage: {
+                kind: 'edit' as const,
+                parentId: 'gen-1',
+                inputIds: ['gen-1'],
+                inferred: true
+              }
+            }
+          : {})
+      }
+    },
+    attachFiles: async () => {
+      log('attachFiles')
+      return state.nextAttach.splice(0).map(stubAttach)
+    },
+    attachBytes: async (bytes, name) => {
+      log('attachBytes', bytes.byteLength, name)
+      return stubAttach(name ?? 'Pasted image')
+    },
+    noLocationCopy: async (id) => {
+      log('noLocationCopy', id)
+      const a = stubAssets.get(id)
+      if (!a) return null
+      const copy = { ...a, id: `${id}-noloc`, facts: { ...a.facts!, location: false } }
+      stubAssets.set(copy.id, copy)
+      return { ok: true, asset: copy, facts: copy.facts! }
+    },
+    addImageCopy: async (id, bytes, changes) => {
+      log('addImageCopy', id, bytes.byteLength, changes)
+      const a = stubAssets.get(id)!
+      const copy = {
+        ...a,
+        id: `${id}-copy${++n}`,
+        derivedFrom: { assetId: id, changes },
+        facts: { ...a.facts!, mime: 'image/png', location: false, metadata: [] }
+      }
+      stubAssets.set(copy.id, copy)
+      return { ok: true, asset: copy, facts: copy.facts }
+    },
+    saveLayer: async (kind, id, bytes) => {
+      log('saveLayer', kind, id, bytes.byteLength)
+      const layer = {
+        id: `${kind}-${++n}`,
+        path: 'x',
+        name: kind,
+        format: 'png',
+        createdAt: Date.now(),
+        source: kind,
+        layerFor: id
+      }
+      stubAssets.set(layer.id, layer)
+      return layer
+    },
+    imageBytes: async () => {
+      // A 64×48 image (the mask editor paints at the image's size).
+      const c = new OffscreenCanvas(64, 48)
+      const g = c.getContext('2d')!
+      g.fillStyle = '#4a7'
+      g.fillRect(0, 0, 64, 48)
+      const blob = await c.convertToBlob({ type: 'image/png' })
+      return new Uint8Array(await blob.arrayBuffer())
+    },
+    lineage: async (id) => {
+      if (!/^gen-[12]$/.test(id)) return null
+      const t = Date.now()
+      return {
+        root: {
+          assetId: 'gen-1',
+          name: 'A red fox',
+          source: 'generated' as const,
+          createdAt: t - 2000,
+          children: [
+            {
+              assetId: 'gen-2',
+              name: 'A red fox at night',
+              kind: 'edit' as const,
+              source: 'generated' as const,
+              createdAt: t - 1000,
+              children: []
+            }
+          ]
+        },
+        path: id === 'gen-1' ? ['gen-1'] : ['gen-1', 'gen-2'],
+        count: 2
+      }
+    },
+    estimateImageAction: async () => ({
+      cost: { lines: [], usd: 0.02, unknown: false, estimated: true },
+      models: 'Direct'
+    }),
+    runImageAction: async (sid, base, action, o) => {
+      log('runImageAction', sid, action, o ?? {})
+      return api.send(sid, {
+        ...base,
+        mode: 'direct',
+        text: `${action.kind} of ${action.sourceId}`
+      })
+    },
     copyImage: async (id) => log('copyImage', id),
     showImageInFolder: async (id) => log('showImageInFolder', id),
     saveImageCopy: async () => null,
