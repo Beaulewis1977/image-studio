@@ -28,6 +28,7 @@ function image(
   return {
     assetId,
     handle,
+    sendId,
     mime: loader.mimeOf(sendId) ?? get(sendId)?.mime ?? 'image/png',
     load: async () => {
       const b = await loader.bytesOf(sendId)

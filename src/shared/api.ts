@@ -143,14 +143,28 @@ export interface StudioApi {
     sessionId: string,
     base: SendOptions,
     action: ImageAction,
-    o?: { count?: number; note?: string; copyId?: string }
+    o?: {
+      count?: number
+      note?: string
+      /** Copies you OK'd for its inputs, with a layer scaled to match. */
+      copies?: { assetId: string; copyId: string; maskId?: string; markupId?: string }[]
+      /** You OK'd the image the app found as a built-in edit's source. */
+      confirmInferred?: boolean
+    }
   ): Promise<Estimate>
   /** Send an image card action as a Direct message (estimate, gate and daily cap as usual). */
   runImageAction(
     sessionId: string,
     base: SendOptions,
     action: ImageAction,
-    o?: { count?: number; note?: string; copyId?: string }
+    o?: {
+      count?: number
+      note?: string
+      /** Copies you OK'd for its inputs, with a layer scaled to match. */
+      copies?: { assetId: string; copyId: string; maskId?: string; markupId?: string }[]
+      /** You OK'd the image the app found as a built-in edit's source. */
+      confirmInferred?: boolean
+    }
   ): Promise<Message>
   /** The image's lineage: the tree it belongs to, and the path to it. */
   lineage(assetId: string): Promise<LineageTree | null>

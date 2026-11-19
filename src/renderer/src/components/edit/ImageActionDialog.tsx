@@ -58,15 +58,21 @@ export function ImageActionDialog({
   const [est, setEst] = useState<Estimate | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  /** A copy of the image you OK'd here (PNG or smaller), when the model can't take it as it is. */
-  const [copyId, setCopyId] = useState<string | undefined>(undefined)
+  /** Copies you OK'd here (PNG or smaller) for inputs the model can't take as they are, by input. */
+  const [copies, setCopies] = useState<
+    { assetId: string; copyId: string; maskId?: string; markupId?: string }[]
+  >([])
+  /** Regenerate of a built-in tool edit: you OK'd the image the app found as its source. */
+  const inferred = kind === 'regenerate' && !!asset.lineage?.inferred
+  const [confirmInferred, setConfirmInferred] = useState(false)
   const action: ImageAction = { kind, sourceId: asset.id }
   const extra = {
     ...(kind === 'variation' ? { count } : {}),
     ...(note.trim() ? { note } : {}),
-    ...(copyId ? { copyId } : {})
+    ...(copies.length ? { copies } : {}),
+    ...(confirmInferred ? { confirmInferred: true } : {})
   }
-  const needs = est?.inputs?.find((p) => p.assetId === asset.id && p.needs.length)
+  const needs = est?.inputs?.filter((p) => p.needs.length) ?? []
 
   useEffect(() => {
     if (!open) return
@@ -101,7 +107,7 @@ export function ImageActionDialog({
       window.clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, count, note, kind, asset.id, sessionId, copyId])
+  }, [base, count, note, kind, asset.id, sessionId, copies, confirmInferred])
 
   const run = async (): Promise<void> => {
     if (!base) return
@@ -116,21 +122,34 @@ export function ImageActionDialog({
     }
   }
 
-  /** Make the copy the model needs (after you click: never by itself). */
-  const approveCopy = async (): Promise<void> => {
-    if (!needs) return
+  /** Make the copies the model needs (after you click: never by itself); a mask is scaled with its image. */
+  const approveCopies = async (): Promise<void> => {
     setBusy(true)
     try {
-      const it = await makeCopy(
-        {
-          assetId: asset.id,
-          role: 'edit',
-          name: asset.name,
-          ...(needs.send.assetId !== asset.id ? { sendAssetId: needs.send.assetId } : {})
-        },
-        needs
-      )
-      setCopyId(it.sendAssetId)
+      let next = copies
+      for (const p of needs) {
+        const it = await makeCopy(
+          {
+            assetId: p.assetId,
+            role: p.role,
+            name: asset.name,
+            ...(p.send.assetId !== p.assetId ? { sendAssetId: p.send.assetId } : {}),
+            ...(p.layer?.kind === 'mask' ? { maskId: p.layer.assetId } : {}),
+            ...(p.layer?.kind === 'markup' ? { markupId: p.layer.assetId } : {})
+          },
+          p
+        )
+        next = [
+          ...next.filter((c) => c.assetId !== p.assetId),
+          {
+            assetId: p.assetId,
+            copyId: it.sendAssetId!,
+            ...(it.maskId && it.maskId !== p.layer?.assetId ? { maskId: it.maskId } : {}),
+            ...(it.markupId && it.markupId !== p.layer?.assetId ? { markupId: it.markupId } : {})
+          }
+        ]
+      }
+      setCopies(next)
     } catch (e) {
       toast.error('The copy wasn’t made', { description: errorMessage(e) })
     } finally {
@@ -196,22 +215,39 @@ export function ImageActionDialog({
                 : `You’ll be asked first: ${est.confirm.message}`}
             </p>
           )}
-          {needs && (
+          {inferred && (
+            <label className="flex items-start gap-2 text-2xs" data-action-inferred>
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={confirmInferred}
+                onChange={(e) => setConfirmInferred(e.target.checked)}
+              />
+              <span>
+                The chat’s image tool didn’t say which image it edited; the app found the newest one
+                before it. Regenerate from that image.
+              </span>
+            </label>
+          )}
+          {needs.length > 0 && (
             <div className="rounded-md bg-warning-soft px-2.5 py-2 text-2xs" data-action-needs>
               <p>
-                {base ? modelLabel(catalog, base.imageModel) : 'The model'} can’t take this image as
-                it is: it needs {copyWords(needs)}. {needs.needs.map((n) => n.why).join(' ')} Your
-                image stays as it is.
+                {base ? modelLabel(catalog, base.imageModel) : 'The model'} can’t take{' '}
+                {needs.length === 1 ? 'an image' : `${needs.length} images`} as they are:{' '}
+                {needs
+                  .map((p) => `${copyWords(p)}. ${p.needs.map((n) => n.why).join(' ')}`)
+                  .join(' ')}{' '}
+                Your images stay as they are.
               </p>
               <Button
                 size="xs"
                 variant="secondary"
                 className="mt-1.5"
                 disabled={busy}
-                onClick={() => void approveCopy()}
+                onClick={() => void approveCopies()}
                 data-action-make-copy
               >
-                Make the copy
+                Make the {needs.length === 1 ? 'copy' : 'copies'}
               </Button>
             </div>
           )}
@@ -228,7 +264,7 @@ export function ImageActionDialog({
           <Button
             variant="primary"
             size="sm"
-            disabled={busy || !est || !!problem || !!needs || !!est.confirm?.blocked}
+            disabled={busy || !est || !!problem || needs.length > 0 || !!est.confirm?.blocked}
             onClick={() => void run()}
             data-action-run
           >

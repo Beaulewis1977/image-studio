@@ -125,7 +125,16 @@ export class UploadStore {
     const had = this.d.db.assets
       .list()
       .find((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom)
-    if (had) return { asset: had, facts: had.facts ?? facts }
+    if (had) {
+      // Its record gets today's findings (location found by a newer check, say).
+      if (JSON.stringify(had.facts) !== JSON.stringify(facts)) {
+        const fresh = { ...had, facts }
+        this.d.db.assets.put(fresh)
+        await this.d.db.assets.flush()
+        return { asset: fresh, facts }
+      }
+      return { asset: had, facts }
+    }
     const asset = await this.write(bytes, facts, {
       name: displayName(name),
       sha256

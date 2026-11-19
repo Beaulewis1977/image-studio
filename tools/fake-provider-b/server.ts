@@ -164,7 +164,18 @@ export async function startFakeco(opts: { scenario?: string } = {}): Promise<Fak
               tool,
               input:
                 tool === 'edit_image'
-                  ? { prompt: `Edit: ${prompt}`, image_ids: [target] }
+                  ? {
+                      prompt: `Edit: ${prompt}`,
+                      // The image to edit first, then every other image attached with the message.
+                      image_ids: [
+                        target,
+                        ...[
+                          ...(/\[Attached: ([^\]]*)\]/.exec(prompt)?.[1] ?? '').matchAll(/img_\d+/g)
+                        ]
+                          .map((m) => m[0])
+                          .filter((x) => x !== target)
+                      ]
+                    }
                   : tool === 'create_video'
                     ? { prompt, image_id: null }
                     : { prompt: `Fakeco picture: ${prompt}`, count: null }

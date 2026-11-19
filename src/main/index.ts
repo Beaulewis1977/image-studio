@@ -259,7 +259,8 @@ async function main(): Promise<void> {
     jobs,
     spend,
     grants,
-    inputMemory
+    inputMemory,
+    uploads
   })
   const trash = new TrashService({
     path: join(dataDir, 'trash.json'),

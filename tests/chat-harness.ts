@@ -161,7 +161,8 @@ export async function chatHarness(
       jobs,
       spend,
       grants,
-      inputMemory
+      inputMemory,
+      uploads
     })
     Object.assign(h, {
       db,

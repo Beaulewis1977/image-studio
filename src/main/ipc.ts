@@ -341,7 +341,12 @@ export function registerIpc(d: IpcDeps): void {
     void _t
     const a = action as { kind?: unknown; sourceId?: unknown } | null
     const kind = oneOf(a?.kind, ['variation', 'regenerate', 'background'] as const, 'action')
-    const opts = (o ?? {}) as { count?: unknown; note?: unknown; copyId?: unknown }
+    const opts = (o ?? {}) as {
+      count?: unknown
+      note?: unknown
+      copies?: unknown
+      confirmInferred?: unknown
+    }
     return {
       base: b,
       action: { kind, sourceId: checkId(a?.sourceId, 'image') },
@@ -350,7 +355,26 @@ export function registerIpc(d: IpcDeps): void {
           ? { count: Math.max(1, Math.min(10, opts.count)) }
           : {}),
         ...(typeof opts.note === 'string' ? { note: opts.note.slice(0, 2000) } : {}),
-        ...(opts.copyId !== undefined ? { copyId: checkId(opts.copyId, 'image') } : {})
+        ...(Array.isArray(opts.copies)
+          ? {
+              copies: opts.copies
+                .slice(0, 16)
+                .map(
+                  (c: {
+                    assetId?: unknown
+                    copyId?: unknown
+                    maskId?: unknown
+                    markupId?: unknown
+                  }) => ({
+                    assetId: checkId(c?.assetId, 'image'),
+                    copyId: checkId(c?.copyId, 'image'),
+                    ...(c?.maskId !== undefined ? { maskId: checkId(c.maskId, 'image') } : {}),
+                    ...(c?.markupId !== undefined ? { markupId: checkId(c.markupId, 'image') } : {})
+                  })
+                )
+            }
+          : {}),
+        ...(opts.confirmInferred === true ? { confirmInferred: true } : {})
       }
     }
   }

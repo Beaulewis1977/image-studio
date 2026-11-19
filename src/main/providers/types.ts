@@ -40,6 +40,10 @@ export interface ContextImage {
   nativeId?: { provider: ProviderId; id: string }
   /** The prompt it was made with (revised, when the model rewrote it). */
   prompt?: string
+  /** The file that goes for it (a copy without location…), resolved once. */
+  sendId?: string
+  /** That file is a copy without location data. */
+  locationFree?: boolean
 }
 
 export interface ToolCall {

@@ -91,6 +91,8 @@ export function buildContext(
         return {
           assetId: a.assetId,
           handle: handles.get(a.assetId) ?? 'img',
+          sendId,
+          ...(a.changes?.includes('no-location') ? { locationFree: true } : {}),
           mime: loader.mimeOf(sendId) ?? 'image/png',
           load: async () => {
             const b = await loader.bytesOf(sendId)

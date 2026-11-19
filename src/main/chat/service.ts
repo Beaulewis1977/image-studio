@@ -74,10 +74,21 @@ import { messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, requestInputs, sendIdIn } from '../edits/inputs'
 import type { InputTokenMemory } from '../edits/input-memory'
+import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import { CREATE_VIDEO, EDIT_IMAGE, parseArgs, toolDefs, toolGuidance } from './tools'
 
 const MAX_TOOL_ROUNDS = 6
+
+/** What an image card action may carry from its dialog. */
+export interface ActionOptions {
+  count?: number
+  note?: string
+  /** Copies you OK'd for its inputs (PNG, smaller), with a layer scaled to match. */
+  copies?: { assetId: string; copyId: string; maskId?: string; markupId?: string }[]
+  /** You OK'd the image the app found as the source of a built-in tool edit. */
+  confirmInferred?: boolean
+}
 const MAX_RESULT_BYTES = 512 * 1024 * 1024
 
 export interface ChatServiceDeps {
@@ -92,6 +103,8 @@ export interface ChatServiceDeps {
   grants: DownloadGrants
   /** What your edits actually used for their input images (better estimates). */
   inputMemory?: InputTokenMemory
+  /** Copies without location (Regenerate and card actions make one when needed). */
+  uploads?: UploadStore
   now?: () => number
 }
 
@@ -619,42 +632,56 @@ export class ChatService {
    *    the same inputs, mask or markup and prompt; a new image repeats its prompt.
    *  - Remove background: an AI edit asking for a transparent background.
    */
-  actionDraft(
-    base: SendOptions,
-    action: ImageAction,
-    o: { count?: number; note?: string; copyId?: string } = {}
-  ): Draft {
+  async actionDraft(base: SendOptions, action: ImageAction, o: ActionOptions = {}): Promise<Draft> {
     const src = this.d.db.assets.get(action.sourceId)
     if (!src) throw new Error('That image isn’t there any more.')
     const settings = this.d.settings()
     const note = (o.note ?? '').trim().slice(0, 2000)
-    // The image goes as the copy you'd send it as (without location, when that's on).
-    const asEdit = (id: string): MessageAttachment => {
-      const a = this.d.db.assets.get(id)
-      const copy =
-        a?.facts?.location && settings.edits.removeLocation
-          ? this.d.db.assets
-              .list()
-              .find(
-                (x) =>
-                  x.derivedFrom?.assetId === id &&
-                  x.derivedFrom.changes.length === 1 &&
-                  x.derivedFrom.changes[0] === 'no-location'
-              )
-          : undefined
-      // A copy you OK'd in the action dialog (PNG, smaller): only a real copy of this image.
-      const ok = o.copyId ? this.d.db.assets.get(o.copyId) : undefined
-      if (ok && id === src.id && isCopyOf(ok, id, (x) => this.d.db.assets.get(x)))
-        return { assetId: id, role: 'edit', sendAssetId: ok.id }
-      return { assetId: id, role: 'edit', ...(copy ? { sendAssetId: copy.id } : {}) }
+    const get = (x: string) => this.d.db.assets.get(x)
+    /**
+     * One input, as it will go: a copy you OK'd in the dialog (PNG, smaller,
+     * with its mask scaled to match), else the file that went last time;
+     * and never a file with location data while "Remove location before
+     * sending" is on (a copy without it is made now, or the action stops).
+     */
+    const input = async (
+      id: string,
+      role: 'edit' | 'reference',
+      sent?: string,
+      layer?: { maskId?: string; markupId?: string }
+    ): Promise<MessageAttachment> => {
+      const ok = o.copies?.find((c) => c.assetId === id)
+      const okCopy = ok ? get(ok.copyId) : undefined
+      let sendId = okCopy && isCopyOf(okCopy, id, get) ? okCopy.id : (sent ?? id)
+      let maskId = layer?.maskId
+      let markupId = layer?.markupId
+      if (okCopy && sendId === okCopy.id) {
+        // A layer scaled with the copy: only one made for that copy.
+        const l = ok?.maskId ?? ok?.markupId
+        const la = l ? get(l) : undefined
+        if (la && la.layerFor === okCopy.id) {
+          if (la.source === 'mask') maskId = la.id
+          if (la.source === 'markup') markupId = la.id
+        }
+      }
+      const sendAsset = get(sendId)
+      if (settings.edits.removeLocation && (sendAsset?.facts?.location ?? false)) {
+        const copy = this.d.uploads ? await this.d.uploads.withoutLocation(id) : null
+        if (!copy || copy.facts.location)
+          throw new Error(
+            'This image has location data and a copy without it couldn’t be made, so nothing was sent. Turn off “Remove location before sending” to send it as it is.'
+          )
+        sendId = copy.asset.id
+      }
+      return {
+        assetId: id,
+        role,
+        ...(sendId !== id ? { sendAssetId: sendId } : {}),
+        ...(role === 'edit' && maskId ? { maskId } : {}),
+        ...(role === 'edit' && markupId ? { markupId } : {})
+      }
     }
-    const draft: Draft = {
-      ...base,
-      mode: 'direct',
-      image: { ...base.image },
-      text: '',
-      action
-    }
+    const draft: Draft = { ...base, mode: 'direct', image: { ...base.image }, text: '', action }
     if (action.kind === 'variation') {
       draft.text = [
         'Make a variation of this image. Keep its subject, style and composition, and vary the details.',
@@ -666,7 +693,7 @@ export class ChatService {
         1,
         Math.min(10, Math.round(o.count ?? settings.edits.variationCount))
       )
-      draft.attachments = [asEdit(src.id)]
+      draft.attachments = [await input(src.id, 'edit')]
     } else if (action.kind === 'background') {
       const info = this.d.registry.model(base.imageModel)
       if (!info?.image?.backgrounds.includes('transparent'))
@@ -683,7 +710,7 @@ export class ChatService {
       if (!(info.image.alphaFormats ?? ['png', 'webp']).includes(draft.image.format))
         draft.image.format = 'png'
       draft.image.count = 1
-      draft.attachments = [asEdit(src.id)]
+      draft.attachments = [await input(src.id, 'edit')]
     } else {
       // Regenerate: the same model and options it was made with, when they're still there.
       if (src.imageRef && this.d.registry.model(src.imageRef)) draft.imageModel = src.imageRef
@@ -693,20 +720,25 @@ export class ChatService {
       draft.image.count = 1
       const lin = src.lineage
       if (lin?.inputIds.length) {
+        // The chat's built-in tool said "edit" without saying which image: the
+        // app's guess is used only after you OK it.
+        if (lin.inferred && !o.confirmInferred)
+          throw new Error(
+            'The chat’s image tool didn’t say which image it edited. Confirm the image the app found (the newest one before it) to regenerate from it.'
+          )
         const editKinds = ['edit', 'mask', 'markup', 'variation', 'background', 'regenerate']
-        draft.attachments = lin.inputIds.map((id, i) => {
-          // The exact file that went last time; for older records without it,
-          // the copy you'd send now (without location, when that's on).
-          const sent = lin.sentIds?.[i] ?? asEdit(id).sendAssetId
+        draft.attachments = []
+        for (const [i, id] of lin.inputIds.entries()) {
           const first = i === 0 && editKinds.includes(lin.kind)
-          return {
-            assetId: id,
-            role: first ? 'edit' : 'reference',
-            ...(sent && sent !== id ? { sendAssetId: sent } : {}),
-            ...(first && lin.maskId ? { maskId: lin.maskId } : {}),
-            ...(first && lin.markupId ? { markupId: lin.markupId } : {})
-          } satisfies MessageAttachment
-        })
+          draft.attachments.push(
+            await input(
+              id,
+              first ? 'edit' : 'reference',
+              lin.sentIds?.[i],
+              first ? { maskId: lin.maskId, markupId: lin.markupId } : undefined
+            )
+          )
+        }
         // The prompt the image model got (a chat model may have rewritten yours).
         draft.text = src.revisedPrompt ?? src.prompt ?? ''
       } else draft.text = src.revisedPrompt ?? src.prompt ?? ''
@@ -716,23 +748,23 @@ export class ChatService {
   }
 
   /** The estimate for an image card action (shown before it's sent). */
-  estimateAction(
+  async estimateAction(
     sid: string,
     base: SendOptions,
     action: ImageAction,
-    o: { count?: number; note?: string; copyId?: string } = {}
+    o: ActionOptions = {}
   ): Promise<Estimate> {
-    return this.estimate(sid, this.actionDraft(base, action, o))
+    return this.estimate(sid, await this.actionDraft(base, action, o))
   }
 
   /** Send an image card action (into the queue like any message). */
-  runAction(
+  async runAction(
     sid: string,
     base: SendOptions,
     action: ImageAction,
-    o: { count?: number; note?: string; copyId?: string } = {}
+    o: ActionOptions = {}
   ): Promise<Message> {
-    return this.send(sid, this.actionDraft(base, action, o))
+    return this.send(sid, await this.actionDraft(base, action, o))
   }
 
   /** The chat model drives its provider's own image tool with this image model. */
@@ -2070,6 +2102,7 @@ export class ChatService {
       inputs.push({
         assetId: r.assetId,
         handle: r.handle,
+        sendId,
         mime: this.d.db.assets.get(sendId)?.mime ?? 'image/png',
         load: async () => {
           const b = await this.d.images.bytesOf(sendId)
@@ -2101,7 +2134,8 @@ export class ChatService {
     const limits = info?.image?.inputs
     if (limits && !video) {
       for (const i of inputs) {
-        const a = this.d.db.assets.get(sendIdIn(messages, i.assetId))
+        // The file that goes, as resolved once above (validated, priced and sent the same).
+        const a = this.d.db.assets.get(i.sendId ?? i.assetId)
         const mime = a?.facts?.mime ?? a?.mime ?? ''
         const bytes = a?.facts?.bytes ?? a?.bytes ?? 0
         const why = !limits.types.includes(mime)
@@ -2128,12 +2162,20 @@ export class ChatService {
           cost: ZERO_COST
         }
       }
-      if (inputs.length > caps.maxInputImages) inputs.splice(caps.maxInputImages)
+      // More images than the model takes: refused (never cut silently and charged).
+      if (inputs.length > caps.maxInputImages) {
+        const note = `${info.label} takes at most ${caps.maxInputImages} image${caps.maxInputImages === 1 ? '' : 's'} per edit (${inputs.length} were given). Nothing was sent.`
+        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
+        return {
+          item: answer(`Not done: ${note} Ask the user which images to keep, then call it again.`),
+          cost: ZERO_COST
+        }
+      }
     }
     const opts = video ? undefined : this.imageOptions(send, info, call.name === EDIT_IMAGE)
     if (opts && parsed.count) opts.count = Math.min(parsed.count, info.image?.maxCount ?? 1)
     const inDims = [
-      ...inputs.map((i) => this.dims(sendIdIn(messages, i.assetId))),
+      ...inputs.map((i) => this.dims(i.sendId ?? i.assetId)),
       ...(layer ? [this.dims(layer.assetId)] : [])
     ]
     const estimate = video
@@ -2216,11 +2258,7 @@ export class ChatService {
               parentId: inputs[0].assetId,
               inputIds: inputs.map((i) => i.assetId),
               // The files that really went, in order (copies without location…).
-              sentIds: inputs.map((i, n) =>
-                n === 0 && forced && i.assetId === forced.assetId
-                  ? (forced.sendAssetId ?? forced.assetId)
-                  : sendIdIn(messages, i.assetId)
-              ),
+              sentIds: inputs.map((i) => i.sendId ?? i.assetId),
               ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
               ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
             }
@@ -2743,7 +2781,10 @@ export class ChatService {
     const base = this.chatContext(sid, rt, a.id, live, job.id, {
       imageModel: user.send.imageModel,
       chatModel: user.send.chatModel,
-      prompt: user.text
+      prompt: user.text,
+      // The same provenance the reply had when it ran.
+      lineage: lineageFor(user.attachments ?? []),
+      editParent: this.newestImage(rt, user.id)
     })
     const ctx = {
       ...base,

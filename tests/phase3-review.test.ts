@@ -69,7 +69,7 @@ describe('P1: never the original with its location', () => {
       lineage: { kind: 'edit' as const, parentId: up.id, inputIds: [up.id] }
     }
     h.db.assets.put(old)
-    const d = h.chat.actionDraft(h.chat.defaults(s.id), {
+    const d = await h.chat.actionDraft(h.chat.defaults(s.id), {
       kind: 'regenerate',
       sourceId: 'old-edit'
     })
@@ -217,5 +217,151 @@ describe('P3', () => {
     const { asset } = await h.uploads.add(photo(8, 8), 'shot [1].p[ng')
     expect(asset.name).toBe('shot [1]')
     expect(asset.originalName).toBe('shot [1].p[ng')
+  })
+})
+
+describe('review round 2', () => {
+  it('a recent original never goes as pixels once the photo was sent location-free', async () => {
+    const orig = new Uint8Array([7, 7, 7])
+    const copy = new Uint8Array([8, 8, 8])
+    const items: ContextItem[] = [
+      {
+        key: 'u1',
+        role: 'user',
+        text: 'kept',
+        images: [{ assetId: 'A', handle: 'img_1', mime: 'image/png', load: async () => orig }]
+      },
+      { key: 'a1', role: 'assistant', text: 'ok', images: [], toolCalls: [] },
+      {
+        key: 'u2',
+        role: 'user',
+        text: 'now without',
+        images: [
+          {
+            assetId: 'A',
+            handle: 'img_1',
+            mime: 'image/png',
+            locationFree: true,
+            load: async () => copy
+          }
+        ]
+      }
+    ]
+    const body = JSON.stringify(await toInput(items))
+    expect(body).toContain(Buffer.from(copy).toString('base64'))
+    expect(body).not.toContain(Buffer.from(orig).toString('base64'))
+  })
+
+  it('legacy Regenerate makes a copy without location when the setting is on now', async () => {
+    h = await chatHarness('review2-legacy', {
+      edits: { removeLocation: false, maxReferenceEdge: null, variationCount: 2 }
+    })
+    const s = h.chat.createSession()
+    const up = (await h.uploads.add(photo(64, 48, { gps: true }), 'gps.png')).asset
+    h.db.assets.put({
+      ...h.db.assets.get(up.id)!,
+      id: 'legacy',
+      source: undefined,
+      facts: undefined,
+      prompt: 'night',
+      lineage: { kind: 'edit', parentId: up.id, inputIds: [up.id] }
+    })
+    h.settings.edits.removeLocation = true
+    const d = await h.chat.actionDraft(h.chat.defaults(s.id), {
+      kind: 'regenerate',
+      sourceId: 'legacy'
+    })
+    const sent = h.db.assets.get(d.attachments![0].sendAssetId!)!
+    expect(sent.derivedFrom?.assetId).toBe(up.id)
+    expect(sent.facts?.location).toBe(false)
+  })
+
+  it('a photo attached again is inspected again (stale “no location” is corrected)', async () => {
+    h = await chatHarness('review2-dedupe')
+    const bytes = photo(32, 32, { gps: true })
+    const first = (await h.uploads.add(bytes, 'p.png')).asset
+    h.db.assets.put({ ...first, facts: { ...first.facts!, location: false, metadata: [] } })
+    const again = await h.uploads.add(bytes, 'p.png')
+    expect(again.asset.id).toBe(first.id)
+    expect(again.facts.location).toBe(true)
+    expect(h.db.assets.get(first.id)?.facts?.location).toBe(true)
+  })
+
+  it('Regenerate takes approved copies by input (a large reference with the 2048 px setting)', async () => {
+    h = await chatHarness('review2-copies')
+    const s = h.chat.createSession()
+    const target = (await h.uploads.add(photo(64, 48), 't.png')).asset
+    const ref = (await h.uploads.add(photo(40, 40, { seed: 4 }), 'r.png')).asset
+    const small = await h.uploads.addCopy(ref.id, photo(20, 20, { seed: 4 }), ['smaller'])
+    h.db.assets.put({
+      ...h.db.assets.get(target.id)!,
+      id: 'ed',
+      source: undefined,
+      prompt: 'merge',
+      lineage: {
+        kind: 'edit',
+        parentId: target.id,
+        inputIds: [target.id, ref.id],
+        sentIds: [target.id, ref.id]
+      }
+    })
+    const d = await h.chat.actionDraft(
+      h.chat.defaults(s.id),
+      { kind: 'regenerate', sourceId: 'ed' },
+      { copies: [{ assetId: ref.id, copyId: small.asset.id }] }
+    )
+    expect(d.attachments?.[1]).toMatchObject({ assetId: ref.id, sendAssetId: small.asset.id })
+    // A "copy" that isn't one of this image is ignored.
+    const other = await h.chat.actionDraft(
+      h.chat.defaults(s.id),
+      { kind: 'regenerate', sourceId: 'ed' },
+      { copies: [{ assetId: ref.id, copyId: target.id }] }
+    )
+    expect(other.attachments?.[1].sendAssetId).toBeUndefined()
+  })
+
+  it('Regenerate from an inferred source needs your OK', async () => {
+    h = await chatHarness('review2-inferred')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('make a picture of a red fox'))
+    const first = images(reply(await h.idle(s.id)))[0].assetId!
+    await h.chat.send(s.id, h.draft('make the sky darker'))
+    const second = images(reply(await h.idle(s.id)))[0].assetId!
+    const base = h.chat.defaults(s.id)
+    await expect(
+      h.chat.actionDraft(base, { kind: 'regenerate', sourceId: second })
+    ).rejects.toThrow(/didn’t say which image/)
+    const d = await h.chat.actionDraft(
+      base,
+      { kind: 'regenerate', sourceId: second },
+      { confirmInferred: true }
+    )
+    expect(d.attachments?.[0].assetId).toBe(first)
+  })
+})
+
+describe('review round 2: tool limits', () => {
+  it('an edit with more images than the model takes is refused, never cut and charged', async () => {
+    h = await chatHarness('review2-limit')
+    const s = h.chat.createSession()
+    const atts = []
+    for (let i = 0; i < 5; i++)
+      atts.push({
+        assetId: (await h.uploads.add(photo(16, 16, { seed: i + 3 }), `r${i}.png`)).asset.id,
+        role: i === 0 ? ('edit' as const) : ('reference' as const)
+      })
+    await h.chat.send(
+      s.id,
+      h.draft('edit these together', {
+        chatModel: FAKECO_CHAT,
+        imageModel: { provider: 'fakeco', model: 'fakeco-image-pro' },
+        attachments: atts
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    const tool = (a.items ?? []).find((i) => i.type === 'tool')
+    expect(tool).toMatchObject({ status: 'refused' })
+    expect((tool as { note?: string }).note).toMatch(/at most 4 images/)
+    expect(h.fakeco.jobs.size).toBe(0)
   })
 })

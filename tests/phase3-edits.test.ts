@@ -368,7 +368,7 @@ describe('image card actions', () => {
       parentId: id
     })
     // The default count is Settings → Edits & references (2).
-    const d = h.chat.actionDraft(base, { kind: 'variation', sourceId: id })
+    const d = await h.chat.actionDraft(base, { kind: 'variation', sourceId: id })
     expect(d.image.count).toBe(2)
   })
 
@@ -426,12 +426,12 @@ describe('image card actions', () => {
     expect(body.background).toBe('transparent')
     expect(body.output_format).toBe('png')
     // A model that can't make transparent backgrounds: refused up front.
-    expect(() =>
+    await expect(
       h!.chat.actionDraft(
         { ...base, imageModel: FAKECO_IMAGE },
         { kind: 'background', sourceId: id }
       )
-    ).toThrow(/transparent/)
+    ).rejects.toThrow(/transparent/)
   })
 })
 

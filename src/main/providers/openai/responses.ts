@@ -90,6 +90,10 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
   const pixels = new Set<ContextImage>(all.slice(-REBUILD_IMAGES))
   const lastUser = [...items].reverse().find((i) => i.role === 'user')
   for (const img of lastUser?.images ?? []) pixels.add(img)
+  // A photo you've sent as a copy without location: its other occurrences
+  // (the original, sent earlier) go as a text line only, never as pixels.
+  const clean = new Set(all.filter((i) => i.locationFree).map((i) => i.assetId))
+  for (const img of [...pixels]) if (clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
   const out: Json[] = []
   for (const it of items) {
     if (it.role === 'user') {
