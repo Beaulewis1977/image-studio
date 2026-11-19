@@ -1,0 +1,336 @@
+// Regression tests from the PR #4 reviews: paid work is never repeated or
+// counted twice after a restart, a reply that can't be saved keeps its
+// journal entry open, the daily cap holds for every request (follow-up rounds
+// too) without counting an estimate twice, interrupted moves into the library
+// are put right against the folder they were going to, older images stay
+// reachable after the library folder changes, and Direct mode says when fewer
+// images came back. Fake servers only (never a real API).
+
+import { link, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
+import type { JobRecord } from '../src/main/chat/jobs'
+import { messagesPath, SessionLog } from '../src/main/chat/session-log'
+import { SpendLedger } from '../src/main/chat/spend'
+import { ZERO_COST } from '../src/shared/providers/types'
+import { chatHarness, FAKECO_IMAGE, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
+import { makeTemp, removeTemp } from './helpers'
+
+let h: ChatHarness | undefined
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await h?.close()
+  h = undefined
+})
+
+const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
+const images = (m: Message): ReplyImage[] =>
+  (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
+const tools = (m: Message): ReplyTool[] =>
+  (m.items ?? []).filter((i): i is ReplyTool => i.type === 'tool')
+const responsePosts = (x: ChatHarness): number =>
+  x.fake.responses.bodies.filter((b) => b.path === '/v1/responses').length
+const fakecoJobs = (x: ChatHarness): number =>
+  x.fakeco.calls.filter((c) => c.method === 'POST' && c.path === '/v2/jobs').length
+
+/** Hold Fakeco's image request until `release()` (its job is under way meanwhile). */
+function holdFakecoImage(x: ChatHarness): { started: Promise<void>; release: () => void } {
+  const ops = x.registry.get('fakeco')!.image!
+  const run = ops.run.bind(ops)
+  let release!: () => void
+  let started!: () => void
+  const gate = new Promise<void>((r) => (release = r))
+  const begun = new Promise<void>((r) => (started = r))
+  vi.spyOn(ops, 'run').mockImplementation(async (req, ctx) => {
+    started()
+    await gate
+    return run(req, ctx)
+  })
+  return { started: begun, release }
+}
+
+describe('restart: paid work is never repeated or counted twice', () => {
+  it('an older chat round and a tool call left open: neither runs again, and nothing is counted twice', async () => {
+    h = await chatHarness('review-older-round')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    expect(tools(a)[0]).toMatchObject({ status: 'done' })
+    const jobs = h.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
+    expect(jobs.map((j) => j.op)).toEqual(['chat', 'image', 'chat'])
+    // As if the app crashed during the image job: the first round and the tool
+    // call are still open in the journal, the second round never happened, and
+    // the reply on disk doesn't know yet what was counted.
+    const [round0, tool] = jobs
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      [round0, tool]
+        .map((j): JobRecord => ({ ...j, state: 'running' }))
+        .map((j) => JSON.stringify({ t: 'job', j }))
+        .join('\n') + '\n'
+    )
+    const onDisk: Message = { ...a, status: 'streaming', costJobs: undefined, cost: undefined }
+    const user = (await h.messages(s.id)).find((m) => m.id === a.replyTo)!
+    await h.chat.flush()
+    const posts = responsePosts(h)
+    const submitted = fakecoJobs(h)
+    const spent = h.spend.today().spent
+    await h.restart()
+    await writeFile(
+      messagesPath(h.dataDir, s.id),
+      [user, onDisk].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    await h.idle(s.id)
+    // The older round wasn't picked up (its tool call didn't run again), and the
+    // image job was checked and downloaded, not submitted again.
+    expect(h.jobs.get(round0.id)?.state).toBe('done')
+    expect(responsePosts(h)).toBe(posts)
+    expect(fakecoJobs(h)).toBe(submitted)
+    // Counted once (the ledger knows each request by its journal id).
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+    const again = reply(await h.messages(s.id))
+    expect(images(again).some((i) => i.status === 'done')).toBe(true)
+  })
+
+  it('a request already counted in the reply isn’t picked up again', async () => {
+    h = await chatHarness('review-counted')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a lighthouse', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    expect(a.costJobs).toContain(tool.id)
+    // Only closing its journal entry didn't make it to disk.
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({ t: 'job', j: { ...tool, state: 'running' } }) + '\n'
+    )
+    const checks = h.fakeco.calls.length
+    const spent = h.spend.today().spent
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(h.fakeco.calls.length).toBe(checks)
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+    expect(reply(await h.messages(s.id)).cost?.usd).toBeCloseTo(a.cost!.usd, 9)
+  })
+
+  it('the spend ledger counts a request once, also after it’s read back', async () => {
+    const dir = await makeTemp('review-ledger')
+    try {
+      const path = SpendLedger.pathIn(dir)
+      await mkdir(join(dir, 'db'), { recursive: true })
+      const l = new SpendLedger(path, () => [dir])
+      await l.load()
+      const cost = { ...ZERO_COST, usd: 0.25, lines: [] }
+      expect(await l.add(cost, { openai: 0.25 }, 's', 'm', 'job-1')).toBe(true)
+      expect(await l.add(cost, { openai: 0.25 }, 's', 'm', 'job-1')).toBe(false)
+      expect(l.today().spent).toBeCloseTo(0.25, 9)
+      // A duplicate row (written by an older version) doesn't count twice either.
+      await writeFile(path, (await readFile(path, 'utf8')).repeat(2))
+      const back = new SpendLedger(path, () => [dir])
+      await back.load()
+      expect(back.today().spent).toBeCloseTo(0.25, 9)
+      expect(await back.add(cost, { openai: 0.25 }, 's', 'm', 'job-1')).toBe(false)
+    } finally {
+      await removeTemp(dir)
+    }
+  })
+})
+
+describe('a reply that can’t be saved keeps its paid request open', () => {
+  it('the journal entry stays open until the reply is on disk, then closes without paying again', async () => {
+    h = await chatHarness('review-flush-fails')
+    const s = h.chat.createSession()
+    const ops = h.registry.get('fakeco')!.image!
+    const run = ops.run.bind(ops)
+    let flushes: ReturnType<typeof vi.spyOn> | undefined
+    vi.spyOn(ops, 'run').mockImplementation(async (req, ctx) => {
+      const out = await run(req, ctx)
+      // The disk fills up just as the image comes back.
+      flushes = vi.spyOn(SessionLog.prototype, 'flush').mockRejectedValue(new Error('disk full'))
+      return out
+    })
+    await h.chat.send(s.id, h.draft('Make a picture of a red kite', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    expect(tool.state).toBe('running')
+    const submitted = fakecoJobs(h)
+    const spent = h.spend.today().spent
+    // The disk is fine again; the app restarts (what's in memory is saved on the way out).
+    flushes!.mockRestore()
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(fakecoJobs(h)).toBe(submitted)
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+  })
+})
+
+describe('the daily cap holds for every request', () => {
+  it('holds only the request under way (not the turn’s estimate too), and stops a follow-up the cap no longer allows', async () => {
+    h = await chatHarness('review-cap-rounds', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 100 } }
+    })
+    const hold = holdFakecoImage(h)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    await hold.started
+    const live = reply(await h.messages(s.id))
+    const tool = tools(live)[0]
+    expect(tool.estimate!.usd).toBeGreaterThan(0)
+    // While the image is made, only its own estimate is held (the first round
+    // was counted when it finished, and the turn's estimate was let go).
+    const today = h.spend.today()
+    expect(today.reserved).toBeCloseTo(tool.estimate!.usd, 9)
+    expect(today.spent).toBeGreaterThan(0)
+    // The cap leaves room for this image, and nothing more.
+    h.settings.spending.dailyCap = { enabled: true, usd: today.spent + today.reserved }
+    hold.release()
+    const a = reply(await h.idle(s.id))
+    expect(tools(a)[0]).toMatchObject({ status: 'done' })
+    expect(images(a)[0]).toMatchObject({ status: 'done' })
+    // The chat model wasn't asked to go on (that request would pass the cap).
+    expect(responsePosts(h)).toBe(1)
+    expect(a.notices?.join(' ')).toMatch(/wasn’t asked to go on/)
+    expect(h.spend.today().reserved).toBe(0)
+  })
+
+  it('a follow-up round is sent when the cap allows it (and nothing stays held)', async () => {
+    h = await chatHarness('review-cap-ok', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 100 } }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(responsePosts(h)).toBe(2)
+    expect(h.spend.today().reserved).toBe(0)
+    // The reply's cost is what its three requests counted.
+    expect(a.costJobs).toHaveLength(3)
+    expect(a.cost!.usd).toBeCloseTo(h.spend.today().spent, 9)
+  })
+})
+
+describe('moves into the library that were cut short', () => {
+  async function pendingImage(x: ChatHarness): Promise<string> {
+    await writeFile(x.library, 'not a folder')
+    const s = x.chat.createSession()
+    await x.chat.send(s.id, x.draft('Draw a red fox'))
+    const img = images(reply(await x.idle(s.id)))[0]
+    expect(img).toMatchObject({ waitingForLibrary: true })
+    await rm(x.library)
+    return img.assetId!
+  }
+
+  it('stopped after linking the new name: put right against the folder it was going to, even after choosing another', async () => {
+    h = await chatHarness('review-move-link')
+    const id = await pendingImage(h)
+    const asset = h.db.assets.get(id)!
+    const oldLib = h.library
+    await mkdir(oldLib, { recursive: true })
+    const target = join(oldLib, 'fox.png')
+    // The move's first step (the new name) happened; the staged name is still there.
+    await link(asset.path, target)
+    h.db.assets.put({ ...asset, placingTo: target, placingRoot: oldLib })
+    await h.db.assets.flush()
+    // You chose another library folder before the app started again.
+    const newLib = join(h.dir, 'library-2')
+    await mkdir(newLib)
+    h.setLibrary(newLib)
+    expect(await h.images.retryPending()).toBe(1)
+    const fixed = h.db.assets.get(id)!
+    expect(fixed).toMatchObject({ path: target, libraryRoot: oldLib })
+    expect(fixed.pending).toBeUndefined()
+    expect(fixed.placingTo).toBeUndefined()
+    // Only the app's own staged name went; the image is in the library and still shown.
+    await expect(stat(asset.path)).rejects.toThrow()
+    expect((await stat(target)).isFile()).toBe(true)
+    expect(await h.images.fileOf(id)).toMatchObject({ path: target })
+  })
+
+  it('a destination outside the folder it was going to is never trusted: the staged copy stays and is placed again', async () => {
+    h = await chatHarness('review-move-outside')
+    const id = await pendingImage(h)
+    const asset = h.db.assets.get(id)!
+    await mkdir(h.library, { recursive: true })
+    const elsewhere = join(h.dir, 'elsewhere')
+    await mkdir(elsewhere)
+    const target = join(elsewhere, 'fox.png')
+    await link(asset.path, target)
+    h.db.assets.put({ ...asset, placingTo: target, placingRoot: h.library })
+    await h.db.assets.flush()
+    expect(await h.images.retryPending()).toBe(1)
+    const placed = h.db.assets.get(id)!
+    expect(placed.path.startsWith(h.library)).toBe(true)
+    expect(placed.placingTo).toBeUndefined()
+    // Someone else's name is left alone.
+    expect((await stat(target)).isFile()).toBe(true)
+  })
+
+  it('images saved before the folder was recorded stay reachable after choosing another folder', async () => {
+    h = await chatHarness('review-old-root')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a heron'))
+    const id = images(reply(await h.idle(s.id)))[0].assetId!
+    const a = h.db.assets.get(id)!
+    expect(a.libraryRoot).toBe(h.library)
+    // A record from before libraryRoot existed.
+    const old = { ...a }
+    delete old.libraryRoot
+    h.db.assets.put(old)
+    expect(await h.images.rememberLibraryRoots()).toBe(1)
+    const newLib = join(h.dir, 'library-2')
+    await mkdir(newLib)
+    h.setLibrary(newLib)
+    expect(await h.images.fileOf(id)).toMatchObject({ path: a.path })
+  })
+})
+
+describe('Direct mode keeps what came back', () => {
+  it('a stream that ends normally with fewer images says so', async () => {
+    h = await chatHarness('review-direct-short')
+    h.key.value = 'sk-fake-short_images-directdirect01'
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('three owls', {
+        mode: 'direct',
+        imageModel: OPENAI_IMAGE,
+        image: { ...h.draft('').image, count: 3 }
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(a.notices?.join(' ')).toMatch(/Only 1 of 3 images came back/)
+  })
+
+  it('a stream that fails after the first image keeps it, says so, and counts it', async () => {
+    h = await chatHarness('review-direct-cut')
+    h.key.value = 'sk-fake-cut_images-directdirect01'
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('two owls', {
+        mode: 'direct',
+        imageModel: OPENAI_IMAGE,
+        image: { ...h.draft('').image, count: 2 }
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(a.notices?.join(' ')).toMatch(/Only 1 of 2 images arrived/)
+    expect(h.spend.today().spent).toBeGreaterThan(0)
+  })
+})

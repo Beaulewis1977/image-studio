@@ -40,7 +40,9 @@ export const SCENARIOS = [
   'tool_refuse',
   'slow_stream',
   'slow_job',
-  'fail_stream'
+  'fail_stream',
+  'short_images',
+  'cut_images'
 ] as const
 export type Scenario = (typeof SCENARIOS)[number]
 
@@ -278,7 +280,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
       }
       const body = await bodyReady
       if (await handleResponses(responses, req, res, url, body, scenario)) return
-      if (await handleImages(responses, req, res, url, body)) return
+      if (await handleImages(responses, req, res, url, body, scenario)) return
       const m = /^\/v1\/models\/([^/]+)$/.exec(url.pathname)
       if (req.method === 'GET' && m) {
         const found = models.find((x) => x.id === decodeURIComponent(m[1]))

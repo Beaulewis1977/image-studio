@@ -196,7 +196,17 @@ export async function runImages(
       if (idle) clearTimeout(idle)
     }
   } catch (err) {
-    throw wrap(err, reached)
+    // Images that already arrived were paid for: they're kept (and saved), and the
+    // reply says the rest didn't come.
+    if (!results.length) throw wrap(err, reached)
+    const info = wrap(err, reached).info
+    return {
+      results,
+      usage: lines,
+      notices: [
+        `Only ${results.length} of ${Math.max(1, req.options.count)} image${req.options.count === 1 ? '' : 's'} arrived before the answer stopped (${info.title}).`
+      ]
+    }
   }
   if (!results.length)
     throw new ProviderError(
@@ -206,5 +216,13 @@ export async function runImages(
       },
       'maybe'
     )
+  // The answer ended normally but with fewer images than asked for.
+  const asked = Math.max(1, req.options.count)
+  if (results.length < asked)
+    return {
+      results,
+      usage: lines,
+      notices: [`Only ${results.length} of ${asked} images came back.`]
+    }
   return { results, usage: lines }
 }

@@ -22,6 +22,8 @@
 //  slow_stream   the stream sends its events slowly (a reply stays under way)
 //  slow_job      a background response stays in progress for a few checks
 //  fail_stream   the stream sends response.failed (server_error)
+//  short_images  an Images stream ends normally after the first image (of several asked for)
+//  cut_images    an Images stream sends the first image, then an error event
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
@@ -441,7 +443,8 @@ export async function handleImages(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
-  body: Json | null
+  body: Json | null,
+  scenario = 'ok'
 ): Promise<boolean> {
   const gen = url.pathname === '/v1/images/generations'
   const edit = url.pathname === '/v1/images/edits'
@@ -503,6 +506,15 @@ export async function handleImages(
           output_tokens_details: { image_tokens: 1056, text_tokens: 0 }
         }
       })
+    }
+    if (scenario === 'short_images' || scenario === 'cut_images') {
+      const first = events.findIndex((e) => String(e.type).endsWith('.completed'))
+      events.splice(first + 1)
+      if (scenario === 'cut_images')
+        events.push({
+          type: 'error',
+          error: { type: 'server_error', code: 'server_error', message: 'The server had an error.' }
+        })
     }
     for (const e of events) {
       res.write(`event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`)

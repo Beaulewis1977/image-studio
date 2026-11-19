@@ -16,12 +16,15 @@ export interface SpendRow {
   byProvider: Record<string, number>
   sessionId: string
   messageId: string
+  /** The request (journal id): each one counts once, even when it's picked up again. */
+  jobId?: string
   estimated?: boolean
 }
 
 export class SpendLedger {
   private byDay = new Map<string, number>()
   private reserved = new Map<string, number>()
+  private counted = new Set<string>()
 
   constructor(
     readonly path: string,
@@ -36,8 +39,13 @@ export class SpendLedger {
   async load(): Promise<void> {
     const { rows } = await readNdjson<SpendRow>(this.path)
     for (const r of rows)
-      if (r && typeof r.day === 'string' && typeof r.usd === 'number' && Number.isFinite(r.usd))
+      if (r && typeof r.day === 'string' && typeof r.usd === 'number' && Number.isFinite(r.usd)) {
+        if (typeof r.jobId === 'string') {
+          if (this.counted.has(r.jobId)) continue
+          this.counted.add(r.jobId)
+        }
         this.byDay.set(r.day, (this.byDay.get(r.day) ?? 0) + r.usd)
+      }
   }
 
   /** Spent today (known prices), plus what requests under way have reserved. */
@@ -56,14 +64,20 @@ export class SpendLedger {
     this.reserved.delete(key)
   }
 
-  /** A request finished: its cost counts for today (synced). */
+  /**
+   * A request finished: its cost counts for today (synced). False when that
+   * request (by its journal id) was already counted: nothing is added again.
+   */
   async add(
     cost: Cost,
     by: Record<string, number>,
     sessionId: string,
-    messageId: string
-  ): Promise<void> {
-    if (!(cost.usd > 0)) return
+    messageId: string,
+    jobId?: string
+  ): Promise<boolean> {
+    if (jobId && this.counted.has(jobId)) return false
+    if (!(cost.usd > 0)) return true
+    if (jobId) this.counted.add(jobId)
     const at = this.now()
     const row: SpendRow = {
       at,
@@ -72,11 +86,13 @@ export class SpendLedger {
       byProvider: by,
       sessionId,
       messageId,
+      ...(jobId ? { jobId } : {}),
       ...(cost.estimated ? { estimated: true } : {})
     }
     this.byDay.set(row.day, (this.byDay.get(row.day) ?? 0) + row.usd)
     await appendNdjson(this.path, [row], this.roots(), true).catch((err: unknown) =>
       log.warn(`Couldn’t record spending: ${(err as Error).message}`)
     )
+    return true
   }
 }

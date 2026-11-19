@@ -67,6 +67,12 @@ export interface Asset {
   mime?: string
   /** Saved in the app's data folder, waiting for the library folder (it moves there when it's back). */
   pending?: boolean
+  /** Being moved here (saved before the move, so a crash in the middle is put right at start). */
+  placingTo?: string
+  /** The library folder `placingTo` is in (saved with it: you may choose another folder before it's put right). */
+  placingRoot?: string
+  /** The library folder it was saved into (it stays reachable if you choose another folder later). */
+  libraryRoot?: string
   sessionId?: string | null
   messageId?: string | null
   parentId?: string | null

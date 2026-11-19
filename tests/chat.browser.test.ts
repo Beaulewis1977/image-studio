@@ -79,6 +79,26 @@ describe('chat screen', () => {
     }
   })
 
+  it('an unsent draft stays with its chat (it doesn’t follow you, and it’s there when you come back)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      const sidebar = page.locator('[data-main-sidebar]')
+      const box = page.getByRole('textbox', { name: 'Message' })
+      await sidebar.getByText('Isometric city block').click()
+      await box.fill('a draft for the city')
+      await sidebar.getByText('Cozy reading nook').click()
+      await expect.poll(() => page.locator('main h1').textContent()).toMatch(/Cozy reading nook/)
+      expect(await box.inputValue()).toBe('')
+      await sidebar.getByText('Isometric city block').click()
+      await expect.poll(() => box.inputValue()).toBe('a draft for the city')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('an interrupted reply keeps its text and offers Retry, which warns it may charge again', async ({
     skip
   }) => {

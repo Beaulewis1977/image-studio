@@ -109,6 +109,8 @@ export interface Message {
   replyTo?: string
   items?: ReplyItem[]
   cost?: Cost
+  /** The requests (journal ids) already counted in `cost`: each counts once, even when picked up again. */
+  costJobs?: string[]
   error?: ErrorInfo
   /** A reply that stopped early may still have been charged. */
   charged?: 'no' | 'maybe'

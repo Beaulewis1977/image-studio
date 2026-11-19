@@ -55,10 +55,12 @@ import {
   type ContextImage,
   type ContextItem,
   type ImageOptions,
+  type ImageOutcome,
   type JobHandle,
   type Provider,
   type ResultRef,
-  type ToolCall
+  type ToolCall,
+  type VideoOutcome
 } from '../providers/types'
 import type { Database } from '../services/db'
 import { buildContext, contextSize, imageHandles, resolveImage, type ImageLoader } from './context'
@@ -363,9 +365,15 @@ export class ChatService {
 
   /** A reply whose paid background job can be picked up (so it isn't marked interrupted). */
   private resumable(m: Message): boolean {
-    if (!m.jobId) return false
-    const j = this.d.jobs.get(m.jobId)
-    if (!j || j.state !== 'running' || !j.handle) return false
+    if (m.role !== 'assistant') return false
+    return this.d.jobs
+      .forMessage(m.id)
+      .some((j) => j.state === 'running' && !!j.handle && this.canResume(j))
+  }
+
+  /** Its provider can pick this request up again by its id. */
+  private canResume(j: JobRecord): boolean {
+    if (!j.handle) return false
     const p = this.d.registry.get(j.provider)
     return !!(j.op === 'chat'
       ? p?.chat?.resume
@@ -709,7 +717,8 @@ export class ChatService {
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     const est = await this.estimate(sid, { ...next.send!, text: next.text })
     const need =
-      est.confirm && (est.confirm.blocked || !rt.confirmed.has(next.id)) ? est.confirm : undefined
+      this.capBlock(est.cost) ??
+      (est.confirm && !est.confirm.blocked && !rt.confirmed.has(next.id) ? est.confirm : undefined)
     if (need) {
       rt.log.put({
         ...next,
@@ -739,11 +748,14 @@ export class ChatService {
     // A background reply that may still be at the provider: pick it up instead of paying again.
     const job = this.d.jobs
       .forMessage(a.id)
-      .find(
-        (j) => j.handle && (j.state === 'running' || j.state === 'unknown' || j.state === 'failed')
+      .filter(
+        (j) =>
+          j.handle &&
+          !a.costJobs?.includes(j.id) &&
+          (j.state === 'running' || j.state === 'unknown' || j.state === 'failed')
       )
-    const provider = job ? this.d.registry.get(job.provider) : undefined
-    if (job?.handle && job.op === 'chat' && provider?.chat?.resume && a.charged === 'maybe') {
+      .sort((x, y) => y.createdAt - x.createdAt)[0]
+    if (job && this.canResume(job) && a.charged === 'maybe') {
       await this.resumeJob(job)
       return
     }
@@ -754,7 +766,7 @@ export class ChatService {
       today: this.d.spend.today(),
       mayChargeAgain: a.charged === 'maybe'
     })
-    if (need && !rt.confirmed.has(`retry:${a.id}`)) {
+    if (need && (need.blocked || !rt.confirmed.has(`retry:${a.id}`))) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
@@ -809,13 +821,98 @@ export class ChatService {
       items: []
     }
     rt.log.put(asst)
-    const live: Live = { abort: new AbortController(), userId: user.id, assistantId: asst.id }
+    const live: Live = {
+      abort: new AbortController(),
+      userId: user.id,
+      assistantId: asst.id
+    }
     rt.live = live
     this.d.spend.reserve(asst.id, estimate.usd)
     this.touch(sid, user.id, asst.id)
     this.setActivity(sid, 'busy')
     await rt.log.flush().catch(() => undefined)
     void this.runTurn(sid, rt, user, asst.id, live)
+  }
+
+  /**
+   * The daily cap against today's spend and what's reserved right now. Called
+   * synchronously just before a request reserves its estimate, so an earlier
+   * OK (or another chat's spending meanwhile) can never get past the cap.
+   */
+  private capBlock(cost: Cost): ConfirmNeed | null {
+    const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
+    const n = gate({ estimate: { ...cost, unknown: false }, spending, today: this.d.spend.today() })
+    return n?.blocked ? n : null
+  }
+
+  /**
+   * Hold a request's estimate against the daily cap just before it's sent. What
+   * the key held before is let go first (the turn's whole estimate gives way to
+   * each request's own), and nothing awaits in between, so another chat can't
+   * slip past the cap at the same moment. Returns the block when the cap stops it.
+   */
+  private claim(key: string, cost: Cost): ConfirmNeed | null {
+    this.d.spend.release(key)
+    const block = this.capBlock(cost)
+    if (!block) this.d.spend.reserve(key, cost.usd)
+    return block
+  }
+
+  /**
+   * A completed request's cost, counted once by its journal id (a request picked
+   * up again after a restart is never counted twice): in the ledger and the
+   * session, and in the reply's own total.
+   */
+  private async charge(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    jobId: string,
+    cost: Cost
+  ): Promise<void> {
+    const m = rt.log.get(asstId)
+    if (!m || m.costJobs?.includes(jobId)) return
+    if (cost.lines.length) await this.recordCost(sid, asstId, cost, jobId)
+    this.patch(sid, rt, asstId, (x) => ({
+      ...x,
+      cost: addCosts(x.cost ?? ZERO_COST, cost),
+      costJobs: [...(x.costJobs ?? []), jobId]
+    }))
+  }
+
+  /**
+   * A request is complete: its cost counted (once), the reply saved, and only
+   * then its journal entry closed. If the reply can't be saved this throws and
+   * the entry stays open, so it's picked up again (never paid twice).
+   */
+  private async settle(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    jobId: string,
+    cost: Cost
+  ): Promise<void> {
+    await this.charge(sid, rt, asstId, jobId, cost)
+    await rt.log.flush()
+    await this.d.jobs.end(jobId, 'done')
+  }
+
+  /** What the next chat request is likely to cost (with the built-in image, when it's on). */
+  private roundEstimate(send: SendOptions, rt: Runtime, native: boolean, opts: ImageOptions): Cost {
+    const size = contextSize(rt.log.list())
+    const lines = this.d.registry
+      .get(send.chatModel.provider)
+      ?.estimate.chat?.(send.chatModel.model, size.chars + 2000, size.images)
+    let cost: Cost = lines
+      ? costOf(lines, this.d.registry.prices(), true)
+      : { lines: [], usd: 0, unknown: true, estimated: true }
+    if (native)
+      cost = addCosts(cost, this.imageEstimate(send.imageModel, { ...opts, count: 1 }, 400, 0))
+    return cost
+  }
+
+  private capError(block: ConfirmNeed): ProviderError {
+    return new ProviderError(appError('spend_limit', 'Daily cap reached', block.message), 'no')
   }
 
   /** Update the assistant message (and tell the window). */
@@ -876,7 +973,7 @@ export class ChatService {
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
         status: 'done',
-        cost: result!.cost,
+        cost: m.cost ?? result!.cost,
         charged: undefined,
         jobId: undefined,
         error: undefined
@@ -907,8 +1004,6 @@ export class ChatService {
       this.setActivity(sid, stopped ? null : 'failed')
     } finally {
       this.d.spend.release(asstId)
-      const a = rt.log.get(asstId)
-      if (a?.cost) await this.recordCost(sid, asstId, a.cost)
       if (rt.live === live) rt.live = undefined
       const s = this.d.db.sessions.get(sid)
       if (s) this.saveSession({ ...s, updatedAt: this.now(), messageCount: rt.log.list().length })
@@ -919,9 +1014,15 @@ export class ChatService {
     }
   }
 
-  private async recordCost(sid: string, messageId: string, cost: Cost): Promise<void> {
+  private async recordCost(
+    sid: string,
+    messageId: string,
+    cost: Cost,
+    jobId?: string
+  ): Promise<void> {
     const by = byProvider(cost)
-    await this.d.spend.add(cost, by, sid, messageId)
+    // Already counted (the same request, picked up again): nothing more.
+    if (!(await this.d.spend.add(cost, by, sid, messageId, jobId))) return
     const s = this.d.db.sessions.get(sid)
     if (!s) return
     const merged: Record<string, number> = { ...(s.costByProvider ?? {}) }
@@ -1139,6 +1240,21 @@ export class ChatService {
     let usedTools = false
     let lastOutcome: ChatOutcome | undefined
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      // Every request (follow-ups after tools too) is held against the cap just before it's sent.
+      if (!(round === 0 && resume)) {
+        const block = this.claim(asstId, this.roundEstimate(send, rt, native, opts))
+        if (block) {
+          if (round === 0) throw this.capError(block)
+          this.patch(sid, rt, asstId, (m) => ({
+            ...m,
+            notices: [
+              ...(m.notices ?? []),
+              `The chat model wasn’t asked to go on: ${block.message}`
+            ]
+          }))
+          break
+        }
+      }
       const job =
         round === 0 && resume
           ? resume
@@ -1162,12 +1278,15 @@ export class ChatService {
             ? await provider.chat.resume(resume.handle, req, ctx)
             : await provider.chat.run(req, ctx)
         await this.waitSaves(ctx)
-        await this.d.jobs.end(job.id, 'done')
       } catch (err) {
         await this.waitSaves(ctx).catch(() => undefined)
         await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
         throw err
       }
+      // Counted and saved before anything else is sent: after a restart only the
+      // request under way is picked up (an earlier round's tools never run again).
+      await this.settle(sid, rt, asstId, job.id, costOf(outcome.usage, this.d.registry.prices()))
+      this.d.spend.release(asstId)
       lastOutcome = outcome
       usage.push(...outcome.usage)
       if (outcome.status === 'incomplete')
@@ -1290,6 +1409,12 @@ export class ChatService {
       output,
       images
     })
+    // A call that already ran (in a reply picked up after a restart) never runs again.
+    if (this.d.jobs.forMessage(asstId).some((j) => j.key === call.id))
+      return {
+        item: answer('Already done earlier in this reply (not run again).'),
+        cost: ZERO_COST
+      }
     const tool: ReplyTool = {
       type: 'tool',
       key: call.id,
@@ -1395,16 +1520,31 @@ export class ChatService {
       }))
     } else this.addItem(sid, rt, asstId, tool)
     const reserveKey = `${asstId}:${call.id}`
-    this.d.spend.reserve(reserveKey, estimate.usd)
-    const job = await this.d.jobs.begin({
-      sessionId: sid,
-      messageId: asstId,
-      key: call.id,
-      op: video ? 'video' : 'image',
-      provider: provider.info.id,
-      model: ref.model
-    })
+    // The daily cap, right before it's sent (an OK given earlier never gets past it).
+    const capNow = this.claim(reserveKey, estimate)
+    if (capNow) {
+      this.patchItem(sid, rt, asstId, call.id, (i) => ({
+        ...(i as ReplyTool),
+        status: 'refused',
+        confirm: capNow,
+        note: capNow.message
+      }))
+      return {
+        item: answer(
+          'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
+        ),
+        cost: ZERO_COST
+      }
+    }
     try {
+      const job = await this.d.jobs.begin({
+        sessionId: sid,
+        messageId: asstId,
+        key: call.id,
+        op: video ? 'video' : 'image',
+        provider: provider.info.id,
+        model: ref.model
+      })
       const ctx = {
         signal: live.abort.signal,
         onJob: (h: JobHandle) => this.d.jobs.attach(job.id, h),
@@ -1428,15 +1568,29 @@ export class ChatService {
             })
         }
       }
-      const outcome = video
-        ? await provider.video!.run(
-            { model: ref.model, prompt: parsed.prompt, options: { extras: {} }, inputs },
-            ctx
-          )
-        : await provider.image!.run(
-            { model: ref.model, prompt: parsed.prompt, options: opts!, inputs },
-            ctx
-          )
+      let outcome: ImageOutcome | VideoOutcome
+      try {
+        outcome = video
+          ? await provider.video!.run(
+              { model: ref.model, prompt: parsed.prompt, options: { extras: {} }, inputs },
+              ctx
+            )
+          : await provider.image!.run(
+              { model: ref.model, prompt: parsed.prompt, options: opts!, inputs },
+              ctx
+            )
+      } catch (err) {
+        await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
+        const info2 = err instanceof ProviderError ? err.info : toErrorInfo(err)
+        this.patchItem(sid, rt, asstId, call.id, (i) => ({
+          ...(i as ReplyTool),
+          status: live.abort.signal.aborted ? 'cancelled' : 'failed',
+          error: info2
+        }))
+        if (live.abort.signal.aborted) throw err
+        return { item: answer(`Failed: ${info2.title}. ${info2.message}`), cost: ZERO_COST }
+      }
+      // Paid: from here a failure leaves its journal entry open (picked up after a restart).
       const saved = await this.saveResults(sid, rt, asstId, call.id, outcome.results, {
         ref,
         chatRef: send.chatModel,
@@ -1445,12 +1599,12 @@ export class ChatService {
         options: opts
       })
       const cost = costOf(outcome.usage, this.d.registry.prices())
-      await this.d.jobs.end(job.id, 'done')
       this.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',
         progress: undefined
       }))
+      await this.settle(sid, rt, asstId, job.id, cost)
       const handles = imageHandles(rt.log.list())
       const names = saved.map((a) => handles.get(a) ?? 'img').join(', ')
       const images: ContextImage[] = chatSeesImages
@@ -1462,16 +1616,6 @@ export class ChatService {
           }))
         : []
       return { item: answer(`Done: made ${names} with ${info.label}.`, images), cost }
-    } catch (err) {
-      await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
-      const info2 = err instanceof ProviderError ? err.info : toErrorInfo(err)
-      this.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: live.abort.signal.aborted ? 'cancelled' : 'failed',
-        error: info2
-      }))
-      if (live.abort.signal.aborted) throw err
-      return { item: answer(`Failed: ${info2.title}. ${info2.message}`), cost: ZERO_COST }
     } finally {
       this.d.spend.release(reserveKey)
     }
@@ -1570,6 +1714,8 @@ export class ChatService {
     live.provider = provider
     const info = this.d.registry.model(send.imageModel)
     const opts = this.imageOptions(send, info)
+    const block = this.claim(asstId, this.imageEstimate(send.imageModel, opts, user.text.length, 0))
+    if (block) throw this.capError(block)
     this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
     const job = await this.d.jobs.begin({
       sessionId: sid,
@@ -1588,8 +1734,9 @@ export class ChatService {
         model: send.imageModel,
         prompt: user.text
       })
+    let outcome: ImageOutcome
     try {
-      const outcome = await provider.image.run(
+      outcome = await provider.image.run(
         { model: send.imageModel.model, prompt: user.text, options: opts, inputs: [] },
         {
           signal: live.abort.signal,
@@ -1609,29 +1756,31 @@ export class ChatService {
           }
         }
       )
-      // The placeholders become the results (fewer may come back than asked for).
-      this.patch(sid, rt, asstId, (m) => ({
-        ...m,
-        items: (m.items ?? []).filter((it) => !it.key.startsWith('direct#'))
-      }))
-      await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
-        ref: send.imageModel,
-        prompt: user.text,
-        options: opts
-      })
-      if (outcome.notices?.length)
-        this.patch(sid, rt, asstId, (m) => ({
-          ...m,
-          notices: [...(m.notices ?? []), ...outcome.notices!]
-        }))
-      await this.d.jobs.end(job.id, 'done')
-      const cost = costOf(outcome.usage, this.d.registry.prices())
-      this.assignDirectCosts(rt, asstId, cost)
-      return { text: '', usage: outcome.usage, cost }
     } catch (err) {
       await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
       throw err
     }
+    // The placeholders become the results (fewer may come back than asked for).
+    this.patch(sid, rt, asstId, (m) => ({
+      ...m,
+      items: (m.items ?? []).filter((it) => !it.key.startsWith('direct#'))
+    }))
+    await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
+      ref: send.imageModel,
+      prompt: user.text,
+      options: opts
+    })
+    if (outcome.notices?.length)
+      this.patch(sid, rt, asstId, (m) => ({
+        ...m,
+        notices: [...(m.notices ?? []), ...outcome.notices!]
+      }))
+    // Paid: from here a failure leaves its journal entry open (picked up after a restart).
+    const cost = costOf(outcome.usage, this.d.registry.prices())
+    this.assignDirectCosts(rt, asstId, cost)
+    await this.settle(sid, rt, asstId, job.id, cost)
+    this.d.spend.release(asstId)
+    return { text: '', usage: outcome.usage, cost }
   }
 
   private assignDirectCosts(rt: Runtime, asstId: string, cost: Cost): void {
@@ -1663,25 +1812,47 @@ export class ChatService {
    * (their reply shows "may have been charged", with Retry).
    */
   async recover(): Promise<void> {
-    for (const job of this.d.jobs.open()) {
+    const open = this.d.jobs.open().sort((a, b) => a.createdAt - b.createdAt)
+    // A reply's requests run one after another: an earlier one still open when a
+    // later one exists had finished (it was counted before the next was sent;
+    // only closing it didn't make it to disk), so it's closed, never run again.
+    const latest = new Map<string, JobRecord>()
+    for (const j of open) latest.set(j.messageId, j)
+    const bySession = new Map<string, JobRecord[]>()
+    for (const job of open) {
       if (!this.d.db.sessions.get(job.sessionId)) continue
+      if (latest.get(job.messageId) !== job) {
+        await this.d.jobs.end(job.id, 'done')
+        continue
+      }
       if (job.state === 'unknown' || !job.handle) {
         await this.d.jobs.end(job.id, 'failed')
         continue
       }
-      void this.resumeJob(job).catch((err: unknown) =>
-        log.warn(`Couldn’t resume job ${job.id}: ${(err as Error).message}`)
-      )
+      bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
     }
+    // One reply at a time in each chat (as when it ran).
+    for (const jobs of bySession.values())
+      void (async () => {
+        for (const job of jobs)
+          await this.resumeJob(job).catch((err: unknown) =>
+            log.warn(`Couldn’t resume job ${job.id}: ${(err as Error).message}`)
+          )
+      })()
   }
 
   private async resumeJob(job: JobRecord): Promise<void> {
     const sid = job.sessionId
-    const rt = await this.open(sid, (m) => m.jobId === job.id)
+    const rt = await this.open(sid, (m) => m.id === job.messageId)
     const provider = this.d.registry.get(job.provider)
     const a = rt.log.get(job.messageId)
     const user = a?.replyTo ? rt.log.get(a.replyTo) : undefined
     if (!a || !user?.send || !provider || rt.live) return
+    // It finished and was counted (only closing its journal entry was cut short).
+    if (a.costJobs?.includes(job.id)) {
+      await this.d.jobs.end(job.id, 'done')
+      return
+    }
     if (job.op === 'chat') {
       if (!provider.chat?.resume) return
       this.patch(sid, rt, a.id, (m) => ({
@@ -1719,11 +1890,13 @@ export class ChatService {
       status: 'streaming',
       notices: [...(m.notices ?? []).filter((n) => n !== RESUMED), RESUMED]
     }))
+    let paid = false
     try {
       const outcome = await ops.resume(job.handle, {
         signal: live.abort.signal,
         onJob: async () => undefined
       })
+      paid = true
       const ref = { provider: job.provider, model: job.model }
       await this.saveResults(sid, rt, a.id, job.key, outcome.results, {
         ref,
@@ -1731,19 +1904,19 @@ export class ChatService {
         prompt: user.text
       })
       const cost = costOf(outcome.usage, this.d.registry.prices())
-      await this.d.jobs.end(job.id, 'done')
       this.patch(sid, rt, a.id, (m) => ({
         ...m,
         status: m.status === 'streaming' ? 'interrupted' : m.status,
-        cost: addCosts(m.cost ?? ZERO_COST, cost),
         charged: 'maybe'
       }))
-      await this.recordCost(sid, a.id, cost)
       if (job.key)
         this.patchItem(sid, rt, a.id, job.key, (i) => ({ ...(i as ReplyTool), status: 'done' }))
+      // Counted once, and the journal entry closes only once the results and the reply are on disk.
+      await this.settle(sid, rt, a.id, job.id, cost)
       this.setActivity(sid, 'finished')
     } catch (err) {
-      await this.d.jobs.end(job.id, 'failed')
+      // Not paid for (or gone at the provider): closed. Paid but not saved: stays open.
+      if (!paid) await this.d.jobs.end(job.id, 'failed')
       this.patch(sid, rt, a.id, (m) => ({ ...m, status: 'interrupted', error: toErrorInfo(err) }))
       this.setActivity(sid, 'failed')
     } finally {

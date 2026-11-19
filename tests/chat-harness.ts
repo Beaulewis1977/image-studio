@@ -45,12 +45,15 @@ export interface ChatHarness {
   db: Database
   images: ImageStore
   jobs: JobJournal
+  spend: SpendLedger
   chat: ChatService
   registry: ProviderRegistry
   fallback: ToolFallback
   grants: DownloadGrants
   /** Every fetch the providers made went through this policy (as the app's guarded fetch). */
   policy: NetPolicy
+  /** Choose another library folder (as in Settings → Library & files). */
+  setLibrary(dir: string): void
   /** A fresh service over the same files (the app after a restart). */
   restart(): Promise<void>
   messages(sid: string): Promise<Message[]>
@@ -73,7 +76,7 @@ export async function chatHarness(
 ): Promise<ChatHarness> {
   const dir = await makeTemp(name)
   const dataDir = join(dir, 'data')
-  const library = join(dir, 'library')
+  const lib = { value: join(dir, 'library') }
   const fake = await startFakeOpenAI()
   const fakeco = await startFakeco()
   const settings: AppSettings = {
@@ -88,7 +91,7 @@ export async function chatHarness(
     grants
   }
   const guarded = guardFetch(fetch, () => policy)
-  const roots = (): string[] => [dataDir, library]
+  const roots = (): string[] => [dataDir, lib.value]
   const client = new OpenAIClient({
     base: checkApiBase(fake.base, true),
     fetcher: createFetcher(guarded),
@@ -98,7 +101,7 @@ export async function chatHarness(
   const h = {
     dir,
     dataDir,
-    library,
+    library: lib.value,
     fake,
     fakeco,
     settings,
@@ -124,7 +127,7 @@ export async function chatHarness(
     await db.load()
     const images = new ImageStore({
       dataDir,
-      libraryDir: () => library,
+      libraryDir: () => lib.value,
       library: () => settings.library,
       db
     })
@@ -143,7 +146,7 @@ export async function chatHarness(
       spend,
       grants
     })
-    Object.assign(h, { db, images, jobs, chat, registry, fallback })
+    Object.assign(h, { db, images, jobs, spend, chat, registry, fallback })
   }
   await build()
   h.restart = async () => {
@@ -151,6 +154,10 @@ export async function chatHarness(
     h.images.stop()
     await h.db.flush()
     await build()
+  }
+  h.setLibrary = (d) => {
+    lib.value = d
+    h.library = d
   }
   h.messages = async (sid) => (await h.chat.view(sid)).messages
   h.idle = async (sid, timeout = 15_000) => {

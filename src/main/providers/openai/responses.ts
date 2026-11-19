@@ -175,6 +175,10 @@ export async function buildBody(
     store: req.resumable,
     ...(req.resumable ? { background: true } : {}),
     ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
+    // The estimate (and the spending gate) covers one image per reply: the
+    // built-in image tool may run once (max_tool_calls caps built-in tool
+    // calls). The app's own tools are gated one call at a time instead.
+    ...(req.nativeImage ? { max_tool_calls: 1 } : {}),
     ...(req.reasoningEffort ? { reasoning: { effort: req.reasoningEffort } } : {}),
     ...(chained ? { previous_response_id: req.state!.data.responseId } : {})
   }

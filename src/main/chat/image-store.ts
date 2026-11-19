@@ -13,9 +13,9 @@
 // and moves there later (retried every minute and at start).
 
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, open, readFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { Asset } from '@shared/entities'
 import { renderPattern, uniqueName } from '@shared/naming'
 import type { Cost, ModelRef } from '@shared/providers/types'
@@ -24,7 +24,7 @@ import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
-import { moveNoOverwrite, WontOverwriteError, writeFully } from '../services/trash'
+import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../services/trash'
 
 export const PENDING_DIR = 'pending'
 
@@ -195,6 +195,10 @@ export class ImageStore {
         const name = uniqueName(base, ext, (n) => this.taken(join(folder, n)))
         target = join(folder, name)
         await assertRealInside(target, [library])
+        // Where it's going is saved first: a crash in the middle of the move
+        // (pending copy gone, record not updated yet) is reconciled at start.
+        this.d.db.assets.put({ ...asset, placingTo: target, placingRoot: library })
+        await this.d.db.assets.flush()
         try {
           await moveNoOverwrite(asset.path, target)
           break
@@ -209,8 +213,10 @@ export class ImageStore {
         }
       }
       if (!target) throw new Error('No free file name in the library folder.')
-      const placed: Asset = { ...asset, path: target, pending: false }
+      const placed: Asset = { ...asset, path: target, libraryRoot: library }
       delete (placed as Partial<Asset>).pending
+      delete (placed as Partial<Asset>).placingTo
+      delete (placed as Partial<Asset>).placingRoot
       this.d.db.assets.put(placed)
       await this.d.db.assets.flush()
       if (lib.metadata === 'sidecar') await this.writeSidecar(placed).catch(() => undefined)
@@ -260,10 +266,19 @@ export class ImageStore {
     let moved = 0
     for (const a of this.d.db.assets.list()) {
       if (!a.pending) continue
-      const here = await lstat(a.path).then(
-        () => true,
-        () => false
-      )
+      const exists = (p: string): Promise<boolean> =>
+        lstat(p).then(
+          () => true,
+          () => false
+        )
+      const here = await exists(a.path)
+      if (a.placingTo) {
+        const settled = await this.finishMove(a, here)
+        if (settled === 'moved') {
+          moved++
+          continue
+        }
+      }
       if (!here) continue
       try {
         await this.place(a)
@@ -273,6 +288,74 @@ export class ImageStore {
       }
     }
     return moved
+  }
+
+  /**
+   * An image whose move into the library was cut short (the app stopped in the
+   * middle). Checked against the library folder it was going to (saved with
+   * it), before anything is touched:
+   *   - the file is at its destination and the staged copy is gone (or is the
+   *     same file under its old name, the move's last step): the record points
+   *     there, and only then does the staged name (the app's own, in its data
+   *     folder) go;
+   *   - otherwise the move never happened (or the name is someone else's
+   *     file): the record forgets it and the image is placed as usual.
+   */
+  private async finishMove(a: Asset, here: boolean): Promise<'moved' | 'retry'> {
+    const target = a.placingTo!
+    const root = a.placingRoot ?? this.d.libraryDir()
+    const inside = await assertRealInside(target, [root]).then(
+      () => true,
+      () => false
+    )
+    const there =
+      inside &&
+      (await lstat(target).then(
+        (s) => s.isFile(),
+        () => false
+      ))
+    const same = here && there && (await sameFile(a.path, target).catch(() => false))
+    if (there && (!here || same)) {
+      const fixed: Asset = { ...a, path: target, libraryRoot: root }
+      delete (fixed as Partial<Asset>).pending
+      delete (fixed as Partial<Asset>).placingTo
+      delete (fixed as Partial<Asset>).placingRoot
+      this.d.db.assets.put(fixed)
+      await this.d.db.assets.flush()
+      if (same) {
+        const staged = await assertRealInside(a.path, [join(this.d.dataDir, PENDING_DIR)]).then(
+          () => true,
+          () => false
+        )
+        if (staged) await unlink(a.path).catch(() => undefined)
+      }
+      for (const l of this.listeners) l(fixed)
+      return 'moved'
+    }
+    const cleared: Asset = { ...a }
+    delete (cleared as Partial<Asset>).placingTo
+    delete (cleared as Partial<Asset>).placingRoot
+    this.d.db.assets.put(cleared)
+    await this.d.db.assets.flush()
+    return 'retry'
+  }
+
+  /**
+   * Images saved before the library folder was recorded with each one: they're
+   * in the current folder (checked at start, before you can choose another).
+   */
+  async rememberLibraryRoots(): Promise<number> {
+    const library = this.d.libraryDir()
+    let n = 0
+    for (const a of this.d.db.assets.list()) {
+      if (a.pending || a.libraryRoot) continue
+      const rel = relative(library, a.path)
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue
+      this.d.db.assets.put({ ...a, libraryRoot: library })
+      n++
+    }
+    if (n) await this.d.db.assets.flush()
+    return n
   }
 
   private scheduleRetry(): void {
@@ -294,7 +377,8 @@ export class ImageStore {
     const a = this.d.db.assets.get(id)
     if (!a) return null
     try {
-      await assertRealInside(a.path, this.roots())
+      // The library folder it was saved to counts too (you may have chosen another since).
+      await assertRealInside(a.path, [...this.roots(), ...(a.libraryRoot ? [a.libraryRoot] : [])])
     } catch {
       return null
     }

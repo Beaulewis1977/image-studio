@@ -247,7 +247,8 @@ export function ChatView() {
 
       <div className="mx-auto w-full max-w-[820px] shrink-0 px-6 pt-2 pb-4">
         <QueueList sessionId={id} queue={queue} paused={!!chat?.queuePaused} busy={!!chat?.busy} />
-        <Composer sessionId={id} busy={!!chat?.busy} onSend={send} autoFocus />
+        {/* One composer per chat: a draft never follows you into another chat. */}
+        <Composer key={id} sessionId={id} busy={!!chat?.busy} onSend={send} autoFocus />
       </div>
     </main>
   )

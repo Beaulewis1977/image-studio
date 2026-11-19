@@ -40,6 +40,12 @@ function OptionRow({ label, children }: { label: string; children: React.ReactNo
   )
 }
 
+/**
+ * Unsent text per chat ('' is Home), kept while the window is open: switching
+ * chats unmounts the composer, and coming back brings your draft back.
+ */
+const drafts = new Map<string, string>()
+
 export function Composer({
   sessionId,
   busy,
@@ -53,7 +59,13 @@ export function Composer({
   autoFocus?: boolean
 }) {
   const catalog = useCatalog()
-  const [text, setText] = useState('')
+  const draftKey = sessionId ?? ''
+  const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '')
+  const setText = (v: string): void => {
+    setTextState(v)
+    if (v) drafts.set(draftKey, v)
+    else drafts.delete(draftKey)
+  }
   const [opts, setOpts] = useState<SendOptions | null>(null)
   const [estimate, setEstimate] = useState<Estimate | null>(null)
   const [sending, setSending] = useState(false)

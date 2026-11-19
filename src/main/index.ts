@@ -259,6 +259,8 @@ async function main(): Promise<void> {
   })
   await trash.load()
   await ensureLibrary(libraryDir())
+  // Older images learn which library folder they're in (before you can choose another).
+  await images.rememberLibraryRoots().catch(() => undefined)
   // Only when you turned on automatic emptying (off by default).
   if (settings.value.data.trashRetentionDays > 0)
     await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
