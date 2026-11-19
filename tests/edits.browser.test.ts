@@ -157,6 +157,8 @@ describe('mask editor', () => {
       const editor = page.locator('[data-mask-editor="mask"]')
       await expect.poll(() => editor.count()).toBe(1)
       const coverage = editor.locator('[data-mask-coverage]')
+      // Keys work once the image has loaded.
+      await expect.poll(() => editor.getAttribute('data-ready')).toBe('true')
       await expect.poll(() => coverage.textContent()).toMatch(/covers 0%/)
       // R: a rectangle in the middle (a quarter of each side); Enter adds it.
       await page.keyboard.press('r')
@@ -200,7 +202,7 @@ describe('mask editor', () => {
       await page.getByRole('menuitem', { name: /Paint a mask/ }).click()
       const editor = page.locator('[data-mask-editor="mask"]')
       const canvas = editor.locator('[data-mask-canvas]')
-      await expect.poll(() => editor.textContent()).not.toMatch(/Opening the image/)
+      await expect.poll(() => editor.getAttribute('data-ready')).toBe('true')
       const box = (await canvas.boundingBox())!
       await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2)
       await page.mouse.down()

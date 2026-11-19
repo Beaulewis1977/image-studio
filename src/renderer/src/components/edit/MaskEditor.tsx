@@ -432,6 +432,7 @@ export function MaskEditor({
           }}
           aria-describedby="mask-editor-help"
           data-mask-editor={kind}
+          data-ready={layer ? 'true' : 'false'}
         >
           <div className="flex items-center gap-3 border-b border-border px-4 py-2.5">
             <D.Title className="text-[14px] font-semibold">
