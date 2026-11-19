@@ -26,7 +26,7 @@
 //   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
 //   (GPT-6.2 drops reasoning items when earlier history or the model changes).
 
-import { complexityConfirmed } from './capabilities'
+import { complexityConfirmed, fidelityConfirmed } from './capabilities'
 import { createHash } from 'node:crypto'
 import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
@@ -141,7 +141,8 @@ export function imageToolConfig(model: string, o: ImageOptions): Json {
     t.complexity = ex.complexity
   if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
     t.output_compression = ex.compression
-  if (typeof ex.inputFidelity === 'string') t.input_fidelity = ex.inputFidelity
+  if (typeof ex.inputFidelity === 'string' && fidelityConfirmed(model, ex.inputFidelity))
+    t.input_fidelity = ex.inputFidelity
   return t
 }
 

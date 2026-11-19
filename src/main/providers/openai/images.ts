@@ -11,7 +11,7 @@
 // still have been charged: the message says so, and Retry asks first).
 // Every result is base64 (GPT Image models never return URLs).
 
-import { complexityConfirmed } from './capabilities'
+import { complexityConfirmed, fidelityConfirmed } from './capabilities'
 import { usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
 import { parseSse } from '../../net/sse'
@@ -92,7 +92,8 @@ export async function requestBody(
       body.mask = {
         image_url: `data:${req.mask.mime};base64,${Buffer.from(await req.mask.load()).toString('base64')}`
       }
-    if (typeof ex.inputFidelity === 'string') body.input_fidelity = ex.inputFidelity
+    if (typeof ex.inputFidelity === 'string' && fidelityConfirmed(req.model, ex.inputFidelity))
+      body.input_fidelity = ex.inputFidelity
   }
   return { path: edit ? '/images/edits' : '/images/generations', body, streams }
 }

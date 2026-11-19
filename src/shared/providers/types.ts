@@ -134,12 +134,31 @@ export interface SizeRules {
   custom?: CustomSizeRules
 }
 
+/** What an image model takes as an input image (edits and references). */
+export interface ImageInputLimits {
+  /** MIME types it accepts as inputs (anything else is sent as a PNG copy, after you OK it). */
+  types: string[]
+  /** The largest file per input image, in bytes. */
+  maxBytes: number
+  /** The most pixels the first image may have when a markup layer goes with it. */
+  markupMaxPixels?: number
+  /** A mask must have the same file format as the image it applies to. */
+  maskSameFormat?: boolean
+}
+
 export interface ImageCaps {
   generate: boolean
   edit: boolean
+  /** A painted mask says where to change (on the first input image). */
   mask: boolean
+  /** A markup layer (a transparent PNG drawn over the first image) guides the edit. Never with a mask. */
+  markup?: boolean
   /** Reference / input images per request (0: none). */
   maxInputImages: number
+  /** Limits on input images (absent: the app's own conservative ones). */
+  inputs?: ImageInputLimits
+  /** Output formats that can't be used with a mask or markup (e.g. GIF). */
+  noMaskFormats?: string[]
   /** Partial previews while generating (0: none). */
   maxPartialImages: number
   /** sync: one request answers. job: submit, check, download. */
