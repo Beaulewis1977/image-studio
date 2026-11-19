@@ -27,6 +27,8 @@ export class SpendLedger {
   private counted = new Set<string>()
   /** Requests counted today but not on disk yet (their write failed): written when they're settled again. */
   private unsaved = new Map<string, SpendRow>()
+  /** Writes under way, by request: a second add for the same request waits and counts nothing. */
+  private inflight = new Map<string, Promise<boolean>>()
 
   constructor(
     readonly path: string,
@@ -80,6 +82,28 @@ export class SpendLedger {
     jobId?: string
   ): Promise<boolean> {
     if (jobId && this.counted.has(jobId)) return false
+    const busy = jobId ? this.inflight.get(jobId) : undefined
+    if (busy) {
+      await busy.catch(() => undefined)
+      return false
+    }
+    if (!jobId) return this.addRow(cost, by, sessionId, messageId)
+    const run = this.addRow(cost, by, sessionId, messageId, jobId)
+    this.inflight.set(jobId, run)
+    try {
+      return await run
+    } finally {
+      this.inflight.delete(jobId)
+    }
+  }
+
+  private async addRow(
+    cost: Cost,
+    by: Record<string, number>,
+    sessionId: string,
+    messageId: string,
+    jobId?: string
+  ): Promise<boolean> {
     const again = jobId ? this.unsaved.get(jobId) : undefined
     if (again) return this.write(again, jobId)
     if (!(cost.usd > 0)) return true

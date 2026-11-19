@@ -16,7 +16,14 @@ import { OPENAI_ID } from './ids'
 import { runImages } from './images'
 import { catalogInfo, knownInfo } from './model-info'
 import type { ModelsService } from './models-service'
-import { estimateChat, estimateImage, openaiPrices, PRICES_CHECKED } from './prices'
+import {
+  boundChat,
+  boundImage,
+  estimateChat,
+  estimateImage,
+  openaiPrices,
+  PRICES_CHECKED
+} from './prices'
 import { cancelChat, resumeChat, runChat as runStream, runChatNoStream } from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
 import { CAPABILITIES_CHECKED, chatCapabilities } from './capabilities'
@@ -125,7 +132,9 @@ export class OpenAIProvider implements Provider {
 
   readonly estimate = {
     chat: estimateChat,
-    image: estimateImage
+    image: estimateImage,
+    chatBound: boundChat,
+    imageBound: boundImage
   }
 
   /**

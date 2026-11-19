@@ -274,6 +274,8 @@ export interface ErrorInfo {
   moderation?: { stage?: string; categories?: string[] }
   /** The request field the provider objected to ("reasoning.effort"). */
   param?: string
+  /** The request is over at the provider (it failed or was cancelled there): asking again for its result can't work. */
+  terminal?: boolean
   /** The chat model refused this reasoning effort; `next` is the nearest one it allows. */
   effortRefused?: { model: string; effort: string; next: string }
 }

@@ -16,6 +16,15 @@ import { messagesPath, SessionLog } from '../src/main/chat/session-log'
 import { SpendLedger } from '../src/main/chat/spend'
 import { ZERO_COST } from '../src/shared/providers/types'
 import { ProviderError } from '../src/main/providers/types'
+import { gate } from '../src/shared/gate'
+import { OpenAIClient } from '../src/main/providers/openai/client'
+import {
+  boundChat,
+  boundImage,
+  estimateChat,
+  estimateImage,
+  imageInputTokenBound
+} from '../src/main/providers/openai/prices'
 import {
   chatHarness,
   FAKECO_IMAGE,
@@ -735,5 +744,205 @@ describe('the daily cap bounds a reply’s output', () => {
     await h.chat.send(s.id, h.draft('Write a haiku'))
     await h.idle(s.id)
     expect(responseBodies(h)[0].max_output_tokens).toBeUndefined()
+  })
+})
+
+// ─── Review of 9d10a3c ───────────────────────────────────────────────────
+
+describe('the daily cap works from upper bounds, and blocks what it can’t price', () => {
+  it('the gate blocks an unknown price when the cap is on (only asks when it’s off)', () => {
+    const estimate = { lines: [], usd: 0.01, unknown: true }
+    const today = { spent: 0, reserved: 0 }
+    const on = { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
+    expect(gate({ estimate, spending: on, today })).toMatchObject({
+      reason: 'daily-cap',
+      blocked: true
+    })
+    const off = { askAboveUsd: 100, dailyCap: { enabled: false, usd: 0.5 } }
+    expect(gate({ estimate, spending: off, today })).toMatchObject({ reason: 'unknown-price' })
+    expect(gate({ estimate, spending: off, today })?.blocked).toBeUndefined()
+  })
+
+  it('a chat request whose bound can’t be priced isn’t sent', async () => {
+    h = await chatHarness('review3-unpriced', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
+    })
+    vi.spyOn(h.openai.estimate, 'chatBound').mockReturnValue([
+      {
+        category: 'chat',
+        model: { provider: 'openai', model: 'gpt-unpriced' },
+        unit: 'input_token',
+        quantity: 100
+      }
+    ])
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Write a haiku'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.error?.title).toBe('Daily cap reached')
+    expect(responsePosts(h)).toBe(0)
+  })
+
+  it('the bounds are never below the estimates (text as bytes, images by their patches)', () => {
+    const est = estimateChat('gpt-6.2-sol', 4000, 2)
+    const bound = boundChat('gpt-6.2-sol', {
+      bytes: 4000,
+      items: 3,
+      images: [{ width: 1024, height: 1024 }, {}]
+    })
+    const tokens = (l: { unit: string; quantity: number }[], u: string) =>
+      l.filter((x) => x.unit === u).reduce((s, x) => s + x.quantity, 0)
+    expect(tokens(bound, 'input_token')).toBeGreaterThan(tokens(est, 'input_token'))
+    // A 1024² image: 32 × 32 patches; an unknown size: the 30,000-patch limit (× the largest multiplier).
+    expect(imageInputTokenBound('gpt-5.5', { width: 1024, height: 1024 })).toBe(
+      Math.ceil(1024 * 1.2)
+    )
+    expect(imageInputTokenBound('gpt-6.2-sol', {})).toBe(Math.ceil(30_000 * 2.46))
+    const o = {
+      size: 'auto',
+      quality: 'auto',
+      count: 1,
+      format: 'png',
+      background: 'auto',
+      partialImages: 0,
+      extras: {}
+    } as never
+    const ie = estimateImage('gpt-image-2.6-sunburst', o, 400, 0)!
+    const ib = boundImage('gpt-image-2.6-sunburst', o, 400, [])!
+    expect(tokens(ib, 'image_output_token')).toBeGreaterThanOrEqual(
+      tokens(ie, 'image_output_token')
+    )
+  })
+
+  it('what a chat request holds is its bound’s worst case, inside what’s left under the cap', async () => {
+    h = await chatHarness('review3-held', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+    })
+    h.key.value = 'sk-fake-slow_stream-heldheldheld01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Write a haiku'))
+    await vi.waitFor(() => {
+      if (!responsePosts(h!)) throw new Error('not yet')
+    })
+    const held = h.spend.today().reserved
+    const est = (await h.chat.estimate(s.id, h.draft('Write a haiku'))).cost.usd
+    expect(held).toBeGreaterThan(est)
+    expect(held).toBeLessThanOrEqual(1)
+    await h.chat.stop(s.id)
+    await h.idle(s.id)
+  })
+})
+
+describe('the result-recovery flag goes with the settlement', () => {
+  it('an image that couldn’t be saved and a charge that couldn’t be written: both put right after a restart', async () => {
+    h = await chatHarness('review3-both-fail')
+    const hold = holdFakecoImage(h)
+    vi.spyOn(h.images, 'save').mockRejectedValueOnce(new Error('disk full'))
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    await hold.started
+    const path = SpendLedger.pathIn(h.dataDir)
+    await rename(path, `${path}.away`)
+    await mkdir(path)
+    hold.release()
+    const a = reply(await h.idle(s.id))
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    expect(h.jobs.get(tool.id)).toMatchObject({ unsaved: true, state: 'running' })
+    const spent = h.spend.today().spent
+    await rm(path, { recursive: true })
+    await rename(`${path}.away`, path)
+    vi.restoreAllMocks()
+    const submitted = fakecoJobs(h)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(images(reply(await h.messages(s.id)))[0]).toMatchObject({ status: 'done' })
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+    expect(fakecoJobs(h)).toBe(submitted)
+  })
+})
+
+describe('two Retries at once', () => {
+  it('count a settlement once (the ledger and the reply)', async () => {
+    h = await chatHarness('review3-two-retries')
+    const path = SpendLedger.pathIn(h.dataDir)
+    await mkdir(path, { recursive: true })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    await rm(path, { recursive: true })
+    await Promise.all([h.chat.retry(s.id, a.id), h.chat.retry(s.id, a.id)])
+    const back = reply(await h.messages(s.id))
+    const job = h.jobs.forMessage(a.id)[0]
+    expect(back.costJobs).toEqual([job.id])
+    expect(back.cost?.usd).toBeCloseTo(h.spend.today().spent, 9)
+    const rows = (await readFile(path, 'utf8')).trim().split('\n')
+    expect(rows).toHaveLength(1)
+  })
+})
+
+describe('GPT-5.5 Pro: a failed first check', () => {
+  it('keeps the background reply open (its id is on disk), and the next start picks it up', async () => {
+    h = await chatHarness('review3-pro-poll')
+    const request = OpenAIClient.prototype.request
+    let failed = false
+    vi.spyOn(OpenAIClient.prototype, 'request').mockImplementation(function (
+      this: OpenAIClient,
+      method,
+      path,
+      o
+    ) {
+      if (!failed && method === 'GET' && String(path).startsWith('/responses/')) {
+        failed = true
+        return Promise.reject(new Error('socket hang up'))
+      }
+      return request.call(this, method, path, o) as never
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Draw a kite', { chatModel: { provider: 'openai', model: 'gpt-5.5-pro' } })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    const job = h.jobs.forMessage(a.id)[0]
+    expect(h.jobs.get(job.id)).toMatchObject({ state: 'running' })
+    expect(h.jobs.get(job.id)?.handle?.id).toBeTruthy()
+    vi.restoreAllMocks()
+    const posts = responsePosts(h)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
+    })
+    expect(responsePosts(h)).toBe(posts)
+  })
+})
+
+describe('a paid result that’s gone at the provider', () => {
+  it('closes the request and says it’s no longer available (no promise of another try)', async () => {
+    h = await chatHarness('review3-gone')
+    vi.spyOn(h.images, 'save').mockRejectedValueOnce(new Error('disk full'))
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    vi.restoreAllMocks()
+    await h.restart()
+    vi.spyOn(h.registry.get('fakeco')!.image!, 'resume').mockRejectedValue(
+      new ProviderError(
+        { kind: 'not_found', status: 404, title: 'Not found', message: 'No such job.' },
+        'maybe'
+      )
+    )
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'failed') throw new Error('not yet')
+    })
+    const notes = reply(await h.messages(s.id)).notices?.join(' ') ?? ''
+    expect(notes).toMatch(/no longer available from the provider/)
+    expect(notes).not.toMatch(/fetches them again|tries again/)
   })
 })

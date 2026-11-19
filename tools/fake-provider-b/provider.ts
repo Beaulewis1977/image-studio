@@ -354,7 +354,9 @@ export class FakecoProvider implements Provider {
             kind: 'server',
             title: 'The job failed at Fakeco',
             message: String(json.problem ?? 'It failed.'),
-            retryable: true
+            retryable: true,
+            // The job is over at Fakeco: checking it again can't get a result.
+            terminal: true
           },
           'maybe'
         )

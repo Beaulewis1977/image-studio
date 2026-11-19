@@ -430,9 +430,9 @@ async function onEvent(t: Turn, type: string, ev: Json): Promise<boolean> {
       return true
     }
     case 'response.failed':
-      throw new ProviderError(classifyResponseError(resp.error), 'maybe')
+      throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
     case 'response.cancelled':
-      throw new ProviderError(transportError('cancelled'), 'maybe')
+      throw new ProviderError({ ...transportError('cancelled'), terminal: true }, 'maybe')
     case 'error':
       throw new ProviderError(classifyResponseError(ev), 'maybe')
     default:
@@ -551,7 +551,8 @@ async function continueResponse(client: OpenAIClient, t: Turn): Promise<boolean>
     )
     return true
   }
-  if (status === 'failed') throw new ProviderError(classifyResponseError(resp.error), 'maybe')
+  if (status === 'failed')
+    throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
   if (status === 'cancelled') throw new ProviderError(transportError('cancelled'), 'maybe')
   return false
 }
@@ -654,7 +655,8 @@ export async function resumeChat(
     }
     const status = String(resp.status ?? '')
     if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
-    if (status === 'failed') throw new ProviderError(classifyResponseError(resp.error), 'maybe')
+    if (status === 'failed')
+      throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
     if (status === 'cancelled') throw new ProviderError(transportError('cancelled'), 'maybe')
     ctx.onProgress?.(null, status === 'queued' ? 'Queued at OpenAI' : 'Still working at OpenAI')
     await new Promise<void>((r) => {
@@ -741,7 +743,7 @@ export async function runChatNoStream(
   }
   const status = String(resp.status ?? '')
   if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
-  throw new ProviderError(classifyResponseError(resp.error), 'maybe')
+  throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
 }
 
 /** POST /responses/{id}/cancel (background responses only; cancelling twice is fine). */

@@ -54,10 +54,12 @@ import {
   type ChatRequest,
   type ContextImage,
   type ContextItem,
+  type ImageDims,
   type ImageOptions,
   type ImageOutcome,
   type JobHandle,
   type Provider,
+  type RequestSize,
   type ResultRef,
   type ToolCall,
   type VideoOutcome
@@ -855,8 +857,94 @@ export class ChatService {
    */
   private capBlock(cost: Cost): ConfirmNeed | null {
     const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
-    const n = gate({ estimate: { ...cost, unknown: false }, spending, today: this.d.spend.today() })
+    // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
+    const n = gate({ estimate: cost, spending, today: this.d.spend.today() })
     return n?.blocked ? n : null
+  }
+
+  /** Serialized by key: one settlement of a request at a time (two Retries can't count it twice). */
+  private readonly locks = new Map<string, Promise<unknown>>()
+  private locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(key) ?? Promise.resolve()
+    const run = prev.then(fn, fn)
+    const tail = run.catch(() => undefined)
+    this.locks.set(key, tail)
+    void tail.then(() => {
+      if (this.locks.get(key) === tail) this.locks.delete(key)
+    })
+    return run
+  }
+
+  /** The daily cap is on (its checks use upper bounds, not estimates). */
+  private capOn(): boolean {
+    return this.d.settings().spending.dailyCap.enabled
+  }
+
+  /** What a chat request holds, for an upper bound (UTF-8 bytes, items, images with their sizes). */
+  private requestBound(req: ChatRequest): RequestSize {
+    let bytes = Buffer.byteLength(req.instructions) + Buffer.byteLength(JSON.stringify(req.tools))
+    const images: ImageDims[] = []
+    for (const c of req.context) {
+      for (const i of c.images) images.push(this.dims(i.assetId))
+      if (c.role === 'tool') bytes += Buffer.byteLength(c.name) + Buffer.byteLength(c.output)
+      else bytes += Buffer.byteLength(c.text)
+      if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
+    }
+    return { bytes, items: req.context.length + 1, images }
+  }
+
+  private dims(assetId: string): ImageDims {
+    const a = this.d.db.assets.get(assetId)
+    return { width: a?.width, height: a?.height }
+  }
+
+  /** An image request's upper bound (the daily cap), or its estimate when the provider gives none. */
+  private imageBound(
+    ref: ModelRef,
+    opts: ImageOptions,
+    promptBytes: number,
+    inputs: ImageDims[],
+    estimate: Cost
+  ): Cost {
+    const lines = this.d.registry
+      .get(ref.provider)
+      ?.estimate.imageBound?.(ref.model, opts, promptBytes, inputs)
+    return lines ? costOf(lines, this.d.registry.prices(), true) : estimate
+  }
+
+  /**
+   * A chat request's upper bound for the daily cap (input, the built-in image
+   * with every image it could edit, and the output price per token), or null
+   * when the provider gives none.
+   */
+  private roundBound(
+    send: SendOptions,
+    req: ChatRequest,
+    native: boolean,
+    opts: ImageOptions
+  ): Cost | null {
+    const size = this.requestBound(req)
+    const lines = this.d.registry
+      .get(send.chatModel.provider)
+      ?.estimate.chatBound?.(send.chatModel.model, size)
+    if (!lines) return null
+    let cost = costOf(lines, this.d.registry.prices(), true)
+    if (native) {
+      const max =
+        this.d.registry.model(send.imageModel)?.image?.maxInputImages ?? size.images.length
+      const est = this.imageEstimate(send.imageModel, { ...opts, count: 1 }, 400, 0)
+      cost = addCosts(
+        cost,
+        this.imageBound(
+          send.imageModel,
+          { ...opts, count: 1 },
+          NATIVE_PROMPT_BYTES,
+          size.images.slice(-Math.max(0, max)),
+          { ...est, unknown: true }
+        )
+      )
+    }
+    return cost
   }
 
   /**
@@ -878,6 +966,16 @@ export class ChatService {
    * session, and in the reply's own total.
    */
   private async charge(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    jobId: string,
+    cost: Cost
+  ): Promise<void> {
+    return this.locked(`charge:${jobId}`, () => this.chargeOnce(sid, rt, asstId, jobId, cost))
+  }
+
+  private async chargeOnce(
     sid: string,
     rt: Runtime,
     asstId: string,
@@ -913,9 +1011,8 @@ export class ChatService {
     // What it cost goes into the journal first: if counting it or saving the
     // reply fails, the next start finishes both from there (a request with no
     // provider id to ask, like an Images API call, included).
-    await this.d.jobs.settling(jobId, cost, !!o.final)
+    await this.d.jobs.settling(jobId, cost, !!o.final, !!o.keepOpen)
     await this.charge(sid, rt, asstId, jobId, cost)
-    if (o.keepOpen) await this.d.jobs.markUnsaved(jobId)
     if (o.final) this.patch(sid, rt, asstId, finished)
     await rt.log.flush()
     if (o.final && o.live) o.live.finished = true
@@ -933,7 +1030,16 @@ export class ChatService {
    * status it reached, and it's closed, or fetched again when some of its
    * results weren't saved. Never sent again.
    */
-  private async finishSettled(job: JobRecord): Promise<void> {
+  private finishSettled(job: JobRecord): Promise<void> {
+    return this.locked(`finish:${job.id}`, async () => {
+      // As it is now: a second Retry finds it already finished.
+      const now = this.d.jobs.get(job.id)
+      if (!now || !['running', 'unknown', 'submitting'].includes(now.state)) return
+      await this.finishSettledNow(now)
+    })
+  }
+
+  private async finishSettledNow(job: JobRecord): Promise<void> {
     const sid = job.sessionId
     const rt = await this.open(sid, (m) => m.id === job.messageId)
     const a = rt.log.get(job.messageId)
@@ -959,11 +1065,15 @@ export class ChatService {
    */
   private claimChat(
     key: string,
-    est: Cost,
+    estimate: Cost,
+    bound: Cost | null,
     modelMax: number | undefined
   ): { block?: ConfirmNeed; maxOutputTokens?: number } {
     this.d.spend.release(key)
     const cap = this.d.settings().spending.dailyCap
+    // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
+    const est = cap.enabled && bound ? bound : estimate
+    if (cap.enabled && est.unknown) return { block: this.capBlock(est)! }
     const out = est.lines.find(
       (l) => l.unit === 'output_token' && typeof l.usd === 'number' && l.usd > 0 && l.quantity > 0
     )
@@ -981,9 +1091,9 @@ export class ChatService {
       const block = this.capBlock({ ...est, usd: fixed + MIN_OUTPUT_TOKENS * perToken })
       if (block) return { block }
     }
-    const bound = Math.max(MIN_OUTPUT_TOKENS, tokens)
-    this.d.spend.reserve(key, fixed + bound * perToken)
-    return { maxOutputTokens: bound }
+    const allowed = Math.max(MIN_OUTPUT_TOKENS, tokens)
+    this.d.spend.reserve(key, fixed + allowed * perToken)
+    return { maxOutputTokens: allowed }
   }
 
   /** Results of a paid request that couldn't be saved: kept for later when the provider can hand them over again. */
@@ -1383,6 +1493,7 @@ export class ChatService {
         const { block, maxOutputTokens } = this.claimChat(
           asstId,
           this.roundEstimate(send, req, native, opts),
+          this.capOn() ? this.roundBound(send, req, native, opts) : null,
           chatInfo?.chat?.maxOutputTokens
         )
         req = { ...req, maxOutputTokens }
@@ -1423,7 +1534,11 @@ export class ChatService {
         await this.waitSaves(ctx)
       } catch (err) {
         await this.waitSaves(ctx).catch(() => undefined)
-        const passing = round === 0 && !!resume && !live.abort.signal.aborted && transient(err)
+        // Once its provider id is on disk it may still finish there: a passing
+        // failure (the first check of a background reply, a dropped connection)
+        // leaves it open to be picked up again.
+        const passing =
+          !!this.d.jobs.get(job.id)?.handle && !live.abort.signal.aborted && transient(err)
         if (!passing)
           await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
         throw err
@@ -1678,8 +1793,20 @@ export class ChatService {
       }))
     } else this.addItem(sid, rt, asstId, tool)
     const reserveKey = `${asstId}:${call.id}`
-    // The daily cap, right before it's sent (an OK given earlier never gets past it).
-    const capNow = this.claim(reserveKey, estimate)
+    // The daily cap, right before it's sent (an OK given earlier never gets past it),
+    // against its upper bound when the cap is on.
+    const capNow = this.claim(
+      reserveKey,
+      this.capOn() && !video
+        ? this.imageBound(
+            ref,
+            opts!,
+            Buffer.byteLength(parsed.prompt),
+            inputs.map((i) => this.dims(i.assetId)),
+            estimate
+          )
+        : estimate
+    )
     if (capNow) {
       this.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
@@ -1889,7 +2016,13 @@ export class ChatService {
     live.provider = provider
     const info = this.d.registry.model(send.imageModel)
     const opts = this.imageOptions(send, info)
-    const block = this.claim(asstId, this.imageEstimate(send.imageModel, opts, user.text.length, 0))
+    const est = this.imageEstimate(send.imageModel, opts, user.text.length, 0)
+    const block = this.claim(
+      asstId,
+      this.capOn()
+        ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), [], est)
+        : est
+    )
     if (block) throw this.capError(block)
     this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
     const job = await this.d.jobs.begin({
@@ -2082,13 +2215,11 @@ export class ChatService {
         status: 'streaming',
         notices: [...(m.notices ?? []).filter((n) => n !== RESUMED), RESUMED]
       }))
-    let paid = false
     try {
       const outcome = await ops.resume(job.handle, {
         signal: live.abort.signal,
         onJob: async () => undefined
       })
-      paid = true
       const ref = { provider: job.provider, model: job.model }
       const { failed } = await this.saveResults(sid, rt, a.id, job.key, outcome.results, {
         ref,
@@ -2111,15 +2242,14 @@ export class ChatService {
     } catch (err) {
       // Not paid for (or gone at the provider): closed. Paid but not saved, or a
       // passing failure (the network): stays open, to be picked up again.
-      const keep = paid || job.unsaved || transient(err)
+      // A local failure (saving) or a passing one stays open; one that's over at
+      // the provider (gone, failed there) is closed, and the reply says so.
+      const keep = transient(err)
       if (!keep) await this.d.jobs.end(job.id, 'failed')
       if (wasDone)
         this.patch(sid, rt, a.id, (m) => ({
           ...m,
-          notices: [
-            ...(m.notices ?? []),
-            `The images couldn’t be fetched again: ${toErrorInfo(err).title}.`
-          ]
+          notices: fetchAgainNotices(m.notices, err, keep)
         }))
       else
         this.patch(sid, rt, a.id, (m) => ({ ...m, status: 'interrupted', error: toErrorInfo(err) }))
@@ -2194,13 +2324,11 @@ export class ChatService {
       this.setActivity(sid, 'finished')
     } catch (err) {
       // It was paid for: kept open (tried again at the next start), unless it's gone at the provider.
-      if (!transient(err)) await this.d.jobs.end(job.id, 'failed')
+      const keep = transient(err)
+      if (!keep) await this.d.jobs.end(job.id, 'failed')
       this.patch(sid, rt, a.id, (m) => ({
         ...m,
-        notices: [
-          ...(m.notices ?? []),
-          `The images couldn’t be fetched again: ${toErrorInfo(err).title}.`
-        ]
+        notices: fetchAgainNotices(m.notices, err, keep)
       }))
       this.setActivity(sid, 'failed')
     } finally {
@@ -2238,6 +2366,12 @@ export class ChatService {
 const RESUMED =
   'The app closed while this reply was under way; it was picked up again (not sent twice).'
 
+/**
+ * The built-in image tool's prompt is written by the chat model: the bound
+ * allows this many bytes for it (there's no documented limit in the tool).
+ */
+const NATIVE_PROMPT_BYTES = 8_000
+
 /** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */
 const MIN_OUTPUT_TOKENS = 1_000
 
@@ -2247,6 +2381,8 @@ const CAP_CUT =
 /** A failure that may pass (the network, the provider busy or down): a paid request stays open for it. */
 function transient(err: unknown): boolean {
   if (!(err instanceof ProviderError)) return true
+  // Over at the provider (failed or cancelled there): asking again can't get its result.
+  if (err.info.terminal) return false
   const k = err.info.kind
   return (
     !!err.info.retryable ||
@@ -2256,6 +2392,20 @@ function transient(err: unknown): boolean {
     k === 'rate_limit' ||
     k === 'timeout'
   )
+}
+
+/** The reply's notices after fetching paid images again failed: tried again later, or gone for good. */
+function fetchAgainNotices(notices: string[] | undefined, err: unknown, keep: boolean): string[] {
+  const why = toErrorInfo(err).title
+  const rest = (notices ?? []).filter(
+    (n) => n !== UNSAVED && !n.startsWith('The images couldn’t be fetched again')
+  )
+  return [
+    ...(keep ? [...rest, UNSAVED] : rest),
+    keep
+      ? `The images couldn’t be fetched again (${why}); the app tries again the next time it starts.`
+      : `The images couldn’t be fetched again (${why}): they’re no longer available from the provider.`
+  ]
 }
 
 const UNSAVED =

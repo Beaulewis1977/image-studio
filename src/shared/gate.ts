@@ -29,6 +29,14 @@ function usd(n: number): string {
 export function gate(i: GateInput): ConfirmNeed | null {
   const est = i.estimate.usd
   const cap = i.spending.dailyCap
+  if (cap.enabled && i.estimate.unknown)
+    return {
+      reason: 'daily-cap',
+      estimateUsd: est,
+      limitUsd: cap.usd,
+      blocked: true,
+      message: `Part of the price isn’t known, so your daily cap of ${usd(cap.usd)} couldn’t hold this request (it’s a hard stop). Pick a model whose price is known, or turn the cap off in Settings → Billing & budget.`
+    }
   if (cap.enabled) {
     const after = i.today.spent + i.today.reserved + est
     if (after > cap.usd)

@@ -14,6 +14,8 @@
 // table ("Older-model pricing examples"). Each partial preview adds 100 image
 // output tokens (the guide, "Partial images cost").
 
+import { imageCapabilities } from './capabilities'
+import type { ImageDims, RequestSize } from '../types'
 import type { PriceTable, PriceEntry } from '@shared/pricing'
 import { familyOf, usage } from '@shared/pricing'
 import type { PriceUnit, UsageLine } from '@shared/providers/types'
@@ -64,6 +66,8 @@ const CHAT_ROWS: ChatRow[] = [
   ['gpt-5.4-mini', 0.75, 4.5, 0.075],
   ['gpt-5.2', 1.75, 14, 0.175],
   ['gpt-5.2-pro', 21, 168],
+  ['gpt-5', 1.25, 10, 0.125],
+  ['gpt-5-mini', 0.25, 2, 0.025],
   ['gpt-5-pro', 15, 120]
 ]
 
@@ -215,6 +219,92 @@ export function estimateImage(
     image_output_token: (per + partials * 100) * count,
     image_text_input_token: roughTokens(promptChars),
     image_input_token: inputs * ROUGH_IMAGE_INPUT_TOKENS
+  })
+}
+
+// ─── Upper bounds (the daily cap) ───────────────────────────────────────
+//
+// https://developers.openai.com/api/docs/guides/images-vision (checked
+// 2026-11-18): an input image costs ceil(w/32) × ceil(h/32) patches (never
+// more than 30,000: above that the request is refused), times the model's
+// multiplier; resizing only ever lowers it. Models the table doesn't list get
+// its largest multiplier. Tile-based models (GPT-5) cost less than this per
+// pixel. GPT Image 2.x has no documented input rule, so its inputs are bounded
+// the same way (with the largest multiplier).
+
+const PATCH_LIMIT = 30_000
+const MULTIPLIER: Record<string, number> = {
+  'gpt-6-astra': 1.2,
+  'gpt-5.6-sol': 1.2,
+  'gpt-5.6-terra': 1.2,
+  'gpt-5.6-luna': 1.2,
+  'gpt-5.5': 1.2,
+  'gpt-5.4': 1.2,
+  'gpt-5.4-mini': 1.2,
+  'gpt-5.2': 1.2,
+  'gpt-5-mini': 1.2
+}
+const MAX_MULTIPLIER = 2.46
+/** Tokens per request item for its role and framing (generous). */
+const ITEM_TOKENS = 16
+
+/** The most input tokens an image can cost for this model. */
+export function imageInputTokenBound(model: string, d: ImageDims): number {
+  const patches =
+    d.width && d.height
+      ? Math.min(PATCH_LIMIT, Math.ceil(d.width / 32) * Math.ceil(d.height / 32))
+      : PATCH_LIMIT
+  return Math.ceil(patches * (MULTIPLIER[familyOf(model)] ?? MAX_MULTIPLIER))
+}
+
+/**
+ * The most a chat request's input can cost: the tokenizer works on bytes, so
+ * a token is at least one UTF-8 byte; plus each item's framing and each
+ * image's bound. The output line is one token (its price; the app bounds how
+ * many).
+ */
+export function boundChat(model: string, input: RequestSize): UsageLine[] {
+  const tokens =
+    input.bytes +
+    ITEM_TOKENS * input.items +
+    input.images.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
+  return usage(
+    'chat',
+    { provider: OPENAI_ID, model },
+    { input_token: tokens, output_token: 1 },
+    tokens
+  )
+}
+
+/**
+ * The most an image request can cost: the calculator's output tokens at the
+ * highest quality the model has when it's "auto" (and the largest standard
+ * size for "auto"), each preview, the prompt's bytes, and each input image's bound.
+ */
+export function boundImage(
+  model: string,
+  o: ImageOptions,
+  promptBytes: number,
+  inputs: ImageDims[]
+): UsageLine[] | null {
+  const ref = { provider: OPENAI_ID, model }
+  const qualities = (imageCapabilities(model)?.qualities ?? ['high']).filter((q) => q !== 'auto')
+  const quality = !o.quality || o.quality === 'auto' ? (qualities.at(-1) ?? 'high') : o.quality
+  let w = 1536
+  let h = 1024
+  const m = /^(\d+)x(\d+)$/.exec(o.size ?? '')
+  if (m) {
+    w = Number(m[1])
+    h = Number(m[2])
+  }
+  const per = imageOutputTokens(model, w, h, quality)
+  if (per === null) return null
+  const count = Math.max(1, o.count)
+  const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
+  return usage('image', ref, {
+    image_output_token: (per + partials * 100) * count,
+    image_text_input_token: promptBytes + ITEM_TOKENS,
+    image_input_token: inputs.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
   })
 }
 

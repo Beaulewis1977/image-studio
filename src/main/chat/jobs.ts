@@ -139,10 +139,15 @@ export class JobJournal {
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */
-  async settling(id: string, cost: Cost, final: boolean): Promise<void> {
+  async settling(id: string, cost: Cost, final: boolean, unsaved = false): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
-    const u: JobRecord = { ...j, settle: { cost, final }, updatedAt: this.now() }
+    const u: JobRecord = {
+      ...j,
+      settle: { cost, final },
+      ...(unsaved ? { unsaved: true } : {}),
+      updatedAt: this.now()
+    }
     this.jobs.set(id, u)
     await this.write(u, true)
   }

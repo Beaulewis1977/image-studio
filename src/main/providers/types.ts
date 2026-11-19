@@ -253,8 +253,35 @@ export interface ProviderInfo {
 }
 
 /** What a provider estimates before a request (the app prices it with the provider's table). */
+/** An image's size, when it's known (for an upper bound on what it costs as an input). */
+export interface ImageDims {
+  width?: number
+  height?: number
+}
+
+/** What a chat request holds, for an upper bound on its input. */
+export interface RequestSize {
+  /** UTF-8 bytes of all its text (instructions, messages, tool calls and results, tool definitions). */
+  bytes: number
+  /** Items (messages, tool calls, tool results). */
+  items: number
+  images: ImageDims[]
+}
+
 export interface Estimator {
   chat?(model: string, inputChars: number, imageInputs: number): UsageLine[]
+  /**
+   * Upper bounds, for the daily cap's hard stop: never less than the request
+   * can cost (output tokens: one, as the price per token; the app bounds how
+   * many). Absent: the cap works from the estimate.
+   */
+  chatBound?(model: string, input: RequestSize): UsageLine[] | null
+  imageBound?(
+    model: string,
+    options: ImageOptions,
+    promptBytes: number,
+    inputs: ImageDims[]
+  ): UsageLine[] | null
   image?(
     model: string,
     options: ImageOptions,
