@@ -318,6 +318,37 @@ describe('image card actions', () => {
     }
   })
 
+  it('Regenerate of a guessed edit shows the source it found and waits for your OK', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await withImage(page)
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const card = page.locator('[data-image-card="done"]')
+      await expect.poll(() => card.count()).toBe(1)
+      await card.hover()
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.getByRole('menuitem', { name: /Regenerate/ }).click()
+      const dialog = page.locator('[data-image-action="regenerate"]')
+      const guess = dialog.locator('[data-action-guess="gen-1"]')
+      await expect.poll(() => guess.textContent()).toContain('A red fox')
+      expect(await guess.locator('img').count()).toBe(1)
+      await expect.poll(() => dialog.locator('[data-action-estimate]').textContent()).toMatch(/≈/)
+      // The estimate shows, but Regenerate waits for your OK of that image.
+      const run = dialog.locator('[data-action-run]')
+      expect(await run.isDisabled()).toBe(true)
+      await dialog.getByRole('checkbox', { name: /right image/ }).check()
+      await expect.poll(() => run.isDisabled()).toBe(false)
+      await run.click()
+      await expect.poll(async () => (await calls(page, 'runImageAction')).length).toBe(1)
+      expect((await calls(page, 'runImageAction'))[0].args[2]).toEqual({ confirmInferred: true })
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Versions shows the lineage as a tree you can use from the keyboard', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

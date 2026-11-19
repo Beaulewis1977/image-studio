@@ -14,7 +14,7 @@ import type { Estimate, ImageAction, SendOptions } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost } from '@/lib/cost'
-import { copyWords, makeCopy } from '@/lib/attachments'
+import { assetUrl, copyWords, makeCopy } from '@/lib/attachments'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { useApp } from '@/lib/store'
 import { Button } from '../ui/button'
@@ -65,6 +65,9 @@ export function ImageActionDialog({
   /** Regenerate of a built-in tool edit: you OK'd the image the app found as its source. */
   const inferred = kind === 'regenerate' && !!asset.lineage?.inferred
   const [confirmInferred, setConfirmInferred] = useState(false)
+  /** The image the app found as that edit's source (shown, so you can check the guess). */
+  const guessId = inferred ? (asset.lineage?.inputIds[0] ?? asset.lineage?.parentId) : undefined
+  const [guess, setGuess] = useState<Asset | null | undefined>(undefined)
   const action: ImageAction = { kind, sourceId: asset.id }
   const extra = {
     ...(kind === 'variation' ? { count } : {}),
@@ -84,10 +87,25 @@ export function ImageActionDialog({
   }, [open, sessionId])
 
   useEffect(() => {
+    if (!open || !guessId) return
+    let live = true
+    void api.getAsset(guessId).then(
+      (a) => live && setGuess(a ?? null),
+      () => live && setGuess(null)
+    )
+    return () => {
+      live = false
+    }
+  }, [open, guessId])
+
+  useEffect(() => {
     if (!base) return
     let live = true
     const t = window.setTimeout(() => {
-      api.estimateImageAction(sessionId, base, action, extra).then(
+      // The estimate is shown before you OK a guessed source (it sends nothing);
+      // Regenerate itself waits for the OK.
+      const forEstimate = inferred ? { ...extra, confirmInferred: true } : extra
+      api.estimateImageAction(sessionId, base, action, forEstimate).then(
         (e) => {
           if (!live) return
           setEst(e)
@@ -107,7 +125,7 @@ export function ImageActionDialog({
       window.clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, count, note, kind, asset.id, sessionId, copies, confirmInferred])
+  }, [base, count, note, kind, asset.id, sessionId, copies])
 
   const run = async (): Promise<void> => {
     if (!base) return
@@ -216,18 +234,34 @@ export function ImageActionDialog({
             </p>
           )}
           {inferred && (
-            <label className="flex items-start gap-2 text-2xs" data-action-inferred>
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={confirmInferred}
-                onChange={(e) => setConfirmInferred(e.target.checked)}
-              />
-              <span>
-                The chat’s image tool didn’t say which image it edited; the app found the newest one
-                before it. Regenerate from that image.
-              </span>
-            </label>
+            <div className="space-y-2 rounded-md border border-border px-2.5 py-2 text-2xs">
+              <p>
+                The chat’s image tool didn’t say which image it edited. The app found the newest
+                image before it:
+              </p>
+              {guessId && guess !== null ? (
+                <div className="flex items-center gap-2" data-action-guess={guessId}>
+                  <img
+                    src={assetUrl(guessId)}
+                    alt=""
+                    className="checkerboard size-12 shrink-0 rounded border border-border object-cover"
+                  />
+                  <span className="min-w-0 truncate">{guess?.name ?? '…'}</span>
+                </div>
+              ) : (
+                <p className="text-destructive">That image isn’t there any more.</p>
+              )}
+              <label className="flex items-start gap-2" data-action-inferred>
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={confirmInferred}
+                  disabled={!guessId || guess === null}
+                  onChange={(e) => setConfirmInferred(e.target.checked)}
+                />
+                <span>That’s the right image: regenerate from it.</span>
+              </label>
+            </div>
           )}
           {needs.length > 0 && (
             <div className="rounded-md bg-warning-soft px-2.5 py-2 text-2xs" data-action-needs>
@@ -264,7 +298,14 @@ export function ImageActionDialog({
           <Button
             variant="primary"
             size="sm"
-            disabled={busy || !est || !!problem || needs.length > 0 || !!est.confirm?.blocked}
+            disabled={
+              busy ||
+              !est ||
+              !!problem ||
+              needs.length > 0 ||
+              !!est.confirm?.blocked ||
+              (inferred && !confirmInferred)
+            }
             onClick={() => void run()}
             data-action-run
           >

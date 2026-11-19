@@ -47,6 +47,13 @@ export interface JobRecord {
   /** An image request: the prompt it sent and how its results came from earlier images (kept for results fetched after a restart). */
   prompt?: string
   lineage?: Lineage
+  /**
+   * A chat request with the provider's own image tool: the image a reported
+   * "edit" most likely changed and the file that went for it, as they were
+   * when it started (results fetched after a restart use these, never a
+   * guess made again from a chat that has moved on).
+   */
+  editParent?: { assetId: string; sentId: string }
   createdAt: number
   updatedAt: number
 }

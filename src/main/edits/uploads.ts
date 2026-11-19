@@ -184,12 +184,47 @@ export class UploadStore {
     }
   }
 
+  /**
+   * The file's findings checked again from its bytes (before it's sent):
+   * a record saved by an older check, or with none, gets today's. Only the
+   * record changes; the file is only read. Null: the file can't be read or
+   * isn't an image the checks know (the caller treats that as unknown).
+   */
+  async refreshFacts(assetId: string): Promise<ImageFacts | null> {
+    const a = this.d.db.assets.get(assetId)
+    if (!a) return null
+    let facts: ImageFacts
+    try {
+      facts = inspectImage(await this.bytesOf(a))
+    } catch {
+      return null
+    }
+    if (JSON.stringify(a.facts) !== JSON.stringify(facts)) {
+      this.d.db.assets.put({ ...a, facts })
+      await this.d.db.assets.flush()
+    }
+    return facts
+  }
+
   /** A copy of an image without its location data (null: it had none). */
   async withoutLocation(assetId: string): Promise<Attached | null> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
-    const existing = this.copyOf(assetId, ['no-location'])
-    if (existing) return { asset: existing, facts: existing.facts! }
+    // A copy made before (newest first), checked again: one an older check
+    // made may still hold location it didn't know about; then a new one is made.
+    const made = this.d.db.assets
+      .list()
+      .filter(
+        (x) =>
+          x.derivedFrom?.assetId === assetId &&
+          x.derivedFrom.changes.length === 1 &&
+          x.derivedFrom.changes[0] === 'no-location'
+      )
+      .reverse()
+    for (const x of made) {
+      const facts = (await this.refreshFacts(x.id)) ?? x.facts
+      if (facts && !facts.location) return { asset: this.d.db.assets.get(x.id) ?? x, facts }
+    }
     const r = removeLocation(await this.bytesOf(a))
     if (!r.removed.length) return null
     const facts = inspectImage(r.bytes)

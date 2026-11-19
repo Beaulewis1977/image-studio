@@ -8,8 +8,10 @@
 import { readFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage } from '../src/shared/chat'
+import type { MessageAttachment } from '../src/shared/edits'
 import { inspectImage, xmpHasLocation } from '../src/main/edits/inspect'
 import { removeLocation } from '../src/main/edits/location'
+import { buildContext } from '../src/main/chat/context'
 import { toInput } from '../src/main/providers/openai/responses'
 import type { ContextImage, ContextItem } from '../src/main/providers/types'
 import { chatHarness, FAKECO_CHAT, FAKECO_LITE, type ChatHarness } from './chat-harness'
@@ -363,5 +365,188 @@ describe('review round 2: tool limits', () => {
     expect(tool).toMatchObject({ status: 'refused' })
     expect((tool as { note?: string }).note).toMatch(/at most 4 images/)
     expect(h.fakeco.jobs.size).toBe(0)
+  })
+})
+
+describe('review round 3', () => {
+  const msg = (
+    id: string,
+    role: 'user' | 'assistant',
+    text: string,
+    extra: Partial<Message> = {}
+  ) =>
+    ({
+      id,
+      sessionId: 's',
+      role,
+      createdAt: 0,
+      updatedAt: 0,
+      status: 'done',
+      text,
+      ...extra
+    }) as Message
+  const loaderFor = (x: ChatHarness) => ({
+    bytesOf: async (id: string) => {
+      const a = x.db.assets.get(id)
+      return a
+        ? { bytes: new Uint8Array(await readFile(a.path)), mime: a.mime ?? 'image/png' }
+        : null
+    },
+    mimeOf: (id: string) => x.db.assets.get(id)?.mime
+  })
+  const b64 = async (path: string) => Buffer.from(await readFile(path)).toString('base64')
+
+  it('rebuilt history finds a location-free copy from the asset records (no marker, or a second conversion)', async () => {
+    h = await chatHarness('review3-records')
+    const x = h
+    const up = (await x.uploads.add(photo(64, 48, { gps: true }), 'gps.png')).asset
+    const clean = (await x.uploads.withoutLocation(up.id))!.asset
+    const smaller = (await x.uploads.addCopy(clean.id, photo(32, 24), ['smaller'])).asset
+    const get = (id: string) => x.db.assets.get(id)
+    const laters: MessageAttachment[] = [
+      // Saved by an older version: the copy's id, no marker.
+      { assetId: up.id, role: 'edit', sendAssetId: clean.id },
+      // A second conversion: its marker says only "smaller".
+      { assetId: up.id, role: 'edit', sendAssetId: smaller.id, changes: ['smaller'] }
+    ]
+    for (const later of laters) {
+      const messages = [
+        msg('u1', 'user', 'first', { attachments: [{ assetId: up.id, role: 'edit' }] }),
+        msg('a1', 'assistant', 'ok'),
+        msg('u2', 'user', 'again', { attachments: [later] }),
+        msg('a2', 'assistant', 'ok'),
+        msg('u3', 'user', 'and now?')
+      ]
+      const items = buildContext(messages, 'u3', loaderFor(x), get)
+      const body = JSON.stringify(await toInput(items))
+      expect(body).not.toContain(await b64(up.path))
+      expect(body).toContain(await b64(get(later.sendAssetId!)!.path))
+    }
+  })
+
+  it('the message being answered goes as attached: “send with its location” isn’t undone by history', async () => {
+    const orig = new Uint8Array([9, 9, 9])
+    const copy = new Uint8Array([6, 6, 6])
+    const items: ContextItem[] = [
+      {
+        key: 'u1',
+        role: 'user',
+        text: 'without',
+        images: [
+          {
+            assetId: 'A',
+            handle: 'img_1',
+            mime: 'image/png',
+            locationFree: true,
+            load: async () => copy
+          }
+        ]
+      },
+      { key: 'a1', role: 'assistant', text: 'ok', images: [], toolCalls: [] },
+      {
+        key: 'u2',
+        role: 'user',
+        text: 'with its location, please',
+        images: [{ assetId: 'A', handle: 'img_1', mime: 'image/png', load: async () => orig }]
+      }
+    ]
+    const body = JSON.stringify(await toInput(items))
+    expect(body).toContain(Buffer.from(orig).toString('base64'))
+  })
+
+  it('Regenerate checks the file again: stale or missing “no location” records are corrected first', async () => {
+    h = await chatHarness('review3-stale')
+    const x = h
+    const s = x.chat.createSession()
+    const up = (await x.uploads.add(photo(64, 48, { gps: true }), 'gps.png')).asset
+    for (const facts of [{ ...up.facts!, location: false, metadata: [] }, undefined]) {
+      x.db.assets.put({ ...x.db.assets.get(up.id)!, facts })
+      for (const a of x.db.assets.list().filter((y) => y.derivedFrom?.assetId === up.id))
+        x.db.assets.remove(a.id)
+      x.db.assets.put({
+        ...x.db.assets.get(up.id)!,
+        id: 'legacy-edit',
+        source: undefined,
+        facts: undefined,
+        prompt: 'night',
+        lineage: { kind: 'edit', parentId: up.id, inputIds: [up.id] }
+      })
+      const d = await x.chat.actionDraft(x.chat.defaults(s.id), {
+        kind: 'regenerate',
+        sourceId: 'legacy-edit'
+      })
+      const sent = x.db.assets.get(d.attachments![0].sendAssetId!)!
+      expect(sent.derivedFrom).toMatchObject({ assetId: up.id, changes: ['no-location'] })
+      expect(inspectImage(await readFile(sent.path)).location).toBe(false)
+      expect(x.db.assets.get(up.id)?.facts?.location).toBe(true)
+    }
+  })
+
+  it('a no-location copy an older check made, still holding location, is replaced (never sent)', async () => {
+    h = await chatHarness('review3-stale-copy')
+    const s = h.chat.createSession()
+    const up = (await h.uploads.add(photo(64, 48, { gps: true }), 'gps.png')).asset
+    // An old "copy" whose bytes kept the location (its record says none).
+    h.db.assets.put({
+      ...up,
+      id: 'old-copy',
+      facts: { ...up.facts!, location: false, metadata: [] },
+      derivedFrom: { assetId: up.id, changes: ['no-location'], removed: [] }
+    })
+    h.db.assets.put({
+      ...up,
+      id: 'ed',
+      source: undefined,
+      facts: undefined,
+      prompt: 'night',
+      lineage: { kind: 'edit', parentId: up.id, inputIds: [up.id], sentIds: ['old-copy'] }
+    })
+    const d = await h.chat.actionDraft(h.chat.defaults(s.id), {
+      kind: 'regenerate',
+      sourceId: 'ed'
+    })
+    const sentId = d.attachments![0].sendAssetId!
+    expect(sentId).not.toBe('old-copy')
+    expect(inspectImage(await readFile(h.db.assets.get(sentId)!.path)).location).toBe(false)
+  })
+
+  it('a built-in edit’s guessed source is saved when its job starts; a later copy never replaces it', async () => {
+    h = await chatHarness('review3-recovery')
+    const s = h.chat.createSession()
+    const up = (await h.uploads.add(photo(64, 48, { gps: true }), 'gps.png')).asset
+    const c1 = (await h.uploads.withoutLocation(up.id))!.asset
+    await h.chat.send(
+      s.id,
+      h.draft('hello there', {
+        attachments: [
+          { assetId: up.id, role: 'reference', sendAssetId: c1.id, changes: ['no-location'] }
+        ]
+      })
+    )
+    await h.idle(s.id)
+    await h.chat.send(s.id, h.draft('make the sky darker'))
+    const edited = reply(await h.idle(s.id))
+    const made = images(edited)[0].assetId!
+    expect(h.db.assets.get(made)?.lineage).toMatchObject({ sentIds: [c1.id], inferred: true })
+    const job = h.jobs.forMessage(edited.id)[0]
+    expect(job.editParent).toEqual({ assetId: up.id, sentId: c1.id })
+    // The same photo attached again later, as another copy without location.
+    const c2 = (await h.uploads.addCopy(c1.id, photo(32, 24), ['smaller'])).asset
+    await h.chat.send(
+      s.id,
+      h.draft('what about this one', {
+        attachments: [
+          { assetId: up.id, role: 'reference', sendAssetId: c2.id, changes: ['smaller'] }
+        ]
+      })
+    )
+    await h.idle(s.id)
+    // A guess made again for that reply (an older job with none saved) still
+    // points at the file it had then.
+    const svc = h.chat as unknown as {
+      newestImage: (rt: unknown, id: string) => { sentId: string } | undefined
+      rts: Map<string, unknown>
+    }
+    expect(svc.newestImage(svc.rts.get(s.id), edited.replyTo!)?.sentId).toBe(c1.id)
   })
 })

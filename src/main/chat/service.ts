@@ -29,7 +29,7 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
-import type { Session } from '@shared/entities'
+import { assetSource, type Session } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
 import { gate } from '@shared/gate'
@@ -219,11 +219,16 @@ export class ChatService {
     rt: Runtime,
     before: string
   ): { assetId: string; sentId: string } | undefined {
-    const list = rt.log.list()
-    const at = list.findIndex((m) => m.id === before)
-    const handles = imageHandles(at >= 0 ? list.slice(0, at + 1) : list, before)
+    const all = rt.log.list()
+    const at = all.findIndex((m) => m.id === before)
+    // Only the chat up to that message: a later attachment of the same image
+    // (as another copy) never changes which file the guess points at.
+    const list = at >= 0 ? all.slice(0, at + 1) : all
+    const handles = imageHandles(list, before)
     const last = [...handles.keys()].at(-1)
-    return last ? { assetId: last, sentId: sendIdIn(list, last) } : undefined
+    return last
+      ? { assetId: last, sentId: sendIdIn(list, last, (id) => this.d.db.assets.get(id)) }
+      : undefined
   }
 
   /** An image's bytes (the mask editor, copies made in the window). */
@@ -664,12 +669,25 @@ export class ChatService {
           if (la.source === 'markup') markupId = la.id
         }
       }
+      // The file is checked again first: a record from an older check (or
+      // none) might say "no location" when the file has it. An upload that
+      // can't be checked counts as "may have location" (an image a model
+      // made never had any).
+      const fresh = settings.edits.removeLocation
+        ? ((await this.d.uploads?.refreshFacts(sendId)) ?? null)
+        : null
       const sendAsset = get(sendId)
-      if (settings.edits.removeLocation && (sendAsset?.facts?.location ?? false)) {
-        const copy = this.d.uploads ? await this.d.uploads.withoutLocation(id) : null
+      const hasLocation = fresh
+        ? fresh.location
+        : (sendAsset?.facts?.location ?? (!!sendAsset && assetSource(sendAsset) === 'upload'))
+      if (settings.edits.removeLocation && hasLocation) {
+        // A copy of the file that goes (its size, so a mask scaled with it still fits).
+        const copy = this.d.uploads ? await this.d.uploads.withoutLocation(sendId) : null
         if (!copy || copy.facts.location)
           throw new Error(
-            'This image has location data and a copy without it couldn’t be made, so nothing was sent. Turn off “Remove location before sending” to send it as it is.'
+            fresh
+              ? 'This image has location data and a copy without it couldn’t be made, so nothing was sent. Turn off “Remove location before sending” to send it as it is.'
+              : 'This image couldn’t be checked for location data, so nothing was sent. Turn off “Remove location before sending” to send it as it is.'
           )
         sendId = copy.asset.id
       }
@@ -1792,6 +1810,9 @@ export class ChatService {
             ? 'tools'
             : 'none')
     const native = mode === 'native'
+    // What a built-in "edit" most likely changed, fixed once when the reply
+    // starts (a resumed one keeps the source it started with).
+    const editParent = native ? (resume?.editParent ?? this.newestImage(rt, user.id)) : undefined
     // The built-in tool would have made the images, but the daily cap is on.
     const capTool = mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
     const opts = this.imageOptions(send, imageInfo)
@@ -1822,7 +1843,7 @@ export class ChatService {
     let req: ChatRequest = {
       model: send.chatModel.model,
       instructions,
-      context: buildContext(rt.log.list(), user.id, this.loader),
+      context: buildContext(rt.log.list(), user.id, this.loader, (id) => this.d.db.assets.get(id)),
       ...(effort !== 'default' ? { reasoningEffort: effort } : {}),
       tools,
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
@@ -1885,6 +1906,8 @@ export class ChatService {
               provider: provider.info.id,
               model: send.chatModel.model,
               chatMode: mode,
+              // The built-in tool's likely edit source, fixed now (recovery uses this one).
+              ...(editParent ? { editParent } : {}),
               ...(roundHold > 0 ? { hold: roundHold } : {})
             })
       live.current = { jobId: job.id, hold: job.hold ?? roundHold }
@@ -1895,7 +1918,7 @@ export class ChatService {
         prompt: user.text,
         // The built-in tool's images edit what you attached to edit (if anything).
         lineage: native ? lineageFor(user.attachments ?? []) : null,
-        editParent: native ? this.newestImage(rt, user.id) : undefined
+        editParent
       })
       let outcome: ChatOutcome
       try {
@@ -2098,7 +2121,7 @@ export class ChatService {
         return { item: answer(`Error: ${note} Use the img_N names.`), cost: ZERO_COST }
       }
       // An image you attached goes as the file you attached it as (a copy without location…).
-      const sendId = sendIdIn(messages, r.assetId)
+      const sendId = sendIdIn(messages, r.assetId, (x) => this.d.db.assets.get(x))
       inputs.push({
         assetId: r.assetId,
         handle: r.handle,
@@ -2783,8 +2806,9 @@ export class ChatService {
       chatModel: user.send.chatModel,
       prompt: user.text,
       // The same provenance the reply had when it ran.
-      lineage: lineageFor(user.attachments ?? []),
-      editParent: this.newestImage(rt, user.id)
+      lineage: job.lineage ?? lineageFor(user.attachments ?? []),
+      // The source saved when it started (older jobs: the chat up to that message).
+      editParent: job.editParent ?? this.newestImage(rt, user.id)
     })
     const ctx = {
       ...base,

@@ -779,7 +779,13 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(id === 'gen-2'
           ? {
               parentId: 'gen-1',
-              lineage: { kind: 'edit' as const, parentId: 'gen-1', inputIds: ['gen-1'] }
+              // A built-in tool edit: its source is the app's guess (Regenerate asks first).
+              lineage: {
+                kind: 'edit' as const,
+                parentId: 'gen-1',
+                inputIds: ['gen-1'],
+                inferred: true
+              }
             }
           : {})
       }

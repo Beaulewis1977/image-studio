@@ -4,7 +4,9 @@
 // short handle (img_1, img_2 …) so the chat model can say which one to edit.
 
 import type { Message } from '@shared/chat'
+import type { Asset } from '@shared/entities'
 import type { ContextImage, ContextItem } from '../providers/types'
+import { sentWithoutLocation } from '../edits/inputs'
 
 export interface ImageLoader {
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
@@ -75,7 +77,8 @@ function contextImage(
 export function buildContext(
   messages: Message[],
   upTo: string,
-  loader: ImageLoader
+  loader: ImageLoader,
+  get?: (id: string) => Asset | undefined
 ): ContextItem[] {
   const handles = imageHandles(messages, upTo)
   const out: ContextItem[] = []
@@ -92,7 +95,8 @@ export function buildContext(
           assetId: a.assetId,
           handle: handles.get(a.assetId) ?? 'img',
           sendId,
-          ...(a.changes?.includes('no-location') ? { locationFree: true } : {}),
+          // From the asset records and their copy history, not only the saved marker.
+          ...(sentWithoutLocation(a, get) ? { locationFree: true } : {}),
           mime: loader.mimeOf(sendId) ?? 'image/png',
           load: async () => {
             const b = await loader.bytesOf(sendId)

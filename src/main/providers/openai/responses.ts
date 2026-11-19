@@ -89,11 +89,15 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
   const all = items.flatMap((i) => i.images)
   const pixels = new Set<ContextImage>(all.slice(-REBUILD_IMAGES))
   const lastUser = [...items].reverse().find((i) => i.role === 'user')
-  for (const img of lastUser?.images ?? []) pixels.add(img)
-  // A photo you've sent as a copy without location: its other occurrences
-  // (the original, sent earlier) go as a text line only, never as pixels.
+  const current = new Set(lastUser?.images ?? [])
+  for (const img of current) pixels.add(img)
+  // A photo you've sent as a copy without location: its earlier occurrences
+  // (the original, sent before) go as a text line only, never as pixels. The
+  // message being answered is never changed: it goes as you attached it (an
+  // original you chose to send with its location stays in).
   const clean = new Set(all.filter((i) => i.locationFree).map((i) => i.assetId))
-  for (const img of [...pixels]) if (clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
+  for (const img of [...pixels])
+    if (!current.has(img) && clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
   const out: Json[] = []
   for (const it of items) {
     if (it.role === 'user') {

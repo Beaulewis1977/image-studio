@@ -101,18 +101,47 @@ export function lineageFor(attachments: MessageAttachment[], action?: ImageActio
 }
 
 /**
+ * The file that went for an image is a copy without its location data, read
+ * from the asset records (not the attachment's marker, which older versions
+ * didn't save and a second conversion can drop): a copy of that image whose
+ * copy history has "no-location" anywhere along it, or whose own findings
+ * say it has no location (a PNG or smaller copy, made with none).
+ */
+export function sentWithoutLocation(
+  a: Pick<MessageAttachment, 'assetId' | 'sendAssetId' | 'changes'>,
+  get?: (id: string) => Asset | undefined
+): boolean {
+  if (!a.sendAssetId || a.sendAssetId === a.assetId) return false
+  if (a.changes?.includes('no-location')) return true
+  if (!get) return false
+  let cur = get(a.sendAssetId)
+  const send = cur
+  let fromIt = false
+  for (let i = 0; i < 4 && cur?.derivedFrom; i++) {
+    if (cur.derivedFrom.changes.includes('no-location')) return true
+    if (cur.derivedFrom.assetId === a.assetId) fromIt = true
+    cur = get(cur.derivedFrom.assetId)
+  }
+  return fromIt && !!send?.facts && !send.facts.location
+}
+
+/**
  * The file that goes for an image in this chat: as it was last attached (a
  * copy without location…), or the image itself. A copy without location
  * attached at any time wins over sending the original again.
  */
-export function sendIdIn(messages: Message[], assetId: string): string {
+export function sendIdIn(
+  messages: Message[],
+  assetId: string,
+  get?: (id: string) => Asset | undefined
+): string {
   let last: string | undefined
   let clean: string | undefined
   for (const m of messages)
     for (const a of m.attachments ?? [])
       if (a.assetId === assetId) {
         last = a.sendAssetId ?? a.assetId
-        if (a.sendAssetId && a.changes?.includes('no-location')) clean = a.sendAssetId
+        if (sentWithoutLocation(a, get)) clean = a.sendAssetId
       }
   return clean ?? last ?? assetId
 }
