@@ -214,6 +214,8 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
         status: 'completed',
         result: fakePng(prompt, 64, imageTool.background === 'transparent').toString('base64'),
         revised_prompt: `A detailed image of ${prompt.trim()}, soft light`,
+        // Like the real tool: "edit" when it changed an earlier image.
+        action: /\b(edit|change|darker|brighter|remove|same)\b/i.test(prompt) ? 'edit' : 'generate',
         output_format: fmt,
         size: String(imageTool.size ?? '1024x1024'),
         quality: String(imageTool.quality ?? 'medium'),

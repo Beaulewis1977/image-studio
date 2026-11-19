@@ -21,7 +21,7 @@ import {
   Square,
   TriangleAlert
 } from 'lucide-react'
-import type { Draft, Estimate, SendOptions } from '@shared/chat'
+import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
@@ -119,9 +119,12 @@ export function Composer({
     },
     [draftKey]
   )
-  const [copies, setCopies] = useState<null | { how: 'queue' | 'steer' | 'stop'; lines: string[] }>(
-    null
-  )
+  const [copies, setCopies] = useState<null | {
+    how: 'queue' | 'steer' | 'stop'
+    keys: string[]
+    lines: string[]
+  }>(null)
+  const sendingRef = useRef(false)
   const [dragging, setDragging] = useState(false)
   /** The image whose mask or markup you're painting. */
   const [painting, setPainting] = useState<null | { assetId: string; kind: 'mask' | 'markup' }>(
@@ -232,49 +235,47 @@ export function Composer({
    * now": Ctrl+Enter queues (sent when the reply finishes), "Send now" adds it
    * at the reply's next step (between tool calls), or when it finishes.
    */
+  /** What a copy a plan entry needs is ("png" at a size, "smaller" to a size): asked about once. */
+  const needKeys = (p: InputPlan): string[] =>
+    p.needs.map((n) => `${p.assetId}:${n.change}:${n.width ?? ''}x${n.height ?? ''}`)
+
   const send = async (
     how: 'queue' | 'steer' | 'stop' = 'queue',
-    copiesOk = false
+    /** The copies you OK'd (anything else, or another size, asks again). */
+    approved: string[] = []
   ): Promise<void> => {
-    if (!text.trim() || sending) return
-    // Copies the model needs are made only with your OK (the tray says why).
-    const needs = items.length
-      ? (
-          await api.estimate(sessionId, {
-            ...opts,
-            text,
-            attachments: toAttachments(items)
-          })
-        ).inputs?.filter((p) => p.needs.length)
-      : []
-    if (needs?.length && !copiesOk) {
-      setCopies({
-        how,
-        lines: needs.map((p) => {
-          const it = items.find((x) => x.assetId === p.assetId)
-          return `${it?.name ?? 'An image'}: ${copyWords(p)}. ${p.needs.map((n) => n.why).join(' ')}`
-        })
-      })
-      return
-    }
+    // Taken at once, before anything is awaited: a second Send (or Ctrl+Enter)
+    // while this one works never sends the draft twice.
+    if (!text.trim() || sendingRef.current) return
+    sendingRef.current = true
     setSending(true)
     try {
       let tray = itemsRef.current
-      if (needs?.length) {
-        for (let round = 0; round < 3; round++) {
-          const est = await api.estimate(sessionId, {
-            ...opts,
-            text,
-            attachments: toAttachments(tray)
+      for (let round = 0; round < 4 && tray.length; round++) {
+        const est = await api.estimate(sessionId, {
+          ...opts,
+          text,
+          attachments: toAttachments(tray)
+        })
+        const left = est.inputs?.filter((p) => p.needs.length) ?? []
+        if (!left.length) break
+        if (left.some((p) => needKeys(p).some((k) => !approved.includes(k)))) {
+          setItems(() => tray)
+          setCopies({
+            how,
+            keys: [...approved, ...left.flatMap(needKeys)],
+            lines: left.map((p) => {
+              const it = tray.find((x) => x.assetId === p.assetId)
+              return `${it?.name ?? 'An image'}: ${copyWords(p)}. ${p.needs.map((n) => n.why).join(' ')}`
+            })
           })
-          const left = est.inputs?.filter((p) => p.needs.length) ?? []
-          if (!left.length) break
-          for (const p of left) {
-            const it = tray.find((x) => x.assetId === p.assetId)
-            if (!it) continue
-            const next = await makeCopy(it, p, round === 0 ? 1 : 0.8 ** round)
-            tray = tray.map((x) => (x.assetId === it.assetId ? next : x))
-          }
+          return
+        }
+        for (const p of left) {
+          const it = tray.find((x) => x.assetId === p.assetId)
+          if (!it) continue
+          const next = await makeCopy(it, p)
+          tray = tray.map((x) => (x.assetId === it.assetId ? next : x))
         }
         setItems(() => tray)
       }
@@ -295,6 +296,7 @@ export function Composer({
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })
     } finally {
+      sendingRef.current = false
       setSending(false)
       ref.current?.focus()
     }
@@ -399,14 +401,11 @@ export function Composer({
     const files = Array.from(e.dataTransfer.files)
     if (!files.length) return
     e.preventDefault()
-    const paths = api.filePaths(files)
+    // Dropped files go in as their bytes (the window never sends a path to read).
     void (async () => {
-      if (paths.length) addResults(await api.attachPaths(paths))
-      // Dragged from a browser or another app without a file on disk: its bytes.
-      else
-        for (const f of files.slice(0, 16))
-          if (f.type.startsWith('image/'))
-            addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
+      for (const f of files.slice(0, 16))
+        if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name))
+          addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
     })().catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
   }
 
@@ -472,8 +471,9 @@ export function Composer({
         confirmLabel="Make copies and send"
         onConfirm={async () => {
           const how = copies?.how ?? 'queue'
+          const keys = copies?.keys ?? []
           setCopies(null)
-          await send(how, true)
+          await send(how, keys)
         }}
       >
         <ul className="list-disc space-y-1 pl-4" data-copies-list>

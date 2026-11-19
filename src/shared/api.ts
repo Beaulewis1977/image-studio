@@ -125,12 +125,11 @@ export interface StudioApi {
   getAsset(id: string): Promise<Asset | null>
   /** Pick images to attach (a file dialog). Each is copied into the app's data folder; your files are only read. */
   attachFiles(): Promise<AttachResult[]>
-  /** Attach dropped files (paths from `filePaths`). */
-  attachPaths(paths: string[]): Promise<AttachResult[]>
-  /** Attach a pasted image. */
+  /**
+   * Attach a pasted or dropped image, as its bytes (the window never hands
+   * the main process a path to read: only the file dialog does).
+   */
   attachBytes(bytes: Uint8Array, name?: string): Promise<AttachResult>
-  /** The paths of dropped files (only the window's own drop events have them). */
-  filePaths(files: File[]): string[]
   /** A copy without location data (null: it had none). */
   noLocationCopy(assetId: string): Promise<AttachResult | null>
   /** Save a copy made in the window (a PNG copy, or a smaller one), checked first. */
@@ -144,14 +143,14 @@ export interface StudioApi {
     sessionId: string,
     base: SendOptions,
     action: ImageAction,
-    o?: { count?: number; note?: string }
+    o?: { count?: number; note?: string; copyId?: string }
   ): Promise<Estimate>
   /** Send an image card action as a Direct message (estimate, gate and daily cap as usual). */
   runImageAction(
     sessionId: string,
     base: SendOptions,
     action: ImageAction,
-    o?: { count?: number; note?: string }
+    o?: { count?: number; note?: string; copyId?: string }
   ): Promise<Message>
   /** The image's lineage: the tree it belongs to, and the path to it. */
   lineage(assetId: string): Promise<LineageTree | null>

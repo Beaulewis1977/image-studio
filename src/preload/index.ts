@@ -2,7 +2,7 @@
 // (src/shared/api.ts), as window.studio. The page gets no Node, no Electron,
 // and no keys.
 
-import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
 import type { StudioApi } from '@shared/api'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
@@ -69,13 +69,7 @@ const api: StudioApi = {
 
   getAsset: (id) => invoke('assets:get', id),
   attachFiles: () => invoke('attach:pick'),
-  attachPaths: (paths) => invoke('attach:paths', paths),
   attachBytes: (bytes, name) => invoke('attach:bytes', bytes, name),
-  filePaths: (files) =>
-    Array.from(files)
-      .slice(0, 32)
-      .map((f) => webUtils.getPathForFile(f))
-      .filter((p) => !!p),
   noLocationCopy: (id) => invoke('attach:noLocation', id),
   addImageCopy: (id, bytes, changes) => invoke('attach:copy', id, bytes, changes),
   saveLayer: (kind, id, bytes) => invoke('attach:layer', kind, id, bytes),

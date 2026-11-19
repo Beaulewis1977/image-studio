@@ -71,7 +71,7 @@ import { buildContext, contextSize, imageHandles, resolveImage, type ImageLoader
 import type { ImageStore } from './image-store'
 import type { JobJournal, JobRecord } from './jobs'
 import { messagesPath, SessionLog } from './session-log'
-import { planBlocker, planInputs, type Plan } from '../edits/plan'
+import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, requestInputs, sendIdIn } from '../edits/inputs'
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { SpendLedger } from './spend'
@@ -199,6 +199,18 @@ export class ChatService {
 
   activities(): Record<string, SessionActivity> {
     return Object.fromEntries(this.activity)
+  }
+
+  /** The newest image in a chat before a message (and the file that goes for it). */
+  private newestImage(
+    rt: Runtime,
+    before: string
+  ): { assetId: string; sentId: string } | undefined {
+    const list = rt.log.list()
+    const at = list.findIndex((m) => m.id === before)
+    const handles = imageHandles(at >= 0 ? list.slice(0, at + 1) : list, before)
+    const last = [...handles.keys()].at(-1)
+    return last ? { assetId: last, sentId: sendIdIn(list, last) } : undefined
   }
 
   /** An image's bytes (the mask editor, copies made in the window). */
@@ -499,9 +511,14 @@ export class ChatService {
   private plan(send: SendOptions, attachments: MessageAttachment[]): Plan {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
+    // Direct: the image model gets them. Chat: the chat model looks at them
+    // (vision limits); a mask or markup goes only with the image model's edit,
+    // so its limits apply then. Other edits are checked when the tool runs.
     const toImages =
       send.mode === 'direct' ||
-      (!!imageInfo?.image && (!!chatInfo?.chat?.functionTools || this.nativeTool(send, chatInfo)))
+      (!!imageInfo?.image &&
+        attachments.some((a) => a.maskId || a.markupId) &&
+        (!!chatInfo?.chat?.functionTools || this.nativeTool(send, chatInfo)))
     const opts = toImages && imageInfo ? this.imageOptions(send, imageInfo, true) : undefined
     return planInputs({
       attachments,
@@ -605,7 +622,7 @@ export class ChatService {
   actionDraft(
     base: SendOptions,
     action: ImageAction,
-    o: { count?: number; note?: string } = {}
+    o: { count?: number; note?: string; copyId?: string } = {}
   ): Draft {
     const src = this.d.db.assets.get(action.sourceId)
     if (!src) throw new Error('That image isn’t there any more.')
@@ -625,6 +642,10 @@ export class ChatService {
                   x.derivedFrom.changes[0] === 'no-location'
               )
           : undefined
+      // A copy you OK'd in the action dialog (PNG, smaller): only a real copy of this image.
+      const ok = o.copyId ? this.d.db.assets.get(o.copyId) : undefined
+      if (ok && id === src.id && isCopyOf(ok, id, (x) => this.d.db.assets.get(x)))
+        return { assetId: id, role: 'edit', sendAssetId: ok.id }
       return { assetId: id, role: 'edit', ...(copy ? { sendAssetId: copy.id } : {}) }
     }
     const draft: Draft = {
@@ -674,7 +695,9 @@ export class ChatService {
       if (lin?.inputIds.length) {
         const editKinds = ['edit', 'mask', 'markup', 'variation', 'background', 'regenerate']
         draft.attachments = lin.inputIds.map((id, i) => {
-          const sent = lin.sentIds?.[i]
+          // The exact file that went last time; for older records without it,
+          // the copy you'd send now (without location, when that's on).
+          const sent = lin.sentIds?.[i] ?? asEdit(id).sendAssetId
           const first = i === 0 && editKinds.includes(lin.kind)
           return {
             assetId: id,
@@ -684,7 +707,8 @@ export class ChatService {
             ...(first && lin.markupId ? { markupId: lin.markupId } : {})
           } satisfies MessageAttachment
         })
-        draft.text = src.prompt ?? ''
+        // The prompt the image model got (a chat model may have rewritten yours).
+        draft.text = src.revisedPrompt ?? src.prompt ?? ''
       } else draft.text = src.revisedPrompt ?? src.prompt ?? ''
       if (!draft.text.trim()) throw new Error('This image has no prompt to repeat.')
     }
@@ -696,7 +720,7 @@ export class ChatService {
     sid: string,
     base: SendOptions,
     action: ImageAction,
-    o: { count?: number; note?: string } = {}
+    o: { count?: number; note?: string; copyId?: string } = {}
   ): Promise<Estimate> {
     return this.estimate(sid, this.actionDraft(base, action, o))
   }
@@ -706,7 +730,7 @@ export class ChatService {
     sid: string,
     base: SendOptions,
     action: ImageAction,
-    o: { count?: number; note?: string } = {}
+    o: { count?: number; note?: string; copyId?: string } = {}
   ): Promise<Message> {
     return this.send(sid, this.actionDraft(base, action, o))
   }
@@ -758,7 +782,13 @@ export class ChatService {
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
     const { text, steer, attachments, action, ...send } = draft
-    const ordered = attachments?.length ? this.plan(send, attachments).ordered : []
+    const plan = attachments?.length ? this.plan(send, attachments) : undefined
+    // Each attachment records what its copy changed (from the copy itself), so
+    // later turns know which file is the one without location.
+    const ordered = (plan?.ordered ?? []).map((a, i) => {
+      const ch = plan!.inputs[i]?.changes
+      return ch?.length ? { ...a, changes: ch } : a
+    })
     const m: Message = {
       id: randomUUID(),
       sessionId: sid,
@@ -1519,7 +1549,14 @@ export class ChatService {
     asstId: string,
     live: Live,
     jobId: string,
-    req: { imageModel?: ModelRef; chatModel: ModelRef; prompt: string; lineage?: Lineage | null }
+    req: {
+      imageModel?: ModelRef
+      chatModel: ModelRef
+      prompt: string
+      lineage?: Lineage | null
+      /** The newest image in the chat before this reply (what a built-in "edit" most likely changed). */
+      editParent?: { assetId: string; sentId: string }
+    }
   ): ChatContext & { roundText: () => string } {
     let roundText = ''
     let n = (rt.log.get(asstId)?.items ?? []).filter((i) => i.type === 'image').length
@@ -1584,7 +1621,22 @@ export class ChatService {
               imageRef: e.model,
               chatRef: req.chatModel,
               options: { size: e.size, quality: e.quality, background: e.background },
-              ...(req.lineage ? { parentId: req.lineage.parentId, lineage: req.lineage } : {})
+              ...((): { parentId?: string | null; lineage?: Lineage } => {
+                if (req.lineage) return { parentId: req.lineage.parentId, lineage: req.lineage }
+                // The tool reports "edit" but not which image: the newest one, marked inferred.
+                if (e.action === 'edit' && req.editParent)
+                  return {
+                    parentId: req.editParent.assetId,
+                    lineage: {
+                      kind: 'edit',
+                      parentId: req.editParent.assetId,
+                      inputIds: [req.editParent.assetId],
+                      sentIds: [req.editParent.sentId],
+                      inferred: true
+                    }
+                  }
+                return {}
+              })()
             })
             .then((asset) => {
               this.patchItem(sid, rt, asstId, e.key, (i) => ({
@@ -1810,7 +1862,8 @@ export class ChatService {
         chatModel: send.chatModel,
         prompt: user.text,
         // The built-in tool's images edit what you attached to edit (if anything).
-        lineage: native ? lineageFor(user.attachments ?? []) : null
+        lineage: native ? lineageFor(user.attachments ?? []) : null,
+        editParent: native ? this.newestImage(rt, user.id) : undefined
       })
       let outcome: ChatOutcome
       try {
@@ -2043,6 +2096,26 @@ export class ChatService {
       layerKind = ri.mask ? 'mask' : 'markup'
     }
     tool.inputs = inputs.map((i) => i.assetId)
+    // What the image model takes as inputs (checked here: Chat mode plans
+    // attachments for the chat model, which may take more).
+    const limits = info?.image?.inputs
+    if (limits && !video) {
+      for (const i of inputs) {
+        const a = this.d.db.assets.get(sendIdIn(messages, i.assetId))
+        const mime = a?.facts?.mime ?? a?.mime ?? ''
+        const bytes = a?.facts?.bytes ?? a?.bytes ?? 0
+        const why = !limits.types.includes(mime)
+          ? `${info!.label} can’t take ${i.handle} as it is (its type)`
+          : bytes > limits.maxBytes
+            ? `${i.handle} is too large for ${info!.label}`
+            : null
+        if (why) {
+          const note = `${why}. Attach it in Direct mode to send a PNG or smaller copy (you OK it there).`
+          this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
+          return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
+        }
+      }
+    }
     if (call.name === EDIT_IMAGE) {
       const caps = info.image
       if (!caps?.edit || caps.maxInputImages < 1) {
@@ -2136,6 +2209,22 @@ export class ChatService {
     }
     let toolJob: string | undefined
     try {
+      const toolLineage: Lineage | undefined =
+        call.name === EDIT_IMAGE && inputs.length
+          ? {
+              kind: layerKind ?? 'edit',
+              parentId: inputs[0].assetId,
+              inputIds: inputs.map((i) => i.assetId),
+              // The files that really went, in order (copies without location…).
+              sentIds: inputs.map((i, n) =>
+                n === 0 && forced && i.assetId === forced.assetId
+                  ? (forced.sendAssetId ?? forced.assetId)
+                  : sendIdIn(messages, i.assetId)
+              ),
+              ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
+              ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
+            }
+          : undefined
       const job = await this.d.jobs.begin({
         sessionId: sid,
         messageId: asstId,
@@ -2143,6 +2232,8 @@ export class ChatService {
         op: video ? 'video' : 'image',
         provider: provider.info.id,
         model: ref.model,
+        prompt: parsed.prompt,
+        ...(toolLineage ? { lineage: toolLineage } : {}),
         ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
       })
       toolJob = job.id
@@ -2220,17 +2311,7 @@ export class ChatService {
           parentId: inputs[0]?.assetId ?? null,
           options: opts,
           capTool,
-          ...(call.name === EDIT_IMAGE && inputs.length
-            ? {
-                lineage: {
-                  kind: layerKind ?? 'edit',
-                  parentId: inputs[0].assetId,
-                  inputIds: inputs.map((i) => i.assetId),
-                  ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
-                  ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
-                } satisfies Lineage
-              }
-            : {})
+          ...(toolLineage ? { lineage: toolLineage } : {})
         }
       )
       if (!video && inputs.length) this.d.inputMemory?.record(ref, outcome.usage, inDims)
@@ -2390,6 +2471,8 @@ export class ChatService {
       op: 'image',
       provider: provider.info.id,
       model: send.imageModel.model,
+      prompt: user.text,
+      ...(lineage ? { lineage } : {}),
       ...(directCost.usd > 0 ? { hold: directCost.usd } : {})
     })
     live.current = { jobId: job.id, hold: directCost.usd }
@@ -2597,7 +2680,8 @@ export class ChatService {
       const { failed } = await this.saveResults(sid, rt, a.id, job.key, outcome.results, {
         ref,
         chatRef: user.send.chatModel,
-        prompt: user.text
+        prompt: job.prompt ?? user.text,
+        ...(job.lineage ? { parentId: job.lineage.parentId, lineage: job.lineage } : {})
       })
       const cost = costOf(outcome.usage, this.d.registry.prices())
       this.patch(sid, rt, a.id, (m) => ({

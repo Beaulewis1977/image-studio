@@ -92,20 +92,28 @@ export function lineageFor(attachments: MessageAttachment[], action?: ImageActio
     kind,
     parentId: action?.kind === 'regenerate' && !first ? action.sourceId : (first?.assetId ?? null),
     inputIds: ordered.map((a) => a.assetId),
-    ...(ordered.some((a) => a.sendAssetId)
-      ? { sentIds: ordered.map((a) => a.sendAssetId ?? a.assetId) }
-      : {}),
+    // Always the exact files that went, in order (Regenerate sends these again).
+    sentIds: ordered.map((a) => a.sendAssetId ?? a.assetId),
     ...(first?.role === 'edit' && first.maskId ? { maskId: first.maskId } : {}),
     ...(first?.role === 'edit' && first.markupId ? { markupId: first.markupId } : {})
   }
 }
 
-/** The file that goes for an image in this chat (a copy you attached it as, or the image itself). */
+/**
+ * The file that goes for an image in this chat: as it was last attached (a
+ * copy without location…), or the image itself. A copy without location
+ * attached at any time wins over sending the original again.
+ */
 export function sendIdIn(messages: Message[], assetId: string): string {
+  let last: string | undefined
+  let clean: string | undefined
   for (const m of messages)
     for (const a of m.attachments ?? [])
-      if (a.assetId === assetId && a.sendAssetId) return a.sendAssetId
-  return assetId
+      if (a.assetId === assetId) {
+        last = a.sendAssetId ?? a.assetId
+        if (a.sendAssetId && a.changes?.includes('no-location')) clean = a.sendAssetId
+      }
+  return clean ?? last ?? assetId
 }
 
 /** The attachment you painted a mask or markup on, if this message has one. */

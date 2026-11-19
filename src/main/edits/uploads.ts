@@ -143,8 +143,9 @@ export class UploadStore {
     const ext = extFor(facts.mime)
     const path = join(this.d.dataDir, UPLOADS_DIR, `${id}.${ext}`)
     await writeFileAtomic(path, bytes, [this.d.dataDir])
-    const stem =
-      o.name.replace(new RegExp(`${extname(o.name).replace('.', '\\.')}$`), '') || 'image'
+    // The name without its extension (path utilities: no pattern built from the name).
+    const ext0 = extname(o.name)
+    const stem = (ext0 ? o.name.slice(0, -ext0.length) : o.name) || 'image'
     const asset: Asset = {
       id,
       path,

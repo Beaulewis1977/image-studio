@@ -82,8 +82,13 @@ export interface Lineage {
   parentId: string | null
   /** Every input image, in order (the first is the one edited). */
   inputIds: string[]
-  /** The files that went for them (a copy without location…), when not the images themselves. */
+  /** The files that went for them, in request order (a copy without location…). */
   sentIds?: string[]
+  /**
+   * The chat's built-in image tool said it edited (its `action` was "edit"),
+   * but not which image: the parent is the newest image in the chat then.
+   */
+  inferred?: boolean
   maskId?: string
   markupId?: string
 }

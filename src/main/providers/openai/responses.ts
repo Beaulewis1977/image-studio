@@ -83,17 +83,20 @@ function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
 export async function toInput(items: ContextItem[]): Promise<Json[]> {
   // Only the newest few images are sent as pixels, and always the ones you
   // attached to the message being answered.
+  // Chosen by occurrence (each one loads the file that went that time: a copy
+  // without location, say), never by image id: today's attachment can't pull
+  // an earlier occurrence of the same photo into the request.
   const all = items.flatMap((i) => i.images)
-  const pixels = new Set(all.slice(-REBUILD_IMAGES).map((i) => i.assetId))
+  const pixels = new Set<ContextImage>(all.slice(-REBUILD_IMAGES))
   const lastUser = [...items].reverse().find((i) => i.role === 'user')
-  for (const img of lastUser?.images ?? []) pixels.add(img.assetId)
+  for (const img of lastUser?.images ?? []) pixels.add(img)
   const out: Json[] = []
   for (const it of items) {
     if (it.role === 'user') {
       const content: Json[] = [{ type: 'input_text', text: it.text || ' ' }]
       for (const img of it.images)
         content.push(
-          pixels.has(img.assetId)
+          pixels.has(img)
             ? await inputImage(img)
             : { type: 'input_text', text: imageLine(img, 'the user') }
         )
@@ -112,7 +115,7 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
         const content: Json[] = []
         for (const img of it.images) {
           content.push({ type: 'input_text', text: imageLine(img, 'you') })
-          if (pixels.has(img.assetId)) content.push(await inputImage(img))
+          if (pixels.has(img)) content.push(await inputImage(img))
         }
         out.push({ role: 'user', content })
       }
@@ -328,6 +331,8 @@ function itemDone(t: Turn, item: Json): void {
       ...(typeof item.size === 'string' ? { size: item.size } : {}),
       ...(typeof item.quality === 'string' ? { quality: item.quality } : {}),
       ...(typeof item.background === 'string' ? { background: item.background } : {}),
+      // "generate" or "edit": the Responses reference lists `action` on the call.
+      ...(item.action === 'edit' || item.action === 'generate' ? { action: item.action } : {}),
       nativeId: id
     })
   } else if (item.type === 'function_call') {

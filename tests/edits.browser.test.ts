@@ -94,6 +94,26 @@ describe('attachment tray', () => {
     }
   })
 
+  it('a second Send while the first is checking the images never sends twice', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await nextAttach(page, ['ref.png'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(1)
+      await page.getByRole('textbox', { name: 'Message' }).fill('twice?')
+      await page.keyboard.press('Control+Enter')
+      await page.keyboard.press('Control+Enter')
+      await page.keyboard.press('Control+Enter')
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      await page.waitForTimeout(400)
+      expect(await calls(page, 'send')).toHaveLength(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('refuses HEIC with what to do instead', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
@@ -170,7 +190,9 @@ describe('mask editor', () => {
       await expect.poll(() => coverage.textContent()).toMatch(/covers 6%/)
       await page.keyboard.press('i')
       await expect.poll(() => coverage.textContent()).toMatch(/covers 94%/)
-      await editor.locator('[data-save-layer]').click()
+      // Enter on Save saves: it doesn't add the shape again (shape keys belong to the canvas).
+      await editor.locator('[data-save-layer]').focus()
+      await page.keyboard.press('Enter')
       await expect.poll(() => editor.count()).toBe(0)
       const saved = (await calls(page, 'saveLayer'))[0].args
       expect(saved[0]).toBe('mask')

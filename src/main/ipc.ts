@@ -266,8 +266,9 @@ export function registerIpc(d: IpcDeps): void {
       return { ok: false, name: basename(name), error: message }
     }
   }
+  // Only paths the native file dialog returned (never one from the window).
   const fromPath = (p: string): Promise<AttachResult> => {
-    // Never the app's own data (keys, records): only files you chose or dropped.
+    // Never the app's own data (keys, records).
     if (!isAbsolute(p) || isInside(p, d.dataDir))
       return Promise.resolve({
         ok: false,
@@ -289,17 +290,6 @@ export function registerIpc(d: IpcDeps): void {
     if (r.canceled) return []
     const out: AttachResult[] = []
     for (const p of r.filePaths.slice(0, 32)) out.push(await fromPath(p))
-    return out
-  })
-  handle('attach:paths', async (_e, v: unknown) => {
-    if (
-      !Array.isArray(v) ||
-      v.length > 32 ||
-      !v.every((x) => typeof x === 'string' && x.length < 2000)
-    )
-      throw new Error('Invalid files')
-    const out: AttachResult[] = []
-    for (const p of v as string[]) out.push(await fromPath(p))
     return out
   })
   handle('attach:bytes', (_e, bytes: unknown, name: unknown) => {
@@ -351,7 +341,7 @@ export function registerIpc(d: IpcDeps): void {
     void _t
     const a = action as { kind?: unknown; sourceId?: unknown } | null
     const kind = oneOf(a?.kind, ['variation', 'regenerate', 'background'] as const, 'action')
-    const opts = (o ?? {}) as { count?: unknown; note?: unknown }
+    const opts = (o ?? {}) as { count?: unknown; note?: unknown; copyId?: unknown }
     return {
       base: b,
       action: { kind, sourceId: checkId(a?.sourceId, 'image') },
@@ -359,7 +349,8 @@ export function registerIpc(d: IpcDeps): void {
         ...(typeof opts.count === 'number' && Number.isInteger(opts.count)
           ? { count: Math.max(1, Math.min(10, opts.count)) }
           : {}),
-        ...(typeof opts.note === 'string' ? { note: opts.note.slice(0, 2000) } : {})
+        ...(typeof opts.note === 'string' ? { note: opts.note.slice(0, 2000) } : {}),
+        ...(opts.copyId !== undefined ? { copyId: checkId(opts.copyId, 'image') } : {})
       }
     }
   }

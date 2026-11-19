@@ -14,6 +14,7 @@ import type { Estimate, ImageAction, SendOptions } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost } from '@/lib/cost'
+import { copyWords, makeCopy } from '@/lib/attachments'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { useApp } from '@/lib/store'
 import { Button } from '../ui/button'
@@ -57,7 +58,15 @@ export function ImageActionDialog({
   const [est, setEst] = useState<Estimate | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** A copy of the image you OK'd here (PNG or smaller), when the model can't take it as it is. */
+  const [copyId, setCopyId] = useState<string | undefined>(undefined)
   const action: ImageAction = { kind, sourceId: asset.id }
+  const extra = {
+    ...(kind === 'variation' ? { count } : {}),
+    ...(note.trim() ? { note } : {}),
+    ...(copyId ? { copyId } : {})
+  }
+  const needs = est?.inputs?.find((p) => p.assetId === asset.id && p.needs.length)
 
   useEffect(() => {
     if (!open) return
@@ -72,42 +81,58 @@ export function ImageActionDialog({
     if (!base) return
     let live = true
     const t = window.setTimeout(() => {
-      api
-        .estimateImageAction(sessionId, base, action, {
-          ...(kind === 'variation' ? { count } : {}),
-          ...(note.trim() ? { note } : {})
-        })
-        .then(
-          (e) => {
-            if (!live) return
-            setEst(e)
-            setProblem(e.inputProblem ?? null)
-          },
-          (e) => {
-            if (!live) return
-            setEst(null)
-            setProblem(errorMessage(e))
-          }
-        )
+      api.estimateImageAction(sessionId, base, action, extra).then(
+        (e) => {
+          if (!live) return
+          setEst(e)
+          // A copy the model needs is offered below (not a problem you can't fix here).
+          const fixable = e.inputs?.some((p) => p.needs.length)
+          setProblem(fixable ? null : (e.inputProblem ?? null))
+        },
+        (e) => {
+          if (!live) return
+          setEst(null)
+          setProblem(errorMessage(e))
+        }
+      )
     }, 200)
     return () => {
       live = false
       window.clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, count, note, kind, asset.id, sessionId])
+  }, [base, count, note, kind, asset.id, sessionId, copyId])
 
   const run = async (): Promise<void> => {
     if (!base) return
     setBusy(true)
     try {
-      await api.runImageAction(sessionId, base, action, {
-        ...(kind === 'variation' ? { count } : {}),
-        ...(note.trim() ? { note } : {})
-      })
+      await api.runImageAction(sessionId, base, action, extra)
       onOpenChange(false)
     } catch (e) {
       toast.error(`${TITLE[kind]} wasn’t sent`, { description: errorMessage(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Make the copy the model needs (after you click: never by itself). */
+  const approveCopy = async (): Promise<void> => {
+    if (!needs) return
+    setBusy(true)
+    try {
+      const it = await makeCopy(
+        {
+          assetId: asset.id,
+          role: 'edit',
+          name: asset.name,
+          ...(needs.send.assetId !== asset.id ? { sendAssetId: needs.send.assetId } : {})
+        },
+        needs
+      )
+      setCopyId(it.sendAssetId)
+    } catch (e) {
+      toast.error('The copy wasn’t made', { description: errorMessage(e) })
     } finally {
       setBusy(false)
     }
@@ -171,6 +196,25 @@ export function ImageActionDialog({
                 : `You’ll be asked first: ${est.confirm.message}`}
             </p>
           )}
+          {needs && (
+            <div className="rounded-md bg-warning-soft px-2.5 py-2 text-2xs" data-action-needs>
+              <p>
+                {base ? modelLabel(catalog, base.imageModel) : 'The model'} can’t take this image as
+                it is: it needs {copyWords(needs)}. {needs.needs.map((n) => n.why).join(' ')} Your
+                image stays as it is.
+              </p>
+              <Button
+                size="xs"
+                variant="secondary"
+                className="mt-1.5"
+                disabled={busy}
+                onClick={() => void approveCopy()}
+                data-action-make-copy
+              >
+                Make the copy
+              </Button>
+            </div>
+          )}
           {problem && (
             <p className="text-2xs text-destructive" role="alert" data-action-problem>
               {problem}
@@ -184,7 +228,7 @@ export function ImageActionDialog({
           <Button
             variant="primary"
             size="sm"
-            disabled={busy || !est || !!problem || !!est.confirm?.blocked}
+            disabled={busy || !est || !!problem || !!needs || !!est.confirm?.blocked}
             onClick={() => void run()}
             data-action-run
           >

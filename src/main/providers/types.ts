@@ -160,6 +160,8 @@ export type ChatEvent =
       quality?: string
       background?: string
       nativeId?: string
+      /** The provider's tool said whether it made a new image or edited one. */
+      action?: 'generate' | 'edit'
     }
   | { type: 'image-failed'; key: string; error: ErrorInfo }
   /** Something you should know ("GPT-Image 2.6 isn't available in chat yet; used 2.5 Sunburst"). */

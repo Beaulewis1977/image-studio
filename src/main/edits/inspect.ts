@@ -159,19 +159,63 @@ export function readExif(tiff: Buffer): ExifInfo {
 
 // ─── XMP and IPTC ───────────────────────────────────────────────────────
 
-const XMP_GPS = /GPS(Latitude|Longitude|Altitude|DestLatitude|DestLongitude)/
-const XMP_PLACE =
-  /(photoshop:(City|State|Country)|Iptc4xmpCore:(Location|CountryCode)|Iptc4xmpExt:LocationShown|Iptc4xmpExt:LocationCreated)/
+// Location properties by namespace URI: the prefix is whatever the packet
+// binds to that URI (https://www.w3.org/TR/xml-names/), so it's looked up,
+// never assumed. GPS names are matched under any prefix too, to err on the
+// side of finding them.
+const LOCATION_NS: Record<string, string[]> = {
+  'http://ns.adobe.com/exif/1.0/': ['GPSLatitude', 'GPSLongitude', 'GPSAltitude'],
+  'http://cipa.jp/exif/1.0/': ['GPSLatitude', 'GPSLongitude', 'GPSAltitude'],
+  'http://ns.adobe.com/photoshop/1.0/': ['City', 'State', 'Country'],
+  'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/': ['Location', 'CountryCode', 'CountryName', 'City'],
+  'http://iptc.org/std/Iptc4xmpExt/2008-02-29/': [
+    'LocationShown',
+    'LocationCreated',
+    'City',
+    'CountryName',
+    'Sublocation',
+    'ProvinceState'
+  ]
+}
+const CONVENTIONAL =
+  /(photoshop:(City|State|Country)|Iptc4xmpCore:(Location|CountryCode)|Iptc4xmpExt:Location(Shown|Created))/
+const GPS_ANY = /GPS(Latitude|Longitude|Altitude|DestLatitude|DestLongitude)/
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+
+/** Where an XMP packet says the picture was taken: 'gps', 'place', or null. */
+export function xmpLocation(text: string): 'gps' | 'place' | null {
+  if (GPS_ANY.test(text)) return 'gps'
+  // The usual prefixes count too, declared or not (a false alarm only costs a copy).
+  if (CONVENTIONAL.test(text)) return 'place'
+  for (const [uri, props] of Object.entries(LOCATION_NS)) {
+    if (!text.includes(uri)) continue
+    const names = props.join('|')
+    const u = escapeRe(uri)
+    // Prefixes bound to this namespace: xmlns:p="uri".
+    const bound = new RegExp(`xmlns:([A-Za-z_][\\w.-]*)\\s*=\\s*["']${u}["']`, 'g')
+    for (const m of text.matchAll(bound))
+      if (new RegExp(`[<\\s]${escapeRe(m[1])}:(${names})[\\s=>/]`).test(text)) return 'place'
+    // The default namespace: xmlns="uri" with an unprefixed element.
+    if (
+      new RegExp(`xmlns\\s*=\\s*["']${u}["']`).test(text) &&
+      new RegExp(`<(${names})[\\s>/]`).test(text)
+    )
+      return 'place'
+  }
+  return null
+}
 
 export function readXmp(text: string): MetadataFact[] {
   const out: MetadataFact[] = [{ kind: 'XMP', label: 'XMP data' }]
-  if (XMP_GPS.test(text)) out.push({ kind: 'XMP', label: 'Location (GPS)', location: true })
-  else if (XMP_PLACE.test(text)) out.push({ kind: 'XMP', label: 'Place names', location: true })
+  const loc = xmpLocation(text)
+  if (loc === 'gps') out.push({ kind: 'XMP', label: 'Location (GPS)', location: true })
+  else if (loc === 'place') out.push({ kind: 'XMP', label: 'Place names', location: true })
   return out
 }
 
 export function xmpHasLocation(text: string): boolean {
-  return XMP_GPS.test(text) || XMP_PLACE.test(text)
+  return xmpLocation(text) !== null
 }
 
 /** IPTC datasets 2:90 city, 2:92 sublocation, 2:95 province/state, 2:100/101 country. */

@@ -788,15 +788,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       log('attachFiles')
       return state.nextAttach.splice(0).map(stubAttach)
     },
-    attachPaths: async (paths) => {
-      log('attachPaths', paths)
-      return paths.map((p) => stubAttach(p.split(/[\\/]/).pop() ?? p))
-    },
     attachBytes: async (bytes, name) => {
       log('attachBytes', bytes.byteLength, name)
       return stubAttach(name ?? 'Pasted image')
     },
-    filePaths: () => [],
     noLocationCopy: async (id) => {
       log('noLocationCopy', id)
       const a = stubAssets.get(id)

@@ -320,6 +320,8 @@ export function MaskEditor({
     setTool(t)
     if (t === 'rect' || t === 'ellipse') {
       if (!box) startBox()
+      // The arrows and Enter place the shape from the drawing surface.
+      canvasRef.current?.focus()
     } else setBox(null)
   }
   const applyBox = (erase: boolean): void => {
@@ -364,7 +366,8 @@ export function MaskEditor({
       return
     }
     if (mod) return
-    if (box && (k.startsWith('Arrow') || k === 'Enter')) {
+    // Shape keys belong to the drawing surface: Enter on Save or a toolbar button does what it says.
+    if (box && e.target === canvasRef.current && (k.startsWith('Arrow') || k === 'Enter')) {
       e.preventDefault()
       const step =
         Math.max(1, Math.round(Math.max(layer.width, layer.height) / 100)) *
@@ -419,6 +422,11 @@ export function MaskEditor({
           }}
           onKeyUp={(e) => {
             if (e.key === ' ') space.current = false
+          }}
+          onOpenAutoFocus={(e) => {
+            // Start on the drawing surface (its keys work at once).
+            e.preventDefault()
+            canvasRef.current?.focus()
           }}
           onEscapeKeyDown={(e) => {
             if (box) {
@@ -608,12 +616,13 @@ export function MaskEditor({
             <canvas
               ref={canvasRef}
               className={cn(
-                'absolute inset-0 size-full touch-none',
+                'absolute inset-0 size-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
                 tool === 'brush' || tool === 'eraser' ? 'cursor-none' : 'cursor-crosshair'
               )}
               role="img"
               aria-label={`${name}, with your ${kind}`}
               data-mask-canvas
+              tabIndex={0}
               data-changes={layer?.changes ?? 0}
               onWheel={(e) => zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1)}
               onPointerDown={(e) => {

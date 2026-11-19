@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { log } from '../core/logger'
 import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
 import type { Cost } from '@shared/providers/types'
+import type { Lineage } from '@shared/edits'
 import type { JobHandle } from '../providers/types'
 
 export type JobState = 'submitting' | 'running' | 'done' | 'failed' | 'cancelled' | 'unknown'
@@ -43,6 +44,9 @@ export interface JobRecord {
   hold?: number
   /** A chat request: how images were to be made (the provider's own tool, the app's tools, none), so a resumed one is handled the same way. */
   chatMode?: 'native' | 'tools' | 'none'
+  /** An image request: the prompt it sent and how its results came from earlier images (kept for results fetched after a restart). */
+  prompt?: string
+  lineage?: Lineage
   createdAt: number
   updatedAt: number
 }

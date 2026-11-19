@@ -165,7 +165,8 @@ export function planInputs(p: PlanInput): Plan {
       }
     }
     const edge = p.edits.maxReferenceEdge
-    if (edge && Math.max(w, h) > edge && !changes.has('smaller')) {
+    // The opt-in size limit is for references only: the image being edited goes as it is.
+    if (edge && a.role === 'reference' && Math.max(w, h) > edge && !changes.has('smaller')) {
       const s = edge / Math.max(w, h)
       if (s < scale) {
         scale = s
