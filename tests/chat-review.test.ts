@@ -15,6 +15,7 @@ import { requestSize } from '../src/main/chat/service'
 import { messagesPath, SessionLog } from '../src/main/chat/session-log'
 import { SpendLedger } from '../src/main/chat/spend'
 import { ZERO_COST } from '../src/shared/providers/types'
+import { ProviderError } from '../src/main/providers/types'
 import {
   chatHarness,
   FAKECO_IMAGE,
@@ -548,5 +549,191 @@ describe('the follow-up estimate is sized from the request itself', () => {
     expect(round1.chars).toBeGreaterThan(round0.chars)
     // The tool result's image (the chat model sees it) counts too.
     expect(round1.images).toBeGreaterThan(round0.images)
+  })
+})
+
+// ─── Review of 6a1a973 ───────────────────────────────────────────────────
+
+const imagePosts = (x: ChatHarness): number =>
+  x.fake.responses.bodies.filter((b) => b.path.startsWith('/v1/images/')).length
+const responseBodies = (x: ChatHarness) =>
+  x.fake.responses.bodies.filter((b) => b.path === '/v1/responses').map((b) => b.body)
+
+describe('a journal that can’t close never turns a finished reply into a paid Retry', () => {
+  it('the reply stays done; after a restart the entry is closed, nothing sent again', async () => {
+    h = await chatHarness('review2-journal-close')
+    const end = JobJournal.prototype.end
+    vi.spyOn(JobJournal.prototype, 'end').mockImplementation(function (
+      this: JobJournal,
+      id: string,
+      state: Parameters<JobJournal['end']>[1]
+    ) {
+      return state === 'done' ? Promise.reject(new Error('disk full')) : end.call(this, id, state)
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a kite'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const job = h.jobs.forMessage(a.id)[0]
+    expect(h.jobs.get(job.id)?.state).toBe('running')
+    vi.restoreAllMocks()
+    const posts = responsePosts(h)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(reply(await h.messages(s.id))).toMatchObject({ status: 'done' })
+    expect(responsePosts(h)).toBe(posts)
+  })
+})
+
+describe('a Direct charge that couldn’t be written is restored from the journal', () => {
+  async function failedLedgerDirect(name: string): Promise<{ sid: string; asst: Message }> {
+    h = await chatHarness(name)
+    const path = SpendLedger.pathIn(h.dataDir)
+    await mkdir(path, { recursive: true })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    // The image was saved; only the charge couldn't be written.
+    expect(images(a)[0]).toMatchObject({ status: 'done' })
+    await rm(path, { recursive: true })
+    return { sid: s.id, asst: a }
+  }
+
+  it('after a restart (no provider id to ask): counted, the reply done, nothing sent again', async () => {
+    const { sid, asst } = await failedLedgerDirect('review2-direct-ledger')
+    const job = h!.jobs.forMessage(asst.id)[0]
+    expect(job.handle).toBeUndefined()
+    const sent = imagePosts(h!)
+    await h!.restart()
+    expect(h!.spend.today().spent).toBe(0)
+    await h!.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(h!.spend.today().spent).toBeGreaterThan(0)
+    const back = reply(await h!.messages(sid))
+    expect(back.status).toBe('done')
+    expect(back.cost?.usd).toBeCloseTo(h!.spend.today().spent, 9)
+    expect(imagePosts(h!)).toBe(sent)
+  })
+
+  it('Retry right away finishes it from the journal instead of paying again', async () => {
+    const { sid, asst } = await failedLedgerDirect('review2-direct-retry')
+    const sent = imagePosts(h!)
+    await h!.chat.retry(sid, asst.id)
+    expect(reply(await h!.messages(sid)).status).toBe('done')
+    expect(imagePosts(h!)).toBe(sent)
+    expect(h!.spend.today().spent).toBeGreaterThan(0)
+    expect(h!.jobs.forMessage(asst.id)[0].state).toBe('done')
+  })
+})
+
+describe('an image from the built-in image tool that couldn’t be saved', () => {
+  it('keeps the paid reply open, and after a restart reads the stored response again for it', async () => {
+    h = await chatHarness('review2-native-save')
+    vi.spyOn(h.images, 'save').mockRejectedValueOnce(new Error('disk full'))
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a kite'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(images(a)[0]).toMatchObject({ status: 'failed' })
+    const job = h.jobs.forMessage(a.id)[0]
+    expect(h.jobs.get(job.id)).toMatchObject({ state: 'running', unsaved: true })
+    vi.restoreAllMocks()
+    const posts = responsePosts(h)
+    const spent = h.spend.today().spent
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
+    })
+    const back = reply(await h.messages(s.id))
+    expect(back.status).toBe('done')
+    expect(images(back)).toHaveLength(1)
+    expect(images(back)[0]).toMatchObject({ status: 'done' })
+    expect(back.text).toBe(a.text)
+    expect(responsePosts(h)).toBe(posts)
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+  })
+})
+
+describe('a passing failure while fetching a paid image again', () => {
+  it('keeps the request open, and the next start fetches it', async () => {
+    h = await chatHarness('review2-transient')
+    vi.spyOn(h.images, 'save').mockRejectedValueOnce(new Error('disk full'))
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    vi.restoreAllMocks()
+    await h.restart()
+    // The network is down at the first start.
+    vi.spyOn(h.registry.get('fakeco')!.image!, 'resume').mockRejectedValueOnce(
+      new ProviderError({ kind: 'network', title: 'No connection', message: 'offline' }, 'maybe')
+    )
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      if (!reply(await h!.messages(s.id)).notices?.some((n) => /couldn’t be fetched/.test(n)))
+        throw new Error('not yet')
+    })
+    expect(h.jobs.get(tool.id)?.state).toBe('running')
+    vi.restoreAllMocks()
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(images(reply(await h.messages(s.id)))[0]).toMatchObject({ status: 'done' })
+  })
+})
+
+describe('GPT-5.5 Pro doesn’t stream', () => {
+  it('is sent without streaming (in the background) and its answer is read whole', async () => {
+    h = await chatHarness('review2-pro')
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Draw a kite', { chatModel: { provider: 'openai', model: 'gpt-5.5-pro' } })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.text).toMatch(/kite/)
+    expect(images(a)[0]).toMatchObject({ status: 'done' })
+    const [body] = responseBodies(h)
+    expect(body).toMatchObject({ model: 'gpt-5.5-pro', stream: false, background: true })
+    const tool = (body.tools as { type: string; partial_images?: unknown }[]).find(
+      (t) => t.type === 'image_generation'
+    )
+    expect(tool?.partial_images).toBeUndefined()
+  })
+})
+
+describe('the daily cap bounds a reply’s output', () => {
+  it('asks for no more output tokens than what’s left allows', async () => {
+    h = await chatHarness('review2-cap-output', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Write a haiku', { chatModel: { provider: 'openai', model: 'gpt-5.4-pro' } })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const max = responseBodies(h)[0].max_output_tokens as number
+    // $180 / 1M output tokens: what's left of $0.50 (after the input and the image) buys fewer than 2,800.
+    expect(max).toBeGreaterThanOrEqual(1000)
+    expect(max).toBeLessThan(2800)
+  })
+
+  it('without a cap, the request isn’t bounded', async () => {
+    h = await chatHarness('review2-no-cap')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Write a haiku'))
+    await h.idle(s.id)
+    expect(responseBodies(h)[0].max_output_tokens).toBeUndefined()
   })
 })

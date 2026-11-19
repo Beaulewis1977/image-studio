@@ -125,6 +125,11 @@ export interface ChatRequest {
   state?: ChatState
   /** Let the provider keep the response so an interrupted turn can resume (Settings → Advanced). */
   resumable: boolean
+  /**
+   * The most output (and reasoning) tokens the reply may use: set from what's
+   * left under the daily cap, so the cap is a hard stop.
+   */
+  maxOutputTokens?: number
 }
 
 export interface JobHandle {

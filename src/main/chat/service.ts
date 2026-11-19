@@ -94,6 +94,8 @@ interface Live {
   handle?: JobHandle
   /** Why it's being stopped. */
   stopping?: 'stop' | 'now'
+  /** The reply's last request was settled and the reply saved as done: nothing after that can fail it. */
+  finished?: boolean
 }
 
 interface Runtime {
@@ -745,6 +747,18 @@ export class ChatService {
     if (!a || a.role !== 'assistant') throw new Error('That reply isn’t in this chat.')
     const user = a.replyTo ? rt.log.get(a.replyTo) : undefined
     if (!user?.send) throw new Error('The message it answered isn’t there any more.')
+    // A request that completed (its settlement is in the journal) but wasn't
+    // finished off: it's finished from there, never sent again.
+    const settled = this.d.jobs
+      .forMessage(a.id)
+      .find(
+        (j) =>
+          j.settle && (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
+      )
+    if (settled) {
+      await this.finishSettled(settled)
+      return
+    }
     // A background reply that may still be at the provider: pick it up instead of paying again.
     const job = this.d.jobs
       .forMessage(a.id)
@@ -894,13 +908,82 @@ export class ChatService {
     asstId: string,
     jobId: string,
     cost: Cost,
-    o: { final?: boolean; keepOpen?: boolean } = {}
+    o: { final?: boolean; keepOpen?: boolean; live?: Live } = {}
   ): Promise<void> {
+    // What it cost goes into the journal first: if counting it or saving the
+    // reply fails, the next start finishes both from there (a request with no
+    // provider id to ask, like an Images API call, included).
+    await this.d.jobs.settling(jobId, cost, !!o.final)
     await this.charge(sid, rt, asstId, jobId, cost)
+    if (o.keepOpen) await this.d.jobs.markUnsaved(jobId)
     if (o.final) this.patch(sid, rt, asstId, finished)
     await rt.log.flush()
-    if (o.keepOpen) await this.d.jobs.markUnsaved(jobId)
-    else await this.d.jobs.end(jobId, 'done')
+    if (o.final && o.live) o.live.finished = true
+    // Everything is on disk now: closing the entry can't undo that. If it fails,
+    // the next start finds it settled and only closes it.
+    if (!o.keepOpen)
+      await this.d.jobs
+        .end(jobId, 'done')
+        .catch((err: unknown) => log.warn(`Couldn’t close job ${jobId}: ${(err as Error).message}`))
+  }
+
+  /**
+   * A request the journal says completed (its settlement was written), found
+   * open at start or on Retry: its cost is counted (once), its reply gets the
+   * status it reached, and it's closed, or fetched again when some of its
+   * results weren't saved. Never sent again.
+   */
+  private async finishSettled(job: JobRecord): Promise<void> {
+    const sid = job.sessionId
+    const rt = await this.open(sid, (m) => m.id === job.messageId)
+    const a = rt.log.get(job.messageId)
+    if (!a || !job.settle) {
+      await this.d.jobs.end(job.id, 'done')
+      return
+    }
+    await this.charge(sid, rt, a.id, job.id, job.settle.cost)
+    if (job.settle.final) {
+      if (a.status !== 'done') this.patch(sid, rt, a.id, finished)
+    } else if (a.status === 'streaming' || a.status === 'sending')
+      this.patch(sid, rt, a.id, (m) => ({ ...m, status: 'interrupted', charged: 'maybe' }))
+    await rt.log.flush()
+    if (job.unsaved && job.handle && this.canResume(job)) return this.resumeJob(job)
+    await this.d.jobs.end(job.id, 'done')
+    this.touch(sid)
+  }
+
+  /**
+   * The daily cap as a hard stop for a chat request: its input (and built-in
+   * image) estimate, plus as many output and reasoning tokens as what's left
+   * allows (the request carries that bound). What's held is the worst case.
+   */
+  private claimChat(
+    key: string,
+    est: Cost,
+    modelMax: number | undefined
+  ): { block?: ConfirmNeed; maxOutputTokens?: number } {
+    this.d.spend.release(key)
+    const cap = this.d.settings().spending.dailyCap
+    const out = est.lines.find(
+      (l) => l.unit === 'output_token' && typeof l.usd === 'number' && l.usd > 0 && l.quantity > 0
+    )
+    if (!cap.enabled || !out) {
+      const block = this.capBlock(est)
+      if (!block) this.d.spend.reserve(key, est.usd)
+      return block ? { block } : {}
+    }
+    const perToken = out.usd! / out.quantity
+    const fixed = est.usd - out.usd!
+    const t = this.d.spend.today()
+    const room = cap.usd - t.spent - t.reserved - fixed
+    const tokens = Math.min(modelMax ?? Number.POSITIVE_INFINITY, Math.floor(room / perToken))
+    if (!(tokens >= MIN_OUTPUT_TOKENS)) {
+      const block = this.capBlock({ ...est, usd: fixed + MIN_OUTPUT_TOKENS * perToken })
+      if (block) return { block }
+    }
+    const bound = Math.max(MIN_OUTPUT_TOKENS, tokens)
+    this.d.spend.reserve(key, fixed + bound * perToken)
+    return { maxOutputTokens: bound }
   }
 
   /** Results of a paid request that couldn't be saved: kept for later when the provider can hand them over again. */
@@ -1012,6 +1095,13 @@ export class ChatService {
       }))
       this.setActivity(sid, 'finished')
     } catch (err) {
+      if (live.finished) {
+        // Its last request was settled and the reply saved: what failed after
+        // that (closing the journal entry, tidying up) doesn't change it.
+        log.warn(`After the reply was saved: ${(err as Error)?.message ?? String(err)}`)
+        this.setActivity(sid, 'finished')
+        return
+      }
       const stopped = live.abort.signal.aborted && live.stopping
       const pe = err instanceof ProviderError ? err : undefined
       const info = pe?.info ?? toErrorInfo(err, 'The reply failed')
@@ -1088,6 +1178,7 @@ export class ChatService {
     let roundText = ''
     let n = (rt.log.get(asstId)?.items ?? []).filter((i) => i.type === 'image').length
     const pending = new Map<string, Promise<void>>()
+    const failures = { n: 0 }
     const emit = (e: ChatEvent): void => {
       const m = rt.log.get(asstId)
       if (!m) return
@@ -1160,6 +1251,7 @@ export class ChatService {
               }))
             })
             .catch((err: unknown) => {
+              failures.n++
               this.patchItem(sid, rt, asstId, e.key, (i) => ({
                 ...(i as ReplyImage),
                 status: 'failed',
@@ -1205,8 +1297,13 @@ export class ChatService {
         return t
       },
       // Saves of images under way finish before the turn ends.
-      ...{ saves: pending }
+      ...{ saves: pending, failures }
     } as ChatContext & { roundText: () => string }
+  }
+
+  /** Images from the provider's own image tool that couldn't be saved in this request. */
+  private saveFailures(ctx: unknown): number {
+    return (ctx as { failures?: { n: number } }).failures?.n ?? 0
   }
 
   private async waitSaves(ctx: unknown): Promise<void> {
@@ -1283,7 +1380,12 @@ export class ChatService {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       // Every request (follow-ups after tools too) is held against the cap just before it's sent.
       if (!(round === 0 && resume)) {
-        const block = this.claim(asstId, this.roundEstimate(send, req, native, opts))
+        const { block, maxOutputTokens } = this.claimChat(
+          asstId,
+          this.roundEstimate(send, req, native, opts),
+          chatInfo?.chat?.maxOutputTokens
+        )
+        req = { ...req, maxOutputTokens }
         if (block) {
           if (round === 0) throw this.capError(block)
           this.patch(sid, rt, asstId, (m) => ({
@@ -1321,19 +1423,31 @@ export class ChatService {
         await this.waitSaves(ctx)
       } catch (err) {
         await this.waitSaves(ctx).catch(() => undefined)
-        await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
+        const passing = round === 0 && !!resume && !live.abort.signal.aborted && transient(err)
+        if (!passing)
+          await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
         throw err
       }
       if (outcome.status === 'incomplete')
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
-          notices: [...(m.notices ?? []), incompleteNote(outcome.reason)]
+          notices: [
+            ...(m.notices ?? []),
+            outcome.reason === 'max_output_tokens' &&
+            req.maxOutputTokens &&
+            req.maxOutputTokens < (chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY)
+              ? CAP_CUT
+              : incompleteNote(outcome.reason)
+          ]
         }))
       const last = mode !== 'tools' || !outcome.toolCalls.length
       // Counted and saved before anything else is sent: after a restart only the
       // request under way is picked up (an earlier round's tools never run again).
+      // An image the provider's tool made that couldn't be saved keeps it open.
       await this.settle(sid, rt, asstId, job.id, costOf(outcome.usage, this.d.registry.prices()), {
-        final: last
+        final: last,
+        live,
+        keepOpen: this.keepUnsaved(sid, rt, asstId, job, this.saveFailures(ctx))
       })
       this.d.spend.release(asstId)
       lastOutcome = outcome
@@ -1841,6 +1955,7 @@ export class ChatService {
     this.assignDirectCosts(rt, asstId, cost)
     await this.settle(sid, rt, asstId, job.id, cost, {
       final: true,
+      live,
       keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
     })
     this.d.spend.release(asstId)
@@ -1885,6 +2000,10 @@ export class ChatService {
     const bySession = new Map<string, JobRecord[]>()
     for (const job of open) {
       if (!this.d.db.sessions.get(job.sessionId)) continue
+      if (job.settle) {
+        bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
+        continue
+      }
       if (latest.get(job.messageId) !== job && !job.unsaved) {
         await this.d.jobs.end(job.id, 'done')
         continue
@@ -1899,7 +2018,7 @@ export class ChatService {
     for (const jobs of bySession.values())
       void (async () => {
         for (const job of jobs)
-          await this.resumeJob(job).catch((err: unknown) =>
+          await (job.settle ? this.finishSettled(job) : this.resumeJob(job)).catch((err: unknown) =>
             log.warn(`Couldn’t resume job ${job.id}: ${(err as Error).message}`)
           )
       })()
@@ -1922,6 +2041,7 @@ export class ChatService {
       await this.d.jobs.end(job.id, 'done')
       return
     }
+    if (job.op === 'chat' && job.unsaved) return this.refetchChatImages(job, rt, a, user, provider)
     if (job.op === 'chat') {
       if (!provider.chat?.resume) return
       this.patch(sid, rt, a.id, (m) => ({
@@ -1989,8 +2109,10 @@ export class ChatService {
       })
       this.setActivity(sid, 'finished')
     } catch (err) {
-      // Not paid for (or gone at the provider): closed. Paid but not saved: stays open.
-      if (!paid) await this.d.jobs.end(job.id, 'failed')
+      // Not paid for (or gone at the provider): closed. Paid but not saved, or a
+      // passing failure (the network): stays open, to be picked up again.
+      const keep = paid || job.unsaved || transient(err)
+      if (!keep) await this.d.jobs.end(job.id, 'failed')
       if (wasDone)
         this.patch(sid, rt, a.id, (m) => ({
           ...m,
@@ -2001,6 +2123,85 @@ export class ChatService {
         }))
       else
         this.patch(sid, rt, a.id, (m) => ({ ...m, status: 'interrupted', error: toErrorInfo(err) }))
+      this.setActivity(sid, 'failed')
+    } finally {
+      if (rt.live === live) rt.live = undefined
+      this.touch(sid)
+    }
+  }
+
+  /**
+   * The images the provider's own chat image tool made in a paid reply that
+   * couldn't be saved: the stored response is read again (nothing is sent or
+   * paid again) and only its images are taken.
+   */
+  private async refetchChatImages(
+    job: JobRecord,
+    rt: Runtime,
+    a: Message,
+    user: Message,
+    provider: Provider
+  ): Promise<void> {
+    const sid = job.sessionId
+    if (!provider.chat?.resume || !job.handle || !user.send) return
+    const live: Live = {
+      abort: new AbortController(),
+      userId: user.id,
+      assistantId: a.id,
+      provider,
+      handle: job.handle
+    }
+    rt.live = live
+    this.setActivity(sid, 'busy')
+    const base = this.chatContext(sid, rt, a.id, live, job.id, {
+      imageModel: user.send.imageModel,
+      chatModel: user.send.chatModel,
+      prompt: user.text
+    })
+    const ctx = {
+      ...base,
+      // Only the images: the reply's text is already saved.
+      emit: (e: ChatEvent) => {
+        if (e.type === 'image-done') base.emit(e)
+      },
+      onJob: async () => undefined,
+      onCursor: () => undefined
+    }
+    try {
+      await provider.chat.resume(
+        { ...job.handle, cursor: undefined },
+        {
+          model: job.model,
+          instructions: '',
+          context: [],
+          tools: [],
+          resumable: true,
+          nativeImage: {
+            model: user.send.imageModel.model,
+            options: this.imageOptions(user.send, this.d.registry.model(user.send.imageModel))
+          }
+        },
+        ctx
+      )
+      await this.waitSaves(ctx)
+      if (this.saveFailures(ctx)) return
+      this.patch(sid, rt, a.id, (m) => ({
+        ...m,
+        notices: (m.notices ?? []).filter((n) => n !== UNSAVED)
+      }))
+      await rt.log.flush()
+      await this.d.jobs.end(job.id, 'done')
+      this.setActivity(sid, 'finished')
+    } catch (err) {
+      // It was paid for: kept open (tried again at the next start), unless it's gone at the provider.
+      if (!transient(err)) await this.d.jobs.end(job.id, 'failed')
+      this.patch(sid, rt, a.id, (m) => ({
+        ...m,
+        notices: [
+          ...(m.notices ?? []),
+          `The images couldn’t be fetched again: ${toErrorInfo(err).title}.`
+        ]
+      }))
       this.setActivity(sid, 'failed')
     } finally {
       if (rt.live === live) rt.live = undefined
@@ -2036,6 +2237,26 @@ export class ChatService {
 
 const RESUMED =
   'The app closed while this reply was under way; it was picked up again (not sent twice).'
+
+/** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */
+const MIN_OUTPUT_TOKENS = 1_000
+
+const CAP_CUT =
+  'The reply was cut short to stay under your daily cap (raise it in Settings → Billing & budget for longer replies).'
+
+/** A failure that may pass (the network, the provider busy or down): a paid request stays open for it. */
+function transient(err: unknown): boolean {
+  if (!(err instanceof ProviderError)) return true
+  const k = err.info.kind
+  return (
+    !!err.info.retryable ||
+    k === 'network' ||
+    k === 'server' ||
+    k === 'overloaded' ||
+    k === 'rate_limit' ||
+    k === 'timeout'
+  )
+}
 
 const UNSAVED =
   'Some images couldn’t be saved. They were paid for, so the app fetches them again (without making them again) the next time it starts.'

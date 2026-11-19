@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { log } from '../core/logger'
 import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
+import type { Cost } from '@shared/providers/types'
 import type { JobHandle } from '../providers/types'
 
 export type JobState = 'submitting' | 'running' | 'done' | 'failed' | 'cancelled' | 'unknown'
@@ -32,6 +33,12 @@ export interface JobRecord {
   handle?: JobHandle
   /** Paid, but some results couldn't be saved: kept open so they're fetched again (never made again). */
   unsaved?: boolean
+  /**
+   * It completed: what it cost, and whether it was its reply's last request.
+   * Written (synced) before the cost is counted and the reply saved, so the
+   * next start can finish both from here, even with no provider id to ask.
+   */
+  settle?: { cost: Cost; final: boolean }
   createdAt: number
   updatedAt: number
 }
@@ -127,6 +134,15 @@ export class JobJournal {
     const j = this.jobs.get(id)
     if (!j) return
     const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
+  /** It completed: its settlement, synced before anything else is done with it. */
+  async settling(id: string, cost: Cost, final: boolean): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const u: JobRecord = { ...j, settle: { cost, final }, updatedAt: this.now() }
     this.jobs.set(id, u)
     await this.write(u, true)
   }

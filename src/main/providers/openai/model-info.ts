@@ -5,6 +5,7 @@
 import type { ChatCaps, ImageCaps, ModelInfo, OptionSpec } from '@shared/providers/types'
 import {
   CHAT_FAMILIES,
+  DEFAULT_MAX_OUTPUT_TOKENS,
   IMAGE_FAMILIES,
   STANDARD_SIZES,
   type ChatCapabilities,
@@ -92,7 +93,8 @@ export function imageCaps(c: ImageCapabilities): ImageCaps {
 
 export function chatCaps(c: ChatCapabilities, toolImageModels: string[]): ChatCaps {
   return {
-    streaming: true,
+    streaming: c.streaming !== false,
+    maxOutputTokens: c.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     functionTools: true,
     imageInput: true,
     efforts: {

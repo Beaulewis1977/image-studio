@@ -164,8 +164,10 @@ export function chainValid(req: ChatRequest, now: number): boolean {
 
 export async function buildBody(
   req: ChatRequest,
-  now = Date.now()
+  now = Date.now(),
+  o: { stream?: boolean } = {}
 ): Promise<{ body: Json; chained: boolean }> {
+  const stream = o.stream !== false
   const chained = chainValid(req, now)
   const items = chained ? req.context.slice(req.state!.count) : req.context
   const input: Json[] = []
@@ -179,11 +181,16 @@ export async function buildBody(
     parameters: t.parameters,
     strict: true
   }))
-  if (req.nativeImage) tools.push(imageToolConfig(req.nativeImage.model, req.nativeImage.options))
+  if (req.nativeImage) {
+    const tool = imageToolConfig(req.nativeImage.model, req.nativeImage.options)
+    // Partial previews come only in a stream.
+    if (!stream) delete tool.partial_images
+    tools.push(tool)
+  }
   const body: Json = {
     model: req.model,
     input,
-    stream: true,
+    stream,
     store: req.resumable,
     ...(req.resumable ? { background: true } : {}),
     ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
@@ -192,6 +199,10 @@ export async function buildBody(
     // calls). The app's own tools are gated one call at a time instead.
     ...(req.nativeImage ? { max_tool_calls: 1 } : {}),
     ...(req.reasoningEffort ? { reasoning: { effort: req.reasoningEffort } } : {}),
+    // The daily cap's bound (output and reasoning tokens; the reference's minimum is 16).
+    ...(req.maxOutputTokens
+      ? { max_output_tokens: Math.max(16, Math.floor(req.maxOutputTokens)) }
+      : {}),
     ...(chained ? { previous_response_id: req.state!.data.responseId } : {})
   }
   return { body, chained }
@@ -642,25 +653,7 @@ export async function resumeChat(
       throw asProviderError(err, true)
     }
     const status = String(resp.status ?? '')
-    if (status === 'completed' || status === 'incomplete') {
-      const text = outputItems(resp)
-        .filter((i) => i.type === 'message')
-        .flatMap((i) => (Array.isArray(i.content) ? (i.content as Json[]) : []))
-        .filter((c) => c.type === 'output_text' && typeof c.text === 'string')
-        .map((c) => c.text as string)
-        .join('')
-      ctx.emit({ type: 'text-replace', text })
-      t.text = text
-      finish(
-        t,
-        resp,
-        status,
-        status === 'incomplete'
-          ? String(((resp.incomplete_details ?? {}) as Json).reason ?? '')
-          : undefined
-      )
-      return outcome(t, req)
-    }
+    if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
     if (status === 'failed') throw new ProviderError(classifyResponseError(resp.error), 'maybe')
     if (status === 'cancelled') throw new ProviderError(transportError('cancelled'), 'maybe')
     ctx.onProgress?.(null, status === 'queued' ? 'Queued at OpenAI' : 'Still working at OpenAI')
@@ -673,6 +666,82 @@ export async function resumeChat(
     })
     wait = Math.min(15_000, Math.round(wait * 1.5))
   }
+}
+
+/** A finished response, read whole: its text replaces what was saved, its images and tool calls are taken. */
+function wholeResponse(t: Turn, req: ChatRequest, ctx: ChatContext, resp: Json): ChatOutcome {
+  const status = resp.status === 'incomplete' ? 'incomplete' : 'completed'
+  const text = outputItems(resp)
+    .filter((i) => i.type === 'message')
+    .flatMap((i) => (Array.isArray(i.content) ? (i.content as Json[]) : []))
+    .filter((c) => c.type === 'output_text' && typeof c.text === 'string')
+    .map((c) => c.text as string)
+    .join('')
+  ctx.emit({ type: 'text-replace', text })
+  t.text = text
+  finish(
+    t,
+    resp,
+    status,
+    status === 'incomplete'
+      ? String(((resp.incomplete_details ?? {}) as Json).reason ?? '')
+      : undefined
+  )
+  return outcome(t, req)
+}
+
+/**
+ * A chat turn for a model that doesn't stream (GPT-5.5 Pro: its page doesn't
+ * list streaming). With resumable replies it's sent in the background and
+ * checked every few seconds until it's done (it can take minutes), exactly as
+ * a reply is picked up after a restart; otherwise the answer comes whole.
+ */
+export async function runChatNoStream(
+  client: OpenAIClient,
+  req: ChatRequest,
+  ctx: ChatContext,
+  opts: RunOptions = {}
+): Promise<ChatOutcome> {
+  const { body } = await buildBody(req, Date.now(), { stream: false })
+  const imageModel = opts.imageModelUsed ?? req.nativeImage?.model
+  let resp: Json
+  try {
+    resp = await client.request<Json>('POST', '/responses', {
+      body,
+      signal: ctx.signal,
+      // Without background mode the answer arrives whole, which can take minutes.
+      timeoutMs: req.resumable ? 120_000 : 30 * 60_000,
+      maxBytes: 256 * 1024 * 1024
+    })
+  } catch (err) {
+    throw asProviderError(err, false)
+  }
+  const id = typeof resp.id === 'string' ? resp.id : undefined
+  const handle: JobHandle | undefined = id
+    ? {
+        provider: OPENAI_ID,
+        op: 'chat',
+        id,
+        cursor: '0',
+        ...(imageModel ? { data: { imageModel } } : {})
+      }
+    : undefined
+  if (handle && req.resumable) {
+    await ctx.onJob(handle)
+    return resumeChat(client, handle, req, ctx)
+  }
+  const t: Turn = {
+    req,
+    ctx,
+    ...(id ? { responseId: id } : {}),
+    text: '',
+    toolCalls: new Map(),
+    images: new Set(),
+    imageModel
+  }
+  const status = String(resp.status ?? '')
+  if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
+  throw new ProviderError(classifyResponseError(resp.error), 'maybe')
 }
 
 /** POST /responses/{id}/cancel (background responses only; cancelling twice is fine). */

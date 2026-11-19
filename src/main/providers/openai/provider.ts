@@ -17,9 +17,9 @@ import { runImages } from './images'
 import { catalogInfo, knownInfo } from './model-info'
 import type { ModelsService } from './models-service'
 import { estimateChat, estimateImage, openaiPrices, PRICES_CHECKED } from './prices'
-import { cancelChat, resumeChat, runChat } from './responses'
+import { cancelChat, resumeChat, runChat as runStream, runChatNoStream } from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
-import { CAPABILITIES_CHECKED } from './capabilities'
+import { CAPABILITIES_CHECKED, chatCapabilities } from './capabilities'
 import { isEffortRefusal, type EffortMemory } from './effort-memory'
 import { effortLabel, nearestEffort } from '@shared/options'
 
@@ -169,6 +169,8 @@ export class OpenAIProvider implements Provider {
 
   /** One chat request, with the image tool's 2.6 → 2.5 fallback. */
   private async runOnce(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> {
+    // A model whose page doesn't list streaming is sent without it (and checked until done).
+    const runChat = chatCapabilities(req.model)?.streaming === false ? runChatNoStream : runStream
     if (!req.nativeImage) return runChat(this.d.client(), req, ctx)
     const choice = this.d.fallback.choose(req.nativeImage.model)
     const used = { ...req, nativeImage: { ...req.nativeImage, model: choice.use } }

@@ -164,6 +164,8 @@ export interface ImageCaps {
 
 export interface ChatCaps {
   streaming: boolean
+  /** The most output tokens one reply can have (the model's documented limit). */
+  maxOutputTokens?: number
   /** The model can call the app's own tools (create/edit image, create video). */
   functionTools: boolean
   /** The model can look at images. */

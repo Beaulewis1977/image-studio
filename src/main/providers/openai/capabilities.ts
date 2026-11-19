@@ -202,6 +202,10 @@ export interface ChatCapabilities {
   effortsSource: string
   /** The model can call the image_generation tool in the Responses API. */
   imageTool: boolean
+  /** false: its page doesn't list streaming (the app sends it in the background and checks until it's done). */
+  streaming?: false
+  /** "N max output tokens" on its page (128,000 unless it says otherwise). */
+  maxOutputTokens?: number
   shutdownDate?: string
   recommended?: boolean
   /**
@@ -340,7 +344,10 @@ export const CHAT_FAMILIES: ChatCapabilities[] = [
     efforts: PRO,
     defaultEffort: 'high',
     effortsSource: page('gpt-5.5-pro'),
-    imageTool: true
+    imageTool: true,
+    // Its page doesn't list streaming among its features (2026-11-18): the
+    // reply comes whole, once it's done.
+    streaming: false
   },
   ...(
     [
@@ -412,11 +419,15 @@ export const CHAT_FAMILIES: ChatCapabilities[] = [
     efforts: ['high'],
     defaultEffort: 'high',
     effortsSource: page('gpt-5-pro'),
+    maxOutputTokens: 272_000,
     // Not in the image tool guide's list of supported models (2026-11-18).
     imageTool: false,
     shutdownDate: '2026-12-11'
   }
 ]
+
+/** Every chat model's page lists 128,000 max output tokens, except GPT-5 Pro's (272,000). */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 128_000
 
 /** A dated snapshot id (`gpt-image-2.5-sunburst-2026-09-08`) → its family id. */
 export function familyOf(id: string): string {
