@@ -23,6 +23,9 @@ export interface TrayItem extends MessageAttachment {
 
 export const assetUrl = (id: string): string => `studio-asset://${id}`
 
+/** What the app drags when you drag an image card (the composer adds it). */
+export const ASSET_DRAG = 'application/x-studio-asset'
+
 /** A tray item from an attach result (null when it failed). */
 export function fromResult(r: AttachResult, role: 'edit' | 'reference'): TrayItem | null {
   if (!r.ok) return null

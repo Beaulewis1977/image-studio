@@ -762,7 +762,28 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     markSeen: async (sid) => {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
-    getAsset: async () => null,
+    getAsset: async (id) => {
+      const a = stubAssets.get(id)
+      if (a) return a
+      // Generated images in the tests' chats: gen-1 → gen-2 (an edit).
+      if (!/^gen-\d+$/.test(id)) return null
+      return {
+        id,
+        path: `C:\\Users\\alex\\Pictures\\Image Studio\\${id}.png`,
+        name: id === 'gen-1' ? 'A red fox' : 'A red fox at night',
+        format: 'png',
+        width: 1024,
+        height: 1024,
+        prompt: id === 'gen-1' ? 'a red fox' : 'make it night',
+        createdAt: Date.now() - (id === 'gen-1' ? 2000 : 1000),
+        ...(id === 'gen-2'
+          ? {
+              parentId: 'gen-1',
+              lineage: { kind: 'edit' as const, parentId: 'gen-1', inputIds: ['gen-1'] }
+            }
+          : {})
+      }
+    },
     attachFiles: async () => {
       log('attachFiles')
       return state.nextAttach.splice(0).map(stubAttach)
@@ -819,13 +840,41 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       const blob = await c.convertToBlob({ type: 'image/png' })
       return new Uint8Array(await blob.arrayBuffer())
     },
-    lineage: async () => null,
+    lineage: async (id) => {
+      if (!/^gen-[12]$/.test(id)) return null
+      const t = Date.now()
+      return {
+        root: {
+          assetId: 'gen-1',
+          name: 'A red fox',
+          source: 'generated' as const,
+          createdAt: t - 2000,
+          children: [
+            {
+              assetId: 'gen-2',
+              name: 'A red fox at night',
+              kind: 'edit' as const,
+              source: 'generated' as const,
+              createdAt: t - 1000,
+              children: []
+            }
+          ]
+        },
+        path: id === 'gen-1' ? ['gen-1'] : ['gen-1', 'gen-2'],
+        count: 2
+      }
+    },
     estimateImageAction: async () => ({
       cost: { lines: [], usd: 0.02, unknown: false, estimated: true },
       models: 'Direct'
     }),
-    runImageAction: async () => {
-      throw new Error('Not in the stub')
+    runImageAction: async (sid, base, action, o) => {
+      log('runImageAction', sid, action, o ?? {})
+      return api.send(sid, {
+        ...base,
+        mode: 'direct',
+        text: `${action.kind} of ${action.sourceId}`
+      })
     },
     copyImage: async (id) => log('copyImage', id),
     showImageInFolder: async (id) => log('showImageInFolder', id),

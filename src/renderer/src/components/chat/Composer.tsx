@@ -27,6 +27,7 @@ import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import type { AttachResult } from '@shared/api'
 import {
+  ASSET_DRAG,
   copyWords,
   fileBytes,
   fromAsset,
@@ -82,9 +83,6 @@ function OptionRow({ label, children }: { label: string; children: React.ReactNo
 const drafts = new Map<string, string>()
 /** Attached images per chat, kept the same way. */
 const trays = new Map<string, TrayItem[]>()
-
-/** What the app drags when you drag an image card (the composer adds it as a reference). */
-export const ASSET_DRAG = 'application/x-studio-asset'
 
 export function Composer({
   sessionId,

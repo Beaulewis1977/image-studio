@@ -225,3 +225,105 @@ describe('mask editor', () => {
     }
   })
 })
+
+describe('image card actions', () => {
+  /** A chat with an edited image (gen-2, made from gen-1). */
+  async function withImage(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      const now = Date.now()
+      const stub = (globalThis as unknown as { stub: { chats: Record<string, unknown[]> } }).stub
+      stub.chats['s-4'] = [
+        {
+          id: 'u-img',
+          sessionId: 's-4',
+          role: 'user',
+          createdAt: now - 2,
+          updatedAt: now - 2,
+          status: 'done',
+          text: 'make it night'
+        },
+        {
+          id: 'a-img',
+          sessionId: 's-4',
+          role: 'assistant',
+          createdAt: now - 1,
+          updatedAt: now - 1,
+          status: 'done',
+          text: '',
+          replyTo: 'u-img',
+          items: [{ type: 'image', key: 'k1', at: 0, status: 'done', assetId: 'gen-2' }]
+        }
+      ]
+    })
+  }
+
+  it('Edit puts the image in the composer; Variations shows its estimate, then sends', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await withImage(page)
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const card = page.locator('[data-image-card="done"]')
+      await expect.poll(() => card.count()).toBe(1)
+      await card.hover()
+      await card.getByRole('button', { name: 'Edit' }).click()
+      await expect.poll(() => page.locator('[data-tray-item="gen-2"]').count()).toBe(1)
+      expect(await page.locator('[data-tray-item="gen-2"]').textContent()).toContain('Edit')
+      await card.hover()
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.getByRole('menuitem', { name: /Variations/ }).click()
+      const dialog = page.locator('[data-image-action="variation"]')
+      await expect
+        .poll(() => dialog.locator('[data-action-estimate]').textContent())
+        .toMatch(/≈ \$0\.02/)
+      await dialog.getByRole('textbox', { name: 'What to vary' }).fill('in winter')
+      await dialog.locator('[data-action-run]').click()
+      await expect.poll(async () => (await calls(page, 'runImageAction')).length).toBe(1)
+      const [, action, o] = (await calls(page, 'runImageAction'))[0].args as [
+        string,
+        { kind: string; sourceId: string },
+        { count?: number; note?: string }
+      ]
+      expect(action).toEqual({ kind: 'variation', sourceId: 'gen-2' })
+      // The default from Settings → Edits & references.
+      expect(o).toEqual({ count: 2, note: 'in winter' })
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Versions shows the lineage as a tree you can use from the keyboard', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await withImage(page)
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const card = page.locator('[data-image-card="done"]')
+      await expect.poll(() => card.count()).toBe(1)
+      await card.hover()
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.getByRole('menuitem', { name: /Versions/ }).click()
+      const tree = page.getByRole('tree', { name: 'Versions of this image' })
+      await expect.poll(() => tree.getByRole('treeitem').count()).toBe(2)
+      expect(
+        await tree.getByRole('treeitem', { selected: true }).getAttribute('data-lineage-node')
+      ).toBe('gen-2')
+      // ↑ to the original, Enter picks it.
+      await page.keyboard.press('ArrowUp')
+      await page.keyboard.press('Enter')
+      await expect
+        .poll(() =>
+          tree.getByRole('treeitem', { selected: true }).getAttribute('data-lineage-node')
+        )
+        .toBe('gen-1')
+      await expect.poll(() => page.locator('[data-lineage-info]').textContent()).toMatch(/Original/)
+      // ← on the root closes its branch.
+      await page.keyboard.press('ArrowLeft')
+      await expect.poll(() => tree.getByRole('treeitem').count()).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

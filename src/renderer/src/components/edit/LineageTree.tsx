@@ -1,0 +1,226 @@
+// Lineage: an image's version history as a small tree (Phase 3; the gallery
+// reuses it in Phase 4). From the root (the first image, or the photo you
+// attached) to every image made from it, with how each was made (edit,
+// masked edit, variation…). A real tree for screen readers and the keyboard:
+// ↑ ↓ move, → opens a branch (or goes to its first image), ← closes it (or
+// goes to its parent), Home / End, Enter picks.
+
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { GitBranch, Loader2, Upload } from 'lucide-react'
+import type { Asset } from '@shared/entities'
+import { LINEAGE_LABEL, type LineageNode, type LineageTree as Tree } from '@shared/edits'
+import { api, errorMessage } from '@/lib/api'
+import { assetUrl } from '@/lib/attachments'
+import { cn } from '@/lib/utils'
+import { Dialog, DialogContent, DialogHeader } from '../ui/dialog'
+
+interface Row {
+  node: LineageNode
+  level: number
+  parent: string | null
+  hasKids: boolean
+}
+
+function rowsOf(root: LineageNode, collapsed: Set<string>): Row[] {
+  const out: Row[] = []
+  const walk = (n: LineageNode, level: number, parent: string | null): void => {
+    out.push({ node: n, level, parent, hasKids: n.children.length > 0 })
+    if (!collapsed.has(n.assetId)) for (const c of n.children) walk(c, level + 1, n.assetId)
+  }
+  walk(root, 1, null)
+  return out
+}
+
+const time = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit'
+})
+
+export function LineageTree({
+  tree,
+  selected,
+  onSelect
+}: {
+  tree: Tree
+  selected: string
+  onSelect: (assetId: string) => void
+}) {
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const rows = useMemo(() => rowsOf(tree.root, collapsed), [tree, collapsed])
+  const [focus, setFocus] = useState(selected)
+  const refs = useRef(new Map<string, HTMLLIElement>())
+  const onPath = new Set(tree.path)
+
+  useEffect(() => {
+    refs.current.get(focus)?.focus({ preventScroll: false })
+  }, [focus])
+
+  const move = (id: string): void => setFocus(id)
+  const onKey = (e: React.KeyboardEvent, r: Row, i: number): void => {
+    const k = e.key
+    if (k === 'ArrowDown' && i < rows.length - 1) move(rows[i + 1].node.assetId)
+    else if (k === 'ArrowUp' && i > 0) move(rows[i - 1].node.assetId)
+    else if (k === 'Home') move(rows[0].node.assetId)
+    else if (k === 'End') move(rows[rows.length - 1].node.assetId)
+    else if (k === 'ArrowRight' && r.hasKids) {
+      if (collapsed.has(r.node.assetId))
+        setCollapsed((c) => new Set([...c].filter((x) => x !== r.node.assetId)))
+      else move(r.node.children[0].assetId)
+    } else if (k === 'ArrowLeft') {
+      if (r.hasKids && !collapsed.has(r.node.assetId))
+        setCollapsed((c) => new Set([...c, r.node.assetId]))
+      else if (r.parent) move(r.parent)
+    } else if (k === 'Enter' || k === ' ') onSelect(r.node.assetId)
+    else return
+    e.preventDefault()
+  }
+
+  return (
+    <ul role="tree" aria-label="Versions of this image" className="space-y-0.5" data-lineage-tree>
+      {rows.map((r, i) => {
+        const n = r.node
+        const label = n.kind
+          ? LINEAGE_LABEL[n.kind]
+          : n.source === 'upload'
+            ? 'Your image'
+            : 'Original'
+        return (
+          <li
+            key={n.assetId}
+            ref={(el) => {
+              if (el) refs.current.set(n.assetId, el)
+              else refs.current.delete(n.assetId)
+            }}
+            role="treeitem"
+            aria-level={r.level}
+            aria-selected={n.assetId === selected}
+            aria-expanded={r.hasKids ? !collapsed.has(n.assetId) : undefined}
+            aria-label={`${label}: ${n.name}, ${time.format(n.createdAt)}`}
+            tabIndex={n.assetId === focus ? 0 : -1}
+            onKeyDown={(e) => onKey(e, r, i)}
+            onClick={() => {
+              setFocus(n.assetId)
+              onSelect(n.assetId)
+            }}
+            data-lineage-node={n.assetId}
+            className={cn(
+              'flex cursor-pointer items-center gap-2 rounded-md py-1 pr-2 outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              n.assetId === selected ? 'bg-accent-soft' : 'hover:bg-hover'
+            )}
+            style={{ paddingLeft: 4 + (r.level - 1) * 16 }}
+          >
+            <span
+              className={cn(
+                'checkerboard size-9 shrink-0 overflow-hidden rounded border',
+                onPath.has(n.assetId) ? 'border-primary' : 'border-border'
+              )}
+            >
+              <img src={assetUrl(n.assetId)} alt="" className="size-full object-cover" />
+            </span>
+            <span className="min-w-0">
+              <span className="flex items-center gap-1 text-[12.5px] font-medium">
+                {n.source === 'upload' ? (
+                  <Upload className="size-3 text-muted-foreground" />
+                ) : n.kind ? (
+                  <GitBranch className="size-3 text-muted-foreground" />
+                ) : null}
+                {label}
+              </span>
+              <span className="block truncate text-2xs text-muted-foreground">
+                {n.name} · {time.format(n.createdAt)}
+              </span>
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** "Show lineage": the tree, and the image you pick in it, larger. */
+export function LineageDialog({
+  assetId,
+  open,
+  onOpenChange
+}: {
+  assetId: string
+  open: boolean
+  onOpenChange: (o: boolean) => void
+}) {
+  const [tree, setTree] = useState<Tree | null | undefined>(undefined)
+  const [selected, setSelected] = useState(assetId)
+  const [asset, setAsset] = useState<Asset | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    api.lineage(assetId).then(
+      (t) => live && setTree(t),
+      (e) => live && setError(errorMessage(e))
+    )
+    return () => {
+      live = false
+    }
+  }, [open, assetId])
+  useEffect(() => {
+    let live = true
+    void api.getAsset(selected).then((a) => live && setAsset(a))
+    return () => {
+      live = false
+    }
+  }, [selected])
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-3xl" data-lineage-dialog>
+        <DialogHeader
+          title="Versions"
+          description={
+            tree ? `${tree.count} image${tree.count === 1 ? '' : 's'} in this family.` : undefined
+          }
+        />
+        <div className="grid grid-cols-[260px_1fr] gap-4 px-5 pt-2 pb-5">
+          <div className="max-h-[60vh] overflow-y-auto">
+            {error ? (
+              <p className="text-2xs text-destructive">{error}</p>
+            ) : tree === undefined ? (
+              <Loader2 className="size-4 animate-spin text-muted-foreground" />
+            ) : tree ? (
+              <LineageTree tree={tree} selected={selected} onSelect={setSelected} />
+            ) : (
+              <p className="text-2xs text-muted-foreground">No other versions.</p>
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="checkerboard flex max-h-[52vh] items-center justify-center overflow-hidden rounded-lg border border-border">
+              <img
+                src={assetUrl(selected)}
+                alt={asset?.prompt ?? asset?.name ?? ''}
+                className="max-h-[52vh] max-w-full object-contain"
+              />
+            </div>
+            {asset && (
+              <div className="mt-2 space-y-0.5 text-2xs text-muted-foreground" data-lineage-info>
+                <div className="font-medium text-foreground">
+                  {asset.lineage
+                    ? LINEAGE_LABEL[asset.lineage.kind]
+                    : asset.source === 'upload'
+                      ? 'Your image'
+                      : 'Original'}
+                  {asset.width ? ` · ${asset.width}×${asset.height}` : ''}
+                </div>
+                {asset.prompt && <div className="selectable line-clamp-3">{asset.prompt}</div>}
+                {asset.lineage?.maskId && <div>Made with a mask you painted.</div>}
+                {asset.lineage?.markupId && <div>Made with your markup.</div>}
+                {asset.lineage && asset.lineage.inputIds.length > 1 && (
+                  <div>{asset.lineage.inputIds.length - 1} reference image(s) went with it.</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

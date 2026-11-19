@@ -1,18 +1,30 @@
 // An image in a reply: a progress card with the partial preview while it's
-// made, then the image, with its actions (open full size with zoom and pan,
-// copy the image or the prompt, the revised prompt, open in folder, save a
-// copy). Edit, mask edit, variations, references and lineage arrive in Phase 3.
+// made, then the image, with its actions: open full size (zoom, pan, and its
+// versions), edit it (into the composer), mask edit and mark up (the editor),
+// variations, regenerate and remove background (each shows its estimate
+// first), use it as a reference, show its lineage, copy the image or the
+// prompt, the revised prompt, open in folder, save a copy. Drag it onto the
+// composer to use it as a reference. Transparent pixels show on a checkerboard.
 
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
+  Brush,
   Copy,
   Download,
+  Eraser,
   FolderOpen,
+  GitBranch,
+  Highlighter,
   ImageOff,
+  ImagePlus,
+  Layers,
   Loader2,
   Maximize2,
   MessageSquareQuote,
+  MoreHorizontal,
+  Pencil,
+  RefreshCw,
   RotateCcw,
   ZoomIn,
   ZoomOut
@@ -27,8 +39,18 @@ import { Button } from '../ui/button'
 import { Dialog as D } from 'radix-ui'
 import { Dialog, DialogContent } from '../ui/dialog'
 import { Tooltip } from '../ui/tooltip'
-
-const assetUrl = (id: string): string => `studio-asset://${id}`
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '../ui/dropdown-menu'
+import { ASSET_DRAG, fromAsset, sendToComposer, assetUrl } from '@/lib/attachments'
+import type { ImageAction } from '@shared/chat'
+import { ImageActionDialog } from '../edit/ImageActionDialog'
+import { LineageDialog, LineageTree } from '../edit/LineageTree'
+import type { LineageTree as Tree } from '@shared/edits'
 
 function Action({
   label,
@@ -62,7 +84,7 @@ const run = (p: Promise<unknown>, ok?: string): void => {
 }
 
 function Viewer({
-  asset,
+  asset: first,
   open,
   onOpenChange
 }: {
@@ -73,12 +95,43 @@ function Viewer({
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const drag = useRef<{ x: number; y: number } | null>(null)
+  // Its versions, when it has any: pick one to see it here.
+  const [tree, setTree] = useState<Tree | null>(null)
+  const [shown, setShown] = useState(first.id)
+  useEffect(() => {
+    let live = true
+    void api.lineage(first.id).then((t) => live && setTree(t && t.count > 1 ? t : null))
+    return () => {
+      live = false
+    }
+  }, [first.id])
+  const asset = { ...first, id: shown }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="h-[90vh] w-[90vw] max-w-none p-0" aria-describedby={undefined}>
-        <D.Title className="sr-only">{asset.name}</D.Title>
+      <DialogContent className="flex h-[90vh] w-[90vw] max-w-none p-0" aria-describedby={undefined}>
+        <D.Title className="sr-only">{first.name}</D.Title>
+        {tree && (
+          <aside
+            className="w-[240px] shrink-0 overflow-y-auto border-r border-border p-2"
+            aria-label="Versions"
+            data-viewer-versions
+          >
+            <div className="mb-1 px-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
+              Versions
+            </div>
+            <LineageTree
+              tree={tree}
+              selected={shown}
+              onSelect={(id) => {
+                setShown(id)
+                setZoom(1)
+                setPan({ x: 0, y: 0 })
+              }}
+            />
+          </aside>
+        )}
         <div
-          className="relative h-full w-full cursor-grab overflow-hidden bg-[repeating-conic-gradient(var(--secondary)_0%_25%,transparent_0%_50%)] bg-[length:16px_16px] active:cursor-grabbing"
+          className="checkerboard relative h-full min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
           onWheel={(e) =>
             setZoom((z) => Math.min(8, Math.max(0.25, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))))
           }
@@ -100,7 +153,7 @@ function Viewer({
         >
           <img
             src={assetUrl(asset.id)}
-            alt={asset.prompt ?? asset.name}
+            alt={first.prompt ?? first.name}
             draggable={false}
             className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
             style={{
@@ -145,12 +198,30 @@ function Viewer({
   )
 }
 
-export function ImageCard({ item, messageId }: { item: ReplyImage; messageId: string }) {
+export function ImageCard({
+  item,
+  messageId,
+  sessionId
+}: {
+  item: ReplyImage
+  messageId: string
+  /** The chat it's in (its composer gets "Edit", "Use as reference"…). */
+  sessionId?: string
+}) {
   const catalog = useCatalog()
   const partial = useChats((s) => s.partials[`${messageId}:${item.key}`])
   const [asset, setAsset] = useState<Asset | null>(null)
   const [open, setOpen] = useState(false)
   const [showRevised, setShowRevised] = useState(false)
+  const [action, setAction] = useState<ImageAction['kind'] | null>(null)
+  const [lineage, setLineage] = useState(false)
+  const toComposer = (role: 'edit' | 'reference', openMask?: 'mask' | 'markup'): void => {
+    if (!asset || !sessionId) return
+    sendToComposer(sessionId, fromAsset(asset, role), openMask ? { openMask } : undefined)
+    if (!openMask)
+      toast(role === 'edit' ? 'In the composer: say what to change' : 'Added as a reference')
+    document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')?.focus()
+  }
 
   useEffect(() => {
     if (item.status !== 'done' || !item.assetId) return
@@ -205,8 +276,13 @@ export function ImageCard({ item, messageId }: { item: ReplyImage; messageId: st
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="block overflow-hidden rounded-xl border border-border bg-secondary focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
+        className="checkerboard block overflow-hidden rounded-xl border border-border focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
         aria-label="Open full size"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData(ASSET_DRAG, item.assetId!)
+          e.dataTransfer.effectAllowed = 'copy'
+        }}
       >
         <img
           src={assetUrl(item.assetId)}
@@ -217,28 +293,65 @@ export function ImageCard({ item, messageId }: { item: ReplyImage; messageId: st
       </button>
       <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
         <Action label="Open full size" icon={<Maximize2 />} onClick={() => setOpen(true)} />
+        {sessionId && <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />}
         <Action
           label="Copy image"
           icon={<Copy />}
           onClick={() => run(api.copyImage(item.assetId!), 'Image copied')}
         />
-        {prompt && (
-          <Action
-            label="Copy prompt"
-            icon={<MessageSquareQuote />}
-            onClick={() => run(api.copyText(prompt), 'Prompt copied')}
-          />
-        )}
-        <Action
-          label="Show in folder"
-          icon={<FolderOpen />}
-          onClick={() => run(api.showImageInFolder(item.assetId!))}
-        />
-        <Action
-          label="Save a copy…"
-          icon={<Download />}
-          onClick={() => run(api.saveImageCopy(item.assetId!))}
-        />
+        <DropdownMenu>
+          <Tooltip content="More">
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="More actions"
+                className="bg-popover/80 backdrop-blur"
+              >
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+          </Tooltip>
+          <DropdownMenuContent align="end" data-image-menu>
+            {sessionId && (
+              <>
+                <DropdownMenuItem onSelect={() => toComposer('edit', 'mask')}>
+                  <Brush /> Mask edit…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => toComposer('edit', 'markup')}>
+                  <Highlighter /> Mark up…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setAction('variation')}>
+                  <Layers /> Variations…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setAction('regenerate')}>
+                  <RefreshCw /> Regenerate…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setAction('background')}>
+                  <Eraser /> Remove background…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => toComposer('reference')}>
+                  <ImagePlus /> Use as reference
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
+            <DropdownMenuItem onSelect={() => setLineage(true)}>
+              <GitBranch /> Versions (lineage)
+            </DropdownMenuItem>
+            {prompt && (
+              <DropdownMenuItem onSelect={() => run(api.copyText(prompt), 'Prompt copied')}>
+                <MessageSquareQuote /> Copy prompt
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => run(api.showImageInFolder(item.assetId!))}>
+              <FolderOpen /> Show in folder
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => run(api.saveImageCopy(item.assetId!))}>
+              <Download /> Save a copy…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       <figcaption className="mt-1 flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground">
         <span>{modelLabel(catalog, item.model)}</span>
@@ -297,6 +410,18 @@ export function ImageCard({ item, messageId }: { item: ReplyImage; messageId: st
       )}
       {/* A new viewer each time it opens: zoom and pan start fresh. */}
       {asset && open && <Viewer asset={asset} open={open} onOpenChange={setOpen} />}
+      {asset && action && sessionId && (
+        <ImageActionDialog
+          sessionId={sessionId}
+          asset={asset}
+          kind={action}
+          open
+          onOpenChange={(o) => !o && setAction(null)}
+        />
+      )}
+      {lineage && (
+        <LineageDialog assetId={item.assetId} open onOpenChange={(o) => !o && setLineage(false)} />
+      )}
     </figure>
   )
 }
