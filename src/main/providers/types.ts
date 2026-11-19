@@ -119,6 +119,8 @@ export interface ChatRequest {
   reasoningEffort?: string
   /** The app's own tools (mix and match: the image or video model is another provider's). */
   tools: ToolDef[]
+  /** Make the model call this one of the app's tools (a masked edit goes through edit_image). */
+  toolChoice?: string
   /** The provider's own image tool, with the image model you chose (same provider only). */
   nativeImage?: { model: string; options: ImageOptions }
   /** The note from the last turn of this branch, if any (the provider checks it still applies). */
@@ -196,9 +198,12 @@ export interface ImageRequest {
   model: string
   prompt: string
   options: ImageOptions
-  /** Images to edit, or reference images (only as many as the model takes). */
+  /** Images to edit, or reference images (only as many as the model takes). The first is the one edited. */
   inputs: ContextImage[]
+  /** A mask on the first input (transparent where it may change). Only where the model's caps say `mask`. */
   mask?: ContextImage
+  /** A markup layer on the first input. Only where the caps say `markup`; never with a mask. */
+  markup?: ContextImage
 }
 
 export interface ImageContext extends OpContext {
@@ -283,11 +288,12 @@ export interface Estimator {
     promptBytes: number,
     inputs: ImageDims[]
   ): UsageLine[] | null
+  /** `inputs`: the input images that go (their sizes, when known), or how many. */
   image?(
     model: string,
     options: ImageOptions,
     promptChars: number,
-    inputs: number
+    inputs: number | ImageDims[]
   ): UsageLine[] | null
   video?(model: string, options: VideoOptions): UsageLine[] | null
 }

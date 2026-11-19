@@ -13,6 +13,7 @@
 //   slow   jobs take several checks;   fail   jobs fail;   redirect   a
 //   result URL redirects elsewhere;    big    a result larger than allowed.
 
+import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fakePng } from '../fake-openai/responses'
@@ -36,6 +37,10 @@ export interface FakeJob {
   prompt: string
   count: number
   refs: number
+  /** sha256 (first 12 hex) of each reference's bytes, in order. */
+  refHashes: string[]
+  /** A mask came with it. */
+  mask: boolean
   checks: number
   cancelled: boolean
   scenario: string
@@ -141,7 +146,11 @@ export async function startFakeco(opts: { scenario?: string } = {}): Promise<Fak
         for (const w of reply.match(/\S+\s*/g) ?? []) send('token', { t: w })
         if (!afterTool && IMAGE_WORDS.test(prompt)) {
           const video = /\bvideo|animate\b/i.test(prompt) && tools.includes('create_video')
-          const edit = /\b(edit|change|darker)\b/i.test(prompt) && tools.includes('edit_image')
+          const edit =
+            (b.force === 'edit_image' || /\b(edit|change|darker)\b/i.test(prompt)) &&
+            tools.includes('edit_image')
+          // The image the user attached to edit, when the message says so.
+          const target = /\[Attached: (img_\d+) \(to edit/.exec(prompt)?.[1] ?? 'img_1'
           const tool = video
             ? 'create_video'
             : edit
@@ -155,7 +164,7 @@ export async function startFakeco(opts: { scenario?: string } = {}): Promise<Fak
               tool,
               input:
                 tool === 'edit_image'
-                  ? { prompt: `Edit: ${prompt}`, image_ids: ['img_1'] }
+                  ? { prompt: `Edit: ${prompt}`, image_ids: [target] }
                   : tool === 'create_video'
                     ? { prompt, image_id: null }
                     : { prompt: `Fakeco picture: ${prompt}`, count: null }
@@ -179,6 +188,8 @@ export async function startFakeco(opts: { scenario?: string } = {}): Promise<Fak
             problem: 'This model takes no reference images.',
             code: 'unsupported'
           })
+        if (b.mask && model !== 'fakeco-inpaint')
+          return json(res, 422, { problem: 'This model takes no mask.', code: 'unsupported' })
         const id = `job_${(++n).toString(36)}`
         jobs.set(id, {
           id,
@@ -187,6 +198,15 @@ export async function startFakeco(opts: { scenario?: string } = {}): Promise<Fak
           prompt: String(b.prompt ?? ''),
           count: Math.max(1, Math.min(4, Number(b.count ?? 1) || 1)),
           refs: Array.isArray(b.refs) ? b.refs.length : 0,
+          refHashes: Array.isArray(b.refs)
+            ? (b.refs as unknown[]).map((r) =>
+                createHash('sha256')
+                  .update(Buffer.from(String(r), 'base64'))
+                  .digest('hex')
+                  .slice(0, 12)
+              )
+            : [],
+          mask: !!b.mask,
           checks: 0,
           cancelled: false,
           scenario

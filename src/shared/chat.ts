@@ -3,6 +3,7 @@
 // conversation without any provider (switching provider or model mid-session,
 // branching, or when a provider's stored state has expired).
 
+import type { AttachmentRole, CopyChange, MessageAttachment, MetadataFact } from './edits'
 import type { ImageOptionValues } from './options'
 import type { Cost, ErrorInfo, ModelRef } from './providers/types'
 import type { GenerationMode } from './types'
@@ -32,8 +33,19 @@ export interface SendOptions {
   stream: boolean
 }
 
+/** An image card action that becomes a message (run as a Direct edit with the image). */
+export interface ImageAction {
+  kind: 'variation' | 'regenerate' | 'background'
+  /** The image it's for. */
+  sourceId: string
+}
+
 export interface Draft extends SendOptions {
   text: string
+  /** Images attached to the message (the first with role "edit" is the one changed). */
+  attachments?: MessageAttachment[]
+  /** Set by an image card action (Variations, Regenerate, Remove background). */
+  action?: ImageAction
   /**
    * "Send now" while a reply is under way: added at its next step (after a
    * tool call, before the model is asked again). Mid-stream it waits until the
@@ -110,6 +122,10 @@ export interface Message {
   text: string
   /** User messages: what it's sent with. */
   send?: SendOptions
+  /** User messages: the images attached to it (copies in the app's data folder, or chat images). */
+  attachments?: MessageAttachment[]
+  /** User messages made by an image card action. */
+  action?: ImageAction
   /** Queued messages: their place in the queue. */
   queueOrder?: number
   /** Queued with "Send now": added at the reply's next step (it goes before the rest of the queue). */
@@ -171,6 +187,28 @@ export interface SearchHit {
   messageId?: string
 }
 
+/** What the app will send for one attached image (the tray shows it). */
+export interface InputPlan {
+  assetId: string
+  role: AttachmentRole
+  /** The file that goes: the image, or its copy (without location, PNG, smaller). */
+  send: { assetId: string; mime: string; width: number; height: number; bytes: number }
+  /** The copy it's sent as, and what changed in it. */
+  changes?: CopyChange[]
+  /** What was taken out of the copy ("GPS location (EXIF)"). */
+  removed?: string[]
+  /** Copies it still needs before it can go (you OK them when you send). */
+  needs: { change: 'png' | 'smaller'; why: string; width?: number; height?: number }[]
+  /** Why it can't go with this model (remove it or pick another model). */
+  problem?: string
+  /** The image has location data: removed in the copy, or sent (you chose to keep it). */
+  location?: 'removed' | 'kept'
+  /** What the file that goes carries besides pixels. */
+  metadata: MetadataFact[]
+  /** Its mask or markup (checked against the file that goes). */
+  layer?: { kind: 'mask' | 'markup'; assetId: string; problem?: string }
+}
+
 /** What the estimate next to Send says. */
 export interface Estimate {
   cost: Cost
@@ -182,4 +220,8 @@ export interface Estimate {
   includesImage?: boolean
   /** Today's spend so far and the cap, when the daily cap is on. */
   today?: { usd: number; capUsd: number }
+  /** The attached images, as they'll be sent. */
+  inputs?: InputPlan[]
+  /** Why the attachments can't be sent as they are (too many, the model can't edit…). */
+  inputProblem?: string
 }

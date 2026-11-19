@@ -82,6 +82,8 @@ export interface Lineage {
   parentId: string | null
   /** Every input image, in order (the first is the one edited). */
   inputIds: string[]
+  /** The files that went for them (a copy without location…), when not the images themselves. */
+  sentIds?: string[]
   maskId?: string
   markupId?: string
 }

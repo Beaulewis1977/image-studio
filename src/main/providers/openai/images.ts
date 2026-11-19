@@ -88,9 +88,14 @@ export async function requestBody(
         image_url: `data:${img.mime};base64,${Buffer.from(await img.load()).toString('base64')}`
       }))
     )
+    // A mask or markup layer goes with the first image (never both: the edit reference).
     if (req.mask)
       body.mask = {
         image_url: `data:${req.mask.mime};base64,${Buffer.from(await req.mask.load()).toString('base64')}`
+      }
+    else if (req.markup)
+      body.markup = {
+        image_url: `data:${req.markup.mime};base64,${Buffer.from(await req.markup.load()).toString('base64')}`
       }
     if (typeof ex.inputFidelity === 'string' && fidelityConfirmed(req.model, ex.inputFidelity))
       body.input_fidelity = ex.inputFidelity

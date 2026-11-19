@@ -19,6 +19,7 @@ import type {
   ConfirmNeed,
   Draft,
   Estimate,
+  ImageAction,
   Message,
   PartialPreview,
   ReplyImage,
@@ -29,6 +30,7 @@ import type {
   SessionView
 } from '@shared/chat'
 import type { Session } from '@shared/entities'
+import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
 import { gate } from '@shared/gate'
 import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
@@ -69,6 +71,9 @@ import { buildContext, contextSize, imageHandles, resolveImage, type ImageLoader
 import type { ImageStore } from './image-store'
 import type { JobJournal, JobRecord } from './jobs'
 import { messagesPath, SessionLog } from './session-log'
+import { planBlocker, planInputs, type Plan } from '../edits/plan'
+import { layered, lineageFor, requestInputs, sendIdIn } from '../edits/inputs'
+import type { InputTokenMemory } from '../edits/input-memory'
 import type { SpendLedger } from './spend'
 import { CREATE_VIDEO, EDIT_IMAGE, parseArgs, toolDefs, toolGuidance } from './tools'
 
@@ -85,6 +90,8 @@ export interface ChatServiceDeps {
   jobs: JobJournal
   spend: SpendLedger
   grants: DownloadGrants
+  /** What your edits actually used for their input images (better estimates). */
+  inputMemory?: InputTokenMemory
   now?: () => number
 }
 
@@ -194,12 +201,12 @@ export class ChatService {
     return Object.fromEntries(this.activity)
   }
 
-  /** You opened the session: "finished" and "failed" marks go. */
   /** An image's bytes (the mask editor, copies made in the window). */
   async imageBytes(assetId: string): Promise<Uint8Array | null> {
     return (await this.d.images.bytesOf(assetId))?.bytes ?? null
   }
 
+  /** You opened the session: "finished" and "failed" marks go. */
   markSeen(sid: string): void {
     const a = this.activity.get(sid)
     if (a === 'finished' || a === 'failed') this.setActivity(sid, null)
@@ -470,12 +477,48 @@ export class ChatService {
     ref: ModelRef,
     options: ImageOptions,
     promptChars: number,
-    inputs: number
+    inputs: number | ImageDims[]
   ): Cost {
     const p = this.d.registry.get(ref.provider)
-    const lines = p?.estimate.image?.(ref.model, options, promptChars, inputs)
+    const raw = p?.estimate.image?.(ref.model, options, promptChars, inputs)
+    const lines = raw && Array.isArray(inputs) ? this.learnedInputs(ref, raw, inputs) : raw
     if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
+  }
+
+  /** An estimate's input-image line from your own edits with this model, when there are some. */
+  private learnedInputs(ref: ModelRef, lines: UsageLine[], dims: ImageDims[]): UsageLine[] {
+    return this.d.inputMemory ? this.d.inputMemory.adjust(ref, lines, dims) : lines
+  }
+
+  /**
+   * What goes for a message's attachments, with the model that gets them:
+   * the image model in Direct mode, and in Chat mode when the chat can make
+   * images (otherwise only the chat model looks at them).
+   */
+  private plan(send: SendOptions, attachments: MessageAttachment[]): Plan {
+    const chatInfo = this.d.registry.model(send.chatModel)
+    const imageInfo = this.d.registry.model(send.imageModel)
+    const toImages =
+      send.mode === 'direct' ||
+      (!!imageInfo?.image && (!!chatInfo?.chat?.functionTools || this.nativeTool(send, chatInfo)))
+    const opts = toImages && imageInfo ? this.imageOptions(send, imageInfo, true) : undefined
+    return planInputs({
+      attachments,
+      get: (id) => this.d.db.assets.get(id),
+      caps: toImages ? imageInfo?.image : undefined,
+      label: toImages
+        ? (imageInfo?.label ?? send.imageModel.model)
+        : (chatInfo?.label ?? send.chatModel.model),
+      format: opts?.format,
+      edits: this.d.settings().edits
+    })
+  }
+
+  /** The image sizes that go with a message (inputs, then the mask or markup). */
+  private inputDims(attachments: MessageAttachment[] | undefined): ImageDims[] {
+    if (!attachments?.length) return []
+    return requestInputs(attachments, (id) => this.d.db.assets.get(id), this.loader).dims
   }
 
   private videoEstimate(ref: ModelRef): Cost {
@@ -494,17 +537,20 @@ export class ChatService {
       sid && this.d.db.sessions.get(sid)
         ? contextSize((await this.open(sid)).log.list())
         : { chars: 0, images: 0 }
-    const opts = this.imageOptions(send, imageInfo)
+    const attachments = draft.attachments ?? []
+    const plan = attachments.length ? this.plan(send, attachments) : undefined
+    const dims = this.inputDims(plan?.ordered)
+    const opts = this.imageOptions(send, imageInfo, attachments.length > 0)
     let cost: Cost
     let includesImage = false
     if (send.mode === 'direct')
-      cost = this.imageEstimate(send.imageModel, opts, draft.text.length, 0)
+      cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
       const p = this.d.registry.get(send.chatModel.provider)
       const chatLines = p?.estimate.chat?.(
         send.chatModel.model,
         ctx.chars + draft.text.length + 2000,
-        ctx.images
+        ctx.images + attachments.length
       )
       cost = chatLines
         ? costOf(chatLines, this.d.registry.prices(), true)
@@ -520,7 +566,7 @@ export class ChatService {
               count: send.mode === 'chat' && this.native(send, chatInfo) ? 1 : opts.count
             },
             400,
-            0
+            dims
           )
         )
       }
@@ -536,10 +582,133 @@ export class ChatService {
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
           : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
       ...(includesImage ? { includesImage: true } : {}),
+      ...(plan ? { inputs: plan.inputs } : {}),
+      ...(plan && planBlocker(plan) ? { inputProblem: planBlocker(plan)! } : {}),
       ...(settings.spending.dailyCap.enabled
         ? { today: { usd: today.spent, capUsd: settings.spending.dailyCap.usd } }
         : {})
     }
+  }
+
+  // ─── Image card actions (Variations, Regenerate, Remove background) ─────
+
+  /**
+   * The message an image card action sends: always Direct (your words, not a
+   * chat model's), with the image, through the usual estimate, gate, daily
+   * cap and queue.
+   *  - Variations: an edit of the image asking for a variation (OpenAI's
+   *    variations endpoint is retired; its docs say to use edits instead).
+   *  - Regenerate: the same request again. An edit repeats the same edit, with
+   *    the same inputs, mask or markup and prompt; a new image repeats its prompt.
+   *  - Remove background: an AI edit asking for a transparent background.
+   */
+  actionDraft(
+    base: SendOptions,
+    action: ImageAction,
+    o: { count?: number; note?: string } = {}
+  ): Draft {
+    const src = this.d.db.assets.get(action.sourceId)
+    if (!src) throw new Error('That image isn’t there any more.')
+    const settings = this.d.settings()
+    const note = (o.note ?? '').trim().slice(0, 2000)
+    // The image goes as the copy you'd send it as (without location, when that's on).
+    const asEdit = (id: string): MessageAttachment => {
+      const a = this.d.db.assets.get(id)
+      const copy =
+        a?.facts?.location && settings.edits.removeLocation
+          ? this.d.db.assets
+              .list()
+              .find(
+                (x) =>
+                  x.derivedFrom?.assetId === id &&
+                  x.derivedFrom.changes.length === 1 &&
+                  x.derivedFrom.changes[0] === 'no-location'
+              )
+          : undefined
+      return { assetId: id, role: 'edit', ...(copy ? { sendAssetId: copy.id } : {}) }
+    }
+    const draft: Draft = {
+      ...base,
+      mode: 'direct',
+      image: { ...base.image },
+      text: '',
+      action
+    }
+    if (action.kind === 'variation') {
+      draft.text = [
+        'Make a variation of this image. Keep its subject, style and composition, and vary the details.',
+        note
+      ]
+        .filter(Boolean)
+        .join(' ')
+      draft.image.count = Math.max(
+        1,
+        Math.min(10, Math.round(o.count ?? settings.edits.variationCount))
+      )
+      draft.attachments = [asEdit(src.id)]
+    } else if (action.kind === 'background') {
+      const info = this.d.registry.model(base.imageModel)
+      if (!info?.image?.backgrounds.includes('transparent'))
+        throw new Error(
+          `${info?.label ?? base.imageModel.model} can’t make transparent backgrounds. Pick a model that can (GPT-Image 2.5 or 2.6).`
+        )
+      draft.text = [
+        'Remove the background: keep the subject exactly as it is, on a fully transparent background.',
+        note
+      ]
+        .filter(Boolean)
+        .join(' ')
+      draft.image.background = 'transparent'
+      if (!(info.image.alphaFormats ?? ['png', 'webp']).includes(draft.image.format))
+        draft.image.format = 'png'
+      draft.image.count = 1
+      draft.attachments = [asEdit(src.id)]
+    } else {
+      // Regenerate: the same model and options it was made with, when they're still there.
+      if (src.imageRef && this.d.registry.model(src.imageRef)) draft.imageModel = src.imageRef
+      const opt = (src.options ?? {}) as Record<string, unknown>
+      for (const k of ['size', 'quality', 'format', 'background'] as const)
+        if (typeof opt[k] === 'string') draft.image[k] = opt[k] as string
+      draft.image.count = 1
+      const lin = src.lineage
+      if (lin?.inputIds.length) {
+        const editKinds = ['edit', 'mask', 'markup', 'variation', 'background', 'regenerate']
+        draft.attachments = lin.inputIds.map((id, i) => {
+          const sent = lin.sentIds?.[i]
+          const first = i === 0 && editKinds.includes(lin.kind)
+          return {
+            assetId: id,
+            role: first ? 'edit' : 'reference',
+            ...(sent && sent !== id ? { sendAssetId: sent } : {}),
+            ...(first && lin.maskId ? { maskId: lin.maskId } : {}),
+            ...(first && lin.markupId ? { markupId: lin.markupId } : {})
+          } satisfies MessageAttachment
+        })
+        draft.text = src.prompt ?? ''
+      } else draft.text = src.revisedPrompt ?? src.prompt ?? ''
+      if (!draft.text.trim()) throw new Error('This image has no prompt to repeat.')
+    }
+    return draft
+  }
+
+  /** The estimate for an image card action (shown before it's sent). */
+  estimateAction(
+    sid: string,
+    base: SendOptions,
+    action: ImageAction,
+    o: { count?: number; note?: string } = {}
+  ): Promise<Estimate> {
+    return this.estimate(sid, this.actionDraft(base, action, o))
+  }
+
+  /** Send an image card action (into the queue like any message). */
+  runAction(
+    sid: string,
+    base: SendOptions,
+    action: ImageAction,
+    o: { count?: number; note?: string } = {}
+  ): Promise<Message> {
+    return this.send(sid, this.actionDraft(base, action, o))
   }
 
   /** The chat model drives its provider's own image tool with this image model. */
@@ -573,6 +742,12 @@ export class ChatService {
       throw new Error(`Add a ${chat?.info.label ?? ''} key in Settings first.`)
     if (draft.mode === 'direct' && !image?.hasKey())
       throw new Error(`Add a ${image?.info.label ?? ''} key in Settings first.`)
+    // Attached images go only as they'll really be sent: nothing is converted
+    // or made smaller here (the window makes those copies, with your OK).
+    if (draft.attachments?.length) {
+      const blocker = planBlocker(this.plan(draft, draft.attachments))
+      if (blocker) throw new Error(blocker)
+    }
   }
 
   /** Send a message: now if the chat is free, or into the queue while a reply is under way. */
@@ -582,7 +757,8 @@ export class ChatService {
     const t = this.now()
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
-    const { text, steer, ...send } = draft
+    const { text, steer, attachments, action, ...send } = draft
+    const ordered = attachments?.length ? this.plan(send, attachments).ordered : []
     const m: Message = {
       id: randomUUID(),
       sessionId: sid,
@@ -592,6 +768,8 @@ export class ChatService {
       status: 'queued',
       text: text.trim(),
       send,
+      ...(ordered.length ? { attachments: ordered } : {}),
+      ...(action ? { action } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
       ...(steer && rt.live ? { steer: true } : {})
@@ -742,7 +920,11 @@ export class ChatService {
       return
     }
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
-    const est = await this.estimate(sid, { ...next.send!, text: next.text })
+    const est = await this.estimate(sid, {
+      ...next.send!,
+      text: next.text,
+      attachments: next.attachments
+    })
     const need =
       this.capBlock(est.cost) ??
       (est.confirm && !est.confirm.blocked && !rt.confirmed.has(next.id) ? est.confirm : undefined)
@@ -808,7 +990,11 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    const est = await this.estimate(sid, { ...user.send, text: user.text })
+    const est = await this.estimate(sid, {
+      ...user.send,
+      text: user.text,
+      attachments: user.attachments
+    })
     const need = gate({
       estimate: est.cost,
       spending: this.d.settings().spending,
@@ -1166,7 +1352,8 @@ export class ChatService {
     send: SendOptions,
     req: ChatRequest,
     native: boolean,
-    opts: ImageOptions
+    opts: ImageOptions,
+    inputs: ImageDims[] = []
   ): Cost {
     const size = requestSize(req)
     const lines = this.d.registry
@@ -1176,7 +1363,7 @@ export class ChatService {
       ? costOf(lines, this.d.registry.prices(), true)
       : { lines: [], usd: 0, unknown: true, estimated: true }
     if (native)
-      cost = addCosts(cost, this.imageEstimate(send.imageModel, { ...opts, count: 1 }, 400, 0))
+      cost = addCosts(cost, this.imageEstimate(send.imageModel, { ...opts, count: 1 }, 400, inputs))
     return cost
   }
 
@@ -1332,7 +1519,7 @@ export class ChatService {
     asstId: string,
     live: Live,
     jobId: string,
-    req: { imageModel?: ModelRef; chatModel: ModelRef; prompt: string }
+    req: { imageModel?: ModelRef; chatModel: ModelRef; prompt: string; lineage?: Lineage | null }
   ): ChatContext & { roundText: () => string } {
     let roundText = ''
     let n = (rt.log.get(asstId)?.items ?? []).filter((i) => i.type === 'image').length
@@ -1396,7 +1583,8 @@ export class ChatService {
               revisedPrompt: e.revisedPrompt,
               imageRef: e.model,
               chatRef: req.chatModel,
-              options: { size: e.size, quality: e.quality, background: e.background }
+              options: { size: e.size, quality: e.quality, background: e.background },
+              ...(req.lineage ? { parentId: req.lineage.parentId, lineage: req.lineage } : {})
             })
             .then((asset) => {
               this.patchItem(sid, rt, asstId, e.key, (i) => ({
@@ -1489,18 +1677,39 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
+    // A masked (or marked-up) edit goes through the app's own edit tool: the
+    // mask goes with the image it was painted on, first, exactly as the docs
+    // say (the built-in tool applies a mask to "the first image", which in a
+    // chat isn't reliably the one you painted on).
+    const forced = layered(user)
+    if (forced && !resume && !(chatInfo?.chat?.functionTools && imageInfo?.image?.edit))
+      throw new ProviderError(
+        appError(
+          'bad_request',
+          'This chat can’t send a masked edit',
+          `${chatInfo?.label ?? send.chatModel.model} can’t call the app’s edit tool, so the ${forced.maskId ? 'mask' : 'markup'} can’t be sent in Chat mode. Use Direct mode, or another chat model.`
+        ),
+        'no'
+      )
+    if (user.attachments?.length && !resume) {
+      const blocker = planBlocker(this.plan(send, user.attachments))
+      if (blocker)
+        throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
+    }
     // A resumed request is handled the way it was sent (its returned tool calls
     // run, through today's cap checks); a new one by today's settings.
     const mode: 'native' | 'tools' | 'none' =
       resume?.chatMode ??
-      (this.native(send, chatInfo)
-        ? 'native'
-        : chatInfo?.chat?.functionTools && imageInfo?.image
-          ? 'tools'
-          : 'none')
+      (forced
+        ? 'tools'
+        : this.native(send, chatInfo)
+          ? 'native'
+          : chatInfo?.chat?.functionTools && imageInfo?.image
+            ? 'tools'
+            : 'none')
     const native = mode === 'native'
     // The built-in tool would have made the images, but the daily cap is on.
-    const capTool = mode === 'tools' && this.nativeTool(send, chatInfo)
+    const capTool = mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
     const opts = this.imageOptions(send, imageInfo)
     const effort =
       send.reasoningEffort !== 'default'
@@ -1515,9 +1724,14 @@ export class ChatService {
               : undefined
           )
         : []
+    const handles = imageHandles(rt.log.list(), user.id)
+    const forcedHandle = forced ? (handles.get(forced.assetId) ?? 'img') : undefined
     const instructions = [
       settings.chat.systemInstructions.trim(),
-      toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit)
+      toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit),
+      forced
+        ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
+        : ''
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -1527,6 +1741,7 @@ export class ChatService {
       context: buildContext(rt.log.list(), user.id, this.loader),
       ...(effort !== 'default' ? { reasoningEffort: effort } : {}),
       tools,
+      ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
       ...(native ? { nativeImage: { model: send.imageModel.model, options: opts } } : {}),
       ...(rt.log.chatState ? { state: rt.log.chatState } : {}),
       resumable: settings.advanced.resumableChats
@@ -1558,7 +1773,7 @@ export class ChatService {
       if (!(round === 0 && resume)) {
         const { block, maxOutputTokens, held } = this.claimChat(
           asstId,
-          this.roundEstimate(send, req, native, opts),
+          this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments)),
           this.capOn() ? this.roundBound(send, req) : null,
           chatInfo?.chat?.maxOutputTokens
         )
@@ -1593,7 +1808,9 @@ export class ChatService {
       const ctx = this.chatContext(sid, rt, asstId, live, job.id, {
         imageModel: native ? send.imageModel : undefined,
         chatModel: send.chatModel,
-        prompt: user.text
+        prompt: user.text,
+        // The built-in tool's images edit what you attached to edit (if anything).
+        lineage: native ? lineageFor(user.attachments ?? []) : null
       })
       let outcome: ChatOutcome
       try {
@@ -1652,13 +1869,16 @@ export class ChatService {
           imageInfo,
           videoInfo,
           !!chatInfo?.chat?.imageInput,
-          capTool
+          capTool,
+          user
         )
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
       }
       req = {
         ...req,
+        // Made to call the edit tool once (the masked edit); free after that.
+        toolChoice: undefined,
         context: [
           ...req.context,
           {
@@ -1739,7 +1959,8 @@ export class ChatService {
     imageInfo: ModelInfo | undefined,
     videoInfo: ModelInfo | undefined,
     chatSeesImages: boolean,
-    capTool = false
+    capTool = false,
+    user?: Message
   ): Promise<{ item: ContextItem; cost: Cost }> {
     const video = call.name === CREATE_VIDEO
     const ref = video ? send.videoModel : send.imageModel
@@ -1791,12 +2012,35 @@ export class ChatService {
         this.addItem(sid, rt, asstId, { ...tool, status: 'failed', note })
         return { item: answer(`Error: ${note} Use the img_N names.`), cost: ZERO_COST }
       }
+      // An image you attached goes as the file you attached it as (a copy without location…).
+      const sendId = sendIdIn(messages, r.assetId)
       inputs.push({
         assetId: r.assetId,
         handle: r.handle,
-        mime: this.d.db.assets.get(r.assetId)?.mime ?? 'image/png',
-        load: async () => (await this.d.images.bytesOf(r.assetId))?.bytes ?? new Uint8Array()
+        mime: this.d.db.assets.get(sendId)?.mime ?? 'image/png',
+        load: async () => {
+          const b = await this.d.images.bytesOf(sendId)
+          if (!b) throw new Error(`Image ${r.handle} isn’t available any more.`)
+          return b.bytes
+        }
       })
+    }
+    // Your mask or markup goes with the image you painted it on, put first.
+    const forced = call.name === EDIT_IMAGE ? layered(user) : undefined
+    let layer: ContextImage | undefined
+    let layerKind: 'mask' | 'markup' | undefined
+    if (forced && info?.image && (forced.maskId ? info.image.mask : info.image.markup)) {
+      const at = inputs.findIndex((i) => i.assetId === forced.assetId)
+      const target = at >= 0 ? inputs.splice(at, 1)[0] : undefined
+      const ri = requestInputs(
+        [forced],
+        (id) => this.d.db.assets.get(id),
+        this.loader,
+        imageHandles(messages)
+      )
+      inputs.unshift(target ? { ...ri.inputs[0], handle: target.handle } : ri.inputs[0])
+      layer = ri.mask ?? ri.markup
+      layerKind = ri.mask ? 'mask' : 'markup'
     }
     tool.inputs = inputs.map((i) => i.assetId)
     if (call.name === EDIT_IMAGE) {
@@ -1815,9 +2059,13 @@ export class ChatService {
     }
     const opts = video ? undefined : this.imageOptions(send, info, call.name === EDIT_IMAGE)
     if (opts && parsed.count) opts.count = Math.min(parsed.count, info.image?.maxCount ?? 1)
+    const inDims = [
+      ...inputs.map((i) => this.dims(sendIdIn(messages, i.assetId))),
+      ...(layer ? [this.dims(layer.assetId)] : [])
+    ]
     const estimate = video
       ? this.videoEstimate(ref)
-      : this.imageEstimate(ref, opts!, parsed.prompt.length, inputs.length)
+      : this.imageEstimate(ref, opts!, parsed.prompt.length, inDims)
     tool.estimate = estimate
     const need = gate({
       estimate,
@@ -1869,13 +2117,7 @@ export class ChatService {
     // against its upper bound when the cap is on.
     const toolCost =
       this.capOn() && !video
-        ? this.imageBound(
-            ref,
-            opts!,
-            Buffer.byteLength(parsed.prompt),
-            inputs.map((i) => this.dims(i.assetId)),
-            estimate
-          )
+        ? this.imageBound(ref, opts!, Buffer.byteLength(parsed.prompt), inDims, estimate)
         : estimate
     const capNow = this.claim(reserveKey, toolCost)
     if (capNow) {
@@ -1935,7 +2177,14 @@ export class ChatService {
               ctx
             )
           : await provider.image!.run(
-              { model: ref.model, prompt: parsed.prompt, options: opts!, inputs },
+              {
+                model: ref.model,
+                prompt: parsed.prompt,
+                options: opts!,
+                inputs,
+                ...(layer && layerKind === 'mask' ? { mask: layer } : {}),
+                ...(layer && layerKind === 'markup' ? { markup: layer } : {})
+              },
               ctx
             )
       } catch (err) {
@@ -1970,9 +2219,21 @@ export class ChatService {
           prompt: parsed.prompt,
           parentId: inputs[0]?.assetId ?? null,
           options: opts,
-          capTool
+          capTool,
+          ...(call.name === EDIT_IMAGE && inputs.length
+            ? {
+                lineage: {
+                  kind: layerKind ?? 'edit',
+                  parentId: inputs[0].assetId,
+                  inputIds: inputs.map((i) => i.assetId),
+                  ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
+                  ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
+                } satisfies Lineage
+              }
+            : {})
         }
       )
+      if (!video && inputs.length) this.d.inputMemory?.record(ref, outcome.usage, inDims)
       const cost = costOf(outcome.usage, this.d.registry.prices())
       this.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
@@ -2015,6 +2276,7 @@ export class ChatService {
       options?: ImageOptions
       /** Made with the app's own tool because the daily cap is on (said on the image card). */
       capTool?: boolean
+      lineage?: Lineage
     }
   ): Promise<{ ids: string[]; failed: number }> {
     const s = this.session(sid)
@@ -2065,7 +2327,8 @@ export class ChatService {
           imageRef: meta.ref,
           chatRef: meta.chatRef,
           options: meta.options ? { ...meta.options } : undefined,
-          parentId: meta.parentId ?? null
+          parentId: meta.parentId ?? null,
+          ...(meta.lineage ? { lineage: meta.lineage } : {})
         })
         ids.push(asset.id)
         this.patchItem(sid, rt, asstId, key, (it) => ({
@@ -2103,10 +2366,20 @@ export class ChatService {
       )
     live.provider = provider
     const info = this.d.registry.model(send.imageModel)
-    const opts = this.imageOptions(send, info)
-    const est = this.imageEstimate(send.imageModel, opts, user.text.length, 0)
+    const attachments = user.attachments ?? []
+    // Checked again when it's sent (an image may have gone since it was queued).
+    if (attachments.length) {
+      const blocker = planBlocker(this.plan(send, attachments))
+      if (blocker)
+        throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
+    }
+    const get = (id: string) => this.d.db.assets.get(id)
+    const ri = requestInputs(attachments, get, this.loader, imageHandles(rt.log.list()))
+    const lineage = lineageFor(attachments, user.action)
+    const opts = this.imageOptions(send, info, ri.inputs.length > 0)
+    const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
     const directCost = this.capOn()
-      ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), [], est)
+      ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
       : est
     const block = this.claim(asstId, directCost)
     if (block) throw this.capError(block)
@@ -2133,7 +2406,14 @@ export class ChatService {
     let outcome: ImageOutcome
     try {
       outcome = await provider.image.run(
-        { model: send.imageModel.model, prompt: user.text, options: opts, inputs: [] },
+        {
+          model: send.imageModel.model,
+          prompt: user.text,
+          options: opts,
+          inputs: ri.inputs,
+          ...(ri.mask ? { mask: ri.mask } : {}),
+          ...(ri.markup ? { markup: ri.markup } : {})
+        },
         {
           signal: live.abort.signal,
           onJob: async (h) => {
@@ -2164,8 +2444,10 @@ export class ChatService {
     const { failed } = await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
       ref: send.imageModel,
       prompt: user.text,
-      options: opts
+      options: opts,
+      ...(lineage ? { parentId: lineage.parentId, lineage } : {})
     })
+    if (ri.inputs.length) this.d.inputMemory?.record(send.imageModel, outcome.usage, ri.dims)
     if (outcome.notices?.length)
       this.patch(sid, rt, asstId, (m) => ({
         ...m,

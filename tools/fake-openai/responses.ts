@@ -29,6 +29,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
+import { checkEdit, type EditSeen } from './edits'
 
 type Json = Record<string, unknown>
 
@@ -225,9 +226,17 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     }
     outIndex++
   }
-  const wantsEdit = /\b(edit|change|darker|brighter|remove|same)\b/i.test(prompt)
+  // tool_choice { type: 'function', name } makes the model call that function.
+  const forced =
+    body.tool_choice && typeof body.tool_choice === 'object'
+      ? String((body.tool_choice as Json).name ?? '')
+      : ''
+  const wantsEdit =
+    forced === 'edit_image' || /\b(edit|change|darker|brighter|remove|same)\b/i.test(prompt)
+  // The image the user attached to edit, when the message says so.
+  const target = /\[Attached: (img_\d+) \(to edit/.exec(prompt)?.[1] ?? 'img_1'
   const fn =
-    !afterTool && wantsImage
+    !afterTool && (wantsImage || forced)
       ? wantsEdit && fnNames.includes('edit_image')
         ? 'edit_image'
         : fnNames.includes('create_image')
@@ -239,7 +248,7 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     const fcId = `fc_fake${seq}`
     const args = JSON.stringify(
       fn === 'edit_image'
-        ? { prompt: `Edit: ${prompt.trim()}`, image_ids: ['img_1'] }
+        ? { prompt: `Edit: ${prompt.trim()}`, image_ids: [target] }
         : { prompt: `A detailed image of ${prompt.trim()}`, count: null }
     )
     ev('response.output_item.added', {
@@ -487,13 +496,32 @@ export async function handleImages(
   const edit = url.pathname === '/v1/images/edits'
   if (req.method !== 'POST' || (!gen && !edit)) return false
   const b = body ?? {}
+  let seen: EditSeen | undefined
+  const checked = edit ? checkEdit(b) : undefined
+  if (checked && 'seen' in checked) seen = checked.seen
   st.bodies.push({
     path: url.pathname,
     body: {
       ...b,
-      images: Array.isArray(b.images) ? `[${(b.images as unknown[]).length} images]` : undefined
+      images: Array.isArray(b.images) ? `[${(b.images as unknown[]).length} images]` : undefined,
+      mask: b.mask ? '[mask]' : undefined,
+      markup: b.markup ? '[markup]' : undefined,
+      ...(seen ? { edit: seen } : {})
     }
   })
+  if (checked && 'problem' in checked) {
+    json(
+      res,
+      400,
+      apiErr(
+        checked.problem.message,
+        'invalid_request_error',
+        checked.problem.code,
+        checked.problem.param
+      )
+    )
+    return true
+  }
   if (edit && (!Array.isArray(b.images) || !b.images.length)) {
     json(
       res,
@@ -526,12 +554,13 @@ export async function handleImages(
   const n = Math.max(1, Math.min(10, Number(b.n ?? 1) || 1))
   const prompt = String(b.prompt ?? '')
   const fmt = String(b.output_format ?? 'png')
+  const inTokens = edit ? (seen?.imageTokens ?? 1000) : 0
   const usage = {
-    input_tokens: 40 + (edit ? 1000 : 0),
-    input_tokens_details: { text_tokens: 40, image_tokens: edit ? 1000 : 0 },
+    input_tokens: 40 + inTokens,
+    input_tokens_details: { text_tokens: 40, image_tokens: inTokens },
     output_tokens: 1056 * n,
     output_tokens_details: { image_tokens: 1056 * n, text_tokens: 0 },
-    total_tokens: 40 + 1056 * n + (edit ? 1000 : 0)
+    total_tokens: 40 + 1056 * n + inTokens
   }
   const images = Array.from({ length: n }, (_, i) =>
     fakePng(`${prompt}#${i}`, 64, b.background === 'transparent').toString('base64')

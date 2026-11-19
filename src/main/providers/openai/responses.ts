@@ -81,9 +81,12 @@ function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
 
 /** The app's copy of a conversation → Responses input items. */
 export async function toInput(items: ContextItem[]): Promise<Json[]> {
-  // Only the newest few images are sent as pixels.
+  // Only the newest few images are sent as pixels, and always the ones you
+  // attached to the message being answered.
   const all = items.flatMap((i) => i.images)
   const pixels = new Set(all.slice(-REBUILD_IMAGES).map((i) => i.assetId))
+  const lastUser = [...items].reverse().find((i) => i.role === 'user')
+  for (const img of lastUser?.images ?? []) pixels.add(img.assetId)
   const out: Json[] = []
   for (const it of items) {
     if (it.role === 'user') {
@@ -191,7 +194,15 @@ export async function buildBody(
     stream,
     store: req.resumable,
     ...(req.resumable ? { background: true } : {}),
-    ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
+    ...(tools.length
+      ? {
+          tools,
+          tool_choice:
+            req.toolChoice && req.tools.some((t) => t.name === req.toolChoice)
+              ? { type: 'function', name: req.toolChoice }
+              : 'auto'
+        }
+      : {}),
     // The estimate (and the spending gate) covers one image per reply: the
     // built-in image tool may run once (max_tool_calls caps built-in tool
     // calls). The app's own tools are gated one call at a time instead.

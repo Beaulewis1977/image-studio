@@ -1,0 +1,115 @@
+// From a message's attachments to what an image request sends: the input
+// images (the one being edited first; each loads the file that goes, a copy
+// without location when there is one, never the original then), the mask or
+// markup layer, their sizes (for the estimate and the daily cap's bound), and
+// the lineage the results get.
+
+import type { ImageAction, Message } from '@shared/chat'
+import type { Asset } from '@shared/entities'
+import type { Lineage, LineageKind, MessageAttachment } from '@shared/edits'
+import type { ContextImage, ImageDims } from '../providers/types'
+import type { ImageLoader } from '../chat/context'
+
+export interface RequestInputs {
+  inputs: ContextImage[]
+  mask?: ContextImage
+  markup?: ContextImage
+  /** Every image that goes (inputs, then the layer): for estimates and bounds. */
+  dims: ImageDims[]
+}
+
+function image(
+  assetId: string,
+  sendId: string,
+  handle: string,
+  get: (id: string) => Asset | undefined,
+  loader: ImageLoader
+): ContextImage {
+  return {
+    assetId,
+    handle,
+    mime: loader.mimeOf(sendId) ?? get(sendId)?.mime ?? 'image/png',
+    load: async () => {
+      const b = await loader.bytesOf(sendId)
+      if (!b) throw new Error(`Image ${handle} isn’t available any more.`)
+      return b.bytes
+    }
+  }
+}
+
+function dimsOf(a: Asset | undefined): ImageDims {
+  return {
+    width: a?.facts?.shownWidth ?? a?.width,
+    height: a?.facts?.shownHeight ?? a?.height
+  }
+}
+
+/** The attachments, in order (the one being edited first), as an image request's inputs. */
+export function requestInputs(
+  attachments: MessageAttachment[],
+  get: (id: string) => Asset | undefined,
+  loader: ImageLoader,
+  handles?: Map<string, string>
+): RequestInputs {
+  const ordered = [
+    ...attachments.filter((a) => a.role === 'edit'),
+    ...attachments.filter((a) => a.role !== 'edit')
+  ]
+  const inputs = ordered.map((a) =>
+    image(a.assetId, a.sendAssetId ?? a.assetId, handles?.get(a.assetId) ?? 'img', get, loader)
+  )
+  const dims = ordered.map((a) => dimsOf(get(a.sendAssetId ?? a.assetId)))
+  const first = ordered[0]
+  const out: RequestInputs = { inputs, dims }
+  if (first?.role === 'edit' && first.maskId) {
+    out.mask = image(first.maskId, first.maskId, 'mask', get, loader)
+    out.dims.push(dimsOf(get(first.maskId)))
+  } else if (first?.role === 'edit' && first.markupId) {
+    out.markup = image(first.markupId, first.markupId, 'markup', get, loader)
+    out.dims.push(dimsOf(get(first.markupId)))
+  }
+  return out
+}
+
+/** How the results were made from these attachments (null: from nothing, a new image). */
+export function lineageFor(attachments: MessageAttachment[], action?: ImageAction): Lineage | null {
+  const ordered = [
+    ...attachments.filter((a) => a.role === 'edit'),
+    ...attachments.filter((a) => a.role !== 'edit')
+  ]
+  if (!ordered.length && action?.kind !== 'regenerate') return null
+  const first = ordered[0]
+  const kind: LineageKind = action
+    ? action.kind
+    : first?.role === 'edit'
+      ? first.maskId
+        ? 'mask'
+        : first.markupId
+          ? 'markup'
+          : 'edit'
+      : 'reference'
+  return {
+    kind,
+    parentId: action?.kind === 'regenerate' && !first ? action.sourceId : (first?.assetId ?? null),
+    inputIds: ordered.map((a) => a.assetId),
+    ...(ordered.some((a) => a.sendAssetId)
+      ? { sentIds: ordered.map((a) => a.sendAssetId ?? a.assetId) }
+      : {}),
+    ...(first?.role === 'edit' && first.maskId ? { maskId: first.maskId } : {}),
+    ...(first?.role === 'edit' && first.markupId ? { markupId: first.markupId } : {})
+  }
+}
+
+/** The file that goes for an image in this chat (a copy you attached it as, or the image itself). */
+export function sendIdIn(messages: Message[], assetId: string): string {
+  for (const m of messages)
+    for (const a of m.attachments ?? [])
+      if (a.assetId === assetId && a.sendAssetId) return a.sendAssetId
+  return assetId
+}
+
+/** The attachment you painted a mask or markup on, if this message has one. */
+export function layered(m: Message | undefined): MessageAttachment | undefined {
+  const a = m?.attachments?.find((x) => x.role === 'edit')
+  return a && (a.maskId || a.markupId) ? a : undefined
+}

@@ -6,6 +6,7 @@ import type {
   ChatChange,
   Draft,
   Estimate,
+  ImageAction,
   Message,
   PartialPreview,
   SearchHit,
@@ -138,6 +139,20 @@ export interface StudioApi {
   saveLayer(kind: 'mask' | 'markup', assetId: string, bytes: Uint8Array): Promise<Asset>
   /** An image's bytes (for the mask editor and copies made in the window). */
   imageBytes(assetId: string): Promise<Uint8Array>
+  /** The estimate for an image card action (Variations, Regenerate, Remove background), with the composer's options. */
+  estimateImageAction(
+    sessionId: string,
+    base: SendOptions,
+    action: ImageAction,
+    o?: { count?: number; note?: string }
+  ): Promise<Estimate>
+  /** Send an image card action as a Direct message (estimate, gate and daily cap as usual). */
+  runImageAction(
+    sessionId: string,
+    base: SendOptions,
+    action: ImageAction,
+    o?: { count?: number; note?: string }
+  ): Promise<Message>
   /** The image's lineage: the tree it belongs to, and the path to it. */
   lineage(assetId: string): Promise<LineageTree | null>
   copyImage(assetId: string): Promise<void>

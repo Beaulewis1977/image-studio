@@ -346,6 +346,31 @@ export function registerIpc(d: IpcDeps): void {
     if (!b) throw new Error('The image isn’t available.')
     return b
   })
+  const actionArgs = (base: unknown, action: unknown, o: unknown) => {
+    const { text: _t, ...b } = checkDraft({ ...(base as object), text: 'x' })
+    void _t
+    const a = action as { kind?: unknown; sourceId?: unknown } | null
+    const kind = oneOf(a?.kind, ['variation', 'regenerate', 'background'] as const, 'action')
+    const opts = (o ?? {}) as { count?: unknown; note?: unknown }
+    return {
+      base: b,
+      action: { kind, sourceId: checkId(a?.sourceId, 'image') },
+      o: {
+        ...(typeof opts.count === 'number' && Number.isInteger(opts.count)
+          ? { count: Math.max(1, Math.min(10, opts.count)) }
+          : {}),
+        ...(typeof opts.note === 'string' ? { note: opts.note.slice(0, 2000) } : {})
+      }
+    }
+  }
+  handle('chat:estimateAction', (_e, sid: unknown, base: unknown, action: unknown, o: unknown) => {
+    const x = actionArgs(base, action, o)
+    return d.chat.estimateAction(checkId(sid, 'session'), x.base, x.action, x.o)
+  })
+  handle('chat:runAction', (_e, sid: unknown, base: unknown, action: unknown, o: unknown) => {
+    const x = actionArgs(base, action, o)
+    return d.chat.runAction(checkId(sid, 'session'), x.base, x.action, x.o)
+  })
   handle('assets:lineage', (_e, id: unknown) =>
     lineageTree(d.db.assets.list(), checkId(id, 'image'))
   )

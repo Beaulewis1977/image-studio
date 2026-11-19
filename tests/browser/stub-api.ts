@@ -678,6 +678,13 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     imageBytes: async () => new Uint8Array(),
     lineage: async () => null,
+    estimateImageAction: async () => ({
+      cost: { lines: [], usd: 0.02, unknown: false, estimated: true },
+      models: 'Direct'
+    }),
+    runImageAction: async () => {
+      throw new Error('Not in the stub')
+    },
     copyImage: async (id) => log('copyImage', id),
     showImageInFolder: async (id) => log('showImageInFolder', id),
     saveImageCopy: async () => null,
