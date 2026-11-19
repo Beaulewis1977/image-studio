@@ -4,11 +4,16 @@
 import { copyFile, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute } from 'node:path'
 import { clipboard, ClipboardItem, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
-import type { ModelsState, ProviderDates, ProviderNote } from '@shared/api'
+import type { AttachResult, ModelsState, ProviderDates, ProviderNote } from '@shared/api'
+import type { Asset } from '@shared/entities'
+import type { CopyChange } from '@shared/edits'
 import { pushRecent } from '@shared/picker'
 import { refKey, type ModelKind } from '@shared/providers/types'
 import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/types'
 import type { ChatService } from './chat/service'
+import { lineageTree } from './edits/lineage'
+import { UploadError, type UploadStore } from './edits/uploads'
+import { isInside } from './core/safe-paths'
 import { checkDraft, checkId, checkKey, checkOverrides, checkRef } from './chat/validate'
 import { log } from './core/logger'
 import { externalAllowed } from './core/net-guard'
@@ -43,6 +48,7 @@ export interface IpcDeps {
   registry: ProviderRegistry
   chat: ChatService
   db: Database
+  uploads: UploadStore
   trash: TrashService
   window: () => BrowserWindow | undefined
   applyTheme: (pref: ThemePref, resolved: 'light' | 'dark') => void
@@ -92,6 +98,15 @@ async function isFolder(p: string): Promise<boolean> {
     () => false
   )
 }
+
+/** Bytes from the window (a pasted image, a copy, a layer): at most `max`. */
+function bytesArg(v: unknown, max = 64 * 1024 * 1024): Uint8Array {
+  if (!(v instanceof Uint8Array) || v.byteLength === 0 || v.byteLength > max)
+    throw new Error('Invalid image data')
+  return v
+}
+
+const COPY_CHANGES: CopyChange[] = ['no-location', 'png', 'smaller']
 
 const optionalId = (v: unknown, name: string): string | null =>
   v === null || v === undefined ? null : checkId(v, name)
@@ -233,6 +248,108 @@ export function registerIpc(d: IpcDeps): void {
     return a
   }
   handle('assets:get', (_e, id: unknown) => d.db.assets.get(checkId(id, 'image')) ?? null)
+
+  // ─── Attachments (Phase 3): copies in the app's data folder; your files are only read ───
+  const attached = async (
+    name: string,
+    get: () => Promise<{ asset: Asset; facts: Asset['facts'] & object }>
+  ): Promise<AttachResult> => {
+    try {
+      const { asset, facts } = await get()
+      let noLocation: Asset | undefined
+      if (facts.location && d.settings.value.edits.removeLocation)
+        noLocation = (await d.uploads.withoutLocation(asset.id))?.asset
+      return { ok: true, asset, facts, ...(noLocation ? { noLocation } : {}) }
+    } catch (err) {
+      const message = err instanceof UploadError ? err.message : 'The image couldn’t be attached.'
+      if (!(err instanceof UploadError)) log.warn(`Attach failed: ${(err as Error)?.message}`)
+      return { ok: false, name: basename(name), error: message }
+    }
+  }
+  const fromPath = (p: string): Promise<AttachResult> => {
+    // Never the app's own data (keys, records): only files you chose or dropped.
+    if (!isAbsolute(p) || isInside(p, d.dataDir))
+      return Promise.resolve({
+        ok: false,
+        name: basename(p),
+        error: 'That file can’t be attached.'
+      })
+    return attached(p, () => d.uploads.addFromPath(p))
+  }
+  handle('attach:pick', async () => {
+    const win = d.window()
+    const opts = {
+      title: 'Attach images',
+      properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[],
+      filters: [
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif'] }
+      ]
+    }
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (r.canceled) return []
+    const out: AttachResult[] = []
+    for (const p of r.filePaths.slice(0, 32)) out.push(await fromPath(p))
+    return out
+  })
+  handle('attach:paths', async (_e, v: unknown) => {
+    if (
+      !Array.isArray(v) ||
+      v.length > 32 ||
+      !v.every((x) => typeof x === 'string' && x.length < 2000)
+    )
+      throw new Error('Invalid files')
+    const out: AttachResult[] = []
+    for (const p of v as string[]) out.push(await fromPath(p))
+    return out
+  })
+  handle('attach:bytes', (_e, bytes: unknown, name: unknown) => {
+    const n = typeof name === 'string' ? name.slice(0, 200) : 'Pasted image'
+    return attached(n, () => d.uploads.add(bytesArg(bytes), n))
+  })
+  handle('attach:noLocation', async (_e, id: unknown) => {
+    const a = asset(id)
+    try {
+      const r = await d.uploads.withoutLocation(a.id)
+      return r ? { ok: true, asset: r.asset, facts: r.facts } : null
+    } catch (err) {
+      return { ok: false, name: a.name, error: (err as Error).message }
+    }
+  })
+  handle('attach:copy', async (_e, id: unknown, bytes: unknown, changes: unknown) => {
+    const a = asset(id)
+    if (
+      !Array.isArray(changes) ||
+      !changes.length ||
+      !changes.every((c) => COPY_CHANGES.includes(c as CopyChange))
+    )
+      throw new Error('Invalid copy')
+    const ch = [...new Set(changes as CopyChange[])]
+    try {
+      const r = await d.uploads.addCopy(
+        a.id,
+        bytesArg(bytes),
+        ch,
+        a.facts?.location ? ['Location'] : []
+      )
+      return { ok: true, asset: r.asset, facts: r.facts }
+    } catch (err) {
+      return { ok: false, name: a.name, error: (err as Error).message }
+    }
+  })
+  handle('attach:layer', async (_e, kind: unknown, id: unknown, bytes: unknown) => {
+    const k = oneOf(kind, ['mask', 'markup'] as const, 'layer')
+    return d.uploads.saveLayer(k, asset(id).id, bytesArg(bytes))
+  })
+  handle('assets:bytes', async (_e, id: unknown) => {
+    const a = asset(id)
+    const b = await d.chat.imageBytes(a.id)
+    if (!b) throw new Error('The image isn’t available.')
+    return b
+  })
+  handle('assets:lineage', (_e, id: unknown) =>
+    lineageTree(d.db.assets.list(), checkId(id, 'image'))
+  )
+
   handle('assets:copy', async (_e, id: unknown) => {
     const img = nativeImage.createFromPath(asset(id).path)
     if (img.isEmpty())

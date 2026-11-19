@@ -22,6 +22,7 @@ import {
 import { refKey, type ModelKind, type ModelRef } from '@shared/providers/types'
 import { matchSetting, resolveTarget, settingDef } from '@shared/settings-registry'
 import { formatBytes, plural } from '@shared/format'
+import { REFERENCE_EDGE_OPTION } from '@shared/edits'
 import { renderPattern } from '@shared/naming'
 import type {
   AppSettings,
@@ -297,6 +298,9 @@ export function SettingsView() {
   }
   const updateSpending = (patch: Partial<SpendingSettings>): void => {
     void save({ spending: { ...settings.spending, ...patch } })
+  }
+  const updateEdits = (patch: Partial<AppSettings['edits']>): void => {
+    void save({ edits: { ...settings.edits, ...patch } })
   }
 
   return (
@@ -605,6 +609,56 @@ export function SettingsView() {
                       onChange={(n) => updateGen({ partialImages: n, stream: n > 0 })}
                     />
                   </div>
+                </Row>
+              </SettingItem>
+            </SettingsSub>
+            <SettingsSub id="generation-edits">
+              <SettingItem id="edits.location">
+                <Row
+                  label="Remove location before sending"
+                  hint="When an image you attach has GPS or place data, the app sends a copy without it. Your file is never changed; other metadata is listed in the tray’s Details."
+                >
+                  <Switch
+                    checked={settings.edits.removeLocation}
+                    onCheckedChange={(v) => updateEdits({ removeLocation: v })}
+                    aria-label="Remove location before sending"
+                  />
+                </Row>
+              </SettingItem>
+              <SettingItem id="edits.reference-size">
+                <Row
+                  label={`Send references at most ${REFERENCE_EDGE_OPTION} px`}
+                  hint="Offers a smaller copy of larger references (you OK it when you send), to save on input tokens. Off: images are only made smaller when they’re over the model’s limits."
+                >
+                  <Switch
+                    checked={settings.edits.maxReferenceEdge !== null}
+                    onCheckedChange={(v) =>
+                      updateEdits({ maxReferenceEdge: v ? REFERENCE_EDGE_OPTION : null })
+                    }
+                    aria-label={`Send references at most ${REFERENCE_EDGE_OPTION} px`}
+                  />
+                </Row>
+              </SettingItem>
+              <SettingItem id="edits.variations">
+                <Row
+                  label="Variations"
+                  hint="How many “Variations…” makes by default. Each one is billed; the estimate shows first."
+                >
+                  <Select
+                    value={String(settings.edits.variationCount)}
+                    onValueChange={(v) => updateEdits({ variationCount: Number(v) })}
+                  >
+                    <SelectTrigger aria-label="Variations" className="w-[120px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                        <SelectItem key={n} value={String(n)}>
+                          {n}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </Row>
               </SettingItem>
             </SettingsSub>

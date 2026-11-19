@@ -195,6 +195,11 @@ export class ChatService {
   }
 
   /** You opened the session: "finished" and "failed" marks go. */
+  /** An image's bytes (the mask editor, copies made in the window). */
+  async imageBytes(assetId: string): Promise<Uint8Array | null> {
+    return (await this.d.images.bytesOf(assetId))?.bytes ?? null
+  }
+
   markSeen(sid: string): void {
     const a = this.activity.get(sid)
     if (a === 'finished' || a === 'failed') this.setActivity(sid, null)

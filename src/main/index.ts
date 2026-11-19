@@ -10,6 +10,7 @@ import type { AppInfo, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
 import { ChatService } from './chat/service'
 import { ImageStore } from './chat/image-store'
+import { UploadStore } from './edits/uploads'
 import { JobJournal } from './chat/jobs'
 import { SpendLedger } from './chat/spend'
 import { log, setLogDir } from './core/logger'
@@ -240,6 +241,7 @@ async function main(): Promise<void> {
     library: () => settings.value.library,
     db
   })
+  const uploads = new UploadStore({ dataDir, db })
   const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
   await jobs.load()
   const spend = new SpendLedger(SpendLedger.pathIn(dataDir), roots)
@@ -352,6 +354,7 @@ async function main(): Promise<void> {
     registry,
     chat,
     db,
+    uploads,
     trash,
     window: () => mainWindow,
     applyTheme

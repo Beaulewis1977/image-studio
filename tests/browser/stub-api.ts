@@ -667,6 +667,17 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
     getAsset: async () => null,
+    attachFiles: async () => [],
+    attachPaths: async () => [],
+    attachBytes: async () => ({ ok: false, name: 'image', error: 'Not in the stub' }),
+    filePaths: () => [],
+    noLocationCopy: async () => null,
+    addImageCopy: async () => ({ ok: false, name: 'image', error: 'Not in the stub' }),
+    saveLayer: async () => {
+      throw new Error('Not in the stub')
+    },
+    imageBytes: async () => new Uint8Array(),
+    lineage: async () => null,
     copyImage: async (id) => log('copyImage', id),
     showImageInFolder: async (id) => log('showImageInFolder', id),
     saveImageCopy: async () => null,

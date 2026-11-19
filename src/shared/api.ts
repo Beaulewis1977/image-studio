@@ -14,6 +14,7 @@ import type {
   SessionView
 } from './chat'
 import type { Project, Session, TrashItem, DeletePreview, DeleteResult, Asset } from './entities'
+import type { CopyChange, ImageFacts, LineageTree } from './edits'
 import type { Catalog, ModelKind, ModelRef } from './providers/types'
 import type {
   AppInfo,
@@ -49,6 +50,17 @@ export interface ProviderDates {
   prices: string
   sources: string[]
 }
+
+/** An image you attached: its copy in the app's data folder, or why it couldn't be attached. */
+export type AttachResult =
+  | {
+      ok: true
+      asset: Asset
+      facts: ImageFacts
+      /** A copy without location, made because "Remove location before sending" is on. */
+      noLocation?: Asset
+    }
+  | { ok: false; name: string; error: string }
 
 export interface StudioApi {
   getInfo(): Promise<AppInfo>
@@ -110,6 +122,24 @@ export interface StudioApi {
   markSeen(sessionId: string): Promise<void>
 
   getAsset(id: string): Promise<Asset | null>
+  /** Pick images to attach (a file dialog). Each is copied into the app's data folder; your files are only read. */
+  attachFiles(): Promise<AttachResult[]>
+  /** Attach dropped files (paths from `filePaths`). */
+  attachPaths(paths: string[]): Promise<AttachResult[]>
+  /** Attach a pasted image. */
+  attachBytes(bytes: Uint8Array, name?: string): Promise<AttachResult>
+  /** The paths of dropped files (only the window's own drop events have them). */
+  filePaths(files: File[]): string[]
+  /** A copy without location data (null: it had none). */
+  noLocationCopy(assetId: string): Promise<AttachResult | null>
+  /** Save a copy made in the window (a PNG copy, or a smaller one), checked first. */
+  addImageCopy(assetId: string, bytes: Uint8Array, changes: CopyChange[]): Promise<AttachResult>
+  /** Save a mask or markup layer for an image (checked: PNG, transparency, same size). */
+  saveLayer(kind: 'mask' | 'markup', assetId: string, bytes: Uint8Array): Promise<Asset>
+  /** An image's bytes (for the mask editor and copies made in the window). */
+  imageBytes(assetId: string): Promise<Uint8Array>
+  /** The image's lineage: the tree it belongs to, and the path to it. */
+  lineage(assetId: string): Promise<LineageTree | null>
   copyImage(assetId: string): Promise<void>
   showImageInFolder(assetId: string): Promise<void>
   /** Save a copy elsewhere (a Save dialog). Resolves to where, or null if cancelled. */
