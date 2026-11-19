@@ -75,8 +75,22 @@ export function buildContext(
               it.model && !it.callId ? { provider: it.model.provider, id: it.key } : undefined
             )
           )
+      // A reply that was stopped (or cut off) keeps what it said, marked, so the
+      // next answer knows what was already said.
+      const cut =
+        m.status === 'stopped'
+          ? '\n\n[This reply was stopped before it finished.]'
+          : m.status === 'interrupted'
+            ? '\n\n[This reply was cut off before it finished.]'
+            : ''
       if (m.text.trim() || images.length)
-        out.push({ key: m.id, role: 'assistant', text: m.text, images, toolCalls: [] })
+        out.push({
+          key: m.id,
+          role: 'assistant',
+          text: m.text.trim() ? m.text + cut : m.text,
+          images,
+          toolCalls: []
+        })
     }
     if (m.id === upTo) break
   }

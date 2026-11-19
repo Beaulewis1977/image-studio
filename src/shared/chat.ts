@@ -34,6 +34,12 @@ export interface SendOptions {
 
 export interface Draft extends SendOptions {
   text: string
+  /**
+   * "Send now" while a reply is under way: added at its next step (after a
+   * tool call, before the model is asked again). Mid-stream it waits until the
+   * reply ends. Never stops the reply.
+   */
+  steer?: boolean
 }
 
 /** Why a message waits for your OK. */
@@ -106,6 +112,8 @@ export interface Message {
   send?: SendOptions
   /** Queued messages: their place in the queue. */
   queueOrder?: number
+  /** Queued with "Send now": added at the reply's next step (it goes before the rest of the queue). */
+  steer?: boolean
   /** The estimate when it was (or will be) sent. */
   estimate?: Cost
   confirm?: ConfirmNeed

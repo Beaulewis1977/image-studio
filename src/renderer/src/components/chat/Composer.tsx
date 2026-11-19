@@ -6,7 +6,14 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ArrowUp, Loader2, SlidersHorizontal, Square, TriangleAlert } from 'lucide-react'
+import {
+  ArrowUp,
+  ChevronDown,
+  Loader2,
+  SlidersHorizontal,
+  Square,
+  TriangleAlert
+} from 'lucide-react'
 import type { Draft, Estimate, SendOptions } from '@shared/chat'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
@@ -18,6 +25,13 @@ import { ModelPicker } from '../models/ModelPicker'
 import { Button } from '../ui/button'
 import { Kbd } from '../ui/kbd'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '../ui/dropdown-menu'
 import { Segmented } from '../ui/segmented'
 import { Tooltip } from '../ui/tooltip'
 import {
@@ -126,11 +140,22 @@ export function Composer({
     }
   }
 
-  const send = async (): Promise<void> => {
+  /**
+   * While a reply is under way nothing here stops it, except "Stop and send
+   * now": Ctrl+Enter queues (sent when the reply finishes), "Send now" adds it
+   * at the reply's next step (between tool calls), or when it finishes.
+   */
+  const send = async (how: 'queue' | 'steer' | 'stop' = 'queue'): Promise<void> => {
     if (!text.trim() || sending) return
     setSending(true)
     try {
-      await onSend({ ...opts, reasoningEffort: effort, text })
+      if (how === 'stop' && sessionId) await api.stop(sessionId)
+      await onSend({
+        ...opts,
+        reasoningEffort: effort,
+        text,
+        ...(how === 'steer' && busy ? { steer: true } : {})
+      })
       setText('')
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })
@@ -152,7 +177,8 @@ export function Composer({
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault()
-            void send()
+            // While busy: queued (sent when the reply finishes); never stops it.
+            void send('queue')
           }
         }}
         rows={3}
@@ -329,17 +355,57 @@ export function Composer({
               </Button>
             </Tooltip>
           )}
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={!text.trim() || sending}
-            onClick={() => void send()}
-            aria-label={busy ? 'Queue message' : 'Send'}
-          >
-            {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
-            {busy ? 'Queue' : 'Send'}
-            <Kbd className="border-white/30 bg-transparent text-white/80">{MOD}↵</Kbd>
-          </Button>
+          {busy ? (
+            <div className="flex items-center">
+              <Tooltip content="Added at the reply’s next step (it keeps what it did), or when it finishes. Ctrl+Enter queues it instead.">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="rounded-r-none"
+                  disabled={!text.trim() || sending}
+                  onClick={() => void send('steer')}
+                  aria-label="Send now"
+                >
+                  {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
+                  Send now
+                </Button>
+              </Tooltip>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="rounded-l-none border-l border-white/20 px-1.5"
+                    disabled={!text.trim() || sending}
+                    aria-label="More ways to send"
+                  >
+                    <ChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => void send('queue')}>
+                    Queue: send when the reply finishes ({MOD}↵)
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void send('stop')}>
+                    Stop the reply and send now
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!text.trim() || sending}
+              onClick={() => void send()}
+              aria-label="Send"
+            >
+              {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
+              Send
+              <Kbd className="border-white/30 bg-transparent text-white/80">{MOD}↵</Kbd>
+            </Button>
+          )}
         </div>
       </div>
     </div>

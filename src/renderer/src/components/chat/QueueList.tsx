@@ -6,7 +6,13 @@
 
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, Pause, Pencil, Play, SkipForward, X } from 'lucide-react'
+import { AlertTriangle, MoreHorizontal, Pause, Pencil, Play, X } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '../ui/dropdown-menu'
 import type { Message } from '@shared/chat'
 import { api, errorMessage } from '@/lib/api'
 import { Button } from '../ui/button'
@@ -58,6 +64,11 @@ function Row({ m, busy }: { m: Message; busy: boolean }) {
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1 truncate text-[13px]" title={m.text}>
             {m.text}
+            {busy && m.status === 'queued' && (
+              <div className="mt-0.5 text-2xs text-muted-foreground" data-queue-when>
+                {m.steer ? 'Will be added at the next step' : 'Will send when the reply finishes'}
+              </div>
+            )}
           </div>
           <Tooltip content="Edit">
             <Button
@@ -69,16 +80,18 @@ function Row({ m, busy }: { m: Message; busy: boolean }) {
               <Pencil />
             </Button>
           </Tooltip>
-          <Tooltip content={busy ? 'Stop the reply and send this now' : 'Send this next'}>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Stop and send now"
-              onClick={() => run(api.stopAndSendNow(m.sessionId, m.id))}
-            >
-              <SkipForward />
-            </Button>
-          </Tooltip>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon-xs" variant="ghost" aria-label="More">
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => run(api.stopAndSendNow(m.sessionId, m.id))}>
+                {busy ? 'Stop the reply and send this now' : 'Send this now'}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Tooltip content="Remove">
             <Button
               size="icon-xs"

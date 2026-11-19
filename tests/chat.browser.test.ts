@@ -50,19 +50,25 @@ describe('chat screen', () => {
       const box = page.getByRole('textbox', { name: 'Message' })
       await box.fill('first')
       await page.keyboard.press('Control+Enter')
-      await expect.poll(() => page.getByRole('button', { name: 'Queue message' }).count()).toBe(1)
+      // While it works, the main button is “Send now”; Ctrl+Enter queues.
+      await expect.poll(() => page.getByRole('button', { name: 'Send now' }).count()).toBe(1)
       await box.fill('second')
       await page.keyboard.press('Control+Enter')
       await box.fill('third')
       await page.keyboard.press('Control+Enter')
       await expect.poll(() => page.locator('[data-queue] [data-queued]').count()).toBe(2)
+      // Queued with Ctrl+Enter: they wait for the reply to finish (it isn't stopped).
+      expect(await page.locator('[data-queue] [data-queue-when]').first().textContent()).toBe(
+        'Will send when the reply finishes'
+      )
+      expect(await page.locator('[data-message="assistant"][data-status="stopped"]').count()).toBe(
+        0
+      )
       // The sidebar shows this chat is working.
       expect(await page.locator('[data-main-sidebar] [data-activity="busy"]').count()).toBe(1)
-      await page
-        .locator('[data-queue] li')
-        .nth(1)
-        .getByRole('button', { name: 'Stop and send now' })
-        .click()
+      // Stopping is only in its own menu, clearly labelled.
+      await page.locator('[data-queue] li').nth(1).getByRole('button', { name: 'More' }).click()
+      await page.getByRole('menuitem', { name: 'Stop the reply and send this now' }).click()
       await expect
         .poll(() => page.locator('[data-message="assistant"][data-status="stopped"]').count())
         .toBe(1)

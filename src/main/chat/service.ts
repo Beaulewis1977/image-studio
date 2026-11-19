@@ -577,7 +577,7 @@ export class ChatService {
     const t = this.now()
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
-    const { text, ...send } = draft
+    const { text, steer, ...send } = draft
     const m: Message = {
       id: randomUUID(),
       sessionId: sid,
@@ -587,7 +587,9 @@ export class ChatService {
       status: 'queued',
       text: text.trim(),
       send,
-      queueOrder: order
+      queueOrder: order,
+      // Only meaningful while a reply is under way (otherwise it's sent now anyway).
+      ...(steer && rt.live ? { steer: true } : {})
     }
     rt.log.put(m)
     this.touch(sid, m.id)
@@ -724,7 +726,10 @@ export class ChatService {
     const next = rt.log
       .list()
       .filter((m) => m.role === 'user' && (m.status === 'queued' || m.status === 'waiting'))
-      .sort((a, b) => (a.queueOrder ?? 0) - (b.queueOrder ?? 0))[0]
+      // "Send now" messages go first, then the queue in order.
+      .sort(
+        (a, b) => Number(!!b.steer) - Number(!!a.steer) || (a.queueOrder ?? 0) - (b.queueOrder ?? 0)
+      )[0]
     if (!next) return
     if (next.status === 'waiting') {
       rt.paused = true
@@ -837,6 +842,7 @@ export class ChatService {
       ...user,
       status: 'done',
       queueOrder: undefined,
+      steer: undefined,
       confirm: undefined,
       estimate,
       updatedAt: t,
@@ -902,6 +908,11 @@ export class ChatService {
     if (!j || j.settle || !(hold > 0)) return
     if (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
       this.d.spend.reserve(holdKey(jobId), hold)
+  }
+
+  /** A "Send now" message is waiting to go in at the next step. */
+  private steerWaiting(rt: Runtime): boolean {
+    return rt.log.list().some((m) => m.role === 'user' && m.status === 'queued' && m.steer)
   }
 
   /** The daily cap is on (its checks use upper bounds, not estimates). */
@@ -1512,6 +1523,16 @@ export class ChatService {
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      // "Send now" while this reply works: it ends here, between steps (what it
+      // already did is kept), and the new message goes next with the whole chat,
+      // so the model reads it before it goes on.
+      if (round > 0 && this.steerWaiting(rt)) {
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []), STEERED]
+        }))
+        break
+      }
       // Every request (follow-ups after tools too) is held against the cap just before it's sent.
       if (!(round === 0 && resume)) {
         const { block, maxOutputTokens, held } = this.claimChat(
@@ -2453,6 +2474,9 @@ function fetchAgainNotices(notices: string[] | undefined, err: unknown, keep: bo
 function holdKey(jobId: string): string {
   return `job:${jobId}`
 }
+
+const STEERED =
+  'Paused here, between steps, to read your new message (what it already did is kept).'
 
 const UNSAVED =
   'Some images couldn’t be saved. They were paid for, so the app fetches them again (without making them again) the next time it starts.'
