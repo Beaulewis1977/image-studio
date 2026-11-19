@@ -6,15 +6,22 @@
 // reachable after the library folder changes, and Direct mode says when fewer
 // images came back. Fake servers only (never a real API).
 
-import { link, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
-import type { JobRecord } from '../src/main/chat/jobs'
+import { JobJournal, type JobRecord } from '../src/main/chat/jobs'
+import { requestSize } from '../src/main/chat/service'
 import { messagesPath, SessionLog } from '../src/main/chat/session-log'
 import { SpendLedger } from '../src/main/chat/spend'
 import { ZERO_COST } from '../src/shared/providers/types'
-import { chatHarness, FAKECO_IMAGE, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
+import {
+  chatHarness,
+  FAKECO_IMAGE,
+  OPENAI_CHAT,
+  OPENAI_IMAGE,
+  type ChatHarness
+} from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
 
 let h: ChatHarness | undefined
@@ -332,5 +339,214 @@ describe('Direct mode keeps what came back', () => {
     expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
     expect(a.notices?.join(' ')).toMatch(/Only 1 of 2 images arrived/)
     expect(h.spend.today().spent).toBeGreaterThan(0)
+  })
+})
+
+/**
+ * The app stops just as a journal entry would close "done": that close, and
+ * every chat save after it, never reaches the disk.
+ */
+function crashBeforeClosing(): void {
+  const end = JobJournal.prototype.end
+  vi.spyOn(JobJournal.prototype, 'end').mockImplementation(function (
+    this: JobJournal,
+    id: string,
+    state: Parameters<JobJournal['end']>[1]
+  ) {
+    if (state !== 'done') return end.call(this, id, state)
+    vi.spyOn(SessionLog.prototype, 'flush').mockRejectedValue(new Error('the app stopped'))
+    return Promise.resolve()
+  })
+}
+
+describe('a finished reply stays finished across a crash', () => {
+  it('its last request saves “done” before its journal entry closes: no Retry, nothing sent again', async () => {
+    h = await chatHarness('review-final-status')
+    const s = h.chat.createSession()
+    crashBeforeClosing()
+    await h.chat.send(s.id, h.draft('Draw a kite'))
+    const a = reply(await h.idle(s.id))
+    const job = h.jobs.forMessage(a.id)[0]
+    expect(h.jobs.get(job.id)?.state).toBe('running')
+    const posts = responsePosts(h)
+    // The app starts again from what's on disk (still unable to save, so nothing after the crash gets in).
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      if (reply(await h!.messages(s.id)).status === 'streaming') throw new Error('not yet')
+    })
+    const back = reply(await h.messages(s.id))
+    expect(back.status).toBe('done')
+    expect(back.charged).toBeUndefined()
+    expect(responsePosts(h)).toBe(posts)
+  })
+
+  it('a reply that stopped between requests (one counted, the next not sent) is interrupted, not stuck', async () => {
+    h = await chatHarness('review-between')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const user = (await h.messages(s.id)).find((m) => m.id === a.replyTo)!
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    await h.restart()
+    // On disk: the tool call was counted and saved, its entry still open, the reply under way.
+    await writeFile(
+      messagesPath(h.dataDir, s.id),
+      [user, { ...a, status: 'streaming' }].map((m) => JSON.stringify({ t: 'put', m })).join('\n') +
+        '\n'
+    )
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({ t: 'job', j: { ...tool, state: 'running' } }) + '\n'
+    )
+    const submitted = fakecoJobs(h)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(reply(await h.messages(s.id))).toMatchObject({ status: 'interrupted', charged: 'maybe' })
+    expect(fakecoJobs(h)).toBe(submitted)
+  })
+})
+
+describe('a charge that can’t be written keeps its request open', () => {
+  it('the spend counts today, and is written when the request is settled again after a restart', async () => {
+    h = await chatHarness('review-ledger-fails')
+    const hold = holdFakecoImage(h)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    await hold.started
+    // The spending file can't be written (a folder is in its place).
+    const path = SpendLedger.pathIn(h.dataDir)
+    await rename(path, `${path}.away`)
+    await mkdir(path)
+    hold.release()
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    expect(h.jobs.get(tool.id)?.state).toBe('running')
+    const spent = h.spend.today().spent
+    expect(spent).toBeGreaterThan(0)
+    await rm(path, { recursive: true })
+    await rename(`${path}.away`, path)
+    const submitted = fakecoJobs(h)
+    await h.restart()
+    // Not on disk yet: only the first round counts until the tool call is settled again.
+    expect(h.spend.today().spent).toBeLessThan(spent)
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+    expect(fakecoJobs(h)).toBe(submitted)
+  })
+})
+
+describe('an image that couldn’t be saved is fetched again, never made again', () => {
+  it('the paid request stays open, and after a restart its image is downloaded and saved', async () => {
+    h = await chatHarness('review-save-fails')
+    vi.spyOn(h.images, 'save').mockRejectedValueOnce(new Error('disk full'))
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(images(a)[0]).toMatchObject({ status: 'failed' })
+    expect(a.notices?.join(' ')).toMatch(/fetches them again/)
+    const tool = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    expect(h.jobs.get(tool.id)).toMatchObject({ state: 'running', unsaved: true })
+    const submitted = fakecoJobs(h)
+    const spent = h.spend.today().spent
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
+    })
+    const back = reply(await h.messages(s.id))
+    expect(back.status).toBe('done')
+    expect(images(back)).toHaveLength(1)
+    expect(images(back)[0]).toMatchObject({ status: 'done' })
+    expect(back.notices?.join(' ') ?? '').not.toMatch(/fetches them again/)
+    expect(fakecoJobs(h)).toBe(submitted)
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+  })
+})
+
+describe('a move whose library folder is offline', () => {
+  it('keeps where the image went until the folder is back, then reconnects it', async () => {
+    h = await chatHarness('review-move-offline')
+    await writeFile(h.library, 'not a folder')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a red fox'))
+    const id = images(reply(await h.idle(s.id)))[0].assetId!
+    await rm(h.library)
+    const asset = h.db.assets.get(id)!
+    const bytes = await readFile(asset.path)
+    // The move finished on a drive that's now unplugged: the staged copy is gone.
+    const drive = join(h.dir, 'usb-drive')
+    const target = join(drive, 'fox.png')
+    await rm(asset.path)
+    h.db.assets.put({ ...asset, placingTo: target, placingRoot: drive })
+    await h.db.assets.flush()
+    expect(await h.images.retryPending()).toBe(0)
+    expect(h.db.assets.get(id)).toMatchObject({ placingTo: target, placingRoot: drive })
+    // The drive is back.
+    await mkdir(drive)
+    await writeFile(target, bytes)
+    expect(await h.images.retryPending()).toBe(1)
+    expect(h.db.assets.get(id)).toMatchObject({ path: target, libraryRoot: drive })
+    expect(await h.images.fileOf(id)).toMatchObject({ path: target })
+  })
+})
+
+describe('the follow-up estimate is sized from the request itself', () => {
+  it('counts every tool argument, tool result and image, with no cap on images', () => {
+    const img = {
+      assetId: 'a',
+      handle: 'img_1',
+      mime: 'image/png',
+      load: async () => new Uint8Array()
+    }
+    const size = requestSize({
+      model: 'm',
+      instructions: 'be brief',
+      tools: [],
+      resumable: false,
+      context: [
+        { key: 'u', role: 'user', text: 'hi', images: [img, img, img] },
+        {
+          key: 'a',
+          role: 'assistant',
+          text: '',
+          images: [],
+          toolCalls: [{ id: 'c', name: 'create_image', args: 'x'.repeat(30_000) }]
+        },
+        {
+          key: 't',
+          role: 'tool',
+          callId: 'c',
+          name: 'create_image',
+          output: 'Done',
+          images: [img, img, img]
+        }
+      ]
+    } as never)
+    expect(size.chars).toBeGreaterThan(30_000)
+    expect(size.images).toBe(6)
+  })
+
+  it('the follow-up round is estimated from what it sends (larger than the first)', async () => {
+    h = await chatHarness('review-round-size')
+    const est = h.registry.get(OPENAI_CHAT.provider)!.estimate
+    const chat = vi.spyOn(est, 'chat')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const calls = chat.mock.calls.map((c) => ({ chars: c[1] as number, images: c[2] as number }))
+    const [round0, round1] = calls.slice(-2)
+    expect(round1.chars).toBeGreaterThan(round0.chars)
+    // The tool result's image (the chat model sees it) counts too.
+    expect(round1.images).toBeGreaterThan(round0.images)
   })
 })

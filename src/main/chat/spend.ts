@@ -25,6 +25,8 @@ export class SpendLedger {
   private byDay = new Map<string, number>()
   private reserved = new Map<string, number>()
   private counted = new Set<string>()
+  /** Requests counted today but not on disk yet (their write failed): written when they're settled again. */
+  private unsaved = new Map<string, SpendRow>()
 
   constructor(
     readonly path: string,
@@ -67,6 +69,8 @@ export class SpendLedger {
   /**
    * A request finished: its cost counts for today (synced). False when that
    * request (by its journal id) was already counted: nothing is added again.
+   * Throws when it can't be written: it still counts today (it was spent), and
+   * the caller keeps the request open so it's written when it's settled again.
    */
   async add(
     cost: Cost,
@@ -76,8 +80,9 @@ export class SpendLedger {
     jobId?: string
   ): Promise<boolean> {
     if (jobId && this.counted.has(jobId)) return false
+    const again = jobId ? this.unsaved.get(jobId) : undefined
+    if (again) return this.write(again, jobId)
     if (!(cost.usd > 0)) return true
-    if (jobId) this.counted.add(jobId)
     const at = this.now()
     const row: SpendRow = {
       at,
@@ -90,9 +95,21 @@ export class SpendLedger {
       ...(cost.estimated ? { estimated: true } : {})
     }
     this.byDay.set(row.day, (this.byDay.get(row.day) ?? 0) + row.usd)
-    await appendNdjson(this.path, [row], this.roots(), true).catch((err: unknown) =>
+    return this.write(row, jobId)
+  }
+
+  private async write(row: SpendRow, jobId: string | undefined): Promise<boolean> {
+    try {
+      await appendNdjson(this.path, [row], this.roots(), true)
+    } catch (err) {
+      if (jobId) this.unsaved.set(jobId, row)
       log.warn(`Couldn’t record spending: ${(err as Error).message}`)
-    )
+      throw err
+    }
+    if (jobId) {
+      this.unsaved.delete(jobId)
+      this.counted.add(jobId)
+    }
     return true
   }
 }

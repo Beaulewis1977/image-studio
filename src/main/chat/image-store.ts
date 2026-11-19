@@ -298,6 +298,8 @@ export class ImageStore {
    *     same file under its old name, the move's last step): the record points
    *     there, and only then does the staged name (the app's own, in its data
    *     folder) go;
+   *   - the staged copy is gone and the destination can't be seen (its drive
+   *     may be offline): the record keeps it, and it's checked again later;
    *   - otherwise the move never happened (or the name is someone else's
    *     file): the record forgets it and the image is placed as usual.
    */
@@ -331,6 +333,11 @@ export class ImageStore {
       }
       for (const l of this.listeners) l(fixed)
       return 'moved'
+    }
+    // Only the staged copy can be placed again: without it, never forget where it went.
+    if (!here) {
+      this.scheduleRetry()
+      return 'retry'
     }
     const cleared: Asset = { ...a }
     delete (cleared as Partial<Asset>).placingTo

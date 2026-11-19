@@ -30,6 +30,8 @@ export interface JobRecord {
   model: string
   state: JobState
   handle?: JobHandle
+  /** Paid, but some results couldn't be saved: kept open so they're fetched again (never made again). */
+  unsaved?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -125,6 +127,15 @@ export class JobJournal {
     const j = this.jobs.get(id)
     if (!j) return
     const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
+  /** Some of its results couldn't be saved: it stays open, to be fetched again (synced). */
+  async markUnsaved(id: string): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const u: JobRecord = { ...j, unsaved: true, updatedAt: this.now() }
     this.jobs.set(id, u)
     await this.write(u, true)
   }

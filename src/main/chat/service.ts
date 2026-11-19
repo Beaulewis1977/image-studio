@@ -751,7 +751,7 @@ export class ChatService {
       .filter(
         (j) =>
           j.handle &&
-          !a.costJobs?.includes(j.id) &&
+          (!a.costJobs?.includes(j.id) || j.unsaved) &&
           (j.state === 'running' || j.state === 'unknown' || j.state === 'failed')
       )
       .sort((x, y) => y.createdAt - x.createdAt)[0]
@@ -881,25 +881,57 @@ export class ChatService {
   }
 
   /**
-   * A request is complete: its cost counted (once), the reply saved, and only
-   * then its journal entry closed. If the reply can't be saved this throws and
-   * the entry stays open, so it's picked up again (never paid twice).
+   * A request is complete: its cost counted (once, durably), the reply saved,
+   * and only then its journal entry closed. The reply's last request saves
+   * "done" with it, so a reply is never left looking unfinished (and offering
+   * a paid Retry) once it's complete. If the cost or the reply can't be saved
+   * this throws and the entry stays open, so it's picked up again (never paid
+   * twice). `keepOpen`: some results weren't saved; they're fetched again later.
    */
   private async settle(
     sid: string,
     rt: Runtime,
     asstId: string,
     jobId: string,
-    cost: Cost
+    cost: Cost,
+    o: { final?: boolean; keepOpen?: boolean } = {}
   ): Promise<void> {
     await this.charge(sid, rt, asstId, jobId, cost)
+    if (o.final) this.patch(sid, rt, asstId, finished)
     await rt.log.flush()
-    await this.d.jobs.end(jobId, 'done')
+    if (o.keepOpen) await this.d.jobs.markUnsaved(jobId)
+    else await this.d.jobs.end(jobId, 'done')
   }
 
-  /** What the next chat request is likely to cost (with the built-in image, when it's on). */
-  private roundEstimate(send: SendOptions, rt: Runtime, native: boolean, opts: ImageOptions): Cost {
-    const size = contextSize(rt.log.list())
+  /** Results of a paid request that couldn't be saved: kept for later when the provider can hand them over again. */
+  private keepUnsaved(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    job: JobRecord,
+    failed: number
+  ): boolean {
+    // The record as it is now (the provider's id arrived after the request began).
+    if (!failed || !this.canResume(this.d.jobs.get(job.id) ?? job)) return false
+    this.patch(sid, rt, asstId, (m) => ({
+      ...m,
+      notices: [...(m.notices ?? []).filter((n) => n !== UNSAVED), UNSAVED]
+    }))
+    return true
+  }
+
+  /**
+   * What the next chat request is likely to cost (with the built-in image, when
+   * it's on): sized from the request itself, with every tool call, tool result
+   * and image in it (not just what the chat shows).
+   */
+  private roundEstimate(
+    send: SendOptions,
+    req: ChatRequest,
+    native: boolean,
+    opts: ImageOptions
+  ): Cost {
+    const size = requestSize(req)
     const lines = this.d.registry
       .get(send.chatModel.provider)
       ?.estimate.chat?.(send.chatModel.model, size.chars + 2000, size.images)
@@ -1242,7 +1274,7 @@ export class ChatService {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       // Every request (follow-ups after tools too) is held against the cap just before it's sent.
       if (!(round === 0 && resume)) {
-        const block = this.claim(asstId, this.roundEstimate(send, rt, native, opts))
+        const block = this.claim(asstId, this.roundEstimate(send, req, native, opts))
         if (block) {
           if (round === 0) throw this.capError(block)
           this.patch(sid, rt, asstId, (m) => ({
@@ -1283,18 +1315,21 @@ export class ChatService {
         await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
         throw err
       }
-      // Counted and saved before anything else is sent: after a restart only the
-      // request under way is picked up (an earlier round's tools never run again).
-      await this.settle(sid, rt, asstId, job.id, costOf(outcome.usage, this.d.registry.prices()))
-      this.d.spend.release(asstId)
-      lastOutcome = outcome
-      usage.push(...outcome.usage)
       if (outcome.status === 'incomplete')
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
           notices: [...(m.notices ?? []), incompleteNote(outcome.reason)]
         }))
-      if (mode !== 'tools' || !outcome.toolCalls.length) break
+      const last = mode !== 'tools' || !outcome.toolCalls.length
+      // Counted and saved before anything else is sent: after a restart only the
+      // request under way is picked up (an earlier round's tools never run again).
+      await this.settle(sid, rt, asstId, job.id, costOf(outcome.usage, this.d.registry.prices()), {
+        final: last
+      })
+      this.d.spend.release(asstId)
+      lastOutcome = outcome
+      usage.push(...outcome.usage)
+      if (last) break
       usedTools = true
       const text = ctx.roundText()
       const results: ContextItem[] = []
@@ -1591,20 +1626,29 @@ export class ChatService {
         return { item: answer(`Failed: ${info2.title}. ${info2.message}`), cost: ZERO_COST }
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-      const saved = await this.saveResults(sid, rt, asstId, call.id, outcome.results, {
-        ref,
-        chatRef: send.chatModel,
-        prompt: parsed.prompt,
-        parentId: inputs[0]?.assetId ?? null,
-        options: opts
-      })
+      const { ids: saved, failed } = await this.saveResults(
+        sid,
+        rt,
+        asstId,
+        call.id,
+        outcome.results,
+        {
+          ref,
+          chatRef: send.chatModel,
+          prompt: parsed.prompt,
+          parentId: inputs[0]?.assetId ?? null,
+          options: opts
+        }
+      )
       const cost = costOf(outcome.usage, this.d.registry.prices())
       this.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',
         progress: undefined
       }))
-      await this.settle(sid, rt, asstId, job.id, cost)
+      await this.settle(sid, rt, asstId, job.id, cost, {
+        keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
+      })
       const handles = imageHandles(rt.log.list())
       const names = saved.map((a) => handles.get(a) ?? 'img').join(', ')
       const images: ContextImage[] = chatSeesImages
@@ -1635,12 +1679,19 @@ export class ChatService {
       parentId?: string | null
       options?: ImageOptions
     }
-  ): Promise<string[]> {
+  ): Promise<{ ids: string[]; failed: number }> {
     const s = this.session(sid)
     const ids: string[] = []
+    let failed = 0
     let n = (rt.log.get(asstId)?.items ?? []).filter((i) => i.type === 'image').length
     for (const [i, r] of results.entries()) {
       const key = `${callId ?? 'direct'}#${i}`
+      // Already saved (the request's results are being fetched again for the rest).
+      const had = rt.log.get(asstId)?.items?.find((it) => it.key === key)
+      if (had?.type === 'image' && had.status === 'done' && had.assetId) {
+        ids.push(had.assetId)
+        continue
+      }
       this.addItem(sid, rt, asstId, {
         type: 'image',
         key,
@@ -1687,6 +1738,7 @@ export class ChatService {
           ...(asset.pending ? { waitingForLibrary: true } : {})
         }))
       } catch (err) {
+        failed++
         this.patchItem(sid, rt, asstId, key, (it) => ({
           ...(it as ReplyImage),
           status: 'failed',
@@ -1694,7 +1746,7 @@ export class ChatService {
         }))
       }
     }
-    return ids
+    return { ids, failed }
   }
 
   /** Direct mode: your exact prompt to the image model. */
@@ -1765,7 +1817,7 @@ export class ChatService {
       ...m,
       items: (m.items ?? []).filter((it) => !it.key.startsWith('direct#'))
     }))
-    await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
+    const { failed } = await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
       ref: send.imageModel,
       prompt: user.text,
       options: opts
@@ -1778,7 +1830,10 @@ export class ChatService {
     // Paid: from here a failure leaves its journal entry open (picked up after a restart).
     const cost = costOf(outcome.usage, this.d.registry.prices())
     this.assignDirectCosts(rt, asstId, cost)
-    await this.settle(sid, rt, asstId, job.id, cost)
+    await this.settle(sid, rt, asstId, job.id, cost, {
+      final: true,
+      keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
+    })
     this.d.spend.release(asstId)
     return { text: '', usage: outcome.usage, cost }
   }
@@ -1821,7 +1876,7 @@ export class ChatService {
     const bySession = new Map<string, JobRecord[]>()
     for (const job of open) {
       if (!this.d.db.sessions.get(job.sessionId)) continue
-      if (latest.get(job.messageId) !== job) {
+      if (latest.get(job.messageId) !== job && !job.unsaved) {
         await this.d.jobs.end(job.id, 'done')
         continue
       }
@@ -1849,7 +1904,12 @@ export class ChatService {
     const user = a?.replyTo ? rt.log.get(a.replyTo) : undefined
     if (!a || !user?.send || !provider || rt.live) return
     // It finished and was counted (only closing its journal entry was cut short).
-    if (a.costJobs?.includes(job.id)) {
+    // The reply's last request saves "done" with it, so a reply still under way
+    // here stopped between requests: it's interrupted (Retry asks first).
+    if (a.costJobs?.includes(job.id) && !job.unsaved) {
+      if (a.status === 'streaming' || a.status === 'sending')
+        this.patch(sid, rt, a.id, (m) => ({ ...m, status: 'interrupted', charged: 'maybe' }))
+      await rt.log.flush()
       await this.d.jobs.end(job.id, 'done')
       return
     }
@@ -1885,11 +1945,14 @@ export class ChatService {
     }
     rt.live = live
     this.setActivity(sid, 'busy')
-    this.patch(sid, rt, a.id, (m) => ({
-      ...m,
-      status: 'streaming',
-      notices: [...(m.notices ?? []).filter((n) => n !== RESUMED), RESUMED]
-    }))
+    // A finished reply whose images are fetched again stays finished.
+    const wasDone = a.status === 'done'
+    if (!wasDone)
+      this.patch(sid, rt, a.id, (m) => ({
+        ...m,
+        status: 'streaming',
+        notices: [...(m.notices ?? []).filter((n) => n !== RESUMED), RESUMED]
+      }))
     let paid = false
     try {
       const outcome = await ops.resume(job.handle, {
@@ -1898,7 +1961,7 @@ export class ChatService {
       })
       paid = true
       const ref = { provider: job.provider, model: job.model }
-      await this.saveResults(sid, rt, a.id, job.key, outcome.results, {
+      const { failed } = await this.saveResults(sid, rt, a.id, job.key, outcome.results, {
         ref,
         chatRef: user.send.chatModel,
         prompt: user.text
@@ -1906,18 +1969,29 @@ export class ChatService {
       const cost = costOf(outcome.usage, this.d.registry.prices())
       this.patch(sid, rt, a.id, (m) => ({
         ...m,
-        status: m.status === 'streaming' ? 'interrupted' : m.status,
-        charged: 'maybe'
+        ...(wasDone ? {} : { status: 'interrupted' as const, charged: 'maybe' as const }),
+        notices: failed ? m.notices : (m.notices ?? []).filter((n) => n !== UNSAVED)
       }))
       if (job.key)
         this.patchItem(sid, rt, a.id, job.key, (i) => ({ ...(i as ReplyTool), status: 'done' }))
       // Counted once, and the journal entry closes only once the results and the reply are on disk.
-      await this.settle(sid, rt, a.id, job.id, cost)
+      await this.settle(sid, rt, a.id, job.id, cost, {
+        keepOpen: this.keepUnsaved(sid, rt, a.id, job, failed)
+      })
       this.setActivity(sid, 'finished')
     } catch (err) {
       // Not paid for (or gone at the provider): closed. Paid but not saved: stays open.
       if (!paid) await this.d.jobs.end(job.id, 'failed')
-      this.patch(sid, rt, a.id, (m) => ({ ...m, status: 'interrupted', error: toErrorInfo(err) }))
+      if (wasDone)
+        this.patch(sid, rt, a.id, (m) => ({
+          ...m,
+          notices: [
+            ...(m.notices ?? []),
+            `The images couldn’t be fetched again: ${toErrorInfo(err).title}.`
+          ]
+        }))
+      else
+        this.patch(sid, rt, a.id, (m) => ({ ...m, status: 'interrupted', error: toErrorInfo(err) }))
       this.setActivity(sid, 'failed')
     } finally {
       if (rt.live === live) rt.live = undefined
@@ -1953,6 +2027,27 @@ export class ChatService {
 
 const RESUMED =
   'The app closed while this reply was under way; it was picked up again (not sent twice).'
+
+const UNSAVED =
+  'Some images couldn’t be saved. They were paid for, so the app fetches them again (without making them again) the next time it starts.'
+
+/** A reply's end: saved with its last request. */
+function finished(m: Message): Message {
+  return { ...m, status: 'done', charged: undefined, jobId: undefined, error: undefined }
+}
+
+/** How big a chat request is: everything in it, with every image (for its estimate). */
+export function requestSize(req: ChatRequest): { chars: number; images: number } {
+  let chars = req.instructions.length + JSON.stringify(req.tools).length
+  let images = 0
+  for (const c of req.context) {
+    images += c.images.length
+    if (c.role === 'tool') chars += c.name.length + c.output.length
+    else chars += c.text.length
+    if (c.role === 'assistant') chars += JSON.stringify(c.toolCalls).length
+  }
+  return { chars, images }
+}
 
 function incompleteNote(reason: string | undefined): string {
   if (reason === 'max_output_tokens')
