@@ -121,13 +121,6 @@ export interface StubState {
   nextAttach: string[]
 }
 
-/** A 1×1 PNG (for copies made in the window). */
-function stubPng(): Uint8Array {
-  const b64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
-  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
-}
-
 const NOW = Date.now()
 const H = 3_600_000
 
@@ -817,7 +810,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       stubAssets.set(layer.id, layer)
       return layer
     },
-    imageBytes: async () => stubPng(),
+    imageBytes: async () => {
+      // A 64×48 image (the mask editor paints at the image's size).
+      const c = new OffscreenCanvas(64, 48)
+      const g = c.getContext('2d')!
+      g.fillStyle = '#4a7'
+      g.fillRect(0, 0, 64, 48)
+      const blob = await c.convertToBlob({ type: 'image/png' })
+      return new Uint8Array(await blob.arrayBuffer())
+    },
     lineage: async () => null,
     estimateImageAction: async () => ({
       cost: { lines: [], usd: 0.02, unknown: false, estimated: true },

@@ -39,6 +39,7 @@ import {
 } from '@/lib/attachments'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
+import { MaskEditor } from '../edit/MaskEditor'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
 import { cn, MOD } from '@/lib/utils'
 import { formatCost } from '@/lib/cost'
@@ -124,6 +125,10 @@ export function Composer({
     null
   )
   const [dragging, setDragging] = useState(false)
+  /** The image whose mask or markup you're painting. */
+  const [painting, setPainting] = useState<null | { assetId: string; kind: 'mask' | 'markup' }>(
+    null
+  )
   const ref = useRef<HTMLTextAreaElement>(null)
 
   /** Add an image (from a file, a paste, or an image card); the first one is the one to edit. */
@@ -153,7 +158,13 @@ export function Composer({
   )
   useComposerInbox(
     sessionId,
-    useCallback((it: TrayItem) => addItem(it), [addItem])
+    useCallback(
+      (it: TrayItem, o?: { openMask?: 'mask' | 'markup' }) => {
+        addItem(it)
+        if (o?.openMask) setPainting({ assetId: it.assetId, kind: o.openMask })
+      },
+      [addItem]
+    )
   )
 
   useEffect(() => {
@@ -350,7 +361,7 @@ export function Composer({
         (e) => toast.error('Location wasn’t removed', { description: errorMessage(e) })
       )
     },
-    paint: () => undefined,
+    paint: (id, kind) => setPainting({ assetId: id, kind }),
     clearLayer: (id) =>
       setItems((cur) =>
         cur.map((x) => (x.assetId === id ? { ...x, maskId: undefined, markupId: undefined } : x))
@@ -424,10 +435,37 @@ export function Composer({
         plans={estimate?.inputs}
         problem={estimate?.inputProblem}
         max={imageCaps.maxInputImages}
-        canMask={false}
-        canMarkup={false}
+        canMask={imageCaps.mask}
+        canMarkup={!!imageCaps.markup}
         actions={trayActions}
       />
+      {painting && (
+        <MaskEditor
+          open
+          assetId={painting.assetId}
+          kind={painting.kind}
+          layerId={(() => {
+            const it = items.find((x) => x.assetId === painting.assetId)
+            return painting.kind === 'mask' ? it?.maskId : it?.markupId
+          })()}
+          name={items.find((x) => x.assetId === painting.assetId)?.name ?? 'Image'}
+          onClose={() => setPainting(null)}
+          onSaved={(layerId) => {
+            const { assetId, kind } = painting
+            setPainting(null)
+            // The painted image becomes the one to edit; a mask and markup never go together.
+            setItems((cur) =>
+              setEditTarget(cur, assetId).map((x) =>
+                x.assetId === assetId
+                  ? kind === 'mask'
+                    ? { ...x, maskId: layerId, markupId: undefined }
+                    : { ...x, markupId: layerId, maskId: undefined }
+                  : x
+              )
+            )
+          }}
+        />
+      )}
       <ConfirmDialog
         open={!!copies}
         onOpenChange={(o) => !o && setCopies(null)}

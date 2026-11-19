@@ -139,3 +139,89 @@ describe('attachment tray', () => {
     }
   })
 })
+
+describe('mask editor', () => {
+  it('works from the keyboard alone: a shape, undo, redo, invert, then “Use this mask”', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await nextAttach(page, ['photo.png'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(1)
+      await page.locator('[data-tray-item]').hover()
+      await page.getByRole('button', { name: /Options for photo/ }).click()
+      await page.getByRole('menuitem', { name: /Paint a mask/ }).click()
+      const editor = page.locator('[data-mask-editor="mask"]')
+      await expect.poll(() => editor.count()).toBe(1)
+      const coverage = editor.locator('[data-mask-coverage]')
+      await expect.poll(() => coverage.textContent()).toMatch(/covers 0%/)
+      // R: a rectangle in the middle (a quarter of each side); Enter adds it.
+      await page.keyboard.press('r')
+      await page.keyboard.press('Enter')
+      await expect.poll(() => coverage.textContent()).toMatch(/covers 6%/)
+      await page.keyboard.press('Control+z')
+      await expect.poll(() => coverage.textContent()).toMatch(/covers 0%/)
+      await page.keyboard.press('Control+Shift+z')
+      await expect.poll(() => coverage.textContent()).toMatch(/covers 6%/)
+      await page.keyboard.press('i')
+      await expect.poll(() => coverage.textContent()).toMatch(/covers 94%/)
+      await editor.locator('[data-save-layer]').click()
+      await expect.poll(() => editor.count()).toBe(0)
+      const saved = (await calls(page, 'saveLayer'))[0].args
+      expect(saved[0]).toBe('mask')
+      await expect.poll(() => page.locator('[data-tray-item] [title="Has a mask"]').count()).toBe(1)
+      await page.getByRole('textbox', { name: 'Message' }).fill('a lake here')
+      await page.keyboard.press('Control+Enter')
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const sent = (await calls(page, 'send'))[0].args[2] as {
+        attachments: { role: string; maskId?: string }[]
+      }
+      expect(sent.attachments[0]).toMatchObject({
+        role: 'edit',
+        maskId: expect.stringMatching(/^mask-/)
+      })
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('paints with the mouse, and asks before discarding changes', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await nextAttach(page, ['photo.png'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await page.locator('[data-tray-item]').hover()
+      await page.getByRole('button', { name: /Options for photo/ }).click()
+      await page.getByRole('menuitem', { name: /Paint a mask/ }).click()
+      const editor = page.locator('[data-mask-editor="mask"]')
+      const canvas = editor.locator('[data-mask-canvas]')
+      await expect.poll(() => editor.textContent()).not.toMatch(/Opening the image/)
+      const box = (await canvas.boundingBox())!
+      await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, { steps: 8 })
+      await page.mouse.up()
+      await expect
+        .poll(async () =>
+          Number(
+            /covers (\d+)%/.exec(
+              (await editor.locator('[data-mask-coverage]').textContent()) ?? ''
+            )?.[1]
+          )
+        )
+        .toBeGreaterThan(0)
+      await page.keyboard.press('Escape')
+      await expect.poll(() => editor.textContent()).toMatch(/Discard your changes\?/)
+      await editor.locator('[data-discard]').click()
+      await expect.poll(() => editor.count()).toBe(0)
+      expect(await calls(page, 'saveLayer')).toHaveLength(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+})
