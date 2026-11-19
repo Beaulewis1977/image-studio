@@ -14,6 +14,8 @@ import {
   alphaFormats,
   canPreview,
   coerceEffort,
+  defaultEffortLabel,
+  effortLabel,
   coerceImageOptions,
   optionLabel
 } from '@shared/options'
@@ -642,7 +644,7 @@ export function SettingsView() {
                 label="Reasoning effort"
                 hint={
                   efforts
-                    ? `Values ${chatInfo?.label ?? 'this model'} accepts${efforts.unconfirmed ? ' (not all confirmed in the docs)' : ''}. Its default is ${optionLabel(efforts.default)}.`
+                    ? `The default for new chats (each chat can change it in its Chat picker). Values ${chatInfo?.label ?? 'this model'} accepts${efforts.unconfirmed ? ' (not all listed in OpenAI’s docs)' : ''}${efforts.defaultUnconfirmed ? '' : `; its default is ${effortLabel(efforts.default)}`}.`
                     : 'This model has no effort setting.'
                 }
               >
@@ -656,11 +658,11 @@ export function SettingsView() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="default">
-                      Model default{efforts ? ` (${optionLabel(efforts.default)})` : ''}
+                      {efforts ? defaultEffortLabel(efforts) : 'Default'}
                     </SelectItem>
                     {(efforts?.values ?? []).map((e) => (
                       <SelectItem key={e} value={e}>
-                        {optionLabel(e)}
+                        {effortLabel(e)}
                       </SelectItem>
                     ))}
                   </SelectContent>

@@ -57,7 +57,7 @@ describe('ModelsService', () => {
     await s.load()
     expect(s.catalog()).toBeNull()
     const r = await s.testConnection()
-    expect(r).toMatchObject({ ok: true, modelCount: 17 })
+    expect(r).toMatchObject({ ok: true, modelCount: 18 })
     await s.flush()
     const again = service(join(dir, 'models-cache.json'))
     await again.load()

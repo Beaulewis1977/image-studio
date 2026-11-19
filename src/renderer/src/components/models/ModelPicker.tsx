@@ -7,12 +7,16 @@
 // it's good at" line, the price, and third-party and "retiring soon" labels.
 // Providers without a key are hidden, with an "Add a provider" link. Picking
 // in one never changes the other. Settings uses the same picker for one kind.
+// The composer's Chat picker also holds the reasoning effort ("Chat: GPT-6.2
+// Sol · High"): a Reasoning row under the list, with only the values the
+// selected model accepts (like ChatGPT's model and thinking level).
 
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Search, Star } from 'lucide-react'
 import { formatDay } from '@shared/dates'
+import { defaultEffortLabel, effortLabel } from '@shared/options'
 import { pickerGroups, type PickerItem } from '@shared/picker'
-import { refKey, type ModelKind, type ModelRef } from '@shared/providers/types'
+import { refKey, type ModelInfo, type ModelKind, type ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import { useCatalog } from '@/lib/models'
 import { openSettingsTarget } from '@/lib/settings-actions'
@@ -111,6 +115,65 @@ export interface PickerValue {
   video?: ModelRef | null
 }
 
+/** The Chat picker's reasoning effort (the composer). */
+export interface EffortChoice {
+  value: string
+  onChange: (effort: string) => void
+}
+
+/** The Reasoning row: the selected chat model's allowed efforts. */
+function ReasoningRow({
+  efforts,
+  value,
+  onChange,
+  model
+}: {
+  efforts: NonNullable<NonNullable<ModelInfo['chat']>['efforts']>
+  value: string
+  onChange: (v: string) => void
+  model: string
+}) {
+  const choices = ['default', ...efforts.values]
+  const refused = efforts.refused ?? []
+  return (
+    <div className="border-t border-border px-3 py-2" data-reasoning>
+      <div className="mb-1.5 flex items-baseline justify-between gap-2">
+        <span className="text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
+          Reasoning
+        </span>
+        <span className="truncate text-2xs text-muted-foreground">{model}</span>
+      </div>
+      <div role="radiogroup" aria-label="Reasoning" className="flex flex-wrap gap-1">
+        {choices.map((c) => (
+          <button
+            key={c}
+            type="button"
+            role="radio"
+            aria-checked={value === c}
+            data-effort={c}
+            onClick={() => onChange(c)}
+            className={cn(
+              'rounded-md border px-2 py-0.5 text-[12.5px]',
+              value === c
+                ? 'border-primary bg-selected font-medium text-foreground'
+                : 'border-border text-muted-foreground hover:bg-hover hover:text-foreground'
+            )}
+          >
+            {c === 'default' ? defaultEffortLabel(efforts) : effortLabel(c)}
+          </button>
+        ))}
+      </div>
+      {(efforts.unconfirmed || refused.length > 0) && (
+        <div className="mt-1.5 text-2xs text-muted-foreground" data-reasoning-note>
+          {refused.length > 0 &&
+            `OpenAI refused ${refused.map((r) => effortLabel(r.value)).join(', ')} for this model; offered again after ${formatDay(new Date(Math.min(...refused.map((r) => r.until))).toISOString().slice(0, 10))}. `}
+          {efforts.unconfirmed && 'OpenAI’s docs don’t list every value for this model.'}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ModelPicker({
   kinds,
   value,
@@ -118,7 +181,9 @@ export function ModelPicker({
   trigger,
   ariaLabel,
   className,
-  align = 'start'
+  align = 'start',
+  prefix,
+  effort
 }: {
   /** One kind (Settings), or ['image', 'video'] for the Create picker. */
   kinds: ModelKind[]
@@ -128,6 +193,10 @@ export function ModelPicker({
   ariaLabel: string
   className?: string
   align?: 'start' | 'end' | 'center'
+  /** Shown before the model on the button ("Chat"). */
+  prefix?: string
+  /** The Chat picker's reasoning effort (only where the composer passes it). */
+  effort?: EffortChoice
 }) {
   const catalog = useCatalog()
   const prefs = useApp((s) => s.settings.pickers)
@@ -154,10 +223,22 @@ export function ModelPicker({
         ?.label ?? r.model
     )
   }
-  const summary = kinds
-    .map((k) => (k === 'video' && !current('video') ? null : label(k)))
-    .filter(Boolean)
-    .join(' · ')
+  const chatModel = value.chat
+    ? catalog?.models.find(
+        (m) => m.ref.provider === value.chat!.provider && m.ref.model === value.chat!.model
+      )
+    : undefined
+  const efforts = effort && kinds.includes('chat') ? chatModel?.chat?.efforts : undefined
+  const effortText = efforts
+    ? effort!.value === 'default'
+      ? defaultEffortLabel(efforts)
+      : effortLabel(effort!.value)
+    : null
+  const summary =
+    (prefix ? `${prefix}: ` : '') +
+    [...kinds.map((k) => (k === 'video' && !current('video') ? null : label(k))), effortText]
+      .filter(Boolean)
+      .join(' · ')
 
   const pick = (k: ModelKind, ref: ModelRef): void => {
     onPick(k, ref)
@@ -283,6 +364,14 @@ export function ModelPicker({
             </div>
           )}
         </div>
+        {tab === 'chat' && efforts && effort && (
+          <ReasoningRow
+            efforts={efforts}
+            value={effort.value}
+            onChange={effort.onChange}
+            model={chatModel?.label ?? value.chat?.model ?? ''}
+          />
+        )}
         <div className="flex items-center justify-between border-t border-border px-3 py-2 text-2xs text-muted-foreground">
           <span>
             {result.hiddenProviders

@@ -22,6 +22,7 @@ import { OpenAIClient } from '../src/main/providers/openai/client'
 import { ModelsService } from '../src/main/providers/openai/models-service'
 import { OpenAIProvider } from '../src/main/providers/openai/provider'
 import { ToolFallback } from '../src/main/providers/openai/tool-fallback'
+import { EffortMemory } from '../src/main/providers/openai/effort-memory'
 import { ProviderRegistry } from '../src/main/providers/registry'
 import { Database } from '../src/main/services/db'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
@@ -49,6 +50,8 @@ export interface ChatHarness {
   chat: ChatService
   registry: ProviderRegistry
   fallback: ToolFallback
+  efforts: EffortMemory
+  openai: OpenAIProvider
   grants: DownloadGrants
   /** Every fetch the providers made went through this policy (as the app's guarded fetch). */
   policy: NetPolicy
@@ -115,10 +118,13 @@ export async function chatHarness(
     await models.refresh()
     const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
     await fallback.load()
+    const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
+    await efforts.load()
     const openai = new OpenAIProvider({
       client: () => client,
       models,
       fallback,
+      efforts,
       hasKey: () => true
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
@@ -146,7 +152,7 @@ export async function chatHarness(
       spend,
       grants
     })
-    Object.assign(h, { db, images, jobs, spend, chat, registry, fallback })
+    Object.assign(h, { db, images, jobs, spend, chat, registry, fallback, efforts, openai })
   }
   await build()
   h.restart = async () => {

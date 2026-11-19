@@ -26,6 +26,7 @@
 //   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
 //   (GPT-6.2 drops reasoning items when earlier history or the model changes).
 
+import { imageCapabilities } from './capabilities'
 import { createHash } from 'node:crypto'
 import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
@@ -122,6 +123,12 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
 }
 
 /** The image_generation tool's config from the image options (no `n`: one image per call). */
+/** The image model has this complexity level, confirmed in the docs. */
+function complexityConfirmed(model: string, level: string): boolean {
+  const c = imageCapabilities(model)
+  return !!c?.complexity?.includes(level as never) && !c.unconfirmed?.includes('complexity')
+}
+
 export function imageToolConfig(model: string, o: ImageOptions): Json {
   const t: Json = { type: 'image_generation', model }
   if (o.size) t.size = o.size
@@ -132,7 +139,12 @@ export function imageToolConfig(model: string, o: ImageOptions): Json {
   if (streams && o.partialImages > 0) t.partial_images = Math.min(3, o.partialImages)
   const ex = o.extras
   if (typeof ex.moderation === 'string') t.moderation = ex.moderation
-  if (typeof ex.complexity === 'string') t.complexity = ex.complexity
+  // `complexity` is documented on the image_generation tool in the Responses
+  // reference (checked 2026-11-18: it overrides the outer reasoning.effort for
+  // the image's planning). It's only sent for a tool model the docs confirm has
+  // it (2.6, not 2.5), so a 2.6 → 2.5 fallback drops it.
+  if (typeof ex.complexity === 'string' && complexityConfirmed(model, ex.complexity))
+    t.complexity = ex.complexity
   if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
     t.output_compression = ex.compression
   if (typeof ex.inputFidelity === 'string') t.input_fidelity = ex.inputFidelity

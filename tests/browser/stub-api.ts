@@ -578,7 +578,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         : {})
     }),
     send: async (sid, draft: Draft) => {
-      log('send', sid, draft.text)
+      log('send', sid, draft.text, {
+        mode: draft.mode,
+        reasoningEffort: draft.reasoningEffort,
+        chatModel: draft.chatModel
+      })
       const { text, ...send } = draft
       const order = Math.max(0, ...queued(sid).map((m) => m.queueOrder ?? 0)) + 1
       const m: Message = {

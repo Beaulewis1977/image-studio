@@ -89,6 +89,8 @@ export type OptionSpec =
       default: string
       /** Only shown (and sent) when another option has one of these values. */
       when?: Record<string, string[]>
+      /** The provider's own chat image tool doesn't take it for this model: hidden in Chat mode there. */
+      notInChatTool?: boolean
     }
   | {
       id: string
@@ -167,7 +169,18 @@ export interface ChatCaps {
   /** The model can look at images. */
   imageInput: boolean
   /** Reasoning effort values the model accepts (absent: no effort setting). */
-  efforts?: { values: string[]; default: string; unconfirmed?: boolean }
+  efforts?: {
+    values: string[]
+    default: string
+    /** The docs don't list them all (the provider learns from a refusal). */
+    unconfirmed?: boolean
+    /** The docs don't say which one is the default. */
+    defaultUnconfirmed?: boolean
+    /** Where they come from (a docs link). */
+    source?: string
+    /** Values the provider refused for this model, left out until they're tried again. */
+    refused?: { value: string; until: number }[]
+  }
   /**
    * The provider's own image tool, which this chat model can drive with the
    * same provider's image models (OpenAI: the Responses API image_generation
@@ -257,6 +270,10 @@ export interface ErrorInfo {
   retryAfterMs?: number
   /** Safety details from the provider, when it sent them. */
   moderation?: { stage?: string; categories?: string[] }
+  /** The request field the provider objected to ("reasoning.effort"). */
+  param?: string
+  /** The chat model refused this reasoning effort; `next` is the nearest one it allows. */
+  effortRefused?: { model: string; effort: string; next: string }
 }
 
 // ─── Pricing ────────────────────────────────────────────────────────────

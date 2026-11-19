@@ -212,12 +212,59 @@ export function appliedExtras(
 
 // ─── Chat options ───────────────────────────────────────────────────────
 
-/** A reasoning effort made valid for a chat model ('default': the model's own default). */
+/** Every reasoning effort, least to most. */
+export const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+const EFFORT_LABEL: Record<string, string> = {
+  none: 'None (instant)',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+  default: 'Default'
+}
+
+/** A reasoning effort's name in the pickers ("Extra high"). */
+export const effortLabel = (v: string): string => EFFORT_LABEL[v] ?? optionLabel(v)
+
+/** "Default (Medium)", or just "Default" when the docs don't say which it is. */
+export function defaultEffortLabel(efforts: NonNullable<ChatCaps['efforts']>): string {
+  return efforts.defaultUnconfirmed ? 'Default' : `Default (${effortLabel(efforts.default)})`
+}
+
+/** The allowed effort closest to `effort` (the lower one on a tie: it costs less). */
+export function nearestEffort(effort: string, allowed: readonly string[]): string | null {
+  if (!allowed.length) return null
+  if (allowed.includes(effort)) return effort
+  const order = EFFORT_ORDER as readonly string[]
+  const at = order.indexOf(effort)
+  if (at < 0) return allowed[0]
+  let best: string | null = null
+  let dist = Infinity
+  for (const a of allowed) {
+    const d = Math.abs(order.indexOf(a) - at)
+    if (d < dist || (d === dist && best !== null && order.indexOf(a) < order.indexOf(best))) {
+      best = a
+      dist = d
+    }
+  }
+  return best
+}
+
+/** A reasoning effort made valid for a chat model: the nearest one it allows ('default': the model's own). */
 export function coerceEffort(effort: string, caps: ChatCaps | undefined): Coerced<string> {
   if (effort === 'default' || caps?.efforts?.values.includes(effort))
     return { value: effort, changes: [] }
+  const next = caps?.efforts ? nearestEffort(effort, caps.efforts.values) : null
+  if (next)
+    return {
+      value: next,
+      changes: [`Reasoning effort: ${effortLabel(effort)} → ${effortLabel(next)}`]
+    }
   return {
     value: 'default',
-    changes: [`Reasoning effort: ${optionLabel(effort)} → the model’s default`]
+    changes: [`Reasoning effort: ${effortLabel(effort)} → the model’s default`]
   }
 }

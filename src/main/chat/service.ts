@@ -1020,6 +1020,15 @@ export class ChatService {
         if (live.handle && live.provider?.chat?.cancel)
           await live.provider.chat.cancel(live.handle).catch(() => undefined)
       } else log.warn(`Reply failed (${info.kind}): ${info.title}`)
+      // The chat model refused the reasoning effort: this chat's choice moves to
+      // the nearest allowed one (the provider remembers the refusal for a week).
+      const refused = info.effortRefused
+      if (refused) {
+        const s = this.d.db.sessions.get(sid)
+        const o = s?.overrides
+        if (s && o?.reasoningEffort === refused.effort && o.chatModel?.model === refused.model)
+          this.setOverrides(sid, { ...o, reasoningEffort: refused.next })
+      }
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
         status: stopped ? 'stopped' : 'failed',

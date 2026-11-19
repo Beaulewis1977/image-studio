@@ -24,6 +24,7 @@
 //  fail_stream   the stream sends response.failed (server_error)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
 //  cut_images    an Images stream sends the first image, then an error event
+//  effort_refuse a reasoning effort other than low / medium / high gets a 400 (param reasoning.effort)
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
@@ -375,6 +376,24 @@ export async function handleResponses(
     const tool = (Array.isArray(b.tools) ? (b.tools as Json[]) : []).find(
       (t) => t.type === 'image_generation'
     )
+    const effort = (b.reasoning as Json | undefined)?.effort
+    if (
+      scenario === 'effort_refuse' &&
+      typeof effort === 'string' &&
+      !['low', 'medium', 'high'].includes(effort)
+    ) {
+      json(
+        res,
+        400,
+        apiErr(
+          `Unsupported value: '${effort}' is not supported with the '${String(b.model)}' model.`,
+          'invalid_request_error',
+          'unsupported_value',
+          'reasoning.effort'
+        )
+      )
+      return true
+    }
     if (scenario === 'tool_refuse' && tool && /^gpt-image-2\.6/.test(String(tool.model ?? ''))) {
       json(
         res,

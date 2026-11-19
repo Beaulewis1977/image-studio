@@ -36,7 +36,7 @@ type ChatRow = [
   string,
   number,
   number,
-  number,
+  (number | undefined)?,
   number?,
   number?,
   number?,
@@ -59,8 +59,12 @@ const CHAT_ROWS: ChatRow[] = [
   ['gpt-5.6-luna', 0.2, 1.2, 0.02, 0.25, 0.5, 0.4, 1.8, 0.04, 0.5, 1],
   ['gpt-5.5', 5, 30, 0.5, undefined, undefined, 10, 45, 1],
   ['gpt-5.4', 2.5, 15, 0.25, undefined, undefined, 5, 22.5, 0.5],
+  ['gpt-5.5-pro', 30, 180, undefined, undefined, undefined, 60, 270],
+  ['gpt-5.4-pro', 30, 180, undefined, undefined, undefined, 60, 270],
   ['gpt-5.4-mini', 0.75, 4.5, 0.075],
-  ['gpt-5.2', 1.75, 14, 0.175]
+  ['gpt-5.2', 1.75, 14, 0.175],
+  ['gpt-5.2-pro', 21, 168],
+  ['gpt-5-pro', 15, 120]
 ]
 
 /** [model, image input, image output, cached image input, text input, text output, cached text input] */

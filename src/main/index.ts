@@ -32,6 +32,8 @@ import { OpenAIProvider } from './providers/openai/provider'
 import { PRICE_SOURCES } from './providers/openai/prices'
 import { CAPABILITIES_SOURCES } from './providers/openai/capabilities'
 import { ToolFallback } from './providers/openai/tool-fallback'
+import { EffortMemory } from './providers/openai/effort-memory'
+import { effortLabel } from '@shared/options'
 import { ProviderRegistry } from './providers/registry'
 import type { Provider } from './providers/types'
 import { handleAssetProtocol, registerAssetScheme } from './services/asset-protocol'
@@ -207,10 +209,13 @@ async function main(): Promise<void> {
   await models.load()
   const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
   await fallback.load()
+  const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
+  await efforts.load()
   const openai = new OpenAIProvider({
     client: () => client,
     models,
     fallback,
+    efforts,
     hasKey: () => secrets.has('api')
   })
   const providers: Provider[] = [openai]
@@ -311,8 +316,8 @@ async function main(): Promise<void> {
       test: () => models.testConnection(),
       last: () => models.lastConnection(),
       clear: () => models.clear(),
-      notes: () =>
-        openai.toolStatus().map((t) => ({
+      notes: () => [
+        ...openai.toolStatus().map((t) => ({
           provider: openai.info.id,
           title: `${t.model} in the chat image tool`,
           detail:
@@ -322,6 +327,15 @@ async function main(): Promise<void> {
           checkedAt: t.checkedAt,
           nextCheck: t.nextCheck
         })),
+        ...openai.effortStatus().map((e) => ({
+          provider: openai.info.id,
+          title: `${e.model}: reasoning effort “${effortLabel(e.effort)}”`,
+          detail:
+            'OpenAI refused this effort for the model, so the Chat picker doesn’t offer it and uses the nearest allowed one. It’s offered again after the next check.',
+          checkedAt: e.refusedAt,
+          nextCheck: e.nextCheck
+        }))
+      ],
       dates
     },
     registry,
@@ -368,6 +382,7 @@ async function main(): Promise<void> {
         secrets.flush(),
         models.flush(),
         fallback.flush(),
+        efforts.flush(),
         db.flush(),
         trash.flush()
       ]).catch(() => undefined)

@@ -42,7 +42,8 @@ export const SCENARIOS = [
   'slow_job',
   'fail_stream',
   'short_images',
-  'cut_images'
+  'cut_images',
+  'effort_refuse'
 ] as const
 export type Scenario = (typeof SCENARIOS)[number]
 

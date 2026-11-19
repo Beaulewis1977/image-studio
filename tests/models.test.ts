@@ -323,11 +323,20 @@ describe('coercing options to a model (any provider)', () => {
         .value.extras.compression
     ).toBe(100)
   })
-  it('resets a reasoning effort the new chat model doesn’t take', () => {
+  it('moves a reasoning effort the new chat model doesn’t take to the nearest one it does', () => {
+    // GPT-6.1 Sol: low … max (no none); GPT-5.5: none … xhigh (no max).
+    const sol = catalogInfo(buildCatalog([m('gpt-6.1-sol')], NOW), () => undefined)[0].chat
+    expect(coerceEffort('none', sol)).toEqual({
+      value: 'low',
+      changes: ['Reasoning effort: None (instant) → Low']
+    })
+    const gpt55 = catalogInfo(buildCatalog([m('gpt-5.5')], NOW), () => undefined)[0].chat
+    expect(coerceEffort('max', gpt55).value).toBe('xhigh')
     const terra = catalogInfo(buildCatalog([m('gpt-6.1-terra')], NOW), () => undefined)[0].chat
-    expect(coerceEffort('max', terra).value).toBe('default')
-    const astra = catalogInfo(buildCatalog([m('gpt-6.2-astra')], NOW), () => undefined)[0].chat
-    expect(coerceEffort('minimal', astra).changes).toEqual([])
+    expect(coerceEffort('max', terra).changes).toEqual([])
+    // Pro models: medium, high, xhigh only.
+    const pro = catalogInfo(buildCatalog([m('gpt-5.5-pro')], NOW), () => undefined)[0].chat
+    expect(coerceEffort('low', pro).value).toBe('medium')
     // A model with no effort setting at all.
     expect(coerceEffort('high', FAKECO_MODELS[0].chat).value).toBe('default')
   })

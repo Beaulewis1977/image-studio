@@ -46,7 +46,8 @@ export function classifyApiError(
   const apiMessage = str(b.error?.message)
   const detail = apiMessage ? redactKeys(apiMessage).slice(0, 400) : undefined
   const retryAfterMs = parseRetryAfter(retryAfter)
-  const base = { status, code, retryAfterMs }
+  const param = str(b.error?.param)
+  const base = { status, code, retryAfterMs, ...(param ? { param } : {}) }
 
   if (code === 'moderation_blocked' || type === 'image_generation_user_error') {
     const md = b.error?.moderation_details

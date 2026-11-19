@@ -99,6 +99,65 @@ describe('chat screen', () => {
     }
   })
 
+  it('reasoning lives in the Chat picker: pick a model and an effort, the button says so, and the next send carries it', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const chat = page.locator('[data-composer] [data-model-picker="chat"]')
+      await chat.click()
+      await page.locator('[data-model-option="openai:gpt-6-luna"]').click()
+      await expect.poll(() => chat.textContent()).toMatch(/^Chat: GPT-6 Luna · Default \(Medium\)/)
+      // Only GPT-6 Luna's own values, with friendly names.
+      await chat.click()
+      const row = page.getByRole('radiogroup', { name: 'Reasoning' })
+      expect(await row.getByRole('radio').allTextContents()).toEqual([
+        'Default (Medium)',
+        'None (instant)',
+        'Low',
+        'Medium',
+        'High',
+        'Extra high',
+        'Max'
+      ])
+      await row.getByRole('radio', { name: 'Extra high' }).click()
+      await expect.poll(() => chat.textContent()).toMatch(/^Chat: GPT-6 Luna · Extra high/)
+      await page.keyboard.press('Escape')
+      // One place only: not in the options popover.
+      await page.getByRole('button', { name: 'Options' }).click()
+      expect(await page.locator('[data-options-popover]').textContent()).not.toMatch(/Reasoning/)
+      await page.keyboard.press('Escape')
+      await page.getByRole('textbox', { name: 'Message' }).fill('a lighthouse at dusk')
+      await page.keyboard.press('Control+Enter')
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (
+              globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } }
+            ).stub.calls
+              .filter((c) => c.name === 'send')
+              .map((c) => c.args[2])
+          )
+        )
+        .toEqual([
+          expect.objectContaining({
+            reasoningEffort: 'xhigh',
+            chatModel: { provider: 'openai', model: 'gpt-6-luna' }
+          })
+        ])
+      // Direct mode has no chat model: it says so instead of hiding it silently.
+      await page.getByRole('radio', { name: 'Direct' }).click()
+      await expect
+        .poll(() => page.locator('[data-direct-hint]').textContent())
+        .toMatch(/not used in Direct mode/)
+      expect(await chat.count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('an interrupted reply keeps its text and offers Retry, which warns it may charge again', async ({
     skip
   }) => {

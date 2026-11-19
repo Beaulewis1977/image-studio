@@ -1,6 +1,6 @@
-// The composer: a multiline input, the two model pickers (Chat, and Create
-// with Image / Video tabs), an options popover (drawn from the image model's
-// capability map), Chat / Direct mode, the estimated cost next to Send, and
+// The composer: a multiline input, the two model pickers (Chat, with the
+// reasoning effort, and Create with Image / Video tabs), an options popover
+// for the image model (drawn from its capability map), Chat / Direct mode, the estimated cost next to Send, and
 // Send (Ctrl+Enter) / Stop. While a reply is under way you can keep sending:
 // messages wait in the queue under the composer.
 
@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ArrowUp, Loader2, SlidersHorizontal, Square, TriangleAlert } from 'lucide-react'
 import type { Draft, Estimate, SendOptions } from '@shared/chat'
-import { coerceEffort, coerceImageOptions, optionLabel } from '@shared/options'
+import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
@@ -29,7 +29,6 @@ import {
   QualityControl,
   SizeControl
 } from '../settings/GenerationControls'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select'
 
 function OptionRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -102,8 +101,15 @@ export function Composer({
   const imageInfo = modelInfo(catalog, opts.imageModel)
   const imageCaps = imageCapsOf(catalog, opts.imageModel)
   const imageLabel = imageInfo?.label ?? opts.imageModel.model
-  const chatInfo = modelInfo(catalog, opts.chatModel)
-  const efforts = chatInfo?.chat?.efforts
+  // The effort as the chat model allows it now: one OpenAI refused (remembered
+  // for the model) shows, and is sent, as the nearest allowed value.
+  // Chat mode with the chat provider's own image tool (some options don't go there).
+  const chatCaps = modelInfo(catalog, opts.chatModel)?.chat
+  const nativeTool =
+    opts.mode !== 'direct' &&
+    opts.chatModel.provider === opts.imageModel.provider &&
+    !!chatCaps?.nativeImageTool?.imageModels.includes(opts.imageModel.model)
+  const effort = coerceEffort(opts.reasoningEffort, modelInfo(catalog, opts.chatModel)?.chat).value
 
   const change = (patch: Partial<SendOptions>): void => {
     const next = { ...opts, ...patch, image: { ...opts.image, ...(patch.image ?? {}) } }
@@ -130,7 +136,7 @@ export function Composer({
     if (!text.trim() || sending) return
     setSending(true)
     try {
-      await onSend({ ...opts, text })
+      await onSend({ ...opts, reasoningEffort: effort, text })
       setText('')
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })
@@ -180,13 +186,26 @@ export function Composer({
             { value: 'direct', label: 'Direct', title: 'Your exact prompt goes to the image model' }
           ]}
         />
-        {!direct && (
+        {direct ? (
+          <span
+            className="text-2xs text-muted-foreground"
+            data-direct-hint
+            title="Direct mode sends your exact prompt to the image model: no chat model, so no reasoning effort"
+          >
+            Chat &amp; reasoning: not used in Direct mode
+          </span>
+        ) : (
           <ModelPicker
             kinds={['chat']}
             ariaLabel="Chat model"
+            prefix="Chat"
             value={{ chat: opts.chatModel }}
             onPick={pick}
-            className="h-7 max-w-[200px] border-transparent bg-secondary text-[12.5px] shadow-none"
+            effort={{
+              value: effort,
+              onChange: (reasoningEffort) => change({ reasoningEffort })
+            }}
+            className="h-7 max-w-[280px] border-transparent bg-secondary text-[12.5px] shadow-none"
             trigger={undefined}
           />
         )}
@@ -273,7 +292,16 @@ export function Composer({
             )}
             <ExtrasControls
               values={opts.image}
-              caps={imageCaps}
+              caps={
+                nativeTool
+                  ? {
+                      ...imageCaps,
+                      extras: imageCaps.extras.filter(
+                        (x) => !('notInChatTool' in x && x.notInChatTool)
+                      )
+                    }
+                  : imageCaps
+              }
               onChange={(id, v) =>
                 change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
               }
@@ -283,33 +311,6 @@ export function Composer({
                 </OptionRow>
               )}
             />
-            {!direct && efforts && (
-              <>
-                <div className="mt-2 mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-                  {chatInfo?.label}
-                </div>
-                <OptionRow label="Reasoning effort">
-                  <Select
-                    value={opts.reasoningEffort}
-                    onValueChange={(reasoningEffort) => change({ reasoningEffort })}
-                  >
-                    <SelectTrigger aria-label="Reasoning effort" className="w-[180px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="default">
-                        Default ({optionLabel(efforts.default)})
-                      </SelectItem>
-                      {efforts.values.map((e) => (
-                        <SelectItem key={e} value={e}>
-                          {optionLabel(e)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </OptionRow>
-              </>
-            )}
           </PopoverContent>
         </Popover>
         <div className="ml-auto flex items-center gap-2">

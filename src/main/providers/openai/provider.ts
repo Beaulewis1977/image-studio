@@ -20,11 +20,15 @@ import { estimateChat, estimateImage, openaiPrices, PRICES_CHECKED } from './pri
 import { cancelChat, resumeChat, runChat } from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
 import { CAPABILITIES_CHECKED } from './capabilities'
+import { isEffortRefusal, type EffortMemory } from './effort-memory'
+import { effortLabel, nearestEffort } from '@shared/options'
 
 export interface OpenAIProviderDeps {
   client: () => OpenAIClient
   models: ModelsService
   fallback: ToolFallback
+  /** Reasoning efforts the API refused per model (remembered for a week). */
+  efforts: EffortMemory
   hasKey: () => boolean
   now?: () => Date
 }
@@ -61,10 +65,37 @@ export class OpenAIProvider implements Provider {
 
   models(): ModelInfo[] {
     const cat = this.d.models.catalog()
-    if (cat) return catalogInfo(cat, chatHint)
     // Not read yet (no key, or offline): the known models, shut-down ones too
     // (with their dates, so a chosen one is flagged; the pickers never offer them).
-    return knownInfo(chatHint, () => false)
+    const list = cat ? catalogInfo(cat, chatHint) : knownInfo(chatHint, () => false)
+    return list.map((m) => this.withRefusals(m))
+  }
+
+  /** A chat model without the efforts the API refused for it lately (the nearest one becomes its default). */
+  private withRefusals(m: ModelInfo): ModelInfo {
+    const e = m.chat?.efforts
+    if (!e) return m
+    const refused = this.d.efforts.refused(m.ref.model)
+    if (!refused.length) return m
+    const gone = new Set(refused.map((r) => r.value))
+    const values = e.values.filter((v) => !gone.has(v))
+    if (!values.length) return m
+    const def = values.includes(e.default)
+      ? e.default
+      : (nearestEffort(e.default, values) ?? values[0])
+    return {
+      ...m,
+      chat: {
+        ...m.chat!,
+        efforts: {
+          ...e,
+          values,
+          default: def,
+          ...(def !== e.default ? { defaultUnconfirmed: true } : {}),
+          refused
+        }
+      }
+    }
   }
 
   async refreshModels(): Promise<void> {
@@ -72,7 +103,12 @@ export class OpenAIProvider implements Provider {
   }
 
   onModelsChanged(fn: () => void): () => void {
-    return this.d.models.onChange(fn)
+    const a = this.d.models.onChange(fn)
+    const b = this.d.efforts.onChange(fn)
+    return () => {
+      a()
+      b()
+    }
   }
 
   modelsError() {
@@ -92,41 +128,85 @@ export class OpenAIProvider implements Provider {
     image: estimateImage
   }
 
-  readonly chat = {
-    run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
-      if (!req.nativeImage) return runChat(this.d.client(), req, ctx)
-      const choice = this.d.fallback.choose(req.nativeImage.model)
-      const used = { ...req, nativeImage: { ...req.nativeImage, model: choice.use } }
-      if (choice.notice) ctx.emit({ type: 'notice', text: choice.notice })
-      try {
-        const out = await runChat(this.d.client(), used, ctx, { imageModelUsed: choice.use })
-        // The request went through with this model in the tool: it's allowed there.
-        if (choice.probing) this.d.fallback.record(req.nativeImage.model, 'ok')
-        return out
-      } catch (err) {
-        // A refusal before anything ran (HTTP 400): nothing was charged, so the
-        // same turn goes again once with 2.5, and the app remembers it.
-        if (
-          choice.probing &&
-          err instanceof ProviderError &&
-          err.charged === 'no' &&
-          isToolModelRefusal(err.info)
-        ) {
-          this.d.fallback.record(req.nativeImage.model, 'rejected')
-          const next = this.d.fallback.choose(req.nativeImage.model)
-          if (next.use !== req.nativeImage.model) {
-            if (next.notice) ctx.emit({ type: 'notice', text: next.notice })
-            return runChat(
-              this.d.client(),
-              { ...req, nativeImage: { ...req.nativeImage, model: next.use } },
-              ctx,
-              { imageModelUsed: next.use }
-            )
-          }
-        }
-        throw err
+  /**
+   * A chat request, with what the API says about its reasoning effort: a
+   * refusal (HTTP 400, nothing charged) is remembered for the model and
+   * becomes a clear error naming the nearest allowed value. It's never sent
+   * again by itself.
+   */
+  private async withEffort(
+    req: ChatRequest,
+    run: () => Promise<ChatOutcome>
+  ): Promise<ChatOutcome> {
+    try {
+      const out = await run()
+      if (req.reasoningEffort) this.d.efforts.accepted(req.model, req.reasoningEffort)
+      return out
+    } catch (err) {
+      if (
+        err instanceof ProviderError &&
+        err.charged === 'no' &&
+        isEffortRefusal(err.info, req.reasoningEffort)
+      ) {
+        const effort = req.reasoningEffort!
+        this.d.efforts.record(req.model, effort)
+        const info = this.models().find((m) => m.ref.model === req.model)
+        const next = nearestEffort(effort, info?.chat?.efforts?.values ?? []) ?? 'default'
+        throw new ProviderError(
+          {
+            ...err.info,
+            title: 'Reasoning effort not accepted',
+            message: `${info?.label ?? req.model} doesn’t accept the reasoning effort “${effortLabel(effort)}” (OpenAI refused it; nothing was charged). The Chat picker now uses “${effortLabel(next)}” for this model, and the app remembers this for a week. Send again to use it.`,
+            retryable: false,
+            effortRefused: { model: req.model, effort, next }
+          },
+          'no'
+        )
       }
-    },
+      throw err
+    }
+  }
+
+  /** One chat request, with the image tool's 2.6 → 2.5 fallback. */
+  private async runOnce(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> {
+    if (!req.nativeImage) return runChat(this.d.client(), req, ctx)
+    const choice = this.d.fallback.choose(req.nativeImage.model)
+    const used = { ...req, nativeImage: { ...req.nativeImage, model: choice.use } }
+    if (choice.notice) ctx.emit({ type: 'notice', text: choice.notice })
+    try {
+      const out = await runChat(this.d.client(), used, ctx, { imageModelUsed: choice.use })
+      // The request went through with this model in the tool: it's allowed there.
+      if (choice.probing) this.d.fallback.record(req.nativeImage.model, 'ok')
+      return out
+    } catch (err) {
+      // A refusal before anything ran (HTTP 400): nothing was charged, so the
+      // same turn goes again once with 2.5, and the app remembers it.
+      if (
+        choice.probing &&
+        err instanceof ProviderError &&
+        err.charged === 'no' &&
+        !isEffortRefusal(err.info, req.reasoningEffort) &&
+        isToolModelRefusal(err.info)
+      ) {
+        this.d.fallback.record(req.nativeImage.model, 'rejected')
+        const next = this.d.fallback.choose(req.nativeImage.model)
+        if (next.use !== req.nativeImage.model) {
+          if (next.notice) ctx.emit({ type: 'notice', text: next.notice })
+          return runChat(
+            this.d.client(),
+            { ...req, nativeImage: { ...req.nativeImage, model: next.use } },
+            ctx,
+            { imageModelUsed: next.use }
+          )
+        }
+      }
+      throw err
+    }
+  }
+
+  readonly chat = {
+    run: (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> =>
+      this.withEffort(req, () => this.runOnce(req, ctx)),
     resume: (handle: JobHandle, req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       const imageModel =
         typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : undefined
@@ -140,6 +220,11 @@ export class OpenAIProvider implements Provider {
       )
     },
     cancel: (handle: JobHandle): Promise<void> => cancelChat(this.d.client(), handle)
+  }
+
+  /** Reasoning efforts refused per model (Settings → OpenAI account). */
+  effortStatus() {
+    return this.d.efforts.status()
   }
 
   readonly image = {

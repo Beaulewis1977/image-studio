@@ -26,7 +26,9 @@ function extrasFor(c: ImageCapabilities): OptionSpec[] {
       label: 'Complexity',
       help: 'How much the model plans the image (it overrides the reasoning effort for the image).',
       choices: c.complexity.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
-      default: c.complexity.includes('high') ? 'high' : c.complexity[c.complexity.length - 1]
+      default: c.complexity.includes('high') ? 'high' : c.complexity[c.complexity.length - 1],
+      // The chat image tool takes it only where the docs confirm the model has it (2.6).
+      ...(c.unconfirmed?.includes('complexity') ? { notInChatTool: true } : {})
     })
   out.push({
     id: 'moderation',
@@ -96,7 +98,9 @@ export function chatCaps(c: ChatCapabilities, toolImageModels: string[]): ChatCa
     efforts: {
       values: c.efforts,
       default: c.defaultEffort,
-      ...(c.effortsUnconfirmed ? { unconfirmed: true } : {})
+      source: c.effortsSource,
+      ...(c.effortsUnconfirmed ? { unconfirmed: true } : {}),
+      ...(c.defaultUnconfirmed ? { defaultUnconfirmed: true } : {})
     },
     ...(c.imageTool ? { nativeImageTool: { imageModels: toolImageModels } } : {})
   }

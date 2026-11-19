@@ -36,6 +36,7 @@ export const CAPABILITIES_SOURCES = [
   'https://developers.openai.com/api/docs/guides/image-generation',
   'https://developers.openai.com/api/docs/guides/tools-image-generation',
   'https://developers.openai.com/api/docs/guides/reasoning',
+  'https://developers.openai.com/api/docs/guides/latest-model',
   'https://developers.openai.com/api/docs/deprecations'
 ]
 
@@ -193,99 +194,156 @@ export interface ChatCapabilities {
   family: string
   label: string
   blurb: string
-  /** reasoning.effort values the model accepts. */
+  /** reasoning.effort values the model accepts (from its own model page). */
   efforts: ReasoningEffort[]
-  /** The documented default effort. */
+  /** The default effort (what the model uses when the request sets none). */
   defaultEffort: ReasoningEffort
+  /** Where the efforts and default come from (checked EFFORTS_CHECKED). */
+  effortsSource: string
   /** The model can call the image_generation tool in the Responses API. */
   imageTool: boolean
   shutdownDate?: string
   recommended?: boolean
   /**
-   * The effort list isn't spelled out per model in the docs: only what's
-   * documented as rejected is left out. The app learns from a 400 (Phase 2).
+   * The docs don't list this model's efforts: only what's documented as
+   * rejected is left out. If the API refuses one, the app remembers that for
+   * a week and offers the nearest allowed value (effort-memory.ts).
    */
   effortsUnconfirmed?: boolean
+  /** The docs don't say which effort is the default (the picker just says "Default"). */
+  defaultUnconfirmed?: boolean
 }
 
-// The reasoning guide: GPT-6.2 Astra and Sol reject `none`; values are
-// "model-dependent and can include none, minimal, low, medium, high, xhigh, max".
-const NO_NONE: ReasoningEffort[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-const COMMON: ReasoningEffort[] = ['low', 'medium', 'high']
+// Each model's efforts and default, from its own page in OpenAI's docs and the
+// reasoning guide, checked on EFFORTS_CHECKED:
+//   https://developers.openai.com/api/docs/models/<model id>
+//   https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort
+//   https://developers.openai.com/api/docs/guides/latest-model
+// The Responses reference lists every value the API knows: none, minimal,
+// low, medium, high, xhigh, max; which ones a model accepts is per model.
+export const EFFORTS_CHECKED = '2026-11-18'
+const page = (id: string): string => `https://developers.openai.com/api/docs/models/${id}`
+
+// "none, low, medium (default), high, xhigh, and max" (GPT-6 Luna / Sol, GPT-6.1 Terra, GPT-5.6).
+const NONE_TO_MAX: ReasoningEffort[] = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+// "low, medium (default), high, xhigh, and max" (GPT-6.1 Sol; GPT-6 Astra without a stated default).
+const LOW_TO_MAX: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+// "none, low, medium, high and xhigh" (GPT-5.5, 5.4, 5.4 mini, 5.2).
+const NONE_TO_XHIGH: ReasoningEffort[] = ['none', 'low', 'medium', 'high', 'xhigh']
+// Pro models: "medium, high and xhigh".
+const PRO: ReasoningEffort[] = ['medium', 'high', 'xhigh']
+// GPT-5: "minimal, low, medium, and high".
+const GPT5: ReasoningEffort[] = ['minimal', 'low', 'medium', 'high']
 
 export const CHAT_FAMILIES: ChatCapabilities[] = [
   {
     family: 'gpt-6.2-sol',
     label: 'GPT-6.2 Sol',
     blurb: 'Balanced, everyday work',
-    efforts: NO_NONE,
+    // The page says only that `none` is rejected; the model guidance says to
+    // use `low` instead of `none` or `minimal`, and to start with `medium`.
+    efforts: LOW_TO_MAX,
     defaultEffort: 'medium',
+    effortsSource: page('gpt-6.2-sol'),
     imageTool: true,
     recommended: true,
-    effortsUnconfirmed: true
+    effortsUnconfirmed: true,
+    defaultUnconfirmed: true
   },
   {
     family: 'gpt-6.2-astra',
     label: 'GPT-6.2 Astra',
     blurb: 'Most capable, hardest prompts',
-    efforts: NO_NONE,
+    // As GPT-6.2 Sol: only `none` is documented as rejected.
+    efforts: LOW_TO_MAX,
     defaultEffort: 'medium',
+    effortsSource: page('gpt-6.2-astra'),
     imageTool: true,
-    effortsUnconfirmed: true
+    effortsUnconfirmed: true,
+    defaultUnconfirmed: true
   },
   {
     family: 'gpt-6.1-terra',
     label: 'GPT-6.1 Terra',
     blurb: 'Fast and efficient',
-    efforts: COMMON,
+    efforts: NONE_TO_MAX,
     defaultEffort: 'medium',
-    imageTool: true,
-    effortsUnconfirmed: true
+    effortsSource: page('gpt-6.1-terra'),
+    imageTool: true
   },
   {
     family: 'gpt-6-luna',
     label: 'GPT-6 Luna',
     blurb: 'Lowest cost',
-    efforts: COMMON,
+    efforts: NONE_TO_MAX,
     defaultEffort: 'medium',
-    imageTool: true,
-    effortsUnconfirmed: true
+    effortsSource: page('gpt-6-luna'),
+    imageTool: true
   },
   {
     family: 'gpt-6.1-sol',
     label: 'GPT-6.1 Sol',
     blurb: 'Previous generation',
-    // Documented: no `none` or `minimal`, default `medium`.
-    efforts: ['low', 'medium', 'high'],
+    efforts: LOW_TO_MAX,
     defaultEffort: 'medium',
-    imageTool: true,
-    effortsUnconfirmed: true
+    effortsSource: page('gpt-6.1-sol'),
+    imageTool: true
   },
   {
     family: 'gpt-6-astra',
     label: 'GPT-6 Astra',
     blurb: 'Previous generation',
-    // Documented: `none` returns HTTP 400.
-    efforts: ['minimal', 'low', 'medium', 'high'],
+    // The page lists the values but not the default.
+    efforts: LOW_TO_MAX,
     defaultEffort: 'medium',
+    effortsSource: page('gpt-6-astra'),
     imageTool: true,
-    effortsUnconfirmed: true
+    defaultUnconfirmed: true
   },
   {
     family: 'gpt-6-sol',
     label: 'GPT-6 Sol',
     blurb: 'Previous generation',
-    efforts: COMMON,
+    efforts: NONE_TO_MAX,
     defaultEffort: 'medium',
-    imageTool: true,
-    effortsUnconfirmed: true
+    effortsSource: page('gpt-6-sol'),
+    imageTool: true
   },
   ...(
     [
       ['gpt-5.6-sol', 'GPT-5.6 Sol'],
       ['gpt-5.6-terra', 'GPT-5.6 Terra'],
-      ['gpt-5.6-luna', 'GPT-5.6 Luna'],
-      ['gpt-5.5', 'GPT-5.5'],
+      ['gpt-5.6-luna', 'GPT-5.6 Luna']
+    ] as const
+  ).map(([family, label]): ChatCapabilities => ({
+    family,
+    label,
+    blurb: 'Older model',
+    efforts: NONE_TO_MAX,
+    defaultEffort: 'medium',
+    effortsSource: page(family),
+    imageTool: true
+  })),
+  {
+    family: 'gpt-5.5',
+    label: 'GPT-5.5',
+    blurb: 'Older model',
+    efforts: NONE_TO_XHIGH,
+    defaultEffort: 'medium',
+    effortsSource: page('gpt-5.5'),
+    imageTool: true
+  },
+  {
+    family: 'gpt-5.5-pro',
+    label: 'GPT-5.5 Pro',
+    blurb: 'Slower, more precise answers (can take minutes)',
+    efforts: PRO,
+    defaultEffort: 'high',
+    effortsSource: page('gpt-5.5-pro'),
+    imageTool: true
+  },
+  ...(
+    [
       ['gpt-5.4', 'GPT-5.4'],
       ['gpt-5.4-mini', 'GPT-5.4 mini'],
       ['gpt-5.2', 'GPT-5.2']
@@ -294,32 +352,69 @@ export const CHAT_FAMILIES: ChatCapabilities[] = [
     family,
     label,
     blurb: 'Older model',
-    efforts: COMMON,
-    defaultEffort: 'medium',
-    imageTool: true,
-    effortsUnconfirmed: true
+    efforts: NONE_TO_XHIGH,
+    defaultEffort: 'none',
+    effortsSource: page(family),
+    imageTool: true
   })),
+  {
+    family: 'gpt-5.4-pro',
+    label: 'GPT-5.4 Pro',
+    blurb: 'Older Pro model (can take minutes)',
+    efforts: PRO,
+    defaultEffort: 'medium',
+    effortsSource: page('gpt-5.4-pro'),
+    imageTool: true
+  },
+  {
+    family: 'gpt-5.2-pro',
+    label: 'GPT-5.2 Pro',
+    blurb: 'Older Pro model (can take minutes)',
+    // The page lists the values but not the default.
+    efforts: PRO,
+    defaultEffort: 'medium',
+    effortsSource: page('gpt-5.2-pro'),
+    imageTool: true,
+    defaultUnconfirmed: true
+  },
   {
     family: 'gpt-5',
     label: 'GPT-5',
     blurb: 'Deprecated',
-    efforts: ['minimal', 'low', 'medium', 'high'],
+    // The page lists the values but not the default.
+    efforts: GPT5,
     defaultEffort: 'medium',
+    effortsSource: page('gpt-5'),
+    defaultUnconfirmed: true,
     // Not in the image tool guide's list of supported models (2026-11-18).
     imageTool: false,
-    shutdownDate: '2026-12-11',
-    effortsUnconfirmed: true
+    shutdownDate: '2026-12-11'
   },
   {
     family: 'gpt-5-mini',
     label: 'GPT-5 mini',
     blurb: 'Deprecated',
-    efforts: ['minimal', 'low', 'medium', 'high'],
+    // Its page doesn't list efforts: GPT-5's values are offered.
+    efforts: GPT5,
     defaultEffort: 'medium',
+    effortsSource: page('gpt-5-mini'),
+    effortsUnconfirmed: true,
+    defaultUnconfirmed: true,
     // Not in the image tool guide's list of supported models (2026-11-18).
     imageTool: false,
-    shutdownDate: '2026-12-11',
-    effortsUnconfirmed: true
+    shutdownDate: '2026-12-11'
+  },
+  {
+    family: 'gpt-5-pro',
+    label: 'GPT-5 Pro',
+    blurb: 'Deprecated Pro model (can take minutes)',
+    // "defaults to (and only supports) reasoning.effort: high".
+    efforts: ['high'],
+    defaultEffort: 'high',
+    effortsSource: page('gpt-5-pro'),
+    // Not in the image tool guide's list of supported models (2026-11-18).
+    imageTool: false,
+    shutdownDate: '2026-12-11'
   }
 ]
 
@@ -367,9 +462,11 @@ export function fallbackChatCapabilities(id: string): ChatCapabilities {
     family: familyOf(id),
     label: id,
     blurb: 'Newer model: only common efforts are offered',
-    efforts: COMMON,
+    efforts: ['low', 'medium', 'high'],
     defaultEffort: 'medium',
+    effortsSource: 'https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort',
     imageTool: true,
-    effortsUnconfirmed: true
+    effortsUnconfirmed: true,
+    defaultUnconfirmed: true
   }
 }

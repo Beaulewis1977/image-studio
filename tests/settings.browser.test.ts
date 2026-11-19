@@ -149,8 +149,10 @@ describe('Settings page', () => {
       const effort = page.getByRole('combobox', { name: 'Reasoning effort' })
       await effort.click()
       const sol = await page.getByRole('option').allTextContents()
+      // GPT-6.2 Sol: OpenAI rejects `none`.
       expect(sol).toContain('Max')
-      expect(sol).not.toContain('None')
+      expect(sol).toContain('Extra high')
+      expect(sol).not.toContain('None (instant)')
       await page.keyboard.press('Escape')
       await page.locator('[data-model-picker="chat"]').click()
       await page.locator('[data-model-option="openai:gpt-6.1-terra"]').click()
@@ -158,9 +160,11 @@ describe('Settings page', () => {
         .poll(async () => (await saved(page)).chat.model)
         .toEqual({ provider: 'openai', model: 'gpt-6.1-terra' })
       await effort.click()
+      // GPT-6.1 Terra: none … max, medium by default (its model page).
       const terra = await page.getByRole('option').allTextContents()
-      expect(terra).not.toContain('Max')
-      expect(terra).toContain('High')
+      expect(terra).toContain('None (instant)')
+      expect(terra).toContain('Max')
+      expect(terra).toContain('Default (Medium)')
     } finally {
       await closePage(page)
     }
