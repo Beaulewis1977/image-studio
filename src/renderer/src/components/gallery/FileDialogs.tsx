@@ -1,18 +1,20 @@
-// The gallery's file dialogs (Phase 4): Locate… for a missing image, and
-// Import from library folder. Both say what will happen before anything does:
+// The gallery's file dialogs (Phase 4): Locate… for a missing image, Import
+// from library folder, and Rename (from a chat's image card). Both say what will happen before anything does:
 // Locate… shows what the chosen file is next to what was recorded (and that a
 // file outside the library is copied in, yours only read); Import lists the
 // files it found and adds only the ones you leave ticked, where they are.
 
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { FolderInput, Loader2, TriangleAlert } from 'lucide-react'
+import { FolderInput, Loader2, Pencil, TriangleAlert } from 'lucide-react'
 import type { ImportScan, LocateCheck, LocateResult } from '@shared/gallery'
 import { formatBytes, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
+import { renameImage } from '@/lib/gallery'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 
 /** Locate… : pick a file (the native dialog), see what it is, then use it. */
 export function LocateDialog({
@@ -282,6 +284,76 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             data-import-run
           >
             Add {plural(chosen.size, 'image')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * Rename an image from a chat's image card: the gallery's rename (the file in
+ * the library folder gets the new name too, never over another file). If it
+ * can't (e.g. the file is open in another app), the message says why and the
+ * dialog stays open with your name in it, to try again.
+ */
+export function RenameImageDialog({
+  id,
+  name,
+  onClose
+}: {
+  id: string
+  name: string
+  /** `renamed`: the name changed (the card re-reads the image). */
+  onClose: (renamed: boolean) => void
+}) {
+  const [draft, setDraft] = useState(name)
+  const [busy, setBusy] = useState(false)
+  const save = async (): Promise<void> => {
+    const to = draft.trim()
+    if (!to || to === name) return onClose(false)
+    setBusy(true)
+    const ok = await renameImage(id, to)
+    setBusy(false)
+    if (ok) onClose(true)
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose(false)}>
+      <DialogContent className="max-w-md" data-rename-image-dialog>
+        <DialogHeader
+          icon={<Pencil className="size-4" />}
+          title="Rename image"
+          description="Its file in your library folder gets the new name too. Another file is never replaced: a taken name gets a number."
+        />
+        <form
+          className="mx-5 my-3"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void save()
+          }}
+        >
+          <Input
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onFocus={(e) => e.currentTarget.select()}
+            aria-label="Image name"
+            maxLength={200}
+            data-rename-input
+          />
+        </form>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onClose(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || !draft.trim()}
+            onClick={() => void save()}
+            data-rename-save
+          >
+            {busy && <Loader2 className="animate-spin" />}
+            Rename
           </Button>
         </DialogFooter>
       </DialogContent>

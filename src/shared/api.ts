@@ -134,6 +134,9 @@ export interface StudioApi {
   setFavorite(ref: ModelRef, on: boolean): Promise<AppSettings>
 
   listProjects(): Promise<Project[]>
+  renameProject(id: string, name: string): Promise<Project>
+  pinProject(id: string, pinned: boolean): Promise<Project>
+  archiveProject(id: string, archived: boolean): Promise<Project>
   listSessions(): Promise<Session[]>
   /** Which sessions are working, waiting for you, or just finished. */
   sessionActivity(): Promise<Record<string, SessionActivity>>

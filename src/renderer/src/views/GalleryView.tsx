@@ -1,11 +1,12 @@
 // The gallery (Phase 4): every image, searchable and filterable, in a
 // virtualized grid. The header has the search (Ctrl+F), the sort, the view
 // and the size slider; the chips under it filter; the grid takes the
-// keyboard (see components/gallery/Grid.tsx). Results come from the main
-// process's index (no file is opened to search or filter).
+// keyboard (see components/gallery/Grid.tsx), and right-clicking a tile
+// opens its menu (Details, Open full size, Rename, Export, Trash). Results
+// come from the main process's index (no file is opened to search or filter).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, MouseEvent } from 'react'
 import { toast } from 'sonner'
 import {
   Download,
@@ -15,10 +16,14 @@ import {
   LayoutGrid,
   Library,
   List,
+  Maximize2,
   MoreHorizontal,
+  PanelRight,
+  PencilLine,
   Search,
   SearchX,
   Square,
+  Trash2,
   X
 } from 'lucide-react'
 import { GALLERY_SIZE, type GallerySettings, type GallerySort } from '@shared/gallery'
@@ -38,6 +43,7 @@ import { ImportDialog, LocateDialog } from '@/components/gallery/FileDialogs'
 import { ExportDialog } from '@/components/gallery/ExportDialog'
 import { CompareDialog } from '@/components/gallery/Compare'
 import { BulkBar } from '@/components/gallery/BulkBar'
+import { ContextActions, type MenuAction } from '@/components/ActionMenu'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -213,6 +219,71 @@ export function GalleryView() {
       return true
     }
     return false
+  }
+
+  // The right-click menu: on a tile that isn't selected, it selects just that one first.
+  const [menuId, setMenuId] = useState<string | null>(null)
+  const onTileMenu = (e: MouseEvent): void => {
+    const el = (e.target as Element).closest<HTMLElement>('[data-gallery-id]')
+    // The menu key (or Shift+F10) on the grid: the focused tile. A right-click
+    // on the grid's empty space: no menu.
+    const fromKeyboard = e.button !== 2 && (e.target as Element).matches('[data-gallery-grid]')
+    const id = el?.dataset.galleryId ?? (fromKeyboard ? g.focusId : null)
+    if (!id) {
+      e.preventDefault()
+      return
+    }
+    setMenuId(id)
+    const s = useGallery.getState()
+    s.set({
+      focusId: id,
+      ...(s.selection.selected.has(id)
+        ? {}
+        : { selection: { selected: new Set([id]), anchor: id } })
+    })
+  }
+  const menuActions = (id: string | null): MenuAction[] => {
+    if (!id) return []
+    const list = targets(id)
+    const many = list.length > 1 ? ` ${images(list.length)}` : ''
+    return [
+      {
+        key: 'details',
+        label: 'Show details',
+        icon: <PanelRight />,
+        shortcut: 'Enter',
+        onSelect: () => g.set({ focusId: id, panel: true })
+      },
+      {
+        key: 'open',
+        label: 'Open full size',
+        icon: <Maximize2 />,
+        onSelect: () => g.set({ focusId: id, viewerId: id })
+      },
+      {
+        key: 'rename',
+        label: 'Rename…',
+        icon: <PencilLine />,
+        shortcut: 'F2',
+        keepFocus: true,
+        onSelect: () => g.set({ focusId: id, panel: true, renamingId: id })
+      },
+      {
+        key: 'export',
+        label: `Export${many}…`,
+        icon: <Download />,
+        shortcut: 'E',
+        separator: true,
+        onSelect: () => g.set({ exportIds: list })
+      },
+      {
+        key: 'trash',
+        label: `Move${many} to Trash`,
+        icon: <Trash2 />,
+        shortcut: 'Delete',
+        onSelect: () => void trashImages(list)
+      }
+    ]
   }
 
   const result = g.result
@@ -396,19 +467,23 @@ export function GalleryView() {
             </EmptyState>
           )
         ) : (
-          <Grid
-            cards={cards}
-            view={g.view}
-            size={g.size}
-            selection={g.selection}
-            focusId={g.focusId}
-            onFocus={(focusId) => g.set({ focusId })}
-            onSelection={(selection) => g.set({ selection })}
-            onEnter={(id) => g.set({ focusId: id, panel: true })}
-            onOpen={(id) => g.set({ focusId: id, viewerId: id })}
-            onKey={onKey}
-            label={`Images: ${announce}`}
-          />
+          <ContextActions actions={menuActions(menuId)} data-tile-menu={menuId ?? undefined}>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col" onContextMenu={onTileMenu}>
+              <Grid
+                cards={cards}
+                view={g.view}
+                size={g.size}
+                selection={g.selection}
+                focusId={g.focusId}
+                onFocus={(focusId) => g.set({ focusId })}
+                onSelection={(selection) => g.set({ selection })}
+                onEnter={(id) => g.set({ focusId: id, panel: true })}
+                onOpen={(id) => g.set({ focusId: id, viewerId: id })}
+                onKey={onKey}
+                label={`Images: ${announce}`}
+              />
+            </div>
+          </ContextActions>
         )}
         {g.panel && g.focusId && (
           <DetailPanel

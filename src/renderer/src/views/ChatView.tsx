@@ -1,84 +1,113 @@
-// A chat: the header (title with inline rename, project, cost so far, the ⋯
-// menu), the messages (a virtualized list, measured, that follows new text
-// while you're at the bottom), and the composer with its queue. Several
-// chats can work at once; this one shows whatever it's doing.
+// A chat: the header (the title, renamed inline: click it, or Rename in the
+// ⋯ menu; the project, the cost so far), the messages (a virtualized list,
+// measured, that follows new text while you're at the bottom), and the
+// composer with its queue. Several chats can work at once; this one shows
+// whatever it's doing.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { toast } from 'sonner'
-import {
-  Archive,
-  ArchiveRestore,
-  Copy,
-  MessageSquare,
-  MoreHorizontal,
-  Pin,
-  PinOff,
-  Trash2
-} from 'lucide-react'
+import { MessageSquare, MoreHorizontal, Pencil } from 'lucide-react'
 import type { Draft } from '@shared/chat'
 import { api, errorMessage } from '@/lib/api'
 import { loadChat, queueOf, shownMessages, useChats } from '@/lib/chat'
 import { usd } from '@/lib/cost'
-import { openSession, reloadLists, useApp } from '@/lib/store'
+import { renameSession, sessionActions } from '@/lib/row-actions'
+import { useApp } from '@/lib/store'
+import { DropdownActions } from '@/components/ActionMenu'
 import { ProjectDot } from '@/components/brand'
 import { Composer } from '@/components/chat/Composer'
 import { MessageView } from '@/components/chat/MessageView'
 import { QueueList } from '@/components/chat/QueueList'
 import { EmptyState } from '@/components/EmptyState'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
+import { Tooltip } from '@/components/ui/tooltip'
 
-const run = (p: Promise<unknown>, done?: string): void => {
-  p.then(
-    () => {
-      if (done) toast.success(done)
-      void reloadLists()
-    },
-    (e: unknown) => toast.error('Didn’t work', { description: errorMessage(e) })
+/** The chat's name: click it (or Rename in the ⋯ menu) to rename it here. */
+function Title({
+  id,
+  title,
+  editing,
+  setEditing
+}: {
+  id: string
+  title: string
+  editing: boolean
+  setEditing: (on: boolean) => void
+}) {
+  /** `refocus`: Enter or Escape (the focus goes back to the title). */
+  const finish = (to: string | null, refocus: boolean): void => {
+    setEditing(false)
+    if (to !== null) renameSession(id, title, to)
+    if (refocus)
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('[data-chat-title]')?.focus({ preventScroll: true })
+      )
+  }
+  return editing ? (
+    <TitleField initial={title} onDone={finish} />
+  ) : (
+    <Tooltip content="Rename">
+      <button
+        type="button"
+        onClick={() => setEditing(true)}
+        className="group flex min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-[14px] font-semibold hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
+        data-chat-title
+      >
+        <span className="truncate">{title}</span>
+        <Pencil
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+          data-rename-hint
+        />
+      </button>
+    </Tooltip>
   )
 }
 
-function Title({ id, title }: { id: string; title: string }) {
-  const [editing, setEditing] = useState(false)
-  const [text, setText] = useState(title)
-  const save = (): void => {
-    setEditing(false)
-    if (text.trim() && text.trim() !== title) run(api.renameSession(id, text.trim()))
-    else setText(title)
+/** The title's name field (new each time: it starts from the current name). */
+function TitleField({
+  initial,
+  onDone
+}: {
+  initial: string
+  /** `to` null: cancelled. */
+  onDone: (to: string | null, refocus: boolean) => void
+}) {
+  const [text, setText] = useState(initial)
+  const ref = useRef<HTMLInputElement>(null)
+  const done = useRef(false)
+  useEffect(() => {
+    ref.current?.focus()
+    ref.current?.select()
+  }, [])
+  const finish = (save: boolean, refocus: boolean): void => {
+    if (done.current) return
+    done.current = true
+    onDone(save ? text : null, refocus)
   }
-  return editing ? (
+  return (
     <input
+      ref={ref}
       value={text}
-      autoFocus
       onChange={(e) => setText(e.target.value)}
-      onBlur={save}
+      onBlur={() => finish(true, false)}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') save()
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          finish(true, true)
+        }
         if (e.key === 'Escape') {
-          setText(title)
-          setEditing(false)
+          e.preventDefault()
+          e.stopPropagation()
+          finish(false, true)
         }
       }}
       aria-label="Chat name"
-      className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-[14px] font-semibold outline-none focus:ring-2 focus:ring-ring/50"
+      maxLength={120}
+      className="h-7 w-[min(480px,50vw)] min-w-0 rounded-md border border-border bg-background px-2 text-[14px] font-semibold outline-none focus:ring-2 focus:ring-ring/50"
+      data-chat-title-input
     />
-  ) : (
-    <button
-      type="button"
-      onClick={() => setEditing(true)}
-      title="Rename"
-      className="min-w-0 truncate rounded-md px-1 text-left text-[14px] font-semibold hover:bg-hover"
-      data-chat-title
-    >
-      {title}
-    </button>
   )
 }
 
@@ -89,6 +118,7 @@ export function ChatView() {
   const chat = useChats((s) => (id ? s.chats[id] : undefined))
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
+  const [renaming, setRenaming] = useState(false)
 
   useEffect(() => {
     if (id && session)
@@ -160,7 +190,13 @@ export function ChatView() {
     <main aria-label="Chat" className="flex h-full flex-col bg-background" data-chat={id}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
         <h1 className="flex min-w-0">
-          <Title key={session.title} id={id} title={session.title} />
+          <Title
+            key={id}
+            id={id}
+            title={session.title}
+            editing={renaming}
+            setEditing={setRenaming}
+          />
         </h1>
         {project ? (
           <span className="flex shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-2xs text-muted-foreground">
@@ -181,53 +217,15 @@ export function ChatView() {
           {usd(session.costUsd ?? 0)}
           {session.costUnknown ? ' + unknown' : ''}
         </span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+        <DropdownActions
+          actions={sessionActions(session, () => setRenaming(true), false)}
+          data-chat-menu
+          trigger={
             <Button size="icon-sm" variant="ghost" aria-label="Chat actions">
               <MoreHorizontal />
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => run(api.pinSession(id, !session.pinned))}>
-              {session.pinned ? <PinOff /> : <Pin />} {session.pinned ? 'Unpin' : 'Pin'}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => run(api.archiveSession(id, !session.archived))}>
-              {session.archived ? <ArchiveRestore /> : <Archive />}{' '}
-              {session.archived ? 'Unarchive' : 'Archive'}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() =>
-                api.branchSession(id, null).then(
-                  (s) => {
-                    void reloadLists()
-                    openSession(s.id)
-                  },
-                  (e: unknown) =>
-                    toast.error('Couldn’t duplicate', { description: errorMessage(e) })
-                )
-              }
-            >
-              <Copy /> Duplicate
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() =>
-                api.trashSession(id).then(
-                  () => {
-                    toast.success('Moved to the Trash', {
-                      description: 'You can restore it from the Trash.'
-                    })
-                    void reloadLists()
-                    useApp.getState().set({ view: 'home', sessionId: null })
-                  },
-                  (e: unknown) => toast.error('Couldn’t move it', { description: errorMessage(e) })
-                )
-              }
-            >
-              <Trash2 /> Move to Trash
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          }
+        />
       </header>
 
       <div

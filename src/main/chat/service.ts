@@ -29,7 +29,7 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
-import { assetSource, type AssetTool, type Session } from '@shared/entities'
+import { assetSource, type AssetTool, type Project, type Session } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
 import { gate } from '@shared/gate'
@@ -379,6 +379,35 @@ export class ChatService {
     const s = { ...this.session(sid), projectId }
     this.saveSession(s)
     return s
+  }
+
+  // ─── Projects (rename, pin, archive; the rest arrives in Phase 5) ───
+
+  private project(pid: string): Project {
+    const p = this.d.db.projects.get(pid)
+    if (!p) throw new Error('That project no longer exists.')
+    return p
+  }
+
+  private saveProject(p: Project): Project {
+    const next = { ...p, updatedAt: this.now() }
+    this.d.db.projects.put(next)
+    this.emitSessions()
+    return next
+  }
+
+  renameProject(pid: string, name: string): Project {
+    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 120)
+    if (!clean) throw new Error('A project needs a name.')
+    return this.saveProject({ ...this.project(pid), name: clean })
+  }
+
+  setProjectPinned(pid: string, pinned: boolean): Project {
+    return this.saveProject({ ...this.project(pid), pinned })
+  }
+
+  setProjectArchived(pid: string, archived: boolean): Project {
+    return this.saveProject({ ...this.project(pid), archived })
   }
 
   /** The session's own choices (over the global defaults). */

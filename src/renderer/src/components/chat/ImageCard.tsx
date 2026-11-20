@@ -3,8 +3,9 @@
 // versions), edit it (into the composer), mask edit and mark up (the editor),
 // variations, regenerate and remove background (each shows its estimate
 // first), use it as a reference, show its lineage, copy the image or the
-// prompt, the revised prompt, open in folder, save a copy. Drag it onto the
-// composer to use it as a reference. Transparent pixels show on a checkerboard.
+// prompt, the revised prompt, rename (the file too), open in folder, save a
+// copy. Drag it onto the composer to use it as a reference. Transparent
+// pixels show on a checkerboard.
 
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
@@ -26,6 +27,7 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   Pencil,
+  PencilLine,
   RefreshCw,
   RotateCcw,
   Trash2
@@ -50,6 +52,7 @@ import type { ImageAction } from '@shared/chat'
 import { ImageActionDialog } from '../edit/ImageActionDialog'
 import { LineageDialog } from '../edit/LineageTree'
 import { AddToCollectionDialog } from '../gallery/Labels'
+import { RenameImageDialog } from '../gallery/FileDialogs'
 import { revealImage } from '@/lib/gallery'
 import { useApp } from '@/lib/store'
 import { Viewer } from '../edit/Viewer'
@@ -103,6 +106,7 @@ export function ImageCard({
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
   const [lineage, setLineage] = useState(false)
   const [collect, setCollect] = useState(false)
+  const [renaming, setRenaming] = useState(false)
   /** The image's record isn't there (moved to the Trash from the gallery). */
   const [gone, setGone] = useState(false)
   const [reload, setReload] = useState(0)
@@ -272,6 +276,9 @@ export function ImageCard({
             <DropdownMenuItem onSelect={() => setCollect(true)}>
               <Library /> Add to collection…
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setRenaming(true)} disabled={!asset}>
+              <PencilLine /> Rename…
+            </DropdownMenuItem>
             {prompt && (
               <DropdownMenuItem onSelect={() => run(api.copyText(prompt), 'Prompt copied')}>
                 <MessageSquareQuote /> Copy prompt
@@ -354,6 +361,16 @@ export function ImageCard({
       )}
       {lineage && (
         <LineageDialog assetId={item.assetId} open onOpenChange={(o) => !o && setLineage(false)} />
+      )}
+      {renaming && asset && (
+        <RenameImageDialog
+          id={asset.id}
+          name={asset.name}
+          onClose={(renamed) => {
+            setRenaming(false)
+            if (renamed) setReload((n) => n + 1)
+          }}
+        />
       )}
       {collect && (
         <AddToCollectionDialog

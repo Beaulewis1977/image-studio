@@ -594,8 +594,27 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       state.settings = { ...state.settings, pickers: { ...state.settings.pickers, favorites } }
       return state.settings
     },
-    listProjects: async () => projects,
-    listSessions: async () => sessions,
+    // Copies, as over IPC (the window sees each change as a new list).
+    listProjects: async () => projects.map((p) => ({ ...p })),
+    renameProject: async (id, name) => {
+      log('renameProject', id, name)
+      const p = projects.find((x) => x.id === id)!
+      p.name = name
+      return p
+    },
+    pinProject: async (id, pinned) => {
+      log('pinProject', id, pinned)
+      const p = projects.find((x) => x.id === id)!
+      p.pinned = pinned
+      return p
+    },
+    archiveProject: async (id, archived) => {
+      log('archiveProject', id, archived)
+      const p = projects.find((x) => x.id === id)!
+      p.archived = archived
+      return p
+    },
+    listSessions: async () => sessions.map((s) => ({ ...s })),
     sessionActivity: async () => ({ ...activity }),
     createSession: async (projectId) => {
       log('createSession', projectId)

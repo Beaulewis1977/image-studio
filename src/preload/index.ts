@@ -40,6 +40,9 @@ const api: StudioApi = {
   setFavorite: (ref, on) => invoke('pickers:favorite', ref, on),
 
   listProjects: () => invoke('db:projects'),
+  renameProject: (id, name) => invoke('projects:rename', id, name),
+  pinProject: (id, pinned) => invoke('projects:pin', id, pinned),
+  archiveProject: (id, archived) => invoke('projects:archive', id, archived),
   listSessions: () => invoke('db:sessions'),
   sessionActivity: () => invoke('sessions:activity'),
 
