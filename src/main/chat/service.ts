@@ -29,7 +29,7 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
-import { assetSource, type Session } from '@shared/entities'
+import { assetSource, type AssetTool, type Session } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
 import { gate } from '@shared/gate'
@@ -2152,6 +2152,7 @@ export class ChatService {
       /** Made with the app's own tool because the daily cap is on (said on the image card). */
       capTool?: boolean
       lineage?: Lineage
+      tool?: AssetTool
     }
   ): Promise<{ ids: string[]; failed: number }> {
     const s = this.session(sid)
@@ -2203,7 +2204,8 @@ export class ChatService {
           chatRef: meta.chatRef,
           options: meta.options ? { ...meta.options } : undefined,
           parentId: meta.parentId ?? null,
-          ...(meta.lineage ? { lineage: meta.lineage } : {})
+          ...(meta.lineage ? { lineage: meta.lineage } : {}),
+          ...(meta.tool ? { tool: meta.tool } : {})
         })
         ids.push(asset.id)
         this.patchItem(sid, rt, asstId, key, (it) => ({

@@ -3,8 +3,9 @@
 // `--fixtures --fake-providers`) and the chat runner. Window setup adapted
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, nativeTheme, safeStorage, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, safeStorage, session, shell } from 'electron'
 import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
@@ -44,7 +45,20 @@ import { defaultLibraryDir, ensureLibrary } from './services/library'
 import { SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
-import { FIXTURES_KEY, fixturesKeyBox, fixturesLayout, prepareFixtures } from './fixtures'
+import { registerGalleryIpc } from './gallery/ipc'
+import { GalleryService } from './gallery/service'
+import { FileOps, IMAGE_EXTS, removeAppCopies } from './gallery/files'
+import type { Asset } from '@shared/entities'
+import { ThumbnailService } from './gallery/thumbs'
+import { ThumbWorker } from './gallery/thumb-worker'
+import {
+  FIXTURES_KEY,
+  fixturesKeyBox,
+  fixturesLayout,
+  isPackagedRoot,
+  prepareFixtures
+} from './fixtures'
+import { fixtureImageCount } from './fixtures/perf'
 import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
 
 // Windows looks for a program in the current folder before PATH; this
@@ -61,8 +75,16 @@ const FAKE_PROVIDERS =
 const appRoot = app.getAppPath()
 // In the packaged app (read-only app.asar), fixtures get a folder of their own
 // next to the real data folder, never inside it.
+// `--fixture-images=N`: a big fake library for measuring, in its own folder (.fixtures-perf).
+const FIXTURE_IMAGES = FIXTURES ? fixtureImageCount(process.argv, process.env) : 0
 const layout = FIXTURES
-  ? fixturesLayout(appRoot, process.env, join(app.getPath('appData'), 'ImageStudio-Fixtures'))
+  ? fixturesLayout(
+      appRoot,
+      FIXTURE_IMAGES && !process.env.STUDIO_FIXTURES_DIR && !isPackagedRoot(appRoot)
+        ? { ...process.env, STUDIO_FIXTURES_DIR: join(appRoot, '.fixtures-perf') }
+        : process.env,
+      join(app.getPath('appData'), 'ImageStudio-Fixtures')
+    )
   : undefined
 
 // All of the app's own data (including Chromium's cache) lives in
@@ -161,7 +183,10 @@ async function main(): Promise<void> {
   let fake: FakeOpenAI | undefined
   let fakeco: { close(): Promise<void> } | undefined
   if (layout) {
-    await prepareFixtures(layout, { empty: process.env.STUDIO_FIXTURES_EMPTY === '1' })
+    await prepareFixtures(layout, {
+      empty: process.env.STUDIO_FIXTURES_EMPTY === '1',
+      images: FIXTURE_IMAGES
+    })
     fake = await startFakeOpenAI()
     apiBase = checkApiBase(fake.base, true)
     setOutgoingFilter(
@@ -262,24 +287,77 @@ async function main(): Promise<void> {
     inputMemory,
     uploads
   })
+  const gallery = new GalleryService({ db })
+  const fileOps = new FileOps({
+    dataDir,
+    libraryDir,
+    db,
+    // (The Trash is made below; this is only called when you rename.)
+    trashedPaths: () =>
+      trash
+        .list()
+        .flatMap((i) => i.entries.filter((e) => e.kind === 'image'))
+        .map((e) => (e.record as Asset).path)
+  })
+  // Thumbnails: made by a hidden, sandboxed worker window, cached in thumbs\.
+  const thumbWorker = new ThumbWorker(join(__dirname, '../preload'))
+  const thumbs = new ThumbnailService({
+    dataDir,
+    fileOf: (id) => images.fileOf(id),
+    asset: (id) => db.assets.get(id),
+    assets: () => db.assets.list(),
+    render: thumbWorker.render,
+    readFile: async (p) => new Uint8Array(await readFile(p)),
+    onFileState: (id, s) => gallery.setFileState(id, s)
+  })
   const trash = new TrashService({
     path: join(dataDir, 'trash.json'),
     roots,
     db,
     libraryDir,
-    // After a permanent delete you confirmed: a deleted chat's messages file goes too.
+    // After a permanent delete you confirmed: a deleted chat's messages file goes
+    // too, and for images the app's own data (its copy of an upload or a waiting
+    // image, and its thumbnails); a deleted collection leaves its images.
     onDeleted: async (entries) => {
       for (const e of entries) if (e.kind === 'session') await chat.forgetSession(e.record.id)
+      const images = entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)
+      if (images.length) {
+        const used = new Set(db.assets.list().map((a) => a.path.toLowerCase()))
+        for (const i of trash.list())
+          for (const e of i.entries)
+            if (e.kind === 'image') used.add((e.record as Asset).path.toLowerCase())
+        await removeAppCopies(
+          dataDir,
+          images.map((a) => a.path),
+          (p) => used.has(p.toLowerCase())
+        )
+        for (const a of images) await thumbs.forget(a.id)
+      }
+      const gone = new Set(entries.filter((e) => e.kind === 'collection').map((e) => e.record.id))
+      if (gone.size)
+        db.assets.putMany(
+          db.assets
+            .list()
+            .filter((a) => a.collectionIds?.some((c) => gone.has(c)))
+            .map((a) => ({ ...a, collectionIds: a.collectionIds!.filter((c) => !gone.has(c)) }))
+        )
     }
   })
   await trash.load()
+  // Renames the app stopped in the middle of: the record and the file are put in step.
+  await fileOps
+    .recoverRenames()
+    .catch((err: unknown) => log.warn(`Recovering renames: ${(err as Error).message}`))
   await ensureLibrary(libraryDir())
   // Older images learn which library folder they're in (before you can choose another).
   await images.rememberLibraryRoots().catch(() => undefined)
   // Only when you turned on automatic emptying (off by default).
   if (settings.value.data.trashRetentionDays > 0)
     await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
-  handleAssetProtocol((id) => images.fileOf(id))
+  handleAssetProtocol(
+    (id) => images.fileOf(id),
+    (id, size) => thumbs.get(id, size)
+  )
 
   const info = (): AppInfo => ({
     version: app.getVersion(),
@@ -365,11 +443,44 @@ async function main(): Promise<void> {
     applyTheme
   })
 
+  registerGalleryIpc({
+    gallery,
+    thumbs,
+    files: fileOps,
+    trash,
+    libraryDir,
+    exportDeps: { db, fileOf: (id) => images.fileOf(id) },
+    pickExportFolder: async () => {
+      // Fixtures mode never picks a real folder: its exports go next to its sample data.
+      if (layout) return join(layout.root, 'exports')
+      const opts = {
+        title: 'Export to folder',
+        defaultPath: app.getPath('pictures'),
+        properties: ['openDirectory', 'createDirectory'] as ('openDirectory' | 'createDirectory')[]
+      }
+      const w = mainWindow
+      const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    },
+    pickImage: async (title, defaultPath) => {
+      const opts = {
+        title,
+        defaultPath,
+        properties: ['openFile'] as 'openFile'[],
+        filters: [{ name: 'Images', extensions: IMAGE_EXTS }]
+      }
+      const w = mainWindow
+      const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    }
+  })
+
   const send = (channel: string, value: unknown): void => {
     const w = mainWindow
     if (!w || w.isDestroyed()) return
     w.webContents.send(channel, toRenderer(value))
   }
+  gallery.onChange(() => send('gallery:changed', null))
   // The window hears whenever the models state changes, so its controls never stay "busy".
   registry.onChange(() =>
     send('models:changed', { models: modelsState(registry), connection: models.lastConnection() })
@@ -396,6 +507,7 @@ async function main(): Promise<void> {
     void (async () => {
       await chat.close().catch(() => undefined)
       images.stop()
+      thumbWorker.close()
       await Promise.all([
         settings.flush(),
         secrets.flush(),
@@ -442,6 +554,8 @@ async function main(): Promise<void> {
       }
     })
     mainWindow = win
+    // The hidden thumbnail window mustn't keep the app running once this one closes.
+    win.on('closed', () => thumbWorker.close())
     if (bounds?.maximized) win.maximize()
     win.once('ready-to-show', () => win.show())
     lockNavigation(win)

@@ -149,6 +149,22 @@ const failures = []
 
       await go(win, 'trash')
       await shot(win, `trash${suffix}`)
+
+      // The gallery (Phase 4): the grid, then an image's details.
+      await go(win, 'gallery')
+      await win.waitForFunction(() => {
+        const imgs = [...document.querySelectorAll('[data-gallery-grid] img')]
+        return imgs.length > 0 && imgs.every((i) => i.complete)
+      })
+      await win.locator('[data-gallery-grid] [role="gridcell"]').nth(1).click()
+      await win.keyboard.press('Escape')
+      await shot(win, `gallery${suffix}`)
+      await win.locator('[data-gallery-grid] [role="gridcell"]').nth(1).click()
+      await win.keyboard.press('Enter')
+      await win.locator('[data-detail-panel]').waitFor()
+      await win.waitForTimeout(700)
+      await shot(win, `gallery-details${suffix}`)
+      await win.keyboard.press('Escape')
     }
 
     await setTheme(win, 'dark')

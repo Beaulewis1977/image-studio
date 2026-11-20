@@ -22,6 +22,8 @@ import {
 } from '../../src/shared/types'
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
+import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
+import { lineageTree } from '../../src/main/edits/lineage'
 
 /** The fake second provider's models (as tools/fake-provider-b/provider.ts describes them). */
 const FAKECO: ModelInfo[] = [
@@ -119,6 +121,8 @@ export interface StubState {
   failSettings: boolean
   /** What the next "Attach images" dialog picks (file names; see stubAttach). */
   nextAttach: string[]
+  /** The gallery's images, collections and file states (see stub-gallery.ts). */
+  gallery: GalleryStubState
 }
 
 const NOW = Date.now()
@@ -194,6 +198,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const state: StubState = {
     calls: [],
     nextAttach: [],
+    gallery: {
+      ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
+      ...(opts.renameBusy ? { renameBusy: true } : {})
+    },
     settings: { ...structuredClone(DEFAULT_SETTINGS), onboarded: opts.onboarded ?? !opts.noKey },
     keys: {
       encryptionAvailable: true,
@@ -485,7 +493,23 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   }
 
+  const galleryApi = stubGalleryApi(
+    state.gallery,
+    () => projects,
+    () => sessions,
+    log,
+    {
+      add: (item) => {
+        state.trash = [item, ...state.trash]
+      },
+      list: () => state.trash,
+      set: (items) => {
+        state.trash = items
+      }
+    }
+  )
   const api: StudioApi = {
+    ...galleryApi,
     getInfo: async () => ({
       version: '0.1.0',
       fixtures: true,
@@ -763,7 +787,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
     getAsset: async (id) => {
-      const a = stubAssets.get(id)
+      const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
       // Generated images in the tests' chats: gen-1 → gen-2 (an edit).
       if (!/^gen-\d+$/.test(id)) return null
@@ -842,6 +866,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return new Uint8Array(await blob.arrayBuffer())
     },
     lineage: async (id) => {
+      if (state.gallery.images.some((x) => x.id === id))
+        return lineageTree(state.gallery.images, id)
       if (!/^gen-[12]$/.test(id)) return null
       const t = Date.now()
       return {
@@ -881,10 +907,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     showImageInFolder: async (id) => log('showImageInFolder', id),
     saveImageCopy: async () => null,
     listTrash: async () => state.trash,
-    restoreFromTrash: async (ids) => {
-      log('restoreFromTrash', ids)
-      state.trash = state.trash.filter((t) => !ids.includes(t.id))
-      return { restored: ids.length, renamed: [], unavailable: [] }
+    restoreFromTrash: async (ids, only) => {
+      log('restoreFromTrash', ids, ...(only ? [only] : []))
+      return galleryApi.restoreItems(ids, only)
     },
     prepareDelete: async (ids) => {
       log('prepareDelete', ids)

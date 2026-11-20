@@ -1,26 +1,14 @@
-// Screens whose content arrives in later phases: the gallery (Phase 4), a
-// chat's messages (Phase 2) and a project's settings (Phase 5). They already
+// Screens whose content arrives in later phases: a chat's messages (Phase 2)
+// and a project's settings (Phase 5). They already
 // show what the app knows, so navigation, Back / Forward and the palette work.
 
 import { useMemo } from 'react'
-import { Archive, FolderKanban, Images, MessageSquare } from 'lucide-react'
+import { Archive, FolderKanban, MessageSquare } from 'lucide-react'
 import { formatRelative, formatUsd, plural } from '@shared/format'
 import { openSession, useApp } from '@/lib/store'
 import { ProjectDot } from '@/components/brand'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState, ScreenHeader } from '@/components/EmptyState'
-
-export function GalleryView() {
-  return (
-    <main aria-label="Gallery" className="flex h-full flex-col bg-background">
-      <ScreenHeader title="Gallery" subtitle="Every image you make, browsable and reusable." />
-      <EmptyState icon={<Images />} title="Your images will appear here">
-        The gallery (grid, filters, search, collections, compare) arrives in Phase 4. Images are
-        saved to your library folder as they’re made.
-      </EmptyState>
-    </main>
-  )
-}
 
 export function SessionView() {
   const id = useApp((s) => s.sessionId)

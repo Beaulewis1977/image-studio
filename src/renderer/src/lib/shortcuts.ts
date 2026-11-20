@@ -31,6 +31,27 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
     ]
   },
   {
+    group: 'Gallery',
+    items: [
+      [`${MOD}+F`, 'Search images'],
+      ['↑+↓', 'Move through the images (← → too)'],
+      ['Home+End', 'Start / end of the row (with Ctrl: first / last image)'],
+      ['Space', 'Select or unselect'],
+      ['Shift+↓', 'Select a range (any arrow)'],
+      [`${MOD}+A`, 'Select all'],
+      ['Enter', 'Open the image’s details'],
+      ['F', 'Favorite'],
+      ['F2', 'Rename (the file too)'],
+      ['Delete', 'Move to the Trash (Undo in the message)'],
+      ['E', 'Export the selection'],
+      ['C', 'Compare 2–4 selected images'],
+      ['1', 'Rate 1–5 stars (0 clears)'],
+      [`${MOD}+=`, 'Bigger thumbnails'],
+      [`${MOD}+-`, 'Smaller thumbnails'],
+      ['Esc', 'Close, or clear the selection']
+    ]
+  },
+  {
     group: 'Mask & markup editor',
     items: [
       ['B', 'Brush (or pen)'],

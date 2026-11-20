@@ -19,7 +19,8 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { HomeView } from '@/views/HomeView'
 import { TrashView } from '@/views/TrashView'
-import { ArchivedView, GalleryView, ProjectView } from '@/views/PlaceholderViews'
+import { ArchivedView, ProjectView } from '@/views/PlaceholderViews'
+import { GalleryView } from '@/views/GalleryView'
 import { ChatView } from '@/views/ChatView'
 
 const SettingsView = lazy(() =>

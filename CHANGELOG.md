@@ -3,13 +3,93 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
-## Unreleased: the tool plug-in system (Step 0)
+## 0.4.0: Gallery & files (Phase 4)
+
+### New
+
+- **The gallery.** Every image you make, in a virtualized grid (only the rows
+  on screen are in the page, so thousands stay quick): square tiles, whole
+  images or a list, a size slider (`Ctrl` `+` / `-`), and sorting by date,
+  name, cost or rating.
+- **Search** (`Ctrl+F`) across prompts, revised prompts, names, tags and
+  collection names (accents ignored, "quoted phrases" kept together), from an
+  index of the records: no file is opened to search or filter.
+- **Filters with counts:** origin (generated, edits, uploaded, tool output by
+  add-on, imported), project, chat, date, model (by provider), tags (any or
+  all), collection, size (shape and exact size), rating, favorites, has edits,
+  missing files. Uploads stay out of All unless Settings → Gallery says
+  otherwise; the Uploaded filter shows them.
+- **Keyboard and screen readers:** one grid (arrows, Home/End, PageUp/Down,
+  `Space` selects, `Shift` extends, `Ctrl+A`, `Enter` opens the details,
+  `Esc` closes), `F` favorite, `1`–`5` stars (`0` clears), `F2` rename,
+  `Delete` to the Trash, `E` export, `C` compare. Every tile says what it is.
+- **Details panel:** preview, favorite, stars, tags, collections, prompt and
+  revised prompt (copy), origin (an edit's kind; a tool output names its tool
+  and add-on), models, options, size, cost, the file's location, the chat it
+  came from (opens the chat at that message), and its versions (lineage).
+  Full size, Use in a new chat, Show in folder.
+- **Collections** (an image can be in several): make, rename, reorder; delete
+  moves a collection to the Trash, its images untouched. Chat image cards get
+  Show in gallery and Add to collection.
+- **Compare** 2–4 images side by side, zoomed and moved together, or a swipe
+  view for two, with what differs marked.
+- **Bulk bar** for the selection: favorite, tag, add to a collection, export,
+  compare, Move to Trash.
+- **Command palette** finds images too.
+
+### Files
+
+Your image files change only through what you click; nothing is repaired,
+moved or deleted by itself.
+
+- **Rename** renames the file (and the app's own sidecar), in its library
+  folder, never over another file (a taken name gets a suffix). A file open
+  in another app is reported and nothing is half-renamed; a rename the app
+  stopped in the middle of is put right at the next start.
+- **Missing files** (moved or deleted in Explorer) show as missing, or as on
+  a drive that isn't connected. **Locate…** shows what the file you picked
+  is next to what was saved; inside the library it's linked, outside it's
+  copied in (yours only read). Others missing from that folder are offered.
+- **Import from library folder** adds images that are in the library folder
+  but not the gallery, where they are (the app's sidecar gives back their
+  prompt and model). Nothing is moved or changed.
+- **Export** makes copies in a folder you choose, never over a file, with
+  location data removed by default. The dialog shows exactly what each file
+  will include (the metadata's text, what the file still carries, what was
+  taken out). Metadata: none, a sidecar .json, or inside the PNG; you pick
+  the fields (prompt, revised prompt, model, options and date by default).
+- **"In the PNG"** for saved images now works (other formats get a sidecar).
+- **Trash:** many images go as one Trash item (restore them together, or one
+  at a time from inside it, or from the chat's image card). An upload's file
+  (the app's own copy) stays in the data folder until you empty the Trash.
+- New images record a hash of their bytes (Locate… checks against it) and,
+  when a tool made them, which tool.
+
+### Faster with thousands of images
+
+- **Thumbnails** are made locally by a hidden, sandboxed window with
+  Chromium's own decoders (no native modules; the main process never decodes
+  pixels), cached as WebP in the data folder, and made again when a file
+  changes. Settings → Data → Thumbnail cache can clear them (they're only
+  copies).
+- `npm run dev -- --fixtures --fixture-images=5000` makes a big fake library
+  to try it, and `npm run perf:gallery` measures it (numbers in the pull
+  request).
+
+### Settings
+
+- Gallery: default view, thumbnail size, sort, uploads in All.
+- Library & files: metadata with saved images ("In the PNG" works), export
+  defaults, Import from library folder, Check for missing files.
+- Data: Thumbnail cache.
+
+### The tool plug-in system (Step 0)
 
 Groundwork for the add-ons planned after 1.0 (docs/future-addons.md). Image
 generation works exactly as before; there are no new features, screens,
 dependencies or network hosts.
 
-### Changed
+#### Changed
 
 - **Tools are plug-ins.** Every tool the chat model can call is one entry in a
   tool registry (name, description, strict JSON Schema, source, risk, approval

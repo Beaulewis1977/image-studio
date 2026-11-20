@@ -34,6 +34,8 @@ export interface State {
   projectId: string | null
   /** A Settings target to scroll to (cleared once there). */
   settingsSection: string | null
+  /** A chat message to scroll to and highlight (cleared once there; the gallery's "Open the chat"). */
+  focusMessageId: string | null
 
   sidebarOpen: boolean
   paletteOpen: boolean
@@ -57,6 +59,7 @@ export const useApp = create<State>((set) => ({
   sessionId: null,
   projectId: null,
   settingsSection: null,
+  focusMessageId: null,
   sidebarOpen: true,
   paletteOpen: false,
   shortcutsOpen: false,
@@ -154,8 +157,8 @@ export async function refreshModels(): Promise<ModelsState> {
   return models
 }
 
-export function openSession(id: string): void {
-  useApp.getState().set({ view: 'session', sessionId: id })
+export function openSession(id: string, messageId?: string | null): void {
+  useApp.getState().set({ view: 'session', sessionId: id, focusMessageId: messageId ?? null })
 }
 
 export function openProject(id: string): void {

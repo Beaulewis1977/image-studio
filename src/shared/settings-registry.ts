@@ -435,10 +435,37 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['budget', 'credit', 'hard stop', 'warning', 'renewal', 'price table']
   },
   {
-    id: 'gallery.later',
+    id: 'gallery.view',
     section: 'gallery',
-    label: 'Gallery view',
-    keywords: ['thumbnails', 'grid']
+    label: 'Default view',
+    description: 'Square tiles, whole images, or a list with details.',
+    keywords: ['grid', 'list', 'layout', 'thumbnails'],
+    keys: ['gallery.view']
+  },
+  {
+    id: 'gallery.size',
+    section: 'gallery',
+    label: 'Thumbnail size',
+    description:
+      'The tiles’ size when the gallery opens (the slider in the gallery changes it too).',
+    keywords: ['thumbnails', 'zoom', 'tile', 'grid'],
+    keys: ['gallery.size']
+  },
+  {
+    id: 'gallery.sort',
+    section: 'gallery',
+    label: 'Sort by',
+    keywords: ['order', 'newest', 'oldest', 'name', 'cost', 'rating'],
+    keys: ['gallery.sort']
+  },
+  {
+    id: 'gallery.uploads',
+    section: 'gallery',
+    label: 'Show uploaded images in All',
+    description:
+      'Images you attached are copies in the app’s data folder. Off: they show under the Uploaded filter only.',
+    keywords: ['uploads', 'attachments', 'filter'],
+    keys: ['gallery.includeUploads']
   },
   {
     id: 'phone.later',
@@ -484,14 +511,48 @@ export const SETTINGS: SettingDef[] = [
   {
     id: 'library.metadata',
     section: 'library',
-    label: 'Metadata with exports',
+    label: 'Metadata with saved images',
     description:
-      'Prompt, model and options with each exported image: in a sidecar .json file or inside the PNG.',
-    keywords: ['sidecar', 'json', 'png text', 'exif', 'export'],
+      'Prompt, model and options saved with each image: in a sidecar .json file, or inside the PNG (other formats get a sidecar).',
+    keywords: ['sidecar', 'json', 'png text', 'exif', 'auto save'],
     keys: ['library.metadata']
+  },
+  {
+    id: 'library.export',
+    section: 'library',
+    label: 'Export defaults',
+    description:
+      'What an export includes unless you change it in the Export dialog. Exports are copies: your images are never moved.',
+    keywords: ['export', 'metadata', 'sidecar', 'png text', 'privacy', 'location'],
+    keys: ['library.export']
+  },
+
+  {
+    id: 'library.import',
+    section: 'library',
+    label: 'Import from library folder',
+    description:
+      'Add images that are in your library folder but not in the gallery (for example, ones you copied there). Nothing is moved or changed.',
+    keywords: ['import', 'add', 'scan', 'existing', 'files', 'restore']
+  },
+  {
+    id: 'library.missing',
+    section: 'library',
+    label: 'Check for missing files',
+    description:
+      'Find images whose file was moved or deleted outside the app. They show as missing; nothing is repaired or deleted by itself.',
+    keywords: ['missing', 'moved', 'deleted', 'locate', 'broken', 'offline']
   },
 
   // Data
+  {
+    id: 'data.thumbs',
+    section: 'data',
+    label: 'Thumbnail cache',
+    description:
+      'Small copies the gallery shows. Clearing it removes only those; they’re made again as needed.',
+    keywords: ['thumbnails', 'cache', 'clear', 'disk', 'space']
+  },
   {
     id: 'data.storage',
     section: 'data',

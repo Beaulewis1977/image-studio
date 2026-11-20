@@ -114,6 +114,26 @@ export function ChatView() {
     getItemKey: (i) => messages[i]?.id ?? i
   })
 
+  // Opened at a message (the gallery's "Open the chat"): scroll to it and mark it for a moment.
+  const focusMessageId = useApp((s) => s.focusMessageId)
+  useEffect(() => {
+    if (!focusMessageId || !chat) return
+    const i = messages.findIndex((m) => m.id === focusMessageId)
+    useApp.getState().set({ focusMessageId: null })
+    if (i < 0) return
+    atBottom.current = false
+    virtual.scrollToIndex(i, { align: 'center' })
+    const t = setTimeout(() => {
+      const el = scrollRef.current?.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(focusMessageId)}"]`
+      )
+      if (!el) return
+      el.dataset.highlight = 'true'
+      setTimeout(() => delete el.dataset.highlight, 1600)
+    }, 120)
+    return () => clearTimeout(t)
+  }, [focusMessageId, chat]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Follow new messages and streaming text while you're at the bottom.
   const last = messages[messages.length - 1]
   const tail = `${messages.length}:${last?.text.length ?? 0}:${last?.items?.length ?? 0}:${last?.status}`

@@ -1,9 +1,11 @@
-// The command palette (Ctrl+K): jump to any chat, project or screen, any
-// Settings section or setting, and run actions. Shell adapted from Claude
+// The command palette (Ctrl+K): jump to any chat, project, image or screen,
+// any Settings section or setting, and run actions. Shell adapted from Claude
 // Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SearchHit } from '@shared/chat'
+import type { ImageHit } from '@shared/gallery'
+import { revealImage } from '@/lib/gallery'
 import { Command } from 'cmdk'
 import { Dialog as D } from 'radix-ui'
 import { toast } from 'sonner'
@@ -117,6 +119,26 @@ function PaletteBody() {
     }
   }, [search, page])
   const messageHits = found.q === search.trim() ? found.hits : []
+  // Images whose name, prompt or tags match (the gallery's index in the main process).
+  const [images, setImages] = useState<{ q: string; hits: ImageHit[] }>({ q: '', hits: [] })
+  useEffect(() => {
+    const q = search.trim()
+    if (page !== 'root' || q.length < 2) return
+    let current = true
+    const t = window.setTimeout(() => {
+      api.searchImages(q).then(
+        (hits) => {
+          if (current) setImages({ q, hits })
+        },
+        () => undefined
+      )
+    }, 150)
+    return () => {
+      current = false
+      window.clearTimeout(t)
+    }
+  }, [search, page])
+  const imageHits = images.q === search.trim() ? images.hits : []
   const openPage = (p: 'root' | 'settings'): void => {
     setSearch('')
     setPage(p)
@@ -249,6 +271,32 @@ function PaletteBody() {
                     onSelect={run(() => openProject(p.id))}
                   >
                     {p.name}
+                  </Item>
+                ))}
+              </Command.Group>
+            )}
+
+            {imageHits.length > 0 && (
+              <Command.Group heading="Images" className={groupClass} data-image-hits>
+                {imageHits.map((h) => (
+                  <Item
+                    key={h.id}
+                    // The search words are part of its value, so the palette's own filter keeps it.
+                    value={`image ${search} ${h.id}`}
+                    icon={
+                      <img
+                        src={`studio-asset://${h.id}/thumb-256`}
+                        alt=""
+                        className="size-6 rounded object-cover"
+                      />
+                    }
+                    hint={h.snippet}
+                    onSelect={run(() => {
+                      revealImage(h.id, h.origin)
+                      set({ view: 'gallery' })
+                    })}
+                  >
+                    {h.name || 'Untitled'}
                   </Item>
                 ))}
               </Command.Group>

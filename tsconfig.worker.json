@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.node.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "composite": false
+  },
+  "include": ["src/preload/thumbs.ts"],
+  "exclude": []
+}

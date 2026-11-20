@@ -41,11 +41,14 @@ const time = new Intl.DateTimeFormat(undefined, {
 export function LineageTree({
   tree,
   selected,
-  onSelect
+  onSelect,
+  autoFocus = true
 }: {
   tree: Tree
   selected: string
   onSelect: (assetId: string) => void
+  /** Take the focus when shown (dialogs). Off in the gallery's panel, which leaves it on the grid. */
+  autoFocus?: boolean
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const rows = useMemo(() => rowsOf(tree.root, collapsed), [tree, collapsed])
@@ -53,9 +56,12 @@ export function LineageTree({
   const refs = useRef(new Map<string, HTMLLIElement>())
   const onPath = new Set(tree.path)
 
+  const first = useRef(true)
   useEffect(() => {
-    refs.current.get(focus)?.focus({ preventScroll: false })
-  }, [focus])
+    const skip = first.current && !autoFocus
+    first.current = false
+    if (!skip) refs.current.get(focus)?.focus({ preventScroll: false })
+  }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const move = (id: string): void => setFocus(id)
   const onKey = (e: React.KeyboardEvent, r: Row, i: number): void => {

@@ -4,6 +4,7 @@
 
 import { z } from 'zod'
 import { DEFAULT_SETTINGS, SETTINGS_VERSION, type AppSettings } from './types'
+import { EXPORT_FIELDS, GALLERY_SIZE, type ExportField } from './gallery'
 
 const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/, 'Not a model id')
 const providerId = z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,63}$/, 'Not a provider id')
@@ -72,11 +73,24 @@ export const namePattern = z
     message: 'Include {n} (or {time}) so names stay unique'
   })
 
+const metadataKind = z.enum(['none', 'sidecar', 'png-text'])
+
 export const librarySchema = z.object({
   folder: z.string().min(3).max(1000).nullable(),
   namePattern,
   autoSave: z.boolean(),
-  metadata: z.enum(['none', 'sidecar', 'png-text'])
+  metadata: metadataKind,
+  export: z.object({
+    metadata: metadataKind,
+    fields: z.array(z.enum(EXPORT_FIELDS as [ExportField, ...ExportField[]])).max(20)
+  })
+})
+
+export const gallerySchema = z.object({
+  view: z.enum(['square', 'fit', 'list']),
+  size: z.number().int().min(GALLERY_SIZE.min).max(GALLERY_SIZE.max),
+  sort: z.enum(['newest', 'oldest', 'name', 'cost', 'rating']),
+  includeUploads: z.boolean()
 })
 
 export const settingsSchema = z.object({
@@ -91,6 +105,7 @@ export const settingsSchema = z.object({
   edits: editsSchema,
   pickers: pickersSchema,
   library: librarySchema,
+  gallery: gallerySchema,
   data: z.object({ trashRetentionDays: z.number().int().min(0).max(3650) }),
   onboarded: z.boolean(),
   window: z

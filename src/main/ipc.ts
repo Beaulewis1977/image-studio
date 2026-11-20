@@ -423,7 +423,9 @@ export function registerIpc(d: IpcDeps): void {
   })
 
   handle('trash:list', () => d.trash.list())
-  handle('trash:restore', (_e, v: unknown) => d.trash.restore(ids(v)))
+  handle('trash:restore', (_e, v: unknown, only: unknown) =>
+    d.trash.restore(ids(v), only === undefined || only === null ? undefined : ids(only))
+  )
   handle('trash:prepareDelete', (_e, v: unknown) =>
     d.trash.prepareDelete(v === 'all' ? 'all' : ids(v))
   )

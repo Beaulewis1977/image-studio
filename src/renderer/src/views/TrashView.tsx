@@ -4,7 +4,15 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { FolderKanban, Image, MessageSquare, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
+import {
+  FolderKanban,
+  Image,
+  Library,
+  MessageSquare,
+  RotateCcw,
+  Trash2,
+  TriangleAlert
+} from 'lucide-react'
 import type { DeletePreview, TrashItem } from '@shared/entities'
 import { formatBytes, formatRelative, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
@@ -18,7 +26,8 @@ import { EmptyState, ScreenHeader } from '@/components/EmptyState'
 const KIND_ICON = {
   project: <FolderKanban />,
   session: <MessageSquare />,
-  image: <Image />
+  image: <Image />,
+  collection: <Library />
 }
 
 function details(item: TrashItem): string {
@@ -68,9 +77,9 @@ export function TrashView() {
     }
   }, [])
 
-  const restore = async (ids: string[]): Promise<void> => {
+  const restore = async (ids: string[], only?: string[]): Promise<void> => {
     try {
-      const r = await api.restoreFromTrash(ids)
+      const r = await api.restoreFromTrash(ids, only)
       await Promise.all([load(), reloadLists()])
       if (r.restored)
         toast.success(`Restored ${plural(r.restored, 'item')}`, {
@@ -170,51 +179,79 @@ export function TrashView() {
               {all.map((item) => {
                 const kind = item.entries[0]?.kind ?? 'session'
                 const on = checked.has(item.id)
+                const images = item.entries.filter((e) => e.kind === 'image')
                 return (
-                  <li
-                    key={item.id}
-                    className={cn('flex items-center gap-3 px-3 py-2.5', on && 'bg-accent-soft')}
-                    data-trash-item={item.id}
-                  >
-                    <Checkbox
-                      checked={on}
-                      onCheckedChange={(v) =>
-                        setChecked((c) => {
-                          const n = new Set(c)
-                          if (v) n.add(item.id)
-                          else n.delete(item.id)
-                          return n
-                        })
-                      }
-                      aria-label={`Select ${item.label}`}
-                    />
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground [&_svg]:size-4">
-                      {KIND_ICON[kind]}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium">{item.label}</div>
-                      <div className="text-2xs text-muted-foreground">
-                        Deleted {formatRelative(item.trashedAt)}
-                        {details(item) && ` · ${details(item)}`}
+                  <li key={item.id} data-trash-item={item.id}>
+                    <div
+                      className={cn('flex items-center gap-3 px-3 py-2.5', on && 'bg-accent-soft')}
+                    >
+                      <Checkbox
+                        checked={on}
+                        onCheckedChange={(v) =>
+                          setChecked((c) => {
+                            const n = new Set(c)
+                            if (v) n.add(item.id)
+                            else n.delete(item.id)
+                            return n
+                          })
+                        }
+                        aria-label={`Select ${item.label}`}
+                      />
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground [&_svg]:size-4">
+                        {KIND_ICON[kind]}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] font-medium">{item.label}</div>
+                        <div className="text-2xs text-muted-foreground">
+                          Deleted {formatRelative(item.trashedAt)}
+                          {details(item) && ` · ${details(item)}`}
+                        </div>
                       </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void restore([item.id])}
+                        data-restore={item.id}
+                      >
+                        <RotateCcw /> Restore
+                      </Button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`Delete ${item.label} forever`}
+                        onClick={() => void askDelete([item.id])}
+                        data-delete-forever={item.id}
+                      >
+                        <Trash2 />
+                      </Button>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void restore([item.id])}
-                      data-restore={item.id}
-                    >
-                      <RotateCcw /> Restore
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={`Delete ${item.label} forever`}
-                      onClick={() => void askDelete([item.id])}
-                      data-delete-forever={item.id}
-                    >
-                      <Trash2 />
-                    </Button>
+                    {images.length > 1 && (
+                      <details className="px-3 pb-2 pl-[60px]" data-trash-images={item.id}>
+                        <summary className="cursor-default text-2xs text-muted-foreground">
+                          Restore one at a time
+                        </summary>
+                        <ul className="mt-1 max-h-60 overflow-y-auto">
+                          {images.map((e) => (
+                            <li
+                              key={e.record.id}
+                              className="flex items-center gap-2 rounded px-1 py-0.5 text-[12.5px] hover:bg-hover"
+                            >
+                              <span className="min-w-0 flex-1 truncate">
+                                {(e.record as { name?: string }).name || 'Untitled'}
+                              </span>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => void restore([item.id], [e.record.id])}
+                                data-restore-image={e.record.id}
+                              >
+                                <RotateCcw /> Restore
+                              </Button>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
                   </li>
                 )
               })}

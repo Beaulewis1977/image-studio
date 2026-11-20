@@ -272,7 +272,12 @@ export class ToolRunner {
             dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
           }),
         // Through this reply's own runtime (not looked up again by session).
-        saveResults: (results, meta) => h.saveResults(sid, rt, asstId, call.id, results, meta),
+        // Each image records the tool that made it (Phase 4: the gallery's origin).
+        saveResults: (results, meta) =>
+          h.saveResults(sid, rt, asstId, call.id, results, {
+            ...meta,
+            tool: { name: call.name, source: plugin.source, callId: call.id }
+          }),
         messagesNow: () => rt.log.list()
       }
       // 6. It runs.

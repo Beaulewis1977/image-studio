@@ -16,4 +16,8 @@ export interface StubOptions {
   fakeProviders?: boolean
   /** Replies stream slowly (so messages can be queued behind them). */
   slowReplies?: boolean
+  /** Extra generated images in the gallery (on top of the samples). */
+  galleryImages?: number
+  /** Renaming finds the file open in another app. */
+  renameBusy?: boolean
 }

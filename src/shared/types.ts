@@ -3,6 +3,12 @@
 
 import type { ModelRef, OptionValue } from './providers/types'
 import { DEFAULT_EDIT_SETTINGS, type EditSettings } from './edits'
+import {
+  DEFAULT_EXPORT_FIELDS,
+  DEFAULT_GALLERY_SETTINGS,
+  type ExportField,
+  type GallerySettings
+} from './gallery'
 
 export type ThemePref = 'light' | 'dark' | 'system'
 
@@ -84,7 +90,15 @@ export interface LibrarySettings {
   /** File name pattern, e.g. `{project}/{date}_{title}_{n}`. The extension is added. */
   namePattern: string
   autoSave: boolean
+  /** Metadata saved with each image: none, a sidecar .json, or text inside the PNG (others: a sidecar). */
   metadata: MetadataExport
+  /** Export's defaults (Phase 4): the metadata kind and its fields. */
+  export: ExportSettings
+}
+
+export interface ExportSettings {
+  metadata: MetadataExport
+  fields: ExportField[]
 }
 
 export interface DataSettings {
@@ -118,6 +132,8 @@ export interface AppSettings {
   edits: EditSettings
   pickers: PickerSettings
   library: LibrarySettings
+  /** Settings → Gallery (Phase 4). */
+  gallery: GallerySettings
   data: DataSettings
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
@@ -160,8 +176,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     folder: null,
     namePattern: DEFAULT_NAME_PATTERN,
     autoSave: true,
-    metadata: 'sidecar'
+    metadata: 'sidecar',
+    export: { metadata: 'sidecar', fields: [...DEFAULT_EXPORT_FIELDS] }
   },
+  gallery: { ...DEFAULT_GALLERY_SETTINGS },
   data: { trashRetentionDays: 0 },
   onboarded: false
 }

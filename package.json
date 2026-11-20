@@ -1,7 +1,7 @@
 {
   "name": "image-studio",
   "productName": "Image Studio",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Generate and edit images with the OpenAI API, organized into projects and chat sessions.",
   "author": "Beau Lewis",
   "private": true,
@@ -11,7 +11,7 @@
     "dev": "electron-vite dev --",
     "start": "electron-vite preview --",
     "build": "electron-vite build",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.worker.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -21,6 +21,7 @@
     "test:watch": "vitest",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run build",
     "screenshots": "npm run build && node scripts/screenshots.mjs",
+    "perf:gallery": "npm run build && node scripts/perf-gallery.mjs",
     "icon": "node scripts/make-icon.mjs",
     "dist": "npm run build && electron-builder --win nsis portable",
     "dist:dir": "npm run build && electron-builder --dir"

@@ -6,7 +6,7 @@
 // prompt, the revised prompt, open in folder, save a copy. Drag it onto the
 // composer to use it as a reference. Transparent pixels show on a checkerboard.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Brush,
@@ -18,6 +18,8 @@ import {
   Highlighter,
   ImageOff,
   ImagePlus,
+  Images,
+  Library,
   Layers,
   Loader2,
   Maximize2,
@@ -26,8 +28,7 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
-  ZoomIn,
-  ZoomOut
+  Trash2
 } from 'lucide-react'
 import type { ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
@@ -36,8 +37,6 @@ import { useChats } from '@/lib/chat'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { formatCost } from '@/lib/cost'
 import { Button } from '../ui/button'
-import { Dialog as D } from 'radix-ui'
-import { Dialog, DialogContent } from '../ui/dialog'
 import { Tooltip } from '../ui/tooltip'
 import {
   DropdownMenu,
@@ -49,8 +48,11 @@ import {
 import { ASSET_DRAG, fromAsset, sendToComposer, assetUrl } from '@/lib/attachments'
 import type { ImageAction } from '@shared/chat'
 import { ImageActionDialog } from '../edit/ImageActionDialog'
-import { LineageDialog, LineageTree } from '../edit/LineageTree'
-import type { LineageTree as Tree } from '@shared/edits'
+import { LineageDialog } from '../edit/LineageTree'
+import { AddToCollectionDialog } from '../gallery/Labels'
+import { revealImage } from '@/lib/gallery'
+import { useApp } from '@/lib/store'
+import { Viewer } from '../edit/Viewer'
 
 function Action({
   label,
@@ -83,121 +85,6 @@ const run = (p: Promise<unknown>, ok?: string): void => {
   )
 }
 
-function Viewer({
-  asset: first,
-  open,
-  onOpenChange
-}: {
-  asset: Asset
-  open: boolean
-  onOpenChange: (o: boolean) => void
-}) {
-  const [zoom, setZoom] = useState(1)
-  const [pan, setPan] = useState({ x: 0, y: 0 })
-  const drag = useRef<{ x: number; y: number } | null>(null)
-  // Its versions, when it has any: pick one to see it here.
-  const [tree, setTree] = useState<Tree | null>(null)
-  const [shown, setShown] = useState(first.id)
-  useEffect(() => {
-    let live = true
-    void api.lineage(first.id).then((t) => live && setTree(t && t.count > 1 ? t : null))
-    return () => {
-      live = false
-    }
-  }, [first.id])
-  const asset = { ...first, id: shown }
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[90vh] w-[90vw] max-w-none p-0" aria-describedby={undefined}>
-        <D.Title className="sr-only">{first.name}</D.Title>
-        {tree && (
-          <aside
-            className="w-[240px] shrink-0 overflow-y-auto border-r border-border p-2"
-            aria-label="Versions"
-            data-viewer-versions
-          >
-            <div className="mb-1 px-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-              Versions
-            </div>
-            <LineageTree
-              tree={tree}
-              selected={shown}
-              onSelect={(id) => {
-                setShown(id)
-                setZoom(1)
-                setPan({ x: 0, y: 0 })
-              }}
-            />
-          </aside>
-        )}
-        <div
-          className="checkerboard relative h-full min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
-          onWheel={(e) =>
-            setZoom((z) => Math.min(8, Math.max(0.25, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))))
-          }
-          onPointerDown={(e) => {
-            drag.current = { x: e.clientX - pan.x, y: e.clientY - pan.y }
-            ;(e.target as HTMLElement).setPointerCapture?.(e.pointerId)
-          }}
-          onPointerMove={(e) => {
-            if (drag.current)
-              setPan({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y })
-          }}
-          onPointerUp={() => {
-            drag.current = null
-          }}
-          onDoubleClick={() => {
-            setZoom(1)
-            setPan({ x: 0, y: 0 })
-          }}
-        >
-          <img
-            src={assetUrl(asset.id)}
-            alt={first.prompt ?? first.name}
-            draggable={false}
-            className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
-            style={{
-              transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
-            }}
-          />
-          <div className="absolute right-3 bottom-3 flex gap-1 rounded-lg border border-border bg-popover p-1 shadow">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Zoom out"
-              onClick={() => setZoom((z) => Math.max(0.25, z / 1.25))}
-            >
-              <ZoomOut />
-            </Button>
-            <span className="w-12 self-center text-center text-2xs tabular-nums">
-              {Math.round(zoom * 100)}%
-            </span>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Zoom in"
-              onClick={() => setZoom((z) => Math.min(8, z * 1.25))}
-            >
-              <ZoomIn />
-            </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Fit"
-              onClick={() => {
-                setZoom(1)
-                setPan({ x: 0, y: 0 })
-              }}
-            >
-              <RotateCcw />
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 export function ImageCard({
   item,
   messageId,
@@ -215,6 +102,10 @@ export function ImageCard({
   const [showRevised, setShowRevised] = useState(false)
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
   const [lineage, setLineage] = useState(false)
+  const [collect, setCollect] = useState(false)
+  /** The image's record isn't there (moved to the Trash from the gallery). */
+  const [gone, setGone] = useState(false)
+  const [reload, setReload] = useState(0)
   const toComposer = (role: 'edit' | 'reference', openMask?: 'mask' | 'markup'): void => {
     if (!asset || !sessionId) return
     sendToComposer(sessionId, fromAsset(asset, role), openMask ? { openMask } : undefined)
@@ -227,12 +118,14 @@ export function ImageCard({
     if (item.status !== 'done' || !item.assetId) return
     let live = true
     void api.getAsset(item.assetId).then((a) => {
-      if (live) setAsset(a)
+      if (!live) return
+      setAsset(a)
+      setGone(!a)
     })
     return () => {
       live = false
     }
-  }, [item.status, item.assetId, item.waitingForLibrary])
+  }, [item.status, item.assetId, item.waitingForLibrary, reload])
 
   if (item.status === 'failed')
     return (
@@ -267,6 +160,35 @@ export function ImageCard({
           <Loader2 className="size-3.5 animate-spin" />
           Making the image{item.model ? ` with ${modelLabel(catalog, item.model)}` : ''}…
         </div>
+      </div>
+    )
+
+  if (gone)
+    return (
+      <div
+        className="flex w-[280px] flex-col items-center gap-2 rounded-xl border border-border bg-secondary p-4 text-center"
+        data-image-card="trashed"
+      >
+        <Trash2 className="size-5 text-muted-foreground" />
+        <div className="text-[13px] font-medium">This image is in the Trash</div>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            void api.restoreImage(item.assetId!).then(
+              (r) => {
+                if (r.unavailable.length)
+                  toast.error('Its file isn’t available', {
+                    description: 'Reconnect its drive and try again.'
+                  })
+                setReload((n) => n + 1)
+              },
+              (e: unknown) => toast.error('Couldn’t restore', { description: errorMessage(e) })
+            )
+          }
+        >
+          <RotateCcw /> Restore
+        </Button>
       </div>
     )
 
@@ -338,6 +260,17 @@ export function ImageCard({
             )}
             <DropdownMenuItem onSelect={() => setLineage(true)}>
               <GitBranch /> Versions (lineage)
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                revealImage(item.assetId!, asset?.source === 'upload' ? 'upload' : undefined)
+                useApp.getState().set({ view: 'gallery' })
+              }}
+            >
+              <Images /> Show in gallery
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setCollect(true)}>
+              <Library /> Add to collection…
             </DropdownMenuItem>
             {prompt && (
               <DropdownMenuItem onSelect={() => run(api.copyText(prompt), 'Prompt copied')}>
@@ -421,6 +354,13 @@ export function ImageCard({
       )}
       {lineage && (
         <LineageDialog assetId={item.assetId} open onOpenChange={(o) => !o && setLineage(false)} />
+      )}
+      {collect && (
+        <AddToCollectionDialog
+          assetId={item.assetId}
+          open
+          onOpenChange={(o) => !o && setCollect(false)}
+        />
       )}
     </figure>
   )
