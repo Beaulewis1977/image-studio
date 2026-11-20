@@ -27,7 +27,7 @@ import type {
   SessionActivity
 } from '@shared/chat'
 import { appError, toErrorInfo } from '@shared/errors'
-import { gate } from '@shared/gate'
+import { approvalCovers, gate, needItems, uncovered } from '@shared/gate'
 import { costOf } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
@@ -170,39 +170,77 @@ export class ToolRunner {
     const priced = plugin.estimate(args, ctx)
     const estimate = priced.estimate
     tool.estimate = estimate
-    const need = gate({
-      estimate,
-      spending: h.settings().spending,
-      today: h.spend.today(),
-      video: priced.video
-    })
+    const gateNow = (): ConfirmNeed | null =>
+      gate({
+        estimate,
+        spending: h.settings().spending,
+        ...h.spend.snapshot(estimate),
+        video: priced.video
+      })
+    let need = gateNow()
     if (need?.blocked) {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', confirm: need, note: need.message })
       return { item: answer(CAPPED), cost: ZERO_COST }
     }
     const ask = needsOk(h.tools.approvalOf(plugin), plugin.risk)
     if (need || ask) {
-      const confirm: ConfirmNeed = ask
-        ? {
-            reason: 'approval',
-            estimateUsd: estimate.usd,
-            message: `${plugin.card.label} waits for your OK${tool.summary ? `: ${tool.summary}` : ''}.${need ? ` ${need.message}` : ''}`
-          }
-        : need!
-      h.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm })
-      h.setActivity(sid, 'waiting')
-      const ok = await h.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal)
-      h.setActivity(sid, 'busy')
-      if (!ok) {
-        h.patchItem(sid, rt, asstId, call.id, (i) => ({
-          ...(i as ReplyTool),
-          status: live.abort.signal.aborted ? 'cancelled' : 'refused',
-          confirm: undefined,
-          note: ask ? 'Not run (you chose Skip).' : 'Not sent (you declined).'
-        }))
-        if (live.abort.signal.aborted)
-          throw new ProviderError(appError('cancelled', 'Stopped', 'The reply was stopped.'), 'no')
-        return { item: answer(ask ? DECLINED_OK : DECLINED_COST), cost: ZERO_COST }
+      // Your OK covers the reasons it was shown. After it, the gate runs again:
+      // a reason that wasn't shown (another chat filled a budget while this
+      // waited) asks again; a hard stop refuses.
+      const approved = new Set<string>()
+      let first = true
+      while (first || uncovered(need, approved).length) {
+        const confirm: ConfirmNeed =
+          first && ask
+            ? {
+                reason: 'approval',
+                estimateUsd: estimate.usd,
+                message: `${plugin.card.label} waits for your OK${tool.summary ? `: ${tool.summary}` : ''}.${need ? ` ${need.message}` : ''}`
+              }
+            : need!
+        if (first) h.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm })
+        else
+          h.patchItem(sid, rt, asstId, call.id, (i) => ({
+            ...(i as ReplyTool),
+            status: 'waiting',
+            confirm
+          }))
+        first = false
+        h.setActivity(sid, 'waiting')
+        const ok = await h.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal)
+        h.setActivity(sid, 'busy')
+        if (!ok) {
+          h.patchItem(sid, rt, asstId, call.id, (i) => ({
+            ...(i as ReplyTool),
+            status: live.abort.signal.aborted ? 'cancelled' : 'refused',
+            confirm: undefined,
+            note: ask ? 'Not run (you chose Skip).' : 'Not sent (you declined).'
+          }))
+          if (live.abort.signal.aborted)
+            throw new ProviderError(
+              appError('cancelled', 'Stopped', 'The reply was stopped.'),
+              'no'
+            )
+          return { item: answer(ask ? DECLINED_OK : DECLINED_COST), cost: ZERO_COST }
+        }
+        // Allow (an add-on's approval) never covers a budget's hard stop or a
+        // card charge: those ask again with their own card (Send anyway).
+        for (const r of confirm.reason === 'approval'
+          ? approvalCovers(need)
+          : need
+            ? needItems(need)
+            : [])
+          approved.add(r)
+        need = gateNow()
+        if (need?.blocked) {
+          h.patchItem(sid, rt, asstId, call.id, (i) => ({
+            ...(i as ReplyTool),
+            status: 'refused',
+            confirm: need!,
+            note: need!.message
+          }))
+          return { item: answer(CAPPED), cost: ZERO_COST }
+        }
       }
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),

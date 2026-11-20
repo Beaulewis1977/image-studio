@@ -325,6 +325,8 @@ export interface ErrorInfo {
   optionRefused?: { model: string; option: string; label: string }
   /** The chat model refused this reasoning effort; `next` is the nearest one it allows. */
   effortRefused?: { model: string; effort: string; next: string }
+  /** A page that helps (the provider's own: the billing page when the credit is used up). */
+  link?: { label: string; url: string }
 }
 
 // ─── Pricing ────────────────────────────────────────────────────────────

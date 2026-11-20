@@ -180,7 +180,7 @@ export function KeyField({ kind, onSaved }: { kind: KeyKind; onSaved?: () => voi
         >
           {kind === 'api'
             ? 'Create a key on platform.openai.com'
-            : 'Admin keys are made by organization owners on platform.openai.com'}
+            : 'Admin keys are made by organization owners on platform.openai.com (set an expiry date)'}
           <ExternalLink className="size-3" />
         </button>
       )}

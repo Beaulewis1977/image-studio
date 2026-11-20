@@ -2,7 +2,8 @@
 // checked before it's used).
 
 import { z } from 'zod'
-import type { Draft, SendOptions } from '@shared/chat'
+import type { Draft, SendOptionsPatch } from '@shared/chat'
+import type { PresetInput, ProjectPatch } from '@shared/api'
 import type { ModelRef } from '@shared/providers/types'
 import { modelRef } from '@shared/settings-schema'
 
@@ -49,6 +50,10 @@ const draft = sendOptions.extend({
   attachments: z.array(attachment).max(32).optional(),
   action: z
     .object({ kind: z.enum(['variation', 'regenerate', 'background']), sourceId: id })
+    .optional(),
+  preset: z
+    .object({ id, name: z.string().max(200) })
+    .strict()
     .optional()
 })
 
@@ -58,10 +63,11 @@ export function checkDraft(v: unknown): Draft {
   return r.data as Draft
 }
 
-export function checkOverrides(v: unknown): Partial<SendOptions> {
-  const r = sendOptions.partial().safeParse(v)
+/** A change to a chat's own choices (image options in part). */
+export function checkOverrides(v: unknown): SendOptionsPatch {
+  const r = sendOptions.extend({ image: imageOptions.partial() }).partial().strict().safeParse(v)
   if (!r.success) throw new Error('Invalid options')
-  return r.data as Partial<SendOptions>
+  return r.data as SendOptionsPatch
 }
 
 export function checkRef(v: unknown): ModelRef {
@@ -80,4 +86,64 @@ export function checkKey(v: unknown): string | null {
   if (v === null) return null
   if (typeof v !== 'string' || !/^[A-Za-z0-9_#:.-]{1,200}$/.test(v)) throw new Error('Invalid item')
   return v
+}
+
+/** A project's defaults: a chat's options, image options in part, and add-on tool settings. */
+const projectDefaults = sendOptions
+  .extend({ image: imageOptions.partial() })
+  .partial()
+  .extend({
+    tools: z
+      .record(
+        z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/),
+        z.object({ enabled: z.boolean().optional() }).strict()
+      )
+      .refine((r) => Object.keys(r).length <= 100)
+      .optional()
+  })
+  .strict()
+
+const projectPatch = z
+  .object({
+    name: z.string().max(500),
+    description: z.string().max(2000),
+    color: z.enum(['violet', 'amber', 'sky', 'rose', 'emerald', 'slate']),
+    icon: z.string().regex(/^[a-z0-9-]{1,40}$/),
+    instructions: z.string().max(20_000),
+    defaults: projectDefaults,
+    references: z
+      .array(z.object({ assetId: id, use: z.enum(['always', 'available']) }).strict())
+      .max(16)
+  })
+  .partial()
+  .strict()
+
+export type { PresetInput, ProjectPatch }
+
+export function checkProjectPatch(v: unknown): ProjectPatch {
+  const r = projectPatch.safeParse(v ?? {})
+  if (!r.success) throw new Error(`Invalid project: ${r.error.issues[0]?.path.join('.') ?? ''}`)
+  return r.data as ProjectPatch
+}
+
+const presetInput = z
+  .object({
+    id: id.optional(),
+    name: z.string().max(200),
+    projectId: id.nullable(),
+    text: z.string().max(10_000),
+    position: z.enum(['before', 'after']),
+    options: sendOptions.partial().optional()
+  })
+  .strict()
+
+export function checkPresetInput(v: unknown): PresetInput {
+  const r = presetInput.safeParse(v)
+  if (!r.success) throw new Error(`Invalid preset: ${r.error.issues[0]?.path.join('.') ?? ''}`)
+  return r.data as PresetInput
+}
+
+export function checkIds(v: unknown, name = 'id', max = 1000): string[] {
+  if (!Array.isArray(v) || v.length > max) throw new Error(`Invalid ${name} list`)
+  return v.map((x) => checkId(x, name))
 }

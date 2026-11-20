@@ -3,11 +3,24 @@
 // Rename is inline where the name is: the caller says how to start it.
 
 import { toast } from 'sonner'
-import { Archive, ArchiveRestore, Copy, Pencil, Pin, PinOff, Trash2 } from 'lucide-react'
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  FolderInput,
+  Pencil,
+  Pin,
+  PinOff,
+  SquarePen,
+  Trash2
+} from 'lucide-react'
+import { chooseProject } from './project-chooser'
 import type { Project, Session } from '@shared/entities'
 import type { MenuAction } from '@/components/ActionMenu'
 import { api, errorMessage } from './api'
-import { openSession, reloadLists, useApp } from './store'
+import { openProject, openSession, reloadLists, useApp } from './store'
 
 const run = (p: Promise<unknown>, done?: string, description?: string): void => {
   p.then(
@@ -73,6 +86,12 @@ export function sessionActions(s: Session, rename: () => void, f2 = true): MenuA
         )
     },
     {
+      key: 'move',
+      label: 'Move to project…',
+      icon: <FolderInput />,
+      onSelect: () => moveToProject(s)
+    },
+    {
       key: 'trash',
       label: 'Move to Trash',
       icon: <Trash2 />,
@@ -94,16 +113,124 @@ export function sessionActions(s: Session, rename: () => void, f2 = true): MenuA
   ]
 }
 
-/** A project's actions so far (instructions, defaults, the Trash… arrive in Phase 5). */
+/** Move a chat into a project (or out of one). */
+export function moveToProject(s: Session): void {
+  chooseProject({
+    title: 'Move to project',
+    description: `“${s.title}” uses the project’s instructions, defaults and images from its next message.`,
+    allowNone: true,
+    current: s.projectId,
+    onPick: (projectId) => moveSessionTo(s.id, projectId)
+  })
+}
+
+/** Move a chat (by id) into a project, or out of one (null). */
+export function moveSessionTo(id: string, projectId: string | null): void {
+  const name = projectId ? useApp.getState().projects.find((p) => p.id === projectId)?.name : null
+  run(api.moveSession(id, projectId), name ? `Moved to “${name}”` : 'Moved out of the project')
+}
+
+/** The projects as the sidebar lists them (pinned first, then by order). */
+export function sidebarProjects(projects: Project[]): Project[] {
+  return projects
+    .filter((p) => !p.archived)
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || a.order - b.order)
+}
+
+/** Put a project before another in the sidebar (null: last). */
+export function placeProject(id: string, before: string | null): void {
+  const shown = sidebarProjects(useApp.getState().projects).map((p) => p.id)
+  const ids = shown.filter((x) => x !== id)
+  const at = before ? ids.indexOf(before) : -1
+  ids.splice(at < 0 ? ids.length : at, 0, id)
+  if (ids.join() !== shown.join()) run(api.reorderProjects(ids))
+}
+
+function moveProjectBy(p: Project, by: -1 | 1): void {
+  const shown = sidebarProjects(useApp.getState().projects)
+  const i = shown.findIndex((x) => x.id === p.id)
+  const j = i + by
+  if (i < 0 || j < 0 || j >= shown.length || !!shown[j].pinned !== !!p.pinned) return
+  const ids = shown.map((x) => x.id)
+  ;[ids[i], ids[j]] = [ids[j], ids[i]]
+  run(api.reorderProjects(ids))
+}
+
+/** A new project ("New project"), opened at once; resolves to it (null if it failed). */
+export function createProject(): Promise<Project | null> {
+  return api.createProject('New project').then(
+    async (p) => {
+      await reloadLists()
+      openProject(p.id)
+      return p
+    },
+    (e: unknown) => {
+      toast.error('Couldn’t make a project', { description: errorMessage(e) })
+      return null
+    }
+  )
+}
+
+/** A new chat in a project (opened at once). */
+export function newChatIn(projectId: string): void {
+  api.createSession(projectId).then(
+    (s) => {
+      void reloadLists()
+      openSession(s.id)
+    },
+    (e: unknown) => toast.error('Couldn’t start a chat', { description: errorMessage(e) })
+  )
+}
+
+/** Move a project to the Trash with its chats (and presets); images aren't touched. */
+export function trashProject(p: Project): void {
+  api.trashProject(p.id).then(
+    (item) => {
+      toast.success('Moved to the Trash', {
+        description: `${item.label}. Images stay in the gallery. You can restore it from the Trash.`
+      })
+      void reloadLists()
+      const app = useApp.getState()
+      const chats = new Set(
+        item.entries.filter((e) => e.kind === 'session').map((e) => e.record.id)
+      )
+      if (
+        (app.view === 'project' && app.projectId === p.id) ||
+        (app.view === 'session' && app.sessionId && chats.has(app.sessionId))
+      )
+        app.set({ view: 'home', projectId: null, sessionId: null })
+    },
+    (e: unknown) => toast.error('Couldn’t move it', { description: errorMessage(e) })
+  )
+}
+
+/** A project's actions: a new chat in it, rename, pin, order, archive, the Trash. */
 export function projectActions(p: Project, rename: () => void): MenuAction[] {
+  const shown = sidebarProjects(useApp.getState().projects)
+  const i = shown.findIndex((x) => x.id === p.id)
+  const same = (j: number): boolean =>
+    j >= 0 && j < shown.length && !!shown[j].pinned === !!p.pinned
   return [
+    {
+      key: 'new-chat',
+      label: 'New chat in project',
+      icon: <SquarePen />,
+      onSelect: () => newChatIn(p.id)
+    },
+    {
+      key: 'open',
+      label: 'Project settings',
+      icon: <FolderInput />,
+      onSelect: () => openProject(p.id)
+    },
     {
       key: 'rename',
       label: 'Rename',
       icon: <Pencil />,
       onSelect: rename,
       shortcut: 'F2',
-      keepFocus: true
+      keepFocus: true,
+      separator: true
     },
     {
       key: 'pin',
@@ -111,11 +238,36 @@ export function projectActions(p: Project, rename: () => void): MenuAction[] {
       icon: p.pinned ? <PinOff /> : <Pin />,
       onSelect: () => run(api.pinProject(p.id, !p.pinned))
     },
+    ...(p.archived
+      ? []
+      : [
+          {
+            key: 'up',
+            label: 'Move up',
+            icon: <ArrowUp />,
+            disabled: !same(i - 1),
+            onSelect: () => moveProjectBy(p, -1)
+          },
+          {
+            key: 'down',
+            label: 'Move down',
+            icon: <ArrowDown />,
+            disabled: !same(i + 1),
+            onSelect: () => moveProjectBy(p, 1)
+          }
+        ]),
     {
       key: 'archive',
       label: p.archived ? 'Unarchive' : 'Archive',
       icon: p.archived ? <ArchiveRestore /> : <Archive />,
       onSelect: () => archiveProject(p, !p.archived)
+    },
+    {
+      key: 'trash',
+      label: 'Move to Trash',
+      icon: <Trash2 />,
+      separator: true,
+      onSelect: () => trashProject(p)
     }
   ]
 }

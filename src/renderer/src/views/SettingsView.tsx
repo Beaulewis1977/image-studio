@@ -64,6 +64,14 @@ import {
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
+import { PresetList } from '@/components/PresetList'
+import {
+  BudgetFields,
+  CostsProjectField,
+  CreditFields,
+  TimeZoneField,
+  WarnAtField
+} from '@/components/settings/BillingSettings'
 import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
 import {
   BackgroundControl,
@@ -380,7 +388,7 @@ export function SettingsView() {
                 <Row
                   stack
                   label="Admin key (optional)"
-                  hint="Read-only: lets Billing (Phase 5) pull your actual spend from OpenAI’s Costs API. Never used to generate images."
+                  hint="Lets Billing read your organization’s actual spend from OpenAI’s Costs API. It’s a powerful key (OpenAI’s Admin keys can manage your whole organization), so the app only ever sends it to that one read-only request, never to generate images. Create it with an expiry date. Not needed: Billing → Match my balance works without it."
                 >
                   <KeyField kind="admin" />
                 </Row>
@@ -737,11 +745,8 @@ export function SettingsView() {
           </SettingsSection>
 
           <SettingsSection id="presets">
-            <SettingItem id="presets.later">
-              <LaterNote>
-                Saved prompt snippets and option sets (“Product photo”, “Pixel art”, “Brand style”),
-                global or per project, arrive with projects in Phase 5.
-              </LaterNote>
+            <SettingItem id="presets.list">
+              <PresetList projectId={null} />
             </SettingItem>
           </SettingsSection>
 
@@ -763,12 +768,32 @@ export function SettingsView() {
                 onSave={(dailyCap) => updateSpending({ dailyCap })}
               />
             </SettingItem>
-            <SettingItem id="billing.later">
-              <LaterNote>
-                Phase 5 adds your monthly API credit (balance and renewal day), spend this period,
-                burn rate, monthly budgets per provider and overall with warnings at 75% and 90%,
-                and an editable price table. Images count against the OpenAI monthly API credit.
-              </LaterNote>
+            <SettingItem id="billing.credit">
+              <CreditFields spending={settings.spending} save={updateSpending} />
+            </SettingItem>
+            <SettingItem id="billing.budgets">
+              <BudgetFields spending={settings.spending} save={updateSpending} />
+            </SettingItem>
+            <SettingItem id="billing.warn-at">
+              <WarnAtField
+                key={settings.spending.warnAt.join()}
+                spending={settings.spending}
+                save={updateSpending}
+              />
+            </SettingItem>
+            <SettingItem id="billing.time-zone">
+              <TimeZoneField
+                key={settings.spending.timeZone ?? ''}
+                spending={settings.spending}
+                save={updateSpending}
+              />
+            </SettingItem>
+            <SettingItem id="billing.costs-project">
+              <CostsProjectField
+                key={settings.spending.providers.openai?.costsProjectId ?? ''}
+                spending={settings.spending}
+                save={updateSpending}
+              />
             </SettingItem>
           </SettingsSection>
 
@@ -1454,7 +1479,7 @@ function DailyCapField({
   return (
     <Row
       label="Daily spending cap"
-      hint="A hard stop for the day (your PC’s calendar day): above it nothing is sent, and it can’t be confirmed past (raise it here). Off by default."
+      hint="A hard stop for the day (your calendar day, in the time zone below): above it nothing is sent, and it can’t be confirmed past (raise it here). Off by default."
     >
       <div className="flex items-center gap-2">
         <span className="text-[13px] text-muted-foreground">$</span>

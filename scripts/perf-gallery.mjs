@@ -5,6 +5,10 @@
 //   npm run perf:gallery            (5,000 images)
 //   npm run perf:gallery -- 20000
 //
+// Diagnostics (env): PERF_PRESSURE=1 also simulates memory pressure and a GC
+// and prints Chromium's DOM counters (detached nodes show up there);
+// PERF_CLEAR_CACHE=1 also measures after webFrame.clearCache().
+//
 // Structure adapted from Claude Session Dashboard's scripts/perf/perf-ui.mjs
 // (MIT, Copyright (c) 2026 Beau Lewis): Playwright's Electron launch, a
 // long-task observer and frame timing.
@@ -35,6 +39,13 @@ try {
   await win.setViewportSize({ width: 1360, height: 860 }).catch(() => {})
   await win.locator('[data-loaded]').waitFor({ timeout: 600_000 })
   r.firstRunWithLibraryMs = Date.now() - t0
+  {
+    await win.waitForTimeout(1000)
+    const m = await app.evaluate(({ app: a }) => a.getAppMetrics())
+    r.windowRendererAtStartMb = mb(
+      Math.max(...m.filter((x) => x.type === 'Tab').map((x) => x.memory.workingSetSize))
+    )
+  }
 
   // Long tasks from here on.
   await win.evaluate(() => {
@@ -161,12 +172,43 @@ try {
   r.windowRendererMb = mb(
     Math.max(...metrics.filter((m) => m.type === 'Tab').map((m) => m.memory.workingSetSize))
   )
+  const tabMb = async () => {
+    const m = await app.evaluate(({ app: a }) => a.getAppMetrics())
+    const tab = m
+      .filter((x) => x.type === 'Tab')
+      .sort((a, b) => b.memory.workingSetSize - a.memory.workingSetSize)[0]
+    r.windowPrivateMb = r.windowPrivateMb ?? []
+    if (tab?.memory.privateBytes) r.windowPrivateMb.push(mb(tab.memory.privateBytes))
+    return mb(tab?.memory.workingSetSize ?? 0)
+  }
+  const page = () =>
+    win.evaluate(() => ({
+      jsHeapMb: Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1048576),
+      imgs: document.querySelectorAll('img').length,
+      nodes: document.getElementsByTagName('*').length
+    }))
+  r.windowPage = await page()
   // Memory again after 5 s idle (Chromium may let go of decoded images).
   await win.waitForTimeout(5000)
-  const later = await app.evaluate(({ app: a }) => a.getAppMetrics())
-  r.windowRendererAfterIdleMb = mb(
-    Math.max(...later.filter((m) => m.type === 'Tab').map((m) => m.memory.workingSetSize))
-  )
+  r.windowRendererAfterIdleMb = await tabMb()
+  // Experiment: the decoded-image cache let go of (webFrame.clearCache), then 3 s.
+  if (process.env.PERF_PRESSURE) {
+    const cdp = await win.context().newCDPSession(win)
+    await cdp.send('Memory.simulatePressureNotification', { level: 'critical' })
+    await win.waitForTimeout(3000)
+    r.windowRendererAfterPressureMb = await tabMb()
+    await cdp.send('HeapProfiler.collectGarbage').catch(() => {})
+    await win.waitForTimeout(2000)
+    r.windowRendererAfterGcMb = await tabMb()
+    const dom = await cdp.send('Memory.getDOMCounters').catch((e) => String(e))
+    r.domCounters = dom
+  }
+  if (process.env.PERF_CLEAR_CACHE) {
+    await win.evaluate(() => window.studio.releaseImageMemory())
+    await win.waitForTimeout(3000)
+    r.windowRendererAfterClearCacheMb = await tabMb()
+    r.windowPageAfterClearCache = await page()
+  }
 } finally {
   await app.close().catch(() => {})
 }
@@ -204,4 +246,22 @@ try {
 } finally {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }
+// The targets (Phase 4's plan): checked here, not in `npm run check`, so a
+// busy PC can't make the unit tests flaky. A miss sets the exit code.
+const targets = [
+  ['index search (ms)', r.query?.search?.indexMs, 50],
+  ['index search + filters (ms)', r.query?.searchAndFilters?.indexMs, 50],
+  ['window memory after idle (MB)', r.windowRendererAfterIdleMb, 400]
+]
+r.targets = Object.fromEntries(
+  targets.map(([name, value, limit]) => [
+    name,
+    { value, limit, pass: typeof value === 'number' && value < limit }
+  ])
+)
 console.log(JSON.stringify(r, null, 2))
+const missed = targets.filter(([name]) => !r.targets[name].pass).map(([name]) => name)
+if (missed.length) {
+  console.error(`Missed: ${missed.join(', ')}`)
+  process.exitCode = 1
+}

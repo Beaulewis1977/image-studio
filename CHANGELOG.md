@@ -3,6 +3,91 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 0.5.0: Projects, presets, billing & budget (Phase 5)
+
+### New
+
+- **Projects.** + next to Projects (or New project in the palette) makes one,
+  renamed in place. Each project has a page: name, color, icon, description;
+  **instructions** added to every Chat-mode message after your own (never in
+  Direct mode, which sends your exact words); **defaults** (mode, chat model
+  and effort, create models, size, quality, count) between the global defaults
+  and a chat's own choices; **reference images**: Always (in each new
+  message's tray, counted in its estimate, removable per message) or
+  Available (one-click chips in the composer); its chats and what they cost.
+- **Organizing:** drag a chat onto a project (onto Recent: out of it), drag a
+  project onto another to reorder, Move up / Move down, Move to project… for
+  chats, and the chat header's project chip (opens the project; its arrow
+  moves the chat). Moving a project to the Trash takes its chats and presets
+  along; its images stay in the gallery.
+- **Style presets:** a text snippet (before or after your words) and options,
+  for every chat or one project. Style in the composer picks one (it shows as
+  a chip; its text is in the message, which records the preset); its options
+  are for that message only. Save current as preset…; Settings → Style
+  presets and each project's page list them.
+- **A chat's own choices** keep only what you change in its composer, so its
+  project's defaults and the global ones still apply to the rest; moving the
+  open chat to another project loads that project's defaults and images.
+- **Billing page:** your OpenAI monthly API credit (remaining, spent this
+  period, burn rate, "lasts until renewal?"), Match my balance, the budgets
+  with their warning marks, this month by day, the last 12 months, per
+  provider and per kind (chat, image, video), and the projects and chats that
+  spent most. An amber dot on Billing when a budget passes its last warning
+  level or the credit won't last.
+- **Monthly API credit** (Settings → Billing & budget): amount (Pro: $100),
+  renewal day (a short month renews on its last day), the balance now (the
+  prorated first period), "I have paid credits or auto-recharge", and what it
+  covers (all API usage in the linked organization by default). Never rolls
+  over. Sources: https://developers.openai.com/api/docs/guides/chatgpt-api-credits
+  and https://help.openai.com/en/articles/20001626.
+- **Budgets:** overall per calendar month and OpenAI per credit period, with
+  warnings at 75% and 90% (with the estimate, and a toast once per period) and
+  an optional hard stop: anything that would go over waits for **Send
+  anyway** on the PC (the phone can't send past it, ready for Phase 6). Each
+  budget asks for itself, and an OK covers only what its card showed: a
+  limit reached while a message waited asks again, an OK for $0.10 on the
+  card doesn't cover $0.80, and an add-on's Allow never covers a hard stop
+  or a card charge. Requests under way count against their own provider's
+  budget. The daily cap stays an absolute stop.
+- **Billed to card:** asks first when part of a request goes past your
+  credit or isn't covered, only if you have paid credits or auto-recharge
+  (otherwise OpenAI refuses once the credit is used up, and the app says so).
+  A provider with no credit set up is billed to card.
+- **OpenAI's Costs API (optional Admin key):** the credit counts this app's
+  own spend exactly (its record) and other apps' spend from OpenAI's day
+  totals (the credit is shared by all your apps), read at start, on opening
+  Billing, on Refresh and hourly. Optionally Image Studio's own OpenAI
+  project makes other apps' share exact and is shown next to the app's own
+  record (budgets use the app's record). Spend on the renewal's or a matched
+  balance's UTC day that may be from before is counted and shown as such
+  (OpenAI reports whole UTC days and can report late); Match my balance makes
+  it exact. The credit counts only the kinds of spend it covers. The Admin
+  key goes to that one read-only request only.
+- **Time zone** for days, months, renewals and the daily cap (your PC's by
+  default).
+- "Your monthly API credit is used up" (OpenAI's 429
+  `credit_balance_exhausted`) is said plainly, not as a rate-limit wait, with
+  a button for OpenAI's billing page.
+
+### Fixed
+
+- **Gallery memory:** tiles scrolled past are let go. Chromium kept every
+  `<img>` removed while its load was pending, with its whole tile; after
+  scrolling 5,000 images the window held ~74,000 detached nodes. Measured
+  with `npm run perf:gallery` (window, after idle): 5,000 images 584 → 215 MB,
+  20,000 images 1,609 → 378 MB; scrolling at 20,000 back to 59 fps (from 21).
+- The 5,000-image search timing test no longer fails on a busy PC: the unit
+  test checks results strictly and only catches big slowdowns; the 50 ms
+  target (and the 400 MB memory target) are checked by `npm run perf:gallery`.
+
+### Data
+
+- Settings version 3 (budgets, credits, time zone): the old file is copied to
+  `settings.v2-backup.json` first and never deleted. Projects only gained
+  optional fields (no file upgrade); presets are in `db/presets.json`; the
+  Costs API cache in `db/costs-cache.json`. Spend rows now record their split
+  by kind (older rows count in totals as "not split").
+
 ## 0.4.0: Gallery & files (Phase 4)
 
 ### New

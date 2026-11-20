@@ -151,3 +151,38 @@ export function dateRange(choice: string, now = new Date()): { from?: number; to
   if (choice === 'year') return { from: new Date(now.getFullYear(), 0, 1).getTime() }
   return {}
 }
+
+/**
+ * Chromium keeps every thumbnail the window has drawn (its resource cache) until
+ * the window closes: about 0.1 MB per image scrolled past, so 5,000 images grew
+ * the window by ~450 MB. `release` (webFrame.clearCache) lets go of the ones no
+ * longer on screen. Called once scrolling has stopped for `idleMs` after at
+ * least `minPx` of scrolling, and when the grid goes away. Returns the cleanup.
+ */
+export function releaseWhenIdle(
+  el: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> & { scrollTop: number },
+  release: () => void,
+  { idleMs = 1500, minPx = 2000 }: { idleMs?: number; minPx?: number } = {}
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  // How far it has scrolled since the last release (there and back counts twice).
+  let last = el.scrollTop
+  let moved = 0
+  const onScroll = (): void => {
+    moved += Math.abs(el.scrollTop - last)
+    last = el.scrollTop
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      if (moved < minPx) return
+      moved = 0
+      release()
+    }, idleMs)
+  }
+  el.addEventListener('scroll', onScroll, { passive: true })
+  return () => {
+    el.removeEventListener('scroll', onScroll)
+    if (timer) clearTimeout(timer)
+    release()
+  }
+}

@@ -5,7 +5,7 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Toaster } from 'sonner'
 import { api } from '@/lib/api'
-import { applyModelsEvent, loadAll, reloadLists, useApp } from '@/lib/store'
+import { applyModelsEvent, loadAll, loadBillingAlert, reloadLists, useApp } from '@/lib/store'
 import { applyChatChange, applyPartial, loadActivity } from '@/lib/chat'
 import { useNavigation } from '@/lib/navigation'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -15,12 +15,16 @@ import { TitleBar } from '@/components/TitleBar'
 import { SidebarSlot } from '@/components/SidebarSlot'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
+import { ProjectChooserDialog } from '@/components/ProjectChooser'
+import { PresetEditorDialog } from '@/components/PresetEditor'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { HomeView } from '@/views/HomeView'
 import { TrashView } from '@/views/TrashView'
-import { ArchivedView, ProjectView } from '@/views/PlaceholderViews'
+import { ArchivedView } from '@/views/PlaceholderViews'
+import { ProjectView } from '@/views/ProjectView'
 import { GalleryView } from '@/views/GalleryView'
+import { BillingView } from '@/views/BillingView'
 import { ChatView } from '@/views/ChatView'
 
 const SettingsView = lazy(() =>
@@ -40,6 +44,8 @@ function Screen() {
       return <TrashView />
     case 'gallery':
       return <GalleryView />
+    case 'billing':
+      return <BillingView />
     case 'session':
       return <ChatView />
     case 'project':
@@ -74,9 +80,11 @@ export function App() {
       api.onSessionsChanged?.(() => {
         void reloadLists().catch(() => undefined)
         void loadActivity().catch(() => undefined)
+        void loadBillingAlert()
       })
     ]
     void loadActivity().catch(() => undefined)
+    void loadBillingAlert()
     return () => offs.forEach((off) => off?.())
   }, [])
 
@@ -140,6 +148,8 @@ export function App() {
         </div>
       </div>
       <CommandPalette />
+      <ProjectChooserDialog />
+      <PresetEditorDialog />
       <ShortcutsDialog />
       <Toaster
         theme={resolved}

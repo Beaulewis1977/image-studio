@@ -1,19 +1,53 @@
-// What the app has spent, per local calendar day (db/spend.ndjson), for the
-// daily cap (Phase 2; Phase 5 adds monthly budgets and credits on top). Every
-// finished request adds a row with its cost; requests under way reserve their
-// estimate, so several sessions running at once can't go past the cap together.
+// What the app has spent (db/spend.ndjson): the daily cap (Phase 2), and
+// monthly budgets and credits (Phase 5). Every finished request adds a row
+// with its cost (per provider and per kind: chat, image, video); requests
+// under way reserve their estimate, so several sessions running at once
+// can't go past a cap or a budget together. Days, months and credit periods
+// follow your time zone (Settings → Billing & budget; the PC's by default).
 
 import { join } from 'node:path'
-import { localDay } from '@shared/dates'
+import {
+  budgetLine,
+  budgetRange,
+  cardCheck,
+  creditState,
+  dayKey,
+  dayRange,
+  monthRange,
+  systemTimeZone,
+  type BudgetLine,
+  type CardCheck,
+  type CreditState,
+  type Range
+} from '@shared/billing'
+import { byCategory, byProvider, byProviderCategory } from '@shared/pricing'
 import type { Cost } from '@shared/providers/types'
+import { providerSpending, type CreditSettings, type SpendingSettings } from '@shared/types'
 import { log } from '../core/logger'
 import { appendNdjson, readNdjson } from '../core/ndjson'
 
+/** Money held for a request under way. */
+interface Held {
+  usd: number
+  /** Split by provider (absent: it counts against every provider). */
+  by?: Record<string, number>
+}
+
+/** The kinds of spend a credit covers. */
+export function coveredKinds(c: Pick<CreditSettings, 'covers'>): ('chat' | 'image' | 'video')[] {
+  return (['chat', 'image', 'video'] as const).filter((k) => c.covers[k])
+}
+
 export interface SpendRow {
   at: number
+  /** The calendar day it was written for (the PC's zone then; days are worked out from `at`). */
   day: string
   usd: number
   byProvider: Record<string, number>
+  /** Per kind of spend (rows since Phase 5; older rows have none). */
+  byCategory?: Record<'chat' | 'image' | 'video', number>
+  /** Per provider and kind (what a credit covers is counted from it; older rows have none). */
+  split?: Record<string, Partial<Record<'chat' | 'image' | 'video', number>>>
   sessionId: string
   messageId: string
   /** The request (journal id): each one counts once, even when it's picked up again. */
@@ -21,19 +55,40 @@ export interface SpendRow {
   estimated?: boolean
 }
 
+/** Spend counted from somewhere else for a provider (OpenAI's Costs API): spent since `from`. */
+export type OutsideSpend = (provider: string, from: number) => number | null
+
+/** What the gate needs about spending, for one request. */
+export interface SpendSnapshot {
+  /** Spent today, and reserved by requests under way. */
+  today: { spent: number; reserved: number }
+  /** The budgets that are on (overall, and the providers this request uses). */
+  budgets: BudgetLine[]
+  /** Part of it billed to your card, and notes about credits. */
+  card: CardCheck
+}
+
 export class SpendLedger {
-  private byDay = new Map<string, number>()
-  private reserved = new Map<string, number>()
+  /** Every row (deduplicated by request), for days, months and credit periods. */
+  private rows: SpendRow[] = []
+  /** Held by requests under way, split by provider when known (else it counts for every provider). */
+  private reserved = new Map<string, Held>()
   private counted = new Set<string>()
-  /** Requests counted today but not on disk yet (their write failed): written when they're settled again. */
+  /** Requests counted but not on disk yet (their write failed): written when they're settled again. */
   private unsaved = new Map<string, SpendRow>()
   /** Writes under way, by request: a second add for the same request waits and counts nothing. */
   private inflight = new Map<string, Promise<boolean>>()
+  /** Spend from outside the app (OpenAI's Costs API) for credits (Phase 5). */
+  outside: OutsideSpend | null = null
+  /** Of the last outside number: what may be from before the period (the renewal's UTC day). */
+  outsideUncertain: (() => number) | null = null
 
   constructor(
     readonly path: string,
     private readonly roots: () => readonly string[],
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    /** Budgets and credits (absent: the daily cap only, as in tests of it alone). */
+    private readonly spending?: () => SpendingSettings
   ) {}
 
   static pathIn(dataDir: string): string {
@@ -43,41 +98,87 @@ export class SpendLedger {
   /** The file is there but couldn't be read: today's spend isn't known. */
   unreadable = false
 
+  /** The time zone days and months follow. */
+  timeZone(): string {
+    return this.spending?.().timeZone ?? systemTimeZone()
+  }
+
+  /** The calendar day (YYYY-MM-DD) of a time, in the billing time zone. */
+  dayOf(t: number): string {
+    return dayKey(t, this.timeZone())
+  }
+
   async load(): Promise<void> {
     const { rows, unreadable } = await readNdjson<SpendRow>(this.path)
     this.unreadable = !!unreadable
     for (const r of rows)
-      if (r && typeof r.day === 'string' && typeof r.usd === 'number' && Number.isFinite(r.usd)) {
+      if (
+        r &&
+        typeof r.at === 'number' &&
+        typeof r.usd === 'number' &&
+        Number.isFinite(r.usd) &&
+        Number.isFinite(r.at)
+      ) {
         if (typeof r.jobId === 'string') {
           if (this.counted.has(r.jobId)) continue
           this.counted.add(r.jobId)
         }
-        this.byDay.set(r.day, (this.byDay.get(r.day) ?? 0) + r.usd)
+        this.rows.push(r)
       }
   }
 
   /**
-   * Held for one day only (local calendar day): paid work that may have been
+   * Held for one day only (a calendar day): paid work that may have been
    * charged, closed after a restart. It counts as reserved on that day.
    */
-  private dayHolds = new Map<string, { day: string; usd: number }>()
+  private dayHolds = new Map<string, Held & { day: string }>()
+
+  /** What's held right now (requests under way, and today's holds), in all or for one provider. */
+  heldNow(provider?: string): number {
+    const day = this.dayOf(this.now())
+    const part = (h: Held): number =>
+      provider === undefined ? h.usd : h.by ? (h.by[provider] ?? 0) : h.usd
+    let reserved = 0
+    for (const v of this.reserved.values()) reserved += part(v)
+    for (const h of this.dayHolds.values()) if (h.day === day) reserved += part(h)
+    return reserved
+  }
 
   /** Spent today (known prices), plus what requests under way (and work that may have been charged) hold. */
   today(): { spent: number; reserved: number } {
-    const day = localDay(this.now())
-    let reserved = 0
-    for (const v of this.reserved.values()) reserved += v
-    for (const h of this.dayHolds.values()) if (h.day === day) reserved += h.usd
-    return { spent: this.byDay.get(day) ?? 0, reserved }
+    return { spent: this.spentIn(dayRange(this.now(), this.timeZone())), reserved: this.heldNow() }
   }
 
-  reserve(key: string, usd: number): void {
-    if (usd > 0) this.reserved.set(key, usd)
+  /**
+   * Spent in a range (all providers, or one; with `kinds`, only those kinds of
+   * spend: rows from before the split count whole, as covered).
+   */
+  spentIn(r: Range, provider?: string, kinds?: readonly ('chat' | 'image' | 'video')[]): number {
+    let sum = 0
+    for (const row of this.rows) {
+      if (row.at < r.start || row.at >= r.end) continue
+      if (!provider) sum += row.usd
+      else if (kinds && row.split) {
+        const p = row.split[provider]
+        for (const k of kinds) sum += p?.[k] ?? 0
+      } else sum += row.byProvider?.[provider] ?? 0
+    }
+    return sum
+  }
+
+  /** The rows in a range (the Billing page's breakdowns). */
+  rowsIn(r: Range): SpendRow[] {
+    return this.rows.filter((row) => row.at >= r.start && row.at < r.end)
+  }
+
+  /** Hold `usd` for a request under way (`by`: its split by provider). */
+  reserve(key: string, usd: number, by?: Record<string, number>): void {
+    if (usd > 0) this.reserved.set(key, { usd, ...(by ? { by } : {}) })
   }
 
   /** Hold `usd` against one day's cap (work that may have been charged that day). */
-  holdForDay(key: string, day: string, usd: number): void {
-    if (usd > 0) this.dayHolds.set(key, { day, usd })
+  holdForDay(key: string, day: string, usd: number, by?: Record<string, number>): void {
+    if (usd > 0) this.dayHolds.set(key, { day, usd, ...(by ? { by } : {}) })
   }
 
   release(key: string): void {
@@ -85,10 +186,101 @@ export class SpendLedger {
     this.dayHolds.delete(key)
   }
 
+  // ─── Budgets and credits (Phase 5) ────────────────────────────────
+
   /**
-   * A request finished: its cost counts for today (synced). False when that
-   * request (by its journal id) was already counted: nothing is added again.
-   * Throws when it can't be written: it still counts today (it was spent), and
+   * A provider's credit now, or null when it isn't set up. Remaining credit
+   * uses OpenAI's own (org-wide) number when there is one, since the credit
+   * is shared by all your apps; otherwise the app's own record.
+   */
+  credit(
+    provider: string
+  ): (CreditState & { source: 'app' | 'outside'; uncertainUsd?: number }) | null {
+    const s = this.spending?.()
+    if (!s) return null
+    const c = providerSpending(s, provider).credit
+    if (!c.enabled) return null
+    const now = this.now()
+    const outside = this.outside
+    // 'outside' when OpenAI's number was what the remaining credit came from.
+    let fromOutside = false
+    // Only what the credit covers comes off it (spend it doesn't cover is billed elsewhere).
+    const kinds = coveredKinds(c)
+    const spentSince = (from: number): number => {
+      const o = outside?.(provider, from)
+      if (o !== null && o !== undefined) {
+        fromOutside = true
+        return o
+      }
+      return this.spentIn({ start: from, end: now + 1 }, provider, kinds)
+    }
+    const state = creditState(c, now, this.timeZone(), spentSince)
+    const uncertain = fromOutside ? (this.outsideUncertain?.() ?? 0) : 0
+    return {
+      ...state,
+      source: fromOutside ? 'outside' : 'app',
+      ...(uncertain > 0 ? { uncertainUsd: uncertain } : {})
+    }
+  }
+
+  /** The budgets that are on, now: overall (calendar month), then each provider's. */
+  budgets(providers?: readonly string[]): BudgetLine[] {
+    const s = this.spending?.()
+    if (!s) return []
+    const now = this.now()
+    const tz = this.timeZone()
+    const held = this.heldNow()
+    const out: BudgetLine[] = []
+    const month = monthRange(now, tz)
+    const overall = budgetLine(
+      s.overall,
+      'overall',
+      'All providers',
+      month,
+      this.spentIn(month),
+      held
+    )
+    if (overall) out.push(overall)
+    for (const [id, ps] of Object.entries(s.providers)) {
+      if (providers && !providers.includes(id)) continue
+      const range = budgetRange(ps.credit, now, tz)
+      const line = budgetLine(
+        ps.budget,
+        id,
+        providerLabel(id),
+        range,
+        this.spentIn(range, id),
+        this.heldNow(id)
+      )
+      if (line) out.push(line)
+    }
+    return out
+  }
+
+  /** What the gate needs for a request with this estimate. */
+  snapshot(estimate: Cost): SpendSnapshot {
+    const s = this.spending?.()
+    const today = this.today()
+    if (!s) return { today, budgets: [], card: { cardUsd: 0, notes: [] } }
+    const providers = Object.keys(byProvider(estimate))
+    const remaining: Record<string, number | undefined> = {}
+    // The credit left now, less what requests under way for that provider hold
+    // (two at once can't each count on the same credit).
+    for (const p of providers) {
+      const c = this.credit(p)
+      remaining[p] = c ? c.remaining - this.heldNow(p) : undefined
+    }
+    return {
+      today,
+      budgets: this.budgets(providers),
+      card: cardCheck(estimate, s, remaining, providerLabel)
+    }
+  }
+
+  /**
+   * A request finished: its cost counts (synced). False when that request
+   * (by its journal id) was already counted: nothing is added again.
+   * Throws when it can't be written: it still counts (it was spent), and
    * the caller keeps the request open so it's written when it's settled again.
    */
   async add(
@@ -130,15 +322,17 @@ export class SpendLedger {
     const at = when ?? this.now()
     const row: SpendRow = {
       at,
-      day: localDay(at),
+      day: this.dayOf(at),
       usd: cost.usd,
       byProvider: by,
+      byCategory: byCategory(cost),
+      split: byProviderCategory(cost),
       sessionId,
       messageId,
       ...(jobId ? { jobId } : {}),
       ...(cost.estimated ? { estimated: true } : {})
     }
-    this.byDay.set(row.day, (this.byDay.get(row.day) ?? 0) + row.usd)
+    this.rows.push(row)
     return this.write(row, jobId)
   }
 
@@ -156,4 +350,9 @@ export class SpendLedger {
     }
     return true
   }
+}
+
+/** A provider's name for messages ("OpenAI"). */
+export function providerLabel(id: string): string {
+  return id === 'openai' ? 'OpenAI' : id === 'fakeco' ? 'Fakeco' : id
 }

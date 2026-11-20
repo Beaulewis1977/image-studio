@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger
 } from '../ui/dropdown-menu'
 import type { Message } from '@shared/chat'
+import { confirmLabel } from '@shared/gate'
 import { api, errorMessage } from '@/lib/api'
 import { Button } from '../ui/button'
 import { Textarea } from '../ui/input'
@@ -117,7 +118,7 @@ function Row({ m, busy }: { m: Message; busy: boolean }) {
               variant="primary"
               onClick={() => run(api.confirm(m.sessionId, m.id, null, true))}
             >
-              Send
+              {confirmLabel(m.confirm)}
             </Button>
           )}
         </div>

@@ -98,6 +98,7 @@ const go = async (win, view) => {
     const names = {
       home: 'New chat',
       gallery: 'Gallery',
+      billing: 'Billing',
       trash: 'Trash',
       settings: 'Settings',
       archived: 'Archived'
@@ -150,6 +151,23 @@ const failures = []
       await go(win, 'trash')
       await shot(win, `trash${suffix}`)
 
+      // Phase 5: Billing, and a project's page.
+      await go(win, 'billing')
+      await win.locator('[data-credit="openai"]').waitFor()
+      // OpenAI's numbers (the fake Costs API) once they're read.
+      await win
+        .locator('[data-credit-source]', { hasText: 'Costs API' })
+        .waitFor({ timeout: 10_000 })
+        .catch(() => {})
+      await win.waitForTimeout(400)
+      await shot(win, `billing${suffix}`)
+      await win
+        .locator('[data-main-sidebar] [data-sidebar-row="project:p-brand"] [data-row-main]')
+        .click()
+      await win.getByRole('main', { name: 'Project' }).waitFor()
+      await win.waitForTimeout(500)
+      await shot(win, `project${suffix}`)
+
       // The gallery (Phase 4): the grid, then an image's details.
       await go(win, 'gallery')
       await win.waitForFunction(() => {
@@ -187,7 +205,14 @@ const failures = []
     await win.waitForTimeout(400)
     await shot(win, 'model-picker', { keepMouse: true })
     await win.keyboard.press('Escape')
+    await win.locator('[data-style-picker]').click()
+    await win.waitForTimeout(300)
+    await shot(win, 'style-presets', { keepMouse: true })
+    await win.keyboard.press('Escape')
     await go(win, 'settings')
+    await win.evaluate(() => document.querySelector('[data-menu-item="billing"]')?.click())
+    await win.waitForTimeout(900)
+    await shot(win, 'settings-billing')
 
     await win.locator('[data-settings-search]').first().fill('transparent')
     await win.waitForTimeout(500)

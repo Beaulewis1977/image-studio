@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { costOf, priceUsd, type PriceTable } from '../src/shared/pricing'
 import { gate } from '../src/shared/gate'
-import { DEFAULT_SETTINGS } from '../src/shared/types'
+import { DEFAULT_SETTINGS, SETTINGS_VERSION } from '../src/shared/types'
 import type { UsageLine } from '../src/shared/providers/types'
 import { checkUserBase, DownloadGrants, guardFetch, policyAllows } from '../src/main/core/net-guard'
 import { downloadResult } from '../src/main/net/downloader'
@@ -143,7 +143,11 @@ describe('OpenAI image tokens (the guide’s calculator, read 2026-11-18)', () =
 })
 
 describe('the spending gate', () => {
-  const spending = { askAboveUsd: 0.5, dailyCap: { enabled: false, usd: 5 } }
+  const spending = {
+    ...DEFAULT_SETTINGS.spending,
+    askAboveUsd: 0.5,
+    dailyCap: { enabled: false, usd: 5 }
+  }
   const est = (usd: number, unknown = false) => ({ lines: [], usd, unknown })
   const today = { spent: 0, reserved: 0 }
   it('asks only over the limit, for an unknown price, or for video', () => {
@@ -295,7 +299,7 @@ describe('settings upgrade (v1 → v2)', () => {
     await writeFile(path, JSON.stringify(v1))
     const s = new SettingsService(path, [dir])
     const v = await s.load()
-    expect(v.schemaVersion).toBe(2)
+    expect(v.schemaVersion).toBe(SETTINGS_VERSION)
     expect(v.generation.imageModel).toEqual({ provider: 'openai', model: 'gpt-image-2.5-flare' })
     expect(v.chat.model).toEqual({ provider: 'openai', model: 'gpt-6.2-astra' })
     expect(v.generation.extras).toEqual({
@@ -313,7 +317,28 @@ describe('settings upgrade (v1 → v2)', () => {
     expect(v.spending).toEqual(DEFAULT_SETTINGS.spending)
     const backup = JSON.parse(await readFile(join(dir, 'settings.v1-backup.json'), 'utf8'))
     expect(backup).toEqual(v1)
-    expect(JSON.parse(await readFile(path, 'utf8')).schemaVersion).toBe(2)
+    expect(JSON.parse(await readFile(path, 'utf8')).schemaVersion).toBe(SETTINGS_VERSION)
+  })
+  it('version 2 → 3 (Phase 5): keeps every choice, adds budgets and credits, and keeps a backup', async () => {
+    const path = join(dir, 'settings.json')
+    const v2 = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      schemaVersion: 2,
+      theme: 'dark',
+      spending: { askAboveUsd: 0.25, dailyCap: { enabled: true, usd: 1 } }
+    }
+    await writeFile(path, JSON.stringify(v2))
+    const v = await new SettingsService(path, [dir]).load()
+    expect(v.schemaVersion).toBe(3)
+    expect(v.theme).toBe('dark')
+    expect(v.spending).toEqual({
+      ...DEFAULT_SETTINGS.spending,
+      askAboveUsd: 0.25,
+      dailyCap: { enabled: true, usd: 1 }
+    })
+    expect(v.spending.providers.openai.credit).toMatchObject({ enabled: false, monthlyUsd: 100 })
+    expect(JSON.parse(await readFile(join(dir, 'settings.v2-backup.json'), 'utf8'))).toEqual(v2)
+    expect(JSON.parse(await readFile(path, 'utf8')).schemaVersion).toBe(3)
   })
   it('never overwrites an earlier backup', async () => {
     const path = join(dir, 'settings.json')

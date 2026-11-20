@@ -7,15 +7,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { toast } from 'sonner'
-import { MessageSquare, MoreHorizontal, Pencil } from 'lucide-react'
+import { ChevronDown, FolderInput, MessageSquare, MoreHorizontal, Pencil } from 'lucide-react'
 import type { Draft } from '@shared/chat'
 import { api, errorMessage } from '@/lib/api'
 import { loadChat, queueOf, shownMessages, useChats } from '@/lib/chat'
 import { usd } from '@/lib/cost'
-import { renameSession, sessionActions } from '@/lib/row-actions'
-import { useApp } from '@/lib/store'
+import { moveToProject, renameSession, sessionActions } from '@/lib/row-actions'
+import { openProject, useApp } from '@/lib/store'
 import { DropdownActions } from '@/components/ActionMenu'
-import { ProjectDot } from '@/components/brand'
+import { ProjectIcon } from '@/components/brand'
 import { Composer } from '@/components/chat/Composer'
 import { MessageView } from '@/components/chat/MessageView'
 import { QueueList } from '@/components/chat/QueueList'
@@ -199,10 +199,37 @@ export function ChatView() {
           />
         </h1>
         {project ? (
-          <span className="flex shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-2xs text-muted-foreground">
-            <ProjectDot color={project.color} /> {project.name}
+          <span className="flex shrink-0 items-center rounded-md bg-secondary text-2xs text-muted-foreground">
+            <button
+              type="button"
+              onClick={() => openProject(project.id)}
+              title="Open the project"
+              className="flex items-center gap-1.5 rounded-l-md py-0.5 pr-1 pl-2 hover:bg-hover hover:text-foreground"
+              data-project-chip
+            >
+              <ProjectIcon icon={project.icon} color={project.color} className="size-3" />{' '}
+              {project.name}
+            </button>
+            <button
+              type="button"
+              onClick={() => moveToProject(session)}
+              aria-label="Move to another project"
+              title="Move to another project"
+              className="rounded-r-md px-1 py-0.5 hover:bg-hover hover:text-foreground"
+            >
+              <ChevronDown className="size-3" />
+            </button>
           </span>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            onClick={() => moveToProject(session)}
+            className="flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-2xs text-subtle-foreground hover:bg-hover hover:text-foreground"
+            data-project-chip
+          >
+            <FolderInput className="size-3" /> Add to project
+          </button>
+        )}
         <span
           className="ml-auto shrink-0 text-2xs text-muted-foreground tabular-nums"
           title={

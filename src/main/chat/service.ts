@@ -29,12 +29,21 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
-import { assetSource, type AssetTool, type Project, type Session } from '@shared/entities'
+import { layerOptions, mergeOverrides, sendOptionsFrom } from '@shared/chat'
+import type { SendOptionsPatch } from '@shared/chat'
+import {
+  assetSource,
+  type AssetTool,
+  type Project,
+  type Session,
+  type StylePreset
+} from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
-import { gate } from '@shared/gate'
+import { gate, needItems, spendWarnings, uncovered } from '@shared/gate'
+import { approve, approvedFor, forget } from './runtime'
 import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
-import { addCosts, costOf, familyOf } from '@shared/pricing'
+import { addCosts, costOf, familyOf, shareByProvider } from '@shared/pricing'
 import {
   ZERO_COST,
   type Cost,
@@ -73,6 +82,7 @@ import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } fr
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
+import type { PresetInput, ProjectPatch } from './validate'
 import { holdKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
@@ -381,7 +391,7 @@ export class ChatService {
     return s
   }
 
-  // ─── Projects (rename, pin, archive; the rest arrives in Phase 5) ───
+  // ─── Projects ───
 
   private project(pid: string): Project {
     const p = this.d.db.projects.get(pid)
@@ -410,9 +420,111 @@ export class ChatService {
     return this.saveProject({ ...this.project(pid), archived })
   }
 
+  /** A new project, first in the sidebar. */
+  createProject(name: string, patch: ProjectPatch = {}): Project {
+    const t = this.now()
+    const all = this.d.db.projects.list()
+    const p: Project = {
+      id: randomUUID(),
+      name: '',
+      color: 'violet',
+      icon: 'folder',
+      order: all.length ? Math.min(...all.map((x) => x.order)) - 1 : 0,
+      createdAt: t,
+      updatedAt: t
+    }
+    return this.saveProject(this.withPatch(p, { ...patch, name }))
+  }
+
+  /** Change a project's details, instructions, defaults or references. */
+  updateProject(pid: string, patch: ProjectPatch): Project {
+    return this.saveProject(this.withPatch(this.project(pid), patch))
+  }
+
+  private withPatch(p: Project, patch: ProjectPatch): Project {
+    const next: Project = { ...p }
+    if (patch.name !== undefined) {
+      const clean = patch.name.replace(/\s+/g, ' ').trim().slice(0, 120)
+      if (!clean) throw new Error('A project needs a name.')
+      next.name = clean
+    }
+    for (const [k, max] of [
+      ['description', 2000],
+      ['instructions', 20_000]
+    ] as const) {
+      const v = patch[k]
+      if (v === undefined) continue
+      const clean = v.trim().slice(0, max)
+      if (clean) next[k] = clean
+      else delete next[k]
+    }
+    if (patch.color) next.color = patch.color
+    if (patch.icon) next.icon = patch.icon
+    if (patch.defaults) {
+      if (Object.keys(patch.defaults).length) next.defaults = patch.defaults
+      else delete next.defaults
+    }
+    if (patch.references) {
+      const seen = new Set<string>()
+      const refs = patch.references.filter((r) => {
+        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
+        seen.add(r.assetId)
+        return true
+      })
+      if (refs.length) next.references = refs
+      else delete next.references
+    }
+    return next
+  }
+
+  // ─── Style presets ───
+
+  /** Make a preset (no id) or change one. A project's preset needs its project. */
+  savePreset(input: PresetInput): StylePreset {
+    const name = input.name.replace(/\s+/g, ' ').trim().slice(0, 80)
+    if (!name) throw new Error('A preset needs a name.')
+    if (input.projectId && !this.d.db.projects.get(input.projectId))
+      throw new Error('That project no longer exists.')
+    const t = this.now()
+    const old = input.id ? this.d.db.presets.get(input.id) : undefined
+    if (input.id && !old) throw new Error('That preset no longer exists.')
+    const all = this.d.db.presets.list()
+    const p: StylePreset = {
+      id: old?.id ?? randomUUID(),
+      name,
+      projectId: input.projectId,
+      text: input.text.trim().slice(0, 10_000),
+      position: input.position,
+      ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
+      order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
+      createdAt: old?.createdAt ?? t,
+      updatedAt: t
+    }
+    if (!p.text && !p.options) throw new Error('A preset needs a text or options.')
+    this.d.db.presets.put(p)
+    this.emitSessions()
+    return p
+  }
+
+  /** The sidebar order: these projects first, in this order (any others after them, as they were). */
+  reorderProjects(ids: readonly string[]): void {
+    const all = [...this.d.db.projects.list()].sort((a, b) => a.order - b.order)
+    const byId = new Map(all.map((p) => [p.id, p]))
+    const known = ids.filter((id, i) => ids.indexOf(id) === i && byId.has(id))
+    const rest = all.filter((p) => !known.includes(p.id))
+    const t = this.now()
+    const next = [...known.map((id) => byId.get(id)!), ...rest]
+      .map((p, i) => (p.order === i ? null : { ...p, order: i, updatedAt: t }))
+      .filter((p): p is Project => !!p)
+    this.d.db.projects.putMany(next)
+    this.emitSessions()
+  }
+
   /** The session's own choices (over the global defaults). */
-  setOverrides(sid: string, overrides: Partial<SendOptions>): Session {
-    const s = { ...this.session(sid), overrides }
+  /** The chat's own choices: `patch` merged over what it had (only what you changed is kept). */
+  setOverrides(sid: string, patch: SendOptionsPatch): Session {
+    const cur = this.session(sid)
+    const s = { ...cur, overrides: mergeOverrides(cur.overrides, patch) }
     this.saveSession(s)
     return s
   }
@@ -571,29 +683,12 @@ export class ChatService {
 
   // ─── Options and estimates ──────────────────────────────────────────
 
-  /** The send options after the session's choices (Phase 5 puts the project's in between). */
+  /** The send options: the global defaults, then the chat's project's, then the chat's own. */
   defaults(sid: string | null): SendOptions {
-    const s = this.d.settings()
-    const g = s.generation
-    const base: SendOptions = {
-      mode: g.mode,
-      chatModel: s.chat.model,
-      imageModel: g.imageModel,
-      videoModel: g.videoModel,
-      image: {
-        size: g.size,
-        quality: g.quality,
-        count: g.count,
-        format: g.format,
-        background: g.background,
-        partialImages: g.partialImages,
-        extras: { ...g.extras }
-      },
-      reasoningEffort: s.chat.reasoningEffort,
-      stream: g.stream
-    }
-    const o = sid ? this.d.db.sessions.get(sid)?.overrides : undefined
-    return o ? { ...base, ...o, image: { ...base.image, ...(o.image ?? {}) } } : base
+    const base = sendOptionsFrom(this.d.settings())
+    const session = sid ? this.d.db.sessions.get(sid) : undefined
+    const project = session?.projectId ? this.d.db.projects.get(session.projectId) : undefined
+    return layerOptions(base, project?.defaults, session?.overrides)
   }
 
   private imageOptions(
@@ -768,11 +863,14 @@ export class ChatService {
       }
     }
     const settings = this.d.settings()
-    const today = this.d.spend.today()
-    const need = gate({ estimate: cost, spending: settings.spending, today })
+    const snap = this.d.spend.snapshot(cost)
+    const today = snap.today
+    const need = gate({ estimate: cost, spending: settings.spending, ...snap })
+    const warnings = spendWarnings(cost, snap.budgets, snap.card, settings.spending.warnAt)
     return {
       cost,
       ...(need ? { confirm: need } : {}),
+      ...(warnings.length ? { warnings } : {}),
       models:
         send.mode === 'direct'
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
@@ -992,7 +1090,7 @@ export class ChatService {
     const t = this.now()
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
-    const { text, steer, attachments, action, ...send } = draft
+    const { text, steer, attachments, action, preset, ...send } = draft
     const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
@@ -1011,6 +1109,7 @@ export class ChatService {
       send,
       ...(ordered.length ? { attachments: ordered } : {}),
       ...(action ? { action } : {}),
+      ...(preset ? { preset } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
       ...(steer && rt.live ? { steer: true } : {})
@@ -1040,7 +1139,7 @@ export class ChatService {
       throw new Error('Only waiting messages can be changed.')
     if (!text.trim()) throw new Error('Write something first.')
     rt.log.put({ ...m, text: text.trim(), updatedAt: this.now() })
-    rt.confirmed.delete(id)
+    forget(rt, id)
     this.touch(sid, id)
   }
 
@@ -1135,7 +1234,7 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    rt.confirmed.add(messageId)
+    approve(rt, messageId, m.confirm)
     rt.log.put({ ...m, status: 'queued', confirm: undefined, updatedAt: this.now() })
     rt.paused = false
     this.touch(sid, messageId)
@@ -1166,9 +1265,15 @@ export class ChatService {
       text: next.text,
       attachments: next.attachments
     })
+    // An OK covers the reasons it was shown: a new one (another chat filled a
+    // budget meanwhile, part of it would now be billed to card) asks again.
     const need =
       this.paid.capBlock(est.cost) ??
-      (est.confirm && !est.confirm.blocked && !rt.confirmed.has(next.id) ? est.confirm : undefined)
+      (est.confirm &&
+      !est.confirm.blocked &&
+      uncovered(est.confirm, approvedFor(rt, next.id)).length
+        ? est.confirm
+        : undefined)
     if (need) {
       rt.log.put({
         ...next,
@@ -1183,7 +1288,7 @@ export class ChatService {
       return
     }
     if (rt.live) return
-    rt.confirmed.delete(next.id)
+    forget(rt, next.id)
     await this.startTurn(sid, rt, next, est.cost)
   }
 
@@ -1239,15 +1344,15 @@ export class ChatService {
     const need = gate({
       estimate: est.cost,
       spending: this.d.settings().spending,
-      today: this.d.spend.today(),
+      ...this.d.spend.snapshot(est.cost),
       mayChargeAgain: a.charged === 'maybe'
     })
-    if (need && (need.blocked || !rt.confirmed.has(`retry:${a.id}`))) {
+    if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }
-    rt.confirmed.delete(`retry:${a.id}`)
+    forget(rt, `retry:${a.id}`)
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
     await this.startTurn(sid, rt, user, est.cost)
   }
@@ -1266,7 +1371,7 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    rt.confirmed.add(`retry:${a.id}`)
+    approve(rt, `retry:${a.id}`, a.confirm)
     await this.retry(sid, assistantId)
   }
 
@@ -1304,7 +1409,7 @@ export class ChatService {
       assistantId: asst.id
     }
     rt.live = live
-    this.d.spend.reserve(asst.id, estimate.usd)
+    this.d.spend.reserve(asst.id, estimate.usd, shareByProvider(estimate, estimate.usd))
     this.touch(sid, user.id, asst.id)
     this.setActivity(sid, 'busy')
     await rt.log.flush().catch(() => undefined)
@@ -1737,6 +1842,13 @@ export class ChatService {
     if (saves) await Promise.all(saves.values())
   }
 
+  /** The chat's project's instructions (Chat mode only; Direct sends your exact words). */
+  private projectInstructions(sid: string): string {
+    const pid = this.d.db.sessions.get(sid)?.projectId
+    const text = pid ? this.d.db.projects.get(pid)?.instructions?.trim() : ''
+    return text ? `Project instructions:\n${text}` : ''
+  }
+
   private async runChat(
     sid: string,
     rt: Runtime,
@@ -1793,6 +1905,7 @@ export class ChatService {
     const forcedHandle = forced ? (handles.get(forced.assetId) ?? 'img') : undefined
     const instructions = [
       settings.chat.systemInstructions.trim(),
+      this.projectInstructions(sid),
       toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit),
       forced
         ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
@@ -2100,7 +2213,7 @@ export class ChatService {
     let need = gate({
       estimate,
       spending: this.d.settings().spending,
-      today: this.d.spend.today()
+      ...this.d.spend.snapshot(estimate)
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return true
@@ -2112,7 +2225,7 @@ export class ChatService {
       const known = gate({
         estimate: { ...estimate, unknown: false },
         spending: this.d.settings().spending,
-        today: this.d.spend.today()
+        ...this.d.spend.snapshot(estimate)
       })
       if (!known || known.blocked) return true
       need = {
@@ -2139,7 +2252,30 @@ export class ChatService {
       }
     })
     this.setActivity(sid, 'waiting')
-    const ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    let ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    // Your OK covers the reasons it was shown: the gate runs again, and a new
+    // one (another chat filled a budget while this waited) asks again. A hard
+    // stop is the daily cap's, checked before it's sent.
+    const approved = new Set<string>(needItems(need))
+    // A message sent at a price that wasn't known: your OK for it covers its steps' unknown prices.
+    if (user.estimate?.unknown) approved.add('unknown-price')
+    for (;;) {
+      if (!ok || live.abort.signal.aborted) break
+      const again = gate({
+        estimate,
+        spending: this.d.settings().spending,
+        ...this.d.spend.snapshot(estimate)
+      })
+      if (!again || again.blocked || !uncovered(again, approved).length) break
+      for (const r of needItems(again)) approved.add(r)
+      this.patchItem(sid, rt, asstId, key, (i) => ({
+        ...(i as ReplyTool),
+        status: 'waiting',
+        confirm: { ...again, message: `The chat model wants to go on. ${again.message}` }
+      }))
+      this.setActivity(sid, 'waiting')
+      ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    }
     this.setActivity(sid, 'busy')
     this.patchItem(sid, rt, asstId, key, (i) => ({
       ...(i as ReplyTool),
@@ -2421,7 +2557,8 @@ export class ChatService {
     const open = this.d.jobs.open().sort((a, b) => a.createdAt - b.createdAt)
     // What was held for requests that may still be running is held again, until
     // each is settled or over (the cap counts them as when they were sent).
-    for (const j of open) if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold)
+    for (const j of open)
+      if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold })
     // Paid work that may have been charged (it was under way when the app
     // closed, with no provider id to ask): what was held for it keeps counting
     // against the day it was sent, at every start.

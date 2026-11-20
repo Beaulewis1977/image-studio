@@ -2,7 +2,7 @@
 // (src/shared/api.ts), as window.studio. The page gets no Node, no Electron,
 // and no keys.
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { StudioApi } from '@shared/api'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
@@ -25,6 +25,7 @@ const api: StudioApi = {
   getSettings: () => invoke('settings:get'),
   updateSettings: (patch) => invoke('settings:update', patch),
   setTheme: (pref, resolved) => invoke('theme:set', pref, resolved),
+  releaseImageMemory: () => webFrame.clearCache(),
 
   keyStatus: () => invoke('keys:status'),
   setKey: (kind, key) => invoke('keys:set', kind, key),
@@ -43,6 +44,17 @@ const api: StudioApi = {
   renameProject: (id, name) => invoke('projects:rename', id, name),
   pinProject: (id, pinned) => invoke('projects:pin', id, pinned),
   archiveProject: (id, archived) => invoke('projects:archive', id, archived),
+  createProject: (name, patch) => invoke('projects:create', name, patch ?? {}),
+  updateProject: (id, patch) => invoke('projects:update', id, patch),
+  reorderProjects: (ids) => invoke('projects:reorder', ids),
+  trashProject: (id) => invoke('projects:trash', id),
+  billingSummary: () => invoke('billing:summary'),
+  costsStatus: () => invoke('billing:costs'),
+  refreshCosts: () => invoke('billing:refreshCosts'),
+  matchBalance: (usd) => invoke('billing:matchBalance', usd),
+  listPresets: () => invoke('presets:list'),
+  savePreset: (p) => invoke('presets:save', p),
+  trashPreset: (id) => invoke('presets:trash', id),
   listSessions: () => invoke('db:sessions'),
   sessionActivity: () => invoke('sessions:activity'),
 

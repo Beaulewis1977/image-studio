@@ -18,6 +18,7 @@ import {
   Wrench
 } from 'lucide-react'
 import type { Message, ReplyImage, ReplyItem, ReplyTool, ToolIcon } from '@shared/chat'
+import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
@@ -148,7 +149,7 @@ function ToolCard({
             variant="primary"
             onClick={() => run(api.confirm(sessionId, messageId, item.key, true))}
           >
-            {approval ? 'Allow' : 'Send'}
+            {approval ? 'Allow' : confirmLabel(item.confirm)}
           </Button>
         </div>
       )}
@@ -256,7 +257,7 @@ function Status({ m }: { m: Message }) {
             variant="primary"
             onClick={() => run(api.confirmRetry(m.sessionId, m.id, true))}
           >
-            Retry anyway
+            {confirmLabel(m.confirm, 'Retry anyway')}
           </Button>
         )}
       </div>
@@ -292,9 +293,21 @@ function Status({ m }: { m: Message }) {
             Flagged: {m.error.moderation.categories.join(', ')}
           </div>
         ) : null}
-        <Button size="xs" variant="outline" className="mt-2" onClick={retry}>
-          <RefreshCw /> Retry
-        </Button>
+        <div className="mt-2 flex items-center gap-2">
+          <Button size="xs" variant="outline" onClick={retry}>
+            <RefreshCw /> Retry
+          </Button>
+          {m.error?.link && (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => run(api.openExternal(m.error!.link!.url))}
+              data-error-link
+            >
+              {m.error.link.label}
+            </Button>
+          )}
+        </div>
       </div>
     )
   if (m.status === 'stopped')

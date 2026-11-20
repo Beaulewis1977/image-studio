@@ -39,12 +39,67 @@ export const chatSchema = z.object({
   systemInstructions: z.string().max(20_000)
 })
 
+const usdAmount = z.number().finite().min(0).max(1_000_000)
+const budgetSchema = z.object({
+  enabled: z.boolean(),
+  usd: z.number().finite().min(0.01).max(1_000_000),
+  hardStop: z.boolean()
+})
+
+/** An IANA time zone this PC knows (e.g. America/Chicago). */
+export const timeZoneName = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine(
+    (tz) => {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: tz })
+        return true
+      } catch {
+        return false
+      }
+    },
+    { message: 'Not a time zone' }
+  )
+
+export const creditSchema = z.object({
+  enabled: z.boolean(),
+  monthlyUsd: usdAmount,
+  renewalDay: z.number().int().min(1).max(31),
+  balance: z
+    .object({
+      usd: z.number().finite().min(-1_000_000).max(1_000_000),
+      at: z.number().int().min(0),
+      openaiDayUsd: usdAmount.optional()
+    })
+    .strict()
+    .nullable(),
+  paidFallback: z.boolean(),
+  covers: z.object({ chat: z.boolean(), image: z.boolean(), video: z.boolean() }).strict()
+})
+
+export const providerSpendingSchema = z.object({
+  budget: budgetSchema,
+  credit: creditSchema,
+  costsProjectId: z
+    .string()
+    .regex(/^proj_[A-Za-z0-9_-]{1,100}$/, 'An OpenAI project id starts with proj_')
+    .nullable()
+})
+
 export const spendingSchema = z.object({
   askAboveUsd: z.number().finite().min(0).max(10_000),
   dailyCap: z.object({
     enabled: z.boolean(),
     usd: z.number().finite().min(0.01).max(100_000)
-  })
+  }),
+  timeZone: timeZoneName.nullable(),
+  warnAt: z.array(z.number().int().min(1).max(100)).max(3),
+  overall: budgetSchema,
+  providers: z
+    .record(providerId, providerSpendingSchema)
+    .refine((r) => Object.keys(r).length <= 50, { message: 'Too many providers' })
 })
 
 export const advancedSchema = z.object({ resumableChats: z.boolean() })
@@ -161,7 +216,17 @@ export function migrateSettings(raw: unknown): { value: unknown; from: number | 
   if (!isObject(raw)) return { value: raw, from: null }
   const version = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 1
   if (version >= SETTINGS_VERSION) return { value: raw, from: null }
-  const out: Record<string, unknown> = { ...raw, schemaVersion: SETTINGS_VERSION }
+  let out: Record<string, unknown> = { ...raw, schemaVersion: SETTINGS_VERSION }
+  if (version < 2) out = fromVersion1(raw, out)
+  // 2 -> 3 (Phase 5): budgets, credits and the time zone are new fields with
+  // defaults (loadSettings fills them in); nothing that's there changes.
+  return { value: out, from: version }
+}
+
+function fromVersion1(
+  raw: Record<string, unknown>,
+  out: Record<string, unknown>
+): Record<string, unknown> {
   if (isObject(raw.generation)) {
     const g: Record<string, unknown> = { ...raw.generation }
     const ex: Record<string, unknown> = isObject(g.extras) ? { ...g.extras } : {}
@@ -177,7 +242,7 @@ export function migrateSettings(raw: unknown): { value: unknown; from: number | 
   }
   if (isObject(raw.chat) && typeof raw.chat.model === 'string')
     out.chat = { ...raw.chat, model: { provider: 'openai', model: raw.chat.model } }
-  return { value: out, from: version }
+  return out
 }
 
 /**

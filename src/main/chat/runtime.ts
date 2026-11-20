@@ -2,7 +2,7 @@
 // and the code that holds, charges and releases money for it, paid-work.ts).
 // Moved here unchanged from service.ts.
 
-import type { Message } from '@shared/chat'
+import type { ConfirmNeed, Message } from '@shared/chat'
 import type { JobHandle, Provider } from '../providers/types'
 import type { SessionLog } from './session-log'
 
@@ -25,7 +25,10 @@ export interface Runtime {
   live?: Live
   /** The queue doesn't move by itself (after a restart, or while a message waits for your OK). */
   paused: boolean
-  /** Messages you confirmed (sent past the gate, except the daily cap). */
+  /**
+   * What you confirmed, as `<message or retry key>#<reason>`: an OK covers the
+   * reasons it was shown, and only those (never the daily cap).
+   */
   confirmed: Set<string>
   /** Tool calls waiting for your OK. */
   waiters: Map<string, (ok: boolean) => void>
@@ -34,4 +37,26 @@ export interface Runtime {
 /** A reply's end: saved with its last request. */
 export function finished(m: Message): Message {
   return { ...m, status: 'done', charged: undefined, jobId: undefined, error: undefined }
+}
+
+/** Record your OK for `key`: what the card showed (its items). */
+export function approve(
+  rt: Pick<Runtime, 'confirmed'>,
+  key: string,
+  need: ConfirmNeed | undefined
+): void {
+  for (const r of need ? (need.items ?? [need.item ?? need.reason]) : [])
+    rt.confirmed.add(`${key}#${r}`)
+}
+
+/** What you OK'd for `key`. */
+export function approvedFor(rt: Pick<Runtime, 'confirmed'>, key: string): Set<string> {
+  const out = new Set<string>()
+  for (const k of rt.confirmed) if (k.startsWith(`${key}#`)) out.add(k.slice(key.length + 1))
+  return out
+}
+
+/** Forget the OKs for `key` (it was sent, or removed). */
+export function forget(rt: Pick<Runtime, 'confirmed'>, key: string): void {
+  for (const k of [...rt.confirmed]) if (k.startsWith(`${key}#`)) rt.confirmed.delete(k)
 }

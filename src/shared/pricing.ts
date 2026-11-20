@@ -119,3 +119,32 @@ export function usage(
   }
   return out
 }
+
+/**
+ * `usd` held for a request, split by provider like its cost (what's under way
+ * counts against each provider's own budget and credit). Undefined when the
+ * cost has no lines (then it counts against every provider: the safe side).
+ */
+export function shareByProvider(cost: Cost, usd: number): Record<ProviderId, number> | undefined {
+  const lines = (cost.lines ?? []).filter((l) => l.model?.provider)
+  if (!lines.length) return undefined
+  const by: Record<ProviderId, number> = {}
+  for (const l of lines) by[l.model.provider] = (by[l.model.provider] ?? 0) + (l.usd ?? 0)
+  const ids = Object.keys(by)
+  const total = Object.values(by).reduce((s, v) => s + v, 0)
+  const out: Record<ProviderId, number> = {}
+  for (const id of ids) out[id] = total > 0 ? (by[id] / total) * usd : usd / ids.length
+  return out
+}
+
+/** Spend per provider and kind (chat, image, video). */
+export function byProviderCategory(
+  cost: Cost
+): Record<ProviderId, Partial<Record<'chat' | 'image' | 'video', number>>> {
+  const out: Record<ProviderId, Partial<Record<'chat' | 'image' | 'video', number>>> = {}
+  for (const l of cost.lines) {
+    const p = (out[l.model.provider] ??= {})
+    p[l.category] = (p[l.category] ?? 0) + (l.usd ?? 0)
+  }
+  return out
+}

@@ -274,7 +274,8 @@ describe('chat screen', () => {
       expect(
         await page.locator('[data-composer] [data-model-picker="chat"]').textContent()
       ).toMatch(/GPT-6\.2 Sol/)
-      // Search, in the chat picker.
+      // Search, in the chat picker (once the Create picker has finished closing).
+      await expect.poll(() => page.getByPlaceholder('Search video models').count()).toBe(0)
       await page.locator('[data-composer] [data-model-picker="chat"]').click()
       await page.getByRole('textbox', { name: 'Search models' }).fill('fakeco')
       await expect.poll(() => page.locator('[data-model-option]').count()).toBe(1)

@@ -24,6 +24,20 @@ import { perfLibrary } from './perf'
 
 /** The key fixtures mode starts with (the fake server answers "ok" to it). */
 export const FIXTURES_KEY = 'sk-fake-ok-fixtures4b7Q2mZx9Lp'
+/** What the fake Costs API reports in fixtures mode: the last 40 days, a little each day. */
+export function fixtureCosts(now: number): { day: number; usd: number; projectId?: string }[] {
+  const out: { day: number; usd: number; projectId?: string }[] = []
+  for (let i = 0; i < 40; i++) {
+    const day = Math.floor(now / 1000) - i * 86_400
+    const usd = Math.round((0.6 + ((i * 37) % 23) / 10) * 100) / 100
+    out.push({ day, usd: Math.round(usd * 0.7 * 100) / 100, projectId: 'proj_imagestudio' })
+    out.push({ day, usd: Math.round(usd * 0.3 * 100) / 100, projectId: 'proj_other' })
+  }
+  return out
+}
+
+/** The fake Admin key (the fake server's Costs API takes it; nothing else does). */
+export const FIXTURES_ADMIN_KEY = 'sk-fake-admin-fixtures8Hq3Wn5'
 
 export interface FixturesLayout {
   root: string
@@ -108,7 +122,12 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
     ...extra
   })
   const projects = [
-    project('p-brand', 'Brand kit', 'violet', 'palette', 0, { pinned: true, description: 'Logo, colors and mascot for Fieldstone Coffee.' }),
+    project('p-brand', 'Brand kit', 'violet', 'palette', 0, {
+      pinned: true,
+      description: 'Logo, colors and mascot for Fieldstone Coffee.',
+      instructions: 'Brand colors: forest green and cream. The mascot is a friendly fox in a barista apron. Flat shapes, no gradients, no text unless asked.',
+      defaults: { image: { quality: 'medium' } }
+    }),
     project('p-book', 'Picture book', 'amber', 'book-open', 1, { description: 'Illustrations for “The Lantern Fox”.' }),
     project('p-shop', 'Product shots', 'sky', 'shopping-bag', 2)
   ]
@@ -321,8 +340,46 @@ export async function prepareFixtures(
   }
   const file = (items: unknown[]): string => JSON.stringify({ schemaVersion: 1, items }, null, 2)
   await writeNew(join(db, 'projects.json'), file(data.projects))
+  // Style presets: two for every chat, one for Brand kit.
+  const preset = (id: string, name: string, projectId: string | null, text: string, order: number) => ({
+    id,
+    name,
+    projectId,
+    text,
+    position: 'after',
+    order,
+    createdAt: now - 20 * DAY,
+    updatedAt: now - 20 * DAY
+  })
+  await writeNew(
+    join(db, 'presets.json'),
+    file([
+      preset('pr-photo', 'Product photo', null, 'studio lighting, seamless white background, sharp focus, soft shadow', 0),
+      preset('pr-pixel', 'Pixel art', null, '16-bit pixel art, limited palette, crisp edges', 1),
+      preset('pr-brand', 'Brand style', 'p-brand', 'flat vector style in forest green and cream, friendly and warm', 2)
+    ])
+  )
   await writeNew(join(db, 'sessions.json'), file(data.sessions))
   await writeNew(join(db, 'assets.json'), file(data.assets))
+  // What the sample chats spent (Billing's numbers), on their last activity.
+  await writeNew(
+    join(db, 'spend.ndjson'),
+    data.sessions
+      .filter((x) => (x.costUsd ?? 0) > 0)
+      .map((x) =>
+        JSON.stringify({
+          at: x.updatedAt,
+          day: new Date(x.updatedAt).toISOString().slice(0, 10),
+          usd: x.costUsd,
+          byProvider: { openai: x.costUsd },
+          byCategory: { chat: 0, image: x.costUsd, video: 0 },
+          sessionId: x.id,
+          messageId: 'fixture',
+          jobId: `fixture-${x.id}`
+        })
+      )
+      .join('\n') + '\n'
+  )
   await writeNew(join(layout.dataDir, 'trash.json'), JSON.stringify({ version: 1, items: data.trash }, null, 2))
   for (const [path, bytes] of data.files) await writeNew(path, bytes)
   for (const [sid, list] of Object.entries(data.messages))
@@ -330,6 +387,32 @@ export async function prepareFixtures(
       join(db, 'messages', `${sid}.ndjson`),
       list.map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
     )
-  const settings: AppSettings = { ...structuredClone(DEFAULT_SETTINGS), onboarded: true, theme: 'dark' }
+  const base = structuredClone(DEFAULT_SETTINGS)
+  const openai = base.spending.providers.openai
+  const settings: AppSettings = {
+    ...base,
+    onboarded: true,
+    theme: 'dark',
+    // Billing looks real: a credit renewing on the 15th (balance entered a
+    // few days ago), an OpenAI budget and an overall one.
+    spending: {
+      ...base.spending,
+      overall: { enabled: true, usd: 150, hardStop: false },
+      providers: {
+        ...base.spending.providers,
+        openai: {
+          ...openai,
+          budget: { enabled: true, usd: 60, hardStop: true },
+          credit: {
+            ...openai.credit,
+            enabled: true,
+            renewalDay: 15,
+            balance: { usd: 34.91, at: now - 3 * DAY }
+          },
+          costsProjectId: 'proj_imagestudio'
+        }
+      }
+    }
+  }
   await writeNew(join(layout.dataDir, 'settings.json'), JSON.stringify(settings, null, 2))
 }

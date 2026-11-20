@@ -1,3 +1,5 @@
+import { PROJECT_BG, PROJECT_ICONS, PROJECT_TEXT } from '@/lib/project-style'
+
 // Image Studio's mark: a rounded tile with an aperture-like spark.
 export function StudioMark({ className }: { className?: string }) {
   return (
@@ -18,21 +20,32 @@ export function StudioMark({ className }: { className?: string }) {
   )
 }
 
-const PROJECT_COLORS: Record<string, string> = {
-  violet: 'bg-proj-violet',
-  amber: 'bg-proj-amber',
-  sky: 'bg-proj-sky',
-  rose: 'bg-proj-rose',
-  emerald: 'bg-proj-emerald',
-  slate: 'bg-proj-slate'
-}
-
 /** A project's color as a small dot. */
 export function ProjectDot({ color, className }: { color?: string; className?: string }) {
   return (
     <span
       aria-hidden
-      className={`inline-block size-2 shrink-0 rounded-full ${PROJECT_COLORS[color ?? ''] ?? 'bg-proj-slate'} ${className ?? ''}`}
+      className={`inline-block size-2 shrink-0 rounded-full ${PROJECT_BG[color ?? ''] ?? 'bg-proj-slate'} ${className ?? ''}`}
+    />
+  )
+}
+
+/** A project's icon in its color (a dot when it has no icon). */
+export function ProjectIcon({
+  icon,
+  color,
+  className
+}: {
+  icon?: string
+  color?: string
+  className?: string
+}) {
+  const I = icon ? PROJECT_ICONS[icon] : undefined
+  if (!I) return <ProjectDot color={color} className={className} />
+  return (
+    <I
+      aria-hidden
+      className={`shrink-0 ${PROJECT_TEXT[color ?? ''] ?? 'text-proj-slate'} ${className ?? 'size-3.5'}`}
     />
   )
 }

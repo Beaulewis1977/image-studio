@@ -1,11 +1,20 @@
 // The app's records, as JSON files written atomically (CLAUDE.md hard rule 5:
 // no native modules). One file per collection under db/:
 //   projects.json, sessions.json (the index; messages get a file per session
-//   in Phase 2), assets.json (every image), collections.json (Phase 4).
+//   in Phase 2), assets.json (every image), collections.json (Phase 4),
+//   presets.json (style presets, Phase 5).
+// Phase 5 added only optional fields to projects (instructions, defaults,
+// references), so no file needed upgrading.
 // Each file has a schemaVersion; migrate() upgrades older files as they load.
 
 import { join } from 'node:path'
-import type { Asset, Collection as ImageCollection, Project, Session } from '@shared/entities'
+import type {
+  Asset,
+  Collection as ImageCollection,
+  Project,
+  Session,
+  StylePreset
+} from '@shared/entities'
 import { JsonStore } from '../core/json-store'
 
 export const SCHEMA_VERSION = 1
@@ -121,6 +130,7 @@ export class Database {
   readonly sessions: Collection<Session>
   readonly assets: Collection<Asset>
   readonly collections: Collection<ImageCollection>
+  readonly presets: Collection<StylePreset>
 
   constructor(dataDir: string, roots: readonly string[]) {
     const dir = join(dataDir, 'db')
@@ -128,6 +138,7 @@ export class Database {
     this.sessions = new Collection<Session>(join(dir, 'sessions.json'), roots)
     this.assets = new Collection<Asset>(join(dir, 'assets.json'), roots)
     this.collections = new Collection<ImageCollection>(join(dir, 'collections.json'), roots)
+    this.presets = new Collection<StylePreset>(join(dir, 'presets.json'), roots)
   }
 
   async load(): Promise<void> {
@@ -135,7 +146,8 @@ export class Database {
       this.projects.load(),
       this.sessions.load(),
       this.assets.load(),
-      this.collections.load()
+      this.collections.load(),
+      this.presets.load()
     ])
   }
 
@@ -144,7 +156,8 @@ export class Database {
       this.projects.flush(),
       this.sessions.flush(),
       this.assets.flush(),
-      this.collections.flush()
+      this.collections.flush(),
+      this.presets.flush()
     ])
   }
 }

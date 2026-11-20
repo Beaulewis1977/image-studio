@@ -4,17 +4,33 @@
 import { copyFile, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute } from 'node:path'
 import { clipboard, ClipboardItem, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
-import type { AttachResult, ModelsState, ProviderDates, ProviderNote } from '@shared/api'
+import type {
+  AttachResult,
+  ModelsState,
+  ProviderDates,
+  ProviderNote,
+  CostsStatus
+} from '@shared/api'
 import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
 import { pushRecent } from '@shared/picker'
 import { refKey, type ModelKind } from '@shared/providers/types'
 import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/types'
+import { providerSpending } from '@shared/types'
 import type { ChatService } from './chat/service'
 import { lineageTree } from './edits/lineage'
 import { UploadError, type UploadStore } from './edits/uploads'
 import { isInside } from './core/safe-paths'
-import { checkDraft, checkId, checkKey, checkOverrides, checkRef } from './chat/validate'
+import {
+  checkDraft,
+  checkId,
+  checkIds,
+  checkKey,
+  checkOverrides,
+  checkPresetInput,
+  checkProjectPatch,
+  checkRef
+} from './chat/validate'
 import { log } from './core/logger'
 import { externalAllowed } from './core/net-guard'
 import { handle } from './ipc-guard'
@@ -24,6 +40,8 @@ import { storageUsage } from './services/library'
 import type { SecretsService } from './services/secrets'
 import type { SettingsService } from './services/settings'
 import type { TrashService } from './services/trash'
+import type { SpendLedger } from './chat/spend'
+import { billingSummary } from './billing-summary'
 
 /** The OpenAI account's parts (Settings → OpenAI account), behind plain functions. */
 export interface AccountDeps {
@@ -34,6 +52,14 @@ export interface AccountDeps {
   clear: () => void
   notes: () => ProviderNote[]
   dates: () => ProviderDates[]
+}
+
+/** A provider's own spend numbers (OpenAI's Costs API with the Admin key), read-only. */
+export interface CostsReader {
+  status(): CostsStatus
+  refresh(): Promise<CostsStatus>
+  /** What was reported for one UTC day (for "Match my balance"). */
+  reportedForDay(t: number): number | undefined
 }
 
 export interface IpcDeps {
@@ -50,6 +76,8 @@ export interface IpcDeps {
   db: Database
   uploads: UploadStore
   trash: TrashService
+  spend: SpendLedger
+  costs: CostsReader
   window: () => BrowserWindow | undefined
   applyTheme: (pref: ThemePref, resolved: 'light' | 'dark') => void
 }
@@ -191,6 +219,59 @@ export function registerIpc(d: IpcDeps): void {
   handle('projects:archive', (_e, id: unknown, on: unknown) =>
     d.chat.setProjectArchived(checkId(id, 'project'), on === true)
   )
+  handle('projects:create', (_e, name: unknown, patch: unknown) =>
+    d.chat.createProject(str(name, 'name', 500), checkProjectPatch(patch))
+  )
+  handle('projects:update', (_e, id: unknown, patch: unknown) =>
+    d.chat.updateProject(checkId(id, 'project'), checkProjectPatch(patch))
+  )
+  handle('projects:reorder', (_e, v: unknown) => d.chat.reorderProjects(checkIds(v, 'project')))
+  handle('billing:summary', () =>
+    billingSummary({
+      ledger: d.spend,
+      spending: d.settings.value.spending,
+      sessions: d.db.sessions.list(),
+      projects: d.db.projects.list(),
+      costs: d.costs,
+      now: Date.now()
+    })
+  )
+  handle('billing:costs', () => d.costs.status())
+  handle('billing:refreshCosts', () => d.costs.refresh())
+  handle('billing:matchBalance', async (_e, v: unknown) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1_000_000)
+      throw new Error('Enter the balance in dollars (0 or more).')
+    // With an Admin key, OpenAI's number for today is read first, so the part
+    // of today already in the balance isn't counted again.
+    const fresh = d.costs.status().available ? await d.costs.refresh() : null
+    const at = Date.now()
+    const day = fresh?.org && !fresh.error ? d.costs.reportedForDay(at) : undefined
+    const s = d.settings.value.spending
+    const ps = providerSpending(s, 'openai')
+    const balance = {
+      usd: Math.round(v * 100) / 100,
+      at,
+      ...(day !== undefined ? { openaiDayUsd: day } : {})
+    }
+    return d.settings.update({
+      spending: {
+        ...s,
+        providers: {
+          ...s.providers,
+          openai: { ...ps, credit: { ...ps.credit, enabled: true, balance } }
+        }
+      }
+    })
+  })
+  handle('presets:list', () => d.db.presets.list())
+  handle('presets:save', (_e, v: unknown) => d.chat.savePreset(checkPresetInput(v)))
+  handle('presets:trash', (_e, id: unknown) => d.trash.trash('preset', checkId(id, 'preset')))
+  handle('projects:trash', async (_e, id: unknown) => {
+    const pid = checkId(id, 'project')
+    // Anything running in its chats stops first (as for a chat on its own).
+    for (const s of d.db.sessions.list()) if (s.projectId === pid) await d.chat.stopAll(s.id)
+    return d.trash.trash('project', pid)
+  })
   handle('db:sessions', () => d.db.sessions.list())
   handle('sessions:activity', () => d.chat.activities())
   handle('sessions:create', (_e, projectId: unknown) =>

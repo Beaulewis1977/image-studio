@@ -7,6 +7,7 @@ import type { AttachmentRole, CopyChange, MessageAttachment, MetadataFact } from
 import type { ImageOptionValues } from './options'
 import type { Cost, ErrorInfo, ModelRef } from './providers/types'
 import type { GenerationMode } from './types'
+import type { SpendWarning } from './gate'
 
 /**
  * queued:      waiting its turn behind the reply that's streaming (kept after a
@@ -34,6 +35,11 @@ export interface SendOptions {
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */
+/** Some send options (image options in part): a chat's own choices, a project's defaults. */
+export type SendOptionsPatch = Partial<Omit<SendOptions, 'image'>> & {
+  image?: Partial<ImageOptionValues>
+}
+
 export interface ImageAction {
   kind: 'variation' | 'regenerate' | 'background'
   /** The image it's for. */
@@ -46,6 +52,8 @@ export interface Draft extends SendOptions {
   attachments?: MessageAttachment[]
   /** Set by an image card action (Variations, Regenerate, Remove background). */
   action?: ImageAction
+  /** The style preset picked (its text is already in `text`; recorded on the message). */
+  preset?: { id: string; name: string }
   /**
    * "Send now" while a reply is under way: added at its next step (after a
    * tool call, before the model is asked again). Mid-stream it waits until the
@@ -60,13 +68,31 @@ export interface ConfirmNeed {
    * approval: a tool's approval setting asks for your OK (not about cost; the
    * card says "Allow" / "Skip"). The rest are the spending gate's reasons.
    */
-  reason: 'over-limit' | 'unknown-price' | 'video' | 'may-charge-again' | 'daily-cap' | 'approval'
+  reason:
+    | 'over-limit'
+    | 'unknown-price'
+    | 'video'
+    | 'may-charge-again'
+    | 'daily-cap'
+    | 'approval'
+    | 'budget'
+    | 'billed-to-card'
+  /**
+   * What an OK for this card covers (see gate.ts): each reason, each budget
+   * (`budget:<scope>`), card charges up to an amount. Only these.
+   */
+  items?: string[]
+  /** This one need's item, when it isn't just its reason. */
+  item?: string
   /** The estimate (USD of the known prices). */
   estimateUsd: number
   /** Over this per-request limit. */
   limitUsd?: number
   message: string
-  /** The daily cap is a hard stop: it can't be confirmed past (raise it in Settings). */
+  /**
+   * A hard stop that can't be confirmed here: the daily cap (raise it in
+   * Settings), or a budget's hard stop from the phone.
+   */
   blocked?: boolean
 }
 
@@ -143,6 +169,8 @@ export interface Message {
   attachments?: MessageAttachment[]
   /** User messages made by an image card action. */
   action?: ImageAction
+  /** The style preset it was sent with (its text is already in `text`). */
+  preset?: { id: string; name: string }
   /** Queued messages: their place in the queue. */
   queueOrder?: number
   /** Queued with "Send now": added at the reply's next step (it goes before the rest of the queue). */
@@ -237,8 +265,101 @@ export interface Estimate {
   includesImage?: boolean
   /** Today's spend so far and the cap, when the daily cap is on. */
   today?: { usd: number; capUsd: number }
+  /** Budgets past 75% / 90%, and credit notes (they don't ask). */
+  warnings?: SpendWarning[]
   /** The attached images, as they'll be sent. */
   inputs?: InputPlan[]
   /** Why the attachments can't be sent as they are (too many, the model can't edit…). */
   inputProblem?: string
+}
+
+/**
+ * Send options in layers: the global defaults, then a project's defaults
+ * (image options in part), then a chat's own choices. A later layer wins; a
+ * project's add-on tool settings aren't send options and are left out.
+ */
+export function layerOptions(
+  base: SendOptions,
+  project?: SendOptionsPatch | null,
+  session?: SendOptionsPatch | null
+): SendOptions {
+  let out = base
+  for (const layer of [project, session]) {
+    if (!layer) continue
+    const { image, ...rest } = layer as SendOptionsPatch & { tools?: unknown }
+    delete (rest as { tools?: unknown }).tools
+    out = {
+      ...out,
+      ...rest,
+      image: {
+        ...out.image,
+        ...(image ?? {}),
+        extras: { ...out.image.extras, ...(image?.extras ?? {}) }
+      }
+    }
+  }
+  return out
+}
+
+/** The global defaults as send options (Settings → Generation defaults and Chat model). */
+export function sendOptionsFrom(s: {
+  generation: {
+    mode: GenerationMode
+    imageModel: ModelRef
+    videoModel: ModelRef | null
+    size: string
+    quality: string
+    count: number
+    format: string
+    background: string
+    partialImages: number
+    extras: Record<string, string | number | boolean>
+    stream: boolean
+  }
+  chat: { model: ModelRef; reasoningEffort: string }
+}): SendOptions {
+  const g = s.generation
+  return {
+    mode: g.mode,
+    chatModel: s.chat.model,
+    imageModel: g.imageModel,
+    videoModel: g.videoModel,
+    image: {
+      size: g.size,
+      quality: g.quality,
+      count: g.count,
+      format: g.format,
+      background: g.background,
+      partialImages: g.partialImages,
+      extras: { ...g.extras }
+    },
+    reasoningEffort: s.chat.reasoningEffort,
+    stream: g.stream
+  }
+}
+
+/** A message's text with a preset's snippet (before or after it, on its own line). */
+export function withPreset(
+  text: string,
+  preset: { text: string; position: 'before' | 'after' } | null | undefined
+): string {
+  const snippet = preset?.text.trim()
+  const t = text.trim()
+  if (!snippet) return t
+  if (!t) return snippet
+  return preset!.position === 'before' ? `${snippet}\n\n${t}` : `${t}\n\n${snippet}`
+}
+
+/** A chat's own choices with a change merged in (image options key by key). */
+export function mergeOverrides(
+  cur: SendOptionsPatch | undefined,
+  patch: SendOptionsPatch
+): SendOptionsPatch {
+  const out: SendOptionsPatch = { ...(cur ?? {}), ...patch }
+  if (cur?.image || patch.image) {
+    out.image = { ...(cur?.image ?? {}), ...(patch.image ?? {}) }
+    if (cur?.image?.extras || patch.image?.extras)
+      out.image.extras = { ...(cur?.image?.extras ?? {}), ...(patch.image?.extras ?? {}) }
+  }
+  return out
 }

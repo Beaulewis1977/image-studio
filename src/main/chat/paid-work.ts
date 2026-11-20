@@ -10,10 +10,9 @@
 
 import type { Session } from '@shared/entities'
 import { gate } from '@shared/gate'
-import { addCosts, byProvider } from '@shared/pricing'
+import { addCosts, byProvider, shareByProvider } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
-import { localDay } from '@shared/dates'
 import { log } from '../core/logger'
 import { ProviderError } from '../providers/types'
 import type { JobRecord } from './jobs'
@@ -81,9 +80,12 @@ export class PaidWork {
    * cap's upper bound for it. The cap is a hard stop, and the charge isn't
    * known, so the bound stays until the day is over.
    */
-  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold'>): void {
+  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'provider'>): void {
     const usd = job.hold ?? 0
-    if (usd > 0) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), usd)
+    if (usd > 0)
+      this.d.spend.holdForDay(maybeKey(job.id), this.d.spend.dayOf(job.createdAt), usd, {
+        [job.provider]: usd
+      })
   }
 
   /**
@@ -113,7 +115,7 @@ export class PaidWork {
           'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
       }
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
-    const n = gate({ estimate: cost, spending, today: this.d.spend.today() })
+    const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost) })
     return n?.blocked ? n : null
   }
 
@@ -139,7 +141,7 @@ export class PaidWork {
     const j = this.d.jobs.get(jobId)
     if (!j || j.settle || !(hold > 0)) return
     if (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
-      this.d.spend.reserve(holdKey(jobId), hold)
+      this.d.spend.reserve(holdKey(jobId), hold, { [j.provider]: hold })
   }
 
   /**
@@ -151,7 +153,7 @@ export class PaidWork {
   claim(key: string, cost: Cost): ConfirmNeed | null {
     this.d.spend.release(key)
     const block = this.capBlock(cost)
-    if (!block) this.d.spend.reserve(key, cost.usd)
+    if (!block) this.d.spend.reserve(key, cost.usd, shareByProvider(cost, cost.usd))
     return block
   }
 
@@ -245,7 +247,7 @@ export class PaidWork {
     )
     if (!cap.enabled || !out) {
       const block = this.capBlock(est)
-      if (!block) this.d.spend.reserve(key, est.usd)
+      if (!block) this.d.spend.reserve(key, est.usd, shareByProvider(est, est.usd))
       return block ? { block } : { held: est.usd }
     }
     const perToken = out.usd! / out.quantity
@@ -258,7 +260,11 @@ export class PaidWork {
       if (block) return { block }
     }
     const allowed = Math.max(MIN_OUTPUT_TOKENS, tokens)
-    this.d.spend.reserve(key, fixed + allowed * perToken)
+    this.d.spend.reserve(
+      key,
+      fixed + allowed * perToken,
+      shareByProvider(est, fixed + allowed * perToken)
+    )
     return { maxOutputTokens: allowed, held: fixed + allowed * perToken }
   }
 

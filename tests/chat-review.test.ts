@@ -6,6 +6,7 @@
 // reachable after the library folder changes, and Direct mode says when fewer
 // images came back. Fake servers only (never a real API).
 
+import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -755,12 +756,20 @@ describe('the daily cap works from upper bounds, and blocks what it can’t pric
   it('the gate blocks an unknown price when the cap is on (only asks when it’s off)', () => {
     const estimate = { lines: [], usd: 0.01, unknown: true }
     const today = { spent: 0, reserved: 0 }
-    const on = { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
+    const on = {
+      ...DEFAULT_SETTINGS.spending,
+      askAboveUsd: 100,
+      dailyCap: { enabled: true, usd: 0.5 }
+    }
     expect(gate({ estimate, spending: on, today })).toMatchObject({
       reason: 'daily-cap',
       blocked: true
     })
-    const off = { askAboveUsd: 100, dailyCap: { enabled: false, usd: 0.5 } }
+    const off = {
+      ...DEFAULT_SETTINGS.spending,
+      askAboveUsd: 100,
+      dailyCap: { enabled: false, usd: 0.5 }
+    }
     expect(gate({ estimate, spending: off, today })).toMatchObject({ reason: 'unknown-price' })
     expect(gate({ estimate, spending: off, today })?.blocked).toBeUndefined()
   })

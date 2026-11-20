@@ -59,12 +59,97 @@ export interface ChatModelSettings {
   systemInstructions: string
 }
 
-/** The spending gate (Phase 2). Phase 5 adds monthly budgets and credits on top. */
+/** A monthly budget (Phase 5). */
+export interface BudgetLimit {
+  enabled: boolean
+  usd: number
+  /**
+   * Off: going over only warns. On: anything that would go over is blocked,
+   * unless you confirm that request on the PC ("Send anyway"); never from the phone.
+   */
+  hardStop: boolean
+}
+
+/** What a provider's credit pays for, by kind of spend. */
+export interface CreditCovers {
+  chat: boolean
+  image: boolean
+  video: boolean
+}
+
+/**
+ * A provider's prepaid credit (Phase 5; OpenAI: the API credit that comes
+ * with a ChatGPT Pro plan). It renews each billing period and never rolls over.
+ */
+export interface CreditSettings {
+  enabled: boolean
+  /** The credit each period (USD). */
+  monthlyUsd: number
+  /** The day of the month it renews (1-31; a shorter month renews on its last day). */
+  renewalDay: number
+  /**
+   * The balance you entered, and when (the first, prorated period; or "Match
+   * my balance"). `openaiDayUsd`: what OpenAI's Costs API had reported for that
+   * UTC day when you entered it, so that part of the day isn't counted again.
+   */
+  balance: { usd: number; at: number; openaiDayUsd?: number } | null
+  /**
+   * You've added paid credits or turned on auto-recharge: past the credit,
+   * requests go on and are billed to your card. Off (the default): they fail
+   * at the provider once the credit is used up.
+   */
+  paidFallback: boolean
+  covers: CreditCovers
+}
+
+/** One provider's budget and credit. */
+export interface ProviderSpending {
+  budget: BudgetLimit
+  credit: CreditSettings
+  /**
+   * OpenAI: the API project Image Studio's key belongs to (`proj_...`), to read
+   * Image Studio's own spend from the Costs API. null: not set.
+   */
+  costsProjectId: string | null
+}
+
+/** The spending gate (Phase 2) with monthly budgets and credits (Phase 5). */
 export interface SpendingSettings {
   /** Ask before sending anything estimated above this (USD). Every message shows its estimate. */
   askAboveUsd: number
-  /** A hard stop for the day (your PC's calendar day). Off by default. */
+  /** A hard stop for the day (your calendar day). Off by default; it can't be confirmed past. */
   dailyCap: { enabled: boolean; usd: number }
+  /** The time zone for days, months and renewals (IANA, e.g. America/Chicago). null: the PC's. */
+  timeZone: string | null
+  /** Warn when a budget reaches these shares (%), e.g. [75, 90]. */
+  warnAt: number[]
+  /** All providers together, per calendar month. */
+  overall: BudgetLimit
+  /**
+   * Per provider (by id). Its budget follows its credit's period when the
+   * credit is on, else the calendar month.
+   */
+  providers: Record<string, ProviderSpending>
+}
+
+export const DEFAULT_CREDIT: CreditSettings = {
+  enabled: false,
+  monthlyUsd: 100,
+  renewalDay: 1,
+  balance: null,
+  paidFallback: false,
+  covers: { chat: true, image: true, video: true }
+}
+
+export const DEFAULT_PROVIDER_SPENDING: ProviderSpending = {
+  budget: { enabled: false, usd: 100, hardStop: false },
+  credit: DEFAULT_CREDIT,
+  costsProjectId: null
+}
+
+/** A provider's spending settings (the defaults for one not set up yet). */
+export function providerSpending(s: SpendingSettings, provider: string): ProviderSpending {
+  return s.providers[provider] ?? DEFAULT_PROVIDER_SPENDING
 }
 
 export interface AdvancedSettings {
@@ -114,10 +199,13 @@ export interface WindowBounds {
   maximized?: boolean
 }
 
-export const SETTINGS_VERSION = 2
+export const SETTINGS_VERSION = 3
 
 export interface AppSettings {
-  /** 2 since Phase 2 (models became provider + model). A backup of version 1 is kept. */
+  /**
+   * 2 since Phase 2 (models became provider + model), 3 since Phase 5 (budgets
+   * and credits). A copy of the old file is kept at each upgrade.
+   */
   schemaVersion: number
   theme: ThemePref
   /** Open the screen that was shown when the app closed. */
@@ -168,7 +256,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
     reasoningEffort: 'default',
     systemInstructions: ''
   },
-  spending: { askAboveUsd: 0.5, dailyCap: { enabled: false, usd: 5 } },
+  spending: {
+    askAboveUsd: 0.5,
+    dailyCap: { enabled: false, usd: 5 },
+    timeZone: null,
+    warnAt: [75, 90],
+    overall: { enabled: false, usd: 100, hardStop: false },
+    providers: { openai: DEFAULT_PROVIDER_SPENDING }
+  },
   advanced: { resumableChats: true },
   edits: { ...DEFAULT_EDIT_SETTINGS },
   pickers: { favorites: [], recent: [] },

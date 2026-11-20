@@ -22,12 +22,15 @@ import {
   TriangleAlert
 } from 'lucide-react'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
+import { withPreset, type SendOptionsPatch } from '@shared/chat'
+import type { StylePreset } from '@shared/entities'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import type { AttachResult } from '@shared/api'
 import {
   ASSET_DRAG,
+  assetUrl,
   copyWords,
   fileBytes,
   fromAsset,
@@ -40,8 +43,10 @@ import {
 } from '@/lib/attachments'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
+import { StylePicker } from './StylePicker'
 import { MaskEditor } from '../edit/MaskEditor'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
+import { useApp } from '@/lib/store'
 import { cn, MOD } from '@/lib/utils'
 import { formatCost } from '@/lib/cost'
 import { ModelPicker } from '../models/ModelPicker'
@@ -83,6 +88,20 @@ function OptionRow({ label, children }: { label: string; children: React.ReactNo
 const drafts = new Map<string, string>()
 /** Attached images per chat, kept the same way. */
 const trays = new Map<string, TrayItem[]>()
+/** A warning shown before? (Then no toast again; it stays in the estimate line.) */
+function seenWarning(key: string): boolean {
+  try {
+    const k = `studio.warned.${key}`
+    if (localStorage.getItem(k)) return true
+    localStorage.setItem(k, '1')
+    return false
+  } catch {
+    return false
+  }
+}
+
+/** Drafts that already got their project's "always" reference images (until they're sent). */
+const prefilled = new Set<string>()
 
 export function Composer({
   sessionId,
@@ -168,19 +187,87 @@ export function Composer({
     )
   )
 
+  // The chat's project's reference images: "always" ones go in the tray of
+  // each new message (remove one for this message); "available" ones are
+  // chips above the box, one click to add.
+  const projectId = useApp((s) => s.sessions.find((x) => x.id === sessionId)?.projectId ?? null)
+  const projectRefs = useApp((s) =>
+    projectId ? s.projects.find((p) => p.id === projectId)?.references : undefined
+  )
+  const [sentCount, setSentCount] = useState(0)
+  /** The options as they were before a preset's options were put over them (this message only). */
+  const presetBase = useRef<SendOptions | null>(null)
+  /** The style preset picked for this message (its text goes with it; cleared after Send). */
+  const [preset, setPreset] = useState<StylePreset | null>(null)
   useEffect(() => {
+    // Images another project put in the tray go when the chat moves (or the
+    // project's images change); this project's "always" ones come in, once per message.
+    const keep = new Set((projectRefs ?? []).map((r) => r.assetId))
+    if (itemsRef.current.some((x) => x.fromProject && !keep.has(x.assetId)))
+      setItems((cur) => cur.filter((x) => !x.fromProject || keep.has(x.assetId)))
+    const always = (projectRefs ?? []).filter((r) => r.use === 'always')
+    const key = `${draftKey}|${projectId ?? ''}`
+    // Another project's prefill for this draft is over (moving back brings its images again).
+    for (const k of [...prefilled])
+      if (k.startsWith(`${draftKey}|`) && k !== key) prefilled.delete(k)
+    if (!always.length || prefilled.has(key)) return
+    prefilled.add(key)
     let live = true
-    void api.sendDefaults(sessionId).then((o) => {
-      if (live) setOpts(o)
+    void Promise.all(always.map((r) => api.getAsset(r.assetId))).then((assets) => {
+      if (!live) return
+      for (const a of assets) if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
     })
     return () => {
       live = false
     }
-  }, [sessionId])
+  }, [projectRefs, projectId, draftKey, addItem, setItems, sentCount])
+  const available = (projectRefs ?? []).filter(
+    (r) => r.use === 'available' && !items.some((x) => x.assetId === r.assetId)
+  )
+  const addAvailable = (id: string): void => {
+    void api.getAsset(id).then((a) => {
+      if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
+    })
+  }
+
+  // The options: again when the chat moves to another project, or its
+  // project's defaults change (a preset picked for this message is let go).
+  const projectDefaults = useApp((s) =>
+    projectId ? s.projects.find((p) => p.id === projectId)?.defaults : undefined
+  )
+  useEffect(() => {
+    let live = true
+    void api.sendDefaults(sessionId).then((o) => {
+      if (live) {
+        setOpts(o)
+        setPreset(null)
+        presetBase.current = null
+      }
+    })
+    return () => {
+      live = false
+    }
+  }, [sessionId, projectId, projectDefaults])
+  const dropPreset = (): void => {
+    setPreset(null)
+    const base = presetBase.current
+    presetBase.current = null
+    if (!base) return
+    if (sessionId) void api.sendDefaults(sessionId).then(setOpts, () => setOpts(base))
+    else setOpts(base)
+  }
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
   }, [autoFocus, sessionId])
+
+  // A budget passing 75% / 90% (or a credit about used up) gets a toast the
+  // first time it shows (once per budget period; remembered in this window).
+  useEffect(() => {
+    for (const w of estimate?.warnings ?? []) {
+      if (!seenWarning(w.key)) toast.warning(w.message)
+    }
+  }, [estimate?.warnings])
 
   // The estimate follows what you type and choose (debounced).
   useEffect(() => {
@@ -189,7 +276,7 @@ export function Composer({
       api
         .estimate(sessionId, {
           ...opts,
-          text: text || ' ',
+          text: withPreset(text, preset) || ' ',
           ...(items.length ? { attachments: toAttachments(items) } : {})
         })
         .then(
@@ -198,7 +285,7 @@ export function Composer({
         )
     }, 300)
     return () => window.clearTimeout(t)
-  }, [opts, text, sessionId, items])
+  }, [opts, text, sessionId, items, preset])
 
   if (!opts) return <div className="h-[120px]" />
 
@@ -212,8 +299,43 @@ export function Composer({
   const change = (patch: Partial<SendOptions>): void => {
     const next = { ...opts, ...patch, image: { ...opts.image, ...(patch.image ?? {}) } }
     setOpts(next)
-    // A chat keeps its own choices (they win over the global defaults).
-    if (sessionId) void api.setSessionOptions(sessionId, next).catch(() => undefined)
+    // A chat keeps its own choices: only what changed (the rest still follows
+    // its project's defaults and the global ones). The image controls hand
+    // over all the image options: only the ones that differ are saved, so a
+    // preset's options for this message never stick to the chat.
+    const saved: SendOptionsPatch = { ...patch }
+    if (patch.image) {
+      const before = opts.image as unknown as Record<string, unknown>
+      const changed: Record<string, unknown> = Object.fromEntries(
+        Object.entries(patch.image).filter(
+          ([k, v]) => k !== 'extras' && JSON.stringify(v) !== JSON.stringify(before[k])
+        )
+      )
+      // Extras one by one too: a preset's other extras never get saved.
+      const was = (before.extras ?? {}) as Record<string, unknown>
+      const extras = Object.fromEntries(
+        Object.entries(patch.image.extras ?? {}).filter(
+          ([k, v]) => JSON.stringify(v) !== JSON.stringify(was[k])
+        )
+      )
+      if (Object.keys(extras).length) changed.extras = extras
+      if (Object.keys(changed).length) saved.image = changed
+      else delete saved.image
+    }
+    // A preset is on: what you change stays when its options go back.
+    const base = presetBase.current
+    if (base)
+      presetBase.current = {
+        ...base,
+        ...(saved as Partial<SendOptions>),
+        image: {
+          ...base.image,
+          ...(saved.image ?? {}),
+          extras: { ...base.image.extras, ...(saved.image?.extras ?? {}) }
+        }
+      }
+    if (sessionId && Object.keys(saved).length)
+      void api.setSessionOptions(sessionId, saved).catch(() => undefined)
   }
   const pick = (kind: ModelKind, r: ModelRef): void => {
     if (kind === 'chat') {
@@ -254,7 +376,7 @@ export function Composer({
       for (let round = 0; round < 4 && tray.length; round++) {
         const est = await api.estimate(sessionId, {
           ...opts,
-          text,
+          text: withPreset(text, preset),
           attachments: toAttachments(tray)
         })
         const left = est.inputs?.filter((p) => p.needs.length) ?? []
@@ -282,7 +404,8 @@ export function Composer({
       const draft = {
         ...opts,
         reasoningEffort: effort,
-        text,
+        text: withPreset(text, preset),
+        ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
@@ -293,6 +416,10 @@ export function Composer({
       } else await onSend(draft)
       setText('')
       setItems(() => [])
+      dropPreset()
+      // The next message gets the project's "always" images again.
+      for (const k of [...prefilled]) if (k.startsWith(`${draftKey}|`)) prefilled.delete(k)
+      setSentCount((n) => n + 1)
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })
     } finally {
@@ -427,6 +554,26 @@ export function Composer({
       }}
       onDrop={onDrop}
     >
+      {available.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5 text-2xs text-muted-foreground"
+          data-project-refs
+        >
+          <span>Project images:</span>
+          {available.map((r) => (
+            <button
+              key={r.assetId}
+              type="button"
+              onClick={() => addAvailable(r.assetId)}
+              title="Add to this message as a reference"
+              aria-label="Add a project image as a reference"
+              className="size-7 overflow-hidden rounded border border-border bg-surface hover:border-primary focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
+            >
+              <img src={assetUrl(r.assetId)} alt="" className="size-full object-cover" />
+            </button>
+          ))}
+        </div>
+      )}
       <AttachmentTray
         items={items}
         plans={estimate?.inputs}
@@ -528,6 +675,23 @@ export function Composer({
             },
             { value: 'direct', label: 'Direct', title: 'Your exact prompt goes to the image model' }
           ]}
+        />
+        <StylePicker
+          projectId={projectId}
+          picked={preset}
+          current={opts}
+          onPick={(p) => {
+            if (!p) return dropPreset()
+            // A preset's options are for this message only: never saved as the chat's choices.
+            const base = presetBase.current ?? opts
+            presetBase.current = p.options ? base : null
+            setPreset(p)
+            setOpts(
+              p.options
+                ? { ...base, ...p.options, image: { ...base.image, ...(p.options.image ?? {}) } }
+                : base
+            )
+          }}
         />
         {direct ? (
           <span
@@ -663,9 +827,28 @@ export function Composer({
             {!estimate ? <Loader2 className="size-3 animate-spin" /> : null}
             {confirm && <TriangleAlert className="size-3" />}
             {estimate
-              ? `≈ ${formatCost(estimate.cost)}${confirm ? (confirm.blocked ? ' · over daily cap' : ' · asks first') : ''}`
+              ? `≈ ${formatCost(estimate.cost)}${
+                  confirm
+                    ? confirm.blocked
+                      ? confirm.reason === 'budget'
+                        ? ' · over budget'
+                        : ' · over daily cap'
+                      : confirm.reason === 'budget'
+                        ? ' · over budget, asks first'
+                        : confirm.reason === 'billed-to-card'
+                          ? ' · billed to card, asks first'
+                          : ' · asks first'
+                    : ''
+                }`
               : ''}
           </span>
+          {estimate?.warnings?.length ? (
+            <Tooltip content={estimate.warnings.map((w) => w.message).join('\n')}>
+              <span className="max-w-[220px] truncate text-2xs text-warning" data-spend-warning>
+                {estimate.warnings[0].message}
+              </span>
+            </Tooltip>
+          ) : null}
           {busy && sessionId && (
             <Tooltip content="Stop the reply (its text so far is kept)">
               <Button

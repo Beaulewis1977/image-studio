@@ -11,11 +11,13 @@ import type {
   PartialPreview,
   SearchHit,
   SendOptions,
+  SendOptionsPatch,
   SessionActivity,
   SessionView
 } from './chat'
 import type {
   Project,
+  StylePreset,
   Session,
   TrashItem,
   DeletePreview,
@@ -38,7 +40,9 @@ import type {
   RenameResult
 } from './gallery'
 import type { CopyChange, ImageFacts, LineageTree } from './edits'
-import type { Catalog, ModelKind, ModelRef } from './providers/types'
+import type { Catalog, ErrorInfo, ModelKind, ModelRef } from './providers/types'
+import type { BudgetLine, CreditState, Range } from './billing'
+import type { CreditSettings } from './types'
 import type {
   AppInfo,
   AppSettings,
@@ -109,12 +113,96 @@ export type AttachResult =
     }
   | { ok: false; name: string; error: string }
 
+/** What a project's page can change (anything left out stays as it is; '' clears a text). */
+export type ProjectPatch = Partial<
+  Pick<
+    Project,
+    'name' | 'description' | 'color' | 'icon' | 'instructions' | 'defaults' | 'references'
+  >
+>
+
+/** One UTC day of OpenAI's Costs API. */
+export interface CostBucket {
+  start: number
+  end: number
+  usd: number
+}
+
+export interface CostsFetch {
+  fetchedAt: number
+  from: number
+  projectId: string | null
+  buckets: CostBucket[]
+}
+
+export interface CostsStatus {
+  /** An Admin key is saved. */
+  available: boolean
+  /** Org-wide (the credit's), and Image Studio's project when set. */
+  org: CostsFetch | null
+  project: CostsFetch | null
+  /** The last read failed (what's shown is older). */
+  error: ErrorInfo | null
+  refreshing: boolean
+}
+
+/** The Billing page's numbers (main process: src/main/billing-summary.ts). */
+export interface BillingSummary {
+  now: number
+  timeZone: string
+  month: Range
+  totals: {
+    month: number
+    today: number
+    byProvider: Record<string, number>
+    /** `unsplit`: rows from before 0.5.0 (no split by kind). */
+    byCategory: { chat: number; image: number; video: number; unsplit: number }
+  }
+  /** This month, day by day (to today). */
+  days: { day: string; usd: number }[]
+  /** The last 12 months (YYYY-MM). */
+  months: { month: string; usd: number }[]
+  topSessions: { id: string; title: string; projectId: string | null; usd: number; gone: boolean }[]
+  topProjects: { id: string | null; name: string; usd: number }[]
+  credits: {
+    provider: string
+    label: string
+    credit: CreditSettings
+    /** uncertainUsd: other apps' spend on the renewal's UTC day, counted in, that may be from before it. */
+    state: CreditState & { source: 'app' | 'outside'; uncertainUsd?: number }
+  }[]
+  budgets: BudgetLine[]
+  warnAt: number[]
+  costs: CostsStatus | null
+  /** OpenAI's number for Image Studio's own project this budget period (when set). */
+  projectReported: number | null
+  /** Image Studio's own record for OpenAI over the same days. */
+  projectLocal: number | null
+  /** The first UTC day both count from. */
+  projectSince: number | null
+}
+
+/** A preset as the window makes or changes it. */
+export interface PresetInput {
+  id?: string
+  name: string
+  projectId: string | null
+  text: string
+  position: 'before' | 'after'
+  options?: StylePreset['options']
+}
+
 export interface StudioApi {
   getInfo(): Promise<AppInfo>
   getSettings(): Promise<AppSettings>
   /** Merge and save; resolves to what was saved. Rejects (nothing saved) when invalid. */
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
   setTheme(pref: ThemePref, resolved: 'light' | 'dark'): Promise<void>
+  /**
+   * Let go of decoded pictures the window no longer shows (Chromium keeps every
+   * thumbnail it has drawn until the window closes). Synchronous, cheap.
+   */
+  releaseImageMemory(): void
 
   keyStatus(): Promise<KeyStatus>
   /** Encrypt and save a key (replaces the one saved). Rejects when Windows can't encrypt it. */
@@ -138,6 +226,30 @@ export interface StudioApi {
   renameProject(id: string, name: string): Promise<Project>
   pinProject(id: string, pinned: boolean): Promise<Project>
   archiveProject(id: string, archived: boolean): Promise<Project>
+  /** A new project (first in the sidebar). */
+  createProject(name: string, patch?: ProjectPatch): Promise<Project>
+  /** Change a project's details, instructions, defaults or reference images. */
+  updateProject(id: string, patch: ProjectPatch): Promise<Project>
+  /** The sidebar order of projects (these first, in this order). */
+  reorderProjects(ids: string[]): Promise<void>
+  /** Move a project and its chats (and its presets) to the Trash; images aren't touched. */
+  trashProject(id: string): Promise<TrashItem>
+  /** The Billing page's numbers. */
+  billingSummary(): Promise<BillingSummary>
+  /** OpenAI's Costs API numbers (Admin key), as last read. */
+  costsStatus(): Promise<CostsStatus>
+  /** Read OpenAI's Costs API again (Admin key only). */
+  refreshCosts(): Promise<CostsStatus>
+  /**
+   * The credit balance OpenAI's billing page shows now: Image Studio counts
+   * from it until the credit renews (no Admin key needed). Turns the credit on.
+   */
+  matchBalance(usd: number): Promise<AppSettings>
+  listPresets(): Promise<StylePreset[]>
+  /** Make a preset (no id) or change one. */
+  savePreset(p: PresetInput): Promise<StylePreset>
+  /** Move a preset to the Trash. */
+  trashPreset(id: string): Promise<TrashItem>
   listSessions(): Promise<Session[]>
   /** Which sessions are working, waiting for you, or just finished. */
   sessionActivity(): Promise<Record<string, SessionActivity>>
@@ -150,7 +262,8 @@ export interface StudioApi {
   /** Copy a session: up to `messageId` (branch), or all of it (null: duplicate). */
   branchSession(id: string, messageId: string | null): Promise<Session>
   /** The session's own model and option choices. */
-  setSessionOptions(id: string, overrides: Partial<SendOptions>): Promise<Session>
+  /** Change a chat's own choices: `patch` is merged over them (only what changed is saved). */
+  setSessionOptions(id: string, patch: SendOptionsPatch): Promise<Session>
   /** Move a session to the Trash (anything running in it stops first). */
   trashSession(id: string): Promise<TrashItem>
   searchSessions(query: string): Promise<SearchHit[]>
