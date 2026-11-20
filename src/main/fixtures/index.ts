@@ -11,6 +11,7 @@
 // (the first-run setup).
 
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Message } from '@shared/chat'
@@ -19,6 +20,7 @@ import { sampleChats } from './chats'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
 import type { KeyBox } from '../services/secrets'
 import { encodePng, sampleImage } from './png'
+import { perfLibrary } from './perf'
 
 /** The key fixtures mode starts with (the fake server answers "ok" to it). */
 export const FIXTURES_KEY = 'sk-fake-ok-fixtures4b7Q2mZx9Lp'
@@ -300,13 +302,23 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
 }
 
 /** Write the sample data where none exists yet. */
-export async function prepareFixtures(layout: FixturesLayout, opts: { empty?: boolean; now?: number } = {}): Promise<void> {
+export async function prepareFixtures(
+  layout: FixturesLayout,
+  opts: { empty?: boolean; now?: number; images?: number } = {}
+): Promise<void> {
   await mkdir(layout.dataDir, { recursive: true })
   await mkdir(layout.libraryDir, { recursive: true })
   if (opts.empty) return
   const now = opts.now ?? Date.now()
   const data = sampleData(layout, now)
   const db = join(layout.dataDir, 'db')
+  // `--fixture-images=N`: a big library for measuring, made once (only when
+  // there's no sample data yet; never over anything).
+  if (opts.images && !existsSync(join(db, 'assets.json'))) {
+    const big = await perfLibrary(layout.dataDir, layout.libraryDir, data.projects, opts.images, now)
+    data.assets.push(...big.assets)
+    data.sessions.push(...big.sessions)
+  }
   const file = (items: unknown[]): string => JSON.stringify({ schemaVersion: 1, items }, null, 2)
   await writeNew(join(db, 'projects.json'), file(data.projects))
   await writeNew(join(db, 'sessions.json'), file(data.sessions))

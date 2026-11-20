@@ -51,7 +51,14 @@ import { FileOps, IMAGE_EXTS, removeAppCopies } from './gallery/files'
 import type { Asset } from '@shared/entities'
 import { ThumbnailService } from './gallery/thumbs'
 import { ThumbWorker } from './gallery/thumb-worker'
-import { FIXTURES_KEY, fixturesKeyBox, fixturesLayout, prepareFixtures } from './fixtures'
+import {
+  FIXTURES_KEY,
+  fixturesKeyBox,
+  fixturesLayout,
+  isPackagedRoot,
+  prepareFixtures
+} from './fixtures'
+import { fixtureImageCount } from './fixtures/perf'
 import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
 
 // Windows looks for a program in the current folder before PATH; this
@@ -68,8 +75,16 @@ const FAKE_PROVIDERS =
 const appRoot = app.getAppPath()
 // In the packaged app (read-only app.asar), fixtures get a folder of their own
 // next to the real data folder, never inside it.
+// `--fixture-images=N`: a big fake library for measuring, in its own folder (.fixtures-perf).
+const FIXTURE_IMAGES = FIXTURES ? fixtureImageCount(process.argv, process.env) : 0
 const layout = FIXTURES
-  ? fixturesLayout(appRoot, process.env, join(app.getPath('appData'), 'ImageStudio-Fixtures'))
+  ? fixturesLayout(
+      appRoot,
+      FIXTURE_IMAGES && !process.env.STUDIO_FIXTURES_DIR && !isPackagedRoot(appRoot)
+        ? { ...process.env, STUDIO_FIXTURES_DIR: join(appRoot, '.fixtures-perf') }
+        : process.env,
+      join(app.getPath('appData'), 'ImageStudio-Fixtures')
+    )
   : undefined
 
 // All of the app's own data (including Chromium's cache) lives in
@@ -168,7 +183,10 @@ async function main(): Promise<void> {
   let fake: FakeOpenAI | undefined
   let fakeco: { close(): Promise<void> } | undefined
   if (layout) {
-    await prepareFixtures(layout, { empty: process.env.STUDIO_FIXTURES_EMPTY === '1' })
+    await prepareFixtures(layout, {
+      empty: process.env.STUDIO_FIXTURES_EMPTY === '1',
+      images: FIXTURE_IMAGES
+    })
     fake = await startFakeOpenAI()
     apiBase = checkApiBase(fake.base, true)
     setOutgoingFilter(
