@@ -22,8 +22,12 @@ CLAUDE.md (each phase is one pull request).
   along; its images stay in the gallery.
 - **Style presets:** a text snippet (before or after your words) and options,
   for every chat or one project. Style in the composer picks one (it shows as
-  a chip; its text is in the message, which records the preset); Save current
-  as preset…; Settings → Style presets and each project's page list them.
+  a chip; its text is in the message, which records the preset); its options
+  are for that message only. Save current as preset…; Settings → Style
+  presets and each project's page list them.
+- **A chat's own choices** keep only what you change in its composer, so its
+  project's defaults and the global ones still apply to the rest; moving the
+  open chat to another project loads that project's defaults and images.
 - **Billing page:** your OpenAI monthly API credit (remaining, spent this
   period, burn rate, "lasts until renewal?"), Match my balance, the budgets
   with their warning marks, this month by day, the last 12 months, per
@@ -39,17 +43,26 @@ CLAUDE.md (each phase is one pull request).
 - **Budgets:** overall per calendar month and OpenAI per credit period, with
   warnings at 75% and 90% (with the estimate, and a toast once per period) and
   an optional hard stop: anything that would go over waits for **Send
-  anyway** on the PC (the phone can't send past it, ready for Phase 6). The
-  daily cap stays an absolute stop.
+  anyway** on the PC (the phone can't send past it, ready for Phase 6). Each
+  budget asks for itself, and an OK covers only what its card showed: a
+  limit reached while a message waited asks again, an OK for $0.10 on the
+  card doesn't cover $0.80, and an add-on's Allow never covers a hard stop
+  or a card charge. Requests under way count against their own provider's
+  budget. The daily cap stays an absolute stop.
 - **Billed to card:** asks first when part of a request goes past your
   credit or isn't covered, only if you have paid credits or auto-recharge
   (otherwise OpenAI refuses once the credit is used up, and the app says so).
   A provider with no credit set up is billed to card.
-- **OpenAI's Costs API (optional Admin key):** org-wide spend for the credit
-  (the credit is shared by all your apps), read on opening Billing, on
-  Refresh and hourly; optionally Image Studio's own OpenAI project, shown
-  next to the app's own record (budgets use the app's record). The Admin key
-  goes to that one read-only request only.
+- **OpenAI's Costs API (optional Admin key):** the credit counts this app's
+  own spend exactly (its record) and other apps' spend from OpenAI's day
+  totals (the credit is shared by all your apps), read at start, on opening
+  Billing, on Refresh and hourly. Optionally Image Studio's own OpenAI
+  project makes other apps' share exact and is shown next to the app's own
+  record (budgets use the app's record). Spend on the renewal's or a matched
+  balance's UTC day that may be from before is counted and shown as such
+  (OpenAI reports whole UTC days and can report late); Match my balance makes
+  it exact. The credit counts only the kinds of spend it covers. The Admin
+  key goes to that one read-only request only.
 - **Time zone** for days, months, renewals and the daily cap (your PC's by
   default).
 - "Your monthly API credit is used up" (OpenAI's 429
