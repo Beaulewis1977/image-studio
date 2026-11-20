@@ -3,6 +3,30 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## Unreleased: the tool plug-in system (Step 0)
+
+Groundwork for the add-ons planned after 1.0 (docs/future-addons.md). Image
+generation works exactly as before; there are no new features, screens,
+dependencies or network hosts.
+
+### Changed
+
+- **Tools are plug-ins.** Every tool the chat model can call is one entry in a
+  tool registry (name, description, strict JSON Schema, source, risk, approval
+  setting, estimate, check, run, card label and icon). Create image, Edit
+  image and Create video are its first entries, with the same behavior.
+- **One path for every tool call.** The "never run twice" check, the spending
+  gate and daily cap, approval, the journal entry written before it runs, and
+  counting its cost once are in one place every tool goes through. The code
+  that holds, charges and releases money moved out of the chat service into
+  its own file, unchanged.
+- **The built-in image tool and the app's other tools can share a request**
+  (none exist yet outside tests). A later step that may make another image
+  goes through the spending gate again; when it asks, a "Next step" card waits
+  for Send or Skip.
+- **Generic tool cards.** Each card's label and icon come from the registry; a
+  tool's approval card reads "Allow" / "Skip" (cost cards keep "Send" / "Skip").
+
 ## 0.3.0: Edits & references (Phase 3)
 
 ### New
