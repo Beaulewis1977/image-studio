@@ -2,7 +2,9 @@
 // their chats, Pinned and Recent chats, and Archived; Settings at the bottom.
 // Each chat and project has a ⋯ button (on hover or focus) and a right-click
 // menu: Rename (inline, here in the sidebar; F2 too), Pin, Archive, and for
-// chats Duplicate and Move to Trash.
+// chats Duplicate, Move to project… and Move to Trash.
+// Drag a chat onto a project to move it there (onto Recent: out of its
+// project); drag a project onto another to put it before that one.
 // Item and Section adapted from Claude Session Dashboard (MIT, Copyright (c)
 // 2026 Beau Lewis).
 
@@ -16,6 +18,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   Pin,
+  Plus,
   Settings,
   SquarePen,
   Trash2,
@@ -24,11 +27,20 @@ import {
 import type { SessionActivity } from '@shared/chat'
 import type { Project, Session } from '@shared/entities'
 import { useChats } from '@/lib/chat'
-import { projectActions, renameProject, renameSession, sessionActions } from '@/lib/row-actions'
+import {
+  createProject,
+  moveSessionTo,
+  placeProject,
+  projectActions,
+  renameProject,
+  renameSession,
+  sessionActions,
+  sidebarProjects
+} from '@/lib/row-actions'
 import { openProject, openSession, useApp } from '@/lib/store'
 import { cn, MOD } from '@/lib/utils'
 import { ContextActions, DropdownActions, type MenuAction } from './ActionMenu'
-import { ProjectDot } from './brand'
+import { ProjectIcon } from './brand'
 import { Tooltip } from './ui/tooltip'
 
 function Item({
@@ -90,11 +102,14 @@ function Item({
 function Section({
   title,
   children,
-  storageKey
+  storageKey,
+  action
 }: {
   title: string
   children: ReactNode
   storageKey: string
+  /** A small button at the end of the title row (e.g. New project). */
+  action?: ReactNode
 }) {
   const [open, setOpen] = useState(() => {
     try {
@@ -114,7 +129,8 @@ function Section({
     })
   }
   return (
-    <div className="mt-4" data-sidebar-section={storageKey}>
+    <div className="relative mt-4" data-sidebar-section={storageKey}>
+      {action && <div className="absolute top-0 right-0.5 z-10">{action}</div>}
       <button
         type="button"
         onClick={toggle}
@@ -132,6 +148,17 @@ function Section({
       {open && <div className="space-y-px">{children}</div>}
     </div>
   )
+}
+
+/** What the sidebar drags: a chat (to move it into a project) or a project (to reorder). */
+const SESSION_DRAG = 'application/x-studio-session'
+const PROJECT_DRAG = 'application/x-studio-project'
+
+/** A new project, opened, and renamed in place in the sidebar. */
+function newProject(): void {
+  void createProject().then((p) => {
+    if (p) useRenaming.setState({ key: `project:${p.id}` })
+  })
 }
 
 /** The sidebar row being renamed (one at a time; a pinned chat in a project shows twice). */
@@ -289,26 +316,34 @@ function SessionRow({
   const view = useApp((s) => s.view)
   const sessionId = useApp((s) => s.sessionId)
   return (
-    <MenuRow
-      rowKey={`${list}:${session.id}`}
-      name={session.title}
-      kind="chat"
-      indent={indent}
-      actions={(start) => sessionActions(session, start)}
-      onRename={(to) => renameSession(session.id, session.title, to)}
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(SESSION_DRAG, session.id)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
     >
-      {(onKeyDown) => (
-        <Item
-          active={view === 'session' && sessionId === session.id}
-          onClick={() => openSession(session.id)}
-          onKeyDown={onKeyDown}
-          icon={icon}
-          label={session.title}
-          indent={indent}
-          trailing={<ActivityDot id={session.id} />}
-        />
-      )}
-    </MenuRow>
+      <MenuRow
+        rowKey={`${list}:${session.id}`}
+        name={session.title}
+        kind="chat"
+        indent={indent}
+        actions={(start) => sessionActions(session, start)}
+        onRename={(to) => renameSession(session.id, session.title, to)}
+      >
+        {(onKeyDown) => (
+          <Item
+            active={view === 'session' && sessionId === session.id}
+            onClick={() => openSession(session.id)}
+            onKeyDown={onKeyDown}
+            icon={icon}
+            label={session.title}
+            indent={indent}
+            trailing={<ActivityDot id={session.id} />}
+          />
+        )}
+      </MenuRow>
+    </div>
   )
 }
 
@@ -319,8 +354,46 @@ function ProjectRow({ project, sessions }: { project: Project; sessions: Session
   const active = view === 'project' && projectId === project.id
   const rowKey = `project:${project.id}`
   const renaming = useRenaming((s) => s.key === rowKey)
+  const [over, setOver] = useState<'chat' | 'project' | null>(null)
+  const kindOf = (t: readonly string[]): 'chat' | 'project' | null =>
+    t.includes(SESSION_DRAG) ? 'chat' : t.includes(PROJECT_DRAG) ? 'project' : null
   return (
-    <div>
+    <div
+      draggable={!renaming}
+      onDragStart={(e) => {
+        if (e.dataTransfer.types.includes(SESSION_DRAG)) return
+        e.dataTransfer.setData(PROJECT_DRAG, project.id)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragOver={(e) => {
+        const k = kindOf(e.dataTransfer.types)
+        if (!k) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        if (over !== k) setOver(k)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null)
+      }}
+      onDrop={(e) => {
+        setOver(null)
+        const chat = e.dataTransfer.getData(SESSION_DRAG)
+        const moved = e.dataTransfer.getData(PROJECT_DRAG)
+        if (!chat && !moved) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (chat) {
+          if (!sessions.some((s) => s.id === chat)) moveSessionTo(chat, project.id)
+        } else if (moved !== project.id) placeProject(moved, project.id)
+      }}
+      data-project-drop={project.id}
+      data-drop-over={over ?? undefined}
+      className={cn(
+        'rounded-md',
+        over === 'chat' && 'bg-accent-soft ring-1 ring-primary/40',
+        over === 'project' && 'shadow-[inset_0_2px_0_0_var(--color-primary)]'
+      )}
+    >
       <div className="relative">
         {!renaming && (
           <button
@@ -346,7 +419,7 @@ function ProjectRow({ project, sessions }: { project: Project; sessions: Session
               active={active}
               onClick={() => openProject(project.id)}
               onKeyDown={onKeyDown}
-              icon={<ProjectDot color={project.color} />}
+              icon={<ProjectIcon icon={project.icon} color={project.color} />}
               label={project.name}
               count={sessions.length}
               indent
@@ -428,13 +501,8 @@ export function Sidebar() {
       archived: sessions.filter((s) => s.archived)
     }
   }, [sessions])
-  const shownProjects = useMemo(
-    () =>
-      projects
-        .filter((p) => !p.archived)
-        .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || a.order - b.order),
-    [projects]
-  )
+  const shownProjects = useMemo(() => sidebarProjects(projects), [projects])
+  const [overRecent, setOverRecent] = useState(false)
   const archivedCount = archived.length + projects.filter((p) => p.archived).length
   const needsKey = keys !== null && !keys.api
 
@@ -460,10 +528,25 @@ export function Sidebar() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-nav-scroll="sidebar">
-        <Section title="Projects" storageKey="projects">
+        <Section
+          title="Projects"
+          storageKey="projects"
+          action={
+            <Tooltip content="New project" side="right">
+              <button
+                type="button"
+                onClick={newProject}
+                aria-label="New project"
+                className="flex size-6 items-center justify-center rounded text-subtle-foreground hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
+              >
+                <Plus className="size-3.5" />
+              </button>
+            </Tooltip>
+          }
+        >
           {shownProjects.length === 0 && (
             <div className="px-2 py-1 text-2xs text-subtle-foreground">
-              Projects arrive in Phase 5.
+              Group chats with their own instructions, defaults and images. Make one with +.
             </div>
           )}
           {shownProjects.map((p) => (
@@ -479,16 +562,36 @@ export function Sidebar() {
           </Section>
         )}
 
-        <Section title="Recent" storageKey="recent">
-          {recent.length === 0 && (
-            <div className="px-2 py-1 text-2xs text-subtle-foreground">
-              {live.length ? 'All your chats are in projects.' : 'Your chats will appear here.'}
-            </div>
-          )}
-          {recent.map((s) => (
-            <SessionRow key={s.id} session={s} list="recent" icon={<MessageSquare />} />
-          ))}
-        </Section>
+        <div
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes(SESSION_DRAG)) return
+            e.preventDefault()
+            setOverRecent(true)
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverRecent(false)
+          }}
+          onDrop={(e) => {
+            setOverRecent(false)
+            const chat = e.dataTransfer.getData(SESSION_DRAG)
+            if (!chat) return
+            e.preventDefault()
+            if (sessions.find((x) => x.id === chat)?.projectId) moveSessionTo(chat, null)
+          }}
+          data-recent-drop
+          className={cn('rounded-md', overRecent && 'bg-accent-soft ring-1 ring-primary/40')}
+        >
+          <Section title="Recent" storageKey="recent">
+            {recent.length === 0 && (
+              <div className="px-2 py-1 text-2xs text-subtle-foreground">
+                {live.length ? 'All your chats are in projects.' : 'Your chats will appear here.'}
+              </div>
+            )}
+            {recent.map((s) => (
+              <SessionRow key={s.id} session={s} list="recent" icon={<MessageSquare />} />
+            ))}
+          </Section>
+        </div>
       </div>
 
       <div className="space-y-px border-t border-border px-2 py-2">

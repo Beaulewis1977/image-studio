@@ -29,6 +29,7 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
+import { layerOptions, sendOptionsFrom } from '@shared/chat'
 import { assetSource, type AssetTool, type Project, type Session } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
@@ -73,6 +74,7 @@ import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } fr
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
+import type { ProjectPatch } from './validate'
 import { holdKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
@@ -381,7 +383,7 @@ export class ChatService {
     return s
   }
 
-  // ─── Projects (rename, pin, archive; the rest arrives in Phase 5) ───
+  // ─── Projects ───
 
   private project(pid: string): Project {
     const p = this.d.db.projects.get(pid)
@@ -408,6 +410,77 @@ export class ChatService {
 
   setProjectArchived(pid: string, archived: boolean): Project {
     return this.saveProject({ ...this.project(pid), archived })
+  }
+
+  /** A new project, first in the sidebar. */
+  createProject(name: string, patch: ProjectPatch = {}): Project {
+    const t = this.now()
+    const all = this.d.db.projects.list()
+    const p: Project = {
+      id: randomUUID(),
+      name: '',
+      color: 'violet',
+      icon: 'folder',
+      order: all.length ? Math.min(...all.map((x) => x.order)) - 1 : 0,
+      createdAt: t,
+      updatedAt: t
+    }
+    return this.saveProject(this.withPatch(p, { ...patch, name }))
+  }
+
+  /** Change a project's details, instructions, defaults or references. */
+  updateProject(pid: string, patch: ProjectPatch): Project {
+    return this.saveProject(this.withPatch(this.project(pid), patch))
+  }
+
+  private withPatch(p: Project, patch: ProjectPatch): Project {
+    const next: Project = { ...p }
+    if (patch.name !== undefined) {
+      const clean = patch.name.replace(/\s+/g, ' ').trim().slice(0, 120)
+      if (!clean) throw new Error('A project needs a name.')
+      next.name = clean
+    }
+    for (const [k, max] of [
+      ['description', 2000],
+      ['instructions', 20_000]
+    ] as const) {
+      const v = patch[k]
+      if (v === undefined) continue
+      const clean = v.trim().slice(0, max)
+      if (clean) next[k] = clean
+      else delete next[k]
+    }
+    if (patch.color) next.color = patch.color
+    if (patch.icon) next.icon = patch.icon
+    if (patch.defaults) {
+      if (Object.keys(patch.defaults).length) next.defaults = patch.defaults
+      else delete next.defaults
+    }
+    if (patch.references) {
+      const seen = new Set<string>()
+      const refs = patch.references.filter((r) => {
+        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
+        seen.add(r.assetId)
+        return true
+      })
+      if (refs.length) next.references = refs
+      else delete next.references
+    }
+    return next
+  }
+
+  /** The sidebar order: these projects first, in this order (any others after them, as they were). */
+  reorderProjects(ids: readonly string[]): void {
+    const all = [...this.d.db.projects.list()].sort((a, b) => a.order - b.order)
+    const byId = new Map(all.map((p) => [p.id, p]))
+    const known = ids.filter((id, i) => ids.indexOf(id) === i && byId.has(id))
+    const rest = all.filter((p) => !known.includes(p.id))
+    const t = this.now()
+    const next = [...known.map((id) => byId.get(id)!), ...rest]
+      .map((p, i) => (p.order === i ? null : { ...p, order: i, updatedAt: t }))
+      .filter((p): p is Project => !!p)
+    this.d.db.projects.putMany(next)
+    this.emitSessions()
   }
 
   /** The session's own choices (over the global defaults). */
@@ -571,29 +644,12 @@ export class ChatService {
 
   // ─── Options and estimates ──────────────────────────────────────────
 
-  /** The send options after the session's choices (Phase 5 puts the project's in between). */
+  /** The send options: the global defaults, then the chat's project's, then the chat's own. */
   defaults(sid: string | null): SendOptions {
-    const s = this.d.settings()
-    const g = s.generation
-    const base: SendOptions = {
-      mode: g.mode,
-      chatModel: s.chat.model,
-      imageModel: g.imageModel,
-      videoModel: g.videoModel,
-      image: {
-        size: g.size,
-        quality: g.quality,
-        count: g.count,
-        format: g.format,
-        background: g.background,
-        partialImages: g.partialImages,
-        extras: { ...g.extras }
-      },
-      reasoningEffort: s.chat.reasoningEffort,
-      stream: g.stream
-    }
-    const o = sid ? this.d.db.sessions.get(sid)?.overrides : undefined
-    return o ? { ...base, ...o, image: { ...base.image, ...(o.image ?? {}) } } : base
+    const base = sendOptionsFrom(this.d.settings())
+    const session = sid ? this.d.db.sessions.get(sid) : undefined
+    const project = session?.projectId ? this.d.db.projects.get(session.projectId) : undefined
+    return layerOptions(base, project?.defaults, session?.overrides)
   }
 
   private imageOptions(
@@ -1737,6 +1793,13 @@ export class ChatService {
     if (saves) await Promise.all(saves.values())
   }
 
+  /** The chat's project's instructions (Chat mode only; Direct sends your exact words). */
+  private projectInstructions(sid: string): string {
+    const pid = this.d.db.sessions.get(sid)?.projectId
+    const text = pid ? this.d.db.projects.get(pid)?.instructions?.trim() : ''
+    return text ? `Project instructions:\n${text}` : ''
+  }
+
   private async runChat(
     sid: string,
     rt: Runtime,
@@ -1793,6 +1856,7 @@ export class ChatService {
     const forcedHandle = forced ? (handles.get(forced.assetId) ?? 'img') : undefined
     const instructions = [
       settings.chat.systemInstructions.trim(),
+      this.projectInstructions(sid),
       toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit),
       forced
         ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`

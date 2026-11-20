@@ -109,6 +109,14 @@ export type AttachResult =
     }
   | { ok: false; name: string; error: string }
 
+/** What a project's page can change (anything left out stays as it is; '' clears a text). */
+export type ProjectPatch = Partial<
+  Pick<
+    Project,
+    'name' | 'description' | 'color' | 'icon' | 'instructions' | 'defaults' | 'references'
+  >
+>
+
 export interface StudioApi {
   getInfo(): Promise<AppInfo>
   getSettings(): Promise<AppSettings>
@@ -143,6 +151,14 @@ export interface StudioApi {
   renameProject(id: string, name: string): Promise<Project>
   pinProject(id: string, pinned: boolean): Promise<Project>
   archiveProject(id: string, archived: boolean): Promise<Project>
+  /** A new project (first in the sidebar). */
+  createProject(name: string, patch?: ProjectPatch): Promise<Project>
+  /** Change a project's details, instructions, defaults or reference images. */
+  updateProject(id: string, patch: ProjectPatch): Promise<Project>
+  /** The sidebar order of projects (these first, in this order). */
+  reorderProjects(ids: string[]): Promise<void>
+  /** Move a project and its chats (and its presets) to the Trash; images aren't touched. */
+  trashProject(id: string): Promise<TrashItem>
   listSessions(): Promise<Session[]>
   /** Which sessions are working, waiting for you, or just finished. */
   sessionActivity(): Promise<Record<string, SessionActivity>>

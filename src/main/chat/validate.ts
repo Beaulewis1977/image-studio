@@ -3,6 +3,7 @@
 
 import { z } from 'zod'
 import type { Draft, SendOptions } from '@shared/chat'
+import type { ProjectPatch } from '@shared/api'
 import type { ModelRef } from '@shared/providers/types'
 import { modelRef } from '@shared/settings-schema'
 
@@ -80,4 +81,47 @@ export function checkKey(v: unknown): string | null {
   if (v === null) return null
   if (typeof v !== 'string' || !/^[A-Za-z0-9_#:.-]{1,200}$/.test(v)) throw new Error('Invalid item')
   return v
+}
+
+/** A project's defaults: a chat's options, image options in part, and add-on tool settings. */
+const projectDefaults = sendOptions
+  .extend({ image: imageOptions.partial() })
+  .partial()
+  .extend({
+    tools: z
+      .record(
+        z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/),
+        z.object({ enabled: z.boolean().optional() }).strict()
+      )
+      .refine((r) => Object.keys(r).length <= 100)
+      .optional()
+  })
+  .strict()
+
+const projectPatch = z
+  .object({
+    name: z.string().max(500),
+    description: z.string().max(2000),
+    color: z.enum(['violet', 'amber', 'sky', 'rose', 'emerald', 'slate']),
+    icon: z.string().regex(/^[a-z0-9-]{1,40}$/),
+    instructions: z.string().max(20_000),
+    defaults: projectDefaults,
+    references: z
+      .array(z.object({ assetId: id, use: z.enum(['always', 'available']) }).strict())
+      .max(16)
+  })
+  .partial()
+  .strict()
+
+export type { ProjectPatch }
+
+export function checkProjectPatch(v: unknown): ProjectPatch {
+  const r = projectPatch.safeParse(v ?? {})
+  if (!r.success) throw new Error(`Invalid project: ${r.error.issues[0]?.path.join('.') ?? ''}`)
+  return r.data as ProjectPatch
+}
+
+export function checkIds(v: unknown, name = 'id', max = 1000): string[] {
+  if (!Array.isArray(v) || v.length > max) throw new Error(`Invalid ${name} list`)
+  return v.map((x) => checkId(x, name))
 }

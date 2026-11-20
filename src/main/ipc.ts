@@ -14,7 +14,15 @@ import type { ChatService } from './chat/service'
 import { lineageTree } from './edits/lineage'
 import { UploadError, type UploadStore } from './edits/uploads'
 import { isInside } from './core/safe-paths'
-import { checkDraft, checkId, checkKey, checkOverrides, checkRef } from './chat/validate'
+import {
+  checkDraft,
+  checkId,
+  checkIds,
+  checkKey,
+  checkOverrides,
+  checkProjectPatch,
+  checkRef
+} from './chat/validate'
 import { log } from './core/logger'
 import { externalAllowed } from './core/net-guard'
 import { handle } from './ipc-guard'
@@ -191,6 +199,19 @@ export function registerIpc(d: IpcDeps): void {
   handle('projects:archive', (_e, id: unknown, on: unknown) =>
     d.chat.setProjectArchived(checkId(id, 'project'), on === true)
   )
+  handle('projects:create', (_e, name: unknown, patch: unknown) =>
+    d.chat.createProject(str(name, 'name', 500), checkProjectPatch(patch))
+  )
+  handle('projects:update', (_e, id: unknown, patch: unknown) =>
+    d.chat.updateProject(checkId(id, 'project'), checkProjectPatch(patch))
+  )
+  handle('projects:reorder', (_e, v: unknown) => d.chat.reorderProjects(checkIds(v, 'project')))
+  handle('projects:trash', async (_e, id: unknown) => {
+    const pid = checkId(id, 'project')
+    // Anything running in its chats stops first (as for a chat on its own).
+    for (const s of d.db.sessions.list()) if (s.projectId === pid) await d.chat.stopAll(s.id)
+    return d.trash.trash('project', pid)
+  })
   handle('db:sessions', () => d.db.sessions.list())
   handle('sessions:activity', () => d.chat.activities())
   handle('sessions:create', (_e, projectId: unknown) =>

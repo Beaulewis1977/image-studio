@@ -15,11 +15,13 @@ import { TitleBar } from '@/components/TitleBar'
 import { SidebarSlot } from '@/components/SidebarSlot'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
+import { ProjectChooserDialog } from '@/components/ProjectChooser'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { HomeView } from '@/views/HomeView'
 import { TrashView } from '@/views/TrashView'
-import { ArchivedView, ProjectView } from '@/views/PlaceholderViews'
+import { ArchivedView } from '@/views/PlaceholderViews'
+import { ProjectView } from '@/views/ProjectView'
 import { GalleryView } from '@/views/GalleryView'
 import { ChatView } from '@/views/ChatView'
 
@@ -140,6 +142,7 @@ export function App() {
         </div>
       </div>
       <CommandPalette />
+      <ProjectChooserDialog />
       <ShortcutsDialog />
       <Toaster
         theme={resolved}

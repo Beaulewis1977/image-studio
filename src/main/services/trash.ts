@@ -36,6 +36,7 @@ import type {
   DeleteResult,
   EntityKind,
   Project,
+  StylePreset,
   Session,
   TrashEntry,
   TrashItem,
@@ -422,6 +423,8 @@ export class TrashService {
           db.sessions.put(e.record as Session)
         else if (e.kind === 'collection' && !db.collections.get(e.record.id))
           db.collections.put(e.record as Collection)
+        else if (e.kind === 'preset' && !db.presets.get(e.record.id))
+          db.presets.put(e.record as StylePreset)
         else if (e.kind === 'image') {
           const a = e.record as Asset
           const current = db.assets.get(a.id)
@@ -665,9 +668,12 @@ export class TrashService {
       const p = db.projects.get(id)
       if (!p) throw new Error('That project no longer exists.')
       const sessions = db.sessions.list().filter((s) => s.projectId === id)
+      // Its presets go with it (its images don't: they stay in the gallery).
+      const presets = db.presets.list().filter((x) => x.projectId === id)
       entries.push(
         { kind, record: p },
-        ...sessions.map((s) => ({ kind: 'session' as const, record: s }))
+        ...sessions.map((s) => ({ kind: 'session' as const, record: s })),
+        ...presets.map((x) => ({ kind: 'preset' as const, record: x }))
       )
       label = sessions.length
         ? `Project “${p.name}” and ${plural(sessions.length, 'chat')}`
@@ -677,6 +683,11 @@ export class TrashService {
       if (!s) throw new Error('That chat no longer exists.')
       entries.push({ kind, record: s })
       label = `Chat “${s.title}”`
+    } else if (kind === 'preset') {
+      const x = db.presets.get(id)
+      if (!x) throw new Error('That preset no longer exists.')
+      entries.push({ kind, record: x })
+      label = `Preset “${x.name}”`
     } else if (kind === 'collection') {
       // Its record only: the images in it aren't touched (they keep its id, and it's back on restore).
       const c = db.collections.get(id)
@@ -731,6 +742,7 @@ export class TrashService {
     if (e.kind === 'project') db.projects.remove(e.record.id)
     else if (e.kind === 'session') db.sessions.remove(e.record.id)
     else if (e.kind === 'collection') db.collections.remove(e.record.id)
+    else if (e.kind === 'preset') db.presets.remove(e.record.id)
     else db.assets.remove(e.record.id)
   }
 
@@ -865,7 +877,13 @@ export class TrashService {
             s.projectId && !db.projects.get(s.projectId) ? { ...s, projectId: null } : s
           )
         } else if (e.kind === 'collection') db.collections.put(e.record as Collection)
-        else {
+        else if (e.kind === 'preset') {
+          const x = e.record as StylePreset
+          // Its project may be gone: it comes back as a global preset.
+          db.presets.put(
+            x.projectId && !db.projects.get(x.projectId) ? { ...x, projectId: null } : x
+          )
+        } else {
           const a = e.record as Asset
           db.assets.put({ ...a, path: newPaths.get(a.path) ?? a.path })
         }

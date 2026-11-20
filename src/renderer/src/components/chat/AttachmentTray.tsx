@@ -296,6 +296,7 @@ export function AttachmentTray({
               <li key={it.assetId} className="rounded-md bg-secondary/60 px-2 py-1.5">
                 <div className="font-medium text-foreground">
                   {it.name} · {it.role === 'edit' ? 'the image to edit' : 'reference'}
+                  {it.fromProject ? ' · from the project' : ''}
                 </div>
                 {p ? (
                   <>

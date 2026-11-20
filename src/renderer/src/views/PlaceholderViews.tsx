@@ -1,9 +1,7 @@
-// Screens whose content arrives in later phases: a chat's messages (Phase 2)
-// and a project's settings (Phase 5). They already
-// show what the app knows, so navigation, Back / Forward and the palette work.
+// Simple screens: a chat's summary (before its messages load) and Archived.
 
 import { useMemo } from 'react'
-import { Archive, ArchiveRestore, FolderKanban, MessageSquare } from 'lucide-react'
+import { Archive, ArchiveRestore, MessageSquare } from 'lucide-react'
 import { formatRelative, formatUsd, plural } from '@shared/format'
 import { archiveProject, sessionActions } from '@/lib/row-actions'
 import { openProject, openSession, useApp } from '@/lib/store'
@@ -51,57 +49,6 @@ export function SessionView() {
         This chat has {plural(session.messageCount, 'message')}. Chat sessions, streaming replies
         and image cards are the next phase.
       </EmptyState>
-    </main>
-  )
-}
-
-export function ProjectView() {
-  const id = useApp((s) => s.projectId)
-  const project = useApp((s) => s.projects.find((p) => p.id === id))
-  const sessions = useApp((s) => s.sessions)
-  if (!project)
-    return (
-      <main className="h-full bg-background">
-        <EmptyState icon={<FolderKanban />} title="This project isn’t here any more">
-          It may have been moved to the Trash.
-        </EmptyState>
-      </main>
-    )
-  const chats = sessions
-    .filter((s) => s.projectId === project.id)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-  return (
-    <main aria-label="Project" className="flex h-full flex-col bg-background">
-      <ScreenHeader
-        icon={<ProjectDot color={project.color} className="size-3" />}
-        title={project.name}
-        subtitle={
-          project.description ??
-          'Project instructions, defaults and reference images arrive in Phase 5.'
-        }
-      />
-      <div className="min-h-0 flex-1 overflow-y-auto px-8 py-5" data-nav-scroll="main">
-        <div className="mb-2 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-          {plural(chats.length, 'chat')}
-        </div>
-        <ul className="grid grid-cols-2 gap-2">
-          {chats.map((s) => (
-            <li key={s.id}>
-              <button
-                type="button"
-                onClick={() => openSession(s.id)}
-                className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-left shadow-card transition-colors hover:border-border-strong"
-              >
-                <div className="truncate text-[13px] font-medium">{s.title}</div>
-                <div className="mt-0.5 text-2xs text-muted-foreground">
-                  {formatRelative(s.updatedAt)} · {plural(s.messageCount, 'message')}
-                  {s.archived && ' · archived'}
-                </div>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
     </main>
   )
 }

@@ -618,6 +618,46 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       p.archived = archived
       return p
     },
+    createProject: async (name, patch) => {
+      log('createProject', name, patch)
+      const p: Project = {
+        id: `p-new${++n}`,
+        name,
+        color: 'violet',
+        icon: 'folder',
+        order: Math.min(0, ...projects.map((x) => x.order)) - 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        ...(patch ?? {})
+      }
+      projects.push(p)
+      return { ...p }
+    },
+    updateProject: async (id, patch) => {
+      log('updateProject', id, patch)
+      const p = projects.find((x) => x.id === id)!
+      Object.assign(p, patch)
+      return { ...p }
+    },
+    reorderProjects: async (ids) => {
+      log('reorderProjects', ids)
+      ids.forEach((id, i) => {
+        const p = projects.find((x) => x.id === id)
+        if (p) p.order = i
+      })
+    },
+    trashProject: async (id) => {
+      log('trashProject', id)
+      const i = projects.findIndex((x) => x.id === id)
+      const [p] = projects.splice(i, 1)
+      return {
+        id: `t-${id}`,
+        entries: [{ kind: 'project', record: p }],
+        files: [],
+        label: `Project “${p.name}”`,
+        trashedAt: Date.now()
+      }
+    },
     listSessions: async () => sessions.map((s) => ({ ...s })),
     sessionActivity: async () => ({ ...activity }),
     createSession: async (projectId) => {
@@ -650,6 +690,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return s
     },
     moveSession: async (id, projectId) => {
+      log('moveSession', id, projectId)
       const s = sessions.find((x) => x.id === id)!
       s.projectId = projectId
       return s

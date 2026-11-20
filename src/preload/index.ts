@@ -44,6 +44,10 @@ const api: StudioApi = {
   renameProject: (id, name) => invoke('projects:rename', id, name),
   pinProject: (id, pinned) => invoke('projects:pin', id, pinned),
   archiveProject: (id, archived) => invoke('projects:archive', id, archived),
+  createProject: (name, patch) => invoke('projects:create', name, patch ?? {}),
+  updateProject: (id, patch) => invoke('projects:update', id, patch),
+  reorderProjects: (ids) => invoke('projects:reorder', ids),
+  trashProject: (id) => invoke('projects:trash', id),
   listSessions: () => invoke('db:sessions'),
   sessionActivity: () => invoke('sessions:activity'),
 

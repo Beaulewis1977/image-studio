@@ -2,6 +2,7 @@
 // session's messages live in their own file (src/main/chat/session-log.ts).
 
 import type { SendOptions } from './chat'
+import type { ImageOptionValues } from './options'
 import type { CopyChange, ImageFacts, Lineage } from './edits'
 import type { Cost, ModelRef } from './providers/types'
 import type { ToolSource } from './tool-source'
@@ -25,7 +26,9 @@ export interface ProjectToolSetting {
  * A project's default options (Phase 5): between the global defaults and a
  * chat's own choices. `tools` is reserved for add-ons (docs/future-addons.md).
  */
-export type ProjectDefaults = Partial<SendOptions> & {
+export type ProjectDefaults = Partial<Omit<SendOptions, 'image'>> & {
+  /** Only the image options the project sets (the rest come from the global defaults). */
+  image?: Partial<ImageOptionValues>
   tools?: Record<string, ProjectToolSetting>
 }
 

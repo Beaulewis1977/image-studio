@@ -23,8 +23,10 @@ import {
   SquarePen,
   Sun,
   Trash2,
-  Archive
+  Archive,
+  FolderPlus
 } from 'lucide-react'
+import { createProject } from '@/lib/row-actions'
 import { SECTIONS, SETTINGS, sectionDef, subsectionTitle } from '@shared/settings-registry'
 import type { ThemePref } from '@shared/types'
 import { api, errorMessage } from '@/lib/api'
@@ -226,6 +228,13 @@ function PaletteBody() {
                 onSelect={run(() => set({ view: 'home' }))}
               >
                 New chat
+              </Item>
+              <Item
+                value="new project folder"
+                icon={<FolderPlus />}
+                onSelect={run(() => void createProject())}
+              >
+                New project
               </Item>
               <Item
                 value="gallery"

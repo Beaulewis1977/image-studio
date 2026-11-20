@@ -62,6 +62,7 @@ describe('renaming a chat', () => {
         'Pin',
         'Archive',
         'Duplicate',
+        'Move to project…',
         'Move to Trash'
       ])
       await menu.getByRole('menuitem', { name: /Rename/ }).click()
@@ -185,7 +186,16 @@ describe('renaming a project', () => {
       await r.hover()
       await r.locator('[data-row-menu]').click()
       const menu = page.locator('[data-row-menu-content="project:p-book"]')
-      expect(await items(menu)).toEqual(['RenameF2', 'Pin', 'Archive'])
+      expect(await items(menu)).toEqual([
+        'New chat in project',
+        'Project settings',
+        'RenameF2',
+        'Pin',
+        'Move up',
+        'Move down',
+        'Archive',
+        'Move to Trash'
+      ])
       await menu.getByRole('menuitem', { name: /Rename/ }).click()
       const input = r.locator('[data-sidebar-rename]')
       await expect.poll(() => focused(input)).toBe(true)

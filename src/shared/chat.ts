@@ -242,3 +242,60 @@ export interface Estimate {
   /** Why the attachments can't be sent as they are (too many, the model can't edit…). */
   inputProblem?: string
 }
+
+/**
+ * Send options in layers: the global defaults, then a project's defaults
+ * (image options in part), then a chat's own choices. A later layer wins; a
+ * project's add-on tool settings aren't send options and are left out.
+ */
+export function layerOptions(
+  base: SendOptions,
+  project?: (Partial<Omit<SendOptions, 'image'>> & { image?: Partial<ImageOptionValues> }) | null,
+  session?: Partial<SendOptions> | null
+): SendOptions {
+  let out = base
+  for (const layer of [project, session]) {
+    if (!layer) continue
+    const { image, ...rest } = layer as Partial<SendOptions> & { tools?: unknown }
+    delete (rest as { tools?: unknown }).tools
+    out = { ...out, ...rest, image: { ...out.image, ...(image ?? {}) } }
+  }
+  return out
+}
+
+/** The global defaults as send options (Settings → Generation defaults and Chat model). */
+export function sendOptionsFrom(s: {
+  generation: {
+    mode: GenerationMode
+    imageModel: ModelRef
+    videoModel: ModelRef | null
+    size: string
+    quality: string
+    count: number
+    format: string
+    background: string
+    partialImages: number
+    extras: Record<string, string | number | boolean>
+    stream: boolean
+  }
+  chat: { model: ModelRef; reasoningEffort: string }
+}): SendOptions {
+  const g = s.generation
+  return {
+    mode: g.mode,
+    chatModel: s.chat.model,
+    imageModel: g.imageModel,
+    videoModel: g.videoModel,
+    image: {
+      size: g.size,
+      quality: g.quality,
+      count: g.count,
+      format: g.format,
+      background: g.background,
+      partialImages: g.partialImages,
+      extras: { ...g.extras }
+    },
+    reasoningEffort: s.chat.reasoningEffort,
+    stream: g.stream
+  }
+}

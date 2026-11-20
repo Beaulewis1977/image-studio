@@ -19,6 +19,8 @@ export interface TrayItem extends MessageAttachment {
   noLocationId?: string
   /** You chose to send the location data. */
   keepLocation?: boolean
+  /** One of the chat's project's reference images (put in by the project; remove it for this message). */
+  fromProject?: boolean
 }
 
 export const assetUrl = (id: string): string => `studio-asset://${id}`

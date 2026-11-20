@@ -28,6 +28,7 @@ import { api, errorMessage } from '@/lib/api'
 import type { AttachResult } from '@shared/api'
 import {
   ASSET_DRAG,
+  assetUrl,
   copyWords,
   fileBytes,
   fromAsset,
@@ -42,6 +43,7 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
 import { MaskEditor } from '../edit/MaskEditor'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
+import { useApp } from '@/lib/store'
 import { cn, MOD } from '@/lib/utils'
 import { formatCost } from '@/lib/cost'
 import { ModelPicker } from '../models/ModelPicker'
@@ -83,6 +85,8 @@ function OptionRow({ label, children }: { label: string; children: React.ReactNo
 const drafts = new Map<string, string>()
 /** Attached images per chat, kept the same way. */
 const trays = new Map<string, TrayItem[]>()
+/** Drafts that already got their project's "always" reference images (until they're sent). */
+const prefilled = new Set<string>()
 
 export function Composer({
   sessionId,
@@ -167,6 +171,36 @@ export function Composer({
       [addItem]
     )
   )
+
+  // The chat's project's reference images: "always" ones go in the tray of
+  // each new message (remove one for this message); "available" ones are
+  // chips above the box, one click to add.
+  const projectId = useApp((s) => s.sessions.find((x) => x.id === sessionId)?.projectId ?? null)
+  const projectRefs = useApp((s) =>
+    projectId ? s.projects.find((p) => p.id === projectId)?.references : undefined
+  )
+  const [sentCount, setSentCount] = useState(0)
+  useEffect(() => {
+    const always = (projectRefs ?? []).filter((r) => r.use === 'always')
+    if (!always.length || prefilled.has(draftKey)) return
+    prefilled.add(draftKey)
+    let live = true
+    void Promise.all(always.map((r) => api.getAsset(r.assetId))).then((assets) => {
+      if (!live) return
+      for (const a of assets) if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
+    })
+    return () => {
+      live = false
+    }
+  }, [projectRefs, draftKey, addItem, sentCount])
+  const available = (projectRefs ?? []).filter(
+    (r) => r.use === 'available' && !items.some((x) => x.assetId === r.assetId)
+  )
+  const addAvailable = (id: string): void => {
+    void api.getAsset(id).then((a) => {
+      if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
+    })
+  }
 
   useEffect(() => {
     let live = true
@@ -293,6 +327,9 @@ export function Composer({
       } else await onSend(draft)
       setText('')
       setItems(() => [])
+      // The next message gets the project's "always" images again.
+      prefilled.delete(draftKey)
+      setSentCount((n) => n + 1)
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })
     } finally {
@@ -427,6 +464,26 @@ export function Composer({
       }}
       onDrop={onDrop}
     >
+      {available.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5 text-2xs text-muted-foreground"
+          data-project-refs
+        >
+          <span>Project images:</span>
+          {available.map((r) => (
+            <button
+              key={r.assetId}
+              type="button"
+              onClick={() => addAvailable(r.assetId)}
+              title="Add to this message as a reference"
+              aria-label="Add a project image as a reference"
+              className="size-7 overflow-hidden rounded border border-border bg-surface hover:border-primary focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
+            >
+              <img src={assetUrl(r.assetId)} alt="" className="size-full object-cover" />
+            </button>
+          ))}
+        </div>
+      )}
       <AttachmentTray
         items={items}
         plans={estimate?.inputs}
