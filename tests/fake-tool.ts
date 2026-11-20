@@ -6,6 +6,8 @@
 // network and calls nothing real.
 
 import type { Cost } from '../src/shared/providers/types'
+import { appError } from '../src/shared/errors'
+import { ProviderError } from '../src/main/providers/types'
 import type { AnyTool } from '../src/main/tools/registry'
 import type { Approval, ToolRisk } from '../src/main/tools/types'
 
@@ -18,6 +20,8 @@ export interface FakeToolOptions {
   hold?: boolean
   /** What it returns to the chat model (default "Noted: …"). */
   output?: string
+  /** Fail when it runs: 'maybe' (it may have been charged) or 'no' (the provider said: not charged). */
+  fail?: 'maybe' | 'no'
 }
 
 export interface FakeTool {
@@ -68,6 +72,9 @@ export function fakeTool(o: FakeToolOptions = {}): FakeTool {
       runs.push(text)
       started()
       if (o.hold) await held
+      if (o.fail === 'no')
+        throw new ProviderError(appError('bad_request', 'Refused', 'Not accepted.'), 'no')
+      if (o.fail === 'maybe') throw new Error('The connection dropped.')
       return { usage: [], finish: async () => ({ output: o.output ?? `Noted: ${text}` }) }
     }
   }

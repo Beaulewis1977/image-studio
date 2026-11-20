@@ -13,7 +13,10 @@ import { gate } from '@shared/gate'
 import { addCosts, byProvider } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
+import { localDay } from '@shared/dates'
 import { log } from '../core/logger'
+import { ProviderError } from '../providers/types'
+import type { JobRecord } from './jobs'
 import { finished, type Live, type Runtime } from './runtime'
 import type { ChatServiceDeps } from './service'
 
@@ -52,6 +55,24 @@ export class PaidWork {
 
   private now(): number {
     return this.host.now()
+  }
+
+  /**
+   * A paid request ended: closed. When it may have been charged (it reached the
+   * provider, or it can't be told: anything but an error the provider marked
+   * "not charged"), what was held for it first moves to a hold for the day it
+   * was sent (nothing is let go in between), and its journal entry is marked
+   * so every start holds it again. Its hold under the job goes when it closes.
+   */
+  async endPaid(
+    job: JobRecord,
+    state: 'failed' | 'cancelled',
+    hold: number,
+    err?: unknown
+  ): Promise<void> {
+    const maybe = hold > 0 && !(err instanceof ProviderError && err.charged === 'no')
+    if (maybe) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), hold)
+    await this.d.jobs.end(job.id, state, maybe ? { maybeCharged: true } : undefined)
   }
 
   /**

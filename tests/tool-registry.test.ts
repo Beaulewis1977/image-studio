@@ -113,6 +113,38 @@ describe('the registry', () => {
     ).toMatch(/parameters\.a\[\] must set additionalProperties/)
   })
 
+  it('the root must be an object schema (no other type, no union, no missing type)', () => {
+    expect(strictProblem({ type: 'string' })).toMatch(/object schema at its root/)
+    expect(strictProblem({ properties: {}, required: [], additionalProperties: false })).toMatch(
+      /object schema at its root/
+    )
+    expect(
+      strictProblem({
+        type: ['object', 'null'],
+        properties: {},
+        required: [],
+        additionalProperties: false
+      })
+    ).toMatch(/object schema at its root/)
+    expect(
+      strictProblem({
+        type: 'object',
+        anyOf: [{ type: 'object', properties: {}, required: [], additionalProperties: false }],
+        properties: {},
+        required: [],
+        additionalProperties: false
+      })
+    ).toMatch(/object schema at its root/)
+    // A tool with a scalar root is left out of the request, never sent.
+    const t = fakeTool().tool
+    const scalar = { ...t, parameters: () => ({ type: 'string' }) }
+    expect(
+      registry(scalar)
+        .defs(turn('native'))
+        .map((d) => d.name)
+    ).toEqual([])
+  })
+
   it('refuses a bad or taken name', () => {
     const t = fakeTool().tool
     expect(() => registry({ ...t, name: 'Bad Name' })).toThrow(/isn’t allowed/)

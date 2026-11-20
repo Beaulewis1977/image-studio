@@ -1810,7 +1810,9 @@ export class ChatService {
       // The daily cap was turned on while this reply worked: the built-in image
       // tool's cost can't be bounded (its prompt is the chat model's), so later
       // steps go on without it. The cap holds each one by its upper bound.
-      if (round > 0 && native && this.capOn()) {
+      // Checked before the step's gate and again after any wait for your OK.
+      const capDrop = (): boolean => {
+        if (!native || !this.capOn()) return false
         native = false
         const { nativeImage: _dropped, ...rest } = req
         req = rest
@@ -1818,16 +1820,21 @@ export class ChatService {
           ...m,
           notices: [...(m.notices ?? []).filter((n) => n !== CAP_NO_IMAGE), CAP_NO_IMAGE]
         }))
+        return true
       }
+      if (round > 0) capDrop()
       // Every later step goes through the whole gate, like a new message, and
       // waits for your OK on a "Next step" card when the gate asks: what the
       // tools returned can make it large, and one that still carries the
       // built-in image tool may make one more image (max_tool_calls counts
       // built-in calls per response).
-      const estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+      let estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
       if (round > 0) {
         const go = await this.nextStep(sid, rt, asstId, live, round, estimate, native, user)
         if (!go) break
+        // The wait may have been long: the cap may have been turned on meanwhile.
+        if (capDrop())
+          estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
         // What a built-in "edit" in this step most likely changed: the newest
         // image so far, the ones this reply made included.
         if (native) editParent = this.newestImage(rt, user.id, asstId)
@@ -1899,8 +1906,15 @@ export class ChatService {
         // leaves it open to be picked up again.
         const passing =
           !!this.d.jobs.get(job.id)?.handle && !live.abort.signal.aborted && transient(err)
+        // Closed otherwise; if it may have been charged, what was held for it
+        // keeps counting for the day it was sent.
         if (!passing)
-          await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
+          await this.paid.endPaid(
+            this.d.jobs.get(job.id) ?? job,
+            live.abort.signal.aborted ? 'cancelled' : 'failed',
+            job.hold ?? roundHold,
+            err
+          )
         throw err
       }
       if (outcome.status === 'incomplete')
@@ -2281,7 +2295,13 @@ export class ChatService {
         }
       )
     } catch (err) {
-      await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
+      // If it may have been charged, what was held for it keeps counting for the day it was sent.
+      await this.paid.endPaid(
+        job,
+        live.abort.signal.aborted ? 'cancelled' : 'failed',
+        job.hold ?? 0,
+        err
+      )
       throw err
     }
     // The placeholders become the results (fewer may come back than asked for).
@@ -2369,10 +2389,9 @@ export class ChatService {
         continue
       }
       if (job.state === 'unknown' || !job.handle) {
-        // It may have been charged: its hold stays for the day it was sent.
-        const maybe = !!job.hold && job.hold > 0
-        await this.d.jobs.end(job.id, 'failed', maybe ? { maybeCharged: true } : undefined)
-        if (maybe) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), job.hold!)
+        // It may have been charged: its hold moves to the day it was sent
+        // (before the job closes and lets its own hold go).
+        await this.paid.endPaid(job, 'failed', job.hold ?? 0)
         continue
       }
       bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])

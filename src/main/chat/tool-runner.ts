@@ -256,7 +256,14 @@ export class ToolRunner {
       try {
         ran = await plugin.run(args, runCtx)
       } catch (err) {
-        await h.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
+        // If it may have been charged, what was held for it keeps counting for
+        // the day it was sent (moved before the job closes).
+        await h.paid.endPaid(
+          job,
+          live.abort.signal.aborted ? 'cancelled' : 'failed',
+          toolCost.usd,
+          err
+        )
         const info = err instanceof ProviderError ? err.info : toErrorInfo(err)
         h.patchItem(sid, rt, asstId, call.id, (i) => ({
           ...(i as ReplyTool),

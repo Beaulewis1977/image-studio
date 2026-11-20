@@ -14,14 +14,19 @@ export type AnyTool = ToolPlugin<any>
 export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/
 
 /**
- * Why a JSON Schema isn't usable in strict mode, or null when it is: every
- * object lists all its properties as required and allows no others (optional
- * values are nullable instead), all the way down.
+ * Why a JSON Schema isn't usable in strict mode, or null when it is: the root
+ * is an object (not a union, not another type), and every object lists all
+ * its properties as required and allows no others (optional values are
+ * nullable instead), all the way down.
  * https://developers.openai.com/api/docs/guides/function-calling (Strict mode)
+ * https://developers.openai.com/api/docs/guides/structured-outputs ("Root
+ * objects must not be anyOf and must be an object", checked 2026-11-19)
  */
 export function strictProblem(schema: unknown, at = 'parameters'): string | null {
   if (!schema || typeof schema !== 'object') return `${at} isn’t a schema`
   const s = schema as Record<string, unknown>
+  if (at === 'parameters' && (s.type !== 'object' || 'anyOf' in s))
+    return `${at} must be an object schema at its root (type: "object", no anyOf)`
   const types = Array.isArray(s.type) ? s.type : [s.type]
   if (types.includes('object')) {
     const props = (s.properties ?? {}) as Record<string, unknown>

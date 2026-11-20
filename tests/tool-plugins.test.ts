@@ -691,3 +691,92 @@ describe('review fixes, round 3 (PR #6)', () => {
     expect(h!.spend.today().reserved).toBe(0)
   })
 })
+
+describe('review fixes, round 4 (PR #6)', () => {
+  it('the daily cap turned on while “Next step” waits: the step goes without the built-in image tool', async () => {
+    await start('tools-next-capped', {}, {
+      spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 0.01 }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a fox and a note'))
+    await vi.waitFor(async () => {
+      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+    })
+    await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
+    const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
+    // While it waits, you turn the daily cap on; then you OK the step.
+    h!.settings.spending = { ...h!.settings.spending, dailyCap: { enabled: true, usd: 5 } }
+    await h!.chat.confirm(s.id, a.id, t.key, true)
+    const done = reply(await h!.idle(s.id))
+    expect(done.status).toBe('done')
+    const second = posts(h!)[1]
+    expect(toolTypes(second)).toEqual([FAKE_TOOL])
+    expect(second.max_tool_calls).toBeUndefined()
+    expect(done.notices?.some((n) => /daily cap was turned on/.test(n))).toBe(true)
+  })
+
+  it('a paid tool that fails in a way that may have been charged: its hold keeps counting today', async () => {
+    await start('tools-fail-maybe', { usd: 0.4, fail: 'maybe' }, {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 1 } }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const a = reply(await h!.idle(s.id))
+    expect(tools(a)[0].status).toBe('failed')
+    const tj = h!.jobs.forMessage(a.id).find((j) => j.op === 'tool')!
+    expect(tj).toMatchObject({ state: 'failed', maybeCharged: true })
+    expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+    // After a restart too.
+    await h!.restart()
+    await h!.chat.recover()
+    expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+  })
+
+  it('a paid tool the provider refused (not charged): nothing stays held', async () => {
+    await start('tools-fail-no', { usd: 0.4, fail: 'no' }, {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 1 } }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const a = reply(await h!.idle(s.id))
+    expect(tools(a)[0]).toMatchObject({ status: 'failed', charged: 'no' })
+    expect(h!.jobs.forMessage(a.id).find((j) => j.op === 'tool')?.maybeCharged).toBeUndefined()
+    expect(h!.spend.today().reserved).toBe(0)
+  })
+
+  it('a chat request that fails after reaching the provider keeps its hold for the day', async () => {
+    h = await chatHarness('tools-chat-fail')
+    h.key.value = 'sk-fake-fail_stream-chattestchattest01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('hello there'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'chat')!
+    expect(job.hold).toBeGreaterThan(0)
+    expect(job).toMatchObject({ state: 'failed', maybeCharged: true })
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+  })
+
+  it('after a restart, the hold moves to the day before the job closes (nothing is let go in between)', async () => {
+    const f = await start('tools-move-first', { hold: true, usd: 0.4 }, {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 1 } }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    await f.started
+    const asst = reply(await h!.messages(s.id))
+    const tj = h!.jobs.forMessage(asst.id).find((j) => j.op === 'tool')!
+    await h!.restart()
+    const end = h!.jobs.end.bind(h!.jobs)
+    const seen: number[] = []
+    vi.spyOn(h!.jobs, 'end').mockImplementation(async (id, state, o) => {
+      // When it closes, the day's hold is already there (with the job's own, let go next).
+      if (id === tj.id) seen.push(h!.spend.today().reserved)
+      return end(id, state, o)
+    })
+    await h!.chat.recover()
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBeCloseTo(0.8, 6)
+    expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+  })
+})
