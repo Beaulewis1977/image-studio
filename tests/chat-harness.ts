@@ -86,9 +86,14 @@ export const FAKECO_IMAGE = { provider: 'fakeco', model: 'fakeco-image-pro' }
 export const FAKECO_LITE = { provider: 'fakeco', model: 'fakeco-image-lite' }
 export const FAKECO_VIDEO = { provider: 'fakeco', model: 'fakeco-video-1' }
 
+/** Settings for a test: the spending group may be given in part (the rest are the defaults). */
+export type HarnessSettings = Omit<Partial<AppSettings>, 'spending'> & {
+  spending?: Partial<AppSettings['spending']>
+}
+
 export async function chatHarness(
   name: string,
-  patch: Partial<AppSettings> = {},
+  patch: HarnessSettings = {},
   extras: HarnessExtras = {}
 ): Promise<ChatHarness> {
   const dir = await makeTemp(name)

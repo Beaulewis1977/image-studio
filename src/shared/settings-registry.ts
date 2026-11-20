@@ -432,7 +432,8 @@ export const SETTINGS: SettingDef[] = [
     id: 'billing.later',
     section: 'billing',
     label: 'Monthly credit and budget',
-    keywords: ['budget', 'credit', 'hard stop', 'warning', 'renewal', 'price table']
+    keywords: ['budget', 'credit', 'hard stop', 'warning', 'renewal', 'price table'],
+    keys: ['spending.timeZone', 'spending.warnAt', 'spending.overall', 'spending.providers']
   },
   {
     id: 'gallery.view',

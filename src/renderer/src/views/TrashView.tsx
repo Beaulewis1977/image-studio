@@ -9,11 +9,12 @@ import {
   Image,
   Library,
   MessageSquare,
+  Palette,
   RotateCcw,
   Trash2,
   TriangleAlert
 } from 'lucide-react'
-import type { DeletePreview, TrashItem } from '@shared/entities'
+import type { DeletePreview, EntityKind, TrashItem } from '@shared/entities'
 import { formatBytes, formatRelative, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
 import { reloadLists } from '@/lib/store'
@@ -23,11 +24,12 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EmptyState, ScreenHeader } from '@/components/EmptyState'
 
-const KIND_ICON = {
+const KIND_ICON: Record<EntityKind, React.ReactNode> = {
   project: <FolderKanban />,
   session: <MessageSquare />,
   image: <Image />,
-  collection: <Library />
+  collection: <Library />,
+  preset: <Palette />
 }
 
 function details(item: TrashItem): string {
