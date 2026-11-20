@@ -1,0 +1,393 @@
+// Step 0 (docs/future-addons.md): a tool that isn't an image tool (the test-only
+// fake tool) goes through everything the image tools do: the chat's tool loop,
+// a card, your approval when its setting says so, the spending gate and the
+// daily cap, never running twice after a restart, and working next to OpenAI's
+// built-in image tool in the same request. Everything here runs against the
+// fake servers: no real API, no cost.
+
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
+import type { JobRecord } from '../src/main/chat/jobs'
+import { messagesPath } from '../src/main/chat/session-log'
+import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
+import type { AppSettings } from '../src/shared/types'
+import { DEFAULT_SETTINGS } from '../src/shared/types'
+import { FAKE_TOOL, fakeTool, type FakeTool, type FakeToolOptions } from './fake-tool'
+
+let h: ChatHarness | undefined
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await h?.close()
+  h = undefined
+})
+
+type Json = Record<string, unknown>
+const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
+const images = (m: Message): ReplyImage[] =>
+  (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
+const tools = (m: Message): ReplyTool[] =>
+  (m.items ?? []).filter((i): i is ReplyTool => i.type === 'tool')
+const posts = (x: ChatHarness): Json[] =>
+  x.fake.responses.bodies.filter((b) => b.path === '/v1/responses').map((b) => b.body)
+const toolTypes = (body: Json): string[] =>
+  ((body.tools as Json[] | undefined) ?? []).map((t) =>
+    t.type === 'function' ? String(t.name) : String(t.type)
+  )
+/** The output the app sent back for a function call (the next request's last item). */
+const toolOutput = (body: Json): string => {
+  const input = body.input as Json[]
+  const out = input.at(-1) as { type: string; output: { text: string }[] }
+  expect(out.type).toBe('function_call_output')
+  return out.output.map((p) => p.text).join(' ')
+}
+
+async function start(
+  name: string,
+  o: FakeToolOptions = {},
+  patch: Partial<AppSettings> = {},
+  extras: HarnessExtras = {}
+): Promise<FakeTool> {
+  const f = fakeTool(o)
+  h = await chatHarness(name, patch, { tools: [f.tool], ...extras })
+  return f
+}
+
+/** Wait until the reply has a card in this state, and return it. */
+async function cardIn(sid: string, status: ReplyTool['status'], name = FAKE_TOOL) {
+  let found: { a: Message; t: ReplyTool } | undefined
+  await vi.waitFor(
+    async () => {
+      const a = reply(await h!.messages(sid))
+      const t = a ? tools(a).find((x) => x.name === name && x.status === status) : undefined
+      if (!t) throw new Error('not yet')
+      found = { a, t }
+    },
+    { timeout: 10_000, interval: 20 }
+  )
+  return found!
+}
+
+describe('a non-image tool next to the built-in image tool', () => {
+  it('one request carries both; the image is made, the tool runs, the reply goes on', async () => {
+    const f = await start('tools-both')
+    const s = h!.chat.createSession()
+    const before = await h!.chat.estimate(s.id, h!.draft('Make a picture of a cat and a note'))
+    await h!.chat.send(s.id, h!.draft('Make a picture of a cat and a note'))
+    const a = reply(await h!.idle(s.id))
+    expect(a.status).toBe('done')
+    // The image from the built-in tool, and the tool's card (label from the registry).
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(tools(a)).toEqual([
+      expect.objectContaining({
+        name: FAKE_TOOL,
+        label: 'Fake note',
+        status: 'done',
+        summary: 'Note: Make a picture of a cat and a note'
+      })
+    ])
+    expect(f.runs).toEqual(['Make a picture of a cat and a note'])
+    // Both requests carry the function tool and the built-in image tool, with
+    // max_tool_calls 1 (it counts built-in calls only, per response).
+    const [first, second] = posts(h!)
+    expect(posts(h!)).toHaveLength(2)
+    for (const b of [first, second]) {
+      expect(toolTypes(b)).toEqual([FAKE_TOOL, 'image_generation'])
+      expect(b.max_tool_calls).toBe(1)
+    }
+    expect(toolOutput(second)).toMatch(/Noted: Make a picture/)
+    // Written down before it ran, between the two chat requests.
+    const jobs = h!.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
+    expect(jobs.map((j) => j.op)).toEqual(['chat', 'tool', 'chat'])
+    expect(jobs.every((j) => j.state === 'done')).toBe(true)
+    // Each chat request held an estimate with one image in it (to the cent: the
+    // request also carries the tool definition; the second
+    // carries more context, so it's at least as large).
+    expect(before.includesImage).toBe(true)
+    expect(jobs[0].hold).toBeCloseTo(before.cost.usd, 2)
+    expect(jobs[2].hold!).toBeGreaterThanOrEqual(jobs[0].hold!)
+    // The card is saved: still there after a restart.
+    await h!.restart()
+    const again = reply(await h!.messages(s.id))
+    expect(tools(again)[0]).toMatchObject({ label: 'Fake note', status: 'done' })
+  })
+
+  it('with no other tools, the request is the same as before: one request, the image tool only', async () => {
+    h = await chatHarness('tools-none')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a cat and a note'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(tools(a)).toEqual([])
+    expect(posts(h)).toHaveLength(1)
+    expect(toolTypes(posts(h)[0])).toEqual(['image_generation'])
+    expect(posts(h)[0].max_tool_calls).toBe(1)
+    expect(posts(h)[0].tool_choice).toBe('auto')
+  })
+
+  it('a later step with the image tool goes through the gate: “Next step” waits for Send', async () => {
+    const f = await start('tools-next', {}, {
+      spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 0.01 }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a fox and a note'))
+    // The message itself is over the limit: you OK it first, as before.
+    await vi.waitFor(async () => {
+      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+    })
+    const [msg] = await h!.chat.waiting(s.id)
+    await h!.chat.confirm(s.id, msg.id, null, true)
+    // The tool ran; the next step (which may make another image) waits.
+    const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
+    expect(f.runs).toHaveLength(1)
+    expect(t).toMatchObject({ label: 'Next step', summary: 'May make another image' })
+    expect(t.confirm).toMatchObject({ reason: 'over-limit' })
+    expect(t.confirm!.message).toMatch(/may make another image/)
+    expect(posts(h!)).toHaveLength(1)
+    await h!.chat.confirm(s.id, a.id, t.key, true)
+    const done = reply(await h!.idle(s.id))
+    expect(done.status).toBe('done')
+    expect(tools(done).find((x) => x.name === 'next_step')?.status).toBe('done')
+    expect(posts(h!)).toHaveLength(2)
+  })
+
+  it('Skip on “Next step”: nothing more is sent, and what the reply made is kept', async () => {
+    await start('tools-next-skip', {}, {
+      spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 0.01 }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a fox and a note'))
+    await vi.waitFor(async () => {
+      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+    })
+    await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
+    const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
+    await h!.chat.confirm(s.id, a.id, t.key, false)
+    const done = reply(await h!.idle(s.id))
+    expect(done.status).toBe('done')
+    expect(tools(done).find((x) => x.name === 'next_step')).toMatchObject({
+      status: 'refused',
+      note: expect.stringMatching(/Skip/)
+    })
+    expect(images(done).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(posts(h!)).toHaveLength(1)
+  })
+})
+
+describe('approval', () => {
+  it('“always”: the card waits for your OK; Allow runs it', async () => {
+    const f = await start('tools-allow', { approval: 'always', risk: 'read' })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const { a, t } = await cardIn(s.id, 'waiting')
+    expect(t.confirm).toMatchObject({ reason: 'approval' })
+    expect(t.confirm!.message).toMatch(/Fake note waits for your OK: Note: Please write a note/)
+    expect(f.runs).toHaveLength(0)
+    expect(h!.chat.activities()[s.id]).toBe('waiting')
+    await h!.chat.confirm(s.id, a.id, t.key, true)
+    const done = reply(await h!.idle(s.id))
+    expect(tools(done)[0]).toMatchObject({ status: 'done', confirm: undefined })
+    expect(f.runs).toHaveLength(1)
+  })
+
+  it('Skip: not run, and the chat model is told', async () => {
+    const f = await start('tools-skip', { approval: 'always' })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const { a, t } = await cardIn(s.id, 'waiting')
+    await h!.chat.confirm(s.id, a.id, t.key, false)
+    const done = reply(await h!.idle(s.id))
+    expect(tools(done)[0]).toMatchObject({ status: 'refused', note: 'Not run (you chose Skip).' })
+    expect(f.runs).toHaveLength(0)
+    expect(toolOutput(posts(h!)[1])).toMatch(/didn’t allow this call/)
+    expect(h!.jobs.forMessage(done.id).map((j) => j.op)).toEqual(['chat', 'chat'])
+  })
+
+  it('Stop while it waits: nothing runs', async () => {
+    const f = await start('tools-stop', { approval: 'always' })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    await cardIn(s.id, 'waiting')
+    await h!.chat.stop(s.id)
+    const done = reply(await h!.idle(s.id))
+    expect(done.status).toBe('stopped')
+    expect(tools(done)[0].status).toBe('cancelled')
+    expect(f.runs).toHaveLength(0)
+  })
+
+  it('“ask for changes”: a read tool runs at once, a change tool waits', async () => {
+    const reader = await start('tools-changes-read', { approval: 'changes', risk: 'read' })
+    let s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    expect(tools(reply(await h!.idle(s.id)))[0].status).toBe('done')
+    expect(reader.runs).toHaveLength(1)
+    await h!.close()
+    const changer = await start('tools-changes-change', { approval: 'changes', risk: 'change' })
+    s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    await cardIn(s.id, 'waiting')
+    expect(changer.runs).toHaveLength(0)
+  })
+
+  it('“never”: no approval asked; an override in code can still ask', async () => {
+    const f = await start('tools-never', { approval: 'never', risk: 'send' })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    expect(tools(reply(await h!.idle(s.id)))[0].status).toBe('done')
+    expect(f.runs).toHaveLength(1)
+    await h!.close()
+    await start(
+      'tools-override',
+      { approval: 'never' },
+      {},
+      {
+        approvals: () => ({ addons: { 'fake-addon': 'always' } })
+      }
+    )
+    const s2 = h!.chat.createSession()
+    await h!.chat.send(s2.id, h!.draft('Please write a note about tea'))
+    expect((await cardIn(s2.id, 'waiting')).t.confirm?.reason).toBe('approval')
+  })
+})
+
+describe('the spending gate', () => {
+  it('over your per-request limit: a cost card waits for Send, even with “never ask”', async () => {
+    const f = await start('tools-gate', { approval: 'never', usd: 0.5 }, {
+      spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 0.3 }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const { a, t } = await cardIn(s.id, 'waiting')
+    expect(t.confirm).toMatchObject({ reason: 'over-limit', estimateUsd: 0.5 })
+    expect(f.runs).toHaveLength(0)
+    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await h!.idle(s.id)
+    expect(f.runs).toHaveLength(1)
+  })
+
+  it('an unknown price asks first', async () => {
+    await start('tools-unknown', { approval: 'never', usd: null })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    expect((await cardIn(s.id, 'waiting')).t.confirm?.reason).toBe('unknown-price')
+  })
+
+  it('the daily cap stops it, before any approval is asked', async () => {
+    const f = await start('tools-cap', { approval: 'always', usd: 5 }, {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 1 } }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const done = reply(await h!.idle(s.id))
+    expect(tools(done)[0]).toMatchObject({
+      status: 'refused',
+      confirm: expect.objectContaining({ reason: 'daily-cap', blocked: true })
+    })
+    expect(f.runs).toHaveLength(0)
+    expect(toolOutput(posts(h!)[1])).toMatch(/daily spending cap/)
+  })
+
+  it('the daily cap is checked again after your OK (an earlier OK never gets past it)', async () => {
+    const f = await start('tools-cap-after', { approval: 'always', usd: 0.4 }, {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 1 } }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const { a, t } = await cardIn(s.id, 'waiting')
+    // Meanwhile, another chat spends most of today's cap.
+    h!.spend.reserve('another-chat', 0.9)
+    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await cardIn(s.id, 'refused')
+    h!.spend.release('another-chat')
+    await h!.idle(s.id)
+    expect(f.runs).toHaveLength(0)
+  })
+})
+
+describe('never twice', () => {
+  it('the app closes while it runs: after a restart it isn’t run again, and the reply is interrupted', async () => {
+    const f = await start('tools-crash', { hold: true })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    await f.started
+    // Written down (synced) before it ran; it has no provider id to check later.
+    const asst = reply(await h!.messages(s.id))
+    const tj = h!.jobs.forMessage(asst.id).find((j) => j.op === 'tool')!
+    expect(tj).toMatchObject({ state: 'submitting', provider: 'fake-addon', model: FAKE_TOOL })
+    // As if the app closed now (the run never finishes).
+    await h!.restart()
+    await h!.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tj.id)?.state !== 'failed') throw new Error('not yet')
+    })
+    const a = reply(await h!.messages(s.id))
+    expect(a.status).toBe('interrupted')
+    expect(f.runs).toHaveLength(1)
+    // Nothing more was sent after the restart.
+    expect(posts(h!)).toHaveLength(1)
+  })
+
+  it('a chat request picked up after a restart returns the same call: “already done”, not run again', async () => {
+    const f = await start('tools-resume')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const a = reply(await h!.idle(s.id))
+    expect(f.runs).toHaveLength(1)
+    const jobs = h!.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
+    expect(jobs.map((j) => j.op)).toEqual(['chat', 'tool', 'chat'])
+    const [round0, tool] = jobs
+    expect(round0.handle).toBeDefined()
+    // As if the app closed during the first chat request: it's still open
+    // (with its id at OpenAI), the tool call is written down as done, and the
+    // reply on disk doesn't know what was counted yet.
+    await writeFile(
+      join(h!.dataDir, 'db', 'jobs.ndjson'),
+      [{ ...round0, state: 'running', settle: undefined } as JobRecord, tool]
+        .map((j) => JSON.stringify({ t: 'job', j }))
+        .join('\n') + '\n'
+    )
+    const user = (await h!.messages(s.id)).find((m) => m.id === a.replyTo)!
+    const onDisk: Message = {
+      ...a,
+      status: 'streaming',
+      text: '',
+      items: [],
+      costJobs: undefined,
+      cost: undefined
+    }
+    await h!.chat.flush()
+    await h!.restart()
+    await writeFile(
+      messagesPath(h!.dataDir, s.id),
+      [user, onDisk].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
+    await h!.restart()
+    const sent = posts(h!).length
+    await h!.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(round0.id)?.state !== 'done') throw new Error('not yet')
+    })
+    const done = reply(await h!.idle(s.id))
+    expect(done.status).toBe('done')
+    // The call came back with the picked-up request, and wasn't run again.
+    expect(f.runs).toHaveLength(1)
+    expect(toolOutput(posts(h!).at(-1)!)).toMatch(/Already done earlier in this reply/)
+    // Only the next request was sent (the first was read back, not sent again).
+    expect(posts(h!).length).toBe(sent + 1)
+  })
+})
+
+describe('the round limit', () => {
+  it('is a setting in code: the reply stops after that many rounds, and says so', async () => {
+    const f = await start('tools-rounds', {}, {}, { maxToolRounds: 1 })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const a = reply(await h!.idle(s.id))
+    expect(f.runs).toHaveLength(1)
+    expect(posts(h!)).toHaveLength(1)
+    expect(a.notices).toContain(
+      'The chat model kept calling tools, so the app stopped it after 1 round.'
+    )
+  })
+})

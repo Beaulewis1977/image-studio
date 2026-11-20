@@ -1913,7 +1913,7 @@ export class ChatService {
           ...m,
           notices: [
             ...(m.notices ?? []),
-            `The chat model kept calling tools, so the app stopped it after ${maxRounds} rounds.`
+            `The chat model kept calling tools, so the app stopped it after ${maxRounds} round${maxRounds === 1 ? '' : 's'}.`
           ]
         }))
     }
