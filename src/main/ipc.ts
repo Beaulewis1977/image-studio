@@ -20,6 +20,7 @@ import {
   checkIds,
   checkKey,
   checkOverrides,
+  checkPresetInput,
   checkProjectPatch,
   checkRef
 } from './chat/validate'
@@ -206,6 +207,9 @@ export function registerIpc(d: IpcDeps): void {
     d.chat.updateProject(checkId(id, 'project'), checkProjectPatch(patch))
   )
   handle('projects:reorder', (_e, v: unknown) => d.chat.reorderProjects(checkIds(v, 'project')))
+  handle('presets:list', () => d.db.presets.list())
+  handle('presets:save', (_e, v: unknown) => d.chat.savePreset(checkPresetInput(v)))
+  handle('presets:trash', (_e, id: unknown) => d.trash.trash('preset', checkId(id, 'preset')))
   handle('projects:trash', async (_e, id: unknown) => {
     const pid = checkId(id, 'project')
     // Anything running in its chats stops first (as for a chat on its own).

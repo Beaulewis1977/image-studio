@@ -30,7 +30,13 @@ import type {
   SessionView
 } from '@shared/chat'
 import { layerOptions, sendOptionsFrom } from '@shared/chat'
-import { assetSource, type AssetTool, type Project, type Session } from '@shared/entities'
+import {
+  assetSource,
+  type AssetTool,
+  type Project,
+  type Session,
+  type StylePreset
+} from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
 import { gate } from '@shared/gate'
@@ -74,7 +80,7 @@ import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } fr
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
-import type { ProjectPatch } from './validate'
+import type { PresetInput, ProjectPatch } from './validate'
 import { holdKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
@@ -467,6 +473,35 @@ export class ChatService {
       else delete next.references
     }
     return next
+  }
+
+  // ─── Style presets ───
+
+  /** Make a preset (no id) or change one. A project's preset needs its project. */
+  savePreset(input: PresetInput): StylePreset {
+    const name = input.name.replace(/\s+/g, ' ').trim().slice(0, 80)
+    if (!name) throw new Error('A preset needs a name.')
+    if (input.projectId && !this.d.db.projects.get(input.projectId))
+      throw new Error('That project no longer exists.')
+    const t = this.now()
+    const old = input.id ? this.d.db.presets.get(input.id) : undefined
+    if (input.id && !old) throw new Error('That preset no longer exists.')
+    const all = this.d.db.presets.list()
+    const p: StylePreset = {
+      id: old?.id ?? randomUUID(),
+      name,
+      projectId: input.projectId,
+      text: input.text.trim().slice(0, 10_000),
+      position: input.position,
+      ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
+      order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
+      createdAt: old?.createdAt ?? t,
+      updatedAt: t
+    }
+    if (!p.text && !p.options) throw new Error('A preset needs a text or options.')
+    this.d.db.presets.put(p)
+    this.emitSessions()
+    return p
   }
 
   /** The sidebar order: these projects first, in this order (any others after them, as they were). */
@@ -1048,7 +1083,7 @@ export class ChatService {
     const t = this.now()
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
-    const { text, steer, attachments, action, ...send } = draft
+    const { text, steer, attachments, action, preset, ...send } = draft
     const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
@@ -1067,6 +1102,7 @@ export class ChatService {
       send,
       ...(ordered.length ? { attachments: ordered } : {}),
       ...(action ? { action } : {}),
+      ...(preset ? { preset } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
       ...(steer && rt.live ? { steer: true } : {})

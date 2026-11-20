@@ -46,6 +46,8 @@ export interface Draft extends SendOptions {
   attachments?: MessageAttachment[]
   /** Set by an image card action (Variations, Regenerate, Remove background). */
   action?: ImageAction
+  /** The style preset picked (its text is already in `text`; recorded on the message). */
+  preset?: { id: string; name: string }
   /**
    * "Send now" while a reply is under way: added at its next step (after a
    * tool call, before the model is asked again). Mid-stream it waits until the
@@ -143,6 +145,8 @@ export interface Message {
   attachments?: MessageAttachment[]
   /** User messages made by an image card action. */
   action?: ImageAction
+  /** The style preset it was sent with (its text is already in `text`). */
+  preset?: { id: string; name: string }
   /** Queued messages: their place in the queue. */
   queueOrder?: number
   /** Queued with "Send now": added at the reply's next step (it goes before the rest of the queue). */
@@ -298,4 +302,16 @@ export function sendOptionsFrom(s: {
     reasoningEffort: s.chat.reasoningEffort,
     stream: g.stream
   }
+}
+
+/** A message's text with a preset's snippet (before or after it, on its own line). */
+export function withPreset(
+  text: string,
+  preset: { text: string; position: 'before' | 'after' } | null | undefined
+): string {
+  const snippet = preset?.text.trim()
+  const t = text.trim()
+  if (!snippet) return t
+  if (!t) return snippet
+  return preset!.position === 'before' ? `${snippet}\n\n${t}` : `${t}\n\n${snippet}`
 }

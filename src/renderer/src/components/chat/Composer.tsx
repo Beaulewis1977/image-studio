@@ -22,6 +22,8 @@ import {
   TriangleAlert
 } from 'lucide-react'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
+import { withPreset } from '@shared/chat'
+import type { StylePreset } from '@shared/entities'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
@@ -41,6 +43,7 @@ import {
 } from '@/lib/attachments'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
+import { StylePicker } from './StylePicker'
 import { MaskEditor } from '../edit/MaskEditor'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
 import { useApp } from '@/lib/store'
@@ -180,6 +183,8 @@ export function Composer({
     projectId ? s.projects.find((p) => p.id === projectId)?.references : undefined
   )
   const [sentCount, setSentCount] = useState(0)
+  /** The style preset picked for this message (its text goes with it; cleared after Send). */
+  const [preset, setPreset] = useState<StylePreset | null>(null)
   useEffect(() => {
     const always = (projectRefs ?? []).filter((r) => r.use === 'always')
     if (!always.length || prefilled.has(draftKey)) return
@@ -223,7 +228,7 @@ export function Composer({
       api
         .estimate(sessionId, {
           ...opts,
-          text: text || ' ',
+          text: withPreset(text, preset) || ' ',
           ...(items.length ? { attachments: toAttachments(items) } : {})
         })
         .then(
@@ -232,7 +237,7 @@ export function Composer({
         )
     }, 300)
     return () => window.clearTimeout(t)
-  }, [opts, text, sessionId, items])
+  }, [opts, text, sessionId, items, preset])
 
   if (!opts) return <div className="h-[120px]" />
 
@@ -288,7 +293,7 @@ export function Composer({
       for (let round = 0; round < 4 && tray.length; round++) {
         const est = await api.estimate(sessionId, {
           ...opts,
-          text,
+          text: withPreset(text, preset),
           attachments: toAttachments(tray)
         })
         const left = est.inputs?.filter((p) => p.needs.length) ?? []
@@ -316,7 +321,8 @@ export function Composer({
       const draft = {
         ...opts,
         reasoningEffort: effort,
-        text,
+        text: withPreset(text, preset),
+        ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
@@ -327,6 +333,7 @@ export function Composer({
       } else await onSend(draft)
       setText('')
       setItems(() => [])
+      setPreset(null)
       // The next message gets the project's "always" images again.
       prefilled.delete(draftKey)
       setSentCount((n) => n + 1)
@@ -585,6 +592,15 @@ export function Composer({
             },
             { value: 'direct', label: 'Direct', title: 'Your exact prompt goes to the image model' }
           ]}
+        />
+        <StylePicker
+          projectId={projectId}
+          picked={preset}
+          current={opts}
+          onPick={(p) => {
+            setPreset(p)
+            if (p?.options) change(p.options)
+          }}
         />
         {direct ? (
           <span

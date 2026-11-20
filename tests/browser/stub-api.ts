@@ -7,7 +7,7 @@
 
 import type { AttachResult, ModelsState, StudioApi } from '../../src/shared/api'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
-import type { Asset, Project, Session, TrashItem } from '../../src/shared/entities'
+import type { Asset, Project, Session, StylePreset, TrashItem } from '../../src/shared/entities'
 import type { ImageFacts } from '../../src/shared/edits'
 import { pushRecent } from '../../src/shared/picker'
 import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers/types'
@@ -127,6 +127,40 @@ export interface StubState {
 
 const NOW = Date.now()
 const H = 3_600_000
+
+const presets: StylePreset[] = [
+  {
+    id: 'pr-photo',
+    name: 'Product photo',
+    projectId: null,
+    text: 'studio lighting, white background, sharp focus',
+    position: 'after',
+    options: {
+      image: {
+        size: '1024x1024',
+        quality: 'high',
+        count: 1,
+        format: 'png',
+        background: 'auto',
+        partialImages: 2,
+        extras: {}
+      }
+    },
+    order: 0,
+    createdAt: NOW - 50 * H,
+    updatedAt: NOW - 50 * H
+  },
+  {
+    id: 'pr-brand',
+    name: 'Brand style',
+    projectId: 'p-brand',
+    text: 'flat illustration, deep green and cream',
+    position: 'after',
+    order: 1,
+    createdAt: NOW - 50 * H,
+    updatedAt: NOW - 50 * H
+  }
+]
 
 const projects: Project[] = [
   {
@@ -646,6 +680,34 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         if (p) p.order = i
       })
     },
+    listPresets: async () => presets.map((x) => ({ ...x })),
+    savePreset: async (p) => {
+      log('savePreset', p)
+      const old = p.id ? presets.find((x) => x.id === p.id) : undefined
+      const next: StylePreset = {
+        order: presets.length,
+        createdAt: Date.now(),
+        ...(old ?? {}),
+        ...p,
+        id: p.id ?? `pr-new${++n}`,
+        updatedAt: Date.now()
+      }
+      if (old) Object.assign(old, next)
+      else presets.push(next)
+      return { ...next }
+    },
+    trashPreset: async (id) => {
+      log('trashPreset', id)
+      const i = presets.findIndex((x) => x.id === id)
+      const [x] = presets.splice(i, 1)
+      return {
+        id: `t-${id}`,
+        entries: [{ kind: 'preset', record: x }],
+        files: [],
+        label: `Preset “${x.name}”`,
+        trashedAt: Date.now()
+      }
+    },
     trashProject: async (id) => {
       log('trashProject', id)
       const i = projects.findIndex((x) => x.id === id)
@@ -763,7 +825,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         mode: draft.mode,
         reasoningEffort: draft.reasoningEffort,
         chatModel: draft.chatModel,
-        ...(draft.attachments ? { attachments: draft.attachments } : {})
+        ...(draft.attachments ? { attachments: draft.attachments } : {}),
+        ...(draft.preset ? { preset: draft.preset } : {})
       })
       const { text, attachments, action: _x, ...send } = draft
       void _x

@@ -48,6 +48,9 @@ const api: StudioApi = {
   updateProject: (id, patch) => invoke('projects:update', id, patch),
   reorderProjects: (ids) => invoke('projects:reorder', ids),
   trashProject: (id) => invoke('projects:trash', id),
+  listPresets: () => invoke('presets:list'),
+  savePreset: (p) => invoke('presets:save', p),
+  trashPreset: (id) => invoke('presets:trash', id),
   listSessions: () => invoke('db:sessions'),
   sessionActivity: () => invoke('sessions:activity'),
 

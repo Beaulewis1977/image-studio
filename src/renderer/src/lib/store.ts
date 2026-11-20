@@ -4,7 +4,7 @@
 
 import { create } from 'zustand'
 import type { ModelsState } from '@shared/api'
-import type { Project, Session } from '@shared/entities'
+import type { Project, Session, StylePreset } from '@shared/entities'
 import {
   DEFAULT_SETTINGS,
   type AppInfo,
@@ -27,6 +27,7 @@ export interface State {
   modelsVersion: number
   projects: Project[]
   sessions: Session[]
+  presets: StylePreset[]
   trashCount: number
 
   view: View
@@ -54,6 +55,7 @@ export const useApp = create<State>((set) => ({
   modelsVersion: 0,
   projects: [],
   sessions: [],
+  presets: [],
   trashCount: 0,
   view: 'home',
   sessionId: null,
@@ -106,7 +108,9 @@ export async function loadAll(): Promise<void> {
     api.listSessions(),
     api.listTrash()
   ])
+  const presets = await api.listPresets().catch(() => [])
   const patch: Partial<State> = {
+    presets,
     info,
     settings,
     keys,
@@ -130,12 +134,13 @@ export async function loadAll(): Promise<void> {
 }
 
 export async function reloadLists(): Promise<void> {
-  const [projects, sessions, trash] = await Promise.all([
+  const [projects, sessions, trash, presets] = await Promise.all([
     api.listProjects(),
     api.listSessions(),
-    api.listTrash()
+    api.listTrash(),
+    api.listPresets().catch(() => useApp.getState().presets)
   ])
-  useApp.getState().set({ projects, sessions, trashCount: trash.length })
+  useApp.getState().set({ projects, sessions, presets, trashCount: trash.length })
 }
 
 /** Apply a models:changed event from the main process (always the newest state). */

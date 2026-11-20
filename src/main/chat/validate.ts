@@ -3,7 +3,7 @@
 
 import { z } from 'zod'
 import type { Draft, SendOptions } from '@shared/chat'
-import type { ProjectPatch } from '@shared/api'
+import type { PresetInput, ProjectPatch } from '@shared/api'
 import type { ModelRef } from '@shared/providers/types'
 import { modelRef } from '@shared/settings-schema'
 
@@ -50,6 +50,10 @@ const draft = sendOptions.extend({
   attachments: z.array(attachment).max(32).optional(),
   action: z
     .object({ kind: z.enum(['variation', 'regenerate', 'background']), sourceId: id })
+    .optional(),
+  preset: z
+    .object({ id, name: z.string().max(200) })
+    .strict()
     .optional()
 })
 
@@ -113,12 +117,29 @@ const projectPatch = z
   .partial()
   .strict()
 
-export type { ProjectPatch }
+export type { PresetInput, ProjectPatch }
 
 export function checkProjectPatch(v: unknown): ProjectPatch {
   const r = projectPatch.safeParse(v ?? {})
   if (!r.success) throw new Error(`Invalid project: ${r.error.issues[0]?.path.join('.') ?? ''}`)
   return r.data as ProjectPatch
+}
+
+const presetInput = z
+  .object({
+    id: id.optional(),
+    name: z.string().max(200),
+    projectId: id.nullable(),
+    text: z.string().max(10_000),
+    position: z.enum(['before', 'after']),
+    options: sendOptions.partial().optional()
+  })
+  .strict()
+
+export function checkPresetInput(v: unknown): PresetInput {
+  const r = presetInput.safeParse(v)
+  if (!r.success) throw new Error(`Invalid preset: ${r.error.issues[0]?.path.join('.') ?? ''}`)
+  return r.data as PresetInput
 }
 
 export function checkIds(v: unknown, name = 'id', max = 1000): string[] {

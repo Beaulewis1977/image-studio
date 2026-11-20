@@ -64,6 +64,7 @@ import {
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
+import { PresetList } from '@/components/PresetList'
 import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
 import {
   BackgroundControl,
@@ -737,11 +738,8 @@ export function SettingsView() {
           </SettingsSection>
 
           <SettingsSection id="presets">
-            <SettingItem id="presets.later">
-              <LaterNote>
-                Saved prompt snippets and option sets (“Product photo”, “Pixel art”, “Brand style”),
-                global or per project, arrive with projects in Phase 5.
-              </LaterNote>
+            <SettingItem id="presets.list">
+              <PresetList projectId={null} />
             </SettingItem>
           </SettingsSection>
 

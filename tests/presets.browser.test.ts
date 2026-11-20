@@ -1,0 +1,109 @@
+// Browser test: style presets (Phase 5). The composer's Style button lists
+// the chat's project's presets and everyone's; picking one shows a chip, sets
+// its options and adds its text when you send (recorded with the message);
+// Save current as preset… opens the editor; Settings lists the global ones.
+// The stub API only.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+beforeAll(async () => {
+  h = await startApp('presets-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+const calls = async (page: Page, name: string): Promise<unknown[][]> =>
+  (
+    await page.evaluate(
+      () =>
+        (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } }).stub
+          .calls
+    )
+  )
+    .filter((c) => c.name === name)
+    .map((c) => c.args)
+
+const side = (page: Page) => page.locator('[data-main-sidebar]')
+
+describe('style presets', () => {
+  it('in a project chat: the project’s and everyone’s; picking one adds its text on Send', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByRole('button', { name: 'Expand Brand kit' }).click()
+      await side(page).locator('[data-sidebar-row="in-p-brand:s-1"] [data-row-main]').click()
+      await page.locator('[data-style-picker]').click()
+      const menu = page.locator('[data-style-menu]')
+      expect(
+        await menu
+          .locator('[data-style-group]')
+          .evaluateAll((els) => els.map((e) => e.getAttribute('data-style-group')))
+      ).toEqual(['project', 'global'])
+      await menu.locator('[data-style-option="pr-brand"]').click()
+      expect(await page.locator('[data-style-chip]').textContent()).toContain('Brand style')
+      await page.getByRole('textbox', { name: 'Message' }).fill('The mascot waving')
+      await page.keyboard.press('Control+Enter')
+      await expect
+        .poll(async () => (await calls(page, 'send')).at(-1)?.slice(1))
+        .toEqual([
+          'The mascot waving\n\nflat illustration, deep green and cream',
+          expect.objectContaining({ preset: { id: 'pr-brand', name: 'Brand style' } })
+        ])
+      // Cleared after Send.
+      await expect.poll(() => page.locator('[data-style-chip]').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('search, and Save current as preset… opens the editor and saves', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-style-picker]').click()
+      const menu = page.locator('[data-style-menu]')
+      await menu.getByRole('textbox', { name: 'Search presets' }).fill('photo')
+      await expect.poll(() => menu.locator('[data-style-option]').count()).toBe(1)
+      await menu.getByRole('button', { name: /Save current as preset/ }).click()
+      const editor = page.locator('[data-preset-editor]')
+      await editor.getByLabel('Preset name').fill('Pixel art')
+      await editor.getByLabel('Preset text').fill('16-bit pixel art')
+      await editor.getByRole('button', { name: 'Make preset' }).click()
+      await expect
+        .poll(async () => (await calls(page, 'savePreset')).at(-1)?.[0])
+        .toMatchObject({
+          name: 'Pixel art',
+          text: '16-bit pixel art',
+          position: 'after',
+          projectId: null
+        })
+      const saved = (await calls(page, 'savePreset')).at(-1)?.[0] as { options?: unknown }
+      expect(saved.options).toBeTruthy() // "Also set the current options" starts on
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Settings → Style presets lists the presets for every chat', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByRole('button', { name: 'Settings' }).click()
+      const list = page.locator('[data-preset-list="global"]')
+      await list.waitFor()
+      expect(await list.locator('[data-preset]').count()).toBe(1)
+      expect(await list.textContent()).toContain('Product photo')
+      await list.getByRole('button', { name: 'Move Product photo to Trash' }).click()
+      await expect.poll(() => calls(page, 'trashPreset')).toEqual([['pr-photo']])
+    } finally {
+      await closePage(page)
+    }
+  })
+})

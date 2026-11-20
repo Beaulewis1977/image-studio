@@ -16,6 +16,7 @@ import { SidebarSlot } from '@/components/SidebarSlot'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
 import { ProjectChooserDialog } from '@/components/ProjectChooser'
+import { PresetEditorDialog } from '@/components/PresetEditor'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { HomeView } from '@/views/HomeView'
@@ -143,6 +144,7 @@ export function App() {
       </div>
       <CommandPalette />
       <ProjectChooserDialog />
+      <PresetEditorDialog />
       <ShortcutsDialog />
       <Toaster
         theme={resolved}

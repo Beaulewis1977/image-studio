@@ -406,10 +406,12 @@ export const SETTINGS: SettingDef[] = [
 
   // Later phases
   {
-    id: 'presets.later',
+    id: 'presets.list',
     section: 'presets',
-    label: 'Style presets',
-    keywords: ['preset', 'snippet']
+    label: 'Style presets for every chat',
+    description:
+      'A preset adds its text to your message (before or after your words) and can set options. Pick one with Style in the composer. A project’s own presets are on its page.',
+    keywords: ['preset', 'snippet', 'style', 'product photo', 'pixel art', 'brand']
   },
   {
     id: 'billing.ask-above',

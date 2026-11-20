@@ -16,6 +16,7 @@ import type {
 } from './chat'
 import type {
   Project,
+  StylePreset,
   Session,
   TrashItem,
   DeletePreview,
@@ -117,6 +118,16 @@ export type ProjectPatch = Partial<
   >
 >
 
+/** A preset as the window makes or changes it. */
+export interface PresetInput {
+  id?: string
+  name: string
+  projectId: string | null
+  text: string
+  position: 'before' | 'after'
+  options?: StylePreset['options']
+}
+
 export interface StudioApi {
   getInfo(): Promise<AppInfo>
   getSettings(): Promise<AppSettings>
@@ -159,6 +170,11 @@ export interface StudioApi {
   reorderProjects(ids: string[]): Promise<void>
   /** Move a project and its chats (and its presets) to the Trash; images aren't touched. */
   trashProject(id: string): Promise<TrashItem>
+  listPresets(): Promise<StylePreset[]>
+  /** Make a preset (no id) or change one. */
+  savePreset(p: PresetInput): Promise<StylePreset>
+  /** Move a preset to the Trash. */
+  trashPreset(id: string): Promise<TrashItem>
   listSessions(): Promise<Session[]>
   /** Which sessions are working, waiting for you, or just finished. */
   sessionActivity(): Promise<Record<string, SessionActivity>>

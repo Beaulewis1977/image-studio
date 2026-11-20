@@ -20,6 +20,7 @@ import { newChatIn, trashProject } from '@/lib/row-actions'
 import { openSession, reloadLists, useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { EmptyState } from '@/components/EmptyState'
+import { PresetList } from '@/components/PresetList'
 import { ModelPicker } from '@/components/models/ModelPicker'
 import { ProjectDot, ProjectIcon } from '@/components/brand'
 import { PROJECT_COLOR_NAMES, PROJECT_ICONS } from '@/lib/project-style'
@@ -451,6 +452,13 @@ export function ProjectView() {
             hint="Always: added to every new message as a reference (you can remove one for a message). Available: a one-click chip in the composer. The images themselves are never moved or changed."
           >
             <References project={project} />
+          </Section>
+
+          <Section
+            title="Style presets"
+            hint="Only in this project’s chats (with the presets for every chat, from Settings → Style presets)."
+          >
+            <PresetList projectId={project.id} />
           </Section>
 
           <Section
