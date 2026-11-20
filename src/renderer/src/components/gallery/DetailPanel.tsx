@@ -4,7 +4,7 @@
 // for tool outputs), the models and options, the cost, the file, the chat it
 // came from (click to open it at that message), and its versions (lineage).
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
   Copy,
@@ -55,7 +55,9 @@ export function DetailPanel({
   const [d, setD] = useState<ImageDetail | null>(null)
   const renaming = useGallery((s) => s.renamingId === id)
   const startRename = (): void => useGallery.getState().set({ renamingId: id })
+  /** Ends this image's editing (not another image's, opened since). */
   const stopRename = (): void => {
+    if (useGallery.getState().renamingId !== id) return
     useGallery.getState().set({ renamingId: null })
     document.querySelector<HTMLElement>('[data-gallery-grid]')?.focus()
   }
@@ -112,6 +114,7 @@ export function DetailPanel({
       <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
         {renaming ? (
           <NameEditor
+            id={a.id}
             initial={a.name}
             onSave={(name) => renameImage(a.id, name).then((ok) => ok && stopRename())}
             onCancel={stopRename}
@@ -429,48 +432,47 @@ async function startChatWith(id: string): Promise<void> {
 }
 
 /**
- * The panel header's name field (Enter saves, Escape cancels). While the
- * rename runs it's read-only (Enter and Escape do nothing), so a name typed
- * meanwhile is never silently dropped and a rename isn't left half-cancelled.
+ * The panel header's name field (Enter saves, Escape cancels). While this
+ * image's rename runs it's read-only and shows the name being saved (Enter
+ * and Escape do nothing), even if the panel was closed and opened again in
+ * the meantime: a name is never typed only to be dropped, and a rename is
+ * never left half-cancelled.
  */
 function NameEditor({
+  id,
   initial,
   onSave,
   onCancel
 }: {
+  id: string
   initial: string
   onSave: (name: string) => Promise<unknown>
   onCancel: () => void
 }) {
-  const [draft, setDraft] = useState(initial)
-  const [saving, setSaving] = useState(false)
-  /** Taken before the first await (Enter pressed again in the same moment). */
-  const inFlight = useRef(false)
+  const saving = useGallery((s) => s.savingNames[id])
+  const [draft, setDraft] = useState(() => useGallery.getState().savingNames[id] ?? initial)
+  const busy = saving !== undefined
   return (
     <form
       className="min-w-0 flex-1"
       onSubmit={(e) => {
         e.preventDefault()
-        if (inFlight.current) return
-        inFlight.current = true
-        setSaving(true)
-        void onSave(draft).finally(() => {
-          inFlight.current = false
-          setSaving(false)
-        })
+        // The store's check is synchronous: a second Enter starts nothing.
+        if (id in useGallery.getState().savingNames) return
+        void onSave(draft)
       }}
     >
       <Input
         autoFocus
-        value={draft}
-        readOnly={saving}
-        aria-busy={saving || undefined}
+        value={saving ?? draft}
+        readOnly={busy}
+        aria-busy={busy || undefined}
         onChange={(e) => setDraft(e.target.value)}
         onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
-            if (!inFlight.current) onCancel()
+            if (!(id in useGallery.getState().savingNames)) onCancel()
           }
         }}
         aria-label="Image name"

@@ -10,7 +10,7 @@ import { FolderInput, Loader2, Pencil, TriangleAlert } from 'lucide-react'
 import type { ImportScan, LocateCheck, LocateResult, RenameEffect } from '@shared/gallery'
 import { formatBytes, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
-import { renameImage } from '@/lib/gallery'
+import { renameImage, useGallery } from '@/lib/gallery'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
@@ -329,9 +329,12 @@ export function RenameImageDialog({
   const [draft, setDraft] = useState(name)
   const [effect, setEffect] = useState<Shown | null>(null)
   const [checkError, setCheckError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [mine, setMine] = useState(false)
   /** Taken before the first await: Enter pressed again can't start a second rename. */
   const inFlight = useRef(false)
+  /** This image's rename running now (this dialog's, or one started in the gallery). */
+  const saving = useGallery((s) => s.savingNames[id])
+  const busy = mine || saving !== undefined
   useEffect(() => {
     let live = true
     api.renameEffect(id).then(
@@ -348,14 +351,15 @@ export function RenameImageDialog({
   }, [id])
 
   const save = async (): Promise<void> => {
-    if (inFlight.current || !effect || effect === 'missing') return
+    if (inFlight.current || id in useGallery.getState().savingNames) return
+    if (!effect || effect === 'missing') return
     const to = draft.trim()
     if (!to || to === name) return onClose(false)
     inFlight.current = true
-    setBusy(true)
+    setMine(true)
     const ok = await renameImage(id, to)
     inFlight.current = false
-    setBusy(false)
+    setMine(false)
     if (ok) onClose(true)
   }
   const close = (): void => {
@@ -368,7 +372,7 @@ export function RenameImageDialog({
     <Dialog open onOpenChange={(o) => !o && close()}>
       <DialogContent
         className="max-w-md"
-        hideClose={busy}
+        hideClose={mine}
         onEscapeKeyDown={block}
         onInteractOutside={block}
         data-rename-image-dialog
@@ -395,7 +399,7 @@ export function RenameImageDialog({
         >
           <Input
             autoFocus
-            value={draft}
+            value={saving ?? draft}
             onChange={(e) => setDraft(e.target.value)}
             onFocus={(e) => e.currentTarget.select()}
             readOnly={busy}
@@ -405,7 +409,7 @@ export function RenameImageDialog({
           />
         </form>
         <DialogFooter>
-          <Button variant="ghost" onClick={close} disabled={busy}>
+          <Button variant="ghost" onClick={close} disabled={mine}>
             Cancel
           </Button>
           <Button

@@ -396,6 +396,58 @@ describe('renaming an image', () => {
     }
   })
 
+  it('closing and reopening the panel mid-rename: still read-only, nothing dropped; another image’s editor stays', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { renameDelay: 1500 })
+    try {
+      await side(page)
+        .getByRole('button', { name: /^Gallery/ })
+        .click()
+      await page.locator('#gallery-cell-img-8').click()
+      await page.keyboard.press('F2')
+      const input = page.locator('[data-detail-panel="img-8"] [data-rename-input]')
+      await input.fill('Starry night')
+      await input.press('Enter')
+      await expect.poll(() => input.getAttribute('aria-busy')).toBe('true')
+
+      // Close the details, open them again, F2: the rename is still running.
+      await page.getByRole('button', { name: 'Close details' }).click()
+      await expect.poll(() => page.locator('[data-detail-panel]').count()).toBe(0)
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('F2')
+      await expect.poll(() => input.count()).toBe(1)
+      expect(await input.inputValue()).toBe('Starry night')
+      expect(await input.getAttribute('readonly')).not.toBeNull()
+      await page.keyboard.type('Other')
+      await page.keyboard.press('Enter')
+      expect(await input.inputValue()).toBe('Starry night')
+
+      // Another image's editor, opened meanwhile, isn't closed by the first rename finishing.
+      await page.locator('#gallery-cell-img-1').click()
+      await page.keyboard.press('F2')
+      const other = page.locator('[data-detail-panel="img-1"] [data-rename-input]')
+      await other.fill('Fox, later')
+      await expect
+        .poll(() => calls(page, 'renameImage'), { timeout: 4000 })
+        .toEqual([['img-8', 'Starry night']])
+      await expect.poll(() => toast(page)).toMatch(/Renamed: Starry night\.png/)
+      expect(await other.count()).toBe(1)
+      expect(await other.inputValue()).toBe('Fox, later')
+      expect(await other.getAttribute('readonly')).toBeNull()
+      await other.press('Enter')
+      await expect
+        .poll(() => calls(page, 'renameImage'))
+        .toEqual([
+          ['img-8', 'Starry night'],
+          ['img-1', 'Fox, later']
+        ])
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('the gallery’s name field: read-only while it renames, so nothing typed is dropped', async ({
     skip
   }) => {

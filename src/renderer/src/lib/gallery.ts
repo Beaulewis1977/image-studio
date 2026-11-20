@@ -43,6 +43,12 @@ export interface GalleryState {
   tags: { tag: string; count: number }[]
   /** The image whose name is being edited (the panel's header). */
   renamingId: string | null
+  /**
+   * Renames running now: image id → the name being saved. In the store (not
+   * in an editor), so a panel closed and opened again, or the chat's dialog,
+   * sees it: the field stays read-only until it's done.
+   */
+  savingNames: Readonly<Record<string, string>>
   /** Locate… is open for this image. */
   locateId: string | null
   /** Import from library folder is open. */
@@ -70,6 +76,7 @@ export const useGallery = create<GalleryState>((set) => ({
   collections: [],
   tags: [],
   renamingId: null,
+  savingNames: {},
   locateId: null,
   importing: false,
   exportIds: null,
@@ -162,13 +169,16 @@ export async function trashImages(ids: string[]): Promise<void> {
   }
 }
 
-/** Images this window is renaming (Enter pressed again doesn't start a second rename). */
-const renaming = new Set<string>()
-
-/** Rename an image (and its file), and say what happened. False: not renamed (or already going). */
+/**
+ * Rename an image (and its file), and say what happened. False: not renamed,
+ * or a rename of this image is already running (its field is read-only then;
+ * see savingNames).
+ */
 export async function renameImage(id: string, name: string): Promise<boolean> {
-  if (renaming.has(id)) return false
-  renaming.add(id)
+  const g = useGallery.getState()
+  // Checked and taken synchronously: Enter pressed again in the same moment starts nothing.
+  if (id in g.savingNames) return false
+  g.set({ savingNames: { ...g.savingNames, [id]: name } })
   try {
     const r = await api.renameImage(id, name)
     if (r.fileName) toast.success(`Renamed: ${r.fileName}`)
@@ -178,6 +188,8 @@ export async function renameImage(id: string, name: string): Promise<boolean> {
     toast.error('Couldn’t rename', { description: errorMessage(e) })
     return false
   } finally {
-    renaming.delete(id)
+    const rest = { ...useGallery.getState().savingNames }
+    delete rest[id]
+    useGallery.getState().set({ savingNames: rest })
   }
 }
