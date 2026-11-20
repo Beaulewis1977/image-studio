@@ -1,0 +1,250 @@
+// Where money is held, charged and released (moved unchanged from service.ts
+// in Step 0, so chat rounds, Direct mode, restart recovery and every tool call
+// go through one place):
+//   - capBlock / claim / claimChat: the daily cap's hard stop, checked
+//     synchronously just before a request reserves what it may cost;
+//   - keepHold: what's held for a request that may still be running stays held;
+//   - charge / settle: a completed request's cost is counted once by its
+//     journal id, the reply saved, and only then its journal entry closed;
+//   - locked: one settlement of a request at a time.
+
+import type { Session } from '@shared/entities'
+import { gate } from '@shared/gate'
+import { addCosts, byProvider } from '@shared/pricing'
+import { ZERO_COST, type Cost } from '@shared/providers/types'
+import type { ConfirmNeed, Message } from '@shared/chat'
+import { log } from '../core/logger'
+import { finished, type Live, type Runtime } from './runtime'
+import type { ChatServiceDeps } from './service'
+
+/** What it needs from the chat service (the same methods it called there). */
+export interface PaidWorkHost {
+  patch(
+    sid: string,
+    rt: Runtime,
+    id: string,
+    fn: (m: Message) => Message,
+    sync?: boolean
+  ): Message | undefined
+  saveSession(s: Session): void
+  now(): number
+}
+
+export class PaidWork {
+  constructor(
+    private readonly d: Pick<ChatServiceDeps, 'settings' | 'spend' | 'jobs' | 'db'>,
+    private readonly host: PaidWorkHost
+  ) {}
+
+  private patch(
+    sid: string,
+    rt: Runtime,
+    id: string,
+    fn: (m: Message) => Message,
+    sync = true
+  ): Message | undefined {
+    return this.host.patch(sid, rt, id, fn, sync)
+  }
+
+  private saveSession(s: Session): void {
+    this.host.saveSession(s)
+  }
+
+  private now(): number {
+    return this.host.now()
+  }
+
+  /**
+   * The daily cap against today's spend and what's reserved right now. Called
+   * synchronously just before a request reserves its estimate, so an earlier
+   * OK (or another chat's spending meanwhile) can never get past the cap.
+   */
+  capBlock(cost: Cost): ConfirmNeed | null {
+    const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
+    if (spending.dailyCap.enabled && this.d.spend.unreadable)
+      return {
+        reason: 'daily-cap',
+        estimateUsd: cost.usd,
+        limitUsd: spending.dailyCap.usd,
+        blocked: true,
+        message:
+          'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
+      }
+    // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
+    const n = gate({ estimate: cost, spending, today: this.d.spend.today() })
+    return n?.blocked ? n : null
+  }
+
+  /** Serialized by key: one settlement of a request at a time (two Retries can't count it twice). */
+  private readonly locks = new Map<string, Promise<unknown>>()
+  locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(key) ?? Promise.resolve()
+    const run = prev.then(fn, fn)
+    const tail = run.catch(() => undefined)
+    this.locks.set(key, tail)
+    void tail.then(() => {
+      if (this.locks.get(key) === tail) this.locks.delete(key)
+    })
+    return run
+  }
+
+  /**
+   * A request ended here but its job may still be running at the provider (a
+   * background reply whose checks failed, say): what was held for it stays
+   * held, under the job, until the job is settled or over.
+   */
+  keepHold(jobId: string, hold: number): void {
+    const j = this.d.jobs.get(jobId)
+    if (!j || j.settle || !(hold > 0)) return
+    if (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
+      this.d.spend.reserve(holdKey(jobId), hold)
+  }
+
+  /**
+   * Hold a request's estimate against the daily cap just before it's sent. What
+   * the key held before is let go first (the turn's whole estimate gives way to
+   * each request's own), and nothing awaits in between, so another chat can't
+   * slip past the cap at the same moment. Returns the block when the cap stops it.
+   */
+  claim(key: string, cost: Cost): ConfirmNeed | null {
+    this.d.spend.release(key)
+    const block = this.capBlock(cost)
+    if (!block) this.d.spend.reserve(key, cost.usd)
+    return block
+  }
+
+  /**
+   * A completed request's cost, counted once by its journal id (a request picked
+   * up again after a restart is never counted twice): in the ledger and the
+   * session, and in the reply's own total.
+   */
+  async charge(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    jobId: string,
+    cost: Cost,
+    at?: number
+  ): Promise<void> {
+    return this.locked(`charge:${jobId}`, () => this.chargeOnce(sid, rt, asstId, jobId, cost, at))
+  }
+
+  private async chargeOnce(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    jobId: string,
+    cost: Cost,
+    at?: number
+  ): Promise<void> {
+    const m = rt.log.get(asstId)
+    if (!m || m.costJobs?.includes(jobId)) return
+    if (cost.lines.length) await this.recordCost(sid, asstId, cost, jobId, at)
+    this.patch(sid, rt, asstId, (x) => ({
+      ...x,
+      cost: addCosts(x.cost ?? ZERO_COST, cost),
+      costJobs: [...(x.costJobs ?? []), jobId]
+    }))
+  }
+
+  /**
+   * A request is complete: its cost counted (once, durably), the reply saved,
+   * and only then its journal entry closed. The reply's last request saves
+   * "done" with it, so a reply is never left looking unfinished (and offering
+   * a paid Retry) once it's complete. If the cost or the reply can't be saved
+   * this throws and the entry stays open, so it's picked up again (never paid
+   * twice). `keepOpen`: some results weren't saved; they're fetched again later.
+   */
+  async settle(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    jobId: string,
+    cost: Cost,
+    o: { final?: boolean; keepOpen?: boolean; live?: Live } = {}
+  ): Promise<void> {
+    // What it cost goes into the journal first: if counting it or saving the
+    // reply fails, the next start finishes both from there (a request with no
+    // provider id to ask, like an Images API call, included).
+    const at = this.now()
+    await this.d.jobs.settling(jobId, cost, !!o.final, !!o.keepOpen, at)
+    await this.charge(sid, rt, asstId, jobId, cost, at)
+    if (o.final) this.patch(sid, rt, asstId, finished)
+    await rt.log.flush()
+    if (o.final && o.live) o.live.finished = true
+    // Everything is on disk now: closing the entry can't undo that. If it fails,
+    // the next start finds it settled and only closes it.
+    if (!o.keepOpen)
+      await this.d.jobs
+        .end(jobId, 'done')
+        .catch((err: unknown) => log.warn(`Couldn’t close job ${jobId}: ${(err as Error).message}`))
+  }
+
+  /**
+   * The daily cap as a hard stop for a chat request: its input (and built-in
+   * image) estimate, plus as many output and reasoning tokens as what's left
+   * allows (the request carries that bound). What's held is the worst case.
+   */
+  claimChat(
+    key: string,
+    estimate: Cost,
+    bound: Cost | null,
+    modelMax: number | undefined
+  ): { block?: ConfirmNeed; maxOutputTokens?: number; held?: number } {
+    this.d.spend.release(key)
+    const cap = this.d.settings().spending.dailyCap
+    // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
+    const est = cap.enabled && bound ? bound : estimate
+    if (cap.enabled && est.unknown) return { block: this.capBlock(est)! }
+    const out = est.lines.find(
+      (l) => l.unit === 'output_token' && typeof l.usd === 'number' && l.usd > 0 && l.quantity > 0
+    )
+    if (!cap.enabled || !out) {
+      const block = this.capBlock(est)
+      if (!block) this.d.spend.reserve(key, est.usd)
+      return block ? { block } : { held: est.usd }
+    }
+    const perToken = out.usd! / out.quantity
+    const fixed = est.usd - out.usd!
+    const t = this.d.spend.today()
+    const room = cap.usd - t.spent - t.reserved - fixed
+    const tokens = Math.min(modelMax ?? Number.POSITIVE_INFINITY, Math.floor(room / perToken))
+    if (!(tokens >= MIN_OUTPUT_TOKENS)) {
+      const block = this.capBlock({ ...est, usd: fixed + MIN_OUTPUT_TOKENS * perToken })
+      if (block) return { block }
+    }
+    const allowed = Math.max(MIN_OUTPUT_TOKENS, tokens)
+    this.d.spend.reserve(key, fixed + allowed * perToken)
+    return { maxOutputTokens: allowed, held: fixed + allowed * perToken }
+  }
+
+  private async recordCost(
+    sid: string,
+    messageId: string,
+    cost: Cost,
+    jobId?: string,
+    at?: number
+  ): Promise<void> {
+    const by = byProvider(cost)
+    // Already counted (the same request, picked up again): nothing more.
+    if (!(await this.d.spend.add(cost, by, sid, messageId, jobId, at))) return
+    const s = this.d.db.sessions.get(sid)
+    if (!s) return
+    const merged: Record<string, number> = { ...(s.costByProvider ?? {}) }
+    for (const [p, v] of Object.entries(by)) merged[p] = (merged[p] ?? 0) + v
+    this.saveSession({
+      ...s,
+      costUsd: (s.costUsd ?? 0) + cost.usd,
+      costByProvider: merged,
+      ...(cost.unknown || s.costUnknown ? { costUnknown: true } : {})
+    })
+  }
+}
+
+/** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */
+const MIN_OUTPUT_TOKENS = 1_000
+
+/** The spend ledger's key for what's held for a job. */
+export function holdKey(jobId: string): string {
+  return `job:${jobId}`
+}
