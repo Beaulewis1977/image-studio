@@ -337,6 +337,25 @@ export async function prepareFixtures(
   await writeNew(join(db, 'projects.json'), file(data.projects))
   await writeNew(join(db, 'sessions.json'), file(data.sessions))
   await writeNew(join(db, 'assets.json'), file(data.assets))
+  // What the sample chats spent (Billing's numbers), on their last activity.
+  await writeNew(
+    join(db, 'spend.ndjson'),
+    data.sessions
+      .filter((x) => (x.costUsd ?? 0) > 0)
+      .map((x) =>
+        JSON.stringify({
+          at: x.updatedAt,
+          day: new Date(x.updatedAt).toISOString().slice(0, 10),
+          usd: x.costUsd,
+          byProvider: { openai: x.costUsd },
+          byCategory: { chat: 0, image: x.costUsd, video: 0 },
+          sessionId: x.id,
+          messageId: 'fixture',
+          jobId: `fixture-${x.id}`
+        })
+      )
+      .join('\n') + '\n'
+  )
   await writeNew(join(layout.dataDir, 'trash.json'), JSON.stringify({ version: 1, items: data.trash }, null, 2))
   for (const [path, bytes] of data.files) await writeNew(path, bytes)
   for (const [sid, list] of Object.entries(data.messages))
@@ -344,6 +363,32 @@ export async function prepareFixtures(
       join(db, 'messages', `${sid}.ndjson`),
       list.map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
     )
-  const settings: AppSettings = { ...structuredClone(DEFAULT_SETTINGS), onboarded: true, theme: 'dark' }
+  const base = structuredClone(DEFAULT_SETTINGS)
+  const openai = base.spending.providers.openai
+  const settings: AppSettings = {
+    ...base,
+    onboarded: true,
+    theme: 'dark',
+    // Billing looks real: a credit renewing on the 15th (balance entered a
+    // few days ago), an OpenAI budget and an overall one.
+    spending: {
+      ...base.spending,
+      overall: { enabled: true, usd: 150, hardStop: false },
+      providers: {
+        ...base.spending.providers,
+        openai: {
+          ...openai,
+          budget: { enabled: true, usd: 60, hardStop: true },
+          credit: {
+            ...openai.credit,
+            enabled: true,
+            renewalDay: 15,
+            balance: { usd: 34.91, at: now - 3 * DAY }
+          },
+          costsProjectId: 'proj_imagestudio'
+        }
+      }
+    }
+  }
   await writeNew(join(layout.dataDir, 'settings.json'), JSON.stringify(settings, null, 2))
 }

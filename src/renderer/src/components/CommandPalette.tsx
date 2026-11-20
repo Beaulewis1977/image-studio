@@ -24,7 +24,8 @@ import {
   Sun,
   Trash2,
   Archive,
-  FolderPlus
+  FolderPlus,
+  Wallet
 } from 'lucide-react'
 import { createProject } from '@/lib/row-actions'
 import { SECTIONS, SETTINGS, sectionDef, subsectionTitle } from '@shared/settings-registry'
@@ -242,6 +243,13 @@ function PaletteBody() {
                 onSelect={run(() => set({ view: 'gallery' }))}
               >
                 Gallery
+              </Item>
+              <Item
+                value="billing credit budget spend match my balance costs"
+                icon={<Wallet />}
+                onSelect={run(() => set({ view: 'billing' }))}
+              >
+                Billing
               </Item>
               <Item
                 value="archived chats"

@@ -5,7 +5,7 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Toaster } from 'sonner'
 import { api } from '@/lib/api'
-import { applyModelsEvent, loadAll, reloadLists, useApp } from '@/lib/store'
+import { applyModelsEvent, loadAll, loadBillingAlert, reloadLists, useApp } from '@/lib/store'
 import { applyChatChange, applyPartial, loadActivity } from '@/lib/chat'
 import { useNavigation } from '@/lib/navigation'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -24,6 +24,7 @@ import { TrashView } from '@/views/TrashView'
 import { ArchivedView } from '@/views/PlaceholderViews'
 import { ProjectView } from '@/views/ProjectView'
 import { GalleryView } from '@/views/GalleryView'
+import { BillingView } from '@/views/BillingView'
 import { ChatView } from '@/views/ChatView'
 
 const SettingsView = lazy(() =>
@@ -43,6 +44,8 @@ function Screen() {
       return <TrashView />
     case 'gallery':
       return <GalleryView />
+    case 'billing':
+      return <BillingView />
     case 'session':
       return <ChatView />
     case 'project':
@@ -77,9 +80,11 @@ export function App() {
       api.onSessionsChanged?.(() => {
         void reloadLists().catch(() => undefined)
         void loadActivity().catch(() => undefined)
+        void loadBillingAlert()
       })
     ]
     void loadActivity().catch(() => undefined)
+    void loadBillingAlert()
     return () => offs.forEach((off) => off?.())
   }, [])
 

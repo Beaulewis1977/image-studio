@@ -14,7 +14,8 @@ import {
 } from '@shared/types'
 import { api } from './api'
 
-export type View = 'home' | 'session' | 'project' | 'gallery' | 'archived' | 'trash' | 'settings'
+export type View =
+  'home' | 'session' | 'project' | 'gallery' | 'billing' | 'archived' | 'trash' | 'settings'
 
 export interface State {
   loaded: boolean
@@ -29,6 +30,8 @@ export interface State {
   sessions: Session[]
   presets: StylePreset[]
   trashCount: number
+  /** Why Billing needs a look (a budget past its last warning level, a credit that won't last), or null. */
+  billingAlert: string | null
 
   view: View
   sessionId: string | null
@@ -57,6 +60,7 @@ export const useApp = create<State>((set) => ({
   sessions: [],
   presets: [],
   trashCount: 0,
+  billingAlert: null,
   view: 'home',
   sessionId: null,
   projectId: null,
@@ -76,7 +80,16 @@ export function readLastView(): Pick<State, 'view' | 'sessionId' | 'projectId'> 
     const raw = localStorage.getItem(LAST_VIEW_KEY)
     if (!raw) return null
     const v = JSON.parse(raw) as Partial<State>
-    const views: View[] = ['home', 'session', 'project', 'gallery', 'archived', 'trash', 'settings']
+    const views: View[] = [
+      'home',
+      'session',
+      'project',
+      'gallery',
+      'billing',
+      'archived',
+      'trash',
+      'settings'
+    ]
     if (!views.includes(v.view as View)) return null
     return { view: v.view as View, sessionId: v.sessionId ?? null, projectId: v.projectId ?? null }
   } catch {
@@ -131,6 +144,23 @@ export async function loadAll(): Promise<void> {
     if (last) Object.assign(patch, last)
   }
   useApp.getState().set(patch)
+}
+
+/** Check what Billing should flag (after spending, and at start). */
+export async function loadBillingAlert(): Promise<void> {
+  const sum = await api.billingSummary?.().catch(() => null)
+  if (!sum) return
+  const top = Math.max(0, ...sum.warnAt)
+  const over = sum.budgets.find(
+    (b) => top && (b.spentUsd + b.reservedUsd) / b.limitUsd >= top / 100
+  )
+  const credit = sum.credits.find((c) => !c.state.lasts)
+  const why = over
+    ? `${over.scope === 'overall' ? 'Overall' : over.label} budget past ${top}%`
+    : credit
+      ? `Your ${credit.label} credit may run out before it renews`
+      : null
+  useApp.getState().set({ billingAlert: why })
 }
 
 export async function reloadLists(): Promise<void> {

@@ -5,6 +5,7 @@
 // Stop, interrupted replies and Retry), a Trash, and a call log the tests
 // read. No Electron, no disk, no network.
 
+import { billingFixture } from './stub-billing'
 import type { AttachResult, ModelsState, StudioApi } from '../../src/shared/api'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
 import type { Asset, Project, Session, StylePreset, TrashItem } from '../../src/shared/entities'
@@ -680,6 +681,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         if (p) p.order = i
       })
     },
+    billingSummary: async () => billingFixture(state.settings),
     costsStatus: async () => ({
       available: false,
       org: null,

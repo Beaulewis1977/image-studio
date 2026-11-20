@@ -41,6 +41,7 @@ import type { SecretsService } from './services/secrets'
 import type { SettingsService } from './services/settings'
 import type { TrashService } from './services/trash'
 import type { SpendLedger } from './chat/spend'
+import { billingSummary } from './billing-summary'
 
 /** The OpenAI account's parts (Settings → OpenAI account), behind plain functions. */
 export interface AccountDeps {
@@ -225,6 +226,16 @@ export function registerIpc(d: IpcDeps): void {
     d.chat.updateProject(checkId(id, 'project'), checkProjectPatch(patch))
   )
   handle('projects:reorder', (_e, v: unknown) => d.chat.reorderProjects(checkIds(v, 'project')))
+  handle('billing:summary', () =>
+    billingSummary({
+      ledger: d.spend,
+      spending: d.settings.value.spending,
+      sessions: d.db.sessions.list(),
+      projects: d.db.projects.list(),
+      costs: d.costs,
+      now: Date.now()
+    })
+  )
   handle('billing:costs', () => d.costs.status())
   handle('billing:refreshCosts', () => d.costs.refresh())
   handle('billing:matchBalance', async (_e, v: unknown) => {

@@ -41,7 +41,10 @@ beforeEach(async () => {
   dir = await makeTemp('costs')
   keys = { api: 'sk-fake-ok-costtestcosttest01', admin: ADMIN }
 })
+/** Every Costs service made, flushed before the folder goes (its cache is written after a read). */
+const made: CostsService[] = []
 afterEach(async () => {
+  await Promise.all(made.splice(0).map((c) => c.flush().catch(() => undefined)))
   await fake.close()
   await removeTemp(dir)
 })
@@ -127,6 +130,7 @@ describe('the credit with OpenAI’s numbers', () => {
       now: () => now
     })
     await costs.load()
+    made.push(costs)
     return { ledger, costs }
   }
   beforeEach(() => {

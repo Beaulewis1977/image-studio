@@ -48,6 +48,7 @@ const api: StudioApi = {
   updateProject: (id, patch) => invoke('projects:update', id, patch),
   reorderProjects: (ids) => invoke('projects:reorder', ids),
   trashProject: (id) => invoke('projects:trash', id),
+  billingSummary: () => invoke('billing:summary'),
   costsStatus: () => invoke('billing:costs'),
   refreshCosts: () => invoke('billing:refreshCosts'),
   matchBalance: (usd) => invoke('billing:matchBalance', usd),

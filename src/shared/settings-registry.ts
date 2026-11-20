@@ -96,8 +96,7 @@ export const SECTIONS: SectionDef[] = [
   {
     id: 'billing',
     title: 'Billing & budget',
-    description:
-      'When to ask before spending, and a daily cap. Monthly credit and budgets arrive in Phase 5.',
+    description: 'When to ask before spending, the daily cap, your monthly API credit and budgets.',
     icon: 'wallet',
     keywords: ['cost', 'credit', 'budget', 'price']
   },
@@ -431,11 +430,52 @@ export const SETTINGS: SettingDef[] = [
     keys: ['spending.dailyCap']
   },
   {
-    id: 'billing.later',
+    id: 'billing.credit',
     section: 'billing',
-    label: 'Monthly credit and budget',
-    keywords: ['budget', 'credit', 'hard stop', 'warning', 'renewal', 'price table'],
-    keys: ['spending.timeZone', 'spending.warnAt', 'spending.overall', 'spending.providers']
+    label: 'OpenAI monthly API credit',
+    description:
+      'The credit that comes with your ChatGPT plan: amount, renewal day, the balance now, paid credits or auto-recharge, and what it covers.',
+    keywords: [
+      'credit',
+      'balance',
+      'renewal',
+      'prorated',
+      'pro',
+      'auto-recharge',
+      'billed to card',
+      'covers'
+    ],
+    keys: ['spending.providers.openai.credit']
+  },
+  {
+    id: 'billing.budgets',
+    section: 'billing',
+    label: 'Monthly budgets',
+    description: 'All providers per month, and OpenAI per credit period; warnings and a hard stop.',
+    keywords: ['budget', 'hard stop', 'limit', 'month', 'send anyway'],
+    keys: ['spending.overall', 'spending.providers.openai.budget']
+  },
+  {
+    id: 'billing.warn-at',
+    section: 'billing',
+    label: 'Warn at',
+    keywords: ['warning', '75', '90', 'percent'],
+    keys: ['spending.warnAt']
+  },
+  {
+    id: 'billing.time-zone',
+    section: 'billing',
+    label: 'Time zone',
+    description: 'For days, months, renewals and the daily cap.',
+    keywords: ['time zone', 'timezone', 'chicago', 'day', 'month'],
+    keys: ['spending.timeZone']
+  },
+  {
+    id: 'billing.costs-project',
+    section: 'billing',
+    label: 'OpenAI project for Image Studio',
+    keywords: ['project', 'proj_', 'costs api', 'admin'],
+    keys: ['spending.providers.openai.costsProjectId']
   },
   {
     id: 'gallery.view',

@@ -22,7 +22,8 @@ import {
   Settings,
   SquarePen,
   Trash2,
-  TriangleAlert
+  TriangleAlert,
+  Wallet
 } from 'lucide-react'
 import type { SessionActivity } from '@shared/chat'
 import type { Project, Session } from '@shared/entities'
@@ -446,6 +447,20 @@ function ProjectRow({ project, sessions }: { project: Project; sessions: Session
   )
 }
 
+/** An amber dot when a budget is past its last warning level or a credit won't last. */
+function BillingDot({ why }: { why: string }) {
+  return (
+    <span
+      className="flex size-4 items-center justify-center"
+      title={why}
+      aria-label={why}
+      data-billing-alert
+    >
+      <span className="size-1.5 rounded-full bg-warning" />
+    </span>
+  )
+}
+
 const byActivity = (a: Session, b: Session): number => b.updatedAt - a.updatedAt
 
 const ACTIVITY_LABEL: Record<SessionActivity, string> = {
@@ -505,6 +520,7 @@ export function Sidebar() {
   const [overRecent, setOverRecent] = useState(false)
   const archivedCount = archived.length + projects.filter((p) => p.archived).length
   const needsKey = keys !== null && !keys.api
+  const billingAlert = useApp((s) => s.billingAlert)
 
   return (
     <nav aria-label="Sidebar" className="flex h-full flex-col bg-chrome">
@@ -524,6 +540,13 @@ export function Sidebar() {
           icon={<Images />}
           label="Gallery"
           onClick={() => set({ view: 'gallery' })}
+        />
+        <Item
+          active={view === 'billing'}
+          icon={<Wallet />}
+          label="Billing"
+          onClick={() => set({ view: 'billing' })}
+          trailing={billingAlert ? <BillingDot why={billingAlert} /> : undefined}
         />
       </div>
 

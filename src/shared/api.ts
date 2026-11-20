@@ -40,6 +40,8 @@ import type {
 } from './gallery'
 import type { CopyChange, ImageFacts, LineageTree } from './edits'
 import type { Catalog, ErrorInfo, ModelKind, ModelRef } from './providers/types'
+import type { BudgetLine, CreditState, Range } from './billing'
+import type { CreditSettings } from './types'
 import type {
   AppInfo,
   AppSettings,
@@ -143,6 +145,37 @@ export interface CostsStatus {
   refreshing: boolean
 }
 
+/** The Billing page's numbers (main process: src/main/billing-summary.ts). */
+export interface BillingSummary {
+  now: number
+  timeZone: string
+  month: Range
+  totals: {
+    month: number
+    today: number
+    byProvider: Record<string, number>
+    /** `unsplit`: rows from before 0.5.0 (no split by kind). */
+    byCategory: { chat: number; image: number; video: number; unsplit: number }
+  }
+  /** This month, day by day (to today). */
+  days: { day: string; usd: number }[]
+  /** The last 12 months (YYYY-MM). */
+  months: { month: string; usd: number }[]
+  topSessions: { id: string; title: string; projectId: string | null; usd: number; gone: boolean }[]
+  topProjects: { id: string | null; name: string; usd: number }[]
+  credits: {
+    provider: string
+    label: string
+    credit: CreditSettings
+    state: CreditState & { source: 'app' | 'outside' }
+  }[]
+  budgets: BudgetLine[]
+  warnAt: number[]
+  costs: CostsStatus | null
+  /** OpenAI's number for Image Studio's own project this budget period (when set). */
+  projectReported: number | null
+}
+
 /** A preset as the window makes or changes it. */
 export interface PresetInput {
   id?: string
@@ -195,6 +228,8 @@ export interface StudioApi {
   reorderProjects(ids: string[]): Promise<void>
   /** Move a project and its chats (and its presets) to the Trash; images aren't touched. */
   trashProject(id: string): Promise<TrashItem>
+  /** The Billing page's numbers. */
+  billingSummary(): Promise<BillingSummary>
   /** OpenAI's Costs API numbers (Admin key), as last read. */
   costsStatus(): Promise<CostsStatus>
   /** Read OpenAI's Costs API again (Admin key only). */
