@@ -79,7 +79,8 @@ import { ToolRegistry, type AnyTool } from '../tools/registry'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
 
-const MAX_TOOL_ROUNDS = 6
+/** How many requests one reply may make with tools before the app stops it (image chats). */
+export const MAX_TOOL_ROUNDS = 6
 
 /** What an image card action may carry from its dialog. */
 export interface ActionOptions {
@@ -111,6 +112,8 @@ export interface ChatServiceDeps {
   tools?: AnyTool[]
   /** Approval settings over the tools' own defaults (in code for now; Settings with Add-ons A). */
   approvals?: () => ApprovalOverrides
+  /** Requests per reply with tools before the app stops it (default 6; agent-style work may raise it later). */
+  maxToolRounds?: number
 }
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
@@ -294,10 +297,12 @@ export class ChatService {
   /** The newest image in a chat before a message (and the file that goes for it). */
   private newestImage(
     rt: Runtime,
-    before: string
+    before: string,
+    /** Count the images up to this message too (a reply's own, made in its earlier steps). */
+    through?: string
   ): { assetId: string; sentId: string } | undefined {
     const all = rt.log.list()
-    const at = all.findIndex((m) => m.id === before)
+    const at = all.findIndex((m) => m.id === (through ?? before))
     // Only the chat up to that message: a later attachment of the same image
     // (as another copy) never changes which file the guess points at.
     const list = at >= 0 ? all.slice(0, at + 1) : all
@@ -1705,7 +1710,7 @@ export class ChatService {
     const native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
     // starts (a resumed one keeps the source it started with).
-    const editParent = native ? (resume?.editParent ?? this.newestImage(rt, user.id)) : undefined
+    let editParent = native ? (resume?.editParent ?? this.newestImage(rt, user.id)) : undefined
     // The built-in tool would have made the images, but the daily cap is on.
     const capTool = mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
     const opts = this.imageOptions(send, imageInfo)
@@ -1756,7 +1761,8 @@ export class ChatService {
     let usedTools = false
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
+    for (let round = 0; round < maxRounds; round++) {
       // "Send now" while this reply works: it ends here, between steps (what it
       // already did is kept), and the new message goes next with the whole chat,
       // so the model reads it before it goes on.
@@ -1767,11 +1773,23 @@ export class ChatService {
         }))
         break
       }
+      // A later step that still carries the built-in image tool may make one
+      // more image (max_tool_calls counts built-in calls per response): it goes
+      // through the whole gate, like a new message, and waits for your OK on a
+      // "Next step" card when the gate asks.
+      const estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+      if (round > 0 && native) {
+        const go = await this.nextStep(sid, rt, asstId, live, round, estimate)
+        if (!go) break
+        // What a built-in "edit" in this step most likely changed: the newest
+        // image so far, the ones this reply made included.
+        editParent = this.newestImage(rt, user.id, asstId)
+      }
       // Every request (follow-ups after tools too) is held against the cap just before it's sent.
       if (!(round === 0 && resume)) {
         const { block, maxOutputTokens, held } = this.paid.claimChat(
           asstId,
-          this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments)),
+          estimate,
           this.capOn() ? this.roundBound(send, req) : null,
           chatInfo?.chat?.maxOutputTokens
         )
@@ -1843,7 +1861,9 @@ export class ChatService {
               : incompleteNote(outcome.reason)
           ]
         }))
-      const last = mode !== 'tools' || !outcome.toolCalls.length
+      // The reply goes on while the model calls the app's tools (built-in tools
+      // run at the provider, inside the response).
+      const last = !req.tools.length || !outcome.toolCalls.length
       // Counted and saved before anything else is sent: after a restart only the
       // request under way is picked up (an earlier round's tools never run again).
       // An image the provider's tool made that couldn't be saved keeps it open.
@@ -1888,12 +1908,12 @@ export class ChatService {
         ],
         ...(outcome.state ? { state: outcome.state } : {})
       }
-      if (round === MAX_TOOL_ROUNDS - 1)
+      if (round === maxRounds - 1)
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
           notices: [
             ...(m.notices ?? []),
-            'The chat model kept calling tools, so the app stopped it after 6 rounds.'
+            `The chat model kept calling tools, so the app stopped it after ${maxRounds} rounds.`
           ]
         }))
     }
@@ -1930,6 +1950,57 @@ export class ChatService {
       }
       this.d.db.assets.put({ ...a, cost: share, costUsd: share.usd })
     }
+  }
+
+  /**
+   * A later step of a reply with the built-in image tool: the spending gate
+   * on its estimate (one image included), as for a new message. When the gate
+   * asks, a "Next step" card waits for your OK. False: you chose Skip, and the
+   * reply ends here (what it already made is kept).
+   */
+  private async nextStep(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    live: Live,
+    round: number,
+    estimate: Cost
+  ): Promise<boolean> {
+    const need = gate({
+      estimate,
+      spending: this.d.settings().spending,
+      today: this.d.spend.today()
+    })
+    // A hard stop is the daily cap's (checked just below, before it's sent).
+    if (!need || need.blocked) return true
+    const key = `next_step:${round}`
+    this.addItem(sid, rt, asstId, {
+      type: 'tool',
+      key,
+      at: rt.log.get(asstId)?.text.length ?? 0,
+      name: 'next_step',
+      label: 'Next step',
+      icon: 'sparkles',
+      summary: 'May make another image',
+      status: 'waiting',
+      estimate,
+      confirm: {
+        ...need,
+        message: `The chat model wants to go on, and may make another image. ${need.message}`
+      }
+    })
+    this.setActivity(sid, 'waiting')
+    const ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    this.setActivity(sid, 'busy')
+    this.patchItem(sid, rt, asstId, key, (i) => ({
+      ...(i as ReplyTool),
+      status: ok ? 'done' : live.abort.signal.aborted ? 'cancelled' : 'refused',
+      confirm: undefined,
+      ...(ok ? {} : { note: 'Not sent (you chose Skip). The reply ends here.' })
+    }))
+    if (live.abort.signal.aborted)
+      throw new ProviderError(appError('cancelled', 'Stopped', 'The reply was stopped.'), 'no')
+    return ok
   }
 
   /** Wait for your OK on a tool call (false when stopped). */

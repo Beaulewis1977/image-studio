@@ -216,9 +216,14 @@ export async function buildBody(
               : 'auto'
         }
       : {}),
-    // The estimate (and the spending gate) covers one image per reply: the
-    // built-in image tool may run once (max_tool_calls caps built-in tool
-    // calls). The app's own tools are gated one call at a time instead.
+    // The estimate (and the spending gate) covers one image per request: the
+    // built-in image tool may run once. max_tool_calls is "the maximum number
+    // of total calls to built-in tools that can be processed in a response"
+    // (Responses reference, checked 2026-11-19:
+    // https://developers.openai.com/api/reference/resources/responses/methods/create),
+    // so the app's own function tools sent alongside don't count against it;
+    // they're gated one call at a time instead. A later request in the same
+    // reply may make one more image: it goes through the gate again.
     ...(req.nativeImage ? { max_tool_calls: 1 } : {}),
     ...(req.reasoningEffort ? { reasoning: { effort: req.reasoningEffort } } : {}),
     // The daily cap's bound (output and reasoning tokens; the reference's minimum is 16).
