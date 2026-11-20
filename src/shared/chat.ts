@@ -56,7 +56,11 @@ export interface Draft extends SendOptions {
 
 /** Why a message waits for your OK. */
 export interface ConfirmNeed {
-  reason: 'over-limit' | 'unknown-price' | 'video' | 'may-charge-again' | 'daily-cap'
+  /**
+   * approval: a tool's approval setting asks for your OK (not about cost; the
+   * card says "Allow" / "Skip"). The rest are the spending gate's reasons.
+   */
+  reason: 'over-limit' | 'unknown-price' | 'video' | 'may-charge-again' | 'daily-cap' | 'approval'
   /** The estimate (USD of the known prices). */
   estimateUsd: number
   /** Over this per-request limit. */
@@ -87,12 +91,25 @@ export interface ReplyImage {
   capTool?: boolean
 }
 
-/** One of the app's own tools the chat model called (mix and match). */
+/** A tool card's icon (the window maps these; anything else gets the generic one). */
+export type ToolIcon = 'image-plus' | 'pencil' | 'clapperboard' | 'wrench' | 'sparkles'
+
+/**
+ * A tool the chat model called (the app's own tools, and later add-ons'). Its
+ * card label and icon come from the tool registry and are saved with it, so the
+ * card still reads right after the tool is gone. Older records have neither:
+ * the window falls back to its names for the three image tools.
+ */
 export interface ReplyTool {
   type: 'tool'
   key: string
   at: number
-  name: 'create_image' | 'edit_image' | 'create_video' | string
+  name: 'create_image' | 'edit_image' | 'create_video' | 'next_step' | string
+  /** The card's title ("Create image"). */
+  label?: string
+  icon?: ToolIcon
+  /** A short line saying what it was asked to do, for tools without a prompt. */
+  summary?: string
   status: 'waiting' | 'running' | 'done' | 'failed' | 'refused' | 'cancelled'
   /** The model it ran with (the one you chose, never the chat model's pick). */
   model?: ModelRef

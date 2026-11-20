@@ -214,6 +214,26 @@ export interface ChatCaps {
    * tool). Absent: images go through the app's own tools.
    */
   nativeImageTool?: { imageModels: string[] }
+  /**
+   * The provider's own hosted tools this chat model can use (they run at the
+   * provider, e.g. OpenAI's web search or code sandbox). Types only for now:
+   * every entry is absent until an add-on phase builds it (docs/future-addons.md,
+   * Add-ons B), the same way the provider interface covered video before video.
+   */
+  hostedTools?: HostedTools
+}
+
+/** One hosted tool a chat model can use (absent: it can't). */
+export interface HostedToolCaps {
+  /** Where its details were checked (a docs link). */
+  source?: string
+}
+
+export interface HostedTools {
+  webSearch?: HostedToolCaps
+  codeInterpreter?: HostedToolCaps
+  hostedShell?: HostedToolCaps
+  remoteMcp?: HostedToolCaps
 }
 
 export interface VideoCaps {

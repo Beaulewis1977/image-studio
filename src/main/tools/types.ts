@@ -1,0 +1,182 @@
+// The tool plug-in system (docs/future-addons.md, Step 0): every tool the chat
+// model can call is one plug-in object in the tool registry. The app's own
+// image tools are its first entries; MCP servers, skills and hosted tools
+// (the add-on phases, after 1.0) plug in the same way.
+//
+// A plug-in only says what it is, checks its arguments, estimates its cost
+// and runs. Everything that keeps you safe is done once, for every tool, by
+// the tool runner (src/main/chat/tool-runner.ts): the "never run twice" check,
+// the card, your approval, the spending gate and the daily cap, the journal
+// entry written before it runs, and counting its cost once.
+
+import type { Message, SendOptions, ToolIcon } from '@shared/chat'
+import type { Lineage } from '@shared/edits'
+import type { Cost, ModelInfo, ModelRef, UsageLine } from '@shared/providers/types'
+import type { ContextImage, ImageData, JobHandle, ToolCall } from '../providers/types'
+
+/** Where a tool comes from: built into the app, or which add-on brought it. */
+export type ToolSource = { kind: 'app' } | { kind: 'mcp' | 'skill' | 'hosted'; addonId: string }
+
+/**
+ * What a tool can do, for its approval setting:
+ *   read:   only looks;
+ *   change: changes something;
+ *   send:   sends your data somewhere;
+ *   paid:   costs money.
+ */
+export type ToolRisk = 'read' | 'change' | 'send' | 'paid'
+
+/**
+ * When a tool waits for your OK (the add-on's setting, with per-tool overrides):
+ *   always:  every call;
+ *   changes: every call except `read` tools (the default for new add-ons);
+ *   never:   no approval asked. The spending gate and the daily cap still apply.
+ */
+export type Approval = 'always' | 'changes' | 'never'
+
+/** Approval settings over the tools' own defaults (in code for now; Settings in Add-ons A). */
+export interface ApprovalOverrides {
+  /** By add-on id. */
+  addons?: Record<string, Approval>
+  /** By tool name (wins over its add-on's setting). */
+  tools?: Record<string, Approval>
+}
+
+/** A reply's turn, as the tools see it (fixed when the reply starts). */
+export interface TurnInfo {
+  send: SendOptions
+  chatInfo?: ModelInfo
+  imageInfo?: ModelInfo
+  /** The video model, only when its provider can make videos. */
+  videoInfo?: ModelInfo
+  /**
+   * How images are made in this turn: the provider's built-in image tool, the
+   * app's image tools, or none (the chat model can't call tools, or there's no
+   * image model).
+   */
+  imagePath: 'native' | 'tools' | 'none'
+  /** The app's image tools are used only because the daily cap is on (said on the image card). */
+  capTool: boolean
+}
+
+/** One call, as a plug-in sees it. */
+export interface ToolCallCtx {
+  sessionId: string
+  /** The reply it's in. */
+  messageId: string
+  call: ToolCall
+  turn: TurnInfo
+  /** The message the reply answers. */
+  user?: Message
+  /** The chat up to this reply (messages queued meanwhile left out). */
+  messages: Message[]
+  signal: AbortSignal
+}
+
+/** What the card shows about a call (set from its checked arguments). */
+export interface CardFields {
+  prompt?: string
+  /** The model it runs with (the one you chose, never the chat model's pick). */
+  model?: ModelRef
+  /** Images it uses (asset ids). */
+  inputs?: string[]
+  summary?: string
+}
+
+/** The arguments are fine: what the call will do. */
+export interface Checked<A> {
+  ok: true
+  args: A
+  card?: CardFields
+}
+
+/** The call can't go: nothing is run, and the chat model is told why. */
+export interface Rejected {
+  ok: false
+  /** failed: the model got something wrong (an unknown image id…); refused: it can't be done here. */
+  status: 'failed' | 'refused'
+  /** What the card says. */
+  note: string
+  /** What the chat model is told. */
+  tell: string
+  card?: CardFields
+}
+
+/** A call's estimate before it runs. */
+export interface Priced {
+  /** `unknown` set when part of the price isn't known. */
+  estimate: Cost
+  /** An upper bound, used for the daily cap's hard stop when the cap is on (else the estimate). */
+  bound?: Cost
+  /** A video: the gate always asks first. */
+  video?: boolean
+}
+
+/** What's written in the jobs journal (synced) before the call runs. */
+export interface JournalSpec {
+  /** image / video: a provider request (resumed after a restart from its provider id). tool: anything else. */
+  op: 'image' | 'video' | 'tool'
+  /** The provider it goes to, or the tool's source ("app", an add-on id). */
+  provider: string
+  model: string
+  prompt?: string
+  lineage?: Lineage
+}
+
+export interface RunCtx extends ToolCallCtx {
+  /** The provider's id for the request: journaled (awaited) before anything else. */
+  onJob(handle: JobHandle): Promise<void>
+  onProgress(fraction: number | null): void
+  onPartial(index: number, image: ImageData): void
+}
+
+/** A file a tool made (types only for now: the add-on phases use it). */
+export interface ToolFile {
+  assetId: string
+  name: string
+  mime: string
+}
+
+/** What a finished call gives back to the chat model. */
+export interface ToolResult {
+  output: string
+  images?: ContextImage[]
+  files?: ToolFile[]
+  /** Results that were paid for but couldn't be saved (its journal entry stays open, to fetch them again). */
+  unsaved?: number
+}
+
+/**
+ * A call that ran: what it used (its cost), and how to finish it. A failure in
+ * `run` means nothing was done (the card says "Failed"); once `run` returns, it
+ * was paid for, so a failure in `finish` leaves its journal entry open (picked
+ * up again after a restart, never run again).
+ */
+export interface ToolRun {
+  usage: UsageLine[]
+  finish(): Promise<ToolResult>
+}
+
+export interface ToolPlugin<A = unknown> {
+  /** Unique; what the chat model calls (^[a-z][a-z0-9_]{0,63}$). */
+  name: string
+  description(turn: TurnInfo): string
+  /** Strict-mode JSON Schema: every property required, no extra ones (optional values are nullable). */
+  parameters: Record<string, unknown>
+  source: ToolSource
+  risk: ToolRisk
+  /** Its own approval setting (overrides go on top). */
+  approval: Approval
+  card: { label: string; icon?: ToolIcon }
+  /** One of the app's image tools: offered only when the turn makes images with them. */
+  imageTool?: boolean
+  /** Offered in this turn (e.g. edit only when the image model can edit). */
+  offered(turn: TurnInfo): boolean
+  /** The model it runs with, for its card (before its arguments are checked). */
+  runsWith?(turn: TurnInfo): ModelRef | undefined
+  /** Check and resolve the model's arguments (never throws for bad arguments). */
+  check(args: unknown, ctx: ToolCallCtx): Promise<Checked<A> | Rejected>
+  estimate(args: A, ctx: ToolCallCtx): Priced
+  journal(args: A, ctx: ToolCallCtx): JournalSpec
+  run(args: A, ctx: RunCtx): Promise<ToolRun>
+}

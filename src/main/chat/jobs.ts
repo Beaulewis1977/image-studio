@@ -27,7 +27,13 @@ export interface JobRecord {
   messageId: string
   /** The reply item (a tool call or image), when it's one part of a reply. */
   key?: string
-  op: 'chat' | 'image' | 'video'
+  /**
+   * tool: a call to a tool that isn't a provider request (e.g. an add-on's).
+   * It's written down before it runs like any other, so after a restart it's
+   * never run again (it has no provider id to check, so it's closed).
+   */
+  op: 'chat' | 'image' | 'video' | 'tool'
+  /** The provider it went to (a tool that isn't a provider's: where it's from, e.g. "app"). */
   provider: string
   model: string
   state: JobState
