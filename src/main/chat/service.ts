@@ -73,8 +73,7 @@ import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } fr
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
-import { holdKey, maybeKey, PaidWork } from './paid-work'
-import { localDay } from '@shared/dates'
+import { holdKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
@@ -168,10 +167,7 @@ export class ChatService {
           imageEstimate: (ref, o, chars, inputs) => this.imageEstimate(ref, o, chars, inputs),
           videoEstimate: (ref) => this.videoEstimate(ref),
           imageBound: (ref, o, bytes, inputs, est) => this.imageBound(ref, o, bytes, inputs, est),
-          dims: (id) => this.dims(id),
-          messagesOf: (sid) => this.rts.get(sid)?.log.list() ?? [],
-          saveResults: (sid, asstId, callId, results, meta) =>
-            this.saveResults(sid, this.rts.get(sid)!, asstId, callId, results, meta)
+          dims: (id) => this.dims(id)
         }),
         ...(d.tools ?? [])
       ],
@@ -192,7 +188,9 @@ export class ChatService {
       keepUnsaved: (sid, rt, asstId, job, failed) => this.keepUnsaved(sid, rt, asstId, job, failed),
       partial: (p) => {
         for (const l of this.partialListeners) l(p)
-      }
+      },
+      saveResults: (sid, rt, asstId, callId, results, meta) =>
+        this.saveResults(sid, rt, asstId, callId, results, meta)
     })
   }
 
@@ -507,7 +505,8 @@ export class ChatService {
 
   /** Its provider can pick this request up again by its id. */
   private canResume(j: JobRecord): boolean {
-    if (!j.handle) return false
+    // A plain tool call (not a provider request) is never picked up again.
+    if (!j.handle || j.op === 'tool') return false
     const p = this.d.registry.get(j.provider)
     return !!(j.op === 'chat'
       ? p?.chat?.resume
@@ -1830,7 +1829,7 @@ export class ChatService {
       // built-in calls per response).
       let estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
       if (round > 0) {
-        const go = await this.nextStep(sid, rt, asstId, live, round, estimate, native, user)
+        const go = await this.nextStep(sid, rt, asstId, live, estimate, native, user)
         if (!go) break
         // The wait may have been long: the cap may have been turned on meanwhile.
         if (capDrop())
@@ -1880,7 +1879,8 @@ export class ChatService {
               chatMode: mode,
               // The built-in tool's likely edit source, fixed now (recovery uses this one).
               ...(editParent ? { editParent } : {}),
-              ...(roundHold > 0 ? { hold: roundHold } : {})
+              ...(roundHold > 0 ? { hold: roundHold } : {}),
+              ...(roundHold > estimate.usd ? { likelyUsd: estimate.usd } : {})
             })
       live.current = { jobId: job.id, hold: job.hold ?? roundHold }
       this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
@@ -2049,7 +2049,6 @@ export class ChatService {
     rt: Runtime,
     asstId: string,
     live: Live,
-    round: number,
     estimate: Cost,
     /** It carries the built-in image tool (it may make another image). */
     image: boolean,
@@ -2078,7 +2077,9 @@ export class ChatService {
         message: `${known.message} Part of the price isn’t known, so it may cost more.`
       }
     }
-    const key = `next_step:${round}`
+    // Named by how many requests this reply has made (never reused: a reply
+    // picked up after a restart counts its steps from 0 again).
+    const key = `next_step:${this.d.jobs.forMessage(asstId).filter((j) => j.op === 'chat').length}`
     this.addItem(sid, rt, asstId, {
       type: 'tool',
       key,
@@ -2369,9 +2370,7 @@ export class ChatService {
     // Paid work that may have been charged (it was under way when the app
     // closed, with no provider id to ask): what was held for it keeps counting
     // against the day it was sent, at every start.
-    for (const j of this.d.jobs.all())
-      if (j.maybeCharged && j.hold)
-        this.d.spend.holdForDay(maybeKey(j.id), localDay(j.createdAt), j.hold)
+    for (const j of this.d.jobs.all()) if (j.maybeCharged) this.paid.holdMaybe(j)
     // A reply's requests run one after another: an earlier one still open when a
     // later one exists had finished (it was counted before the next was sent;
     // only closing it didn't make it to disk), so it's closed, never run again.
@@ -2388,7 +2387,10 @@ export class ChatService {
         await this.d.jobs.end(job.id, 'done')
         continue
       }
-      if (job.state === 'unknown' || !job.handle) {
+      // A tool call that isn't a provider request can't be picked up again (a
+      // plug-in may have reported an id for it, but nothing can check it):
+      // closed, never run again.
+      if (job.state === 'unknown' || !job.handle || job.op === 'tool') {
         // It may have been charged: its hold moves to the day it was sent
         // (before the job closes and lets its own hold go).
         await this.paid.endPaid(job, 'failed', job.hold ?? 0)

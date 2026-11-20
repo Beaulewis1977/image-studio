@@ -28,6 +28,29 @@ export function strictProblem(schema: unknown, at = 'parameters'): string | null
   if (at === 'parameters' && (s.type !== 'object' || 'anyOf' in s))
     return `${at} must be an object schema at its root (type: "object", no anyOf)`
   const types = Array.isArray(s.type) ? s.type : [s.type]
+  // Every schema inside is checked the same way: unions and shared definitions too.
+  if (s.anyOf !== undefined) {
+    if (!Array.isArray(s.anyOf)) return `${at}.anyOf must be a list`
+    for (const [i, sub] of s.anyOf.entries()) {
+      const p = strictProblem(sub, `${at}.anyOf[${i}]`)
+      if (p) return p
+    }
+  }
+  for (const key of ['$defs', 'definitions'])
+    if (s[key] !== undefined) {
+      const defs = s[key]
+      if (!defs || typeof defs !== 'object') return `${at}.${key} must be an object`
+      for (const [k, sub] of Object.entries(defs as Record<string, unknown>)) {
+        const p = strictProblem(sub, `${at}.${key}.${k}`)
+        if (p) return p
+      }
+    }
+  // An object needs to say so (properties without type: "object" aren't checked as one).
+  if (
+    (s.properties !== undefined || s.additionalProperties !== undefined) &&
+    !types.includes('object')
+  )
+    return `${at} has properties but no type: "object"`
   if (types.includes('object')) {
     const props = (s.properties ?? {}) as Record<string, unknown>
     if (s.additionalProperties !== false) return `${at} must set additionalProperties: false`

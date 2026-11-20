@@ -13,7 +13,7 @@ import {
   type ImageToolDeps
 } from '../src/main/tools/image-tools'
 import { strictProblem, ToolRegistry, type AnyTool } from '../src/main/tools/registry'
-import type { TurnInfo } from '../src/main/tools/types'
+import type { Approval, TurnInfo } from '../src/main/tools/types'
 import { MAX_TOOL_ROUNDS } from '../src/main/chat/service'
 import { FAKE_TOOL, fakeTool } from './fake-tool'
 
@@ -143,6 +143,50 @@ describe('the registry', () => {
         .defs(turn('native'))
         .map((d) => d.name)
     ).toEqual([])
+  })
+
+  it('checks inside unions and shared definitions, and objects without a type', () => {
+    const obj = (extra: object = {}) => ({
+      type: 'object',
+      properties: { a: { type: 'string' } },
+      required: ['a'],
+      additionalProperties: false,
+      ...extra
+    })
+    const loose = { type: 'object', properties: { b: { type: 'string' } }, required: ['b'] }
+    expect(strictProblem(obj())).toBeNull()
+    expect(
+      strictProblem(obj({ properties: { a: { anyOf: [{ type: 'string' }, loose] } } }))
+    ).toMatch(/anyOf\[1\] must set additionalProperties/)
+    expect(strictProblem(obj({ $defs: { thing: loose } }))).toMatch(
+      /\$defs\.thing must set additionalProperties/
+    )
+    expect(
+      strictProblem(
+        obj({ properties: { a: { properties: {}, required: [], additionalProperties: false } } })
+      )
+    ).toMatch(/no type: "object"/)
+    // A valid nested union and definitions pass.
+    expect(
+      strictProblem(
+        obj({
+          properties: { a: { anyOf: [{ type: 'string' }, { type: 'null' }] } },
+          $defs: { ok: obj() }
+        })
+      )
+    ).toBeNull()
+  })
+
+  it('an approval setting is read only from the settings’ own entries (a tool called “constructor”)', () => {
+    const t = { ...fakeTool({ approval: 'always' }).tool, name: 'constructor' }
+    expect(approvalOf(t, { tools: {} })).toBe('always')
+    const fromAddon = {
+      ...fakeTool({ approval: 'always' }).tool,
+      source: { kind: 'mcp' as const, addonId: 'constructor' }
+    }
+    expect(approvalOf(fromAddon, { addons: {} })).toBe('always')
+    const own: Record<string, Approval> = Object.fromEntries([['constructor', 'never']])
+    expect(approvalOf(t, { tools: own })).toBe('never')
   })
 
   it('refuses a bad or taken name', () => {

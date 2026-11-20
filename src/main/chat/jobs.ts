@@ -48,6 +48,13 @@ export interface JobRecord {
   settle?: { cost: Cost; final: boolean; at?: number }
   /** What was held against the daily cap for it (USD): kept while it may still be running, until it's settled or over. */
   hold?: number
+  /**
+   * What it most likely costs (its estimate, USD), when that's less than its
+   * hold: a chat request's hold is the cap's worst case (as many output
+   * tokens as the cap still allows). If it ends without knowing whether it
+   * was charged, this is what keeps counting for the day.
+   */
+  likelyUsd?: number
   /** A chat request: how images were to be made (the provider's own tool, the app's tools, none), so a resumed one is handled the same way. */
   chatMode?: 'native' | 'tools' | 'none'
   /** An image request: the prompt it sent and how its results came from earlier images (kept for results fetched after a restart). */

@@ -12,7 +12,14 @@
 import type { Message, SendOptions, ToolIcon } from '@shared/chat'
 import type { Lineage } from '@shared/edits'
 import type { Cost, ModelInfo, ModelRef, UsageLine } from '@shared/providers/types'
-import type { ContextImage, ImageData, JobHandle, ToolCall } from '../providers/types'
+import type {
+  ContextImage,
+  ImageData,
+  ImageOptions,
+  JobHandle,
+  ResultRef,
+  ToolCall
+} from '../providers/types'
 
 /** Where a tool comes from: built into the app, or which add-on brought it. */
 export type ToolSource = { kind: 'app' } | { kind: 'mcp' | 'skill' | 'hosted'; addonId: string }
@@ -123,11 +130,31 @@ export interface JournalSpec {
   lineage?: Lineage
 }
 
+/** What a saved result records (its card and the library show it). */
+export interface SaveMeta {
+  ref: ModelRef
+  chatRef?: ModelRef
+  prompt: string
+  parentId?: string | null
+  options?: ImageOptions
+  /** Made with the app's image tool because the daily cap is on (said on the image card). */
+  capTool?: boolean
+  lineage?: Lineage
+}
+
 export interface RunCtx extends ToolCallCtx {
   /** The provider's id for the request: journaled (awaited) before anything else. */
   onJob(handle: JobHandle): Promise<void>
   onProgress(fraction: number | null): void
   onPartial(index: number, image: ImageData): void
+  /**
+   * Save results into this reply and the library (bytes, or downloads from
+   * the URLs the provider returned, never with a key), through the reply's
+   * own runtime (it works even if the chat was closed meanwhile).
+   */
+  saveResults(results: ResultRef[], meta: SaveMeta): Promise<{ ids: string[]; failed: number }>
+  /** This reply's chat as it is now (after results were saved). */
+  messagesNow(): Message[]
 }
 
 /** A file a tool made (types only for now: the add-on phases use it). */

@@ -71,8 +71,19 @@ export class PaidWork {
     err?: unknown
   ): Promise<void> {
     const maybe = hold > 0 && !(err instanceof ProviderError && err.charged === 'no')
-    if (maybe) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), hold)
+    if (maybe) this.holdMaybe({ ...job, hold })
     await this.d.jobs.end(job.id, state, maybe ? { maybeCharged: true } : undefined)
+  }
+
+  /**
+   * Hold what work that may have been charged most likely cost, for the day it
+   * was sent (when it closes, and again at every start): its estimate when
+   * that's less than its hold (a chat request's hold is the cap's worst case).
+   */
+  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'likelyUsd'>): void {
+    const hold = job.hold ?? 0
+    const usd = job.likelyUsd !== undefined ? Math.min(job.likelyUsd, hold) : hold
+    if (usd > 0) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), usd)
   }
 
   /**

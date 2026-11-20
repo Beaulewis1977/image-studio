@@ -22,6 +22,8 @@ export interface FakeToolOptions {
   output?: string
   /** Fail when it runs: 'maybe' (it may have been charged) or 'no' (the provider said: not charged). */
   fail?: 'maybe' | 'no'
+  /** Report an id for its work (as a plug-in may), before it holds or finishes. */
+  reportJob?: boolean
 }
 
 export interface FakeTool {
@@ -68,8 +70,9 @@ export function fakeTool(o: FakeToolOptions = {}): FakeTool {
     },
     estimate: () => ({ estimate }),
     journal: () => ({ op: 'tool', provider: 'fake-addon', model: FAKE_TOOL }),
-    async run(text: string) {
+    async run(text: string, ctx) {
       runs.push(text)
+      if (o.reportJob) await ctx.onJob({ provider: 'fake-addon', op: 'image', id: 'remote-1' })
       started()
       if (o.hold) await held
       if (o.fail === 'no')

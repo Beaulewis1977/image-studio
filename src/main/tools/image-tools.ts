@@ -25,7 +25,6 @@ import type {
   ImageOptions,
   ImageOutcome,
   Provider,
-  ResultRef,
   VideoOutcome
 } from '../providers/types'
 import type { ProviderRegistry } from '../providers/registry'
@@ -64,24 +63,6 @@ export interface ImageToolDeps {
     estimate: Cost
   ): Cost
   dims(assetId: string): ImageDims
-  /** The session's messages as they are now. */
-  messagesOf(sessionId: string): Message[]
-  /** Save a request's results to the library (bytes, or downloads from the URLs the provider returned). */
-  saveResults(
-    sessionId: string,
-    messageId: string,
-    callId: string,
-    results: ResultRef[],
-    meta: {
-      ref: ModelRef
-      chatRef?: ModelRef
-      prompt: string
-      parentId?: string | null
-      options?: ImageOptions
-      capTool?: boolean
-      lineage?: Lineage
-    }
-  ): Promise<{ ids: string[]; failed: number }>
 }
 
 /** A call's arguments, checked (the model's JSON may be anything). */
@@ -373,23 +354,17 @@ function imagePlugin(
         usage: outcome.usage,
         // Paid: from here a failure leaves its journal entry open (picked up after a restart).
         finish: async () => {
-          const { ids: saved, failed } = await d.saveResults(
-            ctx.sessionId,
-            ctx.messageId,
-            ctx.call.id,
-            outcome.results,
-            {
-              ref: a.ref,
-              chatRef: ctx.turn.send.chatModel,
-              prompt: a.prompt,
-              parentId: a.inputs[0]?.assetId ?? null,
-              options: a.opts,
-              capTool: ctx.turn.capTool,
-              ...(a.lineage ? { lineage: a.lineage } : {})
-            }
-          )
+          const { ids: saved, failed } = await ctx.saveResults(outcome.results, {
+            ref: a.ref,
+            chatRef: ctx.turn.send.chatModel,
+            prompt: a.prompt,
+            parentId: a.inputs[0]?.assetId ?? null,
+            options: a.opts,
+            capTool: ctx.turn.capTool,
+            ...(a.lineage ? { lineage: a.lineage } : {})
+          })
           if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)
-          return { unsaved: failed, ...imageAnswer(d, ctx, a, saved) }
+          return { unsaved: failed, ...imageAnswer(d, ctx, ctx.messagesNow(), a, saved) }
         }
       }
     }
@@ -400,10 +375,11 @@ function imagePlugin(
 export function imageAnswer(
   d: ImageToolDeps,
   ctx: ToolCallCtx,
+  messages: Message[],
   a: ImageArgs,
   saved: string[]
 ): { output: string; images: ContextImage[] } {
-  const handles = imageHandles(d.messagesOf(ctx.sessionId))
+  const handles = imageHandles(messages)
   const names = saved.map((x) => handles.get(x) ?? 'img').join(', ')
   const images: ContextImage[] = ctx.turn.chatInfo?.chat?.imageInput
     ? saved.map((id) => ({

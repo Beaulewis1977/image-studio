@@ -36,11 +36,12 @@ import {
   type ContextImage,
   type ContextItem,
   type JobHandle,
+  type ResultRef,
   type ToolCall
 } from '../providers/types'
 import { needsOk } from '../tools/approval'
 import type { ToolRegistry } from '../tools/registry'
-import type { RunCtx, ToolCallCtx, TurnInfo } from '../tools/types'
+import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { JobJournal, JobRecord } from './jobs'
 import type { PaidWork } from './paid-work'
 import type { Live, Runtime } from './runtime'
@@ -69,6 +70,14 @@ export interface ToolRunnerHost {
   waitFor(rt: Runtime, key: string, signal: AbortSignal): Promise<boolean>
   keepUnsaved(sid: string, rt: Runtime, asstId: string, job: JobRecord, failed: number): boolean
   partial(p: PartialPreview): void
+  saveResults(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    callId: string,
+    results: ResultRef[],
+    meta: SaveMeta
+  ): Promise<{ ids: string[]; failed: number }>
 }
 
 const DECLINED_COST = 'Not done: the user declined because of the cost. Nothing was made.'
@@ -249,7 +258,10 @@ export class ToolRunner {
             key: call.id,
             index,
             dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
-          })
+          }),
+        // Through this reply's own runtime (not looked up again by session).
+        saveResults: (results, meta) => h.saveResults(sid, rt, asstId, call.id, results, meta),
+        messagesNow: () => rt.log.list()
       }
       // 6. It runs.
       let ran

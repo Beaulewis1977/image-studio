@@ -14,6 +14,8 @@ import { messagesPath } from '../src/main/chat/session-log'
 import { chatHarness, FAKECO_IMAGE, type ChatHarness, type HarnessExtras } from './chat-harness'
 import type { Cost } from '../src/shared/providers/types'
 import { gate } from '../src/shared/gate'
+import { appError } from '../src/shared/errors'
+import { ProviderError } from '../src/main/providers/types'
 import type { AppSettings } from '../src/shared/types'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { FAKE_TOOL, fakeTool, type FakeTool, type FakeToolOptions } from './fake-tool'
@@ -778,5 +780,145 @@ describe('review fixes, round 4 (PR #6)', () => {
     expect(seen).toHaveLength(1)
     expect(seen[0]).toBeCloseTo(0.8, 6)
     expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+  })
+})
+
+describe('independent review (PR #6)', () => {
+  it('a reply picked up after a restart asks again with a new “Next step” card (never one already answered)', async () => {
+    const f = fakeTool()
+    h = await chatHarness(
+      'tools-resume-next',
+      { spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 0.000001 } } as Partial<AppSettings>,
+      { tools: [f.tool] }
+    )
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Please write a note about tea', { imageModel: FAKECO_IMAGE }))
+    await vi.waitFor(async () => {
+      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+    })
+    await h.chat.confirm(s.id, (await h.chat.waiting(s.id))[0].id, null, true)
+    const first = await cardIn(s.id, 'waiting', 'next_step')
+    await h.chat.confirm(s.id, first.a.id, first.t.key, true)
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const jobs = h.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
+    expect(jobs.map((j) => j.op)).toEqual(['chat', 'tool', 'chat'])
+    const [c0, t1, c1] = jobs
+    // As if the app closed while the step after the OK was under way at OpenAI.
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      [c0, t1, { ...c1, state: 'running', settle: undefined } as JobRecord]
+        .map((j) => JSON.stringify({ t: 'job', j }))
+        .join('\n') + '\n'
+    )
+    const user = (await h.messages(s.id)).find((m) => m.id === a.replyTo)!
+    const onDisk: Message = {
+      ...a,
+      status: 'streaming',
+      costJobs: a.costJobs?.filter((j) => j !== c1.id)
+    }
+    await h.chat.flush()
+    await h.restart()
+    await writeFile(
+      messagesPath(h.dataDir, s.id),
+      [user, onDisk].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
+    await h.restart()
+    // The picked-up request calls the tool again, so its next step asks again.
+    vi.spyOn(h.openai.chat!, 'resume').mockResolvedValueOnce({
+      status: 'completed',
+      toolCalls: [{ id: 'call-again', name: FAKE_TOOL, args: { text: 'again' } }],
+      usage: []
+    })
+    await h.chat.recover()
+    const again = await cardIn(s.id, 'waiting', 'next_step')
+    expect(again.t.key).not.toBe(first.t.key)
+    expect(again.t.confirm).toBeDefined()
+    await h.chat.confirm(s.id, again.a.id, again.t.key, true)
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    expect(f.runs).toHaveLength(2)
+  })
+
+  it('Stop with the daily cap on: what keeps counting for the day is the request’s estimate, not the cap’s worst case', async () => {
+    h = await chatHarness('tools-stop-hold', {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 5 } }
+    } as Partial<AppSettings>)
+    let started!: () => void
+    const begun = new Promise<void>((r) => (started = r))
+    vi.spyOn(h.openai.chat!, 'run').mockImplementation(async (_req, ctx) => {
+      started()
+      await new Promise<void>((r) =>
+        ctx.signal.addEventListener('abort', () => r(), { once: true })
+      )
+      throw new ProviderError(appError('cancelled', 'Stopped', 'stopped'), 'maybe')
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hello there', { imageModel: FAKECO_IMAGE }))
+    await begun
+    const job = h.jobs.forMessage(reply(await h.messages(s.id)).id)[0]
+    expect(job.likelyUsd).toBeDefined()
+    expect(job.hold!).toBeGreaterThan(job.likelyUsd! * 10)
+    await h.chat.stop(s.id)
+    await h.idle(s.id)
+    expect(h.spend.today().reserved).toBeCloseTo(job.likelyUsd!, 9)
+    await h.restart()
+    await h.chat.recover()
+    expect(h.spend.today().reserved).toBeCloseTo(job.likelyUsd!, 9)
+  })
+
+  it('a plain tool call that reported an id: after a restart it’s closed (never left running or resumed)', async () => {
+    const f = await start('tools-tool-handle', { hold: true, usd: 0.4, reportJob: true }, {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 1 } }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    await f.started
+    const asst = reply(await h!.messages(s.id))
+    let tj!: JobRecord
+    await vi.waitFor(() => {
+      tj = h!.jobs.forMessage(asst.id).find((j) => j.op === 'tool')!
+      if (tj?.state !== 'running') throw new Error('not yet')
+    })
+    expect(tj.handle?.id).toBe('remote-1')
+    await h!.restart()
+    await h!.chat.recover()
+    expect(h!.jobs.get(tj.id)).toMatchObject({ state: 'failed', maybeCharged: true })
+    expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+    // Counted once, not again on top at the next start.
+    await h!.restart()
+    await h!.chat.recover()
+    expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+    expect(f.runs).toHaveLength(1)
+  })
+
+  it('a tool’s results are saved through the reply’s own runtime (the chat closed meanwhile)', async () => {
+    h = await chatHarness('tools-save-rt')
+    const ops = h.registry.get('fakeco')!.image!
+    const run = ops.run.bind(ops)
+    let sid = ''
+    vi.spyOn(ops, 'run').mockImplementation(async (req, ctx) => {
+      const out = await run(req, ctx)
+      // The provider returned; the chat's runtime leaves the session map.
+      ;(h!.chat as unknown as { rts: Map<string, unknown> }).rts.delete(sid)
+      return out
+    })
+    const s = h.chat.createSession()
+    sid = s.id
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    // The reply's own runtime goes on writing (the screen would read it from
+    // disk afterwards): the paid image is saved and its request closed.
+    await vi.waitFor(
+      () => {
+        if (!h!.db.assets.list().some((x) => x.sessionId === sid)) throw new Error('not yet')
+      },
+      { timeout: 10_000, interval: 20 }
+    )
+    const saved = h.db.assets.list().filter((x) => x.sessionId === sid)
+    expect(saved).toHaveLength(1)
+    const msgId = saved[0].messageId!
+    await vi.waitFor(() => {
+      const j = h!.jobs.forMessage(msgId).find((x) => x.op === 'image')
+      if (j?.state !== 'done') throw new Error('not yet')
+    })
   })
 })
