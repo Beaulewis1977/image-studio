@@ -25,7 +25,7 @@ import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
-import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../services/trash'
+import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../core/file-moves'
 
 export const PENDING_DIR = 'pending'
 

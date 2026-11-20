@@ -10,6 +10,7 @@
 // entry written before it runs, and counting its cost once.
 
 import type { Message, SendOptions, ToolIcon } from '@shared/chat'
+import type { ToolSource } from '@shared/tool-source'
 import type { Lineage } from '@shared/edits'
 import type { Cost, ModelInfo, ModelRef, UsageLine } from '@shared/providers/types'
 import type {
@@ -21,8 +22,8 @@ import type {
   ToolCall
 } from '../providers/types'
 
-/** Where a tool comes from: built into the app, or which add-on brought it. */
-export type ToolSource = { kind: 'app' } | { kind: 'mcp' | 'skill' | 'hosted'; addonId: string }
+// Moved to src/shared/tool-source.ts (Phase 4: gallery records name the tool that made a file).
+export type { ToolSource }
 
 /**
  * What a tool can do, for its approval setting:
