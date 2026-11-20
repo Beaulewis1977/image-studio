@@ -196,6 +196,8 @@ export class PaidWork {
     // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
     const est = cap.enabled && bound ? bound : estimate
     if (cap.enabled && est.unknown) return { block: this.capBlock(est)! }
+    // Today's spend isn't known (the record couldn't be read): nothing is sent.
+    if (cap.enabled && this.d.spend.unreadable) return { block: this.capBlock(est)! }
     const out = est.lines.find(
       (l) => l.unit === 'output_token' && typeof l.usd === 'number' && l.usd > 0 && l.quantity > 0
     )
@@ -247,4 +249,9 @@ const MIN_OUTPUT_TOKENS = 1_000
 /** The spend ledger's key for what's held for a job. */
 export function holdKey(jobId: string): string {
   return `job:${jobId}`
+}
+
+/** The spend ledger's key for what's held for a job that may have been charged (after a restart). */
+export function maybeKey(jobId: string): string {
+  return `maybe:${jobId}`
 }

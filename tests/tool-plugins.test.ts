@@ -633,3 +633,61 @@ describe('review fixes, round 2 (PR #6)', () => {
     expect(toolOutput(next)).toMatch(/Already done earlier in this reply/)
   })
 })
+
+describe('review fixes, round 3 (PR #6)', () => {
+  it('the daily cap turned on while a reply works: later steps go on without the built-in image tool', async () => {
+    const f = await start('tools-cap-mid', { hold: true })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a cat and a note'))
+    await f.started
+    h!.settings.spending = { ...h!.settings.spending, dailyCap: { enabled: true, usd: 5 } }
+    f.release()
+    const a = reply(await h!.idle(s.id))
+    expect(a.status).toBe('done')
+    const [first, second] = posts(h!)
+    expect(posts(h!)).toHaveLength(2)
+    expect(toolTypes(first)).toEqual([FAKE_TOOL, 'image_generation'])
+    // No built-in image tool (its cost can't be bounded), held by its upper bound.
+    expect(toolTypes(second)).toEqual([FAKE_TOOL])
+    expect(second.max_tool_calls).toBeUndefined()
+    expect(second.max_output_tokens).toBeDefined()
+    expect(a.notices?.some((n) => /daily cap was turned on/.test(n))).toBe(true)
+  })
+
+  it('a paid tool under way when the app closed: what was held for it keeps counting today, after every restart', async () => {
+    const f = await start('tools-maybe', { hold: true, usd: 0.4 }, {
+      spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 1 } }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    await f.started
+    const asst = reply(await h!.messages(s.id))
+    const tj = h!.jobs.forMessage(asst.id).find((j) => j.op === 'tool')!
+    expect(tj.hold).toBeCloseTo(0.4, 6)
+    await h!.restart()
+    await h!.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(tj.id)?.state !== 'failed') throw new Error('not yet')
+    })
+    expect(h!.jobs.get(tj.id)?.maybeCharged).toBe(true)
+    expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+    // Still counted after another restart (from the journal), and never run again.
+    await h!.restart()
+    await h!.chat.recover()
+    expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
+    expect(f.runs).toHaveLength(1)
+  })
+
+  it('a free tool under way when the app closed holds nothing afterwards', async () => {
+    await start('tools-maybe-free', { hold: true })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    await vi.waitFor(async () => {
+      const a = reply(await h!.messages(s.id))
+      if (!h!.jobs.forMessage(a.id).some((j) => j.op === 'tool')) throw new Error('not yet')
+    })
+    await h!.restart()
+    await h!.chat.recover()
+    expect(h!.spend.today().reserved).toBe(0)
+  })
+})

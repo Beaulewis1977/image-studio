@@ -56,11 +56,18 @@ export class SpendLedger {
       }
   }
 
-  /** Spent today (known prices), plus what requests under way have reserved. */
+  /**
+   * Held for one day only (local calendar day): paid work that may have been
+   * charged, closed after a restart. It counts as reserved on that day.
+   */
+  private dayHolds = new Map<string, { day: string; usd: number }>()
+
+  /** Spent today (known prices), plus what requests under way (and work that may have been charged) hold. */
   today(): { spent: number; reserved: number } {
     const day = localDay(this.now())
     let reserved = 0
     for (const v of this.reserved.values()) reserved += v
+    for (const h of this.dayHolds.values()) if (h.day === day) reserved += h.usd
     return { spent: this.byDay.get(day) ?? 0, reserved }
   }
 
@@ -68,8 +75,14 @@ export class SpendLedger {
     if (usd > 0) this.reserved.set(key, usd)
   }
 
+  /** Hold `usd` against one day's cap (work that may have been charged that day). */
+  holdForDay(key: string, day: string, usd: number): void {
+    if (usd > 0) this.dayHolds.set(key, { day, usd })
+  }
+
   release(key: string): void {
     this.reserved.delete(key)
+    this.dayHolds.delete(key)
   }
 
   /**

@@ -73,7 +73,8 @@ import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } fr
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
-import { holdKey, PaidWork } from './paid-work'
+import { holdKey, maybeKey, PaidWork } from './paid-work'
+import { localDay } from '@shared/dates'
 import { finished, type Live, type Runtime } from './runtime'
 import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
@@ -1749,7 +1750,7 @@ export class ChatService {
     // run, through today's cap checks); a new one by today's settings.
     const turn = this.turnFor(send, !!forced, resume?.chatMode)
     const mode = turn.imagePath
-    const native = mode === 'native'
+    let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
     // starts (a resumed one keeps the source it started with).
     let editParent = native ? (resume?.editParent ?? this.newestImage(rt, user.id)) : undefined
@@ -1805,6 +1806,18 @@ export class ChatService {
           notices: [...(m.notices ?? []), STEERED]
         }))
         break
+      }
+      // The daily cap was turned on while this reply worked: the built-in image
+      // tool's cost can't be bounded (its prompt is the chat model's), so later
+      // steps go on without it. The cap holds each one by its upper bound.
+      if (round > 0 && native && this.capOn()) {
+        native = false
+        const { nativeImage: _dropped, ...rest } = req
+        req = rest
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []).filter((n) => n !== CAP_NO_IMAGE), CAP_NO_IMAGE]
+        }))
       }
       // Every later step goes through the whole gate, like a new message, and
       // waits for your OK on a "Next step" card when the gate asks: what the
@@ -2333,6 +2346,12 @@ export class ChatService {
     // What was held for requests that may still be running is held again, until
     // each is settled or over (the cap counts them as when they were sent).
     for (const j of open) if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold)
+    // Paid work that may have been charged (it was under way when the app
+    // closed, with no provider id to ask): what was held for it keeps counting
+    // against the day it was sent, at every start.
+    for (const j of this.d.jobs.all())
+      if (j.maybeCharged && j.hold)
+        this.d.spend.holdForDay(maybeKey(j.id), localDay(j.createdAt), j.hold)
     // A reply's requests run one after another: an earlier one still open when a
     // later one exists had finished (it was counted before the next was sent;
     // only closing it didn't make it to disk), so it's closed, never run again.
@@ -2350,7 +2369,10 @@ export class ChatService {
         continue
       }
       if (job.state === 'unknown' || !job.handle) {
-        await this.d.jobs.end(job.id, 'failed')
+        // It may have been charged: its hold stays for the day it was sent.
+        const maybe = !!job.hold && job.hold > 0
+        await this.d.jobs.end(job.id, 'failed', maybe ? { maybeCharged: true } : undefined)
+        if (maybe) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), job.hold!)
         continue
       }
       bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
@@ -2578,6 +2600,9 @@ export class ChatService {
 
 const RESUMED =
   'The app closed while this reply was under way; it was picked up again (not sent twice).'
+
+const CAP_NO_IMAGE =
+  'Your daily cap was turned on while this reply worked, so the chat model went on without the built-in image tool (its cost can’t be bounded). Ask again to make more images with the app’s image tool.'
 
 const CAP_CUT =
   'The reply was cut short to stay under your daily cap (raise it in Settings → Billing & budget for longer replies).'
