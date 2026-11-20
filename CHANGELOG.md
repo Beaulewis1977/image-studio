@@ -65,6 +65,33 @@ moved or deleted by itself.
 - New images record a hash of their bytes (Locate… checks against it) and,
   when a tool made them, which tool.
 
+### Renaming is easy to find
+
+- **Chats:** the title at the top of a chat shows a pencil on hover (click
+  it to rename), and the header's ⋯ menu has **Rename**.
+- **Sidebar:** every chat and project has a ⋯ button (on hover or focus) and
+  a right-click menu (`Shift+F10` from the keyboard). Chats: Rename (inline,
+  in the sidebar), Pin/Unpin, Archive/Unarchive, Duplicate, Move to Trash.
+  Projects: Rename, Pin/Unpin, Archive/Unarchive (the rest arrives in Phase
+  5). `F2` on a focused chat or project renames it; `Enter` saves, `Esc`
+  keeps the old name.
+- **Archived** now lists archived projects too, with Unarchive; right-click
+  an archived chat for its menu.
+- **Images in a chat:** the image card's ⋯ menu has **Rename…**, the same
+  rename as the gallery (the file too, never over another file, and a file
+  open in another app is reported with nothing renamed). It says first when
+  only the name in the app will change (an image waiting for the library,
+  whose file is then named by your file name pattern; a file outside it; or a
+  file an image in the Trash also uses), says so if it couldn't check, and it
+  can't be closed halfway through a rename.
+- A rename can't run twice at once: while it works the name field is
+  read-only (in the gallery's details panel too), and the main process
+  refuses a second rename of the same image until the first is done.
+- **Gallery:** the Rename button and `F2` stay, and right-clicking a tile
+  opens its menu (Show details, Open full size, Rename…, Export…, Move to
+  Trash).
+- The `?` sheet lists every way to rename.
+
 ### Faster with thousands of images
 
 - **Thumbnails** are made locally by a hidden, sandboxed window with

@@ -31,6 +31,18 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
     ]
   },
   {
+    group: 'Renaming',
+    items: [
+      ['F2', 'Rename the chat or project focused in the sidebar'],
+      ['F2', 'Rename the image focused in the gallery (the file too)'],
+      ['Click the title', 'Rename the chat you’re in'],
+      ['Right-click', 'A chat’s, project’s or image’s menu: Rename and more'],
+      ['Shift+F10', 'The same menu for what has the focus'],
+      ['Enter', 'Save the new name'],
+      ['Esc', 'Keep the old name']
+    ]
+  },
+  {
     group: 'Gallery',
     items: [
       [`${MOD}+F`, 'Search images'],

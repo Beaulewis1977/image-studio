@@ -40,6 +40,9 @@ const api: StudioApi = {
   setFavorite: (ref, on) => invoke('pickers:favorite', ref, on),
 
   listProjects: () => invoke('db:projects'),
+  renameProject: (id, name) => invoke('projects:rename', id, name),
+  pinProject: (id, pinned) => invoke('projects:pin', id, pinned),
+  archiveProject: (id, archived) => invoke('projects:archive', id, archived),
   listSessions: () => invoke('db:sessions'),
   sessionActivity: () => invoke('sessions:activity'),
 
@@ -95,6 +98,7 @@ const api: StudioApi = {
   trashImages: (ids) => invoke('gallery:trash', ids),
   trashCollection: (id) => invoke('collections:trash', id),
   restoreImage: (id) => invoke('trash:restoreImage', id),
+  renameEffect: (id) => invoke('gallery:renameEffect', id),
   renameImage: (id, name) => invoke('gallery:rename', id, name),
   locatePick: (id) => invoke('gallery:locatePick', id),
   locate: (id, token) => invoke('gallery:locate', id, token),

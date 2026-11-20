@@ -24,7 +24,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, lstat, mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { Asset } from '@shared/entities'
-import type { ImportScan, LocateCheck, LocateResult, RenameResult } from '@shared/gallery'
+import type {
+  ImportScan,
+  LocateCheck,
+  LocateResult,
+  RenameEffect,
+  RenameResult
+} from '@shared/gallery'
 import { safeSegment, uniqueName } from '@shared/naming'
 import type { ModelRef } from '@shared/providers/types'
 import {
@@ -51,6 +57,14 @@ export class FileOpError extends Error {
     super(message)
     this.name = 'FileOpError'
   }
+}
+
+/** Why only the app's name changed (the file keeps its own). */
+const RENAME_NOTE: Record<Exclude<RenameEffect, 'file' | 'missing'>, string> = {
+  pending:
+    'Renamed in the app. When it moves into the library folder, its file is named by your file name pattern (with this name if the pattern uses {title}).',
+  outside: 'Renamed in the app (this file isn’t in your library folder, so its own name stays).',
+  trash: 'Renamed in the app. The file keeps its name: an image in the Trash uses it too.'
 }
 
 /** The file is open in another app (Windows won't let its name go). */
@@ -108,7 +122,41 @@ export class FileOps {
 
   // ─── Rename ───────────────────────────────────────────────────────────
 
+  /** What renaming this image would do (shown before you rename it; rename() does the same checks). */
+  async renameEffect(id: string): Promise<RenameEffect> {
+    const a = this.d.db.assets.get(id)
+    if (!a) throw new FileOpError('That image isn’t there any more.')
+    return this.effectOf(a)
+  }
+
+  private async effectOf(a: Asset): Promise<RenameEffect> {
+    if (a.pending) return 'pending'
+    // Uploads and files outside a library folder: the app's name only.
+    const root = this.libraryRootOf(a)
+    if (!root) return 'outside'
+    await assertRealInside(a.path, [root])
+    if (!(await exists(a.path))) return 'missing'
+    const key = a.path.toLowerCase()
+    if ((this.d.trashedPaths?.() ?? []).some((p) => p.toLowerCase() === key)) return 'trash'
+    return 'file'
+  }
+
+  /** Images being renamed right now (a second rename of one waits for nothing: it's refused). */
+  private readonly renamingNow = new Set<string>()
+
   async rename(id: string, newName: string): Promise<RenameResult> {
+    // Checked and taken before any await, so two renames of one image can't race.
+    if (this.renamingNow.has(id))
+      throw new FileOpError('This image is still being renamed. Try again in a moment.')
+    this.renamingNow.add(id)
+    try {
+      return await this.renameOne(id, newName)
+    } finally {
+      this.renamingNow.delete(id)
+    }
+  }
+
+  private async renameOne(id: string, newName: string): Promise<RenameResult> {
     const { db } = this.d
     const a = db.assets.get(id)
     if (!a) throw new FileOpError('That image isn’t there any more.')
@@ -116,32 +164,19 @@ export class FileOps {
       throw new FileOpError('This image is still being renamed. Try again in a moment.')
     const name = newName.replace(/\s+/g, ' ').trim().slice(0, 120)
     if (!name) throw new FileOpError('A name can’t be empty.')
-    const root = a.pending ? null : this.libraryRootOf(a)
-    if (!root) {
-      // Uploads, images waiting for the library, files outside a library: the app's name only.
-      db.assets.put({ ...a, name })
-      await db.assets.flush()
-      return {
-        asset: db.assets.get(id)!,
-        note: a.pending
-          ? 'Renamed in the app; the file gets this name when it moves into the library folder.'
-          : 'Renamed in the app (this file isn’t in your library folder, so its own name stays).'
-      }
-    }
-    await assertRealInside(a.path, [root])
-    if (!(await exists(a.path)))
+    const effect = await this.effectOf(a)
+    if (effect === 'missing')
       throw new FileOpError(
         'The file isn’t where it was saved, so it can’t be renamed. Use Locate… first.'
       )
-    const key = a.path.toLowerCase()
-    if ((this.d.trashedPaths?.() ?? []).some((p) => p.toLowerCase() === key)) {
+    if (effect !== 'file') {
       db.assets.put({ ...a, name })
       await db.assets.flush()
-      return {
-        asset: db.assets.get(id)!,
-        note: 'Renamed in the app. The file keeps its name: an image in the Trash uses it too.'
-      }
+      return { asset: db.assets.get(id)!, note: RENAME_NOTE[effect] }
     }
+    // 'file': it's in this library folder (checked through links), and there.
+    const root = this.libraryRootOf(a)!
+    const key = a.path.toLowerCase()
     // Other images of the same file follow it to its new name.
     const sharers = (to: string): Asset[] =>
       db.assets

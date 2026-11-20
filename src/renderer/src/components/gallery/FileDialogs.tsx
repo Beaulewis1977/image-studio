@@ -1,18 +1,20 @@
-// The gallery's file dialogs (Phase 4): Locate… for a missing image, and
-// Import from library folder. Both say what will happen before anything does:
+// The gallery's file dialogs (Phase 4): Locate… for a missing image, Import
+// from library folder, and Rename (from a chat's image card). Both say what will happen before anything does:
 // Locate… shows what the chosen file is next to what was recorded (and that a
 // file outside the library is copied in, yours only read); Import lists the
 // files it found and adds only the ones you leave ticked, where they are.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { FolderInput, Loader2, TriangleAlert } from 'lucide-react'
-import type { ImportScan, LocateCheck, LocateResult } from '@shared/gallery'
+import { FolderInput, Loader2, Pencil, TriangleAlert } from 'lucide-react'
+import type { ImportScan, LocateCheck, LocateResult, RenameEffect } from '@shared/gallery'
 import { formatBytes, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
+import { renameImage, useGallery } from '@/lib/gallery'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 
 /** Locate… : pick a file (the native dialog), see what it is, then use it. */
 export function LocateDialog({
@@ -282,6 +284,142 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             data-import-run
           >
             Add {plural(chosen.size, 'image')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * What a rename will do, said before you rename (from the main process's own
+ * checks). `unknown`: the check itself failed (e.g. the drive isn't there).
+ */
+type Shown = RenameEffect | 'unknown'
+const EFFECT_TEXT: Record<Exclude<Shown, 'unknown'>, string> = {
+  file: 'Its file in your library folder gets the new name too. Another file is never replaced: a taken name gets a number.',
+  pending:
+    'Only the name in the app changes for now. When the image moves into your library folder, its file is named by your file name pattern (with this name only if the pattern uses {title}).',
+  outside:
+    'Only the name in the app changes: this file isn’t in your library folder, so its own name stays.',
+  trash:
+    'Only the name in the app changes: an image in the Trash uses the same file, so the file keeps its name.',
+  missing:
+    'Its file isn’t where it was saved, so it can’t be renamed. Find it with Locate… in the gallery first.'
+}
+
+/**
+ * Rename an image from a chat's image card: the gallery's rename (the file in
+ * the library folder gets the new name too, never over another file). What it
+ * will do is said first (some images change only their name in the app). While
+ * it works the dialog can't be closed (a rename can't be taken back halfway);
+ * if it can't (e.g. the file is open in another app), the message says why and
+ * the dialog stays open with your name in it, to try again.
+ */
+export function RenameImageDialog({
+  id,
+  name,
+  onClose
+}: {
+  id: string
+  name: string
+  /** `renamed`: the name changed (the card re-reads the image). */
+  onClose: (renamed: boolean) => void
+}) {
+  const [draft, setDraft] = useState(name)
+  const [effect, setEffect] = useState<Shown | null>(null)
+  const [checkError, setCheckError] = useState('')
+  const [mine, setMine] = useState(false)
+  /** Taken before the first await: Enter pressed again can't start a second rename. */
+  const inFlight = useRef(false)
+  /** This image's rename running now (this dialog's, or one started in the gallery). */
+  const saving = useGallery((s) => s.savingNames[id])
+  const busy = mine || saving !== undefined
+  useEffect(() => {
+    let live = true
+    api.renameEffect(id).then(
+      (e) => live && setEffect(e),
+      (e: unknown) => {
+        if (!live) return
+        setCheckError(errorMessage(e))
+        setEffect('unknown')
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [id])
+
+  const save = async (): Promise<void> => {
+    if (inFlight.current || id in useGallery.getState().savingNames) return
+    if (!effect || effect === 'missing') return
+    const to = draft.trim()
+    if (!to || to === name) return onClose(false)
+    inFlight.current = true
+    setMine(true)
+    const ok = await renameImage(id, to)
+    inFlight.current = false
+    setMine(false)
+    if (ok) onClose(true)
+  }
+  const close = (): void => {
+    if (!inFlight.current) onClose(false)
+  }
+  const block = (e: Event): void => {
+    if (inFlight.current) e.preventDefault()
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && close()}>
+      <DialogContent
+        className="max-w-md"
+        hideClose={mine}
+        onEscapeKeyDown={block}
+        onInteractOutside={block}
+        data-rename-image-dialog
+        data-effect={effect ?? undefined}
+        aria-busy={busy || undefined}
+      >
+        <DialogHeader
+          icon={<Pencil className="size-4" />}
+          title="Rename image"
+          description={
+            !effect
+              ? 'Checking its file…'
+              : effect === 'unknown'
+                ? `Couldn’t check what renaming will do (${checkError}). If you rename it, the app checks again and says whether its file got the new name.`
+                : EFFECT_TEXT[effect]
+          }
+        />
+        <form
+          className="mx-5 my-3"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void save()
+          }}
+        >
+          <Input
+            autoFocus
+            value={saving ?? draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onFocus={(e) => e.currentTarget.select()}
+            readOnly={busy}
+            aria-label="Image name"
+            maxLength={200}
+            data-rename-input
+          />
+        </form>
+        <DialogFooter>
+          <Button variant="ghost" onClick={close} disabled={mine}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || !draft.trim() || !effect || effect === 'missing'}
+            onClick={() => void save()}
+            data-rename-save
+          >
+            {busy && <Loader2 className="animate-spin" />}
+            {busy ? 'Renaming…' : 'Rename'}
           </Button>
         </DialogFooter>
       </DialogContent>

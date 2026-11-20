@@ -55,7 +55,9 @@ export function DetailPanel({
   const [d, setD] = useState<ImageDetail | null>(null)
   const renaming = useGallery((s) => s.renamingId === id)
   const startRename = (): void => useGallery.getState().set({ renamingId: id })
+  /** Ends this image's editing (not another image's, opened since). */
   const stopRename = (): void => {
+    if (useGallery.getState().renamingId !== id) return
     useGallery.getState().set({ renamingId: null })
     document.querySelector<HTMLElement>('[data-gallery-grid]')?.focus()
   }
@@ -112,8 +114,9 @@ export function DetailPanel({
       <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
         {renaming ? (
           <NameEditor
+            id={a.id}
             initial={a.name}
-            onSave={(name) => void renameImage(a.id, name).then((ok) => ok && stopRename())}
+            onSave={(name) => renameImage(a.id, name).then((ok) => ok && stopRename())}
             onCancel={stopRename}
           />
         ) : (
@@ -428,34 +431,48 @@ async function startChatWith(id: string): Promise<void> {
   }
 }
 
-/** The panel header's name field (Enter saves, Escape cancels). */
+/**
+ * The panel header's name field (Enter saves, Escape cancels). While this
+ * image's rename runs it's read-only and shows the name being saved (Enter
+ * and Escape do nothing), even if the panel was closed and opened again in
+ * the meantime: a name is never typed only to be dropped, and a rename is
+ * never left half-cancelled.
+ */
 function NameEditor({
+  id,
   initial,
   onSave,
   onCancel
 }: {
+  id: string
   initial: string
-  onSave: (name: string) => void
+  onSave: (name: string) => Promise<unknown>
   onCancel: () => void
 }) {
-  const [draft, setDraft] = useState(initial)
+  const saving = useGallery((s) => s.savingNames[id])
+  const [draft, setDraft] = useState(() => useGallery.getState().savingNames[id] ?? initial)
+  const busy = saving !== undefined
   return (
     <form
       className="min-w-0 flex-1"
       onSubmit={(e) => {
         e.preventDefault()
-        onSave(draft)
+        // The store's check is synchronous: a second Enter starts nothing.
+        if (id in useGallery.getState().savingNames) return
+        void onSave(draft)
       }}
     >
       <Input
         autoFocus
-        value={draft}
+        value={saving ?? draft}
+        readOnly={busy}
+        aria-busy={busy || undefined}
         onChange={(e) => setDraft(e.target.value)}
         onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
-            onCancel()
+            if (!(id in useGallery.getState().savingNames)) onCancel()
           }
         }}
         aria-label="Image name"

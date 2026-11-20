@@ -1,15 +1,20 @@
 // The sidebar: New chat, Gallery and Trash, then Projects (expandable) with
 // their chats, Pinned and Recent chats, and Archived; Settings at the bottom.
+// Each chat and project has a ⋯ button (on hover or focus) and a right-click
+// menu: Rename (inline, here in the sidebar; F2 too), Pin, Archive, and for
+// chats Duplicate and Move to Trash.
 // Item and Section adapted from Claude Session Dashboard (MIT, Copyright (c)
 // 2026 Beau Lewis).
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { create } from 'zustand'
 import {
   Archive,
   ChevronRight,
   Images,
   Loader2,
   MessageSquare,
+  MoreHorizontal,
   Pin,
   Settings,
   SquarePen,
@@ -19,8 +24,10 @@ import {
 import type { SessionActivity } from '@shared/chat'
 import type { Project, Session } from '@shared/entities'
 import { useChats } from '@/lib/chat'
+import { projectActions, renameProject, renameSession, sessionActions } from '@/lib/row-actions'
 import { openProject, openSession, useApp } from '@/lib/store'
 import { cn, MOD } from '@/lib/utils'
+import { ContextActions, DropdownActions, type MenuAction } from './ActionMenu'
 import { ProjectDot } from './brand'
 import { Tooltip } from './ui/tooltip'
 
@@ -32,7 +39,8 @@ function Item({
   onClick,
   title,
   indent,
-  trailing
+  trailing,
+  onKeyDown
 }: {
   active?: boolean
   icon?: ReactNode
@@ -42,13 +50,16 @@ function Item({
   title?: string
   indent?: boolean
   trailing?: ReactNode
+  onKeyDown?: (e: KeyboardEvent<HTMLButtonElement>) => void
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      onKeyDown={onKeyDown}
       title={title}
       aria-current={active ? 'page' : undefined}
+      data-row-main
       className={cn(
         'group flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none',
         indent && 'pl-7',
@@ -62,11 +73,16 @@ function Item({
           {icon}
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {trailing}
-      {count !== undefined && count > 0 && (
-        <span className="shrink-0 text-2xs text-subtle-foreground tabular-nums">{count}</span>
-      )}
+      {/* In a row with a ⋯ button, the button takes the end of the row on hover or focus. */}
+      <span className="min-w-0 flex-1 truncate group-focus-within/row:pr-4 group-hover/row:pr-4 group-data-[menu-open]/row:pr-4">
+        {label}
+      </span>
+      <span className="flex shrink-0 items-center gap-2 group-focus-within/row:opacity-0 group-hover/row:opacity-0 group-data-[menu-open]/row:opacity-0">
+        {trailing}
+        {count !== undefined && count > 0 && (
+          <span className="text-2xs text-subtle-foreground tabular-nums">{count}</span>
+        )}
+      </span>
     </button>
   )
 }
@@ -118,35 +134,230 @@ function Section({
   )
 }
 
+/** The sidebar row being renamed (one at a time; a pinned chat in a project shows twice). */
+const useRenaming = create<{ key: string | null }>(() => ({ key: null }))
+
+const focusRow = (key: string): void => {
+  requestAnimationFrame(() =>
+    document
+      .querySelector<HTMLElement>(`[data-sidebar-row="${CSS.escape(key)}"] [data-row-main]`)
+      ?.focus()
+  )
+}
+
+/** The name field that takes a row's place while you rename it. */
+function RenameField({
+  initial,
+  label,
+  indent,
+  onDone
+}: {
+  initial: string
+  label: string
+  indent?: boolean
+  /** `to` null: cancelled. `byKey`: Enter or Escape (the focus goes back to the row). */
+  onDone: (to: string | null, byKey: boolean) => void
+}) {
+  const [text, setText] = useState(initial)
+  const ref = useRef<HTMLInputElement>(null)
+  const done = useRef(false)
+  useEffect(() => {
+    ref.current?.focus()
+    ref.current?.select()
+  }, [])
+  const finish = (save: boolean, byKey: boolean): void => {
+    if (done.current) return
+    done.current = true
+    onDone(save ? text : null, byKey)
+  }
+  return (
+    <div className={cn('flex h-7 items-center', indent && 'pl-5')}>
+      <input
+        ref={ref}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => finish(true, false)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            finish(true, true)
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            finish(false, true)
+          }
+        }}
+        aria-label={label}
+        maxLength={120}
+        className="h-7 w-full min-w-0 rounded-md border border-border bg-background px-2 text-[13px] outline-none focus:ring-2 focus:ring-ring/50"
+        data-sidebar-rename
+      />
+    </div>
+  )
+}
+
+/**
+ * A chat or project in the sidebar, with its menus: a ⋯ button (on hover or
+ * focus) and the right-click menu. F2 on it, or Rename in a menu, turns its
+ * name into a field (Enter saves, Escape cancels).
+ */
+function MenuRow({
+  rowKey,
+  name,
+  kind,
+  indent,
+  actions,
+  onRename,
+  children
+}: {
+  /** Unique in the sidebar: the list it's in, and its id. */
+  rowKey: string
+  name: string
+  kind: 'chat' | 'project'
+  indent?: boolean
+  actions: (startRename: () => void) => MenuAction[]
+  onRename: (to: string) => void
+  /** The row's button (an Item), given the F2 handler. */
+  children: (onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => void) => ReactNode
+}) {
+  const renaming = useRenaming((s) => s.key === rowKey)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const start = (): void => useRenaming.setState({ key: rowKey })
+  const list = actions(start)
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
+    if (e.key === 'F2' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault()
+      start()
+    }
+  }
+  return (
+    <ContextActions actions={list} disabled={renaming} data-row-context={rowKey}>
+      <div
+        className="group/row relative"
+        data-sidebar-row={rowKey}
+        data-menu-open={menuOpen || undefined}
+      >
+        {renaming ? (
+          <RenameField
+            initial={name}
+            label={kind === 'chat' ? 'Chat name' : 'Project name'}
+            indent={indent}
+            onDone={(to, byKey) => {
+              useRenaming.setState({ key: null })
+              if (to !== null) onRename(to)
+              if (byKey) focusRow(rowKey)
+            }}
+          />
+        ) : (
+          children(onKeyDown)
+        )}
+        <DropdownActions
+          actions={list}
+          onOpenChange={setMenuOpen}
+          data-row-menu-content={rowKey}
+          trigger={
+            <button
+              type="button"
+              aria-label={`Actions for ${name}`}
+              className={cn(
+                'absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 hover:bg-selected hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none data-[state=open]:opacity-100',
+                renaming && 'hidden'
+              )}
+              data-row-menu
+            >
+              <MoreHorizontal className="size-3.5" />
+            </button>
+          }
+        />
+      </div>
+    </ContextActions>
+  )
+}
+
+function SessionRow({
+  session,
+  list,
+  icon,
+  indent
+}: {
+  session: Session
+  /** Which list it's in (a pinned chat in a project shows twice). */
+  list: string
+  icon?: ReactNode
+  indent?: boolean
+}) {
+  const view = useApp((s) => s.view)
+  const sessionId = useApp((s) => s.sessionId)
+  return (
+    <MenuRow
+      rowKey={`${list}:${session.id}`}
+      name={session.title}
+      kind="chat"
+      indent={indent}
+      actions={(start) => sessionActions(session, start)}
+      onRename={(to) => renameSession(session.id, session.title, to)}
+    >
+      {(onKeyDown) => (
+        <Item
+          active={view === 'session' && sessionId === session.id}
+          onClick={() => openSession(session.id)}
+          onKeyDown={onKeyDown}
+          icon={icon}
+          label={session.title}
+          indent={indent}
+          trailing={<ActivityDot id={session.id} />}
+        />
+      )}
+    </MenuRow>
+  )
+}
+
 function ProjectRow({ project, sessions }: { project: Project; sessions: Session[] }) {
   const view = useApp((s) => s.view)
   const projectId = useApp((s) => s.projectId)
-  const sessionId = useApp((s) => s.sessionId)
   const [open, setOpen] = useState(false)
   const active = view === 'project' && projectId === project.id
+  const rowKey = `project:${project.id}`
+  const renaming = useRenaming((s) => s.key === rowKey)
   return (
     <div>
-      <div className="group relative flex items-center">
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-label={`${open ? 'Collapse' : 'Expand'} ${project.name}`}
-          aria-expanded={open}
-          className="absolute left-1 z-10 flex size-5 items-center justify-center rounded text-subtle-foreground hover:bg-hover hover:text-foreground"
-        >
-          <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
-        </button>
-        <Item
-          active={active}
-          onClick={() => openProject(project.id)}
-          icon={<ProjectDot color={project.color} />}
-          label={project.name}
-          count={sessions.length}
+      <div className="relative">
+        {!renaming && (
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-label={`${open ? 'Collapse' : 'Expand'} ${project.name}`}
+            aria-expanded={open}
+            className="absolute top-1 left-1 z-10 flex size-5 items-center justify-center rounded text-subtle-foreground hover:bg-hover hover:text-foreground"
+          >
+            <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
+          </button>
+        )}
+        <MenuRow
+          rowKey={rowKey}
+          name={project.name}
+          kind="project"
           indent
-          trailing={
-            project.pinned ? <Pin className="size-3 shrink-0 text-subtle-foreground" /> : undefined
-          }
-        />
+          actions={(start) => projectActions(project, start)}
+          onRename={(to) => renameProject(project.id, project.name, to)}
+        >
+          {(onKeyDown) => (
+            <Item
+              active={active}
+              onClick={() => openProject(project.id)}
+              onKeyDown={onKeyDown}
+              icon={<ProjectDot color={project.color} />}
+              label={project.name}
+              count={sessions.length}
+              indent
+              trailing={
+                project.pinned ? (
+                  <Pin className="size-3 shrink-0 text-subtle-foreground" />
+                ) : undefined
+              }
+            />
+          )}
+        </MenuRow>
       </div>
       {open && (
         <div className="space-y-px" data-project-sessions={project.id}>
@@ -154,14 +365,7 @@ function ProjectRow({ project, sessions }: { project: Project; sessions: Session
             <div className="py-1 pl-7 text-2xs text-subtle-foreground">No chats yet</div>
           )}
           {sessions.map((s) => (
-            <Item
-              key={s.id}
-              active={view === 'session' && sessionId === s.id}
-              onClick={() => openSession(s.id)}
-              label={s.title}
-              indent
-              trailing={<ActivityDot id={s.id} />}
-            />
+            <SessionRow key={s.id} session={s} list={`in-${project.id}`} indent />
           ))}
         </div>
       )}
@@ -205,7 +409,6 @@ function ActivityDot({ id }: { id: string }) {
 
 export function Sidebar() {
   const view = useApp((s) => s.view)
-  const sessionId = useApp((s) => s.sessionId)
   const set = useApp((s) => s.set)
   const projects = useApp((s) => s.projects)
   const sessions = useApp((s) => s.sessions)
@@ -232,6 +435,7 @@ export function Sidebar() {
         .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || a.order - b.order),
     [projects]
   )
+  const archivedCount = archived.length + projects.filter((p) => p.archived).length
   const needsKey = keys !== null && !keys.api
 
   return (
@@ -270,14 +474,7 @@ export function Sidebar() {
         {pinned.length > 0 && (
           <Section title="Pinned" storageKey="pinned">
             {pinned.map((s) => (
-              <Item
-                key={s.id}
-                active={view === 'session' && sessionId === s.id}
-                onClick={() => openSession(s.id)}
-                icon={<Pin />}
-                label={s.title}
-                trailing={<ActivityDot id={s.id} />}
-              />
+              <SessionRow key={s.id} session={s} list="pinned" icon={<Pin />} />
             ))}
           </Section>
         )}
@@ -289,14 +486,7 @@ export function Sidebar() {
             </div>
           )}
           {recent.map((s) => (
-            <Item
-              key={s.id}
-              active={view === 'session' && sessionId === s.id}
-              onClick={() => openSession(s.id)}
-              icon={<MessageSquare />}
-              label={s.title}
-              trailing={<ActivityDot id={s.id} />}
-            />
+            <SessionRow key={s.id} session={s} list="recent" icon={<MessageSquare />} />
           ))}
         </Section>
       </div>
@@ -306,7 +496,7 @@ export function Sidebar() {
           active={view === 'archived'}
           icon={<Archive />}
           label="Archived"
-          count={archived.length}
+          count={archivedCount}
           onClick={() => set({ view: 'archived' })}
         />
         <Item

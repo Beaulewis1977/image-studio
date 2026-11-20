@@ -190,6 +190,9 @@ export function registerGalleryIpc(d: GalleryIpcDeps): void {
     for (const id of list) g.setFileState(id, 'ok')
     return items
   })
+  handle('gallery:renameEffect', (_e, id: unknown) =>
+    friendly(() => files.renameEffect(checkId(id, 'image')))
+  )
   handle('gallery:rename', (_e, id: unknown, name: unknown) =>
     friendly(() => files.rename(checkId(id, 'image'), text(name, 'name', 500)))
   )

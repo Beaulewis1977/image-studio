@@ -182,6 +182,15 @@ export function registerIpc(d: IpcDeps): void {
   })
 
   handle('db:projects', () => d.db.projects.list())
+  handle('projects:rename', (_e, id: unknown, name: unknown) =>
+    d.chat.renameProject(checkId(id, 'project'), str(name, 'name', 500))
+  )
+  handle('projects:pin', (_e, id: unknown, on: unknown) =>
+    d.chat.setProjectPinned(checkId(id, 'project'), on === true)
+  )
+  handle('projects:archive', (_e, id: unknown, on: unknown) =>
+    d.chat.setProjectArchived(checkId(id, 'project'), on === true)
+  )
   handle('db:sessions', () => d.db.sessions.list())
   handle('sessions:activity', () => d.chat.activities())
   handle('sessions:create', (_e, projectId: unknown) =>

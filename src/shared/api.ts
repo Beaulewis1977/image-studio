@@ -34,6 +34,7 @@ import type {
   ImportScan,
   LocateCheck,
   LocateResult,
+  RenameEffect,
   RenameResult
 } from './gallery'
 import type { CopyChange, ImageFacts, LineageTree } from './edits'
@@ -134,6 +135,9 @@ export interface StudioApi {
   setFavorite(ref: ModelRef, on: boolean): Promise<AppSettings>
 
   listProjects(): Promise<Project[]>
+  renameProject(id: string, name: string): Promise<Project>
+  pinProject(id: string, pinned: boolean): Promise<Project>
+  archiveProject(id: string, archived: boolean): Promise<Project>
   listSessions(): Promise<Session[]>
   /** Which sessions are working, waiting for you, or just finished. */
   sessionActivity(): Promise<Record<string, SessionActivity>>
@@ -242,6 +246,8 @@ export interface StudioApi {
   trashCollection(id: string): Promise<TrashItem>
   /** Put one image back from the Trash (from inside a bulk item too). */
   restoreImage(id: string): Promise<{ restored: number; renamed: string[]; unavailable: string[] }>
+  /** What renaming this image would do (its file too, or only its name in the app, and why). */
+  renameEffect(id: string): Promise<RenameEffect>
   /** Rename an image, and its file (library folder only; never over another file). */
   renameImage(id: string, name: string): Promise<RenameResult>
   /** Choose a file for a missing image (a dialog). Nothing changes yet: resolves to what it is (null: cancelled). */
