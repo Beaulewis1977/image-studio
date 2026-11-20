@@ -1,0 +1,98 @@
+// The tool registry: every tool the chat model can be offered, by name. The
+// app's image tools are registered first (their order is the order they're
+// offered in); later, add-ons register theirs the same way.
+
+import { log } from '../core/logger'
+import type { ToolDef } from '../providers/types'
+import { approvalOf } from './approval'
+import type { Approval, ApprovalOverrides, ToolPlugin, TurnInfo } from './types'
+
+// A registry holds tools with different argument types.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AnyTool = ToolPlugin<any>
+
+export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/
+
+/**
+ * Why a JSON Schema isn't usable in strict mode, or null when it is: every
+ * object lists all its properties as required and allows no others (optional
+ * values are nullable instead), all the way down.
+ * https://developers.openai.com/api/docs/guides/function-calling (Strict mode)
+ */
+export function strictProblem(schema: unknown, at = 'parameters'): string | null {
+  if (!schema || typeof schema !== 'object') return `${at} isn’t a schema`
+  const s = schema as Record<string, unknown>
+  const types = Array.isArray(s.type) ? s.type : [s.type]
+  if (types.includes('object')) {
+    const props = (s.properties ?? {}) as Record<string, unknown>
+    if (s.additionalProperties !== false) return `${at} must set additionalProperties: false`
+    const req = Array.isArray(s.required) ? (s.required as unknown[]) : []
+    for (const k of Object.keys(props)) {
+      if (!req.includes(k)) return `${at}.${k} must be required (make it nullable instead)`
+      const p = strictProblem(props[k], `${at}.${k}`)
+      if (p) return p
+    }
+    for (const k of req)
+      if (!(String(k) in props)) return `${at} requires ${String(k)}, not defined`
+  }
+  if (types.includes('array') && s.items !== undefined) return strictProblem(s.items, `${at}[]`)
+  return null
+}
+
+export class ToolRegistry {
+  private readonly byName = new Map<string, AnyTool>()
+
+  constructor(
+    tools: AnyTool[] = [],
+    private readonly overrides: () => ApprovalOverrides = () => ({})
+  ) {
+    for (const t of tools) this.register(t)
+  }
+
+  /** Add a tool (a bad or taken name is refused). */
+  register(t: AnyTool): void {
+    if (!TOOL_NAME.test(t.name)) throw new Error(`Tool name “${t.name}” isn’t allowed`)
+    if (this.byName.has(t.name)) throw new Error(`There’s already a tool called ${t.name}`)
+    this.byName.set(t.name, t)
+  }
+
+  get(name: string): AnyTool | undefined {
+    return this.byName.get(name)
+  }
+
+  all(): AnyTool[] {
+    return [...this.byName.values()]
+  }
+
+  /**
+   * The tools this turn offers: the app's image tools when images are made
+   * with them (not with the provider's built-in tool), and every other tool
+   * when the chat model can call tools at all.
+   */
+  offered(turn: TurnInfo): AnyTool[] {
+    return this.all().filter((t) =>
+      t.imageTool
+        ? turn.imagePath === 'tools' && t.offered(turn)
+        : !!turn.chatInfo?.chat?.functionTools && t.offered(turn)
+    )
+  }
+
+  /** The offered tools' definitions. One whose schema strict mode can't use is left out (and logged). */
+  defs(turn: TurnInfo): ToolDef[] {
+    const out: ToolDef[] = []
+    for (const t of this.offered(turn)) {
+      const parameters = t.parameters(turn)
+      const p = strictProblem(parameters)
+      if (p) {
+        log.warn(`Tool ${t.name} left out: ${p}`)
+        continue
+      }
+      out.push({ name: t.name, description: t.description(turn), parameters })
+    }
+    return out
+  }
+
+  approvalOf(t: AnyTool): Approval {
+    return approvalOf(t, this.overrides())
+  }
+}

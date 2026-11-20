@@ -54,20 +54,16 @@ import {
   type ChatEvent,
   type ChatOutcome,
   type ChatRequest,
-  type ContextImage,
   type ContextItem,
   type ImageDims,
   type ImageOptions,
   type ImageOutcome,
-  type JobHandle,
   type Provider,
   type RequestSize,
-  type ResultRef,
-  type ToolCall,
-  type VideoOutcome
+  type ResultRef
 } from '../providers/types'
 import type { Database } from '../services/db'
-import { buildContext, contextSize, imageHandles, resolveImage, type ImageLoader } from './context'
+import { buildContext, contextSize, imageHandles, type ImageLoader } from './context'
 import type { ImageStore } from './image-store'
 import type { JobJournal, JobRecord } from './jobs'
 import { messagesPath, SessionLog } from './session-log'
@@ -78,7 +74,10 @@ import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import { holdKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
-import { CREATE_VIDEO, EDIT_IMAGE, parseArgs, toolDefs, toolGuidance } from './tools'
+import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
+import { ToolRegistry, type AnyTool } from '../tools/registry'
+import type { ApprovalOverrides, TurnInfo } from '../tools/types'
+import { ToolRunner } from './tool-runner'
 
 const MAX_TOOL_ROUNDS = 6
 
@@ -108,6 +107,10 @@ export interface ChatServiceDeps {
   /** Copies without location (Regenerate and card actions make one when needed). */
   uploads?: UploadStore
   now?: () => number
+  /** Tools besides the app's image tools (tests: a fake tool; add-ons later). */
+  tools?: AnyTool[]
+  /** Approval settings over the tools' own defaults (in code for now; Settings with Add-ons A). */
+  approvals?: () => ApprovalOverrides
 }
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
@@ -129,6 +132,10 @@ export class ChatService {
   private readonly loader: ImageLoader
   /** Where money is held, charged and released (paid-work.ts). */
   private readonly paid: PaidWork
+  /** Every tool the chat model can be offered (the image tools first). */
+  private readonly tools: ToolRegistry
+  /** Runs every tool call (the gate, approval, the journal, never twice). */
+  private readonly runner: ToolRunner
 
   constructor(private readonly d: ChatServiceDeps) {
     // A job's hold goes when it's settled or ends (its cost is known, or it's over).
@@ -142,6 +149,45 @@ export class ChatService {
       patch: (sid, rt, id, fn, sync) => this.patch(sid, rt, id, fn, sync),
       saveSession: (s) => this.saveSession(s),
       now: () => this.now()
+    })
+    this.tools = new ToolRegistry(
+      [
+        ...imageTools({
+          registry: d.registry,
+          db: d.db,
+          images: d.images,
+          loader: this.loader,
+          inputMemory: d.inputMemory,
+          verifiedSend: (a) => this.verifiedSend(a),
+          imageOptions: (send, info, forEdit) => this.imageOptions(send, info, forEdit),
+          imageEstimate: (ref, o, chars, inputs) => this.imageEstimate(ref, o, chars, inputs),
+          videoEstimate: (ref) => this.videoEstimate(ref),
+          imageBound: (ref, o, bytes, inputs, est) => this.imageBound(ref, o, bytes, inputs, est),
+          dims: (id) => this.dims(id),
+          messagesOf: (sid) => this.rts.get(sid)?.log.list() ?? [],
+          saveResults: (sid, asstId, callId, results, meta) =>
+            this.saveResults(sid, this.rts.get(sid)!, asstId, callId, results, meta)
+        }),
+        ...(d.tools ?? [])
+      ],
+      d.approvals
+    )
+    this.runner = new ToolRunner({
+      tools: this.tools,
+      registry: d.registry,
+      jobs: d.jobs,
+      spend: d.spend,
+      paid: this.paid,
+      settings: () => d.settings(),
+      capOn: () => this.capOn(),
+      addItem: (sid, rt, id, item) => this.addItem(sid, rt, id, item),
+      patchItem: (sid, rt, id, key, fn, sync) => this.patchItem(sid, rt, id, key, fn, sync),
+      setActivity: (sid, a) => this.setActivity(sid, a),
+      waitFor: (rt, key, signal) => this.waitFor(rt, key, signal),
+      keepUnsaved: (sid, rt, asstId, job, failed) => this.keepUnsaved(sid, rt, asstId, job, failed),
+      partial: (p) => {
+        for (const l of this.partialListeners) l(p)
+      }
     })
   }
 
@@ -1667,15 +1713,15 @@ export class ChatService {
       send.reasoningEffort !== 'default'
         ? coerceEffort(send.reasoningEffort, chatInfo?.chat).value
         : 'default'
-    const tools =
-      mode === 'tools'
-        ? toolDefs(
-            imageInfo,
-            videoInfo?.video && this.d.registry.get(send.videoModel!.provider)?.video
-              ? videoInfo
-              : undefined
-          )
-        : []
+    const turn: TurnInfo = {
+      send,
+      chatInfo,
+      imageInfo,
+      videoInfo,
+      imagePath: mode,
+      capTool
+    }
+    const tools = this.tools.defs(turn)
     const handles = imageHandles(rt.log.list(), user.id)
     const forcedHandle = forced ? (handles.get(forced.assetId) ?? 'img') : undefined
     const instructions = [
@@ -1821,19 +1867,7 @@ export class ChatService {
       const text = ctx.roundText()
       const results: ContextItem[] = []
       for (const call of outcome.toolCalls) {
-        const r = await this.runTool(
-          sid,
-          rt,
-          asstId,
-          live,
-          call,
-          send,
-          imageInfo,
-          videoInfo,
-          !!chatInfo?.chat?.imageInput,
-          capTool,
-          user
-        )
+        const r = await this.runner.run(sid, rt, asstId, live, call, turn, user)
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
       }
@@ -1909,370 +1943,6 @@ export class ChatService {
       rt.waiters.set(key, done)
       signal.addEventListener('abort', () => done(false), { once: true })
     })
-  }
-
-  private async runTool(
-    sid: string,
-    rt: Runtime,
-    asstId: string,
-    live: Live,
-    call: ToolCall,
-    send: SendOptions,
-    imageInfo: ModelInfo | undefined,
-    videoInfo: ModelInfo | undefined,
-    chatSeesImages: boolean,
-    capTool = false,
-    user?: Message
-  ): Promise<{ item: ContextItem; cost: Cost }> {
-    const video = call.name === CREATE_VIDEO
-    const ref = video ? send.videoModel : send.imageModel
-    const info = video ? videoInfo : imageInfo
-    const provider = ref ? this.d.registry.get(ref.provider) : undefined
-    const at = rt.log.get(asstId)?.text.length ?? 0
-    const answer = (output: string, images: ContextImage[] = []): ContextItem => ({
-      key: `${asstId}:${call.id}`,
-      role: 'tool',
-      callId: call.id,
-      name: call.name,
-      output,
-      images
-    })
-    // A call that already ran (in a reply picked up after a restart) never runs again.
-    if (this.d.jobs.forMessage(asstId).some((j) => j.key === call.id))
-      return {
-        item: answer('Already done earlier in this reply (not run again).'),
-        cost: ZERO_COST
-      }
-    const tool: ReplyTool = {
-      type: 'tool',
-      key: call.id,
-      at,
-      name: call.name,
-      status: 'running',
-      ...(ref ? { model: ref } : {})
-    }
-    const parsed = parseArgs(call.name, call.args, info?.image)
-    if ('error' in parsed) {
-      this.addItem(sid, rt, asstId, { ...tool, status: 'failed', note: parsed.error })
-      return { item: answer(`Error: ${parsed.error}`), cost: ZERO_COST }
-    }
-    tool.prompt = parsed.prompt
-    if (!ref || !provider || (!video && !provider.image) || (video && !provider.video) || !info) {
-      const note = video
-        ? 'No video model is chosen (or it can’t make videos).'
-        : 'The chosen image model isn’t available.'
-      this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-      return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
-    }
-    // The images to edit or animate, by handle: from this turn and the
-    // messages sent before it only (a message queued meanwhile, with another
-    // copy of the same photo, never changes what this call sends).
-    const all = rt.log.list()
-    const upTo = all.findIndex((m) => m.id === asstId)
-    const turnUser = user?.id ?? rt.log.get(asstId)?.replyTo
-    const messages = (upTo >= 0 ? all.slice(0, upTo + 1) : all).filter(
-      (m) => m.id === turnUser || (m.status !== 'queued' && m.status !== 'waiting')
-    )
-    const inputs: ContextImage[] = []
-    for (const id of parsed.imageIds) {
-      const r = resolveImage(messages, id, turnUser)
-      if (!r) {
-        const note = `There’s no image called ${id}.`
-        this.addItem(sid, rt, asstId, { ...tool, status: 'failed', note })
-        return { item: answer(`Error: ${note} Use the img_N names.`), cost: ZERO_COST }
-      }
-      // An image you attached goes as the file you attached it as (a copy
-      // without location…), checked again when it's meant to have none.
-      let sendId: string
-      try {
-        sendId = await this.verifiedSend({
-          assetId: r.assetId,
-          sendAssetId: sendIdIn(messages, r.assetId, (x) => this.d.db.assets.get(x))
-        })
-      } catch (e) {
-        const note = (e as Error).message
-        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-        return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
-      }
-      inputs.push({
-        assetId: r.assetId,
-        handle: r.handle,
-        sendId,
-        mime: this.d.db.assets.get(sendId)?.mime ?? 'image/png',
-        load: async () => {
-          const b = await this.d.images.bytesOf(sendId)
-          if (!b) throw new Error(`Image ${r.handle} isn’t available any more.`)
-          return b.bytes
-        }
-      })
-    }
-    // Your mask or markup goes with the image you painted it on, put first.
-    const forced = call.name === EDIT_IMAGE ? layered(user) : undefined
-    let layer: ContextImage | undefined
-    let layerKind: 'mask' | 'markup' | undefined
-    if (forced && info?.image && (forced.maskId ? info.image.mask : info.image.markup)) {
-      const at = inputs.findIndex((i) => i.assetId === forced.assetId)
-      const target = at >= 0 ? inputs.splice(at, 1)[0] : undefined
-      const ri = requestInputs(
-        [forced],
-        (id) => this.d.db.assets.get(id),
-        this.loader,
-        imageHandles(messages)
-      )
-      inputs.unshift(target ? { ...ri.inputs[0], handle: target.handle } : ri.inputs[0])
-      layer = ri.mask ?? ri.markup
-      layerKind = ri.mask ? 'mask' : 'markup'
-    }
-    tool.inputs = inputs.map((i) => i.assetId)
-    // What the image model takes as inputs (checked here: Chat mode plans
-    // attachments for the chat model, which may take more).
-    const limits = info?.image?.inputs
-    if (limits && !video) {
-      for (const i of inputs) {
-        // The file that goes, as resolved once above (validated, priced and sent the same).
-        const a = this.d.db.assets.get(i.sendId ?? i.assetId)
-        const mime = a?.facts?.mime ?? a?.mime ?? ''
-        const bytes = a?.facts?.bytes ?? a?.bytes ?? 0
-        const why = !limits.types.includes(mime)
-          ? `${info!.label} can’t take ${i.handle} as it is (its type)`
-          : bytes > limits.maxBytes
-            ? `${i.handle} is too large for ${info!.label}`
-            : null
-        if (why) {
-          const note = `${why}. Attach it in Direct mode to send a PNG or smaller copy (you OK it there).`
-          this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-          return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
-        }
-      }
-    }
-    if (call.name === EDIT_IMAGE) {
-      const caps = info.image
-      if (!caps?.edit || caps.maxInputImages < 1) {
-        const note = `${info.label} can’t edit images. Pick an image model that can edit to change an earlier image.`
-        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-        return {
-          item: answer(
-            `Not done: ${note} Tell the user; you may offer to make a new image from a full prompt instead.`
-          ),
-          cost: ZERO_COST
-        }
-      }
-      // More images than the model takes: refused (never cut silently and charged).
-      if (inputs.length > caps.maxInputImages) {
-        const note = `${info.label} takes at most ${caps.maxInputImages} image${caps.maxInputImages === 1 ? '' : 's'} per edit (${inputs.length} were given). Nothing was sent.`
-        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-        return {
-          item: answer(`Not done: ${note} Ask the user which images to keep, then call it again.`),
-          cost: ZERO_COST
-        }
-      }
-    }
-    const opts = video ? undefined : this.imageOptions(send, info, call.name === EDIT_IMAGE)
-    if (opts && parsed.count) opts.count = Math.min(parsed.count, info.image?.maxCount ?? 1)
-    const inDims = [
-      ...inputs.map((i) => this.dims(i.sendId ?? i.assetId)),
-      ...(layer ? [this.dims(layer.assetId)] : [])
-    ]
-    const estimate = video
-      ? this.videoEstimate(ref)
-      : this.imageEstimate(ref, opts!, parsed.prompt.length, inDims)
-    tool.estimate = estimate
-    const need = gate({
-      estimate,
-      spending: this.d.settings().spending,
-      today: this.d.spend.today(),
-      video
-    })
-    if (need) {
-      if (need.blocked) {
-        this.addItem(sid, rt, asstId, {
-          ...tool,
-          status: 'refused',
-          confirm: need,
-          note: need.message
-        })
-        return {
-          item: answer(
-            'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
-          ),
-          cost: ZERO_COST
-        }
-      }
-      this.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm: need })
-      this.setActivity(sid, 'waiting')
-      const ok = await this.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal)
-      this.setActivity(sid, 'busy')
-      if (!ok) {
-        this.patchItem(sid, rt, asstId, call.id, (i) => ({
-          ...(i as ReplyTool),
-          status: live.abort.signal.aborted ? 'cancelled' : 'refused',
-          confirm: undefined,
-          note: 'Not sent (you declined).'
-        }))
-        if (live.abort.signal.aborted)
-          throw new ProviderError(appError('cancelled', 'Stopped', 'The reply was stopped.'), 'no')
-        return {
-          item: answer('Not done: the user declined because of the cost. Nothing was made.'),
-          cost: ZERO_COST
-        }
-      }
-      this.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'running',
-        confirm: undefined
-      }))
-    } else this.addItem(sid, rt, asstId, tool)
-    const reserveKey = `${asstId}:${call.id}`
-    // The daily cap, right before it's sent (an OK given earlier never gets past it),
-    // against its upper bound when the cap is on.
-    const toolCost =
-      this.capOn() && !video
-        ? this.imageBound(ref, opts!, Buffer.byteLength(parsed.prompt), inDims, estimate)
-        : estimate
-    const capNow = this.paid.claim(reserveKey, toolCost)
-    if (capNow) {
-      this.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'refused',
-        confirm: capNow,
-        note: capNow.message
-      }))
-      return {
-        item: answer(
-          'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
-        ),
-        cost: ZERO_COST
-      }
-    }
-    let toolJob: string | undefined
-    try {
-      const toolLineage: Lineage | undefined =
-        call.name === EDIT_IMAGE && inputs.length
-          ? {
-              kind: layerKind ?? 'edit',
-              parentId: inputs[0].assetId,
-              inputIds: inputs.map((i) => i.assetId),
-              // The files that really went, in order (copies without location…).
-              sentIds: inputs.map((i) => i.sendId ?? i.assetId),
-              ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
-              ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
-            }
-          : undefined
-      const job = await this.d.jobs.begin({
-        sessionId: sid,
-        messageId: asstId,
-        key: call.id,
-        op: video ? 'video' : 'image',
-        provider: provider.info.id,
-        model: ref.model,
-        prompt: parsed.prompt,
-        ...(toolLineage ? { lineage: toolLineage } : {}),
-        ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
-      })
-      toolJob = job.id
-      const ctx = {
-        signal: live.abort.signal,
-        onJob: (h: JobHandle) => this.d.jobs.attach(job.id, h),
-        onProgress: (f: number | null) =>
-          this.patchItem(
-            sid,
-            rt,
-            asstId,
-            call.id,
-            (i) => ({ ...(i as ReplyTool), progress: f }),
-            false
-          ),
-        onPartial: (index: number, img: { mime: string; bytes: Uint8Array }) => {
-          for (const l of this.partialListeners)
-            l({
-              sessionId: sid,
-              messageId: asstId,
-              key: call.id,
-              index,
-              dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
-            })
-        }
-      }
-      let outcome: ImageOutcome | VideoOutcome
-      try {
-        outcome = video
-          ? await provider.video!.run(
-              { model: ref.model, prompt: parsed.prompt, options: { extras: {} }, inputs },
-              ctx
-            )
-          : await provider.image!.run(
-              {
-                model: ref.model,
-                prompt: parsed.prompt,
-                options: opts!,
-                inputs,
-                ...(layer && layerKind === 'mask' ? { mask: layer } : {}),
-                ...(layer && layerKind === 'markup' ? { markup: layer } : {})
-              },
-              ctx
-            )
-      } catch (err) {
-        await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
-        const info2 = err instanceof ProviderError ? err.info : toErrorInfo(err)
-        this.patchItem(sid, rt, asstId, call.id, (i) => ({
-          ...(i as ReplyTool),
-          status: live.abort.signal.aborted ? 'cancelled' : 'failed',
-          error: info2,
-          // Refused before any work: not charged (and nothing stays held).
-          ...(err instanceof ProviderError && err.charged === 'no'
-            ? { charged: 'no' as const }
-            : {})
-        }))
-        if (live.abort.signal.aborted) throw err
-        // The model refused an option: the reply ends here with the reason and
-        // Retry (which sends it without that option). The chat model isn't told,
-        // so it doesn't call the tool again with the same options.
-        if (info2.optionRefused) throw err
-        return { item: answer(`Failed: ${info2.title}. ${info2.message}`), cost: ZERO_COST }
-      }
-      // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-      const { ids: saved, failed } = await this.saveResults(
-        sid,
-        rt,
-        asstId,
-        call.id,
-        outcome.results,
-        {
-          ref,
-          chatRef: send.chatModel,
-          prompt: parsed.prompt,
-          parentId: inputs[0]?.assetId ?? null,
-          options: opts,
-          capTool,
-          ...(toolLineage ? { lineage: toolLineage } : {})
-        }
-      )
-      if (!video && inputs.length) this.d.inputMemory?.record(ref, outcome.usage, inDims)
-      const cost = costOf(outcome.usage, this.d.registry.prices())
-      this.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'done',
-        progress: undefined
-      }))
-      await this.paid.settle(sid, rt, asstId, job.id, cost, {
-        keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
-      })
-      const handles = imageHandles(rt.log.list())
-      const names = saved.map((a) => handles.get(a) ?? 'img').join(', ')
-      const images: ContextImage[] = chatSeesImages
-        ? saved.map((id) => ({
-            assetId: id,
-            handle: handles.get(id) ?? 'img',
-            mime: this.d.db.assets.get(id)?.mime ?? 'image/png',
-            load: async () => (await this.d.images.bytesOf(id))?.bytes ?? new Uint8Array()
-          }))
-        : []
-      return { item: answer(`Done: made ${names} with ${info.label}.`, images), cost }
-    } finally {
-      // Left open (it may still be running, or its results are still to fetch): its hold stays.
-      if (toolJob) this.paid.keepHold(toolJob, toolCost.usd)
-      this.d.spend.release(reserveKey)
-    }
   }
 
   /** Save a request's results (bytes, or downloads from the URLs the provider returned, without any key). */

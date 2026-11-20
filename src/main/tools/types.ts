@@ -161,8 +161,12 @@ export interface ToolPlugin<A = unknown> {
   /** Unique; what the chat model calls (^[a-z][a-z0-9_]{0,63}$). */
   name: string
   description(turn: TurnInfo): string
-  /** Strict-mode JSON Schema: every property required, no extra ones (optional values are nullable). */
-  parameters: Record<string, unknown>
+  /**
+   * Strict-mode JSON Schema for its arguments, for this turn (descriptions may
+   * name the chosen model's limits): every property required, no extra ones
+   * (optional values are nullable).
+   */
+  parameters(turn: TurnInfo): Record<string, unknown>
   source: ToolSource
   risk: ToolRisk
   /** Its own approval setting (overrides go on top). */
