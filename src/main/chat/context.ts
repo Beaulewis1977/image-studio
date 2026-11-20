@@ -47,7 +47,8 @@ export function attachmentLine(m: Message, handles: Map<string, string>): string
   return parts.length ? `[Attached: ${parts.join(', ')}]` : ''
 }
 
-function contextImage(
+/** An image the conversation refers to (loaded only when it's sent). */
+export function contextImage(
   assetId: string,
   handle: string,
   loader: ImageLoader,

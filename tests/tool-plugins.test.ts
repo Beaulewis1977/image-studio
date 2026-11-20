@@ -391,3 +391,123 @@ describe('the round limit', () => {
     )
   })
 })
+
+describe('review fixes (PR #6)', () => {
+  it('the estimate the gate sees when a message is sent counts the other tools’ definitions', async () => {
+    h = await chatHarness('tools-est-base')
+    const s0 = h.chat.createSession()
+    const base = await h.chat.estimate(s0.id, h.draft('Please write a note about tea'))
+    await h.close()
+    const f = fakeTool()
+    h = await chatHarness(
+      'tools-est-big',
+      {},
+      {
+        tools: [{ ...f.tool, description: () => 'A very long description. '.repeat(4000) }]
+      }
+    )
+    const s1 = h.chat.createSession()
+    const big = await h.chat.estimate(s1.id, h.draft('Please write a note about tea'))
+    expect(big.cost.usd).toBeGreaterThan(base.cost.usd)
+    const chat = (c: typeof base.cost): number =>
+      c.lines.filter((l) => l.category === 'chat').reduce((t, l) => t + (l.quantity ?? 0), 0)
+    // About 100,000 more characters of tool definitions: thousands more tokens.
+    expect(chat(big.cost) - chat(base.cost)).toBeGreaterThan(20_000)
+  })
+
+  it('a later step without the built-in image tool is gated too (a large tool result)', async () => {
+    const f = await start('tools-next-noimage', { output: 'A long tool result. '.repeat(25_000) }, {
+      spending: {
+        ...DEFAULT_SETTINGS.spending,
+        askAboveUsd: 0.01,
+        dailyCap: { enabled: false, usd: 5 }
+      }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    // Fakeco's image model: the app's image tools, no built-in image tool.
+    await h!.chat.send(
+      s.id,
+      h!.draft('Please write a note about tea', {
+        imageModel: { provider: 'fakeco', model: 'fakeco-image-pro' }
+      })
+    )
+    await vi.waitFor(async () => {
+      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+    })
+    await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
+    const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
+    expect(f.runs).toHaveLength(1)
+    expect(posts(h!)[0].tools).toBeDefined()
+    expect(toolTypes(posts(h!)[0])).not.toContain('image_generation')
+    expect(t).toMatchObject({ summary: 'The chat model wants to go on' })
+    expect(t.confirm).toMatchObject({ reason: 'over-limit' })
+    expect(t.confirm!.message).not.toMatch(/another image/)
+    expect(posts(h!)).toHaveLength(1)
+    await h!.chat.confirm(s.id, a.id, t.key, true)
+    expect(reply(await h!.idle(s.id)).status).toBe('done')
+    expect(posts(h!)).toHaveLength(2)
+  })
+
+  it('resumable chats off: the next step’s request shows the model the image it just made, before its tool calls', async () => {
+    await start('tools-rebuilt', {}, {
+      advanced: { resumableChats: false }
+    } as Partial<AppSettings>)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a cat and a note'))
+    const a = reply(await h!.idle(s.id))
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    const second = posts(h!)[1]
+    expect(second.previous_response_id).toBeUndefined()
+    const input = second.input as Json[]
+    const call = input.findIndex((i) => i.type === 'function_call')
+    const output = input.findIndex((i) => i.type === 'function_call_output')
+    const shown = input.findIndex(
+      (i) => i.role === 'user' && JSON.stringify(i.content).includes('that you made')
+    )
+    // Before the step's function call, which stays right before its output
+    // (the request still ends with the tool result), with the image's pixels.
+    expect(shown).toBeGreaterThanOrEqual(0)
+    expect(call).toBeGreaterThan(shown)
+    expect(output).toBe(call + 1)
+    expect(output).toBe(input.length - 1)
+    expect(JSON.stringify(input[shown])).toMatch(/input_image/)
+  })
+
+  it('resumable chats on (chained): OpenAI has the image already, so it isn’t sent again', async () => {
+    await start('tools-chained')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a cat and a note'))
+    await h!.idle(s.id)
+    const second = posts(h!)[1]
+    expect(second.previous_response_id).toBeDefined()
+    expect(JSON.stringify(second.input)).not.toMatch(/that you made/)
+  })
+
+  it('a call to a tool this request didn’t offer is refused and never run (an image tool next to the built-in one)', async () => {
+    await start('tools-not-offered')
+    const run = h!.openai.chat!.run.bind(h!.openai.chat!)
+    vi.spyOn(h!.openai.chat!, 'run')
+      .mockImplementationOnce(async (req) => {
+        // The request offered fake_note (and the built-in image tool), not create_image.
+        expect(req.tools.map((t) => t.name)).toEqual([FAKE_TOOL])
+        return {
+          status: 'completed',
+          toolCalls: [
+            { id: 'call-x', name: 'create_image', args: { prompt: 'a cat', count: null } }
+          ],
+          usage: []
+        }
+      })
+      .mockImplementation(run)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a cat'))
+    const a = reply(await h!.idle(s.id))
+    expect(tools(a)[0]).toMatchObject({
+      name: 'create_image',
+      status: 'failed',
+      note: 'There’s no tool called create_image.'
+    })
+    expect(h!.jobs.forMessage(a.id).map((j) => j.op)).toEqual(['chat', 'chat'])
+    expect(h!.fake.responses.bodies.some((b) => b.path.startsWith('/v1/images'))).toBe(false)
+  })
+})

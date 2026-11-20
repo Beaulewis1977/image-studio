@@ -16,6 +16,8 @@ export interface FakeToolOptions {
   usd?: number | null
   /** Hold each run until `release()` (to stop the app while it runs). */
   hold?: boolean
+  /** What it returns to the chat model (default "Noted: …"). */
+  output?: string
 }
 
 export interface FakeTool {
@@ -66,7 +68,7 @@ export function fakeTool(o: FakeToolOptions = {}): FakeTool {
       runs.push(text)
       started()
       if (o.hold) await held
-      return { usage: [], finish: async () => ({ output: `Noted: ${text}` }) }
+      return { usage: [], finish: async () => ({ output: o.output ?? `Noted: ${text}` }) }
     }
   }
   return { tool, runs, started: begun, release }

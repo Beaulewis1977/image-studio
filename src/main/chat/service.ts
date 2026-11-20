@@ -54,6 +54,7 @@ import {
   type ChatEvent,
   type ChatOutcome,
   type ChatRequest,
+  type ContextImage,
   type ContextItem,
   type ImageDims,
   type ImageOptions,
@@ -63,7 +64,7 @@ import {
   type ResultRef
 } from '../providers/types'
 import type { Database } from '../services/db'
-import { buildContext, contextSize, imageHandles, type ImageLoader } from './context'
+import { buildContext, contextImage, contextSize, imageHandles, type ImageLoader } from './context'
 import type { ImageStore } from './image-store'
 import type { JobJournal, JobRecord } from './jobs'
 import { messagesPath, SessionLog } from './session-log'
@@ -645,6 +646,51 @@ export class ChatService {
     return costOf(lines, this.d.registry.prices(), true)
   }
 
+  /**
+   * How a chat turn makes images and which tools it's offered: the provider's
+   * built-in image tool, the app's image tools (another provider's image
+   * model, the daily cap, or a masked edit) or none. A resumed request keeps
+   * the way it was sent.
+   */
+  private turnFor(
+    send: SendOptions,
+    forced: boolean,
+    resumeMode?: 'native' | 'tools' | 'none'
+  ): TurnInfo {
+    const chatInfo = this.d.registry.model(send.chatModel)
+    const imageInfo = this.d.registry.model(send.imageModel)
+    const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
+    const mode =
+      resumeMode ??
+      (forced
+        ? 'tools'
+        : this.native(send, chatInfo)
+          ? 'native'
+          : chatInfo?.chat?.functionTools && imageInfo?.image
+            ? 'tools'
+            : 'none')
+    return {
+      send,
+      chatInfo,
+      imageInfo,
+      videoInfo,
+      imagePath: mode,
+      // The built-in tool would have made the images, but the daily cap is on.
+      capTool: mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
+    }
+  }
+
+  /**
+   * The definitions of the tools a turn offers besides the app's image tools
+   * (an add-on's can be large): counted in the estimate the gate sees when a
+   * message is sent, as they're in the request. The image tools' fit in the
+   * estimate's allowance for instructions, as before.
+   */
+  private extraToolChars(turn: TurnInfo): number {
+    const extra = this.tools.defs(turn).filter((d) => !this.tools.get(d.name)?.imageTool)
+    return extra.length ? JSON.stringify(extra).length : 0
+  }
+
   /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft): Promise<Estimate> {
     const send = draft
@@ -664,9 +710,13 @@ export class ChatService {
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
       const p = this.d.registry.get(send.chatModel.provider)
+      const turn = this.turnFor(
+        send,
+        attachments.some((a) => a.maskId || a.markupId)
+      )
       const chatLines = p?.estimate.chat?.(
         send.chatModel.model,
-        ctx.chars + draft.text.length + 2000,
+        ctx.chars + draft.text.length + 2000 + this.extraToolChars(turn),
         ctx.images + attachments.length
       )
       cost = chatLines
@@ -1676,7 +1726,6 @@ export class ChatService {
     live.provider = provider
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
-    const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
     // A masked (or marked-up) edit goes through the app's own edit tool: the
     // mask goes with the image it was painted on, first, exactly as the docs
     // say (the built-in tool applies a mask to "the first image", which in a
@@ -1698,35 +1747,19 @@ export class ChatService {
     }
     // A resumed request is handled the way it was sent (its returned tool calls
     // run, through today's cap checks); a new one by today's settings.
-    const mode: 'native' | 'tools' | 'none' =
-      resume?.chatMode ??
-      (forced
-        ? 'tools'
-        : this.native(send, chatInfo)
-          ? 'native'
-          : chatInfo?.chat?.functionTools && imageInfo?.image
-            ? 'tools'
-            : 'none')
+    const turn = this.turnFor(send, !!forced, resume?.chatMode)
+    const mode = turn.imagePath
     const native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
     // starts (a resumed one keeps the source it started with).
     let editParent = native ? (resume?.editParent ?? this.newestImage(rt, user.id)) : undefined
-    // The built-in tool would have made the images, but the daily cap is on.
-    const capTool = mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
     const opts = this.imageOptions(send, imageInfo)
     const effort =
       send.reasoningEffort !== 'default'
         ? coerceEffort(send.reasoningEffort, chatInfo?.chat).value
         : 'default'
-    const turn: TurnInfo = {
-      send,
-      chatInfo,
-      imageInfo,
-      videoInfo,
-      imagePath: mode,
-      capTool
-    }
     const tools = this.tools.defs(turn)
+    const offered = new Set(tools.map((t) => t.name))
     const handles = imageHandles(rt.log.list(), user.id)
     const forcedHandle = forced ? (handles.get(forced.assetId) ?? 'img') : undefined
     const instructions = [
@@ -1773,18 +1806,21 @@ export class ChatService {
         }))
         break
       }
-      // A later step that still carries the built-in image tool may make one
-      // more image (max_tool_calls counts built-in calls per response): it goes
-      // through the whole gate, like a new message, and waits for your OK on a
-      // "Next step" card when the gate asks.
+      // Every later step goes through the whole gate, like a new message, and
+      // waits for your OK on a "Next step" card when the gate asks: what the
+      // tools returned can make it large, and one that still carries the
+      // built-in image tool may make one more image (max_tool_calls counts
+      // built-in calls per response).
       const estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
-      if (round > 0 && native) {
-        const go = await this.nextStep(sid, rt, asstId, live, round, estimate)
+      if (round > 0) {
+        const go = await this.nextStep(sid, rt, asstId, live, round, estimate, native, user)
         if (!go) break
         // What a built-in "edit" in this step most likely changed: the newest
         // image so far, the ones this reply made included.
-        editParent = this.newestImage(rt, user.id, asstId)
+        if (native) editParent = this.newestImage(rt, user.id, asstId)
       }
+      // The images already in the reply (what this step's built-in tool makes is new).
+      const had = new Set((rt.log.get(asstId)?.items ?? []).map((i) => i.key))
       // Every request (follow-ups after tools too) is held against the cap just before it's sent.
       if (!(round === 0 && resume)) {
         const { block, maxOutputTokens, held } = this.paid.claimChat(
@@ -1885,9 +1921,27 @@ export class ChatService {
       if (last) break
       usedTools = true
       const text = ctx.roundText()
+      // The images the built-in tool made in this step go with it in the app's
+      // copy, so a request rebuilt without the provider's stored state (resumable
+      // chats off) still shows them to the model.
+      const handles = imageHandles(rt.log.list(), user.id)
+      const made: ContextImage[] = (rt.log.get(asstId)?.items ?? [])
+        .filter(
+          (i): i is ReplyImage =>
+            i.type === 'image' && i.status === 'done' && !!i.assetId && !i.callId && !had.has(i.key)
+        )
+        .map((i) =>
+          contextImage(
+            i.assetId!,
+            handles.get(i.assetId!) ?? 'img',
+            this.loader,
+            i.revisedPrompt ?? i.prompt,
+            i.model ? { provider: i.model.provider, id: i.key } : undefined
+          )
+        )
       const results: ContextItem[] = []
       for (const call of outcome.toolCalls) {
-        const r = await this.runner.run(sid, rt, asstId, live, call, turn, user)
+        const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user)
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
       }
@@ -1901,7 +1955,7 @@ export class ChatService {
             key: `${asstId}#${round}`,
             role: 'assistant',
             text,
-            images: [],
+            images: made,
             toolCalls: outcome.toolCalls
           },
           ...results
@@ -1953,10 +2007,10 @@ export class ChatService {
   }
 
   /**
-   * A later step of a reply with the built-in image tool: the spending gate
-   * on its estimate (one image included), as for a new message. When the gate
-   * asks, a "Next step" card waits for your OK. False: you chose Skip, and the
-   * reply ends here (what it already made is kept).
+   * A later step of a reply (after its tools ran): the spending gate on its
+   * estimate (one image included when it carries the built-in image tool), as
+   * for a new message. When the gate asks, a "Next step" card waits for your
+   * OK. False: you chose Skip, and the reply ends here (what it made is kept).
    */
   private async nextStep(
     sid: string,
@@ -1964,7 +2018,10 @@ export class ChatService {
     asstId: string,
     live: Live,
     round: number,
-    estimate: Cost
+    estimate: Cost,
+    /** It carries the built-in image tool (it may make another image). */
+    image: boolean,
+    user: Message
   ): Promise<boolean> {
     const need = gate({
       estimate,
@@ -1973,6 +2030,9 @@ export class ChatService {
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return true
+    // The message was sent at a price that wasn't known: your OK for it
+    // covers its steps' unknown prices too (only a step over your limit asks).
+    if (need.reason === 'unknown-price' && user.estimate?.unknown) return true
     const key = `next_step:${round}`
     this.addItem(sid, rt, asstId, {
       type: 'tool',
@@ -1981,12 +2041,12 @@ export class ChatService {
       name: 'next_step',
       label: 'Next step',
       icon: 'sparkles',
-      summary: 'May make another image',
+      summary: image ? 'May make another image' : 'The chat model wants to go on',
       status: 'waiting',
       estimate,
       confirm: {
         ...need,
-        message: `The chat model wants to go on, and may make another image. ${need.message}`
+        message: `The chat model wants to go on${image ? ', and may make another image' : ''}. ${need.message}`
       }
     })
     this.setActivity(sid, 'waiting')

@@ -3,7 +3,8 @@
 //
 //   1. never twice: a call that already has a journal entry in this reply (it
 //      ran before a restart) never runs again;
-//   2. the tool is looked up and its arguments checked (a card says why not);
+//   2. the tool is looked up (only one this request offered) and its
+//      arguments checked (a card says why not);
 //   3. its estimate goes through the spending gate, and its approval setting
 //      is looked at: one "waiting for your OK" card when either asks (the
 //      daily cap is a hard stop, never asked about);
@@ -85,6 +86,8 @@ export class ToolRunner {
     live: Live,
     call: ToolCall,
     turn: TurnInfo,
+    /** The tools this request offered (a call to any other is refused, never run). */
+    offered: ReadonlySet<string>,
     user?: Message
   ): Promise<{ item: ContextItem; cost: Cost }> {
     const h = this.h
@@ -103,7 +106,10 @@ export class ToolRunner {
         item: answer('Already done earlier in this reply (not run again).'),
         cost: ZERO_COST
       }
-    const plugin = h.tools.get(call.name)
+    // Only a tool this request offered: one that exists but wasn't offered
+    // (an image tool while the built-in image tool makes the images, a tool
+    // the turn's models can't use) is treated as unknown.
+    const plugin = offered.has(call.name) ? h.tools.get(call.name) : undefined
     const model = plugin?.runsWith?.(turn)
     const tool: ReplyTool = {
       type: 'tool',
