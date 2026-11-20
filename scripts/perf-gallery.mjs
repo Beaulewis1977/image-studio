@@ -204,4 +204,22 @@ try {
 } finally {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }
+// The targets (Phase 4's plan): checked here, not in `npm run check`, so a
+// busy PC can't make the unit tests flaky. A miss sets the exit code.
+const targets = [
+  ['index search (ms)', r.query?.search?.indexMs, 50],
+  ['index search + filters (ms)', r.query?.searchAndFilters?.indexMs, 50],
+  ['window memory after idle (MB)', r.windowRendererAfterIdleMb, 400]
+]
+r.targets = Object.fromEntries(
+  targets.map(([name, value, limit]) => [
+    name,
+    { value, limit, pass: typeof value === 'number' && value < limit }
+  ])
+)
 console.log(JSON.stringify(r, null, 2))
+const missed = targets.filter(([name]) => !r.targets[name].pass).map(([name]) => name)
+if (missed.length) {
+  console.error(`Missed: ${missed.join(', ')}`)
+  process.exitCode = 1
+}
