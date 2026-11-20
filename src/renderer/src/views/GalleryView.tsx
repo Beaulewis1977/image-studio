@@ -13,7 +13,13 @@ import { api, errorMessage } from '@/lib/api'
 import { useApp } from '@/lib/store'
 import { useHotkeys } from '@/lib/hotkeys'
 import { providerLabel, useCatalog } from '@/lib/models'
-import { activeFilterCount, refreshGallery, startGallery, useGallery } from '@/lib/gallery'
+import {
+  activeFilterCount,
+  refreshGallery,
+  revealImage,
+  startGallery,
+  useGallery
+} from '@/lib/gallery'
 import { keepVisible } from '@/lib/gallery-grid'
 import { EmptyState } from '@/components/EmptyState'
 import { Button } from '@/components/ui/button'
@@ -29,6 +35,10 @@ import {
 } from '@/components/ui/select'
 import { Grid } from '@/components/gallery/Grid'
 import { FilterBar } from '@/components/gallery/Filters'
+import { DetailPanel } from '@/components/gallery/DetailPanel'
+import { CollectionsDialog } from '@/components/gallery/Labels'
+import { Viewer } from '@/components/edit/Viewer'
+import type { Asset } from '@shared/entities'
 
 const SORT_LABEL: Record<GallerySort, string> = {
   newest: 'Newest first',
@@ -44,6 +54,18 @@ export function GalleryView() {
   const g = useGallery()
   const searchRef = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState(g.search)
+  const [manage, setManage] = useState(false)
+  const [viewerAsset, setViewerAsset] = useState<Asset | null>(null)
+  // The viewer needs the image's record.
+  useEffect(() => {
+    let live = true
+    void (g.viewerId ? api.getAsset(g.viewerId) : Promise.resolve(null)).then((a) => {
+      if (live) setViewerAsset(a)
+    })
+    return () => {
+      live = false
+    }
+  }, [g.viewerId])
 
   useEffect(() => startGallery(settings), [settings])
 
@@ -240,6 +262,7 @@ export function GalleryView() {
           filters={g.filters}
           onChange={(filters) => g.set({ filters })}
           providerLabel={(id) => providerLabel(catalog, id)}
+          onManageCollections={() => setManage(true)}
         />
       )}
       <div role="status" aria-live="polite" className="sr-only" data-gallery-announce>
@@ -302,7 +325,34 @@ export function GalleryView() {
             label={`Images: ${announce}`}
           />
         )}
+        {g.panel && g.focusId && (
+          <DetailPanel
+            id={g.focusId}
+            onClose={() => {
+              g.set({ panel: false })
+              document.querySelector<HTMLElement>('[data-gallery-grid]')?.focus()
+            }}
+            onOpenViewer={(id) => g.set({ viewerId: id })}
+            onSelectVersion={(id) => {
+              if (ids.includes(id))
+                g.set({ focusId: id, selection: { selected: new Set([id]), anchor: id } })
+              else
+                void api
+                  .getAsset(id)
+                  .then((a) => a && revealImage(id, a.source === 'upload' ? 'upload' : undefined))
+            }}
+          />
+        )}
       </div>
+      {viewerAsset && (
+        <Viewer
+          key={viewerAsset.id}
+          asset={viewerAsset}
+          open
+          onOpenChange={(o) => !o && g.set({ viewerId: null })}
+        />
+      )}
+      <CollectionsDialog open={manage} onOpenChange={setManage} />
     </main>
   )
 }

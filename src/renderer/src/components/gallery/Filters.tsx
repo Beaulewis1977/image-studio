@@ -262,12 +262,14 @@ export function FilterBar({
   result,
   filters,
   onChange,
-  providerLabel
+  providerLabel,
+  onManageCollections
 }: {
   result: GalleryResult
   filters: GalleryFilters
   onChange: (f: GalleryFilters) => void
   providerLabel: (id: string) => string
+  onManageCollections?: () => void
 }) {
   const set = (patch: Partial<GalleryFilters>): void => {
     const next: GalleryFilters = { ...filters, ...patch }
@@ -440,6 +442,16 @@ export function FilterBar({
           searchable
           empty="No collections yet"
         />
+        {onManageCollections && (
+          <button
+            type="button"
+            onClick={onManageCollections}
+            className="mt-1 w-full rounded border-t border-border px-2 pt-1.5 pb-1 text-left text-[12.5px] text-primary hover:bg-hover"
+            data-manage-collections
+          >
+            Manage collections…
+          </button>
+        )}
       </Chip>
       <Chip
         icon={<Ratio />}

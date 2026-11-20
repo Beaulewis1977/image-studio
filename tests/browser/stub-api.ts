@@ -23,6 +23,7 @@ import {
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
 import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
+import { lineageTree } from '../../src/main/edits/lineage'
 
 /** The fake second provider's models (as tools/fake-provider-b/provider.ts describes them). */
 const FAKECO: ModelInfo[] = [
@@ -774,7 +775,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
     getAsset: async (id) => {
-      const a = stubAssets.get(id)
+      const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
       // Generated images in the tests' chats: gen-1 → gen-2 (an edit).
       if (!/^gen-\d+$/.test(id)) return null
@@ -853,6 +854,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return new Uint8Array(await blob.arrayBuffer())
     },
     lineage: async (id) => {
+      if (state.gallery.images.some((x) => x.id === id))
+        return lineageTree(state.gallery.images, id)
       if (!/^gen-[12]$/.test(id)) return null
       const t = Date.now()
       return {

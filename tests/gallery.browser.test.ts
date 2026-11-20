@@ -227,3 +227,145 @@ describe('Gallery', () => {
     }
   })
 })
+
+describe('Gallery: the detail panel, collections and the palette', () => {
+  it('Enter opens the panel: prompt, origin, models, file, chat link, versions; Escape closes it', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('[data-gallery-grid]').focus()
+      await page.keyboard.press('ArrowRight')
+      await page.keyboard.press('Enter')
+      const panel = page.locator('[data-detail-panel="img-2"]')
+      await panel.waitFor()
+      expect(await panel.locator('[data-detail-name]').textContent()).toBe('red fox at night')
+      const facts = await panel.locator('[data-detail-facts]').textContent()
+      expect(facts).toMatch(/OriginEdit/)
+      expect(facts).toMatch(/Image modelOpenAI · /)
+      expect(facts).toMatch(/Size1024×1024/)
+      expect(await panel.locator('[data-detail-path]').textContent()).toMatch(
+        /^C:\\Users\\alex\\Pictures\\Image Studio\\/
+      )
+      // Its versions: the original and this edit.
+      expect(await panel.locator('[data-detail-versions] [role="treeitem"]').count()).toBe(2)
+      await page.locator('[data-gallery-grid]').focus()
+      await page.keyboard.press('Escape')
+      await expect.poll(() => panel.count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the chat link opens the chat it came from', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-1').click()
+      await page.keyboard.press('Enter')
+      await page.locator('[data-detail-panel="img-1"] [data-open-chat]').click()
+      await page.locator('[data-chat]').waitFor()
+      expect(await page.locator('[data-chat]').getAttribute('data-chat')).toBe('s-1')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('tool output says which tool and add-on made it', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-6').click()
+      await page.keyboard.press('Enter')
+      const facts = page.locator('[data-detail-panel="img-6"] [data-detail-facts]')
+      await expect
+        .poll(() => facts.textContent())
+        .toMatch(/OriginTool output · code-sandbox.*Made byrun_python · hosted tool code-sandbox/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('stars, tags and collections from the panel', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-8').click()
+      await page.keyboard.press('Enter')
+      const panel = page.locator('[data-detail-panel="img-8"]')
+      await panel.getByRole('radio', { name: '3 stars' }).click()
+      const tag = panel.getByLabel('Add a tag')
+      await tag.fill('poster, Night ')
+      await tag.press('Enter')
+      await panel.getByRole('button', { name: 'Add to collection' }).click()
+      await page.getByRole('checkbox', { name: 'Book covers' }).click()
+      const log = (await calls(page)).filter((c) => c.name === 'updateImages').map((c) => c.args)
+      expect(log).toEqual([
+        [['img-8'], { rating: 3 }],
+        [['img-8'], { setTags: ['poster', 'Night'] }],
+        [['img-8'], { addCollections: ['c-2'] }]
+      ])
+      await expect
+        .poll(() => panel.locator('[data-tag-editor]').textContent())
+        .toMatch(/posterNight/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('collections: make, rename and reorder them', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('[data-filter-chip="Collection"] button').first().click()
+      await page.locator('[data-manage-collections]').click()
+      const dialog = page.getByRole('dialog', { name: 'Collections' })
+      await dialog.getByRole('textbox', { name: 'New collection name' }).fill('Posters')
+      await dialog.getByRole('button', { name: 'Add' }).click()
+      await expect.poll(() => dialog.locator('[data-collections-list] li').count()).toBe(3)
+      await dialog.getByRole('button', { name: 'Rename Posters' }).click()
+      await dialog.getByRole('textbox', { name: 'New name for Posters' }).fill('Prints')
+      await dialog.getByRole('button', { name: 'Save the name' }).click()
+      await dialog.getByRole('button', { name: 'Move Prints up' }).click()
+      await expect
+        .poll(() => dialog.locator('[data-collections-list] li').allTextContents())
+        .toEqual(['Brand kit picks', 'Prints', 'Book covers'])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the palette finds images and opens the gallery on one', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('night sky')
+      const hit = page.locator('[data-image-hits] [cmdk-item]').first()
+      await expect.poll(() => hit.textContent()).toMatch(/night sky/)
+      await hit.click()
+      await page.locator('[data-detail-panel="img-8"]').waitFor()
+      await expect
+        .poll(() => page.locator('[data-gallery-grid]').getAttribute('aria-activedescendant'))
+        .toBe('gallery-cell-img-8')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('“Use in a new chat” attaches the image to a new chat', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-3').click()
+      await page.keyboard.press('Enter')
+      await page.getByRole('button', { name: 'Use in a new chat' }).click()
+      await page.locator('[data-chat]').waitFor()
+      expect((await calls(page)).some((c) => c.name === 'createSession')).toBe(true)
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

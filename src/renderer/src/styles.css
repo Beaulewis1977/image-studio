@@ -274,3 +274,10 @@ kbd {
     8px -8px,
     -8px 0;
 }
+
+/* A message the gallery opened the chat at, marked for a moment. */
+[data-message-id][data-highlight='true'] {
+  border-radius: 12px;
+  box-shadow: 0 0 0 2px var(--ring);
+  transition: box-shadow 0.3s;
+}
