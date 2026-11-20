@@ -328,7 +328,11 @@ export function Composer({
       presetBase.current = {
         ...base,
         ...(saved as Partial<SendOptions>),
-        image: { ...base.image, ...(saved.image ?? {}) }
+        image: {
+          ...base.image,
+          ...(saved.image ?? {}),
+          extras: { ...base.image.extras, ...(saved.image?.extras ?? {}) }
+        }
       }
     if (sessionId && Object.keys(saved).length)
       void api.setSessionOptions(sessionId, saved).catch(() => undefined)

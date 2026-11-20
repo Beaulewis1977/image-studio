@@ -259,21 +259,26 @@ export class CostsService {
         others = Math.max(0, b.usd - mine)
       } else if (b.start >= recent) others = b.usd
       else others = Math.max(0, b.usd - ownDay(b.start))
-      if (b.start === day0 && matchedDayUsd !== undefined) {
-        // The day you matched your balance: everything OpenAI had reported
-        // for it then is in the balance. Only what was reported since is new;
-        // this app's own part of that comes off once the day is settled (while
-        // it's recent it may not be reported yet: counted twice, the safe side).
-        const fresh = Math.max(0, b.usd - matchedDayUsd)
-        others =
-          b.start >= recent
-            ? fresh
-            : Math.max(0, fresh - this.o.ledger.spentIn({ start: from, end: day0 + DAY }, 'openai'))
-      } else if (b.start === day0 && from > day0) {
-        // The renewal's UTC day: OpenAI's day buckets can't say whether other
-        // apps spent before or after the renewal. All of it counts against the
-        // new credit (the safe side), and the Billing page says how much of
-        // that may be from before (uncertain); Match my balance makes it exact.
+      if (b.start === day0 && (matchedDayUsd !== undefined || from > day0)) {
+        // This app's own spend that day before `from` (before the renewal, or
+        // before you matched your balance) is known exactly: it never comes off.
+        const ownBefore = this.o.ledger.spentIn({ start: day0, end: from }, 'openai')
+        // This app's own spend that day since `from`: counted exactly already.
+        const ownAfter = this.o.ledger.spentIn({ start: from, end: day0 + DAY }, 'openai')
+        if (matchedDayUsd !== undefined) {
+          // The day you matched your balance: what OpenAI had reported then is
+          // in the balance. What it reported since is new, except this app's
+          // own charges from before the match that it reported late (at least
+          // what it hadn't reported then).
+          const lateOwn = Math.max(0, ownBefore - matchedDayUsd)
+          others = Math.max(0, b.usd - matchedDayUsd - lateOwn)
+        } else others = Math.max(0, b.usd - ownBefore)
+        // Settled: this app's own spend since `from` is in the report (counted already).
+        if (b.start < recent) others = Math.max(0, others - ownAfter)
+        // Other apps' part of that day: OpenAI's day buckets can't say if it
+        // was before or after the renewal or the match (an old charge can be
+        // reported late). It counts (the safe side), and the Billing page says
+        // how much may be from before; Match my balance makes it exact.
         this.uncertain = others
       }
       sum += others

@@ -273,9 +273,10 @@ export function BillingView() {
                 </p>
                 {openai.state.uncertainUsd ? (
                   <p className="mt-1 text-2xs text-warning" data-credit-uncertain>
-                    Includes {usd(openai.state.uncertainUsd)} other apps spent on the renewal’s UTC
-                    day: OpenAI reports whole UTC days, so some of it may be from before the
-                    renewal. Match my balance makes it exact.
+                    Includes {usd(openai.state.uncertainUsd)} other apps spent on the day of the
+                    renewal (or of your matched balance): OpenAI reports whole UTC days and can
+                    report a charge late, so some of it may be from before. Match my balance makes
+                    it exact.
                   </p>
                 ) : null}
                 {costs?.error && (

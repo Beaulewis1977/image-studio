@@ -413,6 +413,33 @@ describe('the credit with OpenAI’s numbers (3, 4)', () => {
     expect(ledger.credit('openai')!.remaining).toBe(97)
   })
 
+  it('4c. this app’s own reported charge just before the renewal never comes off the new credit', async () => {
+    spending.providers.openai.credit.renewalDay = 20 // renews at 06:00 UTC today: a recent UTC day
+    const renewal = startOfDay(2026, 11, 20, CHI)
+    const { ledger, costs } = await setup()
+    await ledger.add(cost(100), { openai: 100 }, 's', 'm', 'old', renewal - H)
+    fake.costs.push({ day: Math.floor((renewal - H) / 1000), usd: 100 }) // reported
+    await costs.refresh()
+    expect(ledger.credit('openai')).toMatchObject({ remaining: 100, source: 'outside' })
+    expect(ledger.credit('openai')!.uncertainUsd).toBeUndefined()
+  })
+
+  it('4d. this app’s own charge from before a match, reported late, doesn’t lower the matched balance', async () => {
+    const { ledger, costs } = await setup()
+    await ledger.add(cost(10), { openai: 10 }, 's', 'm', 'j1', now - 2 * H) // not reported yet
+    await costs.refresh()
+    spending.providers.openai.credit.balance = {
+      usd: 100,
+      at: now,
+      openaiDayUsd: costs.reportedForDay(now)
+    }
+    expect(ledger.credit('openai')!.remaining).toBe(100)
+    fake.costs.push({ day: Math.floor(now / 1000), usd: 10 }) // now OpenAI reports it
+    now += H
+    await costs.refresh()
+    expect(ledger.credit('openai')!.remaining).toBe(100)
+  })
+
   it('4. the renewal’s UTC day: the app’s own 11 p.m. charge stays in the old period; other apps’ spend that day counts (uncertain)', async () => {
     const renewal = startOfDay(2026, 11, 15, CHI) // 06:00 UTC
     expect(creditPeriod(now, 15, CHI).start).toBe(renewal)
