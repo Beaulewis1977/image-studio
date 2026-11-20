@@ -1,22 +1,35 @@
-// The spending gate (CLAUDE.md hard rule 4, with your Phase 2 choices). Every
-// message and tool call shows its estimate; it asks first only when:
-//   - the estimate is over your per-request limit (Settings → Billing),
+// The spending gate (CLAUDE.md hard rule 4, with your Phase 2 and Phase 5
+// choices). Every message and tool call shows its estimate; it asks first
+// only when:
+//   - a monthly budget with a hard stop would be passed (on the PC you can
+//     "Send anyway"; from the phone it's blocked),
+//   - part of it would be billed to your card (Settings → Billing & budget),
+//   - the estimate is over your per-request limit,
 //   - the price isn't known,
 //   - it's a video,
 //   - or it's a Retry of something that may already have been charged.
 // The daily cap (off by default) is a hard stop: above it nothing is sent,
-// and it can't be confirmed past (the phone can't either). Phase 5 adds
-// monthly budgets per provider and overall on top. Pure function.
+// and it can't be confirmed past (the phone can't either). Pure functions.
 
 import type { ConfirmNeed } from './chat'
+import { warnLevel, type BudgetLine, type CardCheck } from './billing'
+import { byProvider } from './pricing'
 import type { Cost } from './providers/types'
 import type { SpendingSettings } from './types'
+
+/** Where a request comes from: the phone can't confirm past a hard stop (Phase 6 sends 'phone'). */
+export type RequestOrigin = 'pc' | 'phone'
 
 export interface GateInput {
   estimate: Cost
   spending: SpendingSettings
   /** Spent today, and reserved by requests under way. */
   today: { spent: number; reserved: number }
+  /** The monthly budgets that are on (Phase 5). */
+  budgets?: BudgetLine[]
+  /** The part billed to your card (Phase 5). */
+  card?: CardCheck
+  origin?: RequestOrigin
   video?: boolean
   /** A Retry of a request that may already have been charged. */
   mayChargeAgain?: boolean
@@ -24,6 +37,11 @@ export interface GateInput {
 
 function usd(n: number): string {
   return n >= 10 ? `$${n.toFixed(0)}` : n >= 0.1 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`
+}
+
+/** A budget's share of this request (the whole of it for the overall budget). */
+function partOf(b: BudgetLine, estimate: Cost): number {
+  return b.scope === 'overall' ? estimate.usd : (byProvider(estimate)[b.scope] ?? 0)
 }
 
 export function gate(i: GateInput): ConfirmNeed | null {
@@ -48,11 +66,39 @@ export function gate(i: GateInput): ConfirmNeed | null {
         message: `This would go over your daily cap of ${usd(cap.usd)} (spent today: ${usd(i.today.spent + i.today.reserved)}, this: about ${usd(est)}). Raise the cap in Settings → Billing & budget, or wait until tomorrow.`
       }
   }
+  for (const b of i.budgets ?? []) {
+    const part = partOf(b, i.estimate)
+    if (b.scope !== 'overall' && !(part > 0) && !i.estimate.unknown) continue
+    const used = b.spentUsd + b.reservedUsd
+    if (!b.hardStop || used + part <= b.limitUsd) continue
+    const what = `your ${b.scope === 'overall' ? 'overall' : b.label} budget of ${usd(b.limitUsd)} (used: ${usd(used)}, this: about ${usd(part)})`
+    return i.origin === 'phone'
+      ? {
+          reason: 'budget',
+          estimateUsd: est,
+          limitUsd: b.limitUsd,
+          blocked: true,
+          message: `This would go over ${what}. It’s a hard stop: only the PC can send it anyway.`
+        }
+      : {
+          reason: 'budget',
+          estimateUsd: est,
+          limitUsd: b.limitUsd,
+          message: `This would go over ${what}. It’s a hard stop: send it anyway?`
+        }
+  }
   if (i.mayChargeAgain)
     return {
       reason: 'may-charge-again',
       estimateUsd: est,
       message: `The first try may already have been charged. Sending again costs about ${usd(est)} more.`
+    }
+  if (i.card && i.card.cardUsd > 0)
+    return {
+      reason: 'billed-to-card',
+      estimateUsd: est,
+      message:
+        `About ${usd(i.card.cardUsd)} of this is billed to your card. ${i.card.notes.join(' ')}`.trim()
     }
   if (i.video)
     return {
@@ -74,4 +120,46 @@ export function gate(i: GateInput): ConfirmNeed | null {
       message: `About ${usd(est)}, over your ${usd(i.spending.askAboveUsd)} per-request limit.`
     }
   return null
+}
+
+/** A warning shown with the estimate (it doesn't ask). `key`: shown once per period as a toast. */
+export interface SpendWarning {
+  key: string
+  message: string
+}
+
+/**
+ * Budgets this request takes past 75% or 90% (your warnAt), and credit notes
+ * that don't ask (a credit about used up, with no paid credits to fall back on).
+ */
+export function spendWarnings(
+  estimate: Cost,
+  budgets: readonly BudgetLine[],
+  card: CardCheck | undefined,
+  warnAt: readonly number[]
+): SpendWarning[] {
+  const out: SpendWarning[] = []
+  for (const b of budgets) {
+    const after = b.spentUsd + b.reservedUsd + partOf(b, estimate)
+    const level = warnLevel(after / b.limitUsd, warnAt)
+    if (!level) continue
+    const name = b.scope === 'overall' ? 'Overall' : b.label
+    out.push({
+      key: `${b.scope}:${level}:${b.range.start}`,
+      message:
+        after > b.limitUsd
+          ? `${name} budget: over ${usd(b.limitUsd)} (${usd(after)} with this).`
+          : `${name} budget: ${Math.floor((after / b.limitUsd) * 100)}% of ${usd(b.limitUsd)} used with this.`
+    })
+  }
+  if (card && !(card.cardUsd > 0))
+    for (const n of card.notes) out.push({ key: `credit:${n}`, message: n })
+  return out
+}
+
+/** The button that confirms a request waiting for your OK. */
+export function confirmLabel(need: ConfirmNeed, fallback = 'Send'): string {
+  if (need.reason === 'budget') return 'Send anyway'
+  if (need.reason === 'billed-to-card') return 'Send (billed to card)'
+  return fallback
 }

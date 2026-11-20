@@ -272,7 +272,12 @@ async function main(): Promise<void> {
   await inputMemory.load()
   const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
   await jobs.load()
-  const spend = new SpendLedger(SpendLedger.pathIn(dataDir), roots)
+  const spend = new SpendLedger(
+    SpendLedger.pathIn(dataDir),
+    roots,
+    Date.now,
+    () => settings.value.spending
+  )
   await spend.load()
   const chat = new ChatService({
     dataDir,

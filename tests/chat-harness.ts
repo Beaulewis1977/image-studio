@@ -6,7 +6,7 @@
 import { join } from 'node:path'
 import { vi } from 'vitest'
 import type { Draft, Message } from '../src/shared/chat'
-import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
+import { DEFAULT_PROVIDER_SPENDING, DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
 import { ChatService } from '../src/main/chat/service'
 import { ImageStore } from '../src/main/chat/image-store'
 import { JobJournal } from '../src/main/chat/jobs'
@@ -104,7 +104,21 @@ export async function chatHarness(
   const settings: AppSettings = {
     ...structuredClone(DEFAULT_SETTINGS),
     ...patch,
-    spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 100, ...(patch.spending ?? {}) }
+    spending: {
+      ...DEFAULT_SETTINGS.spending,
+      askAboveUsd: 100,
+      // Fakeco (the test-only provider) has a credit, so its requests aren't
+      // "billed to card" (which asks first); tests of that set their own.
+      ...(patch.spending ?? {}),
+      providers: {
+        ...DEFAULT_SETTINGS.spending.providers,
+        fakeco: {
+          ...DEFAULT_PROVIDER_SPENDING,
+          credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
+        },
+        ...(patch.spending?.providers ?? {})
+      }
+    }
   }
   const key = { value: 'sk-fake-ok-chattestchattest01' }
   const grants = new DownloadGrants(true)
@@ -164,7 +178,12 @@ export async function chatHarness(
     await inputMemory.load()
     const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
     await jobs.load()
-    const spend = new SpendLedger(SpendLedger.pathIn(dataDir), roots)
+    const spend = new SpendLedger(
+      SpendLedger.pathIn(dataDir),
+      roots,
+      Date.now,
+      () => settings.spending
+    )
     await spend.load()
     const chat = new ChatService({
       dataDir,

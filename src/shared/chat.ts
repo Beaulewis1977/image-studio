@@ -7,6 +7,7 @@ import type { AttachmentRole, CopyChange, MessageAttachment, MetadataFact } from
 import type { ImageOptionValues } from './options'
 import type { Cost, ErrorInfo, ModelRef } from './providers/types'
 import type { GenerationMode } from './types'
+import type { SpendWarning } from './gate'
 
 /**
  * queued:      waiting its turn behind the reply that's streaming (kept after a
@@ -62,13 +63,24 @@ export interface ConfirmNeed {
    * approval: a tool's approval setting asks for your OK (not about cost; the
    * card says "Allow" / "Skip"). The rest are the spending gate's reasons.
    */
-  reason: 'over-limit' | 'unknown-price' | 'video' | 'may-charge-again' | 'daily-cap' | 'approval'
+  reason:
+    | 'over-limit'
+    | 'unknown-price'
+    | 'video'
+    | 'may-charge-again'
+    | 'daily-cap'
+    | 'approval'
+    | 'budget'
+    | 'billed-to-card'
   /** The estimate (USD of the known prices). */
   estimateUsd: number
   /** Over this per-request limit. */
   limitUsd?: number
   message: string
-  /** The daily cap is a hard stop: it can't be confirmed past (raise it in Settings). */
+  /**
+   * A hard stop that can't be confirmed here: the daily cap (raise it in
+   * Settings), or a budget's hard stop from the phone.
+   */
   blocked?: boolean
 }
 
@@ -241,6 +253,8 @@ export interface Estimate {
   includesImage?: boolean
   /** Today's spend so far and the cap, when the daily cap is on. */
   today?: { usd: number; capUsd: number }
+  /** Budgets past 75% / 90%, and credit notes (they don't ask). */
+  warnings?: SpendWarning[]
   /** The attached images, as they'll be sent. */
   inputs?: InputPlan[]
   /** Why the attachments can't be sent as they are (too many, the model can't edit…). */

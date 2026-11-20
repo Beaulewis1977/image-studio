@@ -88,6 +88,18 @@ function OptionRow({ label, children }: { label: string; children: React.ReactNo
 const drafts = new Map<string, string>()
 /** Attached images per chat, kept the same way. */
 const trays = new Map<string, TrayItem[]>()
+/** A warning shown before? (Then no toast again; it stays in the estimate line.) */
+function seenWarning(key: string): boolean {
+  try {
+    const k = `studio.warned.${key}`
+    if (localStorage.getItem(k)) return true
+    localStorage.setItem(k, '1')
+    return false
+  } catch {
+    return false
+  }
+}
+
 /** Drafts that already got their project's "always" reference images (until they're sent). */
 const prefilled = new Set<string>()
 
@@ -220,6 +232,14 @@ export function Composer({
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
   }, [autoFocus, sessionId])
+
+  // A budget passing 75% / 90% (or a credit about used up) gets a toast the
+  // first time it shows (once per budget period; remembered in this window).
+  useEffect(() => {
+    for (const w of estimate?.warnings ?? []) {
+      if (!seenWarning(w.key)) toast.warning(w.message)
+    }
+  }, [estimate?.warnings])
 
   // The estimate follows what you type and choose (debounced).
   useEffect(() => {
@@ -736,9 +756,28 @@ export function Composer({
             {!estimate ? <Loader2 className="size-3 animate-spin" /> : null}
             {confirm && <TriangleAlert className="size-3" />}
             {estimate
-              ? `≈ ${formatCost(estimate.cost)}${confirm ? (confirm.blocked ? ' · over daily cap' : ' · asks first') : ''}`
+              ? `≈ ${formatCost(estimate.cost)}${
+                  confirm
+                    ? confirm.blocked
+                      ? confirm.reason === 'budget'
+                        ? ' · over budget'
+                        : ' · over daily cap'
+                      : confirm.reason === 'budget'
+                        ? ' · over budget, asks first'
+                        : confirm.reason === 'billed-to-card'
+                          ? ' · billed to card, asks first'
+                          : ' · asks first'
+                    : ''
+                }`
               : ''}
           </span>
+          {estimate?.warnings?.length ? (
+            <Tooltip content={estimate.warnings.map((w) => w.message).join('\n')}>
+              <span className="max-w-[220px] truncate text-2xs text-warning" data-spend-warning>
+                {estimate.warnings[0].message}
+              </span>
+            </Tooltip>
+          ) : null}
           {busy && sessionId && (
             <Tooltip content="Stop the reply (its text so far is kept)">
               <Button

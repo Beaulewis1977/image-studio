@@ -173,7 +173,7 @@ export class ToolRunner {
     const need = gate({
       estimate,
       spending: h.settings().spending,
-      today: h.spend.today(),
+      ...h.spend.snapshot(estimate),
       video: priced.video
     })
     if (need?.blocked) {

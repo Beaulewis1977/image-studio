@@ -13,7 +13,6 @@ import { gate } from '@shared/gate'
 import { addCosts, byProvider } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
-import { localDay } from '@shared/dates'
 import { log } from '../core/logger'
 import { ProviderError } from '../providers/types'
 import type { JobRecord } from './jobs'
@@ -83,7 +82,7 @@ export class PaidWork {
    */
   holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold'>): void {
     const usd = job.hold ?? 0
-    if (usd > 0) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), usd)
+    if (usd > 0) this.d.spend.holdForDay(maybeKey(job.id), this.d.spend.dayOf(job.createdAt), usd)
   }
 
   /**
@@ -113,7 +112,7 @@ export class PaidWork {
           'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
       }
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
-    const n = gate({ estimate: cost, spending, today: this.d.spend.today() })
+    const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost) })
     return n?.blocked ? n : null
   }
 

@@ -85,14 +85,22 @@ export function classifyApiError(
       message: `OpenAI refused the request (403)${detail ? `: ${detail}` : '.'} Image models may need API Organization Verification.`,
       retryable: false
     }
+  // HTTP 429 with this code: no credits left at all (the API credit that comes
+  // with a ChatGPT plan is used first, then any purchased credits). Not a rate
+  // limit: waiting doesn't help until the credit renews or you add credits.
+  // https://developers.openai.com/api/docs/guides/chatgpt-api-credits
   if (code === 'credit_balance_exhausted')
     return {
       ...base,
       kind: 'credit_exhausted',
-      title: 'Out of API credit',
+      title: 'Your monthly API credit is used up',
       message:
-        'Your organization has no prepaid credit left. Add credit or wait for the monthly credit to renew. Nothing was charged.',
-      retryable: false
+        'OpenAI refused the request: your organization has no credit left. It comes back when your monthly API credit renews, or add paid credits (or turn on auto-recharge) on OpenAI’s billing page. Nothing was charged.',
+      retryable: false,
+      link: {
+        label: 'Open OpenAI’s billing page',
+        url: 'https://platform.openai.com/settings/organization/billing/overview'
+      }
     }
   if (
     code === 'organization_spend_limit_exceeded' ||

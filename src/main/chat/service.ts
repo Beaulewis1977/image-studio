@@ -39,7 +39,7 @@ import {
 } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
-import { gate } from '@shared/gate'
+import { gate, spendWarnings } from '@shared/gate'
 import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
 import { addCosts, costOf, familyOf } from '@shared/pricing'
 import {
@@ -859,11 +859,14 @@ export class ChatService {
       }
     }
     const settings = this.d.settings()
-    const today = this.d.spend.today()
-    const need = gate({ estimate: cost, spending: settings.spending, today })
+    const snap = this.d.spend.snapshot(cost)
+    const today = snap.today
+    const need = gate({ estimate: cost, spending: settings.spending, ...snap })
+    const warnings = spendWarnings(cost, snap.budgets, snap.card, settings.spending.warnAt)
     return {
       cost,
       ...(need ? { confirm: need } : {}),
+      ...(warnings.length ? { warnings } : {}),
       models:
         send.mode === 'direct'
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
@@ -1331,7 +1334,7 @@ export class ChatService {
     const need = gate({
       estimate: est.cost,
       spending: this.d.settings().spending,
-      today: this.d.spend.today(),
+      ...this.d.spend.snapshot(est.cost),
       mayChargeAgain: a.charged === 'maybe'
     })
     if (need && (need.blocked || !rt.confirmed.has(`retry:${a.id}`))) {
@@ -2200,7 +2203,7 @@ export class ChatService {
     let need = gate({
       estimate,
       spending: this.d.settings().spending,
-      today: this.d.spend.today()
+      ...this.d.spend.snapshot(estimate)
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return true
@@ -2212,7 +2215,7 @@ export class ChatService {
       const known = gate({
         estimate: { ...estimate, unknown: false },
         spending: this.d.settings().spending,
-        today: this.d.spend.today()
+        ...this.d.spend.snapshot(estimate)
       })
       if (!known || known.blocked) return true
       need = {
