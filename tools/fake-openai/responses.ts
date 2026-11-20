@@ -285,6 +285,26 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     ev('response.output_item.done', { output_index: outIndex, item })
     output.push(item)
   }
+  // The test-only fake tool (Step 0, tests/fake-tool.ts): offered as a
+  // function next to anything else (the built-in image tool too), it's called
+  // when the message says "note". Never offered outside its tests.
+  if (fnNames.includes('fake_note') && !afterTool && /\bnote\b/i.test(prompt)) {
+    const callId = `call_note${seq}${Math.random().toString(36).slice(2, 6)}`
+    const item = {
+      type: 'function_call',
+      id: `fc_note${seq}`,
+      call_id: callId,
+      name: 'fake_note',
+      arguments: JSON.stringify({ text: prompt.trim().slice(0, 200) }),
+      status: 'completed'
+    }
+    ev('response.output_item.added', {
+      output_index: outIndex,
+      item: { ...item, arguments: '', status: 'in_progress' }
+    })
+    ev('response.output_item.done', { output_index: outIndex, item })
+    output.push(item)
+  }
   const inputChars = JSON.stringify(body.input ?? '').length
   const final: Json = {
     ...base,

@@ -1,0 +1,326 @@
+// The tool runner: every tool call the chat model makes goes through here, in
+// this order, whatever the tool is (the app's image tools now, add-ons later):
+//
+//   1. never twice: a call that already has a journal entry in this reply (it
+//      ran before a restart) never runs again;
+//   2. the tool is looked up (only one this request offered) and its
+//      arguments checked (a card says why not);
+//   3. its estimate goes through the spending gate, and its approval setting
+//      is looked at: one "waiting for your OK" card when either asks (the
+//      daily cap is a hard stop, never asked about);
+//   4. the daily cap is checked again right before it runs (an OK given
+//      earlier never gets past it), against its upper bound when the cap is on;
+//   5. its journal entry is written (synced) before it runs; if the cap's
+//      settings changed meanwhile, it's closed unrun and step 4 runs again;
+//   6. it runs; its cost is counted once by its journal id, the reply saved,
+//      and only then its journal entry closed (paid-work.ts). What was held
+//      for it stays held while it may still be running, and goes after.
+//
+// Moved out of ChatService.runTool in Step 0, with the same behavior.
+
+import type {
+  ConfirmNeed,
+  Message,
+  PartialPreview,
+  ReplyImage,
+  ReplyTool,
+  SessionActivity
+} from '@shared/chat'
+import { appError, toErrorInfo } from '@shared/errors'
+import { gate } from '@shared/gate'
+import { costOf } from '@shared/pricing'
+import { ZERO_COST, type Cost } from '@shared/providers/types'
+import type { AppSettings } from '@shared/types'
+import type { ProviderRegistry } from '../providers/registry'
+import {
+  ProviderError,
+  type ContextImage,
+  type ContextItem,
+  type JobHandle,
+  type ResultRef,
+  type ToolCall
+} from '../providers/types'
+import { needsOk } from '../tools/approval'
+import type { ToolRegistry } from '../tools/registry'
+import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
+import type { JobJournal, JobRecord } from './jobs'
+import type { PaidWork } from './paid-work'
+import type { Live, Runtime } from './runtime'
+import type { SpendLedger } from './spend'
+
+/** What the runner needs from the chat service. */
+export interface ToolRunnerHost {
+  tools: ToolRegistry
+  registry: ProviderRegistry
+  jobs: JobJournal
+  spend: SpendLedger
+  paid: PaidWork
+  settings(): AppSettings
+  capOn(): boolean
+  addItem(sid: string, rt: Runtime, id: string, item: ReplyImage | ReplyTool): void
+  patchItem(
+    sid: string,
+    rt: Runtime,
+    id: string,
+    key: string,
+    fn: (i: ReplyImage | ReplyTool) => ReplyImage | ReplyTool,
+    sync?: boolean
+  ): void
+  setActivity(sid: string, a: SessionActivity | null): void
+  /** Wait for your OK on a card (false when stopped or skipped). */
+  waitFor(rt: Runtime, key: string, signal: AbortSignal): Promise<boolean>
+  keepUnsaved(sid: string, rt: Runtime, asstId: string, job: JobRecord, failed: number): boolean
+  partial(p: PartialPreview): void
+  saveResults(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    callId: string,
+    results: ResultRef[],
+    meta: SaveMeta
+  ): Promise<{ ids: string[]; failed: number }>
+}
+
+const DECLINED_COST = 'Not done: the user declined because of the cost. Nothing was made.'
+const DECLINED_OK = 'Not done: the user didn’t allow this call. Nothing was run.'
+const CAPPED =
+  'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
+
+export class ToolRunner {
+  constructor(private readonly h: ToolRunnerHost) {}
+
+  async run(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    live: Live,
+    call: ToolCall,
+    turn: TurnInfo,
+    /** The tools this request offered (a call to any other is refused, never run). */
+    offered: ReadonlySet<string>,
+    user?: Message
+  ): Promise<{ item: ContextItem; cost: Cost }> {
+    const h = this.h
+    const at = rt.log.get(asstId)?.text.length ?? 0
+    const answer = (output: string, images: ContextImage[] = []): ContextItem => ({
+      key: `${asstId}:${call.id}`,
+      role: 'tool',
+      callId: call.id,
+      name: call.name,
+      output,
+      images
+    })
+    // 1. A call that already ran (in a reply picked up after a restart) never runs again.
+    if (h.jobs.forMessage(asstId).some((j) => j.key === call.id))
+      return {
+        item: answer('Already done earlier in this reply (not run again).'),
+        cost: ZERO_COST
+      }
+    // Only a tool this request offered: one that exists but wasn't offered
+    // (an image tool while the built-in image tool makes the images, a tool
+    // the turn's models can't use) is treated as unknown.
+    const plugin = offered.has(call.name) ? h.tools.get(call.name) : undefined
+    const model = plugin?.runsWith?.(turn)
+    const tool: ReplyTool = {
+      type: 'tool',
+      key: call.id,
+      at,
+      name: call.name,
+      ...(plugin ? { label: plugin.card.label } : {}),
+      ...(plugin?.card.icon ? { icon: plugin.card.icon } : {}),
+      status: 'running',
+      ...(model ? { model } : {})
+    }
+    // 2. The tool, and its arguments.
+    if (!plugin) {
+      const note = `There’s no tool called ${call.name}.`
+      h.addItem(sid, rt, asstId, { ...tool, status: 'failed', note })
+      return { item: answer(`Error: ${note}`), cost: ZERO_COST }
+    }
+    // The chat up to this reply: from this turn and the messages sent before
+    // it only (a message queued meanwhile never changes what this call uses).
+    const all = rt.log.list()
+    const upTo = all.findIndex((m) => m.id === asstId)
+    const turnUser = user?.id ?? rt.log.get(asstId)?.replyTo
+    const messages = (upTo >= 0 ? all.slice(0, upTo + 1) : all).filter(
+      (m) => m.id === turnUser || (m.status !== 'queued' && m.status !== 'waiting')
+    )
+    const ctx: ToolCallCtx = {
+      sessionId: sid,
+      messageId: asstId,
+      call,
+      turn,
+      ...(user ? { user } : {}),
+      messages,
+      signal: live.abort.signal
+    }
+    const checked = await plugin.check(call.args, ctx)
+    if (!checked.ok) {
+      h.addItem(sid, rt, asstId, {
+        ...tool,
+        ...(checked.card ?? {}),
+        status: checked.status,
+        note: checked.note
+      })
+      return { item: answer(checked.tell), cost: ZERO_COST }
+    }
+    Object.assign(tool, checked.card ?? {})
+    const args = checked.args
+    // 3. The spending gate and the tool's approval setting.
+    const priced = plugin.estimate(args, ctx)
+    const estimate = priced.estimate
+    tool.estimate = estimate
+    const need = gate({
+      estimate,
+      spending: h.settings().spending,
+      today: h.spend.today(),
+      video: priced.video
+    })
+    if (need?.blocked) {
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', confirm: need, note: need.message })
+      return { item: answer(CAPPED), cost: ZERO_COST }
+    }
+    const ask = needsOk(h.tools.approvalOf(plugin), plugin.risk)
+    if (need || ask) {
+      const confirm: ConfirmNeed = ask
+        ? {
+            reason: 'approval',
+            estimateUsd: estimate.usd,
+            message: `${plugin.card.label} waits for your OK${tool.summary ? `: ${tool.summary}` : ''}.${need ? ` ${need.message}` : ''}`
+          }
+        : need!
+      h.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm })
+      h.setActivity(sid, 'waiting')
+      const ok = await h.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal)
+      h.setActivity(sid, 'busy')
+      if (!ok) {
+        h.patchItem(sid, rt, asstId, call.id, (i) => ({
+          ...(i as ReplyTool),
+          status: live.abort.signal.aborted ? 'cancelled' : 'refused',
+          confirm: undefined,
+          note: ask ? 'Not run (you chose Skip).' : 'Not sent (you declined).'
+        }))
+        if (live.abort.signal.aborted)
+          throw new ProviderError(appError('cancelled', 'Stopped', 'The reply was stopped.'), 'no')
+        return { item: answer(ask ? DECLINED_OK : DECLINED_COST), cost: ZERO_COST }
+      }
+      h.patchItem(sid, rt, asstId, call.id, (i) => ({
+        ...(i as ReplyTool),
+        status: 'running',
+        confirm: undefined
+      }))
+    } else h.addItem(sid, rt, asstId, tool)
+    const reserveKey = `${asstId}:${call.id}`
+    let toolCost = estimate
+    let toolJob: string | undefined
+    try {
+      const spec = plugin.journal(args, ctx)
+      let job: JobRecord
+      for (;;) {
+        // 4. The daily cap, right before it runs (an OK given earlier never
+        // gets past it), against its upper bound when the cap is on.
+        const stamp = h.paid.capStamp()
+        toolCost = h.capOn() && priced.bound ? priced.bound : estimate
+        const capNow = h.paid.claim(reserveKey, toolCost)
+        if (capNow) {
+          h.patchItem(sid, rt, asstId, call.id, (i) => ({
+            ...(i as ReplyTool),
+            status: 'refused',
+            confirm: capNow,
+            note: capNow.message
+          }))
+          return { item: answer(CAPPED), cost: ZERO_COST }
+        }
+        // 5. Written down (synced) before it runs.
+        job = await h.jobs.begin({
+          sessionId: sid,
+          messageId: asstId,
+          key: call.id,
+          op: spec.op,
+          provider: spec.provider,
+          model: spec.model,
+          ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
+          ...(spec.lineage ? { lineage: spec.lineage } : {}),
+          ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
+        })
+        toolJob = job.id
+        // The cap's settings changed while it was written down (nothing ran
+        // yet): closed, and checked again with the new ones.
+        if (h.paid.capStamp() === stamp) break
+        await h.jobs.end(job.id, 'cancelled')
+        toolJob = undefined
+        h.spend.release(reserveKey)
+      }
+      const runCtx: RunCtx = {
+        ...ctx,
+        onJob: (handle: JobHandle) => h.jobs.attach(job.id, handle),
+        onProgress: (f) =>
+          h.patchItem(
+            sid,
+            rt,
+            asstId,
+            call.id,
+            (i) => ({ ...(i as ReplyTool), progress: f }),
+            false
+          ),
+        onPartial: (index, img) =>
+          h.partial({
+            sessionId: sid,
+            messageId: asstId,
+            key: call.id,
+            index,
+            dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
+          }),
+        // Through this reply's own runtime (not looked up again by session).
+        saveResults: (results, meta) => h.saveResults(sid, rt, asstId, call.id, results, meta),
+        messagesNow: () => rt.log.list()
+      }
+      // 6. It runs.
+      let ran
+      try {
+        ran = await plugin.run(args, runCtx)
+      } catch (err) {
+        // If it may have been charged, what was held for it keeps counting for
+        // the day it was sent (moved before the job closes).
+        await h.paid.endPaid(
+          job,
+          live.abort.signal.aborted ? 'cancelled' : 'failed',
+          toolCost.usd,
+          err
+        )
+        const info = err instanceof ProviderError ? err.info : toErrorInfo(err)
+        h.patchItem(sid, rt, asstId, call.id, (i) => ({
+          ...(i as ReplyTool),
+          status: live.abort.signal.aborted ? 'cancelled' : 'failed',
+          error: info,
+          // Refused before any work: not charged (and nothing stays held).
+          ...(err instanceof ProviderError && err.charged === 'no'
+            ? { charged: 'no' as const }
+            : {})
+        }))
+        if (live.abort.signal.aborted) throw err
+        // The model refused an option: the reply ends here with the reason and
+        // Retry (which sends it without that option). The chat model isn't told,
+        // so it doesn't call the tool again with the same options.
+        if (info.optionRefused) throw err
+        return { item: answer(`Failed: ${info.title}. ${info.message}`), cost: ZERO_COST }
+      }
+      // Paid: from here a failure leaves its journal entry open (picked up after a restart).
+      const result = await ran.finish()
+      const cost = costOf(ran.usage, h.registry.prices())
+      h.patchItem(sid, rt, asstId, call.id, (i) => ({
+        ...(i as ReplyTool),
+        status: 'done',
+        progress: undefined
+      }))
+      await h.paid.settle(sid, rt, asstId, job.id, cost, {
+        keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
+      })
+      return { item: answer(result.output, result.images ?? []), cost }
+    } finally {
+      // Left open (it may still be running, or its results are still to fetch): its hold stays.
+      if (toolJob) h.paid.keepHold(toolJob, toolCost.usd)
+      h.spend.release(reserveKey)
+    }
+  }
+}

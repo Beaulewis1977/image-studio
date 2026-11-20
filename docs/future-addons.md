@@ -1,6 +1,6 @@
 # Image Studio: Future Add-ons (MCP servers, skills, plugins)
 
-Status: **plan only, not approved for building.** Not linked from CLAUDE.md yet.
+Status: **Step 0 approved and built; add-on phases plan only.**
 Written 2026-11-19. Re-check every outside fact (formats, APIs, prices) when the work starts; CLAUDE.md hard rule 8 applies.
 
 ## Why this exists

@@ -27,7 +27,13 @@ export interface JobRecord {
   messageId: string
   /** The reply item (a tool call or image), when it's one part of a reply. */
   key?: string
-  op: 'chat' | 'image' | 'video'
+  /**
+   * tool: a call to a tool that isn't a provider request (e.g. an add-on's).
+   * It's written down before it runs like any other, so after a restart it's
+   * never run again (it has no provider id to check, so it's closed).
+   */
+  op: 'chat' | 'image' | 'video' | 'tool'
+  /** The provider it went to (a tool that isn't a provider's: where it's from, e.g. "app"). */
   provider: string
   model: string
   state: JobState
@@ -54,6 +60,12 @@ export interface JobRecord {
    * guess made again from a chat that has moved on).
    */
   editParent?: { assetId: string; sentId: string }
+  /**
+   * Closed after a restart without knowing whether it was charged (it was
+   * under way, with no provider id to ask): what was held for it keeps
+   * counting against the daily cap of the day it was sent.
+   */
+  maybeCharged?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -136,6 +148,11 @@ export class JobJournal {
     return [...this.jobs.values()].filter((j) => j.state === 'running' || j.state === 'unknown')
   }
 
+  /** Every job in the journal (finished ones are kept for a week). */
+  all(): JobRecord[] {
+    return [...this.jobs.values()]
+  }
+
   forMessage(messageId: string): JobRecord[] {
     return [...this.jobs.values()].filter((j) => j.messageId === messageId)
   }
@@ -214,10 +231,19 @@ export class JobJournal {
   }
 
   /** It ended (synced). */
-  async end(id: string, state: Exclude<JobState, 'submitting' | 'running'>): Promise<void> {
+  async end(
+    id: string,
+    state: Exclude<JobState, 'submitting' | 'running'>,
+    o: { maybeCharged?: boolean } = {}
+  ): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
-    const u: JobRecord = { ...j, state, updatedAt: this.now() }
+    const u: JobRecord = {
+      ...j,
+      state,
+      ...(o.maybeCharged ? { maybeCharged: true } : {}),
+      updatedAt: this.now()
+    }
     this.jobs.set(id, u)
     this.dirtyCursors.delete(id)
     this.closed(id)

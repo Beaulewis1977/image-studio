@@ -35,6 +35,15 @@ import {
   type FakecoServer
 } from '../tools/fake-provider-b'
 import { makeTemp, removeTemp } from './helpers'
+import type { AnyTool } from '../src/main/tools/registry'
+import type { ApprovalOverrides } from '../src/main/tools/types'
+
+/** Optional extras for the chat service (Step 0's tool tests): more tools, approvals, the round limit. */
+export interface HarnessExtras {
+  tools?: AnyTool[]
+  approvals?: () => ApprovalOverrides
+  maxToolRounds?: number
+}
 
 export interface ChatHarness {
   dir: string
@@ -79,7 +88,8 @@ export const FAKECO_VIDEO = { provider: 'fakeco', model: 'fakeco-video-1' }
 
 export async function chatHarness(
   name: string,
-  patch: Partial<AppSettings> = {}
+  patch: Partial<AppSettings> = {},
+  extras: HarnessExtras = {}
 ): Promise<ChatHarness> {
   const dir = await makeTemp(name)
   const dataDir = join(dir, 'data')
@@ -162,7 +172,8 @@ export async function chatHarness(
       spend,
       grants,
       inputMemory,
-      uploads
+      uploads,
+      ...extras
     })
     Object.assign(h, {
       db,

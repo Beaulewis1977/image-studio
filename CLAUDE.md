@@ -348,6 +348,8 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
+Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
+
 1. **Foundation:**
    - project setup, app shell (sidebar, routing, Back/Forward, command palette, themes);
    - data storage, Trash;

@@ -79,14 +79,23 @@ function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
   return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
 }
 
-/** The app's copy of a conversation → Responses input items. */
-export async function toInput(items: ContextItem[]): Promise<Json[]> {
+/**
+ * The app's copy of a conversation → Responses input items. `chained`: sent
+ * with previous_response_id (OpenAI has the earlier steps' outputs itself).
+ */
+export async function toInput(
+  items: ContextItem[],
+  o: { chained?: boolean } = {}
+): Promise<Json[]> {
   // Only the newest few images are sent as pixels, and always the ones you
   // attached to the message being answered.
   // Chosen by occurrence (each one loads the file that went that time: a copy
   // without location, say), never by image id: today's attachment can't pull
   // an earlier occurrence of the same photo into the request.
-  const all = items.flatMap((i) => i.images)
+  // (A step's own images in a chained request aren't sent: see below.)
+  const all = items.flatMap((i) =>
+    o.chained && i.role === 'assistant' && i.toolCalls.length ? [] : i.images
+  )
   const pixels = new Set<ContextImage>(all.slice(-REBUILD_IMAGES))
   const lastUser = [...items].reverse().find((i) => i.role === 'user')
   const current = new Set(lastUser?.images ?? [])
@@ -113,6 +122,23 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
       out.push({ role: 'user', content })
     } else if (it.role === 'assistant') {
       if (it.text) out.push({ role: 'assistant', content: it.text })
+      // Images it made: shown to it again (as a user message: only users send
+      // images). A step's own images (an item with tool calls: what the
+      // built-in tool made in that step) go before its function calls, so each
+      // call stays right before its output and the request still ends with the
+      // tool results. In a chained request OpenAI already has them in its
+      // stored output, so they aren't sent again.
+      const step = it.toolCalls.length > 0
+      let shown: Json | undefined
+      if (it.images.length && !(step && o.chained)) {
+        const content: Json[] = []
+        for (const img of it.images) {
+          content.push({ type: 'input_text', text: imageLine(img, 'you') })
+          if (pixels.has(img)) content.push(await inputImage(img))
+        }
+        shown = { role: 'user', content }
+      }
+      if (shown && step) out.push(shown)
       for (const c of it.toolCalls)
         out.push({
           type: 'function_call',
@@ -120,15 +146,7 @@ export async function toInput(items: ContextItem[]): Promise<Json[]> {
           name: c.name,
           arguments: JSON.stringify(c.args ?? {})
         })
-      // Images it made: shown to it again (as a user message: only users send images).
-      if (it.images.length) {
-        const content: Json[] = []
-        for (const img of it.images) {
-          content.push({ type: 'input_text', text: imageLine(img, 'you') })
-          if (pixels.has(img)) content.push(await inputImage(img))
-        }
-        out.push({ role: 'user', content })
-      }
+      if (shown && !step) out.push(shown)
     } else {
       const parts: Json[] = [{ type: 'input_text', text: it.output || 'Done.' }]
       for (const img of it.images) parts.push(await inputImage(img))
@@ -187,7 +205,7 @@ export async function buildBody(
   const input: Json[] = []
   if (!chained && req.instructions.trim())
     input.push({ role: 'developer', content: req.instructions })
-  input.push(...(await toInput(items)))
+  input.push(...(await toInput(items, { chained })))
   const tools: Json[] = req.tools.map((t) => ({
     type: 'function',
     name: t.name,
@@ -216,9 +234,14 @@ export async function buildBody(
               : 'auto'
         }
       : {}),
-    // The estimate (and the spending gate) covers one image per reply: the
-    // built-in image tool may run once (max_tool_calls caps built-in tool
-    // calls). The app's own tools are gated one call at a time instead.
+    // The estimate (and the spending gate) covers one image per request: the
+    // built-in image tool may run once. max_tool_calls is "the maximum number
+    // of total calls to built-in tools that can be processed in a response"
+    // (Responses reference, checked 2026-11-19:
+    // https://developers.openai.com/api/reference/resources/responses/methods/create),
+    // so the app's own function tools sent alongside don't count against it;
+    // they're gated one call at a time instead. A later request in the same
+    // reply may make one more image: it goes through the gate again.
     ...(req.nativeImage ? { max_tool_calls: 1 } : {}),
     ...(req.reasoningEffort ? { reasoning: { effort: req.reasoningEffort } } : {}),
     // The daily cap's bound (output and reasoning tokens; the reference's minimum is 16).

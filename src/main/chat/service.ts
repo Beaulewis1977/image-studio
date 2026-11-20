@@ -34,7 +34,7 @@ import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
 import { gate } from '@shared/gate'
 import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
-import { addCosts, byProvider, costOf, familyOf } from '@shared/pricing'
+import { addCosts, costOf, familyOf } from '@shared/pricing'
 import {
   ZERO_COST,
   type Cost,
@@ -59,15 +59,12 @@ import {
   type ImageDims,
   type ImageOptions,
   type ImageOutcome,
-  type JobHandle,
   type Provider,
   type RequestSize,
-  type ResultRef,
-  type ToolCall,
-  type VideoOutcome
+  type ResultRef
 } from '../providers/types'
 import type { Database } from '../services/db'
-import { buildContext, contextSize, imageHandles, resolveImage, type ImageLoader } from './context'
+import { buildContext, contextImage, contextSize, imageHandles, type ImageLoader } from './context'
 import type { ImageStore } from './image-store'
 import type { JobJournal, JobRecord } from './jobs'
 import { messagesPath, SessionLog } from './session-log'
@@ -76,9 +73,15 @@ import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } fr
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
-import { CREATE_VIDEO, EDIT_IMAGE, parseArgs, toolDefs, toolGuidance } from './tools'
+import { holdKey, PaidWork } from './paid-work'
+import { finished, type Live, type Runtime } from './runtime'
+import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
+import { ToolRegistry, type AnyTool } from '../tools/registry'
+import type { ApprovalOverrides, TurnInfo } from '../tools/types'
+import { ToolRunner } from './tool-runner'
 
-const MAX_TOOL_ROUNDS = 6
+/** How many requests one reply may make with tools before the app stops it (image chats). */
+export const MAX_TOOL_ROUNDS = 6
 
 /** What an image card action may carry from its dialog. */
 export interface ActionOptions {
@@ -106,31 +109,12 @@ export interface ChatServiceDeps {
   /** Copies without location (Regenerate and card actions make one when needed). */
   uploads?: UploadStore
   now?: () => number
-}
-
-interface Live {
-  abort: AbortController
-  userId: string
-  assistantId: string
-  provider?: Provider
-  handle?: JobHandle
-  /** Why it's being stopped. */
-  stopping?: 'stop' | 'now'
-  /** The reply's last request was settled and the reply saved as done: nothing after that can fail it. */
-  finished?: boolean
-  /** The chat round or Direct request under way, and what was held for it. */
-  current?: { jobId: string; hold: number }
-}
-
-interface Runtime {
-  log: SessionLog
-  live?: Live
-  /** The queue doesn't move by itself (after a restart, or while a message waits for your OK). */
-  paused: boolean
-  /** Messages you confirmed (sent past the gate, except the daily cap). */
-  confirmed: Set<string>
-  /** Tool calls waiting for your OK. */
-  waiters: Map<string, (ok: boolean) => void>
+  /** Tools besides the app's image tools (tests: a fake tool; add-ons later). */
+  tools?: AnyTool[]
+  /** Approval settings over the tools' own defaults (in code for now; Settings with Add-ons A). */
+  approvals?: () => ApprovalOverrides
+  /** Requests per reply with tools before the app stops it (default 6; agent-style work may raise it later). */
+  maxToolRounds?: number
 }
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
@@ -150,6 +134,12 @@ export class ChatService {
   }, 100)
   private readonly now: () => number
   private readonly loader: ImageLoader
+  /** Where money is held, charged and released (paid-work.ts). */
+  private readonly paid: PaidWork
+  /** Every tool the chat model can be offered (the image tools first). */
+  private readonly tools: ToolRegistry
+  /** Runs every tool call (the gate, approval, the journal, never twice). */
+  private readonly runner: ToolRunner
 
   constructor(private readonly d: ChatServiceDeps) {
     // A job's hold goes when it's settled or ends (its cost is known, or it's over).
@@ -159,6 +149,49 @@ export class ChatService {
       bytesOf: (id) => d.images.bytesOf(id),
       mimeOf: (id) => d.db.assets.get(id)?.mime
     }
+    this.paid = new PaidWork(d, {
+      patch: (sid, rt, id, fn, sync) => this.patch(sid, rt, id, fn, sync),
+      saveSession: (s) => this.saveSession(s),
+      now: () => this.now()
+    })
+    this.tools = new ToolRegistry(
+      [
+        ...imageTools({
+          registry: d.registry,
+          db: d.db,
+          images: d.images,
+          loader: this.loader,
+          inputMemory: d.inputMemory,
+          verifiedSend: (a) => this.verifiedSend(a),
+          imageOptions: (send, info, forEdit) => this.imageOptions(send, info, forEdit),
+          imageEstimate: (ref, o, chars, inputs) => this.imageEstimate(ref, o, chars, inputs),
+          videoEstimate: (ref) => this.videoEstimate(ref),
+          imageBound: (ref, o, bytes, inputs, est) => this.imageBound(ref, o, bytes, inputs, est),
+          dims: (id) => this.dims(id)
+        }),
+        ...(d.tools ?? [])
+      ],
+      d.approvals
+    )
+    this.runner = new ToolRunner({
+      tools: this.tools,
+      registry: d.registry,
+      jobs: d.jobs,
+      spend: d.spend,
+      paid: this.paid,
+      settings: () => d.settings(),
+      capOn: () => this.capOn(),
+      addItem: (sid, rt, id, item) => this.addItem(sid, rt, id, item),
+      patchItem: (sid, rt, id, key, fn, sync) => this.patchItem(sid, rt, id, key, fn, sync),
+      setActivity: (sid, a) => this.setActivity(sid, a),
+      waitFor: (rt, key, signal) => this.waitFor(rt, key, signal),
+      keepUnsaved: (sid, rt, asstId, job, failed) => this.keepUnsaved(sid, rt, asstId, job, failed),
+      partial: (p) => {
+        for (const l of this.partialListeners) l(p)
+      },
+      saveResults: (sid, rt, asstId, callId, results, meta) =>
+        this.saveResults(sid, rt, asstId, callId, results, meta)
+    })
   }
 
   // ─── Events ─────────────────────────────────────────────────────────
@@ -264,10 +297,12 @@ export class ChatService {
   /** The newest image in a chat before a message (and the file that goes for it). */
   private newestImage(
     rt: Runtime,
-    before: string
+    before: string,
+    /** Count the images up to this message too (a reply's own, made in its earlier steps). */
+    through?: string
   ): { assetId: string; sentId: string } | undefined {
     const all = rt.log.list()
-    const at = all.findIndex((m) => m.id === before)
+    const at = all.findIndex((m) => m.id === (through ?? before))
     // Only the chat up to that message: a later attachment of the same image
     // (as another copy) never changes which file the guess points at.
     const list = at >= 0 ? all.slice(0, at + 1) : all
@@ -470,7 +505,8 @@ export class ChatService {
 
   /** Its provider can pick this request up again by its id. */
   private canResume(j: JobRecord): boolean {
-    if (!j.handle) return false
+    // A plain tool call (not a provider request) is never picked up again.
+    if (!j.handle || j.op === 'tool') return false
     const p = this.d.registry.get(j.provider)
     return !!(j.op === 'chat'
       ? p?.chat?.resume
@@ -610,6 +646,51 @@ export class ChatService {
     return costOf(lines, this.d.registry.prices(), true)
   }
 
+  /**
+   * How a chat turn makes images and which tools it's offered: the provider's
+   * built-in image tool, the app's image tools (another provider's image
+   * model, the daily cap, or a masked edit) or none. A resumed request keeps
+   * the way it was sent.
+   */
+  private turnFor(
+    send: SendOptions,
+    forced: boolean,
+    resumeMode?: 'native' | 'tools' | 'none'
+  ): TurnInfo {
+    const chatInfo = this.d.registry.model(send.chatModel)
+    const imageInfo = this.d.registry.model(send.imageModel)
+    const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
+    const mode =
+      resumeMode ??
+      (forced
+        ? 'tools'
+        : this.native(send, chatInfo)
+          ? 'native'
+          : chatInfo?.chat?.functionTools && imageInfo?.image
+            ? 'tools'
+            : 'none')
+    return {
+      send,
+      chatInfo,
+      imageInfo,
+      videoInfo,
+      imagePath: mode,
+      // The built-in tool would have made the images, but the daily cap is on.
+      capTool: mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
+    }
+  }
+
+  /**
+   * The definitions of the tools a turn offers besides the app's image tools
+   * (an add-on's can be large): counted in the estimate the gate sees when a
+   * message is sent, as they're in the request. The image tools' fit in the
+   * estimate's allowance for instructions, as before.
+   */
+  private extraToolChars(turn: TurnInfo): number {
+    const extra = this.tools.defs(turn).filter((d) => !this.tools.get(d.name)?.imageTool)
+    return extra.length ? JSON.stringify(extra).length : 0
+  }
+
   /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft): Promise<Estimate> {
     const send = draft
@@ -629,9 +710,13 @@ export class ChatService {
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
       const p = this.d.registry.get(send.chatModel.provider)
+      const turn = this.turnFor(
+        send,
+        attachments.some((a) => a.maskId || a.markupId)
+      )
       const chatLines = p?.estimate.chat?.(
         send.chatModel.model,
-        ctx.chars + draft.text.length + 2000,
+        ctx.chars + draft.text.length + 2000 + this.extraToolChars(turn),
         ctx.images + attachments.length
       )
       cost = chatLines
@@ -1053,7 +1138,7 @@ export class ChatService {
       attachments: next.attachments
     })
     const need =
-      this.capBlock(est.cost) ??
+      this.paid.capBlock(est.cost) ??
       (est.confirm && !est.confirm.blocked && !rt.confirmed.has(next.id) ? est.confirm : undefined)
     if (need) {
       rt.log.put({
@@ -1077,7 +1162,7 @@ export class ChatService {
   retry(sid: string, assistantId: string): Promise<void> {
     // Serialized per chat: a second Retry arriving at once finds the first under
     // way (or finished) and never starts another paid request.
-    return this.locked(`retry:${sid}`, () => this.retryNow(sid, assistantId))
+    return this.paid.locked(`retry:${sid}`, () => this.retryNow(sid, assistantId))
   }
 
   private async retryNow(sid: string, assistantId: string): Promise<void> {
@@ -1197,52 +1282,6 @@ export class ChatService {
     void this.runTurn(sid, rt, user, asst.id, live)
   }
 
-  /**
-   * The daily cap against today's spend and what's reserved right now. Called
-   * synchronously just before a request reserves its estimate, so an earlier
-   * OK (or another chat's spending meanwhile) can never get past the cap.
-   */
-  private capBlock(cost: Cost): ConfirmNeed | null {
-    const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
-    if (spending.dailyCap.enabled && this.d.spend.unreadable)
-      return {
-        reason: 'daily-cap',
-        estimateUsd: cost.usd,
-        limitUsd: spending.dailyCap.usd,
-        blocked: true,
-        message:
-          'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
-      }
-    // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
-    const n = gate({ estimate: cost, spending, today: this.d.spend.today() })
-    return n?.blocked ? n : null
-  }
-
-  /** Serialized by key: one settlement of a request at a time (two Retries can't count it twice). */
-  private readonly locks = new Map<string, Promise<unknown>>()
-  private locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.locks.get(key) ?? Promise.resolve()
-    const run = prev.then(fn, fn)
-    const tail = run.catch(() => undefined)
-    this.locks.set(key, tail)
-    void tail.then(() => {
-      if (this.locks.get(key) === tail) this.locks.delete(key)
-    })
-    return run
-  }
-
-  /**
-   * A request ended here but its job may still be running at the provider (a
-   * background reply whose checks failed, say): what was held for it stays
-   * held, under the job, until the job is settled or over.
-   */
-  private keepHold(jobId: string, hold: number): void {
-    const j = this.d.jobs.get(jobId)
-    if (!j || j.settle || !(hold > 0)) return
-    if (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
-      this.d.spend.reserve(holdKey(jobId), hold)
-  }
-
   /** A "Send now" message is waiting to go in at the next step. */
   private steerWaiting(rt: Runtime): boolean {
     return rt.log.list().some((m) => m.role === 'user' && m.status === 'queued' && m.steer)
@@ -1301,93 +1340,13 @@ export class ChatService {
   }
 
   /**
-   * Hold a request's estimate against the daily cap just before it's sent. What
-   * the key held before is let go first (the turn's whole estimate gives way to
-   * each request's own), and nothing awaits in between, so another chat can't
-   * slip past the cap at the same moment. Returns the block when the cap stops it.
-   */
-  private claim(key: string, cost: Cost): ConfirmNeed | null {
-    this.d.spend.release(key)
-    const block = this.capBlock(cost)
-    if (!block) this.d.spend.reserve(key, cost.usd)
-    return block
-  }
-
-  /**
-   * A completed request's cost, counted once by its journal id (a request picked
-   * up again after a restart is never counted twice): in the ledger and the
-   * session, and in the reply's own total.
-   */
-  private async charge(
-    sid: string,
-    rt: Runtime,
-    asstId: string,
-    jobId: string,
-    cost: Cost,
-    at?: number
-  ): Promise<void> {
-    return this.locked(`charge:${jobId}`, () => this.chargeOnce(sid, rt, asstId, jobId, cost, at))
-  }
-
-  private async chargeOnce(
-    sid: string,
-    rt: Runtime,
-    asstId: string,
-    jobId: string,
-    cost: Cost,
-    at?: number
-  ): Promise<void> {
-    const m = rt.log.get(asstId)
-    if (!m || m.costJobs?.includes(jobId)) return
-    if (cost.lines.length) await this.recordCost(sid, asstId, cost, jobId, at)
-    this.patch(sid, rt, asstId, (x) => ({
-      ...x,
-      cost: addCosts(x.cost ?? ZERO_COST, cost),
-      costJobs: [...(x.costJobs ?? []), jobId]
-    }))
-  }
-
-  /**
-   * A request is complete: its cost counted (once, durably), the reply saved,
-   * and only then its journal entry closed. The reply's last request saves
-   * "done" with it, so a reply is never left looking unfinished (and offering
-   * a paid Retry) once it's complete. If the cost or the reply can't be saved
-   * this throws and the entry stays open, so it's picked up again (never paid
-   * twice). `keepOpen`: some results weren't saved; they're fetched again later.
-   */
-  private async settle(
-    sid: string,
-    rt: Runtime,
-    asstId: string,
-    jobId: string,
-    cost: Cost,
-    o: { final?: boolean; keepOpen?: boolean; live?: Live } = {}
-  ): Promise<void> {
-    // What it cost goes into the journal first: if counting it or saving the
-    // reply fails, the next start finishes both from there (a request with no
-    // provider id to ask, like an Images API call, included).
-    const at = this.now()
-    await this.d.jobs.settling(jobId, cost, !!o.final, !!o.keepOpen, at)
-    await this.charge(sid, rt, asstId, jobId, cost, at)
-    if (o.final) this.patch(sid, rt, asstId, finished)
-    await rt.log.flush()
-    if (o.final && o.live) o.live.finished = true
-    // Everything is on disk now: closing the entry can't undo that. If it fails,
-    // the next start finds it settled and only closes it.
-    if (!o.keepOpen)
-      await this.d.jobs
-        .end(jobId, 'done')
-        .catch((err: unknown) => log.warn(`Couldn’t close job ${jobId}: ${(err as Error).message}`))
-  }
-
-  /**
    * A request the journal says completed (its settlement was written), found
    * open at start or on Retry: its cost is counted (once), its reply gets the
    * status it reached, and it's closed, or fetched again when some of its
    * results weren't saved. Never sent again.
    */
   private finishSettled(job: JobRecord): Promise<void> {
-    return this.locked(`finish:${job.id}`, async () => {
+    return this.paid.locked(`finish:${job.id}`, async () => {
       // As it is now: a second Retry finds it already finished.
       const now = this.d.jobs.get(job.id)
       if (!now || !['running', 'unknown', 'submitting'].includes(now.state)) return
@@ -1404,7 +1363,7 @@ export class ChatService {
       return
     }
     // On the day it completed (not the day it's put right).
-    await this.charge(sid, rt, a.id, job.id, job.settle.cost, job.settle.at)
+    await this.paid.charge(sid, rt, a.id, job.id, job.settle.cost, job.settle.at)
     if (job.settle.final) {
       if (a.status !== 'done') this.patch(sid, rt, a.id, finished)
     } else if (a.status === 'streaming' || a.status === 'sending')
@@ -1413,44 +1372,6 @@ export class ChatService {
     if (job.unsaved && job.handle && this.canResume(job)) return this.resumeJob(job)
     await this.d.jobs.end(job.id, 'done')
     this.touch(sid)
-  }
-
-  /**
-   * The daily cap as a hard stop for a chat request: its input (and built-in
-   * image) estimate, plus as many output and reasoning tokens as what's left
-   * allows (the request carries that bound). What's held is the worst case.
-   */
-  private claimChat(
-    key: string,
-    estimate: Cost,
-    bound: Cost | null,
-    modelMax: number | undefined
-  ): { block?: ConfirmNeed; maxOutputTokens?: number; held?: number } {
-    this.d.spend.release(key)
-    const cap = this.d.settings().spending.dailyCap
-    // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
-    const est = cap.enabled && bound ? bound : estimate
-    if (cap.enabled && est.unknown) return { block: this.capBlock(est)! }
-    const out = est.lines.find(
-      (l) => l.unit === 'output_token' && typeof l.usd === 'number' && l.usd > 0 && l.quantity > 0
-    )
-    if (!cap.enabled || !out) {
-      const block = this.capBlock(est)
-      if (!block) this.d.spend.reserve(key, est.usd)
-      return block ? { block } : { held: est.usd }
-    }
-    const perToken = out.usd! / out.quantity
-    const fixed = est.usd - out.usd!
-    const t = this.d.spend.today()
-    const room = cap.usd - t.spent - t.reserved - fixed
-    const tokens = Math.min(modelMax ?? Number.POSITIVE_INFINITY, Math.floor(room / perToken))
-    if (!(tokens >= MIN_OUTPUT_TOKENS)) {
-      const block = this.capBlock({ ...est, usd: fixed + MIN_OUTPUT_TOKENS * perToken })
-      if (block) return { block }
-    }
-    const allowed = Math.max(MIN_OUTPUT_TOKENS, tokens)
-    this.d.spend.reserve(key, fixed + allowed * perToken)
-    return { maxOutputTokens: allowed, held: fixed + allowed * perToken }
   }
 
   /** Results of a paid request that couldn't be saved: kept for later when the provider can hand them over again. */
@@ -1607,7 +1528,7 @@ export class ChatService {
     } finally {
       // A chat round or Direct request whose job is left open (it may still be
       // running at the provider) keeps what was held for it.
-      if (live.current) this.keepHold(live.current.jobId, live.current.hold)
+      if (live.current) this.paid.keepHold(live.current.jobId, live.current.hold)
       this.d.spend.release(asstId)
       if (rt.live === live) rt.live = undefined
       const s = this.d.db.sessions.get(sid)
@@ -1617,28 +1538,6 @@ export class ChatService {
       this.touch(sid)
       void this.pump(sid)
     }
-  }
-
-  private async recordCost(
-    sid: string,
-    messageId: string,
-    cost: Cost,
-    jobId?: string,
-    at?: number
-  ): Promise<void> {
-    const by = byProvider(cost)
-    // Already counted (the same request, picked up again): nothing more.
-    if (!(await this.d.spend.add(cost, by, sid, messageId, jobId, at))) return
-    const s = this.d.db.sessions.get(sid)
-    if (!s) return
-    const merged: Record<string, number> = { ...(s.costByProvider ?? {}) }
-    for (const [p, v] of Object.entries(by)) merged[p] = (merged[p] ?? 0) + v
-    this.saveSession({
-      ...s,
-      costUsd: (s.costUsd ?? 0) + cost.usd,
-      costByProvider: merged,
-      ...(cost.unknown || s.costUnknown ? { costUnknown: true } : {})
-    })
   }
 
   /** A chat context bound to this reply. */
@@ -1827,7 +1726,6 @@ export class ChatService {
     live.provider = provider
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
-    const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
     // A masked (or marked-up) edit goes through the app's own edit tool: the
     // mask goes with the image it was painted on, first, exactly as the docs
     // say (the built-in tool applies a mask to "the first image", which in a
@@ -1849,35 +1747,19 @@ export class ChatService {
     }
     // A resumed request is handled the way it was sent (its returned tool calls
     // run, through today's cap checks); a new one by today's settings.
-    const mode: 'native' | 'tools' | 'none' =
-      resume?.chatMode ??
-      (forced
-        ? 'tools'
-        : this.native(send, chatInfo)
-          ? 'native'
-          : chatInfo?.chat?.functionTools && imageInfo?.image
-            ? 'tools'
-            : 'none')
-    const native = mode === 'native'
+    const turn = this.turnFor(send, !!forced, resume?.chatMode)
+    const mode = turn.imagePath
+    let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
     // starts (a resumed one keeps the source it started with).
-    const editParent = native ? (resume?.editParent ?? this.newestImage(rt, user.id)) : undefined
-    // The built-in tool would have made the images, but the daily cap is on.
-    const capTool = mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
+    let editParent = native ? (resume?.editParent ?? this.newestImage(rt, user.id)) : undefined
     const opts = this.imageOptions(send, imageInfo)
     const effort =
       send.reasoningEffort !== 'default'
         ? coerceEffort(send.reasoningEffort, chatInfo?.chat).value
         : 'default'
-    const tools =
-      mode === 'tools'
-        ? toolDefs(
-            imageInfo,
-            videoInfo?.video && this.d.registry.get(send.videoModel!.provider)?.video
-              ? videoInfo
-              : undefined
-          )
-        : []
+    const tools = this.tools.defs(turn)
+    const offered = new Set(tools.map((t) => t.name))
     const handles = imageHandles(rt.log.list(), user.id)
     const forcedHandle = forced ? (handles.get(forced.assetId) ?? 'img') : undefined
     const instructions = [
@@ -1912,7 +1794,8 @@ export class ChatService {
     let usedTools = false
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
+    for (let round = 0; round < maxRounds; round++) {
       // "Send now" while this reply works: it ends here, between steps (what it
       // already did is kept), and the new message goes next with the whole chat,
       // so the model reads it before it goes on.
@@ -1923,42 +1806,96 @@ export class ChatService {
         }))
         break
       }
-      // Every request (follow-ups after tools too) is held against the cap just before it's sent.
-      if (!(round === 0 && resume)) {
-        const { block, maxOutputTokens, held } = this.claimChat(
-          asstId,
-          this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments)),
-          this.capOn() ? this.roundBound(send, req) : null,
-          chatInfo?.chat?.maxOutputTokens
-        )
-        req = { ...req, maxOutputTokens }
-        roundHold = held ?? 0
-        if (block) {
-          if (round === 0) throw this.capError(block)
-          this.patch(sid, rt, asstId, (m) => ({
-            ...m,
-            notices: [
-              ...(m.notices ?? []),
-              `The chat model wasn’t asked to go on: ${block.message}`
-            ]
-          }))
-          break
-        }
+      // The daily cap was turned on while this reply worked: the built-in image
+      // tool's cost can't be bounded (its prompt is the chat model's), so later
+      // steps go on without it. The cap holds each one by its upper bound.
+      // Checked before the step's gate and again after any wait for your OK.
+      const capDrop = (): boolean => {
+        if (!native || !this.capOn()) return false
+        native = false
+        const { nativeImage: _dropped, ...rest } = req
+        req = rest
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []).filter((n) => n !== CAP_NO_IMAGE), CAP_NO_IMAGE]
+        }))
+        return true
       }
-      const job =
-        round === 0 && resume
-          ? resume
-          : await this.d.jobs.begin({
-              sessionId: sid,
-              messageId: asstId,
-              op: 'chat',
-              provider: provider.info.id,
-              model: send.chatModel.model,
-              chatMode: mode,
-              // The built-in tool's likely edit source, fixed now (recovery uses this one).
-              ...(editParent ? { editParent } : {}),
-              ...(roundHold > 0 ? { hold: roundHold } : {})
-            })
+      if (round > 0) capDrop()
+      // Every later step goes through the whole gate, like a new message, and
+      // waits for your OK on a "Next step" card when the gate asks: what the
+      // tools returned can make it large, and one that still carries the
+      // built-in image tool may make one more image (max_tool_calls counts
+      // built-in calls per response).
+      let estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+      if (round > 0) {
+        const go = await this.nextStep(sid, rt, asstId, live, estimate, native, user)
+        if (!go) break
+        // The wait may have been long: the cap may have been turned on meanwhile.
+        if (capDrop())
+          estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+        // What a built-in "edit" in this step most likely changed: the newest
+        // image so far, the ones this reply made included.
+        if (native) editParent = this.newestImage(rt, user.id, asstId)
+      }
+      // The images already in the reply (what this step's built-in tool makes is
+      // new). A request picked up after a restart may have saved some of its
+      // images before the app closed: none count as earlier then (the rebuilt
+      // copy of the chat stops at your message, so none are shown twice).
+      const had = new Set(
+        round === 0 && resume ? [] : (rt.log.get(asstId)?.items ?? []).map((i) => i.key)
+      )
+      // Every request (follow-ups after tools too) is held against the cap just
+      // before it's sent, then written down. If the cap's settings changed while
+      // it was being written down (nothing was sent yet), it's closed and
+      // checked again with the new ones.
+      let job!: JobRecord
+      if (round === 0 && resume) job = resume
+      else {
+        let capped = false
+        for (;;) {
+          const stamp = this.paid.capStamp()
+          const { block, maxOutputTokens, held } = this.paid.claimChat(
+            asstId,
+            estimate,
+            this.capOn() ? this.roundBound(send, req) : null,
+            chatInfo?.chat?.maxOutputTokens
+          )
+          req = { ...req, maxOutputTokens }
+          roundHold = held ?? 0
+          if (block) {
+            if (round === 0) throw this.capError(block)
+            this.patch(sid, rt, asstId, (m) => ({
+              ...m,
+              notices: [
+                ...(m.notices ?? []),
+                `The chat model wasn’t asked to go on: ${block.message}`
+              ]
+            }))
+            capped = true
+            break
+          }
+          job = await this.d.jobs.begin({
+            sessionId: sid,
+            messageId: asstId,
+            op: 'chat',
+            provider: provider.info.id,
+            model: send.chatModel.model,
+            chatMode: mode,
+            // The built-in tool's likely edit source, fixed now (recovery uses this one).
+            ...(editParent ? { editParent } : {}),
+            ...(roundHold > 0 ? { hold: roundHold } : {})
+          })
+          if (this.paid.capStamp() === stamp) break
+          // Nothing was sent: closed, and checked again (the built-in image tool
+          // goes if the cap is on now).
+          await this.d.jobs.end(job.id, 'cancelled')
+          this.d.spend.release(asstId)
+          if (capDrop())
+            estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+        }
+        if (capped) break
+      }
       live.current = { jobId: job.id, hold: job.hold ?? roundHold }
       this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
       const ctx = this.chatContext(sid, rt, asstId, live, job.id, {
@@ -1983,8 +1920,15 @@ export class ChatService {
         // leaves it open to be picked up again.
         const passing =
           !!this.d.jobs.get(job.id)?.handle && !live.abort.signal.aborted && transient(err)
+        // Closed otherwise; if it may have been charged, what was held for it
+        // keeps counting for the day it was sent.
         if (!passing)
-          await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
+          await this.paid.endPaid(
+            this.d.jobs.get(job.id) ?? job,
+            live.abort.signal.aborted ? 'cancelled' : 'failed',
+            job.hold ?? roundHold,
+            err
+          )
         throw err
       }
       if (outcome.status === 'incomplete')
@@ -1999,36 +1943,51 @@ export class ChatService {
               : incompleteNote(outcome.reason)
           ]
         }))
-      const last = mode !== 'tools' || !outcome.toolCalls.length
+      // The reply goes on while the model calls the app's tools (built-in tools
+      // run at the provider, inside the response).
+      const last = !req.tools.length || !outcome.toolCalls.length
       // Counted and saved before anything else is sent: after a restart only the
       // request under way is picked up (an earlier round's tools never run again).
       // An image the provider's tool made that couldn't be saved keeps it open.
-      await this.settle(sid, rt, asstId, job.id, costOf(outcome.usage, this.d.registry.prices()), {
-        final: last,
-        live,
-        keepOpen: this.keepUnsaved(sid, rt, asstId, job, this.saveFailures(ctx))
-      })
+      await this.paid.settle(
+        sid,
+        rt,
+        asstId,
+        job.id,
+        costOf(outcome.usage, this.d.registry.prices()),
+        {
+          final: last,
+          live,
+          keepOpen: this.keepUnsaved(sid, rt, asstId, job, this.saveFailures(ctx))
+        }
+      )
       this.d.spend.release(asstId)
       lastOutcome = outcome
       usage.push(...outcome.usage)
       if (last) break
       usedTools = true
       const text = ctx.roundText()
+      // The images the built-in tool made in this step go with it in the app's
+      // copy, so a request rebuilt without the provider's stored state (resumable
+      // chats off) still shows them to the model.
+      const handles = imageHandles(rt.log.list(), user.id)
+      const made: ContextImage[] = (rt.log.get(asstId)?.items ?? [])
+        .filter(
+          (i): i is ReplyImage =>
+            i.type === 'image' && i.status === 'done' && !!i.assetId && !i.callId && !had.has(i.key)
+        )
+        .map((i) =>
+          contextImage(
+            i.assetId!,
+            handles.get(i.assetId!) ?? 'img',
+            this.loader,
+            i.revisedPrompt ?? i.prompt,
+            i.model ? { provider: i.model.provider, id: i.key } : undefined
+          )
+        )
       const results: ContextItem[] = []
       for (const call of outcome.toolCalls) {
-        const r = await this.runTool(
-          sid,
-          rt,
-          asstId,
-          live,
-          call,
-          send,
-          imageInfo,
-          videoInfo,
-          !!chatInfo?.chat?.imageInput,
-          capTool,
-          user
-        )
+        const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user)
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
       }
@@ -2042,19 +2001,19 @@ export class ChatService {
             key: `${asstId}#${round}`,
             role: 'assistant',
             text,
-            images: [],
+            images: made,
             toolCalls: outcome.toolCalls
           },
           ...results
         ],
         ...(outcome.state ? { state: outcome.state } : {})
       }
-      if (round === MAX_TOOL_ROUNDS - 1)
+      if (round === maxRounds - 1)
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
           notices: [
             ...(m.notices ?? []),
-            'The chat model kept calling tools, so the app stopped it after 6 rounds.'
+            `The chat model kept calling tools, so the app stopped it after ${maxRounds} round${maxRounds === 1 ? '' : 's'}.`
           ]
         }))
     }
@@ -2093,6 +2052,77 @@ export class ChatService {
     }
   }
 
+  /**
+   * A later step of a reply (after its tools ran): the spending gate on its
+   * estimate (one image included when it carries the built-in image tool), as
+   * for a new message. When the gate asks, a "Next step" card waits for your
+   * OK. False: you chose Skip, and the reply ends here (what it made is kept).
+   */
+  private async nextStep(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    live: Live,
+    estimate: Cost,
+    /** It carries the built-in image tool (it may make another image). */
+    image: boolean,
+    user: Message
+  ): Promise<boolean> {
+    let need = gate({
+      estimate,
+      spending: this.d.settings().spending,
+      today: this.d.spend.today()
+    })
+    // A hard stop is the daily cap's (checked just below, before it's sent).
+    if (!need || need.blocked) return true
+    // The message was sent at a price that wasn't known: your OK for it covers
+    // its steps' unknown prices too, but not a step whose known part alone is
+    // over your per-request limit (the gate names the unknown price first, so
+    // the known part is checked on its own).
+    if (need.reason === 'unknown-price' && user.estimate?.unknown) {
+      const known = gate({
+        estimate: { ...estimate, unknown: false },
+        spending: this.d.settings().spending,
+        today: this.d.spend.today()
+      })
+      if (!known || known.blocked) return true
+      need = {
+        ...known,
+        message: `${known.message} Part of the price isn’t known, so it may cost more.`
+      }
+    }
+    // Named by how many requests this reply has made (never reused: a reply
+    // picked up after a restart counts its steps from 0 again).
+    const key = `next_step:${this.d.jobs.forMessage(asstId).filter((j) => j.op === 'chat').length}`
+    this.addItem(sid, rt, asstId, {
+      type: 'tool',
+      key,
+      at: rt.log.get(asstId)?.text.length ?? 0,
+      name: 'next_step',
+      label: 'Next step',
+      icon: 'sparkles',
+      summary: image ? 'May make another image' : 'The chat model wants to go on',
+      status: 'waiting',
+      estimate,
+      confirm: {
+        ...need,
+        message: `The chat model wants to go on${image ? ', and may make another image' : ''}. ${need.message}`
+      }
+    })
+    this.setActivity(sid, 'waiting')
+    const ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    this.setActivity(sid, 'busy')
+    this.patchItem(sid, rt, asstId, key, (i) => ({
+      ...(i as ReplyTool),
+      status: ok ? 'done' : live.abort.signal.aborted ? 'cancelled' : 'refused',
+      confirm: undefined,
+      ...(ok ? {} : { note: 'Not sent (you chose Skip). The reply ends here.' })
+    }))
+    if (live.abort.signal.aborted)
+      throw new ProviderError(appError('cancelled', 'Stopped', 'The reply was stopped.'), 'no')
+    return ok
+  }
+
   /** Wait for your OK on a tool call (false when stopped). */
   private waitFor(rt: Runtime, key: string, signal: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
@@ -2104,370 +2134,6 @@ export class ChatService {
       rt.waiters.set(key, done)
       signal.addEventListener('abort', () => done(false), { once: true })
     })
-  }
-
-  private async runTool(
-    sid: string,
-    rt: Runtime,
-    asstId: string,
-    live: Live,
-    call: ToolCall,
-    send: SendOptions,
-    imageInfo: ModelInfo | undefined,
-    videoInfo: ModelInfo | undefined,
-    chatSeesImages: boolean,
-    capTool = false,
-    user?: Message
-  ): Promise<{ item: ContextItem; cost: Cost }> {
-    const video = call.name === CREATE_VIDEO
-    const ref = video ? send.videoModel : send.imageModel
-    const info = video ? videoInfo : imageInfo
-    const provider = ref ? this.d.registry.get(ref.provider) : undefined
-    const at = rt.log.get(asstId)?.text.length ?? 0
-    const answer = (output: string, images: ContextImage[] = []): ContextItem => ({
-      key: `${asstId}:${call.id}`,
-      role: 'tool',
-      callId: call.id,
-      name: call.name,
-      output,
-      images
-    })
-    // A call that already ran (in a reply picked up after a restart) never runs again.
-    if (this.d.jobs.forMessage(asstId).some((j) => j.key === call.id))
-      return {
-        item: answer('Already done earlier in this reply (not run again).'),
-        cost: ZERO_COST
-      }
-    const tool: ReplyTool = {
-      type: 'tool',
-      key: call.id,
-      at,
-      name: call.name,
-      status: 'running',
-      ...(ref ? { model: ref } : {})
-    }
-    const parsed = parseArgs(call.name, call.args, info?.image)
-    if ('error' in parsed) {
-      this.addItem(sid, rt, asstId, { ...tool, status: 'failed', note: parsed.error })
-      return { item: answer(`Error: ${parsed.error}`), cost: ZERO_COST }
-    }
-    tool.prompt = parsed.prompt
-    if (!ref || !provider || (!video && !provider.image) || (video && !provider.video) || !info) {
-      const note = video
-        ? 'No video model is chosen (or it can’t make videos).'
-        : 'The chosen image model isn’t available.'
-      this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-      return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
-    }
-    // The images to edit or animate, by handle: from this turn and the
-    // messages sent before it only (a message queued meanwhile, with another
-    // copy of the same photo, never changes what this call sends).
-    const all = rt.log.list()
-    const upTo = all.findIndex((m) => m.id === asstId)
-    const turnUser = user?.id ?? rt.log.get(asstId)?.replyTo
-    const messages = (upTo >= 0 ? all.slice(0, upTo + 1) : all).filter(
-      (m) => m.id === turnUser || (m.status !== 'queued' && m.status !== 'waiting')
-    )
-    const inputs: ContextImage[] = []
-    for (const id of parsed.imageIds) {
-      const r = resolveImage(messages, id, turnUser)
-      if (!r) {
-        const note = `There’s no image called ${id}.`
-        this.addItem(sid, rt, asstId, { ...tool, status: 'failed', note })
-        return { item: answer(`Error: ${note} Use the img_N names.`), cost: ZERO_COST }
-      }
-      // An image you attached goes as the file you attached it as (a copy
-      // without location…), checked again when it's meant to have none.
-      let sendId: string
-      try {
-        sendId = await this.verifiedSend({
-          assetId: r.assetId,
-          sendAssetId: sendIdIn(messages, r.assetId, (x) => this.d.db.assets.get(x))
-        })
-      } catch (e) {
-        const note = (e as Error).message
-        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-        return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
-      }
-      inputs.push({
-        assetId: r.assetId,
-        handle: r.handle,
-        sendId,
-        mime: this.d.db.assets.get(sendId)?.mime ?? 'image/png',
-        load: async () => {
-          const b = await this.d.images.bytesOf(sendId)
-          if (!b) throw new Error(`Image ${r.handle} isn’t available any more.`)
-          return b.bytes
-        }
-      })
-    }
-    // Your mask or markup goes with the image you painted it on, put first.
-    const forced = call.name === EDIT_IMAGE ? layered(user) : undefined
-    let layer: ContextImage | undefined
-    let layerKind: 'mask' | 'markup' | undefined
-    if (forced && info?.image && (forced.maskId ? info.image.mask : info.image.markup)) {
-      const at = inputs.findIndex((i) => i.assetId === forced.assetId)
-      const target = at >= 0 ? inputs.splice(at, 1)[0] : undefined
-      const ri = requestInputs(
-        [forced],
-        (id) => this.d.db.assets.get(id),
-        this.loader,
-        imageHandles(messages)
-      )
-      inputs.unshift(target ? { ...ri.inputs[0], handle: target.handle } : ri.inputs[0])
-      layer = ri.mask ?? ri.markup
-      layerKind = ri.mask ? 'mask' : 'markup'
-    }
-    tool.inputs = inputs.map((i) => i.assetId)
-    // What the image model takes as inputs (checked here: Chat mode plans
-    // attachments for the chat model, which may take more).
-    const limits = info?.image?.inputs
-    if (limits && !video) {
-      for (const i of inputs) {
-        // The file that goes, as resolved once above (validated, priced and sent the same).
-        const a = this.d.db.assets.get(i.sendId ?? i.assetId)
-        const mime = a?.facts?.mime ?? a?.mime ?? ''
-        const bytes = a?.facts?.bytes ?? a?.bytes ?? 0
-        const why = !limits.types.includes(mime)
-          ? `${info!.label} can’t take ${i.handle} as it is (its type)`
-          : bytes > limits.maxBytes
-            ? `${i.handle} is too large for ${info!.label}`
-            : null
-        if (why) {
-          const note = `${why}. Attach it in Direct mode to send a PNG or smaller copy (you OK it there).`
-          this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-          return { item: answer(`Not done: ${note} Tell the user.`), cost: ZERO_COST }
-        }
-      }
-    }
-    if (call.name === EDIT_IMAGE) {
-      const caps = info.image
-      if (!caps?.edit || caps.maxInputImages < 1) {
-        const note = `${info.label} can’t edit images. Pick an image model that can edit to change an earlier image.`
-        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-        return {
-          item: answer(
-            `Not done: ${note} Tell the user; you may offer to make a new image from a full prompt instead.`
-          ),
-          cost: ZERO_COST
-        }
-      }
-      // More images than the model takes: refused (never cut silently and charged).
-      if (inputs.length > caps.maxInputImages) {
-        const note = `${info.label} takes at most ${caps.maxInputImages} image${caps.maxInputImages === 1 ? '' : 's'} per edit (${inputs.length} were given). Nothing was sent.`
-        this.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-        return {
-          item: answer(`Not done: ${note} Ask the user which images to keep, then call it again.`),
-          cost: ZERO_COST
-        }
-      }
-    }
-    const opts = video ? undefined : this.imageOptions(send, info, call.name === EDIT_IMAGE)
-    if (opts && parsed.count) opts.count = Math.min(parsed.count, info.image?.maxCount ?? 1)
-    const inDims = [
-      ...inputs.map((i) => this.dims(i.sendId ?? i.assetId)),
-      ...(layer ? [this.dims(layer.assetId)] : [])
-    ]
-    const estimate = video
-      ? this.videoEstimate(ref)
-      : this.imageEstimate(ref, opts!, parsed.prompt.length, inDims)
-    tool.estimate = estimate
-    const need = gate({
-      estimate,
-      spending: this.d.settings().spending,
-      today: this.d.spend.today(),
-      video
-    })
-    if (need) {
-      if (need.blocked) {
-        this.addItem(sid, rt, asstId, {
-          ...tool,
-          status: 'refused',
-          confirm: need,
-          note: need.message
-        })
-        return {
-          item: answer(
-            'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
-          ),
-          cost: ZERO_COST
-        }
-      }
-      this.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm: need })
-      this.setActivity(sid, 'waiting')
-      const ok = await this.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal)
-      this.setActivity(sid, 'busy')
-      if (!ok) {
-        this.patchItem(sid, rt, asstId, call.id, (i) => ({
-          ...(i as ReplyTool),
-          status: live.abort.signal.aborted ? 'cancelled' : 'refused',
-          confirm: undefined,
-          note: 'Not sent (you declined).'
-        }))
-        if (live.abort.signal.aborted)
-          throw new ProviderError(appError('cancelled', 'Stopped', 'The reply was stopped.'), 'no')
-        return {
-          item: answer('Not done: the user declined because of the cost. Nothing was made.'),
-          cost: ZERO_COST
-        }
-      }
-      this.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'running',
-        confirm: undefined
-      }))
-    } else this.addItem(sid, rt, asstId, tool)
-    const reserveKey = `${asstId}:${call.id}`
-    // The daily cap, right before it's sent (an OK given earlier never gets past it),
-    // against its upper bound when the cap is on.
-    const toolCost =
-      this.capOn() && !video
-        ? this.imageBound(ref, opts!, Buffer.byteLength(parsed.prompt), inDims, estimate)
-        : estimate
-    const capNow = this.claim(reserveKey, toolCost)
-    if (capNow) {
-      this.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'refused',
-        confirm: capNow,
-        note: capNow.message
-      }))
-      return {
-        item: answer(
-          'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
-        ),
-        cost: ZERO_COST
-      }
-    }
-    let toolJob: string | undefined
-    try {
-      const toolLineage: Lineage | undefined =
-        call.name === EDIT_IMAGE && inputs.length
-          ? {
-              kind: layerKind ?? 'edit',
-              parentId: inputs[0].assetId,
-              inputIds: inputs.map((i) => i.assetId),
-              // The files that really went, in order (copies without location…).
-              sentIds: inputs.map((i) => i.sendId ?? i.assetId),
-              ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
-              ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
-            }
-          : undefined
-      const job = await this.d.jobs.begin({
-        sessionId: sid,
-        messageId: asstId,
-        key: call.id,
-        op: video ? 'video' : 'image',
-        provider: provider.info.id,
-        model: ref.model,
-        prompt: parsed.prompt,
-        ...(toolLineage ? { lineage: toolLineage } : {}),
-        ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
-      })
-      toolJob = job.id
-      const ctx = {
-        signal: live.abort.signal,
-        onJob: (h: JobHandle) => this.d.jobs.attach(job.id, h),
-        onProgress: (f: number | null) =>
-          this.patchItem(
-            sid,
-            rt,
-            asstId,
-            call.id,
-            (i) => ({ ...(i as ReplyTool), progress: f }),
-            false
-          ),
-        onPartial: (index: number, img: { mime: string; bytes: Uint8Array }) => {
-          for (const l of this.partialListeners)
-            l({
-              sessionId: sid,
-              messageId: asstId,
-              key: call.id,
-              index,
-              dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
-            })
-        }
-      }
-      let outcome: ImageOutcome | VideoOutcome
-      try {
-        outcome = video
-          ? await provider.video!.run(
-              { model: ref.model, prompt: parsed.prompt, options: { extras: {} }, inputs },
-              ctx
-            )
-          : await provider.image!.run(
-              {
-                model: ref.model,
-                prompt: parsed.prompt,
-                options: opts!,
-                inputs,
-                ...(layer && layerKind === 'mask' ? { mask: layer } : {}),
-                ...(layer && layerKind === 'markup' ? { markup: layer } : {})
-              },
-              ctx
-            )
-      } catch (err) {
-        await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
-        const info2 = err instanceof ProviderError ? err.info : toErrorInfo(err)
-        this.patchItem(sid, rt, asstId, call.id, (i) => ({
-          ...(i as ReplyTool),
-          status: live.abort.signal.aborted ? 'cancelled' : 'failed',
-          error: info2,
-          // Refused before any work: not charged (and nothing stays held).
-          ...(err instanceof ProviderError && err.charged === 'no'
-            ? { charged: 'no' as const }
-            : {})
-        }))
-        if (live.abort.signal.aborted) throw err
-        // The model refused an option: the reply ends here with the reason and
-        // Retry (which sends it without that option). The chat model isn't told,
-        // so it doesn't call the tool again with the same options.
-        if (info2.optionRefused) throw err
-        return { item: answer(`Failed: ${info2.title}. ${info2.message}`), cost: ZERO_COST }
-      }
-      // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-      const { ids: saved, failed } = await this.saveResults(
-        sid,
-        rt,
-        asstId,
-        call.id,
-        outcome.results,
-        {
-          ref,
-          chatRef: send.chatModel,
-          prompt: parsed.prompt,
-          parentId: inputs[0]?.assetId ?? null,
-          options: opts,
-          capTool,
-          ...(toolLineage ? { lineage: toolLineage } : {})
-        }
-      )
-      if (!video && inputs.length) this.d.inputMemory?.record(ref, outcome.usage, inDims)
-      const cost = costOf(outcome.usage, this.d.registry.prices())
-      this.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'done',
-        progress: undefined
-      }))
-      await this.settle(sid, rt, asstId, job.id, cost, {
-        keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
-      })
-      const handles = imageHandles(rt.log.list())
-      const names = saved.map((a) => handles.get(a) ?? 'img').join(', ')
-      const images: ContextImage[] = chatSeesImages
-        ? saved.map((id) => ({
-            assetId: id,
-            handle: handles.get(id) ?? 'img',
-            mime: this.d.db.assets.get(id)?.mime ?? 'image/png',
-            load: async () => (await this.d.images.bytesOf(id))?.bytes ?? new Uint8Array()
-          }))
-        : []
-      return { item: answer(`Done: made ${names} with ${info.label}.`, images), cost }
-    } finally {
-      // Left open (it may still be running, or its results are still to fetch): its hold stays.
-      if (toolJob) this.keepHold(toolJob, toolCost.usd)
-      this.d.spend.release(reserveKey)
-    }
   }
 
   /** Save a request's results (bytes, or downloads from the URLs the provider returned, without any key). */
@@ -2587,22 +2253,32 @@ export class ChatService {
     const lineage = lineageFor(attachments, user.action)
     const opts = this.imageOptions(send, info, ri.inputs.length > 0)
     const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
-    const directCost = this.capOn()
-      ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
-      : est
-    const block = this.claim(asstId, directCost)
-    if (block) throw this.capError(block)
-    this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
-    const job = await this.d.jobs.begin({
-      sessionId: sid,
-      messageId: asstId,
-      op: 'image',
-      provider: provider.info.id,
-      model: send.imageModel.model,
-      prompt: user.text,
-      ...(lineage ? { lineage } : {}),
-      ...(directCost.usd > 0 ? { hold: directCost.usd } : {})
-    })
+    let directCost: Cost
+    let job: JobRecord
+    // Held against the cap, then written down; checked again if the cap's
+    // settings changed while it was written down (nothing was sent yet).
+    for (;;) {
+      const stamp = this.paid.capStamp()
+      directCost = this.capOn()
+        ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
+        : est
+      const block = this.paid.claim(asstId, directCost)
+      if (block) throw this.capError(block)
+      this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
+      job = await this.d.jobs.begin({
+        sessionId: sid,
+        messageId: asstId,
+        op: 'image',
+        provider: provider.info.id,
+        model: send.imageModel.model,
+        prompt: user.text,
+        ...(lineage ? { lineage } : {}),
+        ...(directCost.usd > 0 ? { hold: directCost.usd } : {})
+      })
+      if (this.paid.capStamp() === stamp) break
+      await this.d.jobs.end(job.id, 'cancelled')
+      this.d.spend.release(asstId)
+    }
     live.current = { jobId: job.id, hold: directCost.usd }
     this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
     for (let i = 0; i < opts.count; i++)
@@ -2644,7 +2320,13 @@ export class ChatService {
         }
       )
     } catch (err) {
-      await this.d.jobs.end(job.id, live.abort.signal.aborted ? 'cancelled' : 'failed')
+      // If it may have been charged, what was held for it keeps counting for the day it was sent.
+      await this.paid.endPaid(
+        job,
+        live.abort.signal.aborted ? 'cancelled' : 'failed',
+        job.hold ?? 0,
+        err
+      )
       throw err
     }
     // The placeholders become the results (fewer may come back than asked for).
@@ -2667,7 +2349,7 @@ export class ChatService {
     // Paid: from here a failure leaves its journal entry open (picked up after a restart).
     const cost = costOf(outcome.usage, this.d.registry.prices())
     this.assignDirectCosts(rt, asstId, cost)
-    await this.settle(sid, rt, asstId, job.id, cost, {
+    await this.paid.settle(sid, rt, asstId, job.id, cost, {
       final: true,
       live,
       keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
@@ -2709,6 +2391,10 @@ export class ChatService {
     // What was held for requests that may still be running is held again, until
     // each is settled or over (the cap counts them as when they were sent).
     for (const j of open) if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold)
+    // Paid work that may have been charged (it was under way when the app
+    // closed, with no provider id to ask): what was held for it keeps counting
+    // against the day it was sent, at every start.
+    for (const j of this.d.jobs.all()) if (j.maybeCharged) this.paid.holdMaybe(j)
     // A reply's requests run one after another: an earlier one still open when a
     // later one exists had finished (it was counted before the next was sent;
     // only closing it didn't make it to disk), so it's closed, never run again.
@@ -2725,8 +2411,13 @@ export class ChatService {
         await this.d.jobs.end(job.id, 'done')
         continue
       }
-      if (job.state === 'unknown' || !job.handle) {
-        await this.d.jobs.end(job.id, 'failed')
+      // A tool call that isn't a provider request can't be picked up again (a
+      // plug-in may have reported an id for it, but nothing can check it):
+      // closed, never run again.
+      if (job.state === 'unknown' || !job.handle || job.op === 'tool') {
+        // It may have been charged: its hold moves to the day it was sent
+        // (before the job closes and lets its own hold go).
+        await this.paid.endPaid(job, 'failed', job.hold ?? 0)
         continue
       }
       bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
@@ -2820,7 +2511,7 @@ export class ChatService {
       if (job.key)
         this.patchItem(sid, rt, a.id, job.key, (i) => ({ ...(i as ReplyTool), status: 'done' }))
       // Counted once, and the journal entry closes only once the results and the reply are on disk.
-      await this.settle(sid, rt, a.id, job.id, cost, {
+      await this.paid.settle(sid, rt, a.id, job.id, cost, {
         keepOpen: this.keepUnsaved(sid, rt, a.id, job, failed)
       })
       this.setActivity(sid, 'finished')
@@ -2955,8 +2646,8 @@ export class ChatService {
 const RESUMED =
   'The app closed while this reply was under way; it was picked up again (not sent twice).'
 
-/** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */
-const MIN_OUTPUT_TOKENS = 1_000
+const CAP_NO_IMAGE =
+  'Your daily cap was turned on while this reply worked, so the chat model went on without the built-in image tool (its cost can’t be bounded). Ask again to make more images with the app’s image tool.'
 
 const CAP_CUT =
   'The reply was cut short to stay under your daily cap (raise it in Settings → Billing & budget for longer replies).'
@@ -2989,21 +2680,11 @@ function fetchAgainNotices(notices: string[] | undefined, err: unknown, keep: bo
   ]
 }
 
-/** The spend ledger's key for what's held for a job. */
-function holdKey(jobId: string): string {
-  return `job:${jobId}`
-}
-
 const STEERED =
   'Paused here, between steps, to read your new message (what it already did is kept).'
 
 const UNSAVED =
   'Some images couldn’t be saved. They were paid for, so the app fetches them again (without making them again) the next time it starts.'
-
-/** A reply's end: saved with its last request. */
-function finished(m: Message): Message {
-  return { ...m, status: 'done', charged: undefined, jobId: undefined, error: undefined }
-}
 
 /** How big a chat request is: everything in it, with every image (for its estimate). */
 export function requestSize(req: ChatRequest): { chars: number; images: number } {

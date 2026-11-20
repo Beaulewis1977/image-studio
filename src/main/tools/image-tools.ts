@@ -1,0 +1,460 @@
+// The app's own image tools for the chat model (CLAUDE.md, Mix and match): when
+// the chat model and the image (or video) model aren't the same provider's, or
+// the daily cap is on, the chat model gets "create image", "edit image" and
+// (when a video model is chosen) "create video". It writes the prompt and picks
+// which earlier image to edit; the app runs it with the model YOU chose (the
+// chat model can't pick another), with the reference images that model needs.
+// The estimate, the spending gate, the daily cap and the journal are the tool
+// runner's (src/main/chat/tool-runner.ts), the same for every tool.
+//
+// The schemas are strict-mode JSON Schema (every property required, no
+// extra ones; optional values are nullable), which the Responses API's
+// function tools accept (https://developers.openai.com/api/docs/guides/function-calling).
+//
+// Moved here from chat/tools.ts and ChatService.runTool in Step 0, with the
+// same behavior.
+
+import type { Message } from '@shared/chat'
+import type { Lineage, MessageAttachment } from '@shared/edits'
+import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
+import type { InputTokenMemory } from '../edits/input-memory'
+import { layered, requestInputs, sendIdIn } from '../edits/inputs'
+import type {
+  ContextImage,
+  ImageDims,
+  ImageOptions,
+  ImageOutcome,
+  Provider,
+  VideoOutcome
+} from '../providers/types'
+import type { ProviderRegistry } from '../providers/registry'
+import type { Database } from '../services/db'
+import type { ImageStore } from '../chat/image-store'
+import { imageHandles, resolveImage, type ImageLoader } from '../chat/context'
+import type { AnyTool } from './registry'
+import type { Rejected, ToolCallCtx, ToolPlugin, TurnInfo } from './types'
+
+export const CREATE_IMAGE = 'create_image'
+export const EDIT_IMAGE = 'edit_image'
+export const CREATE_VIDEO = 'create_video'
+
+/** What the image tools need from the app (the chat service gives these). */
+export interface ImageToolDeps {
+  registry: ProviderRegistry
+  db: Database
+  images: ImageStore
+  loader: ImageLoader
+  inputMemory?: InputTokenMemory
+  /** The file that really goes for an image (a copy without location, checked again). */
+  verifiedSend(a: Pick<MessageAttachment, 'assetId' | 'sendAssetId' | 'changes'>): Promise<string>
+  imageOptions(send: TurnInfo['send'], info: ModelInfo | undefined, forEdit?: boolean): ImageOptions
+  imageEstimate(
+    ref: ModelRef,
+    options: ImageOptions,
+    promptChars: number,
+    inputs: number | ImageDims[]
+  ): Cost
+  videoEstimate(ref: ModelRef): Cost
+  imageBound(
+    ref: ModelRef,
+    opts: ImageOptions,
+    promptBytes: number,
+    inputs: ImageDims[],
+    estimate: Cost
+  ): Cost
+  dims(assetId: string): ImageDims
+}
+
+/** A call's arguments, checked (the model's JSON may be anything). */
+export function parseArgs(
+  name: string,
+  args: unknown,
+  caps: ImageCaps | undefined
+): { prompt: string; count?: number; imageIds: string[] } | { error: string } {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
+  const prompt = typeof a.prompt === 'string' ? a.prompt.trim() : ''
+  if (!prompt) return { error: 'The prompt was empty.' }
+  if (prompt.length > 32_000)
+    return { error: 'The prompt is too long (32,000 characters at most).' }
+  if (name === CREATE_IMAGE) {
+    const n = typeof a.count === 'number' && Number.isInteger(a.count) ? a.count : undefined
+    return {
+      prompt,
+      ...(n ? { count: Math.max(1, Math.min(caps?.maxCount ?? 1, n)) } : {}),
+      imageIds: []
+    }
+  }
+  if (name === EDIT_IMAGE) {
+    const ids = Array.isArray(a.image_ids)
+      ? a.image_ids.filter((x): x is string => typeof x === 'string').slice(0, 32)
+      : []
+    if (!ids.length) return { error: 'No image ids were given (use img_N).' }
+    return { prompt, imageIds: ids }
+  }
+  if (name === CREATE_VIDEO)
+    return { prompt, imageIds: typeof a.image_id === 'string' && a.image_id ? [a.image_id] : [] }
+  return { error: `There’s no tool called ${name}.` }
+}
+
+/** The app's guidance for the chat model about images (added to the instructions). */
+export function toolGuidance(
+  mode: 'native' | 'tools' | 'none',
+  image: ModelInfo | undefined,
+  canEdit: boolean
+): string {
+  if (mode === 'none')
+    return 'You can’t make images in this chat (the chosen chat model can’t use the image tools). If the user asks for one, say so briefly.'
+  const names =
+    'Images in this conversation are named img_1, img_2 … in order; use these names when you refer to one.'
+  if (mode === 'native')
+    return `${names} Use the image generation tool when the user asks for an image or a change to one.`
+  return [
+    names,
+    `Make images with the ${CREATE_IMAGE} tool${canEdit ? ` and change earlier ones with ${EDIT_IMAGE}` : ''}. They use ${image?.label ?? 'the image model'} (the user’s choice; you can’t pick another).`,
+    canEdit
+      ? ''
+      : `${image?.label ?? 'The selected image model'} can’t edit images: if the user asks for a change to an earlier image, make a new one from a full prompt, and say that a model that can edit would keep more of the original.`
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+/** A checked image or video call: everything it sends, resolved once. */
+export interface ImageArgs {
+  name: string
+  video: boolean
+  prompt: string
+  ref: ModelRef
+  info: ModelInfo
+  provider: Provider
+  inputs: ContextImage[]
+  layer?: ContextImage
+  layerKind?: 'mask' | 'markup'
+  opts?: ImageOptions
+  inDims: ImageDims[]
+  lineage?: Lineage
+}
+
+function reject(
+  status: Rejected['status'],
+  note: string,
+  tell: string,
+  card?: Rejected['card']
+): Rejected {
+  return { ok: false, status, note, tell, ...(card ? { card } : {}) }
+}
+
+/** Check a call to one of the image tools (the steps and messages of Phase 2 and 3). */
+async function checkImageCall(
+  d: ImageToolDeps,
+  name: string,
+  args: unknown,
+  ctx: ToolCallCtx
+): Promise<ImageArgs | Rejected> {
+  const { turn, user } = ctx
+  const video = name === CREATE_VIDEO
+  const ref = video ? (turn.send.videoModel ?? undefined) : turn.send.imageModel
+  const info = video ? turn.videoInfo : turn.imageInfo
+  const provider = ref ? d.registry.get(ref.provider) : undefined
+  const parsed = parseArgs(name, args, info?.image)
+  if ('error' in parsed) return reject('failed', parsed.error, `Error: ${parsed.error}`)
+  const prompt = parsed.prompt
+  if (!ref || !provider || (!video && !provider.image) || (video && !provider.video) || !info) {
+    const note = video
+      ? 'No video model is chosen (or it can’t make videos).'
+      : 'The chosen image model isn’t available.'
+    return reject('refused', note, `Not done: ${note} Tell the user.`, { prompt })
+  }
+  // The images to edit or animate, by handle: from this turn and the
+  // messages sent before it only (a message queued meanwhile, with another
+  // copy of the same photo, never changes what this call sends).
+  const messages = ctx.messages
+  const turnUser = user?.id ?? messages.find((m) => m.id === ctx.messageId)?.replyTo
+  const inputs: ContextImage[] = []
+  for (const id of parsed.imageIds) {
+    const r = resolveImage(messages, id, turnUser)
+    if (!r) {
+      const note = `There’s no image called ${id}.`
+      return reject('failed', note, `Error: ${note} Use the img_N names.`, { prompt })
+    }
+    // An image you attached goes as the file you attached it as (a copy
+    // without location…), checked again when it's meant to have none.
+    let sendId: string
+    try {
+      sendId = await d.verifiedSend({
+        assetId: r.assetId,
+        sendAssetId: sendIdIn(messages, r.assetId, (x) => d.db.assets.get(x))
+      })
+    } catch (e) {
+      const note = (e as Error).message
+      return reject('refused', note, `Not done: ${note} Tell the user.`, { prompt })
+    }
+    inputs.push({
+      assetId: r.assetId,
+      handle: r.handle,
+      sendId,
+      mime: d.db.assets.get(sendId)?.mime ?? 'image/png',
+      load: async () => {
+        const b = await d.images.bytesOf(sendId)
+        if (!b) throw new Error(`Image ${r.handle} isn’t available any more.`)
+        return b.bytes
+      }
+    })
+  }
+  // Your mask or markup goes with the image you painted it on, put first.
+  const forced = name === EDIT_IMAGE ? layered(user) : undefined
+  let layer: ContextImage | undefined
+  let layerKind: 'mask' | 'markup' | undefined
+  if (forced && info?.image && (forced.maskId ? info.image.mask : info.image.markup)) {
+    const at = inputs.findIndex((i) => i.assetId === forced.assetId)
+    const target = at >= 0 ? inputs.splice(at, 1)[0] : undefined
+    const ri = requestInputs(
+      [forced],
+      (id) => d.db.assets.get(id),
+      d.loader,
+      imageHandles(messages)
+    )
+    inputs.unshift(target ? { ...ri.inputs[0], handle: target.handle } : ri.inputs[0])
+    layer = ri.mask ?? ri.markup
+    layerKind = ri.mask ? 'mask' : 'markup'
+  }
+  const card = { prompt, inputs: inputs.map((i) => i.assetId) }
+  // What the image model takes as inputs (checked here: Chat mode plans
+  // attachments for the chat model, which may take more).
+  const limits = info?.image?.inputs
+  if (limits && !video) {
+    for (const i of inputs) {
+      // The file that goes, as resolved once above (validated, priced and sent the same).
+      const a = d.db.assets.get(i.sendId ?? i.assetId)
+      const mime = a?.facts?.mime ?? a?.mime ?? ''
+      const bytes = a?.facts?.bytes ?? a?.bytes ?? 0
+      const why = !limits.types.includes(mime)
+        ? `${info!.label} can’t take ${i.handle} as it is (its type)`
+        : bytes > limits.maxBytes
+          ? `${i.handle} is too large for ${info!.label}`
+          : null
+      if (why) {
+        const note = `${why}. Attach it in Direct mode to send a PNG or smaller copy (you OK it there).`
+        return reject('refused', note, `Not done: ${note} Tell the user.`, card)
+      }
+    }
+  }
+  if (name === EDIT_IMAGE) {
+    const caps = info.image
+    if (!caps?.edit || caps.maxInputImages < 1) {
+      const note = `${info.label} can’t edit images. Pick an image model that can edit to change an earlier image.`
+      return reject(
+        'refused',
+        note,
+        `Not done: ${note} Tell the user; you may offer to make a new image from a full prompt instead.`,
+        card
+      )
+    }
+    // More images than the model takes: refused (never cut silently and charged).
+    if (inputs.length > caps.maxInputImages) {
+      const note = `${info.label} takes at most ${caps.maxInputImages} image${caps.maxInputImages === 1 ? '' : 's'} per edit (${inputs.length} were given). Nothing was sent.`
+      return reject(
+        'refused',
+        note,
+        `Not done: ${note} Ask the user which images to keep, then call it again.`,
+        card
+      )
+    }
+  }
+  const opts = video ? undefined : d.imageOptions(turn.send, info, name === EDIT_IMAGE)
+  if (opts && parsed.count) opts.count = Math.min(parsed.count, info.image?.maxCount ?? 1)
+  const inDims = [
+    ...inputs.map((i) => d.dims(i.sendId ?? i.assetId)),
+    ...(layer ? [d.dims(layer.assetId)] : [])
+  ]
+  const lineage: Lineage | undefined =
+    name === EDIT_IMAGE && inputs.length
+      ? {
+          kind: layerKind ?? 'edit',
+          parentId: inputs[0].assetId,
+          inputIds: inputs.map((i) => i.assetId),
+          // The files that really went, in order (copies without location…).
+          sentIds: inputs.map((i) => i.sendId ?? i.assetId),
+          ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
+          ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
+        }
+      : undefined
+  return {
+    name,
+    video,
+    prompt,
+    ref,
+    info,
+    provider,
+    inputs,
+    ...(layer ? { layer } : {}),
+    ...(layerKind ? { layerKind } : {}),
+    ...(opts ? { opts } : {}),
+    inDims,
+    ...(lineage ? { lineage } : {})
+  }
+}
+
+function imagePlugin(
+  d: ImageToolDeps,
+  spec: Pick<ToolPlugin<ImageArgs>, 'name' | 'parameters' | 'card' | 'description' | 'offered'>
+): ToolPlugin<ImageArgs> {
+  const video = spec.name === CREATE_VIDEO
+  return {
+    ...spec,
+    source: { kind: 'app' },
+    risk: 'paid',
+    // The spending gate decides when to ask (over your per-request limit, an
+    // unknown price, video), exactly as before the registry.
+    approval: 'never',
+    imageTool: true,
+    runsWith: (turn) => (video ? (turn.send.videoModel ?? undefined) : turn.send.imageModel),
+    async check(args, ctx) {
+      const r = await checkImageCall(d, spec.name, args, ctx)
+      if ('ok' in r) return r
+      return {
+        ok: true,
+        args: r,
+        card: { prompt: r.prompt, inputs: r.inputs.map((i) => i.assetId) }
+      }
+    },
+    estimate(a) {
+      if (a.video) return { estimate: d.videoEstimate(a.ref), video: true }
+      const estimate = d.imageEstimate(a.ref, a.opts!, a.prompt.length, a.inDims)
+      return {
+        estimate,
+        bound: d.imageBound(a.ref, a.opts!, Buffer.byteLength(a.prompt), a.inDims, estimate)
+      }
+    },
+    journal: (a) => ({
+      op: a.video ? 'video' : 'image',
+      provider: a.provider.info.id,
+      model: a.ref.model,
+      prompt: a.prompt,
+      ...(a.lineage ? { lineage: a.lineage } : {})
+    }),
+    async run(a, ctx) {
+      const outcome: ImageOutcome | VideoOutcome = a.video
+        ? await a.provider.video!.run(
+            { model: a.ref.model, prompt: a.prompt, options: { extras: {} }, inputs: a.inputs },
+            ctx
+          )
+        : await a.provider.image!.run(
+            {
+              model: a.ref.model,
+              prompt: a.prompt,
+              options: a.opts!,
+              inputs: a.inputs,
+              ...(a.layer && a.layerKind === 'mask' ? { mask: a.layer } : {}),
+              ...(a.layer && a.layerKind === 'markup' ? { markup: a.layer } : {})
+            },
+            ctx
+          )
+      return {
+        usage: outcome.usage,
+        // Paid: from here a failure leaves its journal entry open (picked up after a restart).
+        finish: async () => {
+          const { ids: saved, failed } = await ctx.saveResults(outcome.results, {
+            ref: a.ref,
+            chatRef: ctx.turn.send.chatModel,
+            prompt: a.prompt,
+            parentId: a.inputs[0]?.assetId ?? null,
+            options: a.opts,
+            capTool: ctx.turn.capTool,
+            ...(a.lineage ? { lineage: a.lineage } : {})
+          })
+          if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)
+          return { unsaved: failed, ...imageAnswer(d, ctx, ctx.messagesNow(), a, saved) }
+        }
+      }
+    }
+  }
+}
+
+/** The finished call's answer for the chat model (after its cost is counted). */
+export function imageAnswer(
+  d: ImageToolDeps,
+  ctx: ToolCallCtx,
+  messages: Message[],
+  a: ImageArgs,
+  saved: string[]
+): { output: string; images: ContextImage[] } {
+  const handles = imageHandles(messages)
+  const names = saved.map((x) => handles.get(x) ?? 'img').join(', ')
+  const images: ContextImage[] = ctx.turn.chatInfo?.chat?.imageInput
+    ? saved.map((id) => ({
+        assetId: id,
+        handle: handles.get(id) ?? 'img',
+        mime: d.db.assets.get(id)?.mime ?? 'image/png',
+        load: async () => (await d.images.bytesOf(id))?.bytes ?? new Uint8Array()
+      }))
+    : []
+  return { output: `Done: made ${names} with ${a.info.label}.`, images }
+}
+
+/** The three image tools, in the order they're offered. */
+export function imageTools(d: ImageToolDeps): AnyTool[] {
+  return [
+    imagePlugin(d, {
+      name: CREATE_IMAGE,
+      card: { label: 'Create image', icon: 'image-plus' },
+      offered: (turn) => !!turn.imageInfo?.image?.generate,
+      description: (turn) =>
+        `Create new images with ${turn.imageInfo!.label} (the image model the user chose). Write a complete, detailed prompt. Returns the new images and their ids (img_N).`,
+      parameters: (turn) => ({
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'The full image prompt.' },
+          count: {
+            type: ['integer', 'null'],
+            description: `How many images (1–${turn.imageInfo!.image!.maxCount}); null for the user’s default.`
+          }
+        },
+        required: ['prompt', 'count'],
+        additionalProperties: false
+      })
+    }),
+    imagePlugin(d, {
+      name: EDIT_IMAGE,
+      card: { label: 'Edit image', icon: 'pencil' },
+      offered: (turn) => !!turn.imageInfo?.image?.edit && turn.imageInfo.image.maxInputImages > 0,
+      description: (turn) =>
+        `Edit earlier images with ${turn.imageInfo!.label}: give the ids of the images to change or use as references (img_N), and a prompt saying what to change. At most ${turn.imageInfo!.image!.maxInputImages} images.`,
+      parameters: () => ({
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'What to change, in full.' },
+          image_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'The ids of the images to edit or use as references (e.g. ["img_2"]).'
+          }
+        },
+        required: ['prompt', 'image_ids'],
+        additionalProperties: false
+      })
+    }),
+    imagePlugin(d, {
+      name: CREATE_VIDEO,
+      card: { label: 'Create video', icon: 'clapperboard' },
+      offered: (turn) =>
+        !!turn.videoInfo?.video &&
+        !!turn.send.videoModel &&
+        !!d.registry.get(turn.send.videoModel.provider)?.video,
+      description: (turn) =>
+        `Create a video with ${turn.videoInfo!.label} (the video model the user chose). Video is expensive: the user confirms each one.`,
+      parameters: () => ({
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'The full video prompt.' },
+          image_id: {
+            type: ['string', 'null'],
+            description: 'An image to animate (img_N), or null for text to video.'
+          }
+        },
+        required: ['prompt', 'image_id'],
+        additionalProperties: false
+      })
+    })
+  ]
+}
