@@ -27,7 +27,7 @@ import type {
   SessionActivity
 } from '@shared/chat'
 import { appError, toErrorInfo } from '@shared/errors'
-import { gate, needReasons, uncovered } from '@shared/gate'
+import { approvalCovers, gate, needItems, uncovered } from '@shared/gate'
 import { costOf } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
@@ -223,7 +223,14 @@ export class ToolRunner {
             )
           return { item: answer(ask ? DECLINED_OK : DECLINED_COST), cost: ZERO_COST }
         }
-        for (const r of need ? needReasons(need) : []) approved.add(r)
+        // Allow (an add-on's approval) never covers a budget's hard stop or a
+        // card charge: those ask again with their own card (Send anyway).
+        for (const r of confirm.reason === 'approval'
+          ? approvalCovers(need)
+          : need
+            ? needItems(need)
+            : [])
+          approved.add(r)
         need = gateNow()
         if (need?.blocked) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({

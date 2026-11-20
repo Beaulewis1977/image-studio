@@ -76,7 +76,9 @@ export function billingFixture(settings: AppSettings): BillingSummary {
     ],
     warnAt: [75, 90],
     costs: { available: false, org: null, project: null, error: null, refreshing: false },
-    projectReported: null
+    projectReported: null,
+    projectLocal: null,
+    projectSince: null
   }
 }
 

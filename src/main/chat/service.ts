@@ -40,7 +40,7 @@ import {
 } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
-import { gate, needReasons, spendWarnings, uncovered } from '@shared/gate'
+import { gate, needItems, spendWarnings, uncovered } from '@shared/gate'
 import { approve, approvedFor, forget } from './runtime'
 import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
 import { addCosts, costOf, familyOf, shareByProvider } from '@shared/pricing'
@@ -2256,7 +2256,7 @@ export class ChatService {
     // Your OK covers the reasons it was shown: the gate runs again, and a new
     // one (another chat filled a budget while this waited) asks again. A hard
     // stop is the daily cap's, checked before it's sent.
-    const approved = new Set<string>(needReasons(need))
+    const approved = new Set<string>(needItems(need))
     // A message sent at a price that wasn't known: your OK for it covers its steps' unknown prices.
     if (user.estimate?.unknown) approved.add('unknown-price')
     for (;;) {
@@ -2267,7 +2267,7 @@ export class ChatService {
         ...this.d.spend.snapshot(estimate)
       })
       if (!again || again.blocked || !uncovered(again, approved).length) break
-      for (const r of needReasons(again)) approved.add(r)
+      for (const r of needItems(again)) approved.add(r)
       this.patchItem(sid, rt, asstId, key, (i) => ({
         ...(i as ReplyTool),
         status: 'waiting',

@@ -82,4 +82,64 @@ describe('the Billing summary', () => {
     expect(sum.credits).toEqual([])
     expect(sum.budgets).toEqual([])
   })
+
+  it('Image Studio’s OpenAI project: the credit period (no OpenAI budget needed) and the app’s own number for it', async () => {
+    dir = await makeTemp('bsum-proj')
+    const now = startOfDay(2026, 11, 20, CHI) + 12 * 3_600_000
+    const spending: SpendingSettings = {
+      ...DEFAULT_SETTINGS.spending,
+      timeZone: CHI,
+      overall: { enabled: true, usd: 100, hardStop: false },
+      providers: {
+        openai: {
+          ...DEFAULT_SETTINGS.spending.providers.openai,
+          credit: {
+            ...DEFAULT_SETTINGS.spending.providers.openai.credit,
+            enabled: true,
+            renewalDay: 15
+          },
+          costsProjectId: 'proj_studio'
+        }
+      }
+    }
+    const ledger = new SpendLedger(
+      SpendLedger.pathIn(dir),
+      () => [dir],
+      () => now,
+      () => spending
+    )
+    await ledger.load()
+    await ledger.add(cost(3), { openai: 3 }, 's1', 'm1', 'j1', startOfDay(2026, 11, 16, CHI))
+    await ledger.add(cost(9), { openai: 9 }, 's1', 'm2', 'j2', startOfDay(2026, 11, 10, CHI)) // last period
+    const DAY = 86_400_000
+    const day = (t: number) => Math.floor(t / DAY) * DAY
+    const bucket = (t: number, usd: number) => ({ start: day(t), end: day(t) + DAY, usd })
+    const status = {
+      available: true,
+      org: null,
+      project: {
+        fetchedAt: now,
+        from: 0,
+        projectId: 'proj_studio',
+        buckets: [
+          bucket(startOfDay(2026, 11, 10, CHI), 9),
+          bucket(startOfDay(2026, 11, 16, CHI), 3.2)
+        ]
+      },
+      error: null,
+      refreshing: false
+    }
+    const sum = billingSummary({
+      ledger,
+      spending,
+      sessions: [],
+      projects: [],
+      costs: { status: () => status, refresh: async () => status, reportedForDay: () => undefined },
+      now
+    })
+    expect(sum.budgets.map((b) => b.scope)).toEqual(['overall'])
+    expect(sum.projectSince).toBe(day(startOfDay(2026, 11, 15, CHI)))
+    expect(sum.projectReported).toBeCloseTo(3.2, 9)
+    expect(sum.projectLocal).toBe(3)
+  })
 })

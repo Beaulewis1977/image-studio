@@ -175,6 +175,10 @@ export interface BillingSummary {
   costs: CostsStatus | null
   /** OpenAI's number for Image Studio's own project this budget period (when set). */
   projectReported: number | null
+  /** Image Studio's own record for OpenAI over the same days. */
+  projectLocal: number | null
+  /** The first UTC day both count from. */
+  projectSince: number | null
 }
 
 /** A preset as the window makes or changes it. */

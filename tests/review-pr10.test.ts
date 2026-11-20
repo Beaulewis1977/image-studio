@@ -13,7 +13,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { creditPeriod, startOfDay } from '../src/shared/billing'
-import { gate, needReasons, uncovered } from '../src/shared/gate'
+import { approvalCovers, gate, needItems, uncovered } from '../src/shared/gate'
 import type { Cost } from '../src/shared/providers/types'
 import {
   DEFAULT_PROVIDER_SPENDING,
@@ -55,8 +55,8 @@ describe('1. an OK covers only the reasons it was shown', () => {
       today: { spent: 0, reserved: 0 },
       card: { cardUsd: 0.2, notes: [] }
     })!
-    expect(needReasons(need)).toEqual(['billed-to-card', 'over-limit'])
-    const approved = new Set(needReasons(need))
+    expect(needItems(need)).toEqual(['billed-to-card@0.2000', 'over-limit'])
+    const approved = new Set<string>(needItems(need))
     const later = gate({
       estimate: cost(0.2),
       spending,
@@ -74,7 +74,47 @@ describe('1. an OK covers only the reasons it was shown', () => {
         }
       ]
     })
-    expect(uncovered(later, approved)).toEqual(['budget'])
+    expect(uncovered(later, approved)).toEqual(['budget:openai'])
+  })
+
+  const line = (scope: string, spent: number) => ({
+    scope,
+    label: scope === 'openai' ? 'OpenAI' : 'All providers',
+    range: { start: 0, end: 1 },
+    limitUsd: 1,
+    spentUsd: spent,
+    reservedUsd: 0,
+    hardStop: true
+  })
+  const base = {
+    estimate: cost(0.2),
+    spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 100 },
+    today: { spent: 0, reserved: 0 }
+  }
+  it('Send anyway on one budget doesn’t cover another budget reached meanwhile', () => {
+    const first = gate({ ...base, budgets: [line('overall', 0.9), line('openai', 0)] })!
+    expect(needItems(first)).toEqual(['budget:overall'])
+    const later = gate({ ...base, budgets: [line('overall', 0.9), line('openai', 0.9)] })!
+    expect(needItems(later)).toEqual(['budget:overall', 'budget:openai'])
+    expect(later.message).toMatch(/overall.*OpenAI/s)
+    expect(uncovered(later, new Set(needItems(first)))).toEqual(['budget:openai'])
+  })
+  it('an OK for $0.10 on the card doesn’t cover $0.80 on the card', () => {
+    const small = gate({ ...base, card: { cardUsd: 0.1, notes: [] } })!
+    const approved = new Set(needItems(small))
+    expect(uncovered(gate({ ...base, card: { cardUsd: 0.8, notes: [] } }), approved)).toEqual([
+      'billed-to-card@0.8000'
+    ])
+    expect(uncovered(gate({ ...base, card: { cardUsd: 0.1, notes: [] } }), approved)).toEqual([])
+  })
+  it('Allow (an add-on’s approval) never covers a hard stop or a card charge', () => {
+    const need = gate({
+      ...base,
+      spending: { ...base.spending, askAboveUsd: 0.01 },
+      budgets: [line('openai', 0.9)],
+      card: { cardUsd: 0.2, notes: [] }
+    })!
+    expect(approvalCovers(need)).toEqual(['over-limit'])
   })
 
   let h: ChatHarness | undefined
@@ -153,6 +193,43 @@ describe('1b. a tool call’s OK covers only the reasons it was shown', () => {
         )
       })
       .toBe(true)
+    await h.chat.stop(s.id)
+  })
+})
+
+describe('1c. a tool already over a hard stop: Allow isn’t enough', () => {
+  let h: ChatHarness | undefined
+  afterEach(async () => {
+    await h?.close()
+    h = undefined
+  })
+  it('after Allow it asks Send anyway; it runs only after that', async () => {
+    const f = fakeTool({ usd: 0.05 })
+    h = await chatHarness(
+      'pr10-tool-over',
+      { spending: { overall: { enabled: true, usd: 0.0001, hardStop: true } } },
+      { tools: [f.tool], approvals: () => ({ addons: { 'fake-addon': 'always' } }) }
+    )
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Please write a note about tea'))
+    // The message itself is over the budget: Send anyway for it first.
+    const user = async () => (await h!.messages(s.id)).find((m) => m.role === 'user')!
+    await expect.poll(async () => (await user()).confirm?.reason).toBe('budget')
+    await h.chat.confirm(s.id, (await user()).id, null, true)
+    const card = async () => {
+      const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
+      const t = a?.items?.find((i) => i.type === 'tool' && i.name === FAKE_TOOL) as
+        { key: string; status: string; confirm?: { reason: string } } | undefined
+      return { a, t }
+    }
+    await expect.poll(async () => (await card()).t?.confirm?.reason).toBe('approval')
+    let c = await card()
+    await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
+    await expect.poll(async () => (await card()).t?.confirm?.reason).toBe('budget')
+    expect(f.runs).toHaveLength(0)
+    c = await card()
+    await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
+    await expect.poll(() => f.runs.length).toBe(1)
     await h.chat.stop(s.id)
   })
 })
@@ -289,20 +366,46 @@ describe('the credit with OpenAI’s numbers (3, 4)', () => {
     await ledger.add(cost(5), { openai: 5 }, 's', 'm', 'j1', now - H) // not reported yet
     await costs.refresh()
     expect(ledger.credit('openai')).toMatchObject({ remaining: 95, source: 'outside' })
-    // Once OpenAI reports it (with $2 from other apps), its number is used.
+    // OpenAI reports $7 today: it may or may not hold the app's own $5, so
+    // for now other apps count as all $7 (the safe side): $12 in all.
     fake.costs.push({ day: Math.floor(now / 1000), usd: 7 })
     now += H
+    await costs.refresh()
+    expect(ledger.credit('openai')!.remaining).toBe(88)
+    // Two days on, that day is settled: other apps spent $7 - $5 = $2.
+    now += 2 * 24 * H
     await costs.refresh()
     expect(ledger.credit('openai')!.remaining).toBe(93)
   })
 
-  it('4. a charge at 11 p.m. the night before the renewal doesn’t come off the new credit', async () => {
+  it('3b. another app’s reported spend and this app’s unreported spend both count', async () => {
+    const { ledger, costs } = await setup()
+    fake.costs.push({ day: Math.floor(now / 1000), usd: 5 }) // another app
+    await ledger.add(cost(5), { openai: 5 }, 's', 'm', 'j1', now - H) // not reported yet
+    await costs.refresh()
+    expect(ledger.credit('openai')!.remaining).toBe(90)
+  })
+
+  it('3c. this app’s unreported uncovered spend never cancels other apps’ spend', async () => {
+    spending.providers.openai.credit.covers = { chat: true, image: true, video: false }
+    const { ledger, costs } = await setup()
+    fake.costs.push({ day: Math.floor(now / 1000), usd: 5 }) // another app, covered
+    await ledger.add(cost(10, 'openai', 'video'), { openai: 10 }, 's', 'm', 'v1', now - H)
+    await costs.refresh()
+    expect(ledger.credit('openai')!.remaining).toBe(95)
+  })
+
+  it('4. the renewal’s UTC day: the app’s own 11 p.m. charge stays in the old period; other apps’ spend after the renewal counts (by time)', async () => {
     const renewal = startOfDay(2026, 11, 15, CHI) // 06:00 UTC
     expect(creditPeriod(now, 15, CHI).start).toBe(renewal)
-    // $8 spent at 23:00 Chicago on Nov 14 (05:00 UTC Nov 15): in the same UTC day as the renewal.
-    fake.costs.push({ day: Math.floor((renewal - H) / 1000), usd: 8 })
+    // The app's $8 at 23:00 Chicago on Nov 14 (05:00 UTC Nov 15), and $50 from
+    // another app after the renewal: one UTC bucket of $58.
+    fake.costs.push({ day: Math.floor((renewal - H) / 1000), usd: 58 })
     const { ledger, costs } = await setup()
+    await ledger.add(cost(8), { openai: 8 }, 's', 'm', 'old', renewal - H)
     await costs.refresh()
-    expect(ledger.credit('openai')).toMatchObject({ remaining: 100, source: 'outside' })
+    // Other apps' $50 of that day, 3/4 of it after the renewal: $37.50 (an
+    // estimate: OpenAI reports whole UTC days; Match my balance makes it exact).
+    expect(ledger.credit('openai')).toMatchObject({ remaining: 62.5, source: 'outside' })
   })
 })

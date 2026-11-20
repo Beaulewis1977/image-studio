@@ -46,7 +46,7 @@ function partOf(b: BudgetLine, estimate: Cost): number {
 
 /**
  * Every reason this request needs your OK, in order (a hard stop that can't
- * be confirmed here comes alone). An OK covers the reasons it was shown, and
+ * be confirmed here comes alone). An OK covers what it was shown, and
  * only those: one that shows up later (another chat filled the budget while
  * this one waited) asks again.
  */
@@ -93,13 +93,13 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
           message: `This would go over ${what}. It’s a hard stop: only the PC can send it anyway.`
         }
       ]
-    if (!out.some((n) => n.reason === 'budget'))
-      out.push({
-        reason: 'budget',
-        estimateUsd: est,
-        limitUsd: b.limitUsd,
-        message: `This would go over ${what}. It’s a hard stop: send it anyway?`
-      })
+    out.push({
+      reason: 'budget',
+      item: `budget:${b.scope}`,
+      estimateUsd: est,
+      limitUsd: b.limitUsd,
+      message: `This would go over ${what}. It’s a hard stop: send it anyway?`
+    })
   }
   if (i.mayChargeAgain)
     out.push({
@@ -110,6 +110,8 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
   if (i.card && i.card.cardUsd > 0)
     out.push({
       reason: 'billed-to-card',
+      // An OK for it covers up to this amount on the card (more asks again).
+      item: `${CARD_ITEM}${i.card.cardUsd.toFixed(4)}`,
       estimateUsd: est,
       message:
         `About ${usd(i.card.cardUsd)} of this is billed to your card. ${i.card.notes.join(' ')}`.trim()
@@ -138,7 +140,7 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
 
 /**
  * The gate's answer: null (it goes), or one card for your OK. The first
- * reason leads; `reasons` lists every one it covers, and the message says
+ * reason leads; `items` lists everything its OK covers, and the message says
  * them all.
  */
 export function gate(i: GateInput): ConfirmNeed | null {
@@ -148,22 +150,44 @@ export function gate(i: GateInput): ConfirmNeed | null {
 export function combineNeeds(needs: readonly ConfirmNeed[]): ConfirmNeed | null {
   const [first] = needs
   if (!first) return null
-  if (needs.length === 1) return { ...first, reasons: [first.reason] }
   return {
     ...first,
-    reasons: needs.map((n) => n.reason),
-    message: needs.map((n) => n.message).join(' ')
+    items: needs.map(itemOf),
+    ...(needs.length > 1 ? { message: needs.map((n) => n.message).join(' ') } : {})
   }
 }
 
-/** The reasons an OK for this card covers. */
-export function needReasons(n: ConfirmNeed): string[] {
-  return n.reasons ?? [n.reason]
+const CARD_ITEM = 'billed-to-card@'
+
+/** What one card's OK is for: a reason, one budget (`budget:<scope>`), or card charges up to an amount. */
+function itemOf(n: ConfirmNeed): string {
+  return n.item ?? n.reason
 }
 
-/** The reasons of `need` that `approved` doesn't cover (empty: the OK still holds). */
+/** What an OK for this card covers. */
+export function needItems(n: ConfirmNeed): string[] {
+  return n.items ?? [itemOf(n)]
+}
+
+/** Items your OK for an add-on's approval card can cover: never a budget's hard stop or a card charge (they need their own OK). */
+export function approvalCovers(n: ConfirmNeed | null): string[] {
+  return n
+    ? needItems(n).filter((it) => !it.startsWith('budget:') && !it.startsWith(CARD_ITEM))
+    : []
+}
+
+/** Approved, if `approved` has it: a card charge up to at least this amount counts. */
+function covered(approved: ReadonlySet<string>, item: string): boolean {
+  if (!item.startsWith(CARD_ITEM)) return approved.has(item)
+  const usd = Number(item.slice(CARD_ITEM.length))
+  for (const a of approved)
+    if (a.startsWith(CARD_ITEM) && Number(a.slice(CARD_ITEM.length)) >= usd - 0.005) return true
+  return false
+}
+
+/** The items of `need` that `approved` doesn't cover (empty: the OK still holds). */
 export function uncovered(need: ConfirmNeed | null, approved: ReadonlySet<string>): string[] {
-  return need ? needReasons(need).filter((r) => !approved.has(r)) : []
+  return need ? needItems(need).filter((it) => !covered(approved, it)) : []
 }
 
 /** A warning shown with the estimate (it doesn't ask). `key`: shown once per period as a toast. */

@@ -39,16 +39,17 @@ export function finished(m: Message): Message {
   return { ...m, status: 'done', charged: undefined, jobId: undefined, error: undefined }
 }
 
-/** Record your OK for `key`: the reasons the card showed. */
+/** Record your OK for `key`: what the card showed (its items). */
 export function approve(
   rt: Pick<Runtime, 'confirmed'>,
   key: string,
   need: ConfirmNeed | undefined
 ): void {
-  for (const r of need ? (need.reasons ?? [need.reason]) : []) rt.confirmed.add(`${key}#${r}`)
+  for (const r of need ? (need.items ?? [need.item ?? need.reason]) : [])
+    rt.confirmed.add(`${key}#${r}`)
 }
 
-/** The reasons you OK'd for `key`. */
+/** What you OK'd for `key`. */
 export function approvedFor(rt: Pick<Runtime, 'confirmed'>, key: string): Set<string> {
   const out = new Set<string>()
   for (const k of rt.confirmed) if (k.startsWith(`${key}#`)) out.add(k.slice(key.length + 1))

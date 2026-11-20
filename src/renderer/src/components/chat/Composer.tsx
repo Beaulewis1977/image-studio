@@ -22,7 +22,7 @@ import {
   TriangleAlert
 } from 'lucide-react'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
-import { withPreset } from '@shared/chat'
+import { withPreset, type SendOptionsPatch } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
@@ -198,9 +198,15 @@ export function Composer({
   /** The style preset picked for this message (its text goes with it; cleared after Send). */
   const [preset, setPreset] = useState<StylePreset | null>(null)
   useEffect(() => {
+    // Images another project put in the tray go when the chat moves (or the
+    // project's images change); this project's "always" ones come in, once per message.
+    const keep = new Set((projectRefs ?? []).map((r) => r.assetId))
+    if (itemsRef.current.some((x) => x.fromProject && !keep.has(x.assetId)))
+      setItems((cur) => cur.filter((x) => !x.fromProject || keep.has(x.assetId)))
     const always = (projectRefs ?? []).filter((r) => r.use === 'always')
-    if (!always.length || prefilled.has(draftKey)) return
-    prefilled.add(draftKey)
+    const key = `${draftKey}|${projectId ?? ''}`
+    if (!always.length || prefilled.has(key)) return
+    prefilled.add(key)
     let live = true
     void Promise.all(always.map((r) => api.getAsset(r.assetId))).then((assets) => {
       if (!live) return
@@ -209,7 +215,7 @@ export function Composer({
     return () => {
       live = false
     }
-  }, [projectRefs, draftKey, addItem, sentCount])
+  }, [projectRefs, projectId, draftKey, addItem, setItems, sentCount])
   const available = (projectRefs ?? []).filter(
     (r) => r.use === 'available' && !items.some((x) => x.assetId === r.assetId)
   )
@@ -290,8 +296,30 @@ export function Composer({
     const next = { ...opts, ...patch, image: { ...opts.image, ...(patch.image ?? {}) } }
     setOpts(next)
     // A chat keeps its own choices: only what changed (the rest still follows
-    // its project's defaults and the global ones).
-    if (sessionId) void api.setSessionOptions(sessionId, patch).catch(() => undefined)
+    // its project's defaults and the global ones). The image controls hand
+    // over all the image options: only the ones that differ are saved, so a
+    // preset's options for this message never stick to the chat.
+    const saved: SendOptionsPatch = { ...patch }
+    if (patch.image) {
+      const before = opts.image as unknown as Record<string, unknown>
+      const changed = Object.fromEntries(
+        Object.entries(patch.image).filter(
+          ([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])
+        )
+      )
+      if (Object.keys(changed).length) saved.image = changed
+      else delete saved.image
+    }
+    // A preset is on: what you change stays when its options go back.
+    const base = presetBase.current
+    if (base)
+      presetBase.current = {
+        ...base,
+        ...(saved as Partial<SendOptions>),
+        image: { ...base.image, ...(saved.image ?? {}) }
+      }
+    if (sessionId && Object.keys(saved).length)
+      void api.setSessionOptions(sessionId, saved).catch(() => undefined)
   }
   const pick = (kind: ModelKind, r: ModelRef): void => {
     if (kind === 'chat') {
@@ -374,7 +402,7 @@ export function Composer({
       setItems(() => [])
       dropPreset()
       // The next message gets the project's "always" images again.
-      prefilled.delete(draftKey)
+      for (const k of [...prefilled]) if (k.startsWith(`${draftKey}|`)) prefilled.delete(k)
       setSentCount((n) => n + 1)
     } catch (e) {
       toast.error('Not sent', { description: errorMessage(e) })

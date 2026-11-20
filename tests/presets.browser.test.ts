@@ -152,4 +152,21 @@ describe('style presets', () => {
       await closePage(page)
     }
   })
+
+  it('changing one image option while a preset is on saves only that option', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-option="pr-photo"]').click() // quality: high
+      await page.locator('[data-composer]').getByRole('button', { name: 'Options' }).click()
+      await page.getByRole('button', { name: 'More' }).click()
+      await expect.poll(async () => (await calls(page, 'setSessionOptions')).length).toBe(1)
+      const [, saved] = (await calls(page, 'setSessionOptions'))[0] as [string, { image?: object }]
+      expect(saved).toEqual({ image: { count: 2 } })
+    } finally {
+      await closePage(page)
+    }
+  })
 })

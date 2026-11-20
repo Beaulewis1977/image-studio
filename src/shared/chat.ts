@@ -77,8 +77,13 @@ export interface ConfirmNeed {
     | 'approval'
     | 'budget'
     | 'billed-to-card'
-  /** Every reason this OK covers (the first is `reason`); an OK covers only these. */
-  reasons?: ConfirmNeed['reason'][]
+  /**
+   * What an OK for this card covers (see gate.ts): each reason, each budget
+   * (`budget:<scope>`), card charges up to an amount. Only these.
+   */
+  items?: string[]
+  /** This one need's item, when it isn't just its reason. */
+  item?: string
   /** The estimate (USD of the known prices). */
   estimateUsd: number
   /** Over this per-request limit. */

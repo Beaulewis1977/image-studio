@@ -143,4 +143,35 @@ describe('projects', () => {
       await closePage(page)
     }
   })
+
+  it('moving the open chat swaps the old project’s “always” images for the new one’s', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.evaluate(`(async () => {
+        await window.studio.updateProject('p-brand', { references: [{ assetId: 'gen-1', use: 'always' }] })
+        await window.studio.updateProject('p-book', { references: [{ assetId: 'gen-2', use: 'always' }] })
+      })()`)
+      // A chat no other test here moves (the stub's data is shared by this file's tests).
+      await side(page).getByText('Isometric city block').first().click()
+      const tray = (name: string) => page.locator(`[data-composer] img[alt="${name}"]`)
+      const moveTo = async (name: RegExp) => {
+        const arrow = page.getByRole('button', { name: 'Move to another project' })
+        if (await arrow.count()) await arrow.click()
+        else await page.locator('[data-project-chip]').click()
+        await page.locator('[data-project-chooser]').getByRole('button', { name }).click()
+        // The chooser has closed before anything else is clicked.
+        await expect.poll(() => page.locator('[data-project-chooser]').count()).toBe(0)
+      }
+      await moveTo(/Brand kit/)
+      await expect.poll(() => tray('A red fox').count()).toBe(1)
+      await moveTo(/Picture book/)
+      await expect.poll(() => tray('A red fox at night').count()).toBe(1)
+      expect(await tray('A red fox').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
 })

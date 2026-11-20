@@ -314,14 +314,16 @@ export function BillingView() {
                   )
                 })}
               </ul>
-              {sum.projectReported !== null && (
-                <p className="mt-3 text-2xs text-muted-foreground" data-project-reported>
-                  OpenAI reports {usd(sum.projectReported)} for Image Studio’s project this period
-                  (Image Studio’s record:{' '}
-                  {usd(sum.budgets.find((b) => b.scope === 'openai')?.spentUsd ?? 0)}). Budgets use
-                  Image Studio’s own record.
-                </p>
-              )}
+            </Card>
+          )}
+
+          {sum.projectReported !== null && (
+            <Card title="Image Studio’s OpenAI project">
+              <p className="text-[13px] text-muted-foreground" data-project-reported>
+                Since {dateIn(sum.projectSince ?? sum.month.start, 'UTC')} (UTC days): OpenAI
+                reports {usd(sum.projectReported)}; Image Studio’s own record:{' '}
+                {usd(sum.projectLocal ?? 0)}. Budgets use Image Studio’s own record.
+              </p>
             </Card>
           )}
 

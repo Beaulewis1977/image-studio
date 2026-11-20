@@ -7,7 +7,7 @@
 // project, when set, next to the app's own record).
 
 import type { BillingSummary } from '@shared/api'
-import { dayKey, monthKey, monthRange, startOfDay, wallClock } from '@shared/billing'
+import { budgetRange, dayKey, monthKey, monthRange, startOfDay, wallClock } from '@shared/billing'
 import type { Project, Session } from '@shared/entities'
 import { providerSpending, type SpendingSettings } from '@shared/types'
 import { providerLabel, type SpendLedger } from './chat/spend'
@@ -99,17 +99,19 @@ export function billingSummary(o: {
   const budgets = ledger.budgets()
   const status = o.costs?.status() ?? null
   const openai = providerSpending(o.spending, 'openai')
-  const openaiBudget = budgets.find((b) => b.scope === 'openai')
-  const projectReported =
-    status?.project && openai.costsProjectId === status.project.projectId
-      ? status.project.buckets
-          .filter(
-            (b) =>
-              b.start >=
-              Math.floor((openaiBudget?.range.start ?? month.start) / 86_400_000) * 86_400_000
-          )
-          .reduce((s, b) => s + b.usd, 0)
-      : null
+  // Image Studio's own OpenAI project, next to the app's own record, over the
+  // same days: OpenAI's credit period (or the month), from its first UTC day
+  // (OpenAI reports whole UTC days), whether or not a budget is on.
+  const period = budgetRange(openai.credit, now, tz)
+  const since = Math.floor(period.start / 86_400_000) * 86_400_000
+  const projectOn =
+    !!status?.project &&
+    !!openai.costsProjectId &&
+    openai.costsProjectId === status.project.projectId
+  const projectReported = projectOn
+    ? status!.project!.buckets.filter((b) => b.start >= since).reduce((s, b) => s + b.usd, 0)
+    : null
+  const projectLocal = projectOn ? ledger.spentIn({ start: since, end: now + 1 }, 'openai') : null
   return {
     now,
     timeZone: tz,
@@ -128,6 +130,8 @@ export function billingSummary(o: {
     budgets,
     warnAt: o.spending.warnAt,
     costs: status,
-    projectReported
+    projectReported,
+    projectLocal,
+    projectSince: projectOn ? since : null
   }
 }
