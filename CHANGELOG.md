@@ -90,7 +90,8 @@ moved or deleted by itself.
 - **Gallery:** the Rename button and `F2` stay, and right-clicking a tile
   opens its menu (Show details, Open full size, Rename…, Export…, Move to
   Trash).
-- The `?` sheet lists every way to rename.
+- The `?` sheet lists every way to rename (and shows the mask editor's `+`
+  key, which was drawn as two empty keys).
 
 ### Faster with thousands of images
 

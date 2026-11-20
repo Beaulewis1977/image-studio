@@ -18,8 +18,9 @@ export function Kbd({ className, ...props }: HTMLAttributes<HTMLElement>) {
 export function Shortcut({ keys, className }: { keys: string; className?: string }) {
   return (
     <span className={cn('inline-flex items-center gap-0.5', className)}>
-      {keys.split('+').map((k) => (
-        <Kbd key={k}>{k}</Kbd>
+      {/* "+" alone is the plus key, not a separator. */}
+      {(keys === '+' ? ['+'] : keys.split('+')).map((k, i) => (
+        <Kbd key={`${k}-${i}`}>{k}</Kbd>
       ))}
     </span>
   )
