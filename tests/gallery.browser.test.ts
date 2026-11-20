@@ -369,3 +369,156 @@ describe('Gallery: the detail panel, collections and the palette', () => {
     }
   })
 })
+
+describe('Gallery: files and the Trash', () => {
+  it('Delete moves the selection to the Trash (one item); Undo restores it', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-3').click()
+      await page.locator('#gallery-cell-img-4').click({ modifiers: ['Control'] })
+      await page.keyboard.press('Delete')
+      await expect.poll(() => shown(page)).not.toContain('img-3')
+      const log = await calls(page)
+      expect(new Set(log.find((c) => c.name === 'trashImages')!.args[0] as string[])).toEqual(
+        new Set(['img-3', 'img-4'])
+      )
+      await page.getByRole('button', { name: 'Undo' }).click()
+      await expect.poll(() => shown(page)).toContain('img-3')
+      expect((await calls(page)).some((c) => c.name === 'restoreFromTrash')).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('F2 renames (the file too) and says the new file name', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-8').click()
+      await page.keyboard.press('F2')
+      const input = page.locator('[data-rename-input]')
+      await input.fill('Starry night')
+      await input.press('Enter')
+      await expect
+        .poll(() => page.locator('[data-sonner-toast]').first().textContent())
+        .toMatch(/Renamed: Starry night\.png/)
+      expect((await calls(page)).find((c) => c.name === 'renameImage')!.args).toEqual([
+        'img-8',
+        'Starry night'
+      ])
+      await expect
+        .poll(() => page.locator('[data-detail-panel="img-8"] [data-detail-name]').textContent())
+        .toBe('Starry night')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a file open in another app: the rename says so, and the name stays', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery({ renameBusy: true })
+    try {
+      await page.locator('#gallery-cell-img-8').click()
+      await page.keyboard.press('Enter')
+      await page.locator('[data-rename]').click()
+      await page.locator('[data-rename-input]').fill('Other')
+      await page.locator('[data-rename-input]').press('Enter')
+      await expect
+        .poll(() => page.locator('[data-sonner-toast]').first().textContent())
+        .toMatch(/open in another app.*Nothing was renamed/)
+      expect(await page.locator('[data-rename-input]').count()).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Locate… on a missing file: shows what it found, then offers the others in that folder', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-7').click()
+      await page.keyboard.press('Enter')
+      await page.locator('[data-file-state="missing"] [data-locate]').click()
+      const check = page.locator('[data-locate-check="different"]')
+      await check.waitFor()
+      expect(await check.textContent()).toMatch(
+        /looks different.*1024×1536.*copy goes into the library/
+      )
+      await check.getByRole('button', { name: 'Use it anyway' }).click()
+      const others = page.locator('[data-locate-others]')
+      await others.getByRole('button', { name: 'Link 1 image' }).click()
+      const log = await calls(page)
+      expect(log.find((c) => c.name === 'locate')!.args).toEqual(['img-7', 'tok-locate'])
+      expect(log.find((c) => c.name === 'locateOthers')!.args).toEqual([
+        [{ id: 'img-8', token: 'tok-other' }]
+      ])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Import from library folder lists what it found and adds only the ticked ones', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('[data-gallery-menu]').click()
+      await page.getByRole('menuitem', { name: /Import from library folder/ }).click()
+      const dialog = page.locator('[data-import-dialog]')
+      await expect.poll(() => dialog.locator('[data-import-files] li').count()).toBe(2)
+      await dialog.getByRole('checkbox', { name: 'dropped.png' }).click()
+      await dialog.locator('[data-import-run]').click()
+      expect((await calls(page)).find((c) => c.name === 'importFiles')!.args).toEqual([
+        'tok-scan',
+        ['2']
+      ])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the Trash restores one image from a bulk item; the rest stay', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-3').click()
+      await page.locator('#gallery-cell-img-4').click({ modifiers: ['Control'] })
+      await page.keyboard.press('Delete')
+      await expect.poll(() => shown(page)).not.toContain('img-3')
+      await page
+        .locator('[data-main-sidebar]')
+        .getByRole('button', { name: /^Trash/ })
+        .click()
+      const item = page.locator('[data-trash-images]').first()
+      await item.locator('summary').click()
+      await item.locator('[data-restore-image="img-4"]').click()
+      await expect
+        .poll(() => page.locator('[data-trash-list]').textContent())
+        .toMatch(/Image “neon city”/)
+      const r = (await calls(page)).filter((c) => c.name === 'restoreFromTrash').at(-1)!
+      expect(r.args[1]).toEqual(['img-4'])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a collection moves to the Trash (its images untouched)', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('[data-gallery-menu]').click()
+      await page.getByRole('menuitem', { name: /Manage collections/ }).click()
+      await page.getByRole('button', { name: 'Move Book covers to the Trash' }).click()
+      expect((await calls(page)).find((c) => c.name === 'trashCollection')!.args).toEqual(['c-2'])
+      await expect
+        .poll(() => page.locator('[data-collections-list] li').allTextContents())
+        .toEqual(['Brand kit picks'])
+    } finally {
+      await closePage(page)
+    }
+  })
+})

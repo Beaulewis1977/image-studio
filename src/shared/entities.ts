@@ -71,8 +71,12 @@ export interface AssetTool {
 export interface AssetRenaming {
   from: string
   to: string
+  /** The name it gets in the app. */
+  name?: string
   /** Its sidecar .json, renamed with it. */
   sidecar?: { from: string; to: string }
+  /** On drives without hard links: the copy the app made (its identity), so only that is ever undone. */
+  copy?: { state: 'creating' | 'copying' | 'copied'; dev?: string; ino?: string }
 }
 
 export interface Asset {

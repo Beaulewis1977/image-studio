@@ -527,7 +527,32 @@ export const SETTINGS: SettingDef[] = [
     keys: ['library.export']
   },
 
+  {
+    id: 'library.import',
+    section: 'library',
+    label: 'Import from library folder',
+    description:
+      'Add images that are in your library folder but not in the gallery (for example, ones you copied there). Nothing is moved or changed.',
+    keywords: ['import', 'add', 'scan', 'existing', 'files', 'restore']
+  },
+  {
+    id: 'library.missing',
+    section: 'library',
+    label: 'Check for missing files',
+    description:
+      'Find images whose file was moved or deleted outside the app. They show as missing; nothing is repaired or deleted by itself.',
+    keywords: ['missing', 'moved', 'deleted', 'locate', 'broken', 'offline']
+  },
+
   // Data
+  {
+    id: 'data.thumbs',
+    section: 'data',
+    label: 'Thumbnail cache',
+    description:
+      'Small copies the gallery shows. Clearing it removes only those; they’re made again as needed.',
+    keywords: ['thumbnails', 'cache', 'clear', 'disk', 'space']
+  },
   {
     id: 'data.storage',
     section: 'data',

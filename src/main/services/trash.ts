@@ -27,6 +27,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rmdir, stat, unlink } from '
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type {
   Asset,
+  Collection,
   DeletePreview,
   DeleteResult,
   EntityKind,
@@ -386,6 +387,8 @@ export class TrashService {
           db.projects.put(e.record as Project)
         else if (e.kind === 'session' && !db.sessions.get(e.record.id))
           db.sessions.put(e.record as Session)
+        else if (e.kind === 'collection' && !db.collections.get(e.record.id))
+          db.collections.put(e.record as Collection)
         else if (e.kind === 'image') {
           const a = e.record as Asset
           const current = db.assets.get(a.id)
@@ -445,11 +448,7 @@ export class TrashService {
       }
       const back: StoredItem = { ...item, files }
       // The restored records out of their lists; the item back in the Trash list.
-      for (const e of item.entries) {
-        if (e.kind === 'project') db.projects.remove(e.record.id)
-        else if (e.kind === 'session') db.sessions.remove(e.record.id)
-        else db.assets.remove(e.record.id)
-      }
+      for (const e of item.entries) this.removeRecord(e)
       this.store.update((d) => {
         d.items = [...d.items.filter((i) => i.id !== item.id), back]
       })
@@ -518,15 +517,75 @@ export class TrashService {
     return [...this.store.value.items].sort((a, b) => b.trashedAt - a.trashedAt)
   }
 
-  /** Move a project (with its chats), a chat or an image to the Trash. */
+  /** Move a project (with its chats), a chat, an image or a collection to the Trash. */
   trash(kind: EntityKind, id: string): Promise<TrashItem> {
     return this.serial(() => this.trashNow(kind, id))
+  }
+
+  /**
+   * Move images to the Trash: one Trash item for all of them (restored
+   * together, or one by one from inside it). Images saved to an earlier
+   * library folder go to that folder's Trash, so it's one item per library.
+   */
+  trashImages(ids: readonly string[]): Promise<TrashItem[]> {
+    return this.serial(async () => {
+      const list = [...new Set(ids)]
+        .map((id) => this.o.db.assets.get(id))
+        .filter((a): a is Asset => !!a)
+      if (!list.length) throw new Error('Those images no longer exist.')
+      const groups = new Map<string, Asset[]>()
+      for (const a of list) {
+        const lib = this.libraryOf(a)
+        groups.set(lib, [...(groups.get(lib) ?? []), a])
+      }
+      const out: TrashItem[] = []
+      for (const [lib, group] of groups) out.push(await this.trashImagesNow(group, lib))
+      return out
+    })
+  }
+
+  /** The library folder an image's file is in: the one it was saved to, or the current one. */
+  private libraryOf(a: Asset): string {
+    const current = this.o.libraryDir()
+    if (a.libraryRoot && !same(a.libraryRoot, current) && isInside(a.path, a.libraryRoot))
+      return a.libraryRoot
+    return current
+  }
+
+  private async trashImagesNow(list: Asset[], library: string): Promise<TrashItem> {
+    const itemId = randomUUID()
+    const trashRoot = join(library, TRASH_DIR)
+    const files: TrashedFile[] = []
+    const names = new Set<string>()
+    for (const a of list) {
+      // Only a file in its library folder moves. An upload or an image waiting
+      // for the library (the app's own copy in its data folder) stays where it
+      // is; it's removed only if you empty the Trash.
+      if (!a.path || !isInside(a.path, library) || !(await exists(a.path))) continue
+      await assertRealInside(a.path, [library])
+      await trustedTrashDir(trashRoot, library, true)
+      const ext = extname(a.path)
+      // Two images with the same file name (from different folders) each keep theirs.
+      const name = uniqueName(basename(a.path, ext), ext, (n) => names.has(n.toLowerCase()))
+      names.add(name.toLowerCase())
+      files.push({
+        from: a.path,
+        to: join(trashRoot, itemId, name),
+        bytes: (await stat(a.path)).size
+      })
+    }
+    return this.commitTrash(
+      itemId,
+      list.map((a) => ({ kind: 'image' as const, record: a })),
+      files,
+      imagesLabel(list),
+      trashRoot
+    )
   }
 
   private async trashNow(kind: EntityKind, id: string): Promise<TrashItem> {
     const { db } = this.o
     const entries: TrashEntry[] = []
-    const files: TrashedFile[] = []
     const itemId = randomUUID()
     const library = this.o.libraryDir()
     const trashRoot = join(library, TRASH_DIR)
@@ -548,39 +607,52 @@ export class TrashService {
       if (!s) throw new Error('That chat no longer exists.')
       entries.push({ kind, record: s })
       label = `Chat “${s.title}”`
+    } else if (kind === 'collection') {
+      // Its record only: the images in it aren't touched (they keep its id, and it's back on restore).
+      const c = db.collections.get(id)
+      if (!c) throw new Error('That collection no longer exists.')
+      entries.push({ kind, record: c })
+      label = `Collection “${c.name}”`
     } else {
       const a = db.assets.get(id)
       if (!a) throw new Error('That image no longer exists.')
-      entries.push({ kind, record: a })
-      label = `Image “${a.name}”`
-      if (a.path && (await exists(a.path))) {
-        await assertRealInside(a.path, [library])
-        await trustedTrashDir(trashRoot, library, true)
-        const to = join(trashRoot, itemId, basename(a.path))
-        files.push({ from: a.path, to, bytes: (await stat(a.path)).size })
-      }
+      return this.trashImagesNow([a], this.libraryOf(a))
     }
+    return this.commitTrash(itemId, entries, [], label, trashRoot)
+  }
 
+  /** The journaled move to the Trash: files first, then the records and the Trash list. */
+  private async commitTrash(
+    itemId: string,
+    entries: TrashEntry[],
+    files: TrashedFile[],
+    label: string,
+    trashRoot: string
+  ): Promise<TrashItem> {
     const item: StoredItem = { id: itemId, entries, files, label, trashedAt: this.now(), trashRoot }
     const journal: Journal = { op: 'trash', item, at: this.now() }
     return this.journaled(journal, async () => {
+      if (files.length) await mkdir(join(trashRoot, itemId))
       for (const f of files) {
-        await mkdir(join(trashRoot, itemId))
         await assertTrashFile(f.to, trashRoot, itemId)
         await moveNoOverwrite(f.from, f.to, (c) => this.markCopy(journal, f.to, c))
       }
-      for (const e of entries) {
-        if (e.kind === 'project') db.projects.remove(e.record.id)
-        else if (e.kind === 'session') db.sessions.remove(e.record.id)
-        else db.assets.remove(e.record.id)
-      }
+      for (const e of entries) this.removeRecord(e)
       this.store.update((d) => {
         d.items.push(item)
       })
       await this.commit('trash')
-      log.info(`Moved to Trash: ${kind} ${id} (${files.length} file(s))`)
+      log.info(`Moved to Trash: ${entries.length} record(s), ${files.length} file(s)`)
       return item
     })
+  }
+
+  private removeRecord(e: TrashEntry): void {
+    const { db } = this.o
+    if (e.kind === 'project') db.projects.remove(e.record.id)
+    else if (e.kind === 'session') db.sessions.remove(e.record.id)
+    else if (e.kind === 'collection') db.collections.remove(e.record.id)
+    else db.assets.remove(e.record.id)
   }
 
   /** Put items back. Files return to where they were, or get a suffix if that name is taken. */
@@ -588,7 +660,11 @@ export class TrashService {
    * Put items back. An item whose file isn't available (its drive is
    * disconnected) stays in the Trash and is listed in `unavailable`.
    */
-  restore(ids: string[]): Promise<{ restored: number; renamed: string[]; unavailable: string[] }> {
+  restore(
+    ids: string[],
+    /** Only these images from inside the item (one image from a bulk item); the rest stay. */
+    only?: readonly string[]
+  ): Promise<{ restored: number; renamed: string[]; unavailable: string[] }> {
     return this.serial(async () => {
       const renamed: string[] = []
       const unavailable: string[] = []
@@ -602,7 +678,7 @@ export class TrashService {
         .sort((a, b) => hasProject(b) - hasProject(a))
       for (const item of items) {
         try {
-          renamed.push(...(await this.restoreOne(item)))
+          renamed.push(...(await this.restoreOne(item, only ? new Set(only) : undefined)))
           restored++
         } catch (err) {
           if (!(err instanceof FileUnavailableError)) throw err
@@ -614,8 +690,29 @@ export class TrashService {
     })
   }
 
-  private async restoreOne(item: StoredItem): Promise<string[]> {
+  private async restoreOne(item: StoredItem, only?: ReadonlySet<string>): Promise<string[]> {
     const { db } = this.o
+    // Some of a bulk item's images: those entries and their files; the rest stay in the Trash.
+    const chosen = only
+      ? item.entries.filter((e) => e.kind === 'image' && only.has(e.record.id))
+      : item.entries
+    if (!chosen.length) return []
+    const chosenPaths = new Set(
+      chosen.filter((e) => e.kind === 'image').map((e) => (e.record as Asset).path)
+    )
+    const files = only ? item.files.filter((f) => chosenPaths.has(f.from)) : item.files
+    const rest: StoredItem | null =
+      only && chosen.length < item.entries.length
+        ? (() => {
+            const entries = item.entries.filter((e) => !chosen.includes(e))
+            return {
+              ...item,
+              entries,
+              files: item.files.filter((f) => !files.includes(f)),
+              label: imagesLabel(entries.map((e) => e.record as Asset))
+            }
+          })()
+        : null
     const library = item.trashRoot ? dirname(item.trashRoot) : this.o.libraryDir()
     const root = item.trashRoot ?? join(library, TRASH_DIR)
     const moves: { from: string; to: string }[] = []
@@ -623,7 +720,7 @@ export class TrashService {
     const newPaths = new Map<string, string>()
     const taken = new Set<string>()
     // Plan first: every file checked, every target name chosen (never one that exists).
-    for (const f of item.files) {
+    for (const f of files) {
       // A file that isn't there (its drive disconnected, e.g. an earlier library
       // location): the item stays in the Trash, and the caller says so.
       if (!(await trustedTrashDir(root, library, false)) || !(await exists(f.to)))
@@ -653,7 +750,7 @@ export class TrashService {
         await moveNoOverwrite(m.from, m.to, (c) => this.markCopy(journal, m.to, c))
         await removeIfEmpty(dirname(m.from))
       }
-      const ordered = [...item.entries].sort(
+      const ordered = [...chosen].sort(
         (a, b) => Number(b.kind === 'project') - Number(a.kind === 'project')
       )
       for (const e of ordered) {
@@ -664,13 +761,15 @@ export class TrashService {
           db.sessions.put(
             s.projectId && !db.projects.get(s.projectId) ? { ...s, projectId: null } : s
           )
-        } else {
+        } else if (e.kind === 'collection') db.collections.put(e.record as Collection)
+        else {
           const a = e.record as Asset
           db.assets.put({ ...a, path: newPaths.get(a.path) ?? a.path })
         }
       }
       this.store.update((d) => {
         d.items = d.items.filter((i) => i.id !== item.id)
+        if (rest) d.items.push(rest)
       })
       await this.commit('restore')
     })
@@ -778,4 +877,9 @@ export class TrashService {
     await this.queue
     await this.store.idle()
   }
+}
+
+/** "Image “fox”", or "12 images". */
+function imagesLabel(list: readonly Pick<Asset, 'name'>[]): string {
+  return list.length === 1 ? `Image “${list[0].name}”` : `${list.length} images`
 }

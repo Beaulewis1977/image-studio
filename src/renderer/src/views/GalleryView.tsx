@@ -7,7 +7,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { toast } from 'sonner'
-import { Images, LayoutGrid, List, Search, SearchX, Square, X } from 'lucide-react'
+import {
+  FolderInput,
+  ImageOff,
+  Images,
+  LayoutGrid,
+  Library,
+  List,
+  MoreHorizontal,
+  Search,
+  SearchX,
+  Square,
+  X
+} from 'lucide-react'
 import { GALLERY_SIZE, type GallerySettings, type GallerySort } from '@shared/gallery'
 import { api, errorMessage } from '@/lib/api'
 import { useApp } from '@/lib/store'
@@ -18,8 +30,17 @@ import {
   refreshGallery,
   revealImage,
   startGallery,
+  trashImages,
   useGallery
 } from '@/lib/gallery'
+import { ImportDialog, LocateDialog } from '@/components/gallery/FileDialogs'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { keepVisible } from '@/lib/gallery-grid'
 import { EmptyState } from '@/components/EmptyState'
 import { Button } from '@/components/ui/button'
@@ -56,6 +77,16 @@ export function GalleryView() {
   const [draft, setDraft] = useState(g.search)
   const [manage, setManage] = useState(false)
   const [viewerAsset, setViewerAsset] = useState<Asset | null>(null)
+  const [locateAsset, setLocateAsset] = useState<Asset | null>(null)
+  useEffect(() => {
+    let live = true
+    void (g.locateId ? api.getAsset(g.locateId) : Promise.resolve(null)).then((a) => {
+      if (live) setLocateAsset(a)
+    })
+    return () => {
+      live = false
+    }
+  }, [g.locateId])
   // The viewer needs the image's record.
   useEffect(() => {
     let live = true
@@ -150,6 +181,14 @@ export function GalleryView() {
       return true
     }
     const list = targets(id)
+    if (e.key === 'Delete' && list.length) {
+      void trashImages(list)
+      return true
+    }
+    if (e.key === 'F2' && id) {
+      s.set({ focusId: id, panel: true, renamingId: id })
+      return true
+    }
     if (e.key.toLowerCase() === 'f' && list.length) {
       const cardsNow = s.result?.cards ?? []
       const allFav = list.every((x) => cardsNow.find((c) => c.id === x)?.favorite)
@@ -244,6 +283,40 @@ export function GalleryView() {
             { value: 'list', label: <List className="size-3.5" />, title: 'List' }
           ]}
         />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="icon-sm" variant="ghost" aria-label="Gallery actions" data-gallery-menu>
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => g.set({ importing: true })}>
+              <FolderInput /> Import from library folder…
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() =>
+                void api.checkFiles().then(
+                  (n) =>
+                    toast(
+                      n
+                        ? `${n} image${n === 1 ? '’s file isn’t' : 's’ files aren’t'} where ${n === 1 ? 'it was' : 'they were'} saved`
+                        : 'Every image’s file is there',
+                      n
+                        ? { description: 'Use the Missing files filter, then Locate… on each.' }
+                        : undefined
+                    ),
+                  (e: unknown) => toast.error(errorMessage(e))
+                )
+              }
+            >
+              <ImageOff /> Check for missing files
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setManage(true)}>
+              <Library /> Manage collections…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         {g.view !== 'list' && (
           <Slider
             className="w-28"
@@ -352,7 +425,35 @@ export function GalleryView() {
           onOpenChange={(o) => !o && g.set({ viewerId: null })}
         />
       )}
-      <CollectionsDialog open={manage} onOpenChange={setManage} />
+      <CollectionsDialog
+        open={manage}
+        onOpenChange={setManage}
+        onTrash={(id) =>
+          void api.trashCollection(id).then(
+            (item) => {
+              void refreshGallery(includeUploads)
+              toast.success('Moved the collection to the Trash', {
+                description: 'Its images weren’t touched.',
+                action: {
+                  label: 'Undo',
+                  onClick: () => void api.restoreFromTrash([item.id]).catch(() => undefined)
+                }
+              })
+            },
+            (e: unknown) => toast.error(errorMessage(e))
+          )
+        }
+      />
+      {g.importing && <ImportDialog onClose={() => g.set({ importing: false })} />}
+      {locateAsset && (
+        <LocateDialog
+          key={locateAsset.id}
+          id={locateAsset.id}
+          name={locateAsset.name}
+          recorded={locateAsset}
+          onClose={() => g.set({ locateId: null })}
+        />
+      )}
     </main>
   )
 }

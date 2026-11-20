@@ -13,8 +13,11 @@ import {
   type GalleryResult,
   type Origin
 } from '@shared/gallery'
-import { api } from './api'
+import { toast } from 'sonner'
+import { plural } from '@shared/format'
+import { api, errorMessage } from './api'
 import type { Selection } from './gallery-grid'
+import { reloadLists } from './store'
 
 export interface GalleryState {
   /** Settings → Gallery were applied (once per window). */
@@ -38,6 +41,12 @@ export interface GalleryState {
   compare: string[] | null
   collections: Collection[]
   tags: { tag: string; count: number }[]
+  /** The image whose name is being edited (the panel's header). */
+  renamingId: string | null
+  /** Locate… is open for this image. */
+  locateId: string | null
+  /** Import from library folder is open. */
+  importing: boolean
   set: (patch: Partial<GalleryState>) => void
 }
 
@@ -58,6 +67,9 @@ export const useGallery = create<GalleryState>((set) => ({
   compare: null,
   collections: [],
   tags: [],
+  renamingId: null,
+  locateId: null,
+  importing: false,
   set: (patch) => set(patch)
 }))
 
@@ -118,4 +130,44 @@ export function revealImage(id: string, origin?: Origin): void {
     search: '',
     filters: origin === 'upload' ? { origins: ['upload'] } : {}
   })
+}
+
+/** Move images to the Trash (one Trash item), with Undo in the toast. */
+export async function trashImages(ids: string[]): Promise<void> {
+  if (!ids.length) return
+  try {
+    const items = await api.trashImages(ids)
+    const g = useGallery.getState()
+    g.set({
+      selection: { selected: new Set(), anchor: null },
+      ...(g.focusId && ids.includes(g.focusId) ? { panel: false } : {})
+    })
+    void reloadLists()
+    toast.success(`Moved ${plural(ids.length, 'image')} to the Trash`, {
+      description: 'Restore from the Trash at any time.',
+      action: {
+        label: 'Undo',
+        onClick: () =>
+          void api
+            .restoreFromTrash(items.map((i) => i.id))
+            .then(() => reloadLists())
+            .catch((e: unknown) => toast.error('Couldn’t undo', { description: errorMessage(e) }))
+      }
+    })
+  } catch (e) {
+    toast.error('Couldn’t move to the Trash', { description: errorMessage(e) })
+  }
+}
+
+/** Rename an image (and its file), and say what happened. */
+export async function renameImage(id: string, name: string): Promise<boolean> {
+  try {
+    const r = await api.renameImage(id, name)
+    if (r.fileName) toast.success(`Renamed: ${r.fileName}`)
+    else toast.success('Renamed', r.note ? { description: r.note } : undefined)
+    return true
+  } catch (e) {
+    toast.error('Couldn’t rename', { description: errorMessage(e) })
+    return false
+  }
 }

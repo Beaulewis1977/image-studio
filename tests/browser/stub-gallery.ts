@@ -3,7 +3,7 @@
 // collections and tags, queried with the real query engine. No disk.
 
 import type { ImageDetail, StudioApi } from '../../src/shared/api'
-import type { Asset, Collection, Project, Session } from '../../src/shared/entities'
+import type { Asset, Collection, Project, Session, TrashItem } from '../../src/shared/entities'
 import type { FileState } from '../../src/shared/gallery'
 import { cleanTag, isGalleryAsset, uniqueTags } from '../../src/shared/gallery'
 import { runQuery, searchImages } from '../../src/main/gallery/query'
@@ -13,6 +13,8 @@ export interface GalleryStubState {
   images: Asset[]
   collections: Collection[]
   files: Record<string, FileState>
+  /** Renaming finds the file open in another app. */
+  renameBusy?: boolean
 }
 
 const WORDS = [
@@ -113,18 +115,40 @@ type GalleryApi = Pick<
   | 'checkFiles'
   | 'checkFile'
   | 'clearThumbnails'
+  | 'trashImages'
+  | 'trashCollection'
+  | 'restoreImage'
+  | 'renameImage'
+  | 'locatePick'
+  | 'locate'
+  | 'locateOthers'
+  | 'scanLibrary'
+  | 'importFiles'
   | 'createCollection'
   | 'renameCollection'
   | 'reorderCollections'
   | 'onGalleryChanged'
 >
 
+export interface StubTrash {
+  add: (item: TrashItem) => void
+  list: () => TrashItem[]
+  set: (items: TrashItem[]) => void
+}
+
 export function stubGalleryApi(
   g: GalleryStubState,
   projects: () => readonly Project[],
   sessions: () => readonly Session[],
-  log: (name: string, ...args: unknown[]) => void
-): GalleryApi & { changed: () => void } {
+  log: (name: string, ...args: unknown[]) => void,
+  trash: StubTrash
+): GalleryApi & {
+  changed: () => void
+  restoreItems: (
+    ids: string[],
+    only?: string[]
+  ) => Promise<{ restored: number; renamed: string[]; unavailable: string[] }>
+} {
   const listeners = new Set<() => void>()
   const changed = (): void => {
     for (const l of listeners) l()
@@ -134,8 +158,131 @@ export function stubGalleryApi(
     if (i >= 0) g.images[i] = a
   }
   const collections = (): Collection[] => [...g.collections].sort((a, b) => a.order - b.order)
+  let n = 0
+  const restoreItems = async (
+    ids: string[],
+    only?: string[]
+  ): Promise<{ restored: number; renamed: string[]; unavailable: string[] }> => {
+    let restored = 0
+    const keep: TrashItem[] = []
+    for (const t of trash.list()) {
+      if (!ids.includes(t.id)) {
+        keep.push(t)
+        continue
+      }
+      restored++
+      const back = t.entries.filter(
+        (e) => !only || (e.kind === 'image' && only.includes(e.record.id))
+      )
+      for (const e of back)
+        if (e.kind === 'image') g.images.push(e.record as Asset)
+        else if (e.kind === 'collection') g.collections.push(e.record as Collection)
+      const rest = t.entries.filter((e) => !back.includes(e))
+      if (rest.length)
+        keep.push({
+          ...t,
+          entries: rest,
+          label:
+            rest.length === 1
+              ? `Image “${(rest[0].record as Asset).name}”`
+              : `${rest.length} images`
+        })
+    }
+    trash.set(keep)
+    changed()
+    return { restored, renamed: [], unavailable: [] }
+  }
   return {
     changed,
+    restoreItems,
+    trashImages: async (ids) => {
+      log('trashImages', ids)
+      const list = g.images.filter((a) => ids.includes(a.id))
+      g.images = g.images.filter((a) => !ids.includes(a.id))
+      const item: TrashItem = {
+        id: `t-g${++n}`,
+        entries: list.map((record) => ({ kind: 'image' as const, record })),
+        files: list.map((a) => ({ from: a.path, to: `${a.path}.trash`, bytes: a.bytes ?? 0 })),
+        label: list.length === 1 ? `Image “${list[0].name}”` : `${list.length} images`,
+        trashedAt: Date.now()
+      }
+      trash.add(item)
+      changed()
+      return [item]
+    },
+    trashCollection: async (id) => {
+      log('trashCollection', id)
+      const c = g.collections.find((x) => x.id === id)!
+      g.collections = g.collections.filter((x) => x.id !== id)
+      const item: TrashItem = {
+        id: `t-g${++n}`,
+        entries: [{ kind: 'collection', record: c }],
+        files: [],
+        label: `Collection “${c.name}”`,
+        trashedAt: Date.now()
+      }
+      trash.add(item)
+      changed()
+      return item
+    },
+    restoreImage: async (id) => {
+      log('restoreImage', id)
+      const t = trash.list().find((i) => i.entries.some((e) => e.record.id === id))
+      return t ? restoreItems([t.id], [id]) : { restored: 0, renamed: [], unavailable: [] }
+    },
+    renameImage: async (id, name) => {
+      log('renameImage', id, name)
+      if (g.renameBusy)
+        throw new Error(
+          '“fox.png” is open in another app. Close it there and try again. Nothing was renamed.'
+        )
+      const a = g.images.find((x) => x.id === id)!
+      const dir = a.path.slice(0, a.path.lastIndexOf('\\') + 1)
+      const fileName = `${name}.${a.format}`
+      put({ ...a, name, path: dir + fileName })
+      changed()
+      return { asset: g.images.find((x) => x.id === id)!, fileName }
+    },
+    locatePick: async (id) => {
+      log('locatePick', id)
+      return {
+        token: 'tok-locate',
+        match: 'different' as const,
+        found: { format: 'png', width: 1024, height: 1536, bytes: 1000 },
+        inside: false,
+        name: 'harbor.png'
+      }
+    },
+    locate: async (id, token) => {
+      log('locate', id, token)
+      delete g.files[id]
+      changed()
+      const a = g.images.find((x) => x.id === id)!
+      return {
+        asset: a,
+        copied: true,
+        others: [{ id: 'img-8', name: 'night sky', token: 'tok-other' }]
+      }
+    },
+    locateOthers: async (list) => {
+      log('locateOthers', list)
+      return list.length
+    },
+    scanLibrary: async () => {
+      log('scanLibrary')
+      return {
+        token: 'tok-scan',
+        files: [
+          { id: '1', name: 'dropped.png', bytes: 2048, sidecar: false },
+          { id: '2', name: 'old\\cat.png', bytes: 4096, sidecar: true }
+        ],
+        more: 0
+      }
+    },
+    importFiles: async (token, ids) => {
+      log('importFiles', token, ids)
+      return ids.length
+    },
     queryGallery: async (q) =>
       runQuery(
         {

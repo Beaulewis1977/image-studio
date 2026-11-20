@@ -18,4 +18,6 @@ export interface StubOptions {
   slowReplies?: boolean
   /** Extra generated images in the gallery (on top of the samples). */
   galleryImages?: number
+  /** Renaming finds the file open in another app. */
+  renameBusy?: boolean
 }

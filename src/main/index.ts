@@ -5,7 +5,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, nativeTheme, safeStorage, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, safeStorage, session, shell } from 'electron'
 import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
@@ -47,6 +47,8 @@ import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
 import { registerGalleryIpc } from './gallery/ipc'
 import { GalleryService } from './gallery/service'
+import { FileOps, IMAGE_EXTS, removeAppCopies } from './gallery/files'
+import type { Asset } from '@shared/entities'
 import { ThumbnailService } from './gallery/thumbs'
 import { ThumbWorker } from './gallery/thumb-worker'
 import { FIXTURES_KEY, fixturesKeyBox, fixturesLayout, prepareFixtures } from './fixtures'
@@ -267,24 +269,8 @@ async function main(): Promise<void> {
     inputMemory,
     uploads
   })
-  const trash = new TrashService({
-    path: join(dataDir, 'trash.json'),
-    roots,
-    db,
-    libraryDir,
-    // After a permanent delete you confirmed: a deleted chat's messages file goes too.
-    onDeleted: async (entries) => {
-      for (const e of entries) if (e.kind === 'session') await chat.forgetSession(e.record.id)
-    }
-  })
-  await trash.load()
-  await ensureLibrary(libraryDir())
-  // Older images learn which library folder they're in (before you can choose another).
-  await images.rememberLibraryRoots().catch(() => undefined)
-  // Only when you turned on automatic emptying (off by default).
-  if (settings.value.data.trashRetentionDays > 0)
-    await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
   const gallery = new GalleryService({ db })
+  const fileOps = new FileOps({ dataDir, libraryDir, db })
   // Thumbnails: made by a hidden, sandboxed worker window, cached in thumbs\.
   const thumbWorker = new ThumbWorker(join(__dirname, '../preload'))
   const thumbs = new ThumbnailService({
@@ -296,6 +282,50 @@ async function main(): Promise<void> {
     readFile: async (p) => new Uint8Array(await readFile(p)),
     onFileState: (id, s) => gallery.setFileState(id, s)
   })
+  const trash = new TrashService({
+    path: join(dataDir, 'trash.json'),
+    roots,
+    db,
+    libraryDir,
+    // After a permanent delete you confirmed: a deleted chat's messages file goes
+    // too, and for images the app's own data (its copy of an upload or a waiting
+    // image, and its thumbnails); a deleted collection leaves its images.
+    onDeleted: async (entries) => {
+      for (const e of entries) if (e.kind === 'session') await chat.forgetSession(e.record.id)
+      const images = entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)
+      if (images.length) {
+        const used = new Set(db.assets.list().map((a) => a.path.toLowerCase()))
+        for (const i of trash.list())
+          for (const e of i.entries)
+            if (e.kind === 'image') used.add((e.record as Asset).path.toLowerCase())
+        await removeAppCopies(
+          dataDir,
+          images.map((a) => a.path),
+          (p) => used.has(p.toLowerCase())
+        )
+        for (const a of images) await thumbs.forget(a.id)
+      }
+      const gone = new Set(entries.filter((e) => e.kind === 'collection').map((e) => e.record.id))
+      if (gone.size)
+        db.assets.putMany(
+          db.assets
+            .list()
+            .filter((a) => a.collectionIds?.some((c) => gone.has(c)))
+            .map((a) => ({ ...a, collectionIds: a.collectionIds!.filter((c) => !gone.has(c)) }))
+        )
+    }
+  })
+  await trash.load()
+  // Renames the app stopped in the middle of: the record and the file are put in step.
+  await fileOps
+    .recoverRenames()
+    .catch((err: unknown) => log.warn(`Recovering renames: ${(err as Error).message}`))
+  await ensureLibrary(libraryDir())
+  // Older images learn which library folder they're in (before you can choose another).
+  await images.rememberLibraryRoots().catch(() => undefined)
+  // Only when you turned on automatic emptying (off by default).
+  if (settings.value.data.trashRetentionDays > 0)
+    await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
   handleAssetProtocol(
     (id) => images.fileOf(id),
     (id, size) => thumbs.get(id, size)
@@ -385,7 +415,24 @@ async function main(): Promise<void> {
     applyTheme
   })
 
-  registerGalleryIpc(gallery, thumbs)
+  registerGalleryIpc({
+    gallery,
+    thumbs,
+    files: fileOps,
+    trash,
+    libraryDir,
+    pickImage: async (title, defaultPath) => {
+      const opts = {
+        title,
+        defaultPath,
+        properties: ['openFile'] as 'openFile'[],
+        filters: [{ name: 'Images', extensions: IMAGE_EXTS }]
+      }
+      const w = mainWindow
+      const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    }
+  })
 
   const send = (channel: string, value: unknown): void => {
     const w = mainWindow

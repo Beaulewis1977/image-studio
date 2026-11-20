@@ -5,8 +5,30 @@ import type { ImagePatch } from '@shared/api'
 import type { GalleryFilters, GalleryQuery, GallerySort, Origin, Shape } from '@shared/gallery'
 import { checkId } from '../chat/validate'
 import { handle } from '../ipc-guard'
+import type { TrashService } from '../services/trash'
+import { FileOpError, type FileOps } from './files'
 import type { GalleryService } from './service'
 import type { ThumbnailService } from './thumbs'
+
+export interface GalleryIpcDeps {
+  gallery: GalleryService
+  thumbs: ThumbnailService
+  files: FileOps
+  trash: TrashService
+  /** The native "choose an image" dialog (a path only the main process sees). */
+  pickImage: (title: string, defaultPath: string) => Promise<string | null>
+  libraryDir: () => string
+}
+
+/** File operation errors carry a message for you; anything else is logged and summed up. */
+async function friendly<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work()
+  } catch (err) {
+    if (err instanceof FileOpError) throw new Error(err.message, { cause: err })
+    throw err
+  }
+}
 
 const ORIGINS: Origin[] = ['generated', 'edit', 'upload', 'tool', 'imported']
 const SHAPES: Shape[] = ['square', 'portrait', 'landscape']
@@ -118,7 +140,8 @@ function text(v: unknown, name: string, max: number): string {
   return v
 }
 
-export function registerGalleryIpc(g: GalleryService, thumbs: ThumbnailService): void {
+export function registerGalleryIpc(d: GalleryIpcDeps): void {
+  const { gallery: g, thumbs, files, trash } = d
   // Files are only looked at (stat); nothing is repaired or deleted.
   handle('gallery:checkFiles', () => thumbs.checkAll())
   handle('gallery:checkFile', (_e, id: unknown) => thumbs.check(checkId(id, 'image')))
@@ -138,6 +161,62 @@ export function registerGalleryIpc(g: GalleryService, thumbs: ThumbnailService):
   handle('collections:rename', (_e, id: unknown, name: unknown) =>
     g.renameCollection(checkId(id, 'collection'), text(name, 'name', 200))
   )
+  handle('collections:trash', (_e, id: unknown) =>
+    trash.trash('collection', checkId(id, 'collection'))
+  )
+
+  // ─── Files (your files change only through what you click here) ───
+  handle('gallery:trash', async (_e, v: unknown) => {
+    const list = ids(v)
+    const items = await trash.trashImages(list)
+    for (const id of list) g.setFileState(id, 'ok')
+    return items
+  })
+  handle('gallery:rename', (_e, id: unknown, name: unknown) =>
+    friendly(() => files.rename(checkId(id, 'image'), text(name, 'name', 500)))
+  )
+  handle('gallery:locatePick', (_e, id: unknown) =>
+    friendly(async () => {
+      const aid = checkId(id, 'image')
+      const path = await d.pickImage('Locate the image', d.libraryDir())
+      return path ? files.checkLocate(aid, path) : null
+    })
+  )
+  handle('gallery:locate', (_e, id: unknown, token: unknown) =>
+    friendly(async () => {
+      const r = await files.locate(checkId(id, 'image'), text(token, 'token', 100))
+      await thumbs.check(r.asset.id)
+      return r
+    })
+  )
+  handle('gallery:locateOthers', (_e, v: unknown) =>
+    friendly(async () => {
+      if (!Array.isArray(v) || v.length > 500) throw new Error('Invalid images')
+      let n = 0
+      for (const x of v as { id?: unknown; token?: unknown }[]) {
+        const id = checkId(x?.id, 'image')
+        await files.locate(id, text(x?.token, 'token', 100)).then(
+          () => n++,
+          () => undefined
+        )
+        await thumbs.check(id)
+      }
+      return n
+    })
+  )
+  handle('gallery:scanLibrary', () => friendly(() => files.scanLibrary()))
+  handle('gallery:importFiles', (_e, token: unknown, v: unknown) =>
+    friendly(() => files.importFiles(text(token, 'token', 100), strings(v, 'files', 5000, 12)))
+  )
+  handle('trash:restoreImage', async (_e, id: unknown) => {
+    const aid = checkId(id, 'image')
+    const item = trash
+      .list()
+      .find((i) => i.entries.some((e) => e.kind === 'image' && e.record.id === aid))
+    if (!item) throw new Error('That image isn’t in the Trash any more.')
+    return trash.restore([item.id], [aid])
+  })
+
   handle('collections:reorder', (_e, v: unknown) =>
     g.reorderCollections(strings(v, 'collections', 1000).map((c) => checkId(c, 'collection')))
   )

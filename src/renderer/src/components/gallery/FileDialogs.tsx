@@ -1,0 +1,290 @@
+// The gallery's file dialogs (Phase 4): Locate… for a missing image, and
+// Import from library folder. Both say what will happen before anything does:
+// Locate… shows what the chosen file is next to what was recorded (and that a
+// file outside the library is copied in, yours only read); Import lists the
+// files it found and adds only the ones you leave ticked, where they are.
+
+import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
+import { FolderInput, Loader2, TriangleAlert } from 'lucide-react'
+import type { ImportScan, LocateCheck, LocateResult } from '@shared/gallery'
+import { formatBytes, plural } from '@shared/format'
+import { api, errorMessage } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
+
+/** Locate… : pick a file (the native dialog), see what it is, then use it. */
+export function LocateDialog({
+  id,
+  name,
+  recorded,
+  onClose
+}: {
+  id: string
+  name: string
+  recorded: { format: string; width?: number; height?: number }
+  onClose: () => void
+}) {
+  const [check, setCheck] = useState<LocateCheck | null>(null)
+  const [others, setOthers] = useState<LocateResult['others'] | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  // The file dialog opens first; cancelling it closes everything.
+  useEffect(() => {
+    let live = true
+    api.locatePick(id).then(
+      (c) => {
+        if (!live) return
+        if (c) setCheck(c)
+        else onClose()
+      },
+      (e: unknown) => {
+        toast.error('Couldn’t use that file', { description: errorMessage(e) })
+        onClose()
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const use = async (): Promise<void> => {
+    if (!check) return
+    setBusy(true)
+    try {
+      const r = await api.locate(id, check.token)
+      toast.success(
+        r.copied ? 'Found: a copy is in your library folder' : 'Found: the image is linked again',
+        r.copied ? { description: 'Your file was only read; it stays where it is.' } : undefined
+      )
+      if (r.others.length) setOthers(r.others)
+      else onClose()
+    } catch (e) {
+      toast.error('Couldn’t use that file', { description: errorMessage(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const linkOthers = async (): Promise<void> => {
+    if (!others) return
+    setBusy(true)
+    try {
+      const n = await api.locateOthers(others.map((o) => ({ id: o.id, token: o.token })))
+      toast.success(`Linked ${plural(n, 'more image')}`)
+      onClose()
+    } catch (e) {
+      toast.error(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const dims = (x: { width?: number; height?: number }): string =>
+    x.width && x.height ? `${x.width}×${x.height}` : 'size unknown'
+
+  if (others)
+    return (
+      <Dialog open onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className="max-w-md" data-locate-others>
+          <DialogHeader
+            title={`${plural(others.length, 'other missing image')} ${others.length === 1 ? 'is' : 'are'} in that folder too`}
+            description="Link them as well? Each is matched by its file name."
+          />
+          <ul className="mx-5 my-2 max-h-48 list-disc overflow-y-auto pl-5 text-[13px]">
+            {others.map((o) => (
+              <li key={o.id}>{o.name}</li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="ghost" onClick={onClose}>
+              Not now
+            </Button>
+            <Button variant="primary" disabled={busy} onClick={() => void linkOthers()}>
+              Link {plural(others.length, 'image')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    )
+
+  if (!check) return null
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md" data-locate-check={check.match}>
+        <DialogHeader
+          title={`Use “${check.name}” for “${name}”?`}
+          icon={
+            check.match === 'different' ? (
+              <TriangleAlert className="size-4 text-amber-500" />
+            ) : undefined
+          }
+          description={
+            check.match === 'same'
+              ? 'It’s the same file (its bytes match what was saved).'
+              : check.match === 'similar'
+                ? 'It looks the same (type and size match).'
+                : 'This file looks different from the one that was saved.'
+          }
+        />
+        <dl className="mx-5 my-2 grid grid-cols-[110px_1fr] gap-y-1 text-[13px]">
+          <dt className="text-muted-foreground">Recorded</dt>
+          <dd>
+            {recorded.format.toUpperCase()} · {dims(recorded)}
+          </dd>
+          <dt className="text-muted-foreground">This file</dt>
+          <dd>
+            {check.found.format.toUpperCase()} · {dims(check.found)} ·{' '}
+            {formatBytes(check.found.bytes)}
+          </dd>
+        </dl>
+        <p className="mx-5 mb-3 text-[12.5px] text-muted-foreground">
+          {check.inside
+            ? 'It’s in your library folder: the image is linked to it where it is. Nothing is moved or changed.'
+            : 'It’s outside your library folder: a copy goes into the library (in “Located”). Your file is only read, never moved or changed.'}
+        </p>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={busy} onClick={() => void use()} data-locate-use>
+            {busy && <Loader2 className="animate-spin" />}
+            {check.match === 'different'
+              ? 'Use it anyway'
+              : check.inside
+                ? 'Link it'
+                : 'Copy it in'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Import from library folder: files the app doesn't know, added where they are. */
+export function ImportDialog({ onClose }: { onClose: () => void }) {
+  const [scan, setScan] = useState<ImportScan | null>(null)
+  const [chosen, setChosen] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let live = true
+    api.scanLibrary().then(
+      (s) => {
+        if (!live) return
+        setScan(s)
+        setChosen(new Set(s.files.map((f) => f.id)))
+      },
+      (e: unknown) => {
+        toast.error('Couldn’t look in the library folder', { description: errorMessage(e) })
+        onClose()
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const run = async (): Promise<void> => {
+    if (!scan) return
+    setBusy(true)
+    try {
+      const n = await api.importFiles(scan.token, [...chosen])
+      toast.success(`Added ${plural(n, 'image')} to the gallery`, {
+        description: 'They stay where they are in your library folder.'
+      })
+      onClose()
+    } catch (e) {
+      toast.error('Couldn’t import', { description: errorMessage(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-lg" data-import-dialog>
+        <DialogHeader
+          icon={<FolderInput className="size-4" />}
+          title="Import from library folder"
+          description="Images in your library folder that the app doesn’t know yet (for example, ones you copied there). They’re added where they are: nothing is moved, renamed or changed."
+        />
+        <div className="mx-5 my-2">
+          {!scan ? (
+            <div className="flex items-center gap-2 py-6 text-[13px] text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> Looking…
+            </div>
+          ) : scan.files.length === 0 ? (
+            <p className="py-6 text-[13px] text-muted-foreground">
+              Every image in the library folder is already in the gallery.
+            </p>
+          ) : (
+            <>
+              <label className="mb-1 flex items-center gap-2 text-[12.5px] text-muted-foreground">
+                <Checkbox
+                  checked={
+                    chosen.size === scan.files.length ? true : chosen.size ? 'indeterminate' : false
+                  }
+                  onCheckedChange={(v) =>
+                    setChosen(v ? new Set(scan.files.map((f) => f.id)) : new Set())
+                  }
+                  aria-label="Choose all"
+                />
+                {plural(scan.files.length, 'image')} found
+                {scan.more ? ` (and ${scan.more} more: import these, then look again)` : ''}
+              </label>
+              <ul
+                className="max-h-72 overflow-y-auto rounded-md border border-border"
+                data-import-files
+              >
+                {scan.files.map((f) => (
+                  <li key={f.id} className="flex items-center gap-2 px-2 py-1 text-[12.5px]">
+                    <Checkbox
+                      checked={chosen.has(f.id)}
+                      onCheckedChange={(v) =>
+                        setChosen((c) => {
+                          const n = new Set(c)
+                          if (v) n.add(f.id)
+                          else n.delete(f.id)
+                          return n
+                        })
+                      }
+                      aria-label={f.name}
+                    />
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                      {f.name}
+                    </span>
+                    {f.sidecar && (
+                      <span
+                        className="text-2xs text-muted-foreground"
+                        title="Its prompt and model are read from the app’s .json next to it"
+                      >
+                        + details
+                      </span>
+                    )}
+                    <span className="text-2xs text-muted-foreground tabular-nums">
+                      {formatBytes(f.bytes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || !scan || chosen.size === 0}
+            onClick={() => void run()}
+            data-import-run
+          >
+            Add {plural(chosen.size, 'image')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

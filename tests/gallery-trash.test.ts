@@ -1,0 +1,205 @@
+// The gallery and the Trash (Phase 4): many images in one Trash item (files
+// moved, same names kept apart), uploads moved as records only (the app's own
+// copy stays put until the Trash is emptied), restoring one image from inside
+// a bulk item (the rest stay), an interrupted bulk move put back, images in an
+// earlier library folder going to that folder's Trash, and collections
+// (record only). Emptying still needs the confirmation token.
+
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Database } from '../src/main/services/db'
+import { TrashService, type TrashOptions } from '../src/main/services/trash'
+import { makeTemp, removeTemp } from './helpers'
+
+let dir: string
+let data: string
+let library: string
+let db: Database
+let trash: TrashService
+let opts: Partial<TrashOptions>
+
+const exists = (p: string): Promise<boolean> =>
+  stat(p).then(
+    () => true,
+    () => false
+  )
+
+function make(): TrashService {
+  return new TrashService({
+    path: join(data, 'trash.json'),
+    roots: () => [data, library],
+    db,
+    libraryDir: () => library,
+    ...opts
+  })
+}
+
+async function img(id: string, rel: string, root = library): Promise<string> {
+  const p = join(root, rel)
+  await mkdir(join(p, '..'), { recursive: true })
+  await writeFile(p, `bytes of ${id}`)
+  db.assets.put({ id, path: p, name: id, format: 'png', libraryRoot: root, createdAt: 1 })
+  return p
+}
+
+beforeEach(async () => {
+  dir = await makeTemp('gtrash')
+  data = join(dir, 'data')
+  library = join(dir, 'library')
+  await mkdir(data, { recursive: true })
+  await mkdir(library, { recursive: true })
+  db = new Database(data, [data, library])
+  await db.load()
+  opts = {}
+  trash = make()
+  await trash.load()
+})
+afterEach(async () => {
+  await Promise.all([db.flush(), trash.flush()]).catch(() => undefined)
+  await removeTemp(dir)
+})
+
+describe('images to the Trash in bulk', () => {
+  it('one item; files move into .trash (same names kept apart); records go', async () => {
+    const a = await img('a', 'one\\fox.png')
+    const b = await img('b', 'two\\fox.png')
+    const c = await img('c', 'owl.png')
+    const [item, ...more] = await trash.trashImages(['a', 'b', 'c'])
+    expect(more).toEqual([])
+    expect(item.label).toBe('3 images')
+    expect(item.entries.map((e) => e.record.id)).toEqual(['a', 'b', 'c'])
+    for (const p of [a, b, c]) expect(await exists(p)).toBe(false)
+    expect((await readdir(join(library, '.trash', item.id))).sort()).toEqual([
+      'fox (2).png',
+      'fox.png',
+      'owl.png'
+    ])
+    expect(db.assets.list()).toEqual([])
+  })
+  it('an upload: the record goes, the app’s own copy stays where it is', async () => {
+    await mkdir(join(data, 'uploads'), { recursive: true })
+    const up = join(data, 'uploads', 'u.png')
+    await writeFile(up, 'upload')
+    db.assets.put({
+      id: 'u',
+      path: up,
+      name: 'Holiday',
+      format: 'png',
+      source: 'upload',
+      createdAt: 1
+    })
+    const [item] = await trash.trashImages(['u'])
+    expect(item.files).toEqual([])
+    expect(await readFile(up, 'utf8')).toBe('upload')
+    expect(db.assets.get('u')).toBeUndefined()
+    await trash.restore([item.id])
+    expect(db.assets.get('u')!.path).toBe(up)
+  })
+  it('an image in an earlier library folder goes to that folder’s Trash (one item per library)', async () => {
+    const old = join(dir, 'old-library')
+    const a = await img('a', 'fox.png')
+    const b = await img('b', 'owl.png', old)
+    const items = await trash.trashImages(['a', 'b'])
+    expect(items).toHaveLength(2)
+    expect(await exists(a)).toBe(false)
+    expect(await exists(b)).toBe(false)
+    const oldItem = items.find((i) => i.entries[0].record.id === 'b')!
+    expect(await readdir(join(old, '.trash', oldItem.id))).toEqual(['owl.png'])
+    await trash.restore(items.map((i) => i.id))
+    expect(await readFile(b, 'utf8')).toBe('bytes of b')
+  })
+  it('an interrupted bulk move is put back: every file where it was', async () => {
+    const a = await img('a', 'fox.png')
+    const b = await img('b', 'owl.png')
+    opts = {
+      beforeCommit: () => {
+        throw new Error('crash before the records were saved')
+      }
+    }
+    trash = make()
+    await trash.load()
+    await expect(trash.trashImages(['a', 'b'])).rejects.toThrow(/crash/)
+    expect(await readFile(a, 'utf8')).toBe('bytes of a')
+    expect(await readFile(b, 'utf8')).toBe('bytes of b')
+    expect(trash.list()).toEqual([])
+    expect(db.assets.get('a')).toBeDefined()
+  })
+})
+
+describe('restoring one image from a bulk item', () => {
+  it('that image comes back; the rest stay in the item (its label follows)', async () => {
+    const a = await img('a', 'fox.png')
+    const b = await img('b', 'owl.png')
+    const c = await img('c', 'cat.png')
+    const [item] = await trash.trashImages(['a', 'b', 'c'])
+    const r = await trash.restore([item.id], ['b'])
+    expect(r.restored).toBe(1)
+    expect(await readFile(b, 'utf8')).toBe('bytes of b')
+    expect(db.assets.get('b')!.path).toBe(b)
+    expect(await exists(a)).toBe(false)
+    const left = trash.list()
+    expect(left).toHaveLength(1)
+    expect(left[0].id).toBe(item.id)
+    expect(left[0].label).toBe('2 images')
+    expect(left[0].entries.map((e) => e.record.id)).toEqual(['a', 'c'])
+    expect(left[0].files.map((f) => f.from)).toEqual([a, c])
+    // The rest come back later, together.
+    await trash.restore([item.id])
+    expect(trash.list()).toEqual([])
+    expect(await readFile(c, 'utf8')).toBe('bytes of c')
+  })
+  it('an interrupted single restore puts the whole item back as it was', async () => {
+    await img('a', 'fox.png')
+    const b = await img('b', 'owl.png')
+    const [item] = await trash.trashImages(['a', 'b'])
+    opts = {
+      beforeCommit: (op) => {
+        if (op === 'restore') throw new Error('crash')
+      }
+    }
+    trash = make()
+    await trash.load()
+    await expect(trash.restore([item.id], ['b'])).rejects.toThrow(/crash/)
+    expect(await exists(b)).toBe(false)
+    expect(trash.list()[0].entries).toHaveLength(2)
+    expect(db.assets.get('b')).toBeUndefined()
+  })
+  it('emptying the rest still needs the token, and removes only its files', async () => {
+    await img('a', 'fox.png')
+    const b = await img('b', 'owl.png')
+    const [item] = await trash.trashImages(['a', 'b'])
+    await trash.restore([item.id], ['b'])
+    const preview = await trash.prepareDelete([item.id])
+    expect(preview).toMatchObject({ items: 1, files: 1 })
+    await trash.deleteForever(preview.token)
+    expect(await readFile(b, 'utf8')).toBe('bytes of b')
+    expect(trash.list()).toEqual([])
+  })
+})
+
+describe('collections in the Trash', () => {
+  it('the record only: its images keep it, and it comes back', async () => {
+    db.collections.put({ id: 'c1', name: 'Picks', order: 1, createdAt: 1, updatedAt: 1 })
+    await img('a', 'fox.png')
+    db.assets.put({ ...db.assets.get('a')!, collectionIds: ['c1'] })
+    const item = await trash.trash('collection', 'c1')
+    expect(item).toMatchObject({ label: 'Collection “Picks”', files: [] })
+    expect(db.collections.get('c1')).toBeUndefined()
+    expect(db.assets.get('a')!.collectionIds).toEqual(['c1'])
+    await trash.restore([item.id])
+    expect(db.collections.get('c1')!.name).toBe('Picks')
+  })
+  it('an interrupted move of a collection puts it back', async () => {
+    db.collections.put({ id: 'c1', name: 'Picks', order: 1, createdAt: 1, updatedAt: 1 })
+    opts = {
+      beforeCommit: () => {
+        throw new Error('crash')
+      }
+    }
+    trash = make()
+    await trash.load()
+    await expect(trash.trash('collection', 'c1')).rejects.toThrow(/crash/)
+    expect(db.collections.get('c1')!.name).toBe('Picks')
+  })
+})

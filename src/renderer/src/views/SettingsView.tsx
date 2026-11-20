@@ -62,6 +62,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
 import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
 import {
@@ -805,6 +806,12 @@ export function SettingsView() {
                 onChange={(exp) => void save({ library: { ...settings.library, export: exp } })}
               />
             </SettingItem>
+            <SettingItem id="library.import">
+              <ImportRow />
+            </SettingItem>
+            <SettingItem id="library.missing">
+              <MissingRow />
+            </SettingItem>
             <SettingItem id="library.metadata">
               <Row
                 label="Metadata with saved images"
@@ -906,6 +913,9 @@ export function SettingsView() {
           <SettingsSection id="data">
             <SettingItem id="data.storage">
               <StorageRow />
+            </SettingItem>
+            <SettingItem id="data.thumbs">
+              <ThumbsRow />
             </SettingItem>
             <SettingItem id="data.retention">
               <RetentionSetting />
@@ -1230,6 +1240,81 @@ function LibraryFolder() {
           <FolderOpen /> Open
         </Button>
       </div>
+    </Row>
+  )
+}
+
+function ImportRow() {
+  const [open, setOpen] = useState(false)
+  return (
+    <Row
+      label="Import from library folder"
+      hint="Images in your library folder the gallery doesn’t show yet. They’re added where they are: nothing is moved or changed."
+    >
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)} data-import-open>
+        Import…
+      </Button>
+      {open && <ImportDialog onClose={() => setOpen(false)} />}
+    </Row>
+  )
+}
+
+function MissingRow() {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Row
+      label="Check for missing files"
+      hint="Images whose file was moved or deleted outside the app show as missing in the gallery, with Locate…. Nothing is repaired or deleted by itself."
+    >
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          void api
+            .checkFiles()
+            .then(
+              (n) =>
+                toast(
+                  n ? `${plural(n, 'image')} with a missing file` : 'Every image’s file is there'
+                ),
+              (e: unknown) => toast.error(errorMessage(e))
+            )
+            .finally(() => setBusy(false))
+        }}
+      >
+        Check now
+      </Button>
+    </Row>
+  )
+}
+
+function ThumbsRow() {
+  const [ask, setAsk] = useState(false)
+  return (
+    <Row
+      label="Thumbnail cache"
+      hint="Small copies the gallery shows, in the app’s data folder. Clearing removes only these; your images aren’t touched, and thumbnails are made again as needed."
+    >
+      <Button size="sm" variant="outline" onClick={() => setAsk(true)}>
+        Clear…
+      </Button>
+      <ConfirmDialog
+        open={ask}
+        onOpenChange={setAsk}
+        title="Clear the thumbnail cache?"
+        description="Only the gallery’s small copies are removed. Your images aren’t touched."
+        confirmLabel="Clear"
+        onConfirm={async () => {
+          try {
+            const n = await api.clearThumbnails()
+            toast.success(`Cleared ${plural(n, 'thumbnail')}`)
+          } catch (e) {
+            toast.error(errorMessage(e))
+          }
+        }}
+      />
     </Row>
   )
 }

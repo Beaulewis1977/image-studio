@@ -23,7 +23,16 @@ import type {
   Asset,
   Collection
 } from './entities'
-import type { FileState, GalleryQuery, GalleryResult, ImageHit } from './gallery'
+import type {
+  FileState,
+  GalleryQuery,
+  GalleryResult,
+  ImageHit,
+  ImportScan,
+  LocateCheck,
+  LocateResult,
+  RenameResult
+} from './gallery'
 import type { CopyChange, ImageFacts, LineageTree } from './edits'
 import type { Catalog, ModelKind, ModelRef } from './providers/types'
 import type {
@@ -224,6 +233,24 @@ export interface StudioApi {
   checkFile(id: string): Promise<FileState>
   /** Empty the thumbnail cache (the app's own data; they're made again as needed). */
   clearThumbnails(): Promise<number>
+  /** Move images to the Trash: one Trash item for all of them (restorable together or one by one). */
+  trashImages(ids: string[]): Promise<TrashItem[]>
+  /** Move a collection to the Trash (its record only: the images aren't touched). */
+  trashCollection(id: string): Promise<TrashItem>
+  /** Put one image back from the Trash (from inside a bulk item too). */
+  restoreImage(id: string): Promise<{ restored: number; renamed: string[]; unavailable: string[] }>
+  /** Rename an image, and its file (library folder only; never over another file). */
+  renameImage(id: string, name: string): Promise<RenameResult>
+  /** Choose a file for a missing image (a dialog). Nothing changes yet: resolves to what it is (null: cancelled). */
+  locatePick(id: string): Promise<LocateCheck | null>
+  /** Use the chosen file (inside the library: linked; outside: copied in, your file only read). */
+  locate(id: string, token: string): Promise<LocateResult>
+  /** Link others found in the same folder (only those you OK). Resolves to how many. */
+  locateOthers(list: { id: string; token: string }[]): Promise<number>
+  /** Image files in the library folder the app doesn't know (nothing is changed). */
+  scanLibrary(): Promise<ImportScan>
+  /** Add the files you chose from a scan (their ids), where they are. Resolves to how many. */
+  importFiles(token: string, ids: string[]): Promise<number>
   listCollections(): Promise<Collection[]>
   createCollection(name: string): Promise<Collection>
   renameCollection(id: string, name: string): Promise<Collection>
@@ -232,7 +259,9 @@ export interface StudioApi {
   listTrash(): Promise<TrashItem[]>
   /** `unavailable`: items whose file isn't reachable now (a disconnected drive); they stay in the Trash. */
   restoreFromTrash(
-    ids: string[]
+    ids: string[],
+    /** Only these images from inside the items (the rest stay). */
+    only?: string[]
   ): Promise<{ restored: number; renamed: string[]; unavailable: string[] }>
   /** Step one of a permanent delete: what it would remove, and a one-time token. */
   prepareDelete(ids: string[] | 'all'): Promise<DeletePreview>

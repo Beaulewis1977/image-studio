@@ -26,7 +26,9 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   Pencil,
-  RefreshCw
+  RefreshCw,
+  RotateCcw,
+  Trash2
 } from 'lucide-react'
 import type { ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
@@ -101,6 +103,9 @@ export function ImageCard({
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
   const [lineage, setLineage] = useState(false)
   const [collect, setCollect] = useState(false)
+  /** The image's record isn't there (moved to the Trash from the gallery). */
+  const [gone, setGone] = useState(false)
+  const [reload, setReload] = useState(0)
   const toComposer = (role: 'edit' | 'reference', openMask?: 'mask' | 'markup'): void => {
     if (!asset || !sessionId) return
     sendToComposer(sessionId, fromAsset(asset, role), openMask ? { openMask } : undefined)
@@ -113,12 +118,14 @@ export function ImageCard({
     if (item.status !== 'done' || !item.assetId) return
     let live = true
     void api.getAsset(item.assetId).then((a) => {
-      if (live) setAsset(a)
+      if (!live) return
+      setAsset(a)
+      setGone(!a)
     })
     return () => {
       live = false
     }
-  }, [item.status, item.assetId, item.waitingForLibrary])
+  }, [item.status, item.assetId, item.waitingForLibrary, reload])
 
   if (item.status === 'failed')
     return (
@@ -153,6 +160,35 @@ export function ImageCard({
           <Loader2 className="size-3.5 animate-spin" />
           Making the image{item.model ? ` with ${modelLabel(catalog, item.model)}` : ''}…
         </div>
+      </div>
+    )
+
+  if (gone)
+    return (
+      <div
+        className="flex w-[280px] flex-col items-center gap-2 rounded-xl border border-border bg-secondary p-4 text-center"
+        data-image-card="trashed"
+      >
+        <Trash2 className="size-5 text-muted-foreground" />
+        <div className="text-[13px] font-medium">This image is in the Trash</div>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            void api.restoreImage(item.assetId!).then(
+              (r) => {
+                if (r.unavailable.length)
+                  toast.error('Its file isn’t available', {
+                    description: 'Reconnect its drive and try again.'
+                  })
+                setReload((n) => n + 1)
+              },
+              (e: unknown) => toast.error('Couldn’t restore', { description: errorMessage(e) })
+            )
+          }
+        >
+          <RotateCcw /> Restore
+        </Button>
       </div>
     )
 

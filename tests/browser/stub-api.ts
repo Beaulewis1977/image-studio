@@ -198,7 +198,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const state: StubState = {
     calls: [],
     nextAttach: [],
-    gallery: sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
+    gallery: {
+      ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
+      ...(opts.renameBusy ? { renameBusy: true } : {})
+    },
     settings: { ...structuredClone(DEFAULT_SETTINGS), onboarded: opts.onboarded ?? !opts.noKey },
     keys: {
       encryptionAvailable: true,
@@ -494,7 +497,16 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     state.gallery,
     () => projects,
     () => sessions,
-    log
+    log,
+    {
+      add: (item) => {
+        state.trash = [item, ...state.trash]
+      },
+      list: () => state.trash,
+      set: (items) => {
+        state.trash = items
+      }
+    }
   )
   const api: StudioApi = {
     ...galleryApi,
@@ -895,10 +907,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     showImageInFolder: async (id) => log('showImageInFolder', id),
     saveImageCopy: async () => null,
     listTrash: async () => state.trash,
-    restoreFromTrash: async (ids) => {
-      log('restoreFromTrash', ids)
-      state.trash = state.trash.filter((t) => !ids.includes(t.id))
-      return { restored: ids.length, renamed: [], unavailable: [] }
+    restoreFromTrash: async (ids, only) => {
+      log('restoreFromTrash', ids, ...(only ? [only] : []))
+      return galleryApi.restoreItems(ids, only)
     },
     prepareDelete: async (ids) => {
       log('prepareDelete', ids)

@@ -13,7 +13,10 @@ import {
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
+  Pencil,
+  Search,
   Star,
+  Trash2,
   X
 } from 'lucide-react'
 import type { ImageDetail, ImagePatch } from '@shared/api'
@@ -28,6 +31,8 @@ import { fromAsset, sendToComposer } from '@/lib/attachments'
 import { reloadLists } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { renameImage, trashImages, useGallery } from '@/lib/gallery'
 import { LineageTree } from '@/components/edit/LineageTree'
 import { TagEditor, CollectionPicker } from './Labels'
 
@@ -48,6 +53,12 @@ export function DetailPanel({
 }) {
   const catalog = useCatalog()
   const [d, setD] = useState<ImageDetail | null>(null)
+  const renaming = useGallery((s) => s.renamingId === id)
+  const startRename = (): void => useGallery.getState().set({ renamingId: id })
+  const stopRename = (): void => {
+    useGallery.getState().set({ renamingId: null })
+    document.querySelector<HTMLElement>('[data-gallery-grid]')?.focus()
+  }
   const [tree, setTree] = useState<Tree | null>(null)
 
   useEffect(() => {
@@ -99,9 +110,17 @@ export function DetailPanel({
       data-detail-panel={a.id}
     >
       <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
-        <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold" data-detail-name>
-          {a.name || 'Untitled'}
-        </h2>
+        {renaming ? (
+          <NameEditor
+            initial={a.name}
+            onSave={(name) => void renameImage(a.id, name).then((ok) => ok && stopRename())}
+            onCancel={stopRename}
+          />
+        ) : (
+          <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold" data-detail-name>
+            {a.name || 'Untitled'}
+          </h2>
+        )}
         <Button size="icon-xs" variant="ghost" aria-label="Close details" onClick={onClose}>
           <X />
         </Button>
@@ -145,6 +164,17 @@ export function DetailPanel({
             <div className="mt-1 font-mono text-[11px] break-all text-muted-foreground">
               {a.path}
             </div>
+            {d.file === 'missing' && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                onClick={() => useGallery.getState().set({ locateId: a.id })}
+                data-locate
+              >
+                <Search /> Locate…
+              </Button>
+            )}
           </div>
         )}
 
@@ -318,9 +348,21 @@ export function DetailPanel({
           </div>
         )}
       </div>
-      {footer && (
-        <div className="flex flex-wrap gap-1.5 border-t border-border px-4 py-2.5">{footer(d)}</div>
-      )}
+      <div className="flex flex-wrap gap-1.5 border-t border-border px-4 py-2.5">
+        <Button size="sm" variant="outline" onClick={startRename} data-rename>
+          <Pencil /> Rename
+        </Button>
+        {footer?.(d)}
+        <Button
+          size="sm"
+          variant="outline"
+          className="ml-auto"
+          onClick={() => void trashImages([a.id])}
+          data-trash-image
+        >
+          <Trash2 /> Move to Trash
+        </Button>
+      </div>
     </aside>
   )
 }
@@ -384,4 +426,42 @@ async function startChatWith(id: string): Promise<void> {
   } catch (err) {
     toast.error('Couldn’t start the chat', { description: errorMessage(err) })
   }
+}
+
+/** The panel header's name field (Enter saves, Escape cancels). */
+function NameEditor({
+  initial,
+  onSave,
+  onCancel
+}: {
+  initial: string
+  onSave: (name: string) => void
+  onCancel: () => void
+}) {
+  const [draft, setDraft] = useState(initial)
+  return (
+    <form
+      className="min-w-0 flex-1"
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSave(draft)
+      }}
+    >
+      <Input
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation()
+            onCancel()
+          }
+        }}
+        aria-label="Image name"
+        className="h-7 text-[13px]"
+        data-rename-input
+      />
+    </form>
+  )
 }

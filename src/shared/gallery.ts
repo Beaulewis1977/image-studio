@@ -271,3 +271,39 @@ export const DEFAULT_EXPORT_FIELDS: ExportField[] = [
   'options',
   'date'
 ]
+
+// ─── File operations (Phase 4: rename, Locate…, import) ───
+
+export interface RenameResult {
+  asset: Asset
+  /** The file's new name (absent: only the name in the app changed). */
+  fileName?: string
+  /** Why the file kept its name (an upload or a waiting image is the app's own copy). */
+  note?: string
+}
+
+export interface LocateCheck {
+  /** The one-time token Locate uses (the path stays in the main process). */
+  token: string
+  /** Same bytes as recorded / looks the same (type and size) / looks different. */
+  match: 'same' | 'similar' | 'different'
+  found: { format: string; width?: number; height?: number; bytes: number }
+  /** Inside a library folder: linked as it is. Outside: copied in. */
+  inside: boolean
+  name: string
+}
+
+export interface LocateResult {
+  asset: Asset
+  copied: boolean
+  /** Other missing images whose file is in the same folder (offered, never linked without your OK). */
+  others: { id: string; name: string; token: string }[]
+}
+
+export interface ImportScan {
+  token: string
+  /** `id`: what Import takes back (the paths stay in the main process). `name`: the path in the library. */
+  files: { id: string; name: string; bytes: number; sidecar: boolean }[]
+  /** More were found than listed. */
+  more: number
+}
