@@ -6,8 +6,11 @@
 //
 // Deleting for good is two steps: prepareDelete says what would go and gives
 // a one-time token (the window shows that in its confirmation), and only
-// deleteForever with that token, within 2 minutes, removes anything. It only
-// removes files the Trash itself moved, inside a `.trash` folder.
+// deleteForever with that token, within 2 minutes, removes anything. It
+// removes files the Trash itself moved, inside a `.trash` folder, and a file
+// an image shared with another (left in place when trashed, its hash noted)
+// once its last image goes, only if the confirmation counted it and it's
+// still that file. One that can't be deleted keeps its items in the Trash.
 //
 // Safety:
 // - Links: the `.trash` folder (and each item's folder in it) must be a real
@@ -43,7 +46,7 @@ import { uniqueName } from '@shared/naming'
 import { JsonStore, writeFileAtomic } from '../core/json-store'
 import { assertRealInside, isInside, UnsafeWriteError } from '../core/safe-paths'
 import { log } from '../core/logger'
-import { isOurSidecar, sidecarOf } from '../core/sidecar'
+import { ownSidecar, sidecarOf } from '../core/sidecar'
 import {
   copyMove,
   isRecordedFile,
@@ -75,7 +78,27 @@ export const TRASH_DIR = '.trash'
 export const DELETE_TOKEN_MS = 2 * 60_000
 export const JOURNAL_FILE = 'trash-journal.json'
 
-type StoredItem = TrashItem & { trashRoot?: string }
+/**
+ * A library file an item's image used that stayed where it was, because
+ * another image record used it too when this one was trashed. Recorded with
+ * its bytes' hash then (and its own sidecar's), so deleting the item for good
+ * can delete it only if it's still that file and nothing else uses it.
+ */
+export interface KeptFile {
+  path: string
+  sha256: string
+  bytes: number
+  sidecar?: { path: string; sha256: string; bytes: number }
+}
+
+type StoredItem = TrashItem & { trashRoot?: string; kept?: KeptFile[] }
+
+/** A kept file that deleting for good removes: no one else uses it now, and it's still that file. */
+export interface SharedDelete extends KeptFile {
+  library: string
+  /** The Trash items being deleted whose images used it. */
+  holders: string[]
+}
 
 interface TrashFile {
   version: 1
@@ -103,10 +126,18 @@ export type Journal =
       moves: { from: string; to: string }[]
       at: number
     } & MoveProgress)
-  | { op: 'delete'; ids: string[]; at: number }
+  | {
+      op: 'delete'
+      ids: string[]
+      /** The shared library files you confirmed (only these may go; none in an older journal). */
+      shared?: SharedDelete[]
+      at: number
+    }
 
 interface PendingDelete {
   ids: string[]
+  /** The shared library files the confirmation counted: deleting never removes any other. */
+  shared: SharedDelete[]
   expiresAt: number
 }
 
@@ -314,7 +345,7 @@ export class TrashService {
   private async recover(j: Journal): Promise<void> {
     const { db } = this.o
     if (j.op === 'delete') {
-      await this.removeNow(j.ids)
+      await this.removeNow(j.ids, j.shared ?? [])
       await this.clearJournal()
       return
     }
@@ -516,7 +547,9 @@ export class TrashService {
 
   /** Newest first. */
   list(): TrashItem[] {
-    return [...this.store.value.items].sort((a, b) => b.trashedAt - a.trashedAt)
+    return [...this.store.value.items]
+      .sort((a, b) => b.trashedAt - a.trashedAt)
+      .map(({ kept: _kept, ...i }) => i)
   }
 
   /** Move a project (with its chats), a chat, an image or a collection to the Trash. */
@@ -558,6 +591,7 @@ export class TrashService {
     const itemId = randomUUID()
     const trashRoot = join(library, TRASH_DIR)
     const files: TrashedFile[] = []
+    const kept: KeptFile[] = []
     const names = new Set<string>()
     const moving = new Set(list.map((a) => a.id))
     // A file another record still uses (an image that stays, or one already in
@@ -582,16 +616,23 @@ export class TrashService {
       const key = a.path?.toLowerCase()
       if (!a.path || !isInside(a.path, library) || !(await exists(a.path))) continue
       // Two records of one file in this move: it moves once.
-      if (taken.has(key) || usedElsewhere.has(key)) continue
+      if (taken.has(key)) continue
       taken.add(key)
+      if (usedElsewhere.has(key)) {
+        // It stays for the other image. Noted (with its hash), so it can go with
+        // the last image that used it, and never a file that only looks like it.
+        const k = await keptFile(a, library)
+        if (k) kept.push(k)
+        continue
+      }
       await assertRealInside(a.path, [library])
       await trustedTrashDir(trashRoot, library, true)
       const ext = extname(a.path)
       const to = place(basename(a.path, ext), ext)
       files.push({ from: a.path, to, bytes: (await stat(a.path)).size })
-      // The app's own sidecar .json goes with its image (and comes back with it).
-      const sc = sidecarOf(a.path)
-      if (!taken.has(sc.toLowerCase()) && (await isOurSidecar(sc))) {
+      // The image's own sidecar .json goes with it (and comes back with it).
+      const sc = await ownSidecar(a.path, a)
+      if (sc && !taken.has(sc.toLowerCase())) {
         taken.add(sc.toLowerCase())
         await assertRealInside(sc, [library])
         files.push({
@@ -607,7 +648,8 @@ export class TrashService {
       list.map((a) => ({ kind: 'image' as const, record: a })),
       files,
       imagesLabel(list),
-      trashRoot
+      trashRoot,
+      kept
     )
   }
 
@@ -655,9 +697,18 @@ export class TrashService {
     entries: TrashEntry[],
     files: TrashedFile[],
     label: string,
-    trashRoot: string
+    trashRoot: string,
+    kept: KeptFile[] = []
   ): Promise<TrashItem> {
-    const item: StoredItem = { id: itemId, entries, files, label, trashedAt: this.now(), trashRoot }
+    const item: StoredItem = {
+      id: itemId,
+      entries,
+      files,
+      label,
+      trashedAt: this.now(),
+      trashRoot,
+      ...(kept.length ? { kept } : {})
+    }
     const journal: Journal = { op: 'trash', item, at: this.now() }
     return this.journaled(journal, async () => {
       if (files.length) await mkdir(join(trashRoot, itemId))
@@ -742,11 +793,15 @@ export class TrashService {
       only && chosen.length < item.entries.length
         ? (() => {
             const entries = item.entries.filter((e) => !chosen.includes(e))
+            const restPaths = new Set(entries.map((e) => (e.record as Asset).path?.toLowerCase()))
+            const kept = (item.kept ?? []).filter((k) => restPaths.has(k.path.toLowerCase()))
+            const { kept: _k, ...base } = item
             return {
-              ...item,
+              ...base,
               entries,
               files: item.files.filter((f) => !files.includes(f)),
-              label: imagesLabel(entries.map((e) => e.record as Asset))
+              label: imagesLabel(entries.map((e) => e.record as Asset)),
+              ...(kept.length ? { kept } : {})
             }
           })()
         : null
@@ -844,15 +899,18 @@ export class TrashService {
         files++
         bytes += f.bytes
       }
-    for (const o of await this.lastUsers(new Set(chosen.map((i) => i.id)))) {
+    const shared = await this.lastUsers(new Set(chosen.map((i) => i.id)))
+    for (const o of shared) {
       files += o.sidecar ? 2 : 1
-      bytes += o.bytes
+      bytes += o.bytes + (o.sidecar?.bytes ?? 0)
     }
     const token = randomBytes(16).toString('hex')
     const expiresAt = this.now() + DELETE_TOKEN_MS
     // Older tokens that expired are forgotten.
     for (const [t, p] of this.pending) if (p.expiresAt < this.now()) this.pending.delete(t)
-    this.pending.set(token, { ids: chosen.map((i) => i.id), expiresAt })
+    // The token holds exactly what you were shown: deleting never removes a
+    // shared file the confirmation didn't count (one that turned up since).
+    this.pending.set(token, { ids: chosen.map((i) => i.id), shared, expiresAt })
     return { token, items: chosen.length, files, bytes, expiresAt }
   }
 
@@ -862,7 +920,7 @@ export class TrashService {
     if (!p) throw new Error('Deleting for good needs a fresh confirmation.')
     this.pending.delete(token)
     if (p.expiresAt < this.now()) throw new Error('That confirmation expired. Try again.')
-    return this.serial(() => this.remove(p.ids))
+    return this.serial(() => this.remove(p.ids, p.shared))
   }
 
   /** Items in the Trash for longer than `days` (only when you turned on automatic emptying). */
@@ -873,34 +931,85 @@ export class TrashService {
       const old = this.store.value.items.filter((i) => i.trashedAt < cutoff).map((i) => i.id)
       if (!old.length) return { deleted: 0, unavailable: [], failed: [] }
       log.info(`Emptying ${old.length} Trash item(s) older than ${days} days (setting is on)`)
-      return this.remove(old)
+      return this.remove(old, await this.lastUsers(new Set(old)))
     })
   }
 
   /** Deleting for good, journaled: once confirmed, an interrupted delete is finished at the next start. */
-  private async remove(ids: string[]): Promise<DeleteResult> {
-    await this.writeJournal({ op: 'delete', ids, at: this.now() })
-    const out = await this.removeNow(ids)
+  private async remove(ids: string[], shared: SharedDelete[]): Promise<DeleteResult> {
+    await this.writeJournal({ op: 'delete', ids, shared, at: this.now() })
+    const out = await this.removeNow(ids, shared)
     await this.clearJournal()
     return out
   }
 
-  private async removeNow(ids: string[]): Promise<DeleteResult> {
+  /**
+   * Delete items for good, and the shared library files in `allowed` (what
+   * you confirmed) that still qualify. A shared file that can't be deleted
+   * (open in another app) keeps its items in the Trash, to try again.
+   */
+  private async removeNow(ids: string[], allowed: readonly SharedDelete[]): Promise<DeleteResult> {
     const wanted = new Set(ids)
     const items = this.store.value.items.filter((i) => wanted.has(i.id))
     const done = new Set<string>()
     const unavailable: string[] = []
-    const failed: string[] = []
+    const failed = new Set<string>()
+    const fail = (item: StoredItem, err: unknown): void => {
+      // The item stays in the Trash, and the caller is told which one and why.
+      if (err instanceof FileUnavailableError) unavailable.push(item.label)
+      else failed.add(item.label)
+      log.warn(`Couldn't delete Trash item ${item.id}: ${(err as Error).message}`)
+    }
+    // First, every item's folders must be reachable (nothing is deleted yet).
+    const ready: StoredItem[] = []
     for (const item of items) {
+      try {
+        // Its library can't be reached (a disconnected drive): the item stays, so
+        // the file isn't left behind without a record; deleting works once it's
+        // back. (A library folder that was deleted, on a drive that's here, has
+        // nothing left to delete.)
+        for (const f of item.files) {
+          const root = item.trashRoot ?? dirname(dirname(f.to))
+          if ((await reachability(dirname(root))) === 'unreachable')
+            throw new FileUnavailableError(item.label, f.to)
+        }
+        for (const k of item.kept ?? [])
+          if ((await reachability(dirname(k.path))) === 'unreachable')
+            throw new FileUnavailableError(item.label, k.path)
+        ready.push(item)
+      } catch (err) {
+        fail(item, err)
+      }
+    }
+    // Shared files whose last images are these (an item that stays still uses
+    // its files), only those you confirmed, and only if they're still the same.
+    const ok = new Map(allowed.map((o) => [o.path.toLowerCase(), o]))
+    const blocked = new Set<string>()
+    for (const o of await this.lastUsers(new Set(ready.map((i) => i.id)))) {
+      const want = ok.get(o.path.toLowerCase())
+      if (!want || want.sha256 !== o.sha256) continue
+      const sidecar = o.sidecar && want.sidecar?.sha256 === o.sidecar.sha256 ? o.sidecar : null
+      try {
+        // Its sidecar first: if the image can't go, it's still whole, and a retry finishes.
+        for (const p of [...(sidecar ? [sidecar.path] : []), o.path]) {
+          await assertRealInside(p, [o.library])
+          await unlink(p).catch((err: NodeJS.ErrnoException) => {
+            if (err.code !== 'ENOENT') throw err
+          })
+        }
+      } catch (err) {
+        for (const h of o.holders) blocked.add(h)
+        log.warn(`Couldn't delete a shared image file: ${(err as Error).message}`)
+      }
+    }
+    for (const item of ready) {
+      if (blocked.has(item.id)) {
+        fail(item, new Error('a shared image file in the library couldn’t be removed'))
+        continue
+      }
       try {
         for (const f of item.files) {
           const root = item.trashRoot ?? dirname(dirname(f.to))
-          // Its library can't be reached (a disconnected drive): the item stays, so
-          // the file isn't left behind without a record; deleting works once it's
-          // back. (A library folder that was deleted, on a drive that's here, has
-          // nothing left to delete.)
-          if ((await reachability(dirname(root))) === 'unreachable')
-            throw new FileUnavailableError(item.label, f.to)
           // Only files the Trash moved, inside the library's own .trash folder (no links).
           const real = await trustedTrashDir(root, dirname(root), false)
           if (!real) continue // the library is here but its Trash folder is gone: nothing left
@@ -912,21 +1021,9 @@ export class TrashService {
         }
         done.add(item.id)
       } catch (err) {
-        // The item stays in the Trash, and the caller is told which one and why.
-        if (err instanceof FileUnavailableError) unavailable.push(item.label)
-        else failed.push(item.label)
-        log.warn(`Couldn't delete Trash item ${item.id}: ${(err as Error).message}`)
+        fail(item, err)
       }
     }
-    // Shared files no item moved (another record used them when these were
-    // trashed) whose last records are now deleted: they go too.
-    for (const o of await this.lastUsers(done))
-      for (const p of [o.path, ...(o.sidecar ? [o.sidecar] : [])])
-        await assertRealInside(p, [o.library])
-          .then(() => unlink(p))
-          .catch((err: NodeJS.ErrnoException) => {
-            if (err?.code !== 'ENOENT') log.warn(`Couldn't delete a shared file: ${err?.message}`)
-          })
     this.store.update((d) => {
       d.items = d.items.filter((i) => !done.has(i.id))
     })
@@ -935,52 +1032,38 @@ export class TrashService {
       await this.o
         .onDeleted(items.filter((i) => done.has(i.id)).flatMap((i) => i.entries))
         .catch((err: unknown) => log.warn(`After deleting: ${(err as Error).message}`))
-    return { deleted: done.size, unavailable, failed }
+    return { deleted: done.size, unavailable, failed: [...failed] }
   }
 
   /**
-   * Library files that only the image records of `ids` still use, and that
-   * none of those items moved (they were shared when trashed): deleting the
-   * items for good deletes them too. Only a regular file in that item's
-   * library whose bytes match the record (its sha256), never a link; one
-   * that can't be proven to be the image stays where it is.
+   * The kept files of items `ids` (left in place because another image used
+   * them when trashed) that nothing else uses now: no image record, and no
+   * other Trash item. Only a regular file in that item's library whose bytes
+   * are still what was recorded then, never a link; its sidecar only if it's
+   * still that sidecar too.
    */
-  private async lastUsers(
-    ids: ReadonlySet<string>
-  ): Promise<{ path: string; library: string; bytes: number; sidecar?: string }[]> {
+  private async lastUsers(ids: ReadonlySet<string>): Promise<SharedDelete[]> {
     const used = new Set(this.o.db.assets.list().map((a) => a.path.toLowerCase()))
     for (const i of this.store.value.items) {
       if (ids.has(i.id)) continue
       for (const e of i.entries)
         if (e.kind === 'image') used.add((e.record as Asset).path.toLowerCase())
     }
-    const out = new Map<
-      string,
-      { path: string; library: string; bytes: number; sidecar?: string }
-    >()
+    const checked = new Map<string, SharedDelete | null>()
     for (const i of this.store.value.items) {
       if (!ids.has(i.id)) continue
       const library = i.trashRoot ? dirname(i.trashRoot) : this.o.libraryDir()
-      const held = new Set(i.files.map((f) => f.from.toLowerCase()))
-      for (const e of i.entries) {
-        if (e.kind !== 'image') continue
-        const a = e.record as Asset
-        const key = a.path.toLowerCase()
-        if (held.has(key) || used.has(key) || out.has(key) || !a.sha256) continue
-        if (!isInside(a.path, library)) continue
-        const st = await lstat(a.path).catch(() => null)
-        if (!st?.isFile() || st.isSymbolicLink()) continue
-        if ((await sha256Of(a.path)) !== a.sha256) continue
-        const sc = sidecarOf(a.path)
-        out.set(key, {
-          path: a.path,
-          library,
-          bytes: st.size,
-          ...((await isOurSidecar(sc)) ? { sidecar: sc } : {})
-        })
+      for (const k of i.kept ?? []) {
+        const key = k.path.toLowerCase()
+        if (used.has(key)) continue
+        if (checked.has(key)) {
+          checked.get(key)?.holders.push(i.id)
+          continue
+        }
+        checked.set(key, await stillKept(k, library, i.id))
       }
     }
-    return [...out.values()]
+    return [...checked.values()].filter((o): o is SharedDelete => !!o)
   }
 
   /** Bytes the Trash's files take. */
@@ -1006,5 +1089,48 @@ async function sha256Of(path: string): Promise<string | null> {
     return h.digest('hex')
   } catch {
     return null
+  }
+}
+
+/** A shared file staying in place for another image: what it is now (null if it can't be proven). */
+async function keptFile(a: Asset, library: string): Promise<KeptFile | null> {
+  const st = await lstat(a.path).catch(() => null)
+  if (!st?.isFile() || st.isSymbolicLink() || !isInside(a.path, library)) return null
+  const sha256 = await sha256Of(a.path)
+  if (!sha256) return null
+  const sc = await ownSidecar(a.path, a)
+  const scSt = sc ? await lstat(sc).catch(() => null) : null
+  const scSha = sc && scSt?.isFile() && !scSt.isSymbolicLink() ? await sha256Of(sc) : null
+  return {
+    path: a.path,
+    sha256,
+    bytes: st.size,
+    ...(sc && scSha && scSt ? { sidecar: { path: sc, sha256: scSha, bytes: scSt.size } } : {})
+  }
+}
+
+/** A kept file, if it's still the same file (and its sidecar, if that is too). */
+async function stillKept(
+  k: KeptFile,
+  library: string,
+  holder: string
+): Promise<SharedDelete | null> {
+  if (!isInside(k.path, library)) return null
+  const st = await lstat(k.path).catch(() => null)
+  if (!st?.isFile() || st.isSymbolicLink()) return null
+  if ((await sha256Of(k.path)) !== k.sha256) return null
+  let sidecar: KeptFile['sidecar']
+  if (k.sidecar && isInside(k.sidecar.path, library)) {
+    const s = await lstat(k.sidecar.path).catch(() => null)
+    if (s?.isFile() && !s.isSymbolicLink() && (await sha256Of(k.sidecar.path)) === k.sidecar.sha256)
+      sidecar = { ...k.sidecar, bytes: s.size }
+  }
+  return {
+    path: k.path,
+    sha256: k.sha256,
+    bytes: st.size,
+    ...(sidecar ? { sidecar } : {}),
+    library,
+    holders: [holder]
   }
 }

@@ -6,18 +6,37 @@
 // (record only). Emptying still needs the confirmation token.
 
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Database } from '../src/main/services/db'
-import { TrashService, type TrashOptions } from '../src/main/services/trash'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeTemp, removeTemp } from './helpers'
+
+// A file open in another app (Windows refuses to delete it).
+const busy = vi.hoisted(() => ({ path: null as string | null }))
+vi.mock('node:fs/promises', async (orig) => {
+  const real = await orig<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    unlink: async (p: Parameters<typeof real.unlink>[0]) => {
+      if (busy.path && String(p).toLowerCase() === busy.path.toLowerCase()) {
+        const err = new Error(`EBUSY: resource busy or locked, unlink '${String(p)}'`)
+        ;(err as NodeJS.ErrnoException).code = 'EBUSY'
+        throw err
+      }
+      return real.unlink(p)
+    }
+  }
+})
+
+const { Database } = await import('../src/main/services/db')
+const { TrashService } = await import('../src/main/services/trash')
+type TrashOptions = import('../src/main/services/trash').TrashOptions
 
 let dir: string
 let data: string
 let library: string
-let db: Database
-let trash: TrashService
+let db: InstanceType<typeof Database>
+let trash: InstanceType<typeof TrashService>
 let opts: Partial<TrashOptions>
 
 const exists = (p: string): Promise<boolean> =>
@@ -26,7 +45,7 @@ const exists = (p: string): Promise<boolean> =>
     () => false
   )
 
-function make(): TrashService {
+function make(): InstanceType<typeof TrashService> {
   return new TrashService({
     path: join(data, 'trash.json'),
     roots: () => [data, library],
@@ -53,10 +72,12 @@ beforeEach(async () => {
   db = new Database(data, [data, library])
   await db.load()
   opts = {}
+  busy.path = null
   trash = make()
   await trash.load()
 })
 afterEach(async () => {
+  busy.path = null
   await Promise.all([db.flush(), trash.flush()]).catch(() => undefined)
   await removeTemp(dir)
 })
@@ -238,6 +259,7 @@ describe('review fixes: shared files and sidecars', () => {
   })
   it('the app’s sidecar goes to the Trash with its image, and comes back under its name', async () => {
     const p = await img('a', 'fox.png')
+    db.assets.put({ ...db.assets.get('a')!, prompt: 'fox' })
     const sc = join(library, 'fox.json')
     await writeFile(sc, JSON.stringify({ app: 'Image Studio', prompt: 'fox' }))
     await writeFile(join(library, 'notes.json'), '{"mine": true}')
@@ -327,5 +349,135 @@ describe('review fixes, round 2', () => {
     expect(all.files).toBe(0)
     await trash.deleteForever(all.token)
     expect(await readFile(p, 'utf8')).toBe('CHANGED IN ANOTHER APP')
+  })
+})
+
+describe('review fixes, round 3', () => {
+  const shaOf = (s: string): string => createHash('sha256').update(s).digest('hex')
+
+  /** fox.png used by two images, each trashed on its own (the file stays put for the other). */
+  async function sharedKept(): Promise<{ p: string; first: string; second: string }> {
+    const p = await img('a', 'fox.png')
+    db.assets.put({ id: 'b', path: p, name: 'b', format: 'png', createdAt: 1 })
+    const [first] = await trash.trashImages(['a'])
+    const [second] = await trash.trashImages(['b'])
+    expect([first.files, second.files]).toEqual([[], []])
+    return { p, first: first.id, second: second.id }
+  }
+
+  it('deleting removes only what the confirmation counted (a file that turned up since stays)', async () => {
+    const { p } = await sharedKept()
+    // Moved away before the confirmation: there's nothing of it to delete.
+    await rename(p, join(dir, 'away.png'))
+    const preview = await trash.prepareDelete('all')
+    expect(preview.files).toBe(0)
+    // Put back (the same bytes) before you click Delete: it isn't deleted.
+    await rename(join(dir, 'away.png'), p)
+    const r = await trash.deleteForever(preview.token)
+    expect(r.deleted).toBe(2)
+    expect(await readFile(p, 'utf8')).toBe('bytes of a')
+  })
+  it('a file missing when trashed is never deleted later, not even an identical copy', async () => {
+    const p = await img('a', 'fox.png')
+    db.assets.put({ ...db.assets.get('a')!, sha256: shaOf('bytes of a') })
+    await rename(p, join(dir, 'away.png'))
+    const [item] = await trash.trashImages(['a'])
+    expect(item.files).toEqual([])
+    await writeFile(p, 'bytes of a')
+    const preview = await trash.prepareDelete([item.id])
+    expect(preview.files).toBe(0)
+    expect((await trash.deleteForever(preview.token)).deleted).toBe(1)
+    expect(await readFile(p, 'utf8')).toBe('bytes of a')
+  })
+  it('…nor by automatic emptying', async () => {
+    const p = await img('c', 'owl.png')
+    db.assets.put({ ...db.assets.get('c')!, sha256: shaOf('bytes of c') })
+    await rename(p, join(dir, 'away.png'))
+    await trash.trashImages(['c'])
+    await writeFile(p, 'bytes of c')
+    await trash.flush()
+    opts = { now: () => Date.now() + 40 * 86_400_000 }
+    trash = make()
+    await trash.load()
+    expect((await trash.purgeOlderThan(30)).deleted).toBe(1)
+    expect(await readFile(p, 'utf8')).toBe('bytes of c')
+  })
+  it('automatic emptying still removes a shared file whose last images it empties', async () => {
+    const { p } = await sharedKept()
+    await trash.flush()
+    opts = { now: () => Date.now() + 40 * 86_400_000 }
+    trash = make()
+    await trash.load()
+    expect((await trash.purgeOlderThan(30)).deleted).toBe(2)
+    expect(await exists(p)).toBe(false)
+  })
+  it('a shared file that can’t be deleted keeps its items in the Trash, to try again', async () => {
+    const { p } = await sharedKept()
+    busy.path = p
+    const preview = await trash.prepareDelete('all')
+    expect(preview.files).toBe(1)
+    const r = await trash.deleteForever(preview.token)
+    expect(r.deleted).toBe(0)
+    expect(r.failed).toHaveLength(2)
+    expect(trash.list()).toHaveLength(2)
+    expect(await exists(p)).toBe(true)
+    // Closed in the other app: deleting again works.
+    busy.path = null
+    const again = await trash.prepareDelete('all')
+    expect(again.files).toBe(1)
+    expect((await trash.deleteForever(again.token)).deleted).toBe(2)
+    expect(await exists(p)).toBe(false)
+  })
+  it('a partial restore leaves the rest still owning the shared file', async () => {
+    const p = await img('a', 'fox.png')
+    db.assets.put({ id: 'b', path: p, name: 'b', format: 'png', createdAt: 1 })
+    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', createdAt: 1 })
+    // a and b go in one item; c still uses the file, so it stays put.
+    const [item] = await trash.trashImages(['a', 'b'])
+    expect(item.files).toEqual([])
+    await trash.restore([item.id], ['a'])
+    // a is back on the file; c goes; then b's item is deleted: a still uses it.
+    const [cItem] = await trash.trashImages(['c'])
+    const d1 = await trash.prepareDelete([item.id, cItem.id])
+    expect(d1.files).toBe(0)
+    await trash.deleteForever(d1.token)
+    expect(await exists(p)).toBe(true)
+    // Now a is its only user: trashing a moves the file.
+    const [aItem] = await trash.trashImages(['a'])
+    expect(aItem.files.map((f) => f.from)).toEqual([p])
+  })
+  it('a sidecar of fox.jpg is never taken by fox.png, nor one that has another prompt', async () => {
+    const p = await img('a', 'fox.png')
+    await writeFile(join(library, 'fox.jpg'), 'bytes of a jpg')
+    await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio' }))
+    const [item] = await trash.trashImages(['a'])
+    expect(item.files.map((f) => f.from)).toEqual([p])
+    const q = await img('b', 'owl.png')
+    db.assets.put({ ...db.assets.get('b')!, prompt: 'an owl' })
+    await writeFile(
+      join(library, 'owl.json'),
+      JSON.stringify({ app: 'Image Studio', prompt: 'a cat' })
+    )
+    const [owl] = await trash.trashImages(['b'])
+    expect(owl.files.map((f) => f.from)).toEqual([q])
+    const all = await trash.prepareDelete('all')
+    expect(all.files).toBe(2)
+    await trash.deleteForever(all.token)
+    for (const n of ['fox.json', 'owl.json', 'fox.jpg'])
+      expect(await exists(join(library, n))).toBe(true)
+  })
+  it('a shared file’s sidecar goes with its last image only if it’s still that sidecar', async () => {
+    const p = await img('a', 'fox.png')
+    await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio' }))
+    db.assets.put({ id: 'b', path: p, name: 'b', format: 'png', createdAt: 1 })
+    await trash.trashImages(['a'])
+    await trash.trashImages(['b'])
+    // The sidecar changed since (another app wrote over it): it stays.
+    await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio', note: 'x' }))
+    const all = await trash.prepareDelete('all')
+    expect(all.files).toBe(1)
+    await trash.deleteForever(all.token)
+    expect(await exists(p)).toBe(false)
+    expect(await exists(join(library, 'fox.json'))).toBe(true)
   })
 })

@@ -36,7 +36,7 @@ import {
   type CopyMark
 } from '../core/file-moves'
 import { log } from '../core/logger'
-import { isOurSidecar, sidecarOf } from '../core/sidecar'
+import { IMAGE_EXTS, isOurSidecar, ownSidecar, sidecarOf } from '../core/sidecar'
 import { assertRealInside, isInside } from '../core/safe-paths'
 import { imageSize } from '../chat/image-store'
 import { inspectImage } from '../edits/inspect'
@@ -44,7 +44,7 @@ import type { Database } from '../services/db'
 import { TRASH_DIR } from '../services/trash'
 
 /** Image types Locate… and Import take. */
-export const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif']
+export { IMAGE_EXTS }
 
 export class FileOpError extends Error {
   constructor(message: string) {
@@ -151,8 +151,9 @@ export class FileOps {
     const dir = dirname(a.path)
     const ext = extname(a.path)
     const base = safeSegment(name, 'image', 100)
+    // Only its own sidecar (not fox.json of a fox.jpg next to this fox.png).
     const fromSidecar = sidecarOf(a.path)
-    const hasSidecar = await isOurSidecar(fromSidecar)
+    const hasSidecar = (await ownSidecar(a.path, a)) !== null
 
     // The same name, maybe in other letter case: the same file, renamed in place.
     const same = join(dir, `${base}${ext}`)
@@ -502,7 +503,7 @@ export class FileOps {
           path: p,
           name: relative(root, p),
           bytes: st.size,
-          sidecar: await isOurSidecar(sidecarOf(p))
+          sidecar: (await ownSidecar(p)) !== null
         })
       }
     }
@@ -534,7 +535,8 @@ export class FileOps {
         const bytes = new Uint8Array(await readFile(p))
         const size = imageSize(bytes)
         const ext = extname(p).slice(1).toLowerCase()
-        const meta = await readSidecar(sidecarOf(p))
+        const own = await ownSidecar(p)
+        const meta = own ? await readSidecar(own) : {}
         const imageRef: ModelRef | undefined =
           meta.provider && meta.model ? { provider: meta.provider, model: meta.model } : undefined
         added.push({

@@ -120,6 +120,29 @@ describe('rename', () => {
     expect(db.assets.get('a1')!.renaming).toBeUndefined()
     expect(sha(await readFile(db.assets.get('a1')!.path))).toBe(a.sha256)
   })
+  it('fox.json stays when fox.jpg is next to fox.png (it may be the JPEG’s)', async () => {
+    await image('a1', 'fox.png')
+    await writeFile(join(library, 'fox.jpg'), 'A JPEG')
+    await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio' }))
+    await ops.rename('a1', 'owl')
+    expect(await ls(library)).toEqual(['fox.jpg', 'fox.json', 'owl.png'])
+  })
+  it('a sidecar with another image’s prompt or date stays where it is', async () => {
+    await image('a1', 'fox.png', { prompt: 'a fox' })
+    await writeFile(
+      join(library, 'fox.json'),
+      JSON.stringify({ app: 'Image Studio', prompt: 'a cat' })
+    )
+    await ops.rename('a1', 'owl')
+    expect(await ls(library)).toEqual(['fox.json', 'owl.png'])
+    await image('a2', 'cat.png', { prompt: 'a cat', createdAt: 5 })
+    await writeFile(
+      join(library, 'cat.json'),
+      JSON.stringify({ app: 'Image Studio', prompt: 'a cat', createdAt: new Date(9).toISOString() })
+    )
+    await ops.rename('a2', 'kitten')
+    expect(await ls(library)).toEqual(['cat.json', 'fox.json', 'kitten.png', 'owl.png'])
+  })
   it('a sidecar that isn’t the app’s stays where it is', async () => {
     await image('a1', 'fox.png')
     await writeFile(join(library, 'fox.json'), '{"mine": true}')
