@@ -47,6 +47,8 @@ interface Entry {
   media: 'image' | 'video'
   addon: string | null
   version: string
+  modelId: string
+  prompt: string
 }
 
 const cache = new WeakMap<Asset, Entry>()
@@ -59,6 +61,12 @@ export function shortHash(s: string): string {
     h = Math.imul(h, 0x01000193)
   }
   return (h >>> 0).toString(36)
+}
+
+/** One line, at most 120 characters. */
+function shortLine(s: string): string {
+  const t = s.replace(/\s+/g, ' ').trim()
+  return t.length > 120 ? `${t.slice(0, 119)}…` : t
 }
 
 function entryOf(a: Asset): Entry {
@@ -81,7 +89,9 @@ function entryOf(a: Asset): Entry {
     tagsLower: tags.map((t) => t.toLowerCase()),
     media: a.media ?? 'image',
     addon: addonOf(a),
-    version: shortHash(`${a.path}|${a.bytes ?? ''}|${a.sha256 ?? ''}`)
+    version: shortHash(`${a.path}|${a.bytes ?? ''}|${a.sha256 ?? ''}`),
+    modelId: ref?.model ?? '',
+    prompt: shortLine(a.revisedPrompt ?? a.prompt ?? '')
   }
   cache.set(a, e)
   return e
@@ -164,6 +174,7 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
   }
   const shown: Asset[] = []
   const states = new Map<string, FileState>()
+  let total = 0
 
   for (const a of items) {
     const e = entryOf(a)
@@ -205,6 +216,7 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
     )
       fail |= B.search
 
+    if (!(fail & B.origins)) total++
     if (fail === 0) shown.push(a)
     // Facets: counted when nothing but the facet's own filter fails.
     const only = (bit: number): boolean => (fail & ~bit) === 0
@@ -254,6 +266,8 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
       createdAt: a.createdAt,
       ...(a.costUsd !== undefined ? { costUsd: a.costUsd } : {}),
       origin: e.origin,
+      ...(e.modelId ? { model: e.modelId } : {}),
+      ...(e.prompt ? { prompt: e.prompt } : {}),
       file: states.get(a.id) ?? 'ok',
       ...(a.pending ? { pending: true } : {}),
       version: e.version
@@ -269,7 +283,7 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
 
   return {
     cards,
-    total: items.length,
+    total,
     facets,
     labels,
     tookMs: Math.round((performance.now() - t0) * 10) / 10
@@ -295,7 +309,8 @@ export function searchImages(assets: readonly Asset[], query: string, limit = 8)
       id: a.id,
       name: a.name,
       ...(p ? { snippet: p.length > 90 ? `${p.slice(0, 89)}…` : p } : {}),
-      createdAt: a.createdAt
+      createdAt: a.createdAt,
+      origin: originOf(a)
     }
   })
 }

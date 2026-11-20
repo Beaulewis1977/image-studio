@@ -130,7 +130,9 @@ describe('query', () => {
     expect(ids(q({}))).toEqual(['d', 'b', 'a', 'f', 'e'])
     expect(ids(q({ filters: { includeUploads: true } }))).toContain('c')
     expect(ids(q({ filters: { origins: ['upload'] } }))).toEqual(['c'])
-    expect(q({}).total).toBe(6)
+    // All: uploads aren't counted unless they're shown.
+    expect(q({}).total).toBe(5)
+    expect(q({ filters: { includeUploads: true } }).total).toBe(6)
   })
   it('search: every word, accents folded, phrases, tags, collection names', () => {
     expect(ids(q({ search: 'red fox' }))).toEqual(['b', 'a'])
@@ -203,7 +205,11 @@ describe('the palette’s image search', () => {
   it('name matches first, then prompt matches; never layers', () => {
     const hits = searchImages(assets, 'fox')
     expect(hits.map((h) => h.id)).toEqual(['b', 'a'])
-    expect(searchImages(assets, 'snow')[0]).toMatchObject({ id: 'a', snippet: 'a red fox in snow' })
+    expect(searchImages(assets, 'snow')[0]).toMatchObject({
+      id: 'a',
+      snippet: 'a red fox in snow',
+      origin: 'generated'
+    })
     expect(searchImages(assets, '')).toEqual([])
   })
 })

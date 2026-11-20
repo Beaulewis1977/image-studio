@@ -131,6 +131,10 @@ export interface GalleryCard {
   createdAt: number
   costUsd?: number
   origin: Origin
+  /** The image model's id (the list view). */
+  model?: string
+  /** The prompt's first line, cut short (the list view). */
+  prompt?: string
   file: FileState
   /** Saved in the app's data folder, waiting for the library folder. */
   pending?: boolean
@@ -160,7 +164,7 @@ export type Facets = Record<FacetKey, Record<string, number>> & {
 
 export interface GalleryResult {
   cards: GalleryCard[]
-  /** Gallery items before search and filters. */
+  /** Images before search and filters (the origins asked for; All: everything but uploads unless included). */
   total: number
   facets: Facets
   /** Labels for the facet values that are ids (projects, chats, collections). */
@@ -175,6 +179,7 @@ export interface ImageHit {
   /** A short line of its prompt. */
   snippet?: string
   createdAt: number
+  origin: Origin
 }
 
 /** Lowercase, accents folded: "Café" and "cafe" match. */

@@ -1,0 +1,315 @@
+// The gallery (Phase 4): every image, searchable and filterable, in a
+// virtualized grid. The header has the search (Ctrl+F), the sort, the view
+// and the size slider; the chips under it filter; the grid takes the
+// keyboard (see components/gallery/Grid.tsx). Results come from the main
+// process's index (no file is opened to search or filter).
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
+import { toast } from 'sonner'
+import { Images, LayoutGrid, List, Search, SearchX, Square, X } from 'lucide-react'
+import { GALLERY_SIZE, type GallerySettings, type GallerySort } from '@shared/gallery'
+import { api, errorMessage } from '@/lib/api'
+import { useApp } from '@/lib/store'
+import { useHotkeys } from '@/lib/hotkeys'
+import { providerLabel, useCatalog } from '@/lib/models'
+import { activeFilterCount, refreshGallery, startGallery, useGallery } from '@/lib/gallery'
+import { keepVisible } from '@/lib/gallery-grid'
+import { EmptyState } from '@/components/EmptyState'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Segmented } from '@/components/ui/segmented'
+import { Slider } from '@/components/ui/slider'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
+import { Grid } from '@/components/gallery/Grid'
+import { FilterBar } from '@/components/gallery/Filters'
+
+const SORT_LABEL: Record<GallerySort, string> = {
+  newest: 'Newest first',
+  oldest: 'Oldest first',
+  name: 'Name',
+  cost: 'Cost',
+  rating: 'Rating'
+}
+
+export function GalleryView() {
+  const settings = useApp((s) => s.settings.gallery)
+  const catalog = useCatalog()
+  const g = useGallery()
+  const searchRef = useRef<HTMLInputElement>(null)
+  const [draft, setDraft] = useState(g.search)
+
+  useEffect(() => startGallery(settings), [settings])
+
+  // Re-query when what's asked changes, and when the main process says images changed.
+  const includeUploads = settings.includeUploads
+  useEffect(() => {
+    void refreshGallery(includeUploads)
+  }, [g.search, g.filters, g.sort, includeUploads])
+  useEffect(() => {
+    const off = api.onGalleryChanged(() => void refreshGallery(includeUploads))
+    return off
+  }, [includeUploads])
+  // Files moved or deleted in Explorer show as missing: check when the gallery
+  // opens and when the window comes back (stat only; nothing is changed).
+  useEffect(() => {
+    void api.checkFiles().catch(() => undefined)
+    const onFocus = (): void => void api.checkFiles().catch(() => undefined)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [])
+
+  // The search box waits for a pause in typing.
+  useEffect(() => {
+    if (draft === g.search) return
+    const t = setTimeout(() => useGallery.getState().set({ search: draft }), 150)
+    return () => clearTimeout(t)
+  }, [draft, g.search])
+
+  const cards = useMemo(() => g.result?.cards ?? [], [g.result])
+  const ids = useMemo(() => cards.map((c) => c.id), [cards])
+  // A search or filter change keeps only the selected images still shown.
+  useEffect(() => {
+    const s = useGallery.getState()
+    const next = keepVisible(s.selection, ids)
+    if (next !== s.selection) s.set({ selection: next })
+  }, [ids])
+
+  useHotkeys([
+    {
+      combo: 'mod+f',
+      handler: () => {
+        searchRef.current?.focus()
+        searchRef.current?.select()
+      },
+      allowInInput: true
+    },
+    { combo: 'mod+=', handler: () => setSize(g.size + GALLERY_SIZE.step * 3) },
+    { combo: 'mod+-', handler: () => setSize(g.size - GALLERY_SIZE.step * 3) }
+  ])
+
+  const setSize = (v: number): void =>
+    g.set({ size: Math.min(GALLERY_SIZE.max, Math.max(GALLERY_SIZE.min, v)) })
+
+  const targets = useCallback((id: string | null): string[] => {
+    const s = useGallery.getState()
+    if (s.selection.selected.size) return [...s.selection.selected]
+    return id ? [id] : []
+  }, [])
+
+  const update = useCallback(
+    async (ids: string[], patch: Parameters<typeof api.updateImages>[1], done?: string) => {
+      if (!ids.length) return
+      try {
+        await api.updateImages(ids, patch)
+        if (done) toast.success(done)
+      } catch (err) {
+        toast.error(errorMessage(err))
+      }
+    },
+    []
+  )
+
+  const onKey = (e: KeyboardEvent<HTMLDivElement>, id: string | null): boolean => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return false
+    const s = useGallery.getState()
+    if (e.key === 'Escape') {
+      if (s.viewerId) s.set({ viewerId: null })
+      else if (s.panel) s.set({ panel: false })
+      else if (s.selection.selected.size)
+        s.set({ selection: { selected: new Set(), anchor: null } })
+      else return false
+      return true
+    }
+    const list = targets(id)
+    if (e.key.toLowerCase() === 'f' && list.length) {
+      const cardsNow = s.result?.cards ?? []
+      const allFav = list.every((x) => cardsNow.find((c) => c.id === x)?.favorite)
+      void update(list, { favorite: !allFav })
+      return true
+    }
+    if (/^[0-5]$/.test(e.key) && list.length) {
+      const r = Number(e.key)
+      void update(list, { rating: r === 0 ? null : r })
+      return true
+    }
+    return false
+  }
+
+  const result = g.result
+  const filtered = activeFilterCount(g.filters) > 0 || !!g.search.trim()
+  const selectedCount = g.selection.selected.size
+  const announce = result
+    ? `${images(cards.length)}${filtered ? ` of ${result.total}` : ''}${
+        selectedCount ? `, ${selectedCount} selected` : ''
+      }`
+    : 'Loading images'
+
+  return (
+    <main aria-label="Gallery" className="flex h-full min-h-0 flex-col bg-background">
+      <header className="flex flex-wrap items-center gap-3 border-b border-border px-6 pt-5 pb-3">
+        <div className="mr-2 min-w-0">
+          <h1 className="text-[18px] font-semibold tracking-[-0.015em]">Gallery</h1>
+          <div className="text-[12.5px] text-muted-foreground" data-gallery-count>
+            {result
+              ? filtered
+                ? `${cards.length.toLocaleString()} of ${images(result.total)}`
+                : images(result.total)
+              : ' '}
+          </div>
+        </div>
+        <div className="relative min-w-56 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            ref={searchRef}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && draft) {
+                e.stopPropagation()
+                setDraft('')
+                g.set({ search: '' })
+              }
+              if (e.key === 'ArrowDown' || e.key === 'Enter') {
+                e.preventDefault()
+                document.querySelector<HTMLElement>('[data-gallery-grid]')?.focus()
+              }
+            }}
+            placeholder="Search prompts, names and tags"
+            aria-label="Search images"
+            className="h-8 pr-8 pl-8"
+            data-gallery-search
+          />
+          {draft && (
+            <button
+              type="button"
+              aria-label="Clear the search"
+              onClick={() => {
+                setDraft('')
+                g.set({ search: '' })
+              }}
+              className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-hover"
+            >
+              <X className="size-3" />
+            </button>
+          )}
+        </div>
+        <Select value={g.sort} onValueChange={(v) => g.set({ sort: v as GallerySort })}>
+          <SelectTrigger className="h-8 w-36" aria-label="Sort by">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(Object.keys(SORT_LABEL) as GallerySort[]).map((s) => (
+              <SelectItem key={s} value={s}>
+                {SORT_LABEL[s]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Segmented<GallerySettings['view']>
+          ariaLabel="View"
+          value={g.view}
+          onChange={(view) => g.set({ view })}
+          options={[
+            { value: 'square', label: <Square className="size-3.5" />, title: 'Square tiles' },
+            { value: 'fit', label: <LayoutGrid className="size-3.5" />, title: 'Whole images' },
+            { value: 'list', label: <List className="size-3.5" />, title: 'List' }
+          ]}
+        />
+        {g.view !== 'list' && (
+          <Slider
+            className="w-28"
+            aria-label="Thumbnail size"
+            min={GALLERY_SIZE.min}
+            max={GALLERY_SIZE.max}
+            step={GALLERY_SIZE.step}
+            value={[g.size]}
+            onValueChange={([v]) => setSize(v ?? g.size)}
+          />
+        )}
+      </header>
+      {result && (
+        <FilterBar
+          result={result}
+          filters={g.filters}
+          onChange={(filters) => g.set({ filters })}
+          providerLabel={(id) => providerLabel(catalog, id)}
+        />
+      )}
+      <div role="status" aria-live="polite" className="sr-only" data-gallery-announce>
+        {announce}
+      </div>
+      {g.error && (
+        <div className="mx-6 mb-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12.5px]">
+          The gallery couldn’t load: {g.error}
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1">
+        {result && cards.length === 0 ? (
+          result.total === 0 ? (
+            <EmptyState
+              className="flex-1"
+              icon={<Images />}
+              title="Your images will appear here"
+              action={
+                <Button size="sm" variant="outline" onClick={() => void newChat()}>
+                  Start a chat
+                </Button>
+              }
+            >
+              Every image you make is saved to your library folder and shows here, with its prompt,
+              model and cost.
+            </EmptyState>
+          ) : (
+            <EmptyState
+              className="flex-1"
+              icon={<SearchX />}
+              title="No images match"
+              action={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setDraft('')
+                    g.set({ search: '', filters: {} })
+                  }}
+                >
+                  Clear the search and filters
+                </Button>
+              }
+            >
+              Nothing matches {g.search ? `“${g.search}”` : 'these filters'}.
+            </EmptyState>
+          )
+        ) : (
+          <Grid
+            cards={cards}
+            view={g.view}
+            size={g.size}
+            selection={g.selection}
+            focusId={g.focusId}
+            onFocus={(focusId) => g.set({ focusId })}
+            onSelection={(selection) => g.set({ selection })}
+            onEnter={(id) => g.set({ focusId: id, panel: true })}
+            onOpen={(id) => g.set({ focusId: id, viewerId: id })}
+            onKey={onKey}
+            label={`Images: ${announce}`}
+          />
+        )}
+      </div>
+    </main>
+  )
+}
+
+const images = (n: number): string => `${n.toLocaleString()} ${n === 1 ? 'image' : 'images'}`
+
+async function newChat(): Promise<void> {
+  const s = await api.createSession(null)
+  useApp.getState().set({ view: 'session', sessionId: s.id })
+}
