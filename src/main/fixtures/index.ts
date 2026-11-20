@@ -24,6 +24,20 @@ import { perfLibrary } from './perf'
 
 /** The key fixtures mode starts with (the fake server answers "ok" to it). */
 export const FIXTURES_KEY = 'sk-fake-ok-fixtures4b7Q2mZx9Lp'
+/** What the fake Costs API reports in fixtures mode: the last 40 days, a little each day. */
+export function fixtureCosts(now: number): { day: number; usd: number; projectId?: string }[] {
+  const out: { day: number; usd: number; projectId?: string }[] = []
+  for (let i = 0; i < 40; i++) {
+    const day = Math.floor(now / 1000) - i * 86_400
+    const usd = Math.round((0.6 + ((i * 37) % 23) / 10) * 100) / 100
+    out.push({ day, usd: Math.round(usd * 0.7 * 100) / 100, projectId: 'proj_imagestudio' })
+    out.push({ day, usd: Math.round(usd * 0.3 * 100) / 100, projectId: 'proj_other' })
+  }
+  return out
+}
+
+/** The fake Admin key (the fake server's Costs API takes it; nothing else does). */
+export const FIXTURES_ADMIN_KEY = 'sk-fake-admin-fixtures8Hq3Wn5'
 
 export interface FixturesLayout {
   root: string

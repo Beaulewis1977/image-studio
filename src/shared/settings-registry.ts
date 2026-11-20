@@ -212,7 +212,7 @@ export const SETTINGS: SettingDef[] = [
     sub: 'account-keys',
     label: 'Admin key (optional)',
     description:
-      'Read-only: lets Billing pull your actual spend from OpenAI’s Costs API (Phase 5). Never used to generate images.',
+      'Lets Billing read your actual spend from OpenAI’s Costs API. A powerful key: the app only sends it to that one read-only request. Create it with an expiry date; Match my balance works without it.',
     keywords: ['admin', 'costs api', 'spend', 'usage'],
     never: KEYS
   },

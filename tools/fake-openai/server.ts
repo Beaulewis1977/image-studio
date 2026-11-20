@@ -5,7 +5,8 @@
 //
 // GET /v1/models, every error the app must handle, and (Phase 2) the
 // Responses API with streaming and background mode, and the Images API
-// (responses.ts). /v1/organization/costs arrives in Phase 5.
+// (responses.ts), and (Phase 5) GET /v1/organization/costs with an Admin
+// key (costs.ts); an Admin key anywhere else is refused, as the real API does.
 //
 // Choosing what happens (first match wins):
 //   1. an `x-fake-scenario: <name>` request header (tests);
@@ -19,6 +20,9 @@ import type { AddressInfo } from 'node:net'
 import type { ApiModel } from '../../src/main/providers/openai/catalog'
 import { FAKE_MODELS } from './models'
 import { handleImages, handleResponses, newResponsesState, type ResponsesState } from './responses'
+import { handleCosts, isAdminKey, type FakeCost } from './costs'
+
+export type { FakeCost }
 
 export const SCENARIOS = [
   'ok',
@@ -63,6 +67,8 @@ export interface FakeOpenAI {
   calls: RecordedCall[]
   /** Responses kept (background mode) and the request bodies the app sent. */
   responses: ResponsesState
+  /** What the Costs API reports (tests and fixtures add days to it). */
+  costs: FakeCost[]
   setScenario(s: Scenario): void
   close(): Promise<void>
 }
@@ -72,6 +78,8 @@ export interface FakeOptions {
   models?: ApiModel[]
   /** Delay for the `slow` scenario (ms). */
   slowMs?: number
+  /** What the Costs API reports. */
+  costs?: FakeCost[]
 }
 
 /** The request IDs OpenAI sends (x-request-id), fake but the same form. */
@@ -221,14 +229,14 @@ function errorFor(s: Scenario, res: ServerResponse): boolean {
 function scenarioOf(
   req: IncomingMessage,
   fallback: Scenario
-): { scenario: Scenario; authorized: boolean } {
+): { scenario: Scenario; authorized: boolean; key: string | undefined } {
   const header = String(req.headers['x-fake-scenario'] ?? '')
   const auth = String(req.headers.authorization ?? '')
   const key = /^Bearer\s+(\S+)$/.exec(auth)?.[1]
   const fromKey = key ? /^sk-fake-([a-z_]+)-/.exec(key)?.[1] : undefined
   const pick = (v: string | undefined): Scenario | undefined =>
     (SCENARIOS as readonly string[]).includes(v ?? '') ? (v as Scenario) : undefined
-  return { scenario: pick(header) ?? pick(fromKey) ?? fallback, authorized: !!key }
+  return { scenario: pick(header) ?? pick(fromKey) ?? fallback, authorized: !!key, key }
 }
 
 export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenAI> {
@@ -236,10 +244,11 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
   const calls: RecordedCall[] = []
   const models = opts.models ?? FAKE_MODELS
   const responses = newResponsesState()
+  const costs: FakeCost[] = opts.costs ?? []
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    const { scenario, authorized } = scenarioOf(req, current)
+    const { scenario, authorized, key } = scenarioOf(req, current)
     calls.push({
       method: req.method ?? 'GET',
       path: url.pathname,
@@ -272,6 +281,19 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
           res,
           401,
           apiError('You didn’t provide an API key.', 'invalid_request_error', null)
+        )
+        return
+      }
+      if (handleCosts(req, res, url, key, costs)) return
+      if (isAdminKey(key)) {
+        sendJson(
+          res,
+          401,
+          apiError(
+            'Admin API keys cannot be used for non-administration endpoints.',
+            'invalid_request_error',
+            null
+          )
         )
         return
       }
@@ -325,6 +347,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
     base: `http://127.0.0.1:${port}/v1`,
     calls,
     responses,
+    costs,
     setScenario: (s) => {
       current = s
     },

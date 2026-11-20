@@ -39,7 +39,7 @@ import type {
   RenameResult
 } from './gallery'
 import type { CopyChange, ImageFacts, LineageTree } from './edits'
-import type { Catalog, ModelKind, ModelRef } from './providers/types'
+import type { Catalog, ErrorInfo, ModelKind, ModelRef } from './providers/types'
 import type {
   AppInfo,
   AppSettings,
@@ -118,6 +118,31 @@ export type ProjectPatch = Partial<
   >
 >
 
+/** One UTC day of OpenAI's Costs API. */
+export interface CostBucket {
+  start: number
+  end: number
+  usd: number
+}
+
+export interface CostsFetch {
+  fetchedAt: number
+  from: number
+  projectId: string | null
+  buckets: CostBucket[]
+}
+
+export interface CostsStatus {
+  /** An Admin key is saved. */
+  available: boolean
+  /** Org-wide (the credit's), and Image Studio's project when set. */
+  org: CostsFetch | null
+  project: CostsFetch | null
+  /** The last read failed (what's shown is older). */
+  error: ErrorInfo | null
+  refreshing: boolean
+}
+
 /** A preset as the window makes or changes it. */
 export interface PresetInput {
   id?: string
@@ -170,6 +195,15 @@ export interface StudioApi {
   reorderProjects(ids: string[]): Promise<void>
   /** Move a project and its chats (and its presets) to the Trash; images aren't touched. */
   trashProject(id: string): Promise<TrashItem>
+  /** OpenAI's Costs API numbers (Admin key), as last read. */
+  costsStatus(): Promise<CostsStatus>
+  /** Read OpenAI's Costs API again (Admin key only). */
+  refreshCosts(): Promise<CostsStatus>
+  /**
+   * The credit balance OpenAI's billing page shows now: Image Studio counts
+   * from it until the credit renews (no Admin key needed). Turns the credit on.
+   */
+  matchBalance(usd: number): Promise<AppSettings>
   listPresets(): Promise<StylePreset[]>
   /** Make a preset (no id) or change one. */
   savePreset(p: PresetInput): Promise<StylePreset>

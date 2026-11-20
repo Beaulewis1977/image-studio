@@ -381,7 +381,7 @@ export function SettingsView() {
                 <Row
                   stack
                   label="Admin key (optional)"
-                  hint="Read-only: lets Billing (Phase 5) pull your actual spend from OpenAI’s Costs API. Never used to generate images."
+                  hint="Lets Billing read your organization’s actual spend from OpenAI’s Costs API. It’s a powerful key (OpenAI’s Admin keys can manage your whole organization), so the app only ever sends it to that one read-only request, never to generate images. Create it with an expiry date. Not needed: Billing → Match my balance works without it."
                 >
                   <KeyField kind="admin" />
                 </Row>

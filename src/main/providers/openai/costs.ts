@@ -1,0 +1,220 @@
+// OpenAI's Costs API (Phase 5), read-only with your optional Admin key:
+// GET https://api.openai.com/v1/organization/costs (day buckets, UTC days in
+// the docs' example; `amount.value` in USD; paged with `next_page`).
+// Reference, checked 2026-11-20:
+// https://developers.openai.com/api/reference/resources/admin.md ("Costs").
+//
+//  - Org-wide spend for your credit: the credit is shared by every app and
+//    key in the linked organization, so remaining credit uses OpenAI's number
+//    when there is one (plus what this app spent after it was fetched).
+//  - Optionally Image Studio's own project (`project_ids`), shown next to the
+//    app's own record on the Billing page. Budgets use the app's own record.
+//  - The docs don't say how soon spend shows up, or whether credits are taken
+//    off `amount`: the Billing page says when it was fetched.
+//  - The client sends the Admin key to this one GET path only (client.ts).
+
+import type { CostBucket, CostsFetch, CostsStatus } from '@shared/api'
+import type { ErrorInfo } from '@shared/providers/types'
+import { creditPeriod, monthRange, systemTimeZone } from '@shared/billing'
+import { toErrorInfo } from '@shared/errors'
+import { providerSpending, type SpendingSettings } from '@shared/types'
+import { JsonStore } from '../../core/json-store'
+import { log } from '../../core/logger'
+import type { SpendLedger } from '../../chat/spend'
+import type { OpenAIClient } from './client'
+
+interface CacheFile {
+  org: CostsFetch | null
+  project: CostsFetch | null
+}
+
+const DAY = 86_400_000
+export const utcDayStart = (t: number): number => Math.floor(t / DAY) * DAY
+
+interface ApiBucket {
+  start_time?: number
+  end_time?: number
+  results?: { amount?: { value?: number; currency?: string } }[]
+}
+interface ApiPage {
+  data?: ApiBucket[]
+  has_more?: boolean
+  next_page?: string | null
+}
+
+/** Day buckets from `from` (a UTC midnight) to now, every page (at most 10). */
+export async function fetchCostBuckets(
+  client: OpenAIClient,
+  from: number,
+  to: number,
+  projectId: string | null,
+  signal?: AbortSignal
+): Promise<CostBucket[]> {
+  const out: CostBucket[] = []
+  let page: string | null | undefined
+  for (let i = 0; i < 10; i++) {
+    const query: [string, string][] = [
+      ['start_time', String(Math.floor(from / 1000))],
+      ['end_time', String(Math.ceil(to / 1000))],
+      ['bucket_width', '1d'],
+      ['limit', '180']
+    ]
+    if (projectId) query.push(['project_ids', projectId])
+    if (page) query.push(['page', page])
+    const res = await client.request<ApiPage>('GET', '/organization/costs', {
+      key: 'admin',
+      query,
+      ...(signal ? { signal } : {})
+    })
+    for (const b of res.data ?? []) {
+      if (typeof b.start_time !== 'number') continue
+      let usd = 0
+      for (const r of b.results ?? []) {
+        const v = r.amount?.value
+        if (typeof v === 'number' && Number.isFinite(v) && (r.amount?.currency ?? 'usd') === 'usd')
+          usd += v
+      }
+      out.push({
+        start: b.start_time * 1000,
+        end: (b.end_time ?? b.start_time + 86_400) * 1000,
+        usd
+      })
+    }
+    if (!res.has_more || !res.next_page) break
+    page = res.next_page
+  }
+  return out.sort((a, b) => a.start - b.start)
+}
+
+export class CostsService {
+  private readonly store: JsonStore<CacheFile>
+  private error: ErrorInfo | null = null
+  private refreshing: Promise<CostsStatus> | null = null
+  private timer: ReturnType<typeof setInterval> | null = null
+
+  constructor(
+    private readonly o: {
+      path: string
+      roots: readonly string[]
+      client: () => OpenAIClient
+      hasAdminKey: () => boolean
+      ledger: SpendLedger
+      spending: () => SpendingSettings
+      now?: () => number
+    }
+  ) {
+    this.store = new JsonStore<CacheFile>(o.path, o.roots, () => ({ org: null, project: null }))
+  }
+
+  private now(): number {
+    return this.o.now?.() ?? Date.now()
+  }
+
+  async load(): Promise<void> {
+    await this.store.load()
+    this.o.ledger.outside = (provider, from) => this.spentSince(provider, from)
+  }
+
+  /** Refresh once an hour while a credit or a budget is on (and an Admin key is saved). */
+  start(): void {
+    this.stop()
+    this.timer = setInterval(() => {
+      const s = this.o.spending()
+      const on = providerSpending(s, 'openai').credit.enabled || s.overall.enabled
+      if (on && this.o.hasAdminKey()) void this.refresh().catch(() => undefined)
+    }, 3_600_000)
+    this.timer.unref?.()
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+  }
+
+  status(): CostsStatus {
+    const v = this.store.value
+    return {
+      available: this.o.hasAdminKey(),
+      org: v.org,
+      project: v.project,
+      error: this.error,
+      refreshing: !!this.refreshing
+    }
+  }
+
+  /** What OpenAI says the org spent this credit period (or this month), and Image Studio's project. */
+  refresh(): Promise<CostsStatus> {
+    if (this.refreshing) return this.refreshing
+    const run = (async (): Promise<CostsStatus> => {
+      if (!this.o.hasAdminKey()) return this.status()
+      const s = this.o.spending()
+      const tz = s.timeZone ?? systemTimeZone()
+      const now = this.now()
+      const openai = providerSpending(s, 'openai')
+      const range = openai.credit.enabled
+        ? creditPeriod(now, openai.credit.renewalDay, tz)
+        : monthRange(now, tz)
+      const from = utcDayStart(Math.min(range.start, openai.credit.balance?.at ?? range.start))
+      try {
+        const org: CostsFetch = {
+          fetchedAt: now,
+          from,
+          projectId: null,
+          buckets: await fetchCostBuckets(this.o.client(), from, now, null)
+        }
+        const project: CostsFetch | null = openai.costsProjectId
+          ? {
+              fetchedAt: now,
+              from,
+              projectId: openai.costsProjectId,
+              buckets: await fetchCostBuckets(this.o.client(), from, now, openai.costsProjectId)
+            }
+          : null
+        this.store.set({ org, project })
+        this.error = null
+      } catch (err) {
+        this.error = toErrorInfo(err, 'Couldn’t read OpenAI’s costs')
+        log.warn(`Costs API: ${this.error.title}`)
+      }
+      return this.status()
+    })()
+    this.refreshing = run
+    return run.finally(() => {
+      this.refreshing = null
+    })
+  }
+
+  /** What OpenAI reported for one UTC day (today's, for "Match my balance"). */
+  reportedForDay(t: number): number | undefined {
+    const org = this.store.value.org
+    if (!org) return undefined
+    const day = utcDayStart(t)
+    return org.buckets.filter((b) => utcDayStart(b.start) === day).reduce((s, b) => s + b.usd, 0)
+  }
+
+  /**
+   * OpenAI's org-wide spend since `from` (null when it hasn't been read for
+   * that time): the day buckets from `from`'s UTC day on (that whole day,
+   * the safe side), less what was already reported for the day you entered
+   * your balance on, plus what this app spent after OpenAI's number was read.
+   */
+  spentSince(provider: string, from: number): number | null {
+    if (provider !== 'openai') return null
+    const org = this.store.value.org
+    if (!org || from < org.from) return null
+    const balance = providerSpending(this.o.spending(), 'openai').credit.balance
+    const anchored = !!balance && balance.at === from && balance.openaiDayUsd !== undefined
+    // After OpenAI's number was read, and not a balance matched against it: the app's record.
+    if (from > org.fetchedAt && !anchored) return null
+    const day = utcDayStart(from)
+    let sum = org.buckets.filter((b) => b.start >= day).reduce((s, b) => s + b.usd, 0)
+    if (anchored) sum -= balance.openaiDayUsd!
+    const since = Math.max(org.fetchedAt, from)
+    sum += this.o.ledger.spentIn({ start: since, end: this.now() + 1 }, 'openai')
+    return Math.max(0, sum)
+  }
+
+  async flush(): Promise<void> {
+    await this.store.flush()
+  }
+}

@@ -15,6 +15,7 @@ import { UploadStore } from './edits/uploads'
 import { InputTokenMemory } from './edits/input-memory'
 import { JobJournal } from './chat/jobs'
 import { SpendLedger } from './chat/spend'
+import { CostsService } from './providers/openai/costs'
 import { log, setLogDir } from './core/logger'
 import { isDevServerUrl } from './core/app-url'
 import {
@@ -52,6 +53,8 @@ import type { Asset } from '@shared/entities'
 import { ThumbnailService } from './gallery/thumbs'
 import { ThumbWorker } from './gallery/thumb-worker'
 import {
+  FIXTURES_ADMIN_KEY,
+  fixtureCosts,
   FIXTURES_KEY,
   fixturesKeyBox,
   fixturesLayout,
@@ -187,7 +190,7 @@ async function main(): Promise<void> {
       empty: process.env.STUDIO_FIXTURES_EMPTY === '1',
       images: FIXTURE_IMAGES
     })
-    fake = await startFakeOpenAI()
+    fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()) })
     apiBase = checkApiBase(fake.base, true)
     setOutgoingFilter(
       createFixturesDisplay(fixturesDisplayRules(layout.root, appRoot, app.getPath('home')))
@@ -224,6 +227,8 @@ async function main(): Promise<void> {
   await secrets.load()
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api'))
     await secrets.set('api', FIXTURES_KEY)
+  if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('admin'))
+    await secrets.set('admin', FIXTURES_ADMIN_KEY)
 
   const client = new OpenAIClient({
     base: apiBase,
@@ -279,6 +284,17 @@ async function main(): Promise<void> {
     () => settings.value.spending
   )
   await spend.load()
+  // OpenAI's Costs API (Admin key, read-only): org-wide spend for the credit.
+  const costs = new CostsService({
+    path: join(dataDir, 'db', 'costs-cache.json'),
+    roots: [dataDir],
+    client: () => client,
+    hasAdminKey: () => secrets.has('admin'),
+    ledger: spend,
+    spending: () => settings.value.spending
+  })
+  await costs.load()
+  costs.start()
   const chat = new ChatService({
     dataDir,
     roots,
@@ -444,6 +460,8 @@ async function main(): Promise<void> {
     db,
     uploads,
     trash,
+    spend,
+    costs,
     window: () => mainWindow,
     applyTheme
   })

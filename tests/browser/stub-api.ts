@@ -680,6 +680,21 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         if (p) p.order = i
       })
     },
+    costsStatus: async () => ({
+      available: false,
+      org: null,
+      project: null,
+      error: null,
+      refreshing: false
+    }),
+    refreshCosts: async () => {
+      log('refreshCosts')
+      return { available: false, org: null, project: null, error: null, refreshing: false }
+    },
+    matchBalance: async (usd) => {
+      log('matchBalance', usd)
+      return state.settings
+    },
     listPresets: async () => presets.map((x) => ({ ...x })),
     savePreset: async (p) => {
       log('savePreset', p)
