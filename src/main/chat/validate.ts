@@ -2,7 +2,7 @@
 // checked before it's used).
 
 import { z } from 'zod'
-import type { Draft, SendOptions } from '@shared/chat'
+import type { Draft, SendOptionsPatch } from '@shared/chat'
 import type { PresetInput, ProjectPatch } from '@shared/api'
 import type { ModelRef } from '@shared/providers/types'
 import { modelRef } from '@shared/settings-schema'
@@ -63,10 +63,11 @@ export function checkDraft(v: unknown): Draft {
   return r.data as Draft
 }
 
-export function checkOverrides(v: unknown): Partial<SendOptions> {
-  const r = sendOptions.partial().safeParse(v)
+/** A change to a chat's own choices (image options in part). */
+export function checkOverrides(v: unknown): SendOptionsPatch {
+  const r = sendOptions.extend({ image: imageOptions.partial() }).partial().strict().safeParse(v)
   if (!r.success) throw new Error('Invalid options')
-  return r.data as Partial<SendOptions>
+  return r.data as SendOptionsPatch
 }
 
 export function checkRef(v: unknown): ModelRef {

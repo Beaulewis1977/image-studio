@@ -162,10 +162,14 @@ describe('the credit with OpenAI’s numbers', () => {
     const st = await costs.refresh()
     expect(st.error).toBeNull()
     expect(st.org?.from).toBe(utcDayStart(start))
-    expect(ledger.credit('openai')).toMatchObject({ remaining: 88, source: 'outside' })
+    // The renewal (00:00 Chicago = 06:00 UTC) is in the middle of its UTC day,
+    // whose $5 mixes the old period's spend with the new one's: that day counts
+    // from the app's own record ($0 then), OpenAI's from the next day ($7).
+    expect(ledger.credit('openai')).toMatchObject({ source: 'outside' })
+    expect(ledger.credit('openai')!.remaining).toBeCloseTo(93, 9)
     // Spent by the app after OpenAI's number was read: added on top.
     await ledger.add(cost(0.5), { openai: 0.5 }, 's', 'm', 'j2', now)
-    expect(ledger.credit('openai')!.remaining).toBeCloseTo(87.5, 9)
+    expect(ledger.credit('openai')!.remaining).toBeCloseTo(92.5, 9)
     expect(ledger.budgets(['openai']).find((b) => b.scope === 'openai')?.spentUsd).toBe(1.5)
   })
 

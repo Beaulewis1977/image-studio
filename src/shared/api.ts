@@ -11,6 +11,7 @@ import type {
   PartialPreview,
   SearchHit,
   SendOptions,
+  SendOptionsPatch,
   SessionActivity,
   SessionView
 } from './chat'
@@ -256,7 +257,8 @@ export interface StudioApi {
   /** Copy a session: up to `messageId` (branch), or all of it (null: duplicate). */
   branchSession(id: string, messageId: string | null): Promise<Session>
   /** The session's own model and option choices. */
-  setSessionOptions(id: string, overrides: Partial<SendOptions>): Promise<Session>
+  /** Change a chat's own choices: `patch` is merged over them (only what changed is saved). */
+  setSessionOptions(id: string, patch: SendOptionsPatch): Promise<Session>
   /** Move a session to the Trash (anything running in it stops first). */
   trashSession(id: string): Promise<TrashItem>
   searchSessions(query: string): Promise<SearchHit[]>

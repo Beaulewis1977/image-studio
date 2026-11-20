@@ -29,7 +29,8 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
-import { layerOptions, sendOptionsFrom } from '@shared/chat'
+import { layerOptions, mergeOverrides, sendOptionsFrom } from '@shared/chat'
+import type { SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
   type AssetTool,
@@ -39,9 +40,10 @@ import {
 } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
-import { gate, spendWarnings } from '@shared/gate'
+import { gate, needReasons, spendWarnings, uncovered } from '@shared/gate'
+import { approve, approvedFor, forget } from './runtime'
 import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
-import { addCosts, costOf, familyOf } from '@shared/pricing'
+import { addCosts, costOf, familyOf, shareByProvider } from '@shared/pricing'
 import {
   ZERO_COST,
   type Cost,
@@ -519,8 +521,10 @@ export class ChatService {
   }
 
   /** The session's own choices (over the global defaults). */
-  setOverrides(sid: string, overrides: Partial<SendOptions>): Session {
-    const s = { ...this.session(sid), overrides }
+  /** The chat's own choices: `patch` merged over what it had (only what you changed is kept). */
+  setOverrides(sid: string, patch: SendOptionsPatch): Session {
+    const cur = this.session(sid)
+    const s = { ...cur, overrides: mergeOverrides(cur.overrides, patch) }
     this.saveSession(s)
     return s
   }
@@ -1135,7 +1139,7 @@ export class ChatService {
       throw new Error('Only waiting messages can be changed.')
     if (!text.trim()) throw new Error('Write something first.')
     rt.log.put({ ...m, text: text.trim(), updatedAt: this.now() })
-    rt.confirmed.delete(id)
+    forget(rt, id)
     this.touch(sid, id)
   }
 
@@ -1230,7 +1234,7 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    rt.confirmed.add(messageId)
+    approve(rt, messageId, m.confirm)
     rt.log.put({ ...m, status: 'queued', confirm: undefined, updatedAt: this.now() })
     rt.paused = false
     this.touch(sid, messageId)
@@ -1261,9 +1265,15 @@ export class ChatService {
       text: next.text,
       attachments: next.attachments
     })
+    // An OK covers the reasons it was shown: a new one (another chat filled a
+    // budget meanwhile, part of it would now be billed to card) asks again.
     const need =
       this.paid.capBlock(est.cost) ??
-      (est.confirm && !est.confirm.blocked && !rt.confirmed.has(next.id) ? est.confirm : undefined)
+      (est.confirm &&
+      !est.confirm.blocked &&
+      uncovered(est.confirm, approvedFor(rt, next.id)).length
+        ? est.confirm
+        : undefined)
     if (need) {
       rt.log.put({
         ...next,
@@ -1278,7 +1288,7 @@ export class ChatService {
       return
     }
     if (rt.live) return
-    rt.confirmed.delete(next.id)
+    forget(rt, next.id)
     await this.startTurn(sid, rt, next, est.cost)
   }
 
@@ -1337,12 +1347,12 @@ export class ChatService {
       ...this.d.spend.snapshot(est.cost),
       mayChargeAgain: a.charged === 'maybe'
     })
-    if (need && (need.blocked || !rt.confirmed.has(`retry:${a.id}`))) {
+    if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }
-    rt.confirmed.delete(`retry:${a.id}`)
+    forget(rt, `retry:${a.id}`)
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
     await this.startTurn(sid, rt, user, est.cost)
   }
@@ -1361,7 +1371,7 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    rt.confirmed.add(`retry:${a.id}`)
+    approve(rt, `retry:${a.id}`, a.confirm)
     await this.retry(sid, assistantId)
   }
 
@@ -1399,7 +1409,7 @@ export class ChatService {
       assistantId: asst.id
     }
     rt.live = live
-    this.d.spend.reserve(asst.id, estimate.usd)
+    this.d.spend.reserve(asst.id, estimate.usd, shareByProvider(estimate, estimate.usd))
     this.touch(sid, user.id, asst.id)
     this.setActivity(sid, 'busy')
     await rt.log.flush().catch(() => undefined)
@@ -2242,7 +2252,30 @@ export class ChatService {
       }
     })
     this.setActivity(sid, 'waiting')
-    const ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    let ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    // Your OK covers the reasons it was shown: the gate runs again, and a new
+    // one (another chat filled a budget while this waited) asks again. A hard
+    // stop is the daily cap's, checked before it's sent.
+    const approved = new Set<string>(needReasons(need))
+    // A message sent at a price that wasn't known: your OK for it covers its steps' unknown prices.
+    if (user.estimate?.unknown) approved.add('unknown-price')
+    for (;;) {
+      if (!ok || live.abort.signal.aborted) break
+      const again = gate({
+        estimate,
+        spending: this.d.settings().spending,
+        ...this.d.spend.snapshot(estimate)
+      })
+      if (!again || again.blocked || !uncovered(again, approved).length) break
+      for (const r of needReasons(again)) approved.add(r)
+      this.patchItem(sid, rt, asstId, key, (i) => ({
+        ...(i as ReplyTool),
+        status: 'waiting',
+        confirm: { ...again, message: `The chat model wants to go on. ${again.message}` }
+      }))
+      this.setActivity(sid, 'waiting')
+      ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    }
     this.setActivity(sid, 'busy')
     this.patchItem(sid, rt, asstId, key, (i) => ({
       ...(i as ReplyTool),
@@ -2524,7 +2557,8 @@ export class ChatService {
     const open = this.d.jobs.open().sort((a, b) => a.createdAt - b.createdAt)
     // What was held for requests that may still be running is held again, until
     // each is settled or over (the cap counts them as when they were sent).
-    for (const j of open) if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold)
+    for (const j of open)
+      if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold })
     // Paid work that may have been charged (it was under way when the app
     // closed, with no provider id to ask): what was held for it keeps counting
     // against the day it was sent, at every start.

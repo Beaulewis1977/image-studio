@@ -219,15 +219,33 @@ export function Composer({
     })
   }
 
+  // The options: again when the chat moves to another project, or its
+  // project's defaults change (a preset picked for this message is let go).
+  const projectDefaults = useApp((s) =>
+    projectId ? s.projects.find((p) => p.id === projectId)?.defaults : undefined
+  )
   useEffect(() => {
     let live = true
     void api.sendDefaults(sessionId).then((o) => {
-      if (live) setOpts(o)
+      if (live) {
+        setOpts(o)
+        setPreset(null)
+      }
     })
     return () => {
       live = false
     }
-  }, [sessionId])
+  }, [sessionId, projectId, projectDefaults])
+  /** The options as they were before a preset's options were put over them (this message only). */
+  const presetBase = useRef<SendOptions | null>(null)
+  const dropPreset = (): void => {
+    setPreset(null)
+    const base = presetBase.current
+    presetBase.current = null
+    if (!base) return
+    if (sessionId) void api.sendDefaults(sessionId).then(setOpts, () => setOpts(base))
+    else setOpts(base)
+  }
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
@@ -271,8 +289,9 @@ export function Composer({
   const change = (patch: Partial<SendOptions>): void => {
     const next = { ...opts, ...patch, image: { ...opts.image, ...(patch.image ?? {}) } }
     setOpts(next)
-    // A chat keeps its own choices (they win over the global defaults).
-    if (sessionId) void api.setSessionOptions(sessionId, next).catch(() => undefined)
+    // A chat keeps its own choices: only what changed (the rest still follows
+    // its project's defaults and the global ones).
+    if (sessionId) void api.setSessionOptions(sessionId, patch).catch(() => undefined)
   }
   const pick = (kind: ModelKind, r: ModelRef): void => {
     if (kind === 'chat') {
@@ -353,7 +372,7 @@ export function Composer({
       } else await onSend(draft)
       setText('')
       setItems(() => [])
-      setPreset(null)
+      dropPreset()
       // The next message gets the project's "always" images again.
       prefilled.delete(draftKey)
       setSentCount((n) => n + 1)
@@ -618,8 +637,16 @@ export function Composer({
           picked={preset}
           current={opts}
           onPick={(p) => {
+            if (!p) return dropPreset()
+            // A preset's options are for this message only: never saved as the chat's choices.
+            const base = presetBase.current ?? opts
+            presetBase.current = p.options ? base : null
             setPreset(p)
-            if (p?.options) change(p.options)
+            setOpts(
+              p.options
+                ? { ...base, ...p.options, image: { ...base.image, ...(p.options.image ?? {}) } }
+                : base
+            )
           }}
         />
         {direct ? (

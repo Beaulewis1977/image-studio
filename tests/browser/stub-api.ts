@@ -817,7 +817,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       queuePaused: paused.has(sid),
       busy: busy.has(sid)
     }),
-    sendDefaults: async () => defaults(),
+    sendDefaults: async (sid) => {
+      log('sendDefaults', sid)
+      return defaults()
+    },
     estimate: async (_sid, draft) => ({
       ...stubInputs(draft),
       cost: {

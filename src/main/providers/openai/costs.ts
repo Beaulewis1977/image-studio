@@ -20,7 +20,7 @@ import { toErrorInfo } from '@shared/errors'
 import { providerSpending, type SpendingSettings } from '@shared/types'
 import { JsonStore } from '../../core/json-store'
 import { log } from '../../core/logger'
-import type { SpendLedger } from '../../chat/spend'
+import { coveredKinds, type SpendLedger } from '../../chat/spend'
 import type { OpenAIClient } from './client'
 
 interface CacheFile {
@@ -208,11 +208,41 @@ export class CostsService {
     const anchored = !!balance && balance.at === from && balance.openaiDayUsd !== undefined
     // After OpenAI's number was read, and not a balance matched against it: the app's record.
     if (from > org.fetchedAt && !anchored) return null
+    const credit = providerSpending(this.o.spending(), 'openai').credit
+    const kinds = coveredKinds(credit)
+    const others = (['chat', 'image', 'video'] as const).filter((k) => !kinds.includes(k))
     const day = utcDayStart(from)
-    let sum = org.buckets.filter((b) => b.start >= day).reduce((s, b) => s + b.usd, 0)
-    if (anchored) sum -= balance.openaiDayUsd!
+    const first = org.buckets.filter((b) => b.start === day).reduce((s, b) => s + b.usd, 0)
+    const rest = org.buckets.filter((b) => b.start > day).reduce((s, b) => s + b.usd, 0)
+    const readUntil = Math.min(org.fetchedAt, this.now())
+    // OpenAI reports whole UTC days, and a renewal at local midnight is in the
+    // middle of one (00:00 Chicago is 05:00 or 06:00 UTC): that day's bucket
+    // mixes the old period's spend with the new one's. So the part of that day
+    // after `from` counts from the app's own record, and OpenAI's numbers from
+    // the next UTC day on (no old-period spend comes off the new credit; other
+    // apps' spend in those first hours shows once you Match my balance). A
+    // balance you matched takes off exactly what was already reported that day.
+    const partial = !anchored && from !== day
+    const splitAt = partial ? Math.min(day + DAY, Math.max(from, readUntil)) : from
+    const ownFirstHours = partial
+      ? this.o.ledger.spentIn({ start: from, end: splitAt }, 'openai', kinds)
+      : 0
+    const fromOpenAI =
+      (anchored ? Math.max(0, first - balance.openaiDayUsd!) : partial ? 0 : first) + rest
+    const window = { start: splitAt, end: Math.max(splitAt, readUntil) }
+    // OpenAI's org-wide total can't be split by kind: what this app spent on
+    // kinds the credit doesn't cover is taken off it.
+    const reported = Math.max(
+      0,
+      fromOpenAI - (others.length ? this.o.ledger.spentIn(window, 'openai', others) : 0)
+    )
+    // OpenAI's numbers lag: never less than what this app itself recorded for
+    // the same time (its own spend not reported yet still counts).
+    const own = this.o.ledger.spentIn(window, 'openai', kinds)
+    let sum = ownFirstHours + Math.max(reported, own)
+    // And what this app spent after OpenAI's number was read.
     const since = Math.max(org.fetchedAt, from)
-    sum += this.o.ledger.spentIn({ start: since, end: this.now() + 1 }, 'openai')
+    sum += this.o.ledger.spentIn({ start: since, end: this.now() + 1 }, 'openai', kinds)
     return Math.max(0, sum)
   }
 

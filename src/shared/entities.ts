@@ -1,7 +1,7 @@
 // The app's records: projects, sessions (chats), and image assets. A
 // session's messages live in their own file (src/main/chat/session-log.ts).
 
-import type { SendOptions } from './chat'
+import type { SendOptions, SendOptionsPatch } from './chat'
 import type { ImageOptionValues } from './options'
 import type { CopyChange, ImageFacts, Lineage } from './edits'
 import type { Cost, ModelRef } from './providers/types'
@@ -86,8 +86,11 @@ export interface Session {
   /** Cost so far per provider (USD), and whether some prices are unknown. */
   costByProvider?: Record<string, number>
   costUnknown?: boolean
-  /** The session's own choices (over the global defaults; Phase 5 adds the project's in between). */
-  overrides?: Partial<SendOptions>
+  /**
+   * The chat's own choices: only what you changed in its composer (over its
+   * project's defaults and the global ones).
+   */
+  overrides?: SendOptionsPatch
   /** Branched (or duplicated) from this session and message. */
   branchedFrom?: { sessionId: string; messageId: string | null }
   /** The title was set by you (so it's never replaced by the automatic one). */

@@ -44,82 +44,126 @@ function partOf(b: BudgetLine, estimate: Cost): number {
   return b.scope === 'overall' ? estimate.usd : (byProvider(estimate)[b.scope] ?? 0)
 }
 
-export function gate(i: GateInput): ConfirmNeed | null {
+/**
+ * Every reason this request needs your OK, in order (a hard stop that can't
+ * be confirmed here comes alone). An OK covers the reasons it was shown, and
+ * only those: one that shows up later (another chat filled the budget while
+ * this one waited) asks again.
+ */
+export function gateAll(i: GateInput): ConfirmNeed[] {
   const est = i.estimate.usd
   const cap = i.spending.dailyCap
   if (cap.enabled && i.estimate.unknown)
-    return {
-      reason: 'daily-cap',
-      estimateUsd: est,
-      limitUsd: cap.usd,
-      blocked: true,
-      message: `Part of the price isn’t known, so your daily cap of ${usd(cap.usd)} couldn’t hold this request (it’s a hard stop). Pick a model whose price is known, or turn the cap off in Settings → Billing & budget.`
-    }
-  if (cap.enabled) {
-    const after = i.today.spent + i.today.reserved + est
-    if (after > cap.usd)
-      return {
+    return [
+      {
         reason: 'daily-cap',
         estimateUsd: est,
         limitUsd: cap.usd,
         blocked: true,
-        message: `This would go over your daily cap of ${usd(cap.usd)} (spent today: ${usd(i.today.spent + i.today.reserved)}, this: about ${usd(est)}). Raise the cap in Settings → Billing & budget, or wait until tomorrow.`
+        message: `Part of the price isn’t known, so your daily cap of ${usd(cap.usd)} couldn’t hold this request (it’s a hard stop). Pick a model whose price is known, or turn the cap off in Settings → Billing & budget.`
       }
+    ]
+  if (cap.enabled) {
+    const after = i.today.spent + i.today.reserved + est
+    if (after > cap.usd)
+      return [
+        {
+          reason: 'daily-cap',
+          estimateUsd: est,
+          limitUsd: cap.usd,
+          blocked: true,
+          message: `This would go over your daily cap of ${usd(cap.usd)} (spent today: ${usd(i.today.spent + i.today.reserved)}, this: about ${usd(est)}). Raise the cap in Settings → Billing & budget, or wait until tomorrow.`
+        }
+      ]
   }
+  const out: ConfirmNeed[] = []
   for (const b of i.budgets ?? []) {
     const part = partOf(b, i.estimate)
     if (b.scope !== 'overall' && !(part > 0) && !i.estimate.unknown) continue
     const used = b.spentUsd + b.reservedUsd
     if (!b.hardStop || used + part <= b.limitUsd) continue
     const what = `your ${b.scope === 'overall' ? 'overall' : b.label} budget of ${usd(b.limitUsd)} (used: ${usd(used)}, this: about ${usd(part)})`
-    return i.origin === 'phone'
-      ? {
+    if (i.origin === 'phone')
+      return [
+        {
           reason: 'budget',
           estimateUsd: est,
           limitUsd: b.limitUsd,
           blocked: true,
           message: `This would go over ${what}. It’s a hard stop: only the PC can send it anyway.`
         }
-      : {
-          reason: 'budget',
-          estimateUsd: est,
-          limitUsd: b.limitUsd,
-          message: `This would go over ${what}. It’s a hard stop: send it anyway?`
-        }
+      ]
+    if (!out.some((n) => n.reason === 'budget'))
+      out.push({
+        reason: 'budget',
+        estimateUsd: est,
+        limitUsd: b.limitUsd,
+        message: `This would go over ${what}. It’s a hard stop: send it anyway?`
+      })
   }
   if (i.mayChargeAgain)
-    return {
+    out.push({
       reason: 'may-charge-again',
       estimateUsd: est,
       message: `The first try may already have been charged. Sending again costs about ${usd(est)} more.`
-    }
+    })
   if (i.card && i.card.cardUsd > 0)
-    return {
+    out.push({
       reason: 'billed-to-card',
       estimateUsd: est,
       message:
         `About ${usd(i.card.cardUsd)} of this is billed to your card. ${i.card.notes.join(' ')}`.trim()
-    }
+    })
   if (i.video)
-    return {
+    out.push({
       reason: 'video',
       estimateUsd: est,
       message: `Video is expensive: about ${usd(est)}${i.estimate.unknown ? ' (some of it unknown)' : ''}.`
-    }
+    })
   if (i.estimate.unknown)
-    return {
+    out.push({
       reason: 'unknown-price',
       estimateUsd: est,
       message: `Part of the price isn’t known${est > 0 ? ` (the known part is about ${usd(est)})` : ''}, so it may cost more than shown.`
-    }
+    })
   if (est > i.spending.askAboveUsd)
-    return {
+    out.push({
       reason: 'over-limit',
       estimateUsd: est,
       limitUsd: i.spending.askAboveUsd,
       message: `About ${usd(est)}, over your ${usd(i.spending.askAboveUsd)} per-request limit.`
-    }
-  return null
+    })
+  return out
+}
+
+/**
+ * The gate's answer: null (it goes), or one card for your OK. The first
+ * reason leads; `reasons` lists every one it covers, and the message says
+ * them all.
+ */
+export function gate(i: GateInput): ConfirmNeed | null {
+  return combineNeeds(gateAll(i))
+}
+
+export function combineNeeds(needs: readonly ConfirmNeed[]): ConfirmNeed | null {
+  const [first] = needs
+  if (!first) return null
+  if (needs.length === 1) return { ...first, reasons: [first.reason] }
+  return {
+    ...first,
+    reasons: needs.map((n) => n.reason),
+    message: needs.map((n) => n.message).join(' ')
+  }
+}
+
+/** The reasons an OK for this card covers. */
+export function needReasons(n: ConfirmNeed): string[] {
+  return n.reasons ?? [n.reason]
+}
+
+/** The reasons of `need` that `approved` doesn't cover (empty: the OK still holds). */
+export function uncovered(need: ConfirmNeed | null, approved: ReadonlySet<string>): string[] {
+  return need ? needReasons(need).filter((r) => !approved.has(r)) : []
 }
 
 /** A warning shown with the estimate (it doesn't ask). `key`: shown once per period as a toast. */

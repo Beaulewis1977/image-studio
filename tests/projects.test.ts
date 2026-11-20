@@ -114,6 +114,17 @@ describe('projects in the chat service', () => {
     expect(h.chat.defaults(s.id)).toMatchObject({ mode: 'direct', image: { quality: 'low' } })
     h.chat.setOverrides(s.id, { mode: 'chat' })
     expect(h.chat.defaults(s.id)).toMatchObject({ mode: 'chat', image: { quality: 'low' } })
+    // Only what changed is saved: a size picked in the chat leaves the project's quality in force.
+    h.chat.setOverrides(s.id, { image: { size: '1024x1024' } })
+    expect(h.db.sessions.get(s.id)?.overrides).toEqual({
+      mode: 'chat',
+      image: { size: '1024x1024' }
+    })
+    h.chat.updateProject(p.id, { defaults: { mode: 'direct', image: { quality: 'high' } } })
+    expect(h.chat.defaults(s.id)).toMatchObject({
+      mode: 'chat',
+      image: { size: '1024x1024', quality: 'high' }
+    })
     // Moved out of the project: the global defaults again (with the chat's own choices).
     h.chat.moveSession(s.id, null)
     expect(h.chat.defaults(s.id).image.quality).toBe(DEFAULT_SETTINGS.generation.quality)

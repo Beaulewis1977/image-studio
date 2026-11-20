@@ -35,6 +35,11 @@ export interface SendOptions {
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */
+/** Some send options (image options in part): a chat's own choices, a project's defaults. */
+export type SendOptionsPatch = Partial<Omit<SendOptions, 'image'>> & {
+  image?: Partial<ImageOptionValues>
+}
+
 export interface ImageAction {
   kind: 'variation' | 'regenerate' | 'background'
   /** The image it's for. */
@@ -72,6 +77,8 @@ export interface ConfirmNeed {
     | 'approval'
     | 'budget'
     | 'billed-to-card'
+  /** Every reason this OK covers (the first is `reason`); an OK covers only these. */
+  reasons?: ConfirmNeed['reason'][]
   /** The estimate (USD of the known prices). */
   estimateUsd: number
   /** Over this per-request limit. */
@@ -268,13 +275,13 @@ export interface Estimate {
  */
 export function layerOptions(
   base: SendOptions,
-  project?: (Partial<Omit<SendOptions, 'image'>> & { image?: Partial<ImageOptionValues> }) | null,
-  session?: Partial<SendOptions> | null
+  project?: SendOptionsPatch | null,
+  session?: SendOptionsPatch | null
 ): SendOptions {
   let out = base
   for (const layer of [project, session]) {
     if (!layer) continue
-    const { image, ...rest } = layer as Partial<SendOptions> & { tools?: unknown }
+    const { image, ...rest } = layer as SendOptionsPatch & { tools?: unknown }
     delete (rest as { tools?: unknown }).tools
     out = { ...out, ...rest, image: { ...out.image, ...(image ?? {}) } }
   }
@@ -328,4 +335,14 @@ export function withPreset(
   if (!snippet) return t
   if (!t) return snippet
   return preset!.position === 'before' ? `${snippet}\n\n${t}` : `${t}\n\n${snippet}`
+}
+
+/** A chat's own choices with a change merged in (image options key by key). */
+export function mergeOverrides(
+  cur: SendOptionsPatch | undefined,
+  patch: SendOptionsPatch
+): SendOptionsPatch {
+  const out: SendOptionsPatch = { ...(cur ?? {}), ...patch }
+  if (cur?.image || patch.image) out.image = { ...(cur?.image ?? {}), ...(patch.image ?? {}) }
+  return out
 }

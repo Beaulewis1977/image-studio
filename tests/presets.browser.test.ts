@@ -106,4 +106,50 @@ describe('style presets', () => {
       await closePage(page)
     }
   })
+
+  it('a preset’s options are for that message only: never saved as the chat’s choices', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-option="pr-photo"]').click()
+      // Its chip, and its options shown (High), but nothing saved for the chat.
+      expect(await page.locator('[data-style-chip]').textContent()).toContain('Product photo')
+      await page.locator('[data-style-chip]').getByRole('button').click()
+      await page.getByRole('textbox', { name: 'Message' }).fill('A reading lamp')
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-option="pr-photo"]').click()
+      await page.getByRole('textbox', { name: 'Message' }).press('Control+Enter')
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      expect(await calls(page, 'setSessionOptions')).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('moving the open chat to a project loads its options again (the project’s defaults apply)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      await expect
+        .poll(async () => (await calls(page, 'sendDefaults')).filter((c) => c[0] === 's-3').length)
+        .toBe(1)
+      await page.locator('[data-project-chip]').click()
+      await page
+        .locator('[data-project-chooser]')
+        .getByRole('button', { name: /Brand kit/ })
+        .click()
+      await expect
+        .poll(async () => (await calls(page, 'sendDefaults')).filter((c) => c[0] === 's-3').length)
+        .toBe(2)
+    } finally {
+      await closePage(page)
+    }
+  })
 })
