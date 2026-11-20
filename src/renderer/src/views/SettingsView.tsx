@@ -24,9 +24,11 @@ import { matchSetting, resolveTarget, settingDef } from '@shared/settings-regist
 import { formatBytes, plural } from '@shared/format'
 import { REFERENCE_EDGE_OPTION } from '@shared/edits'
 import { renderPattern } from '@shared/naming'
+import { EXPORT_FIELDS, EXPORT_FIELD_LABEL, GALLERY_SIZE, type ExportField } from '@shared/gallery'
 import type {
   AppSettings,
   ChatModelSettings,
+  ExportSettings,
   GenerationDefaults,
   SpendingSettings,
   StorageUsage
@@ -48,9 +50,10 @@ import { useSearchHighlight } from '@/lib/settings-highlight'
 import { applySettingsPatch, SECTION_HEADER_PX, SUB_HEADER_PX } from '@/lib/settings-actions'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Switch } from '@/components/ui/checkbox'
+import { Checkbox, Switch } from '@/components/ui/checkbox'
 import { Input, Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
+import { Slider } from '@/components/ui/slider'
 import {
   Select,
   SelectContent,
@@ -795,10 +798,17 @@ export function SettingsView() {
                 />
               </Row>
             </SettingItem>
+            <SettingItem id="library.export">
+              <ExportDefaults
+                value={settings.library.export}
+                removeLocation={settings.edits.removeLocation}
+                onChange={(exp) => void save({ library: { ...settings.library, export: exp } })}
+              />
+            </SettingItem>
             <SettingItem id="library.metadata">
               <Row
-                label="Metadata with exports"
-                hint="Prompt, model and options with each exported image."
+                label="Metadata with saved images"
+                hint="Prompt, model and options saved with each image. Inside the PNG: other formats get a sidecar .json."
               >
                 <Segmented
                   ariaLabel="Metadata with exports"
@@ -815,10 +825,56 @@ export function SettingsView() {
           </SettingsSection>
 
           <SettingsSection id="gallery">
-            <SettingItem id="gallery.later">
-              <LaterNote>
-                The gallery’s default view and thumbnail size arrive with the gallery in Phase 4.
-              </LaterNote>
+            <SettingItem id="gallery.view">
+              <Row label="Default view" hint="Square tiles, whole images, or a list with details.">
+                <Segmented
+                  ariaLabel="Default view"
+                  value={settings.gallery.view}
+                  onChange={(view) => void save({ gallery: { ...settings.gallery, view } })}
+                  options={[
+                    { value: 'square', label: 'Square' },
+                    { value: 'fit', label: 'Whole image' },
+                    { value: 'list', label: 'List' }
+                  ]}
+                />
+              </Row>
+            </SettingItem>
+            <SettingItem id="gallery.size">
+              <GallerySize
+                key={settings.gallery.size}
+                value={settings.gallery.size}
+                onSave={(size) => void save({ gallery: { ...settings.gallery, size } })}
+              />
+            </SettingItem>
+            <SettingItem id="gallery.sort">
+              <Row label="Sort by">
+                <Segmented
+                  ariaLabel="Sort by"
+                  value={settings.gallery.sort}
+                  onChange={(sort) => void save({ gallery: { ...settings.gallery, sort } })}
+                  options={[
+                    { value: 'newest', label: 'Newest' },
+                    { value: 'oldest', label: 'Oldest' },
+                    { value: 'name', label: 'Name' },
+                    { value: 'cost', label: 'Cost' },
+                    { value: 'rating', label: 'Rating' }
+                  ]}
+                />
+              </Row>
+            </SettingItem>
+            <SettingItem id="gallery.uploads">
+              <Row
+                label="Show uploaded images in All"
+                hint="Images you attached (copies in the app’s data folder). Off: they show under the Uploaded filter only."
+              >
+                <Switch
+                  checked={settings.gallery.includeUploads}
+                  onCheckedChange={(v) =>
+                    void save({ gallery: { ...settings.gallery, includeUploads: v } })
+                  }
+                  aria-label="Show uploaded images in All"
+                />
+              </Row>
             </SettingItem>
           </SettingsSection>
 
@@ -998,6 +1054,81 @@ function InstructionsField({ value, onSave }: { value: string; onSave: (v: strin
         aria-label="System instructions"
         className="max-w-[560px]"
       />
+    </Row>
+  )
+}
+
+/** Settings → Gallery → Thumbnail size (saved when you let go). */
+function GallerySize({ value, onSave }: { value: number; onSave: (v: number) => void }) {
+  const [v, setV] = useState(value)
+  return (
+    <Row label="Thumbnail size" hint={`${v} px. The slider in the gallery changes it too.`}>
+      <Slider
+        className="w-48"
+        aria-label="Thumbnail size"
+        min={GALLERY_SIZE.min}
+        max={GALLERY_SIZE.max}
+        step={GALLERY_SIZE.step}
+        value={[v]}
+        onValueChange={([x]) => setV(x ?? value)}
+        onValueCommit={([x]) => onSave(x ?? value)}
+      />
+    </Row>
+  )
+}
+
+/** Settings → Library & files → Export defaults (the Export dialog starts from these). */
+function ExportDefaults({
+  value,
+  removeLocation,
+  onChange
+}: {
+  value: ExportSettings
+  removeLocation: boolean
+  onChange: (v: ExportSettings) => void
+}) {
+  const toggle = (f: ExportField, on: boolean): void =>
+    onChange({
+      ...value,
+      fields: EXPORT_FIELDS.filter((x) => (x === f ? on : value.fields.includes(x)))
+    })
+  return (
+    <Row
+      stack
+      label="Export defaults"
+      hint={
+        <>
+          Exports are copies: your images are never moved or changed. Location data is{' '}
+          {removeLocation ? 'removed' : 'kept'} (Generation defaults → Edits &amp; references →
+          Remove location). The Export dialog shows exactly what each file will include.
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Segmented
+          ariaLabel="Export metadata"
+          value={value.metadata}
+          onChange={(metadata) => onChange({ ...value, metadata })}
+          options={[
+            { value: 'none', label: 'No metadata' },
+            { value: 'sidecar', label: 'Sidecar .json' },
+            { value: 'png-text', label: 'In the PNG' }
+          ]}
+        />
+        <fieldset className="flex flex-wrap gap-x-4 gap-y-2" disabled={value.metadata === 'none'}>
+          <legend className="sr-only">Metadata fields</legend>
+          {EXPORT_FIELDS.map((f) => (
+            <label key={f} className="flex items-center gap-1.5 text-xs">
+              <Checkbox
+                checked={value.fields.includes(f)}
+                onCheckedChange={(v) => toggle(f, v === true)}
+                aria-label={EXPORT_FIELD_LABEL[f]}
+              />
+              {EXPORT_FIELD_LABEL[f]}
+            </label>
+          ))}
+        </fieldset>
+      </div>
     </Row>
   )
 }

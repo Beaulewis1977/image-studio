@@ -4,6 +4,7 @@
 import type { SendOptions } from './chat'
 import type { CopyChange, ImageFacts, Lineage } from './edits'
 import type { Cost, ModelRef } from './providers/types'
+import type { ToolSource } from './tool-source'
 
 export interface Project {
   id: string
@@ -49,9 +50,30 @@ export interface Session {
  * generated: made by an image model (in the library folder).
  * upload: an image you attached (a copy in the app's data folder; your file is only read).
  * mask, markup: a layer you painted for an edit (in the app's data folder; not a gallery item).
- * Absent on older records: generated.
+ * tool: a file a tool made that isn't an image model's output (an add-on's
+ *   result, e.g. a code sandbox or an MCP server). `tool` says which.
+ * imported: a file that was already in the library folder, added in place
+ *   ("Import from library folder…"; the file is never moved or changed).
+ * Absent on older records: generated. Edits are generated images with a lineage.
  */
-export type AssetSource = 'generated' | 'upload' | 'mask' | 'markup'
+export type AssetSource = 'generated' | 'upload' | 'mask' | 'markup' | 'tool' | 'imported'
+
+/** The tool that made a file (registry tools: the app's own, or an add-on's). */
+export interface AssetTool {
+  /** The tool's name in the registry (e.g. `create_image`). */
+  name: string
+  source: ToolSource
+  /** The call that made it. */
+  callId?: string
+}
+
+/** A rename in progress (saved before the file is touched; put right at start after a crash). */
+export interface AssetRenaming {
+  from: string
+  to: string
+  /** Its sidecar .json, renamed with it. */
+  sidecar?: { from: string; to: string }
+}
 
 export interface Asset {
   id: string
@@ -92,7 +114,10 @@ export interface Asset {
   source?: AssetSource
   /** Uploads: the file's name when you attached it (never its folder). */
   originalName?: string
-  /** Uploads: sha256 of the bytes (the same file attached twice is one copy). */
+  /**
+   * sha256 of the bytes: uploads (the same file attached twice is one copy),
+   * and images saved since Phase 4 (Locate… checks a file is the same one).
+   */
   sha256?: string
   /** Uploads: what the app found in the file. */
   facts?: ImageFacts
@@ -104,18 +129,44 @@ export interface Asset {
   transparentShare?: number
   /** How it was made from earlier images (edits, variations…). */
   lineage?: Lineage
+  /** The tool that made it (required for `source: 'tool'`). */
+  tool?: AssetTool
+  /** Image (absent) or video (Phase 9). */
+  media?: 'image' | 'video'
+  /** Videos: length in milliseconds. */
+  durationMs?: number
+  /** An animated GIF or WebP. */
+  animated?: boolean
+  /** 1–5 stars (absent: not rated). */
+  rating?: number
+  /** The collections it's in. */
+  collectionIds?: string[]
+  /** A rename in progress (see AssetRenaming). */
+  renaming?: AssetRenaming
 }
 
 export function assetSource(a: Pick<Asset, 'source'>): AssetSource {
   return a.source ?? 'generated'
 }
 
-export type EntityKind = 'project' | 'session' | 'image'
+/** A named group of images (an image can be in several). Membership is on the image. */
+export interface Collection {
+  id: string
+  name: string
+  /** A color token name (e.g. 'violet'). */
+  color?: string
+  /** Order in the list (lower first). */
+  order: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type EntityKind = 'project' | 'session' | 'image' | 'collection'
 
 export interface TrashEntry {
   kind: EntityKind
   /** The record as it was, so it can be put back. */
-  record: Project | Session | Asset
+  record: Project | Session | Asset | Collection
 }
 
 /** A file moved into the Trash folder, and where it came from. */

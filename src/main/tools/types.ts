@@ -11,6 +11,7 @@
 
 import type { Message, SendOptions, ToolIcon } from '@shared/chat'
 import type { ToolSource } from '@shared/tool-source'
+import type { AssetTool } from '@shared/entities'
 import type { Lineage } from '@shared/edits'
 import type { Cost, ModelInfo, ModelRef, UsageLine } from '@shared/providers/types'
 import type {
@@ -141,6 +142,8 @@ export interface SaveMeta {
   /** Made with the app's image tool because the daily cap is on (said on the image card). */
   capTool?: boolean
   lineage?: Lineage
+  /** The tool that made it (added by the tool runner). */
+  tool?: AssetTool
 }
 
 export interface RunCtx extends ToolCallCtx {

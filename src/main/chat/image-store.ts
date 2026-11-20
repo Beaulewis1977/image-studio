@@ -14,9 +14,9 @@
 
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
-import type { Asset } from '@shared/entities'
+import type { Asset, AssetTool } from '@shared/entities'
 import type { Lineage } from '@shared/edits'
 import { renderPattern, uniqueName } from '@shared/naming'
 import type { Cost, ModelRef } from '@shared/providers/types'
@@ -93,6 +93,8 @@ export interface NewImage {
   parentId?: string | null
   /** How it was made from earlier images (edits, variations…). */
   lineage?: Lineage
+  /** The tool that made it (registry tools). */
+  tool?: AssetTool
 }
 
 export interface ImageStoreDeps {
@@ -135,6 +137,8 @@ export class ImageStore {
       name: title.slice(0, 80) || 'image',
       ...(size ? { width: size.width, height: size.height } : {}),
       bytes: img.bytes.byteLength,
+      // Locate… checks a file you point it to is this one (Phase 4).
+      sha256: createHash('sha256').update(img.bytes).digest('hex'),
       format: ext,
       mime: img.mime,
       ...(img.prompt ? { prompt: img.prompt } : {}),
@@ -148,6 +152,7 @@ export class ImageStore {
       messageId: img.messageId,
       parentId: img.parentId ?? null,
       ...(img.lineage ? { lineage: img.lineage } : {}),
+      ...(img.tool ? { tool: img.tool } : {}),
       pending: true,
       createdAt: now
     }

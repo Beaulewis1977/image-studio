@@ -1,11 +1,11 @@
 // The app's records, as JSON files written atomically (CLAUDE.md hard rule 5:
 // no native modules). One file per collection under db/:
 //   projects.json, sessions.json (the index; messages get a file per session
-//   in Phase 2), assets.json (every image).
+//   in Phase 2), assets.json (every image), collections.json (Phase 4).
 // Each file has a schemaVersion; migrate() upgrades older files as they load.
 
 import { join } from 'node:path'
-import type { Asset, Project, Session } from '@shared/entities'
+import type { Asset, Collection as ImageCollection, Project, Session } from '@shared/entities'
 import { JsonStore } from '../core/json-store'
 
 export const SCHEMA_VERSION = 1
@@ -45,6 +45,7 @@ const hasId = (x: unknown): x is { id: string } =>
 export class Collection<T extends { id: string }> {
   private readonly store: JsonStore<CollectionFile<T>>
   private index = new Map<string, T>()
+  private listeners = new Set<() => void>()
 
   constructor(
     path: string,
@@ -77,6 +78,18 @@ export class Collection<T extends { id: string }> {
     this.save()
   }
 
+  /** Several at once (one save). */
+  putMany(items: readonly T[]): void {
+    if (!items.length) return
+    for (const item of items) this.index.set(item.id, item)
+    this.save()
+  }
+
+  /** How many records. */
+  get size(): number {
+    return this.index.size
+  }
+
   /** Remove and return the record (the Trash keeps it). */
   remove(id: string): T | undefined {
     const item = this.index.get(id)
@@ -86,8 +99,15 @@ export class Collection<T extends { id: string }> {
     return item
   }
 
+  /** Records were added, changed or removed (called after each change, before it's saved). */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
   private save(): void {
     this.store.set({ schemaVersion: SCHEMA_VERSION, items: [...this.index.values()] })
+    for (const l of this.listeners) l()
   }
 
   /** Write the collection now; rejects if it couldn't be saved (the Trash relies on that). */
@@ -100,19 +120,31 @@ export class Database {
   readonly projects: Collection<Project>
   readonly sessions: Collection<Session>
   readonly assets: Collection<Asset>
+  readonly collections: Collection<ImageCollection>
 
   constructor(dataDir: string, roots: readonly string[]) {
     const dir = join(dataDir, 'db')
     this.projects = new Collection<Project>(join(dir, 'projects.json'), roots)
     this.sessions = new Collection<Session>(join(dir, 'sessions.json'), roots)
     this.assets = new Collection<Asset>(join(dir, 'assets.json'), roots)
+    this.collections = new Collection<ImageCollection>(join(dir, 'collections.json'), roots)
   }
 
   async load(): Promise<void> {
-    await Promise.all([this.projects.load(), this.sessions.load(), this.assets.load()])
+    await Promise.all([
+      this.projects.load(),
+      this.sessions.load(),
+      this.assets.load(),
+      this.collections.load()
+    ])
   }
 
   async flush(): Promise<void> {
-    await Promise.all([this.projects.flush(), this.sessions.flush(), this.assets.flush()])
+    await Promise.all([
+      this.projects.flush(),
+      this.sessions.flush(),
+      this.assets.flush(),
+      this.collections.flush()
+    ])
   }
 }

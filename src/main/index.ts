@@ -44,6 +44,8 @@ import { defaultLibraryDir, ensureLibrary } from './services/library'
 import { SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
+import { registerGalleryIpc } from './gallery/ipc'
+import { GalleryService } from './gallery/service'
 import { FIXTURES_KEY, fixturesKeyBox, fixturesLayout, prepareFixtures } from './fixtures'
 import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
 
@@ -280,6 +282,7 @@ async function main(): Promise<void> {
   if (settings.value.data.trashRetentionDays > 0)
     await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
   handleAssetProtocol((id) => images.fileOf(id))
+  const gallery = new GalleryService({ db })
 
   const info = (): AppInfo => ({
     version: app.getVersion(),
@@ -365,11 +368,14 @@ async function main(): Promise<void> {
     applyTheme
   })
 
+  registerGalleryIpc(gallery)
+
   const send = (channel: string, value: unknown): void => {
     const w = mainWindow
     if (!w || w.isDestroyed()) return
     w.webContents.send(channel, toRenderer(value))
   }
+  gallery.onChange(() => send('gallery:changed', null))
   // The window hears whenever the models state changes, so its controls never stay "busy".
   registry.onChange(() =>
     send('models:changed', { models: modelsState(registry), connection: models.lastConnection() })

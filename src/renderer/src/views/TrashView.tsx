@@ -4,7 +4,15 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { FolderKanban, Image, MessageSquare, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
+import {
+  FolderKanban,
+  Image,
+  Library,
+  MessageSquare,
+  RotateCcw,
+  Trash2,
+  TriangleAlert
+} from 'lucide-react'
 import type { DeletePreview, TrashItem } from '@shared/entities'
 import { formatBytes, formatRelative, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
@@ -18,7 +26,8 @@ import { EmptyState, ScreenHeader } from '@/components/EmptyState'
 const KIND_ICON = {
   project: <FolderKanban />,
   session: <MessageSquare />,
-  image: <Image />
+  image: <Image />,
+  collection: <Library />
 }
 
 function details(item: TrashItem): string {

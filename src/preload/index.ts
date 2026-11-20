@@ -82,6 +82,18 @@ const api: StudioApi = {
   showImageInFolder: (id) => invoke('assets:show', id),
   saveImageCopy: (id) => invoke('assets:saveCopy', id),
 
+  queryGallery: (q) => invoke('gallery:query', q),
+  searchImages: (query) => invoke('gallery:search', query),
+  imageDetail: (id) => invoke('gallery:detail', id),
+  updateImages: (ids, patch) => invoke('gallery:update', ids, patch),
+  listTags: () => invoke('gallery:tags'),
+  renameTag: (from, to) => invoke('gallery:renameTag', from, to),
+  removeTag: (tag) => invoke('gallery:removeTag', tag),
+  listCollections: () => invoke('collections:list'),
+  createCollection: (name) => invoke('collections:create', name),
+  renameCollection: (id, name) => invoke('collections:rename', id, name),
+  reorderCollections: (ids) => invoke('collections:reorder', ids),
+
   listTrash: () => invoke('trash:list'),
   restoreFromTrash: (ids) => invoke('trash:restore', ids),
   prepareDelete: (ids) => invoke('trash:prepareDelete', ids),
@@ -100,6 +112,12 @@ const api: StudioApi = {
   onSessionsChanged: (cb) =>
     subscribe(
       'sessions:changed',
+      () => cb(),
+      () => true
+    ),
+  onGalleryChanged: (cb) =>
+    subscribe(
+      'gallery:changed',
       () => cb(),
       () => true
     ),

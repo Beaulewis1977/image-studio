@@ -22,6 +22,7 @@ import {
 } from '../../src/shared/types'
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
+import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
 
 /** The fake second provider's models (as tools/fake-provider-b/provider.ts describes them). */
 const FAKECO: ModelInfo[] = [
@@ -119,6 +120,8 @@ export interface StubState {
   failSettings: boolean
   /** What the next "Attach images" dialog picks (file names; see stubAttach). */
   nextAttach: string[]
+  /** The gallery's images, collections and file states (see stub-gallery.ts). */
+  gallery: GalleryStubState
 }
 
 const NOW = Date.now()
@@ -194,6 +197,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const state: StubState = {
     calls: [],
     nextAttach: [],
+    gallery: sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
     settings: { ...structuredClone(DEFAULT_SETTINGS), onboarded: opts.onboarded ?? !opts.noKey },
     keys: {
       encryptionAvailable: true,
@@ -485,7 +489,14 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   }
 
+  const galleryApi = stubGalleryApi(
+    state.gallery,
+    () => projects,
+    () => sessions,
+    log
+  )
   const api: StudioApi = {
+    ...galleryApi,
     getInfo: async () => ({
       version: '0.1.0',
       fixtures: true,
