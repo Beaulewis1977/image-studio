@@ -3,6 +3,7 @@
 // `--fixtures --fake-providers`) and the chat runner. Window setup adapted
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, BrowserWindow, nativeTheme, safeStorage, session, shell } from 'electron'
 import type { ProviderDates } from '@shared/api'
@@ -46,6 +47,8 @@ import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
 import { registerGalleryIpc } from './gallery/ipc'
 import { GalleryService } from './gallery/service'
+import { ThumbnailService } from './gallery/thumbs'
+import { ThumbWorker } from './gallery/thumb-worker'
 import { FIXTURES_KEY, fixturesKeyBox, fixturesLayout, prepareFixtures } from './fixtures'
 import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
 
@@ -281,8 +284,22 @@ async function main(): Promise<void> {
   // Only when you turned on automatic emptying (off by default).
   if (settings.value.data.trashRetentionDays > 0)
     await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
-  handleAssetProtocol((id) => images.fileOf(id))
   const gallery = new GalleryService({ db })
+  // Thumbnails: made by a hidden, sandboxed worker window, cached in thumbs\.
+  const thumbWorker = new ThumbWorker(join(__dirname, '../preload'))
+  const thumbs = new ThumbnailService({
+    dataDir,
+    fileOf: (id) => images.fileOf(id),
+    asset: (id) => db.assets.get(id),
+    assets: () => db.assets.list(),
+    render: thumbWorker.render,
+    readFile: async (p) => new Uint8Array(await readFile(p)),
+    onFileState: (id, s) => gallery.setFileState(id, s)
+  })
+  handleAssetProtocol(
+    (id) => images.fileOf(id),
+    (id, size) => thumbs.get(id, size)
+  )
 
   const info = (): AppInfo => ({
     version: app.getVersion(),
@@ -368,7 +385,7 @@ async function main(): Promise<void> {
     applyTheme
   })
 
-  registerGalleryIpc(gallery)
+  registerGalleryIpc(gallery, thumbs)
 
   const send = (channel: string, value: unknown): void => {
     const w = mainWindow
@@ -402,6 +419,7 @@ async function main(): Promise<void> {
     void (async () => {
       await chat.close().catch(() => undefined)
       images.stop()
+      thumbWorker.close()
       await Promise.all([
         settings.flush(),
         secrets.flush(),
@@ -448,6 +466,8 @@ async function main(): Promise<void> {
       }
     })
     mainWindow = win
+    // The hidden thumbnail window mustn't keep the app running once this one closes.
+    win.on('closed', () => thumbWorker.close())
     if (bounds?.maximized) win.maximize()
     win.once('ready-to-show', () => win.show())
     lockNavigation(win)

@@ -219,6 +219,11 @@ export interface StudioApi {
   renameTag(from: string, to: string): Promise<number>
   /** Take a tag off every image. */
   removeTag(tag: string): Promise<number>
+  /** Look at every gallery image's file (missing, or on a drive that isn't connected). Resolves to how many aren't there. */
+  checkFiles(): Promise<number>
+  checkFile(id: string): Promise<FileState>
+  /** Empty the thumbnail cache (the app's own data; they're made again as needed). */
+  clearThumbnails(): Promise<number>
   listCollections(): Promise<Collection[]>
   createCollection(name: string): Promise<Collection>
   renameCollection(id: string, name: string): Promise<Collection>

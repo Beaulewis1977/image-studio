@@ -33,5 +33,5 @@
     "tests/**/*",
     "src/renderer/src/lib/nav-history.ts"
   ],
-  "exclude": ["tests/browser/stub-api.ts"]
+  "exclude": ["tests/browser/stub-api.ts", "src/preload/thumbs.ts"]
 }

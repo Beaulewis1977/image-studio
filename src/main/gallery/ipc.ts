@@ -6,6 +6,7 @@ import type { GalleryFilters, GalleryQuery, GallerySort, Origin, Shape } from '@
 import { checkId } from '../chat/validate'
 import { handle } from '../ipc-guard'
 import type { GalleryService } from './service'
+import type { ThumbnailService } from './thumbs'
 
 const ORIGINS: Origin[] = ['generated', 'edit', 'upload', 'tool', 'imported']
 const SHAPES: Shape[] = ['square', 'portrait', 'landscape']
@@ -117,7 +118,12 @@ function text(v: unknown, name: string, max: number): string {
   return v
 }
 
-export function registerGalleryIpc(g: GalleryService): void {
+export function registerGalleryIpc(g: GalleryService, thumbs: ThumbnailService): void {
+  // Files are only looked at (stat); nothing is repaired or deleted.
+  handle('gallery:checkFiles', () => thumbs.checkAll())
+  handle('gallery:checkFile', (_e, id: unknown) => thumbs.check(checkId(id, 'image')))
+  // The app's own cache in its data folder (the window asks you first).
+  handle('thumbs:clear', () => thumbs.clear())
   handle('gallery:query', (_e, q: unknown) => g.query(checkQuery(q)))
   handle('gallery:search', (_e, q: unknown) => g.search(text(q, 'search', 500)))
   handle('gallery:detail', (_e, id: unknown) => g.detail(checkId(id, 'image')))

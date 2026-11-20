@@ -110,6 +110,9 @@ type GalleryApi = Pick<
   | 'renameTag'
   | 'removeTag'
   | 'listCollections'
+  | 'checkFiles'
+  | 'checkFile'
+  | 'clearThumbnails'
   | 'createCollection'
   | 'renameCollection'
   | 'reorderCollections'
@@ -226,6 +229,15 @@ export function stubGalleryApi(
         }
       changed()
       return n
+    },
+    checkFiles: async () => {
+      log('checkFiles')
+      return Object.values(g.files).filter((s) => s !== 'ok').length
+    },
+    checkFile: async (id) => g.files[id] ?? 'ok',
+    clearThumbnails: async () => {
+      log('clearThumbnails')
+      return 0
     },
     listCollections: async () => collections(),
     createCollection: async (name) => {
