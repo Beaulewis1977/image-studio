@@ -4,10 +4,10 @@
 // file outside the library is copied in, yours only read); Import lists the
 // files it found and adds only the ones you leave ticked, where they are.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { FolderInput, Loader2, Pencil, TriangleAlert } from 'lucide-react'
-import type { ImportScan, LocateCheck, LocateResult } from '@shared/gallery'
+import type { ImportScan, LocateCheck, LocateResult, RenameEffect } from '@shared/gallery'
 import { formatBytes, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
 import { renameImage } from '@/lib/gallery'
@@ -291,11 +291,26 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+/** What a rename will do, said before you rename (from the main process's own checks). */
+const EFFECT_TEXT: Record<RenameEffect, string> = {
+  file: 'Its file in your library folder gets the new name too. Another file is never replaced: a taken name gets a number.',
+  pending:
+    'Only the name in the app changes for now: the file gets it when it moves into your library folder.',
+  outside:
+    'Only the name in the app changes: this file isn’t in your library folder, so its own name stays.',
+  trash:
+    'Only the name in the app changes: an image in the Trash uses the same file, so the file keeps its name.',
+  missing:
+    'Its file isn’t where it was saved, so it can’t be renamed. Find it with Locate… in the gallery first.'
+}
+
 /**
  * Rename an image from a chat's image card: the gallery's rename (the file in
- * the library folder gets the new name too, never over another file). If it
- * can't (e.g. the file is open in another app), the message says why and the
- * dialog stays open with your name in it, to try again.
+ * the library folder gets the new name too, never over another file). What it
+ * will do is said first (some images change only their name in the app). While
+ * it works the dialog can't be closed (a rename can't be taken back halfway);
+ * if it can't (e.g. the file is open in another app), the message says why and
+ * the dialog stays open with your name in it, to try again.
  */
 export function RenameImageDialog({
   id,
@@ -308,22 +323,54 @@ export function RenameImageDialog({
   onClose: (renamed: boolean) => void
 }) {
   const [draft, setDraft] = useState(name)
+  const [effect, setEffect] = useState<RenameEffect | null>(null)
   const [busy, setBusy] = useState(false)
+  /** Taken before the first await: Enter pressed again can't start a second rename. */
+  const inFlight = useRef(false)
+  useEffect(() => {
+    let live = true
+    api.renameEffect(id).then(
+      (e) => live && setEffect(e),
+      // The rename itself checks again and says what it did.
+      () => live && setEffect('file')
+    )
+    return () => {
+      live = false
+    }
+  }, [id])
+
   const save = async (): Promise<void> => {
+    if (inFlight.current || !effect || effect === 'missing') return
     const to = draft.trim()
     if (!to || to === name) return onClose(false)
+    inFlight.current = true
     setBusy(true)
     const ok = await renameImage(id, to)
+    inFlight.current = false
     setBusy(false)
     if (ok) onClose(true)
   }
+  const close = (): void => {
+    if (!inFlight.current) onClose(false)
+  }
+  const block = (e: Event): void => {
+    if (inFlight.current) e.preventDefault()
+  }
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose(false)}>
-      <DialogContent className="max-w-md" data-rename-image-dialog>
+    <Dialog open onOpenChange={(o) => !o && close()}>
+      <DialogContent
+        className="max-w-md"
+        hideClose={busy}
+        onEscapeKeyDown={block}
+        onInteractOutside={block}
+        data-rename-image-dialog
+        data-effect={effect ?? undefined}
+        aria-busy={busy || undefined}
+      >
         <DialogHeader
           icon={<Pencil className="size-4" />}
           title="Rename image"
-          description="Its file in your library folder gets the new name too. Another file is never replaced: a taken name gets a number."
+          description={effect ? EFFECT_TEXT[effect] : 'Checking its file…'}
         />
         <form
           className="mx-5 my-3"
@@ -337,23 +384,24 @@ export function RenameImageDialog({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onFocus={(e) => e.currentTarget.select()}
+            readOnly={busy}
             aria-label="Image name"
             maxLength={200}
             data-rename-input
           />
         </form>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onClose(false)}>
+          <Button variant="ghost" onClick={close} disabled={busy}>
             Cancel
           </Button>
           <Button
             variant="primary"
-            disabled={busy || !draft.trim()}
+            disabled={busy || !draft.trim() || !effect || effect === 'missing'}
             onClick={() => void save()}
             data-rename-save
           >
             {busy && <Loader2 className="animate-spin" />}
-            Rename
+            {busy ? 'Renaming…' : 'Rename'}
           </Button>
         </DialogFooter>
       </DialogContent>

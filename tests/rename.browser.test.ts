@@ -305,6 +305,66 @@ describe('renaming an image', () => {
     }
   })
 
+  it('while it renames: Enter again starts nothing, and the dialog can’t be dismissed', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await chatWithImage({ renameDelay: 1200 })
+    try {
+      await openRename(page)
+      const dialog = page.locator('[data-rename-image-dialog]')
+      const input = dialog.locator('[data-rename-input]')
+      await expect.poll(() => dialog.getAttribute('data-effect')).toBe('file')
+      await input.fill('Starry night')
+      await input.press('Enter')
+      await input.press('Enter')
+      await input.press('Enter')
+      await expect.poll(() => dialog.getAttribute('aria-busy')).toBe('true')
+      // Escape, a click outside, Cancel and the close button don't close it.
+      await page.keyboard.press('Escape')
+      await page.mouse.click(10, 400)
+      expect(await dialog.count()).toBe(1)
+      expect(await dialog.getByRole('button', { name: 'Cancel' }).isDisabled()).toBe(true)
+      expect(await dialog.getByRole('button', { name: 'Close' }).count()).toBe(0)
+      expect(await dialog.locator('[data-rename-save]').textContent()).toContain('Renaming…')
+      // Done: one rename, then the dialog closes.
+      await expect.poll(() => dialog.count(), { timeout: 4000 }).toBe(0)
+      expect(await calls(page, 'renameImage')).toEqual([['img-8', 'Starry night']])
+      await expect.poll(() => toast(page)).toMatch(/Renamed: Starry night\.png/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('says first when only the name in the app changes, or that a missing file can’t be renamed', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    let page = await chatWithImage({ renameEffect: 'trash' })
+    try {
+      await openRename(page)
+      const dialog = page.locator('[data-rename-image-dialog]')
+      await expect
+        .poll(() => dialog.textContent())
+        .toMatch(/Only the name in the app changes: an image in the Trash uses the same file/)
+      expect(await dialog.textContent()).not.toMatch(/gets the new name too/)
+      expect(await dialog.locator('[data-rename-save]').isDisabled()).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+    page = await chatWithImage({ renameEffect: 'missing' })
+    try {
+      await openRename(page)
+      const dialog = page.locator('[data-rename-image-dialog]')
+      await expect.poll(() => dialog.textContent()).toMatch(/can’t be renamed.*Locate…/)
+      expect(await dialog.locator('[data-rename-save]').isDisabled()).toBe(true)
+      await dialog.locator('[data-rename-input]').press('Enter')
+      expect(await calls(page, 'renameImage')).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('from a gallery tile’s right-click menu (F2 still works)', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

@@ -4,7 +4,7 @@
 
 import type { ImageDetail, StudioApi } from '../../src/shared/api'
 import type { Asset, Collection, Project, Session, TrashItem } from '../../src/shared/entities'
-import type { FileState } from '../../src/shared/gallery'
+import type { FileState, RenameEffect } from '../../src/shared/gallery'
 import { cleanTag, isGalleryAsset, uniqueTags } from '../../src/shared/gallery'
 import { runQuery, searchImages } from '../../src/main/gallery/query'
 import { parentOf } from '../../src/main/edits/lineage'
@@ -15,6 +15,10 @@ export interface GalleryStubState {
   files: Record<string, FileState>
   /** Renaming finds the file open in another app. */
   renameBusy?: boolean
+  /** What renaming does (default: the file too). */
+  renameEffect?: RenameEffect
+  /** A rename takes this long (ms), to see the dialog while it works. */
+  renameDelay?: number
 }
 
 const WORDS = [
@@ -118,6 +122,7 @@ type GalleryApi = Pick<
   | 'trashImages'
   | 'trashCollection'
   | 'restoreImage'
+  | 'renameEffect'
   | 'renameImage'
   | 'locatePick'
   | 'locate'
@@ -232,8 +237,13 @@ export function stubGalleryApi(
       const t = trash.list().find((i) => i.entries.some((e) => e.record.id === id))
       return t ? restoreItems([t.id], [id]) : { restored: 0, renamed: [], unavailable: [] }
     },
+    renameEffect: async (id) => {
+      log('renameEffect', id)
+      return g.renameEffect ?? 'file'
+    },
     renameImage: async (id, name) => {
       log('renameImage', id, name)
+      if (g.renameDelay) await new Promise((r) => setTimeout(r, g.renameDelay))
       if (g.renameBusy)
         throw new Error(
           '“fox.png” is open in another app. Close it there and try again. Nothing was renamed.'

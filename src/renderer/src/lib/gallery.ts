@@ -162,8 +162,13 @@ export async function trashImages(ids: string[]): Promise<void> {
   }
 }
 
-/** Rename an image (and its file), and say what happened. */
+/** Images this window is renaming (Enter pressed again doesn't start a second rename). */
+const renaming = new Set<string>()
+
+/** Rename an image (and its file), and say what happened. False: not renamed (or already going). */
 export async function renameImage(id: string, name: string): Promise<boolean> {
+  if (renaming.has(id)) return false
+  renaming.add(id)
   try {
     const r = await api.renameImage(id, name)
     if (r.fileName) toast.success(`Renamed: ${r.fileName}`)
@@ -172,5 +177,7 @@ export async function renameImage(id: string, name: string): Promise<boolean> {
   } catch (e) {
     toast.error('Couldn’t rename', { description: errorMessage(e) })
     return false
+  } finally {
+    renaming.delete(id)
   }
 }

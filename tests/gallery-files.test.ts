@@ -193,6 +193,43 @@ describe('rename', () => {
     await realUnlink(a.path)
     await expect(ops.rename('a1', 'owl')).rejects.toThrow(/Locate/)
   })
+  it('two renames of one image at once: the second is refused, one file, one name', async () => {
+    await image('a1', 'fox.png')
+    const [first, second] = await Promise.allSettled([
+      ops.rename('a1', 'owl'),
+      ops.rename('a1', 'cat')
+    ])
+    expect(first.status).toBe('fulfilled')
+    expect(second.status).toBe('rejected')
+    expect((second as PromiseRejectedResult).reason.message).toMatch(/still being renamed/)
+    expect(await ls(library)).toEqual(['owl.png'])
+    expect(db.assets.get('a1')).toMatchObject({ name: 'owl', path: join(library, 'owl.png') })
+    // Once it's done, the image can be renamed again.
+    expect((await ops.rename('a1', 'cat')).fileName).toBe('cat.png')
+  })
+  it('says before renaming what a rename will do, as rename() then does', async () => {
+    const a = await image('a1', 'fox.png')
+    expect(await ops.renameEffect('a1')).toBe('file')
+    await mkdir(join(data, 'uploads'), { recursive: true })
+    const up = join(data, 'uploads', 'u1.png')
+    await writeFile(up, png(4, 4))
+    db.assets.put({ id: 'u1', path: up, name: 'u1', format: 'png', source: 'upload', createdAt: 1 })
+    expect(await ops.renameEffect('u1')).toBe('outside')
+    db.assets.put({ id: 'p1', path: up, name: 'p', format: 'png', pending: true, createdAt: 1 })
+    expect(await ops.renameEffect('p1')).toBe('pending')
+    const trashed = new FileOps({
+      dataDir: data,
+      libraryDir: () => library,
+      db,
+      trashedPaths: () => [a.path]
+    })
+    expect(await trashed.renameEffect('a1')).toBe('trash')
+    await realUnlink(a.path)
+    expect(await ops.renameEffect('a1')).toBe('missing')
+    await expect(ops.renameEffect('nope')).rejects.toThrow(/isn’t there/)
+    // Nothing was changed by asking.
+    expect(db.assets.get('u1')!.name).toBe('u1')
+  })
 })
 
 describe('a rename the app stopped in the middle of', () => {

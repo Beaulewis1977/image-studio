@@ -200,7 +200,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     nextAttach: [],
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
-      ...(opts.renameBusy ? { renameBusy: true } : {})
+      ...(opts.renameBusy ? { renameBusy: true } : {}),
+      ...(opts.renameEffect ? { renameEffect: opts.renameEffect } : {}),
+      ...(opts.renameDelay ? { renameDelay: opts.renameDelay } : {})
     },
     settings: { ...structuredClone(DEFAULT_SETTINGS), onboarded: opts.onboarded ?? !opts.noKey },
     keys: {

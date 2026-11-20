@@ -1,3 +1,5 @@
+import type { RenameEffect } from '../../src/shared/gallery'
+
 /** How the in-memory window.studio starts (see stub-api.ts). */
 export interface StubOptions {
   /** Start without a key (the first-run setup). */
@@ -20,4 +22,8 @@ export interface StubOptions {
   galleryImages?: number
   /** Renaming finds the file open in another app. */
   renameBusy?: boolean
+  /** What renaming does (default: the file too). */
+  renameEffect?: RenameEffect
+  /** A rename takes this long (ms). */
+  renameDelay?: number
 }
