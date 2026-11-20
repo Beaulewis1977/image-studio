@@ -122,7 +122,12 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
     ...extra
   })
   const projects = [
-    project('p-brand', 'Brand kit', 'violet', 'palette', 0, { pinned: true, description: 'Logo, colors and mascot for Fieldstone Coffee.' }),
+    project('p-brand', 'Brand kit', 'violet', 'palette', 0, {
+      pinned: true,
+      description: 'Logo, colors and mascot for Fieldstone Coffee.',
+      instructions: 'Brand colors: forest green and cream. The mascot is a friendly fox in a barista apron. Flat shapes, no gradients, no text unless asked.',
+      defaults: { image: { quality: 'medium' } }
+    }),
     project('p-book', 'Picture book', 'amber', 'book-open', 1, { description: 'Illustrations for “The Lantern Fox”.' }),
     project('p-shop', 'Product shots', 'sky', 'shopping-bag', 2)
   ]
@@ -335,6 +340,25 @@ export async function prepareFixtures(
   }
   const file = (items: unknown[]): string => JSON.stringify({ schemaVersion: 1, items }, null, 2)
   await writeNew(join(db, 'projects.json'), file(data.projects))
+  // Style presets: two for every chat, one for Brand kit.
+  const preset = (id: string, name: string, projectId: string | null, text: string, order: number) => ({
+    id,
+    name,
+    projectId,
+    text,
+    position: 'after',
+    order,
+    createdAt: now - 20 * DAY,
+    updatedAt: now - 20 * DAY
+  })
+  await writeNew(
+    join(db, 'presets.json'),
+    file([
+      preset('pr-photo', 'Product photo', null, 'studio lighting, seamless white background, sharp focus, soft shadow', 0),
+      preset('pr-pixel', 'Pixel art', null, '16-bit pixel art, limited palette, crisp edges', 1),
+      preset('pr-brand', 'Brand style', 'p-brand', 'flat vector style in forest green and cream, friendly and warm', 2)
+    ])
+  )
   await writeNew(join(db, 'sessions.json'), file(data.sessions))
   await writeNew(join(db, 'assets.json'), file(data.assets))
   // What the sample chats spent (Billing's numbers), on their last activity.

@@ -10,7 +10,7 @@ import { RefreshCw, Settings as SettingsIcon, Wallet } from 'lucide-react'
 import type { BillingSummary } from '@shared/api'
 import { formatRelative, formatUsd } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
-import { openProject, openSession, useApp } from '@/lib/store'
+import { loadBillingAlert, openProject, openSession, useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
@@ -151,11 +151,14 @@ export function BillingView() {
   const [matching, setMatching] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const load = useCallback(() => {
-    void api
-      .billingSummary()
-      .then(setSum, (e: unknown) =>
-        toast.error('Couldn’t load billing', { description: errorMessage(e) })
-      )
+    void api.billingSummary().then(
+      (s) => {
+        setSum(s)
+        // The sidebar's dot follows what the page shows (OpenAI's numbers may be newer).
+        void loadBillingAlert()
+      },
+      (e: unknown) => toast.error('Couldn’t load billing', { description: errorMessage(e) })
+    )
   }, [])
   const refresh = useCallback(() => {
     setRefreshing(true)

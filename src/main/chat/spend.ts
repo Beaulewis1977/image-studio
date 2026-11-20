@@ -172,15 +172,18 @@ export class SpendLedger {
     if (!c.enabled) return null
     const now = this.now()
     const outside = this.outside
-    const fromOutside = outside ? outside(provider, now) !== null : false
+    // 'outside' when OpenAI's number was what the remaining credit came from.
+    let fromOutside = false
     const spentSince = (from: number): number => {
       const o = outside?.(provider, from)
-      return o ?? this.spentIn({ start: from, end: now + 1 }, provider)
+      if (o !== null && o !== undefined) {
+        fromOutside = true
+        return o
+      }
+      return this.spentIn({ start: from, end: now + 1 }, provider)
     }
-    return {
-      ...creditState(c, now, this.timeZone(), spentSince),
-      source: fromOutside ? 'outside' : 'app'
-    }
+    const state = creditState(c, now, this.timeZone(), spentSince)
+    return { ...state, source: fromOutside ? 'outside' : 'app' }
   }
 
   /** The budgets that are on, now: overall (calendar month), then each provider's. */

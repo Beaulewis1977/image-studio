@@ -115,14 +115,16 @@ export class CostsService {
     this.o.ledger.outside = (provider, from) => this.spentSince(provider, from)
   }
 
-  /** Refresh once an hour while a credit or a budget is on (and an Admin key is saved). */
+  /** Read at start, then once an hour, while a credit or a budget is on (and an Admin key is saved). */
   start(): void {
     this.stop()
-    this.timer = setInterval(() => {
+    const tick = (): void => {
       const s = this.o.spending()
       const on = providerSpending(s, 'openai').credit.enabled || s.overall.enabled
       if (on && this.o.hasAdminKey()) void this.refresh().catch(() => undefined)
-    }, 3_600_000)
+    }
+    tick()
+    this.timer = setInterval(tick, 3_600_000)
     this.timer.unref?.()
   }
 

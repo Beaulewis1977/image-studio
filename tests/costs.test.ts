@@ -110,7 +110,8 @@ describe('reading the Costs API', () => {
 })
 
 describe('the credit with OpenAI’s numbers', () => {
-  const now = Date.parse('2026-11-20T18:00:00Z')
+  const NOW = Date.parse('2026-11-20T18:00:00Z')
+  let now = NOW
   let spending: SpendingSettings
   const setup = async (): Promise<{ ledger: SpendLedger; costs: CostsService }> => {
     const ledger = new SpendLedger(
@@ -134,6 +135,7 @@ describe('the credit with OpenAI’s numbers', () => {
     return { ledger, costs }
   }
   beforeEach(() => {
+    now = NOW
     spending = {
       ...DEFAULT_SETTINGS.spending,
       timeZone: CHI,
@@ -165,6 +167,15 @@ describe('the credit with OpenAI’s numbers', () => {
     await ledger.add(cost(0.5), { openai: 0.5 }, 's', 'm', 'j2', now)
     expect(ledger.credit('openai')!.remaining).toBeCloseTo(87.5, 9)
     expect(ledger.budgets(['openai']).find((b) => b.scope === 'openai')?.spentUsd).toBe(1.5)
+  })
+
+  it('an hour after OpenAI’s number was read, the credit still comes from it (plus the app’s spend since)', async () => {
+    const { ledger, costs } = await setup()
+    fake.costs.push({ day: Math.floor(now / 1000), usd: 6 })
+    await costs.refresh()
+    now += 3_600_000
+    await ledger.add(cost(1), { openai: 1 }, 's', 'm', 'j9', now - 60_000)
+    expect(ledger.credit('openai')).toMatchObject({ remaining: 93, source: 'outside' })
   })
 
   it('Match my balance: the part of today already in the balance isn’t counted twice', async () => {
