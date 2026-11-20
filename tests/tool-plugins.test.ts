@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import type { JobRecord } from '../src/main/chat/jobs'
 import { messagesPath } from '../src/main/chat/session-log'
-import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
+import { chatHarness, FAKECO_IMAGE, type ChatHarness, type HarnessExtras } from './chat-harness'
+import type { Cost } from '../src/shared/providers/types'
+import { gate } from '../src/shared/gate'
 import type { AppSettings } from '../src/shared/types'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { FAKE_TOOL, fakeTool, type FakeTool, type FakeToolOptions } from './fake-tool'
@@ -509,5 +511,125 @@ describe('review fixes (PR #6)', () => {
     })
     expect(h!.jobs.forMessage(a.id).map((j) => j.op)).toEqual(['chat', 'chat'])
     expect(h!.fake.responses.bodies.some((b) => b.path.startsWith('/v1/images'))).toBe(false)
+  })
+})
+
+describe('review fixes, round 2 (PR #6)', () => {
+  /** Make a message's and its steps' estimates what a test needs (unknown prices, say). */
+  function priceSteps(first: Cost, later: Cost): void {
+    const svc = h!.chat as unknown as {
+      estimate: ChatHarness['chat']['estimate']
+      roundEstimate: (...a: unknown[]) => Cost
+    }
+    const est = svc.estimate.bind(h!.chat)
+    vi.spyOn(svc, 'estimate').mockImplementation(async (sid, d) => {
+      const real = await est(sid, d)
+      const confirm = gate({
+        estimate: first,
+        spending: h!.settings.spending,
+        today: h!.spend.today()
+      })
+      return { ...real, cost: first, ...(confirm ? { confirm } : {}) }
+    })
+    let n = 0
+    vi.spyOn(svc, 'roundEstimate').mockImplementation(() => (n++ === 0 ? first : later))
+  }
+  const unknownAt = (usd: number): Cost => ({ lines: [], usd, unknown: true, estimated: true })
+
+  async function sendOkd(text: string): Promise<string> {
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft(text, { imageModel: FAKECO_IMAGE }))
+    // Sent at an unknown price: you OK the message first.
+    await vi.waitFor(async () => {
+      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+    })
+    const [w] = await h!.chat.waiting(s.id)
+    expect(w.confirm.reason).toBe('unknown-price')
+    await h!.chat.confirm(s.id, w.id, null, true)
+    return s.id
+  }
+
+  it('a message OK’d at an unknown price: a step whose known part is over your limit still asks', async () => {
+    await start('tools-unknown-over', {}, {
+      spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 0.5 }
+    } as Partial<AppSettings>)
+    priceSteps(unknownAt(0.01), unknownAt(2))
+    const sid = await sendOkd('Please write a note about tea')
+    const { a, t } = await cardIn(sid, 'waiting', 'next_step')
+    expect(t.confirm).toMatchObject({ reason: 'over-limit', estimateUsd: 2 })
+    expect(t.confirm!.message).toMatch(/Part of the price isn’t known/)
+    await h!.chat.confirm(sid, a.id, t.key, true)
+    expect(reply(await h!.idle(sid)).status).toBe('done')
+  })
+
+  it('a message OK’d at an unknown price: a step whose known part is under your limit doesn’t ask again', async () => {
+    await start('tools-unknown-under', {}, {
+      spending: { ...DEFAULT_SETTINGS.spending, askAboveUsd: 0.5 }
+    } as Partial<AppSettings>)
+    priceSteps(unknownAt(0.01), unknownAt(0.02))
+    const sid = await sendOkd('Please write a note about tea')
+    const a = reply(await h!.idle(sid))
+    expect(a.status).toBe('done')
+    expect(tools(a).some((x) => x.name === 'next_step')).toBe(false)
+    expect(posts(h!)).toHaveLength(2)
+  })
+
+  it('a request picked up after a restart: the image it saved before the app closed is in the rebuilt next step', async () => {
+    const f = await start('tools-resume-image')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a picture of a cat and a note'))
+    const a = reply(await h!.idle(s.id))
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    const jobs = h!.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
+    expect(jobs.map((j) => j.op)).toEqual(['chat', 'tool', 'chat'])
+    const [round0, tool] = jobs
+    // As if the app closed during the first request, after its image was saved:
+    // the request is still open (with its id at OpenAI), the tool call is done,
+    // and the reply on disk has the image but not what came after.
+    await writeFile(
+      join(h!.dataDir, 'db', 'jobs.ndjson'),
+      [{ ...round0, state: 'running', settle: undefined } as JobRecord, tool]
+        .map((j) => JSON.stringify({ t: 'job', j }))
+        .join('\n') + '\n'
+    )
+    const user = (await h!.messages(s.id)).find((m) => m.id === a.replyTo)!
+    const onDisk: Message = {
+      ...a,
+      status: 'streaming',
+      items: images(a),
+      costJobs: undefined,
+      cost: undefined,
+      notices: undefined
+    }
+    await h!.chat.flush()
+    await h!.restart()
+    await writeFile(
+      messagesPath(h!.dataDir, s.id),
+      [user, onDisk].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
+    await h!.restart()
+    // The next step is rebuilt from the app's copy (resumable chats now off).
+    h!.settings.advanced = { ...h!.settings.advanced, resumableChats: false }
+    const sent = posts(h!).length
+    await h!.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.get(round0.id)?.state !== 'done') throw new Error('not yet')
+    })
+    const done = reply(await h!.idle(s.id))
+    expect(done.status).toBe('done')
+    expect(images(done).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(f.runs).toHaveLength(1)
+    expect(posts(h!).length).toBe(sent + 1)
+    const next = posts(h!).at(-1)!
+    expect(next.previous_response_id).toBeUndefined()
+    const input = next.input as Json[]
+    const shown = input.findIndex(
+      (i) => i.role === 'user' && JSON.stringify(i.content).includes('that you made')
+    )
+    const call = input.findIndex((i) => i.type === 'function_call')
+    expect(shown).toBeGreaterThanOrEqual(0)
+    expect(call).toBeGreaterThan(shown)
+    expect(JSON.stringify(input[shown])).toMatch(/input_image/)
+    expect(toolOutput(next)).toMatch(/Already done earlier in this reply/)
   })
 })

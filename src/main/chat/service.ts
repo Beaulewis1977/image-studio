@@ -1819,8 +1819,13 @@ export class ChatService {
         // image so far, the ones this reply made included.
         if (native) editParent = this.newestImage(rt, user.id, asstId)
       }
-      // The images already in the reply (what this step's built-in tool makes is new).
-      const had = new Set((rt.log.get(asstId)?.items ?? []).map((i) => i.key))
+      // The images already in the reply (what this step's built-in tool makes is
+      // new). A request picked up after a restart may have saved some of its
+      // images before the app closed: none count as earlier then (the rebuilt
+      // copy of the chat stops at your message, so none are shown twice).
+      const had = new Set(
+        round === 0 && resume ? [] : (rt.log.get(asstId)?.items ?? []).map((i) => i.key)
+      )
       // Every request (follow-ups after tools too) is held against the cap just before it's sent.
       if (!(round === 0 && resume)) {
         const { block, maxOutputTokens, held } = this.paid.claimChat(
@@ -2023,16 +2028,29 @@ export class ChatService {
     image: boolean,
     user: Message
   ): Promise<boolean> {
-    const need = gate({
+    let need = gate({
       estimate,
       spending: this.d.settings().spending,
       today: this.d.spend.today()
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return true
-    // The message was sent at a price that wasn't known: your OK for it
-    // covers its steps' unknown prices too (only a step over your limit asks).
-    if (need.reason === 'unknown-price' && user.estimate?.unknown) return true
+    // The message was sent at a price that wasn't known: your OK for it covers
+    // its steps' unknown prices too, but not a step whose known part alone is
+    // over your per-request limit (the gate names the unknown price first, so
+    // the known part is checked on its own).
+    if (need.reason === 'unknown-price' && user.estimate?.unknown) {
+      const known = gate({
+        estimate: { ...estimate, unknown: false },
+        spending: this.d.settings().spending,
+        today: this.d.spend.today()
+      })
+      if (!known || known.blocked) return true
+      need = {
+        ...known,
+        message: `${known.message} Part of the price isn’t known, so it may cost more.`
+      }
+    }
     const key = `next_step:${round}`
     this.addItem(sid, rt, asstId, {
       type: 'tool',
