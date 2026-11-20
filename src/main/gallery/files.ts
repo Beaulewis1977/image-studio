@@ -82,6 +82,8 @@ export interface FileOpsDeps {
   dataDir: string
   libraryDir: () => string
   db: Database
+  /** Paths the image records in the Trash use (a shared file keeps its name while one does). */
+  trashedPaths?: () => string[]
   now?: () => number
 }
 
@@ -131,6 +133,21 @@ export class FileOps {
       throw new FileOpError(
         'The file isn’t where it was saved, so it can’t be renamed. Use Locate… first.'
       )
+    const key = a.path.toLowerCase()
+    if ((this.d.trashedPaths?.() ?? []).some((p) => p.toLowerCase() === key)) {
+      db.assets.put({ ...a, name })
+      await db.assets.flush()
+      return {
+        asset: db.assets.get(id)!,
+        note: 'Renamed in the app. The file keeps its name: an image in the Trash uses it too.'
+      }
+    }
+    // Other images of the same file follow it to its new name.
+    const sharers = (to: string): Asset[] =>
+      db.assets
+        .list()
+        .filter((o) => o.id !== id && o.path.toLowerCase() === key)
+        .map((o) => ({ ...o, path: to }))
     const dir = dirname(a.path)
     const ext = extname(a.path)
     const base = safeSegment(name, 'image', 100)
@@ -141,7 +158,7 @@ export class FileOps {
     const same = join(dir, `${base}${ext}`)
     if (same === a.path || (await sameFile(a.path, same))) {
       if (same !== a.path) await rename(a.path, same)
-      db.assets.put({ ...a, name, path: same })
+      db.assets.putMany([{ ...a, name, path: same }, ...sharers(same)])
       await db.assets.flush()
       return { asset: db.assets.get(id)!, fileName: basename(same) }
     }
@@ -195,7 +212,7 @@ export class FileOps {
       }
       const done: Asset = { ...a, name, path: to }
       delete (done as Partial<Asset>).renaming
-      db.assets.put(done)
+      db.assets.putMany([done, ...sharers(to)])
       await db.assets.flush()
       log.info(`Renamed image ${a.id}`)
       return { asset: done, fileName }
@@ -257,6 +274,13 @@ export class FileOps {
         // The image has its new name: the record follows; the sidecar too, if it's still behind.
         path = r.to
         name = r.name ?? a.name
+        // Other images of the file follow it.
+        db.assets.putMany(
+          db.assets
+            .list()
+            .filter((o) => o.id !== a.id && o.path.toLowerCase() === r.from.toLowerCase())
+            .map((o) => ({ ...o, path: r.to }))
+        )
         if (r.sidecar && (await exists(r.sidecar.from)) && !(await exists(r.sidecar.to)))
           await moveNoOverwrite(r.sidecar.from, r.sidecar.to).catch(() => undefined)
       } else if (fromHere && !toHere) {

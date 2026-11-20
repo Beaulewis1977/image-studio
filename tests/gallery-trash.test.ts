@@ -5,6 +5,7 @@
 // earlier library folder going to that folder's Trash, and collections
 // (record only). Emptying still needs the confirmation token.
 
+import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -266,5 +267,65 @@ describe('review fixes: shared files and sidecars', () => {
     expect(preview.files).toBe(2)
     await trash.deleteForever(preview.token)
     expect(await readdir(join(library, '.trash'))).toEqual([])
+  })
+})
+
+describe('review fixes, round 2', () => {
+  const shaOf = (s: string): string => createHash('sha256').update(s).digest('hex')
+
+  it('a partial restore keeps the rest linked to the restored shared file (never to another file)', async () => {
+    const p = await img('a', 'fox.png')
+    db.assets.put({ id: 'b', path: p, name: 'b', format: 'png', createdAt: 1 })
+    const [item] = await trash.trashImages(['a', 'b'])
+    await writeFile(p, 'SOMEONE ELSE')
+    await trash.restore([item.id], ['a'])
+    const back = join(library, 'fox (2).png')
+    expect(db.assets.get('a')!.path).toBe(back)
+    await trash.restore([item.id])
+    expect(db.assets.get('b')!.path).toBe(back)
+    expect(await readFile(p, 'utf8')).toBe('SOMEONE ELSE')
+  })
+  it('an image and its sidecar come back under one name free for both', async () => {
+    const p = await img('a', 'fox.png')
+    await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio' }))
+    const [item] = await trash.trashImages(['a'])
+    await writeFile(join(library, 'fox.json'), 'NOT THE IMAGE’S')
+    await trash.restore([item.id])
+    expect(db.assets.get('a')!.path).toBe(join(library, 'fox (2).png'))
+    expect(await readFile(join(library, 'fox (2).json'), 'utf8')).toMatch(/Image Studio/)
+    expect(await readFile(join(library, 'fox.json'), 'utf8')).toBe('NOT THE IMAGE’S')
+    expect(await exists(p)).toBe(false)
+  })
+  it('a shared file trashed in two steps goes when its last record is deleted for good', async () => {
+    const p = await img('a', 'fox.png')
+    const sha = shaOf('bytes of a')
+    db.assets.put({ ...db.assets.get('a')!, sha256: sha })
+    db.assets.put({ id: 'b', path: p, name: 'b', format: 'png', sha256: sha, createdAt: 1 })
+    await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio' }))
+    const [first] = await trash.trashImages(['a'])
+    const [second] = await trash.trashImages(['b'])
+    expect([first.files, second.files]).toEqual([[], []])
+    // Deleting one: the other still uses it.
+    const one = await trash.prepareDelete([first.id])
+    expect(one.files).toBe(0)
+    await trash.deleteForever(one.token)
+    expect(await exists(p)).toBe(true)
+    const last = await trash.prepareDelete([second.id])
+    expect(last.files).toBe(2)
+    await trash.deleteForever(last.token)
+    expect(await exists(p)).toBe(false)
+    expect(await exists(join(library, 'fox.json'))).toBe(false)
+  })
+  it('…but a file whose bytes no longer match the image is never deleted', async () => {
+    const p = await img('a', 'fox.png')
+    db.assets.put({ ...db.assets.get('a')!, sha256: shaOf('bytes of a') })
+    db.assets.put({ id: 'b', path: p, name: 'b', format: 'png', createdAt: 1 })
+    await trash.trashImages(['a'])
+    await trash.trashImages(['b'])
+    await writeFile(p, 'CHANGED IN ANOTHER APP')
+    const all = await trash.prepareDelete('all')
+    expect(all.files).toBe(0)
+    await trash.deleteForever(all.token)
+    expect(await readFile(p, 'utf8')).toBe('CHANGED IN ANOTHER APP')
   })
 })

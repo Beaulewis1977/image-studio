@@ -22,7 +22,8 @@
 //   the next start. If the library's drive isn't connected then, the journal
 //   is kept and the Trash waits (nothing else in it changes) until it is.
 
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, rmdir, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type {
@@ -752,6 +753,7 @@ export class TrashService {
     const library = item.trashRoot ? dirname(item.trashRoot) : this.o.libraryDir()
     const root = item.trashRoot ?? join(library, TRASH_DIR)
     const moves: { from: string; to: string }[] = []
+    const withSidecar = new Set(files.filter((f) => f.sidecarFor).map((f) => f.sidecarFor!))
     const renamed: string[] = []
     const newPaths = new Map<string, string>()
     const taken = new Set<string>()
@@ -774,7 +776,13 @@ export class TrashService {
       )
       const name = uniqueName(basename(want, ext), ext, (n) => {
         const key = join(dir, n).toLowerCase()
-        return names.has(n.toLowerCase()) || taken.has(key)
+        if (names.has(n.toLowerCase()) || taken.has(key)) return true
+        // An image with a sidecar needs a name free for both (fox.png and fox.json).
+        if (!f.sidecarFor && withSidecar.has(f.from)) {
+          const sc = sidecarOf(n).toLowerCase()
+          return names.has(sc) || taken.has(join(dir, sc).toLowerCase())
+        }
+        return false
       })
       const target = join(dir, name)
       taken.add(target.toLowerCase())
@@ -809,7 +817,16 @@ export class TrashService {
       }
       this.store.update((d) => {
         d.items = d.items.filter((i) => i.id !== item.id)
-        if (rest) d.items.push(rest)
+        if (rest)
+          d.items.push({
+            ...rest,
+            entries: rest.entries.map((e) => {
+              if (e.kind !== 'image') return e
+              const a = e.record as Asset
+              const moved = newPaths.get(a.path)
+              return moved ? { ...e, record: { ...a, path: moved } } : e
+            })
+          })
       })
       await this.commit('restore')
     })
@@ -827,6 +844,10 @@ export class TrashService {
         files++
         bytes += f.bytes
       }
+    for (const o of await this.lastUsers(new Set(chosen.map((i) => i.id)))) {
+      files += o.sidecar ? 2 : 1
+      bytes += o.bytes
+    }
     const token = randomBytes(16).toString('hex')
     const expiresAt = this.now() + DELETE_TOKEN_MS
     // Older tokens that expired are forgotten.
@@ -897,6 +918,15 @@ export class TrashService {
         log.warn(`Couldn't delete Trash item ${item.id}: ${(err as Error).message}`)
       }
     }
+    // Shared files no item moved (another record used them when these were
+    // trashed) whose last records are now deleted: they go too.
+    for (const o of await this.lastUsers(done))
+      for (const p of [o.path, ...(o.sidecar ? [o.sidecar] : [])])
+        await assertRealInside(p, [o.library])
+          .then(() => unlink(p))
+          .catch((err: NodeJS.ErrnoException) => {
+            if (err?.code !== 'ENOENT') log.warn(`Couldn't delete a shared file: ${err?.message}`)
+          })
     this.store.update((d) => {
       d.items = d.items.filter((i) => !done.has(i.id))
     })
@@ -906,6 +936,51 @@ export class TrashService {
         .onDeleted(items.filter((i) => done.has(i.id)).flatMap((i) => i.entries))
         .catch((err: unknown) => log.warn(`After deleting: ${(err as Error).message}`))
     return { deleted: done.size, unavailable, failed }
+  }
+
+  /**
+   * Library files that only the image records of `ids` still use, and that
+   * none of those items moved (they were shared when trashed): deleting the
+   * items for good deletes them too. Only a regular file in that item's
+   * library whose bytes match the record (its sha256), never a link; one
+   * that can't be proven to be the image stays where it is.
+   */
+  private async lastUsers(
+    ids: ReadonlySet<string>
+  ): Promise<{ path: string; library: string; bytes: number; sidecar?: string }[]> {
+    const used = new Set(this.o.db.assets.list().map((a) => a.path.toLowerCase()))
+    for (const i of this.store.value.items) {
+      if (ids.has(i.id)) continue
+      for (const e of i.entries)
+        if (e.kind === 'image') used.add((e.record as Asset).path.toLowerCase())
+    }
+    const out = new Map<
+      string,
+      { path: string; library: string; bytes: number; sidecar?: string }
+    >()
+    for (const i of this.store.value.items) {
+      if (!ids.has(i.id)) continue
+      const library = i.trashRoot ? dirname(i.trashRoot) : this.o.libraryDir()
+      const held = new Set(i.files.map((f) => f.from.toLowerCase()))
+      for (const e of i.entries) {
+        if (e.kind !== 'image') continue
+        const a = e.record as Asset
+        const key = a.path.toLowerCase()
+        if (held.has(key) || used.has(key) || out.has(key) || !a.sha256) continue
+        if (!isInside(a.path, library)) continue
+        const st = await lstat(a.path).catch(() => null)
+        if (!st?.isFile() || st.isSymbolicLink()) continue
+        if ((await sha256Of(a.path)) !== a.sha256) continue
+        const sc = sidecarOf(a.path)
+        out.set(key, {
+          path: a.path,
+          library,
+          bytes: st.size,
+          ...((await isOurSidecar(sc)) ? { sidecar: sc } : {})
+        })
+      }
+    }
+    return [...out.values()]
   }
 
   /** Bytes the Trash's files take. */
@@ -922,4 +997,14 @@ export class TrashService {
 /** "Image “fox”", or "12 images". */
 function imagesLabel(list: readonly Pick<Asset, 'name'>[]): string {
   return list.length === 1 ? `Image “${list[0].name}”` : `${list.length} images`
+}
+
+async function sha256Of(path: string): Promise<string | null> {
+  try {
+    const h = createHash('sha256')
+    for await (const chunk of createReadStream(path)) h.update(chunk as Buffer)
+    return h.digest('hex')
+  } catch {
+    return null
+  }
 }

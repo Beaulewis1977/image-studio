@@ -288,7 +288,17 @@ async function main(): Promise<void> {
     uploads
   })
   const gallery = new GalleryService({ db })
-  const fileOps = new FileOps({ dataDir, libraryDir, db })
+  const fileOps = new FileOps({
+    dataDir,
+    libraryDir,
+    db,
+    // (The Trash is made below; this is only called when you rename.)
+    trashedPaths: () =>
+      trash
+        .list()
+        .flatMap((i) => i.entries.filter((e) => e.kind === 'image'))
+        .map((e) => (e.record as Asset).path)
+  })
   // Thumbnails: made by a hidden, sandboxed worker window, cached in thumbs\.
   const thumbWorker = new ThumbWorker(join(__dirname, '../preload'))
   const thumbs = new ThumbnailService({

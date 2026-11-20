@@ -372,3 +372,36 @@ describe('review fix: Locate… takes the picked file’s real type', () => {
     expect(r.asset).toMatchObject({ path: jpg, format: 'jpg', mime: 'image/jpeg' })
   })
 })
+
+describe('review fix: renaming a shared file', () => {
+  it('every image of the file follows it to its new name', async () => {
+    const a = await image('a1', 'fox.png')
+    db.assets.put({ ...a, id: 'a2', name: 'copy' })
+    await ops.rename('a1', 'owl')
+    expect(db.assets.get('a2')!.path).toBe(join(library, 'owl.png'))
+    expect(db.assets.get('a2')!.name).toBe('copy')
+  })
+  it('an image in the Trash uses it: only the name in the app changes', async () => {
+    const a = await image('a1', 'fox.png')
+    const trashed = new FileOps({
+      dataDir: data,
+      libraryDir: () => library,
+      db,
+      trashedPaths: () => [a.path]
+    })
+    const r = await trashed.rename('a1', 'owl')
+    expect(r.note).toMatch(/Trash uses it/)
+    expect(await ls(library)).toEqual(['fox.png'])
+    expect(db.assets.get('a1')).toMatchObject({ name: 'owl', path: a.path })
+  })
+  it('an interrupted rename put right at start moves the other images too', async () => {
+    const a = await image('a1', 'fox.png')
+    db.assets.put({ ...a, id: 'a2' })
+    const to = join(library, 'owl.png')
+    await link(a.path, to)
+    await realUnlink(a.path)
+    db.assets.put({ ...db.assets.get('a1')!, renaming: { from: a.path, to, name: 'owl' } })
+    await ops.recoverRenames()
+    expect([db.assets.get('a1')!.path, db.assets.get('a2')!.path]).toEqual([to, to])
+  })
+})
