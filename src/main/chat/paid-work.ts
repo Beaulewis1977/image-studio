@@ -76,14 +76,24 @@ export class PaidWork {
   }
 
   /**
-   * Hold what work that may have been charged most likely cost, for the day it
-   * was sent (when it closes, and again at every start): its estimate when
-   * that's less than its hold (a chat request's hold is the cap's worst case).
+   * Hold what work that may have been charged could have cost, for the day it
+   * was sent (when it closes, and again at every start): its whole hold, the
+   * cap's upper bound for it. The cap is a hard stop, and the charge isn't
+   * known, so the bound stays until the day is over.
    */
-  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'likelyUsd'>): void {
-    const hold = job.hold ?? 0
-    const usd = job.likelyUsd !== undefined ? Math.min(job.likelyUsd, hold) : hold
+  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold'>): void {
+    const usd = job.hold ?? 0
     if (usd > 0) this.d.spend.holdForDay(maybeKey(job.id), localDay(job.createdAt), usd)
+  }
+
+  /**
+   * The daily cap's settings as they are now. A request whose journal entry
+   * was written while they changed is checked again before it's sent (the
+   * check came before the write, which waits for the disk).
+   */
+  capStamp(): string {
+    const c = this.d.settings().spending.dailyCap
+    return `${c.enabled}:${c.usd}`
   }
 
   /**

@@ -1845,43 +1845,57 @@ export class ChatService {
       const had = new Set(
         round === 0 && resume ? [] : (rt.log.get(asstId)?.items ?? []).map((i) => i.key)
       )
-      // Every request (follow-ups after tools too) is held against the cap just before it's sent.
-      if (!(round === 0 && resume)) {
-        const { block, maxOutputTokens, held } = this.paid.claimChat(
-          asstId,
-          estimate,
-          this.capOn() ? this.roundBound(send, req) : null,
-          chatInfo?.chat?.maxOutputTokens
-        )
-        req = { ...req, maxOutputTokens }
-        roundHold = held ?? 0
-        if (block) {
-          if (round === 0) throw this.capError(block)
-          this.patch(sid, rt, asstId, (m) => ({
-            ...m,
-            notices: [
-              ...(m.notices ?? []),
-              `The chat model wasn’t asked to go on: ${block.message}`
-            ]
-          }))
-          break
+      // Every request (follow-ups after tools too) is held against the cap just
+      // before it's sent, then written down. If the cap's settings changed while
+      // it was being written down (nothing was sent yet), it's closed and
+      // checked again with the new ones.
+      let job!: JobRecord
+      if (round === 0 && resume) job = resume
+      else {
+        let capped = false
+        for (;;) {
+          const stamp = this.paid.capStamp()
+          const { block, maxOutputTokens, held } = this.paid.claimChat(
+            asstId,
+            estimate,
+            this.capOn() ? this.roundBound(send, req) : null,
+            chatInfo?.chat?.maxOutputTokens
+          )
+          req = { ...req, maxOutputTokens }
+          roundHold = held ?? 0
+          if (block) {
+            if (round === 0) throw this.capError(block)
+            this.patch(sid, rt, asstId, (m) => ({
+              ...m,
+              notices: [
+                ...(m.notices ?? []),
+                `The chat model wasn’t asked to go on: ${block.message}`
+              ]
+            }))
+            capped = true
+            break
+          }
+          job = await this.d.jobs.begin({
+            sessionId: sid,
+            messageId: asstId,
+            op: 'chat',
+            provider: provider.info.id,
+            model: send.chatModel.model,
+            chatMode: mode,
+            // The built-in tool's likely edit source, fixed now (recovery uses this one).
+            ...(editParent ? { editParent } : {}),
+            ...(roundHold > 0 ? { hold: roundHold } : {})
+          })
+          if (this.paid.capStamp() === stamp) break
+          // Nothing was sent: closed, and checked again (the built-in image tool
+          // goes if the cap is on now).
+          await this.d.jobs.end(job.id, 'cancelled')
+          this.d.spend.release(asstId)
+          if (capDrop())
+            estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
         }
+        if (capped) break
       }
-      const job =
-        round === 0 && resume
-          ? resume
-          : await this.d.jobs.begin({
-              sessionId: sid,
-              messageId: asstId,
-              op: 'chat',
-              provider: provider.info.id,
-              model: send.chatModel.model,
-              chatMode: mode,
-              // The built-in tool's likely edit source, fixed now (recovery uses this one).
-              ...(editParent ? { editParent } : {}),
-              ...(roundHold > 0 ? { hold: roundHold } : {}),
-              ...(roundHold > estimate.usd ? { likelyUsd: estimate.usd } : {})
-            })
       live.current = { jobId: job.id, hold: job.hold ?? roundHold }
       this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
       const ctx = this.chatContext(sid, rt, asstId, live, job.id, {
@@ -2239,22 +2253,32 @@ export class ChatService {
     const lineage = lineageFor(attachments, user.action)
     const opts = this.imageOptions(send, info, ri.inputs.length > 0)
     const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
-    const directCost = this.capOn()
-      ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
-      : est
-    const block = this.paid.claim(asstId, directCost)
-    if (block) throw this.capError(block)
-    this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
-    const job = await this.d.jobs.begin({
-      sessionId: sid,
-      messageId: asstId,
-      op: 'image',
-      provider: provider.info.id,
-      model: send.imageModel.model,
-      prompt: user.text,
-      ...(lineage ? { lineage } : {}),
-      ...(directCost.usd > 0 ? { hold: directCost.usd } : {})
-    })
+    let directCost: Cost
+    let job: JobRecord
+    // Held against the cap, then written down; checked again if the cap's
+    // settings changed while it was written down (nothing was sent yet).
+    for (;;) {
+      const stamp = this.paid.capStamp()
+      directCost = this.capOn()
+        ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
+        : est
+      const block = this.paid.claim(asstId, directCost)
+      if (block) throw this.capError(block)
+      this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
+      job = await this.d.jobs.begin({
+        sessionId: sid,
+        messageId: asstId,
+        op: 'image',
+        provider: provider.info.id,
+        model: send.imageModel.model,
+        prompt: user.text,
+        ...(lineage ? { lineage } : {}),
+        ...(directCost.usd > 0 ? { hold: directCost.usd } : {})
+      })
+      if (this.paid.capStamp() === stamp) break
+      await this.d.jobs.end(job.id, 'cancelled')
+      this.d.spend.release(asstId)
+    }
     live.current = { jobId: job.id, hold: directCost.usd }
     this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
     for (let i = 0; i < opts.count; i++)

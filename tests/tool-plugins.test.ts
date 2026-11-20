@@ -839,7 +839,7 @@ describe('independent review (PR #6)', () => {
     expect(f.runs).toHaveLength(2)
   })
 
-  it('Stop with the daily cap on: what keeps counting for the day is the request’s estimate, not the cap’s worst case', async () => {
+  it('Stop with the daily cap on: the request’s upper bound keeps counting for the day (its charge isn’t known)', async () => {
     h = await chatHarness('tools-stop-hold', {
       spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 5 } }
     } as Partial<AppSettings>)
@@ -856,14 +856,15 @@ describe('independent review (PR #6)', () => {
     await h.chat.send(s.id, h.draft('Hello there', { imageModel: FAKECO_IMAGE }))
     await begun
     const job = h.jobs.forMessage(reply(await h.messages(s.id)).id)[0]
-    expect(job.likelyUsd).toBeDefined()
-    expect(job.hold!).toBeGreaterThan(job.likelyUsd! * 10)
+    expect(job.hold!).toBeGreaterThan(0)
     await h.chat.stop(s.id)
     await h.idle(s.id)
-    expect(h.spend.today().reserved).toBeCloseTo(job.likelyUsd!, 9)
+    expect(h.jobs.get(job.id)).toMatchObject({ state: 'cancelled', maybeCharged: true })
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+    // The same after a restart (from the journal), never more.
     await h.restart()
     await h.chat.recover()
-    expect(h.spend.today().reserved).toBeCloseTo(job.likelyUsd!, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
   it('a plain tool call that reported an id: after a restart it’s closed (never left running or resumed)', async () => {
@@ -896,10 +897,14 @@ describe('independent review (PR #6)', () => {
     const ops = h.registry.get('fakeco')!.image!
     const run = ops.run.bind(ops)
     let sid = ''
+    type Rt = { live?: unknown; log: { close(): Promise<void> } }
+    const rts = (h.chat as unknown as { rts: Map<string, Rt> }).rts
+    let gone: Rt | undefined
     vi.spyOn(ops, 'run').mockImplementation(async (req, ctx) => {
       const out = await run(req, ctx)
       // The provider returned; the chat's runtime leaves the session map.
-      ;(h!.chat as unknown as { rts: Map<string, unknown> }).rts.delete(sid)
+      gone = rts.get(sid)
+      rts.delete(sid)
       return out
     })
     const s = h.chat.createSession()
@@ -920,5 +925,72 @@ describe('independent review (PR #6)', () => {
       const j = h!.jobs.forMessage(msgId).find((x) => x.op === 'image')
       if (j?.state !== 'done') throw new Error('not yet')
     })
+    // Let the reply's own runtime finish, then close its log (as closing the
+    // chat would), so the test's folder can be removed.
+    await vi.waitFor(() => {
+      if (gone?.live) throw new Error('not yet')
+    })
+    await gone?.log.close()
+  })
+})
+
+describe('final review (PR #6): the cap changed while a request was written down', () => {
+  /** Turn the daily cap on (at `usd`) while the first journal entry of this kind is being written. */
+  function capOnDuringWrite(op: JobRecord['op'], usd: number): void {
+    const begin = h!.jobs.begin.bind(h!.jobs)
+    let done = false
+    vi.spyOn(h!.jobs, 'begin').mockImplementation(async (j) => {
+      const rec = await begin(j)
+      if (!done && j.op === op) {
+        done = true
+        h!.settings.spending = { ...h!.settings.spending, dailyCap: { enabled: true, usd } }
+      }
+      return rec
+    })
+  }
+
+  it('a chat request: closed unsent, checked again, and sent without the built-in image tool, by its bound', async () => {
+    h = await chatHarness('final-chat-write')
+    capOnDuringWrite('chat', 5)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a cat'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const jobs = h.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
+    expect(jobs[0].state).toBe('cancelled')
+    expect(jobs[0].maybeCharged).toBeUndefined()
+    expect(posts(h)).toHaveLength(1)
+    expect(toolTypes(posts(h)[0])).not.toContain('image_generation')
+    expect(posts(h)[0].max_output_tokens).toBeDefined()
+    expect(a.notices?.some((n) => /daily cap was turned on/.test(n))).toBe(true)
+    expect(h.spend.today().reserved).toBe(0)
+  })
+
+  it('Direct mode: closed unsent and checked again: a cap it doesn’t fit stops it', async () => {
+    h = await chatHarness('final-direct-write')
+    capOnDuringWrite('image', 0.001)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('A red bicycle', { mode: 'direct' }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.error?.kind).toBe('spend_limit')
+    const jobs = h.jobs.forMessage(a.id)
+    expect(jobs.map((j) => j.state)).toEqual(['cancelled'])
+    expect(h.fake.responses.bodies.some((b) => b.path.startsWith('/v1/images'))).toBe(false)
+  })
+
+  it('a tool call: closed unrun and checked again: a cap it doesn’t fit stops it', async () => {
+    const f = await start('final-tool-write', { usd: 0.4 })
+    capOnDuringWrite('tool', 0.1)
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const a = reply(await h!.idle(s.id))
+    expect(tools(a)[0]).toMatchObject({
+      status: 'refused',
+      confirm: expect.objectContaining({ reason: 'daily-cap' })
+    })
+    expect(f.runs).toHaveLength(0)
+    const tj = h!.jobs.forMessage(a.id).filter((j) => j.op === 'tool')
+    expect(tj.map((j) => j.state)).toEqual(['cancelled'])
   })
 })

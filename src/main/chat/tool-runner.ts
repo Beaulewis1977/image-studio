@@ -10,7 +10,8 @@
 //      daily cap is a hard stop, never asked about);
 //   4. the daily cap is checked again right before it runs (an OK given
 //      earlier never gets past it), against its upper bound when the cap is on;
-//   5. its journal entry is written (synced) before it runs;
+//   5. its journal entry is written (synced) before it runs; if the cap's
+//      settings changed meanwhile, it's closed unrun and step 4 runs again;
 //   6. it runs; its cost is counted once by its journal id, the reply saved,
 //      and only then its journal entry closed (paid-work.ts). What was held
 //      for it stays held while it may still be running, and goes after.
@@ -210,35 +211,46 @@ export class ToolRunner {
       }))
     } else h.addItem(sid, rt, asstId, tool)
     const reserveKey = `${asstId}:${call.id}`
-    // 4. The daily cap, right before it runs (an OK given earlier never gets
-    // past it), against its upper bound when the cap is on.
-    const toolCost = h.capOn() && priced.bound ? priced.bound : estimate
-    const capNow = h.paid.claim(reserveKey, toolCost)
-    if (capNow) {
-      h.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'refused',
-        confirm: capNow,
-        note: capNow.message
-      }))
-      return { item: answer(CAPPED), cost: ZERO_COST }
-    }
+    let toolCost = estimate
     let toolJob: string | undefined
     try {
-      // 5. Written down (synced) before it runs.
       const spec = plugin.journal(args, ctx)
-      const job = await h.jobs.begin({
-        sessionId: sid,
-        messageId: asstId,
-        key: call.id,
-        op: spec.op,
-        provider: spec.provider,
-        model: spec.model,
-        ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
-        ...(spec.lineage ? { lineage: spec.lineage } : {}),
-        ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
-      })
-      toolJob = job.id
+      let job: JobRecord
+      for (;;) {
+        // 4. The daily cap, right before it runs (an OK given earlier never
+        // gets past it), against its upper bound when the cap is on.
+        const stamp = h.paid.capStamp()
+        toolCost = h.capOn() && priced.bound ? priced.bound : estimate
+        const capNow = h.paid.claim(reserveKey, toolCost)
+        if (capNow) {
+          h.patchItem(sid, rt, asstId, call.id, (i) => ({
+            ...(i as ReplyTool),
+            status: 'refused',
+            confirm: capNow,
+            note: capNow.message
+          }))
+          return { item: answer(CAPPED), cost: ZERO_COST }
+        }
+        // 5. Written down (synced) before it runs.
+        job = await h.jobs.begin({
+          sessionId: sid,
+          messageId: asstId,
+          key: call.id,
+          op: spec.op,
+          provider: spec.provider,
+          model: spec.model,
+          ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
+          ...(spec.lineage ? { lineage: spec.lineage } : {}),
+          ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
+        })
+        toolJob = job.id
+        // The cap's settings changed while it was written down (nothing ran
+        // yet): closed, and checked again with the new ones.
+        if (h.paid.capStamp() === stamp) break
+        await h.jobs.end(job.id, 'cancelled')
+        toolJob = undefined
+        h.spend.release(reserveKey)
+      }
       const runCtx: RunCtx = {
         ...ctx,
         onJob: (handle: JobHandle) => h.jobs.attach(job.id, handle),
