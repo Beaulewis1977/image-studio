@@ -170,6 +170,10 @@ describe('projects', () => {
       await moveTo(/Picture book/)
       await expect.poll(() => tray('A red fox at night').count()).toBe(1)
       expect(await tray('A red fox').count()).toBe(0)
+      // And back: Brand kit's image again, Picture book's gone.
+      await moveTo(/Brand kit/)
+      await expect.poll(() => tray('A red fox').count()).toBe(1)
+      expect(await tray('A red fox at night').count()).toBe(0)
     } finally {
       await closePage(page)
     }

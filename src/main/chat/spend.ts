@@ -80,6 +80,8 @@ export class SpendLedger {
   private inflight = new Map<string, Promise<boolean>>()
   /** Spend from outside the app (OpenAI's Costs API) for credits (Phase 5). */
   outside: OutsideSpend | null = null
+  /** Of the last outside number: what may be from before the period (the renewal's UTC day). */
+  outsideUncertain: (() => number) | null = null
 
   constructor(
     readonly path: string,
@@ -191,7 +193,9 @@ export class SpendLedger {
    * uses OpenAI's own (org-wide) number when there is one, since the credit
    * is shared by all your apps; otherwise the app's own record.
    */
-  credit(provider: string): (CreditState & { source: 'app' | 'outside' }) | null {
+  credit(
+    provider: string
+  ): (CreditState & { source: 'app' | 'outside'; uncertainUsd?: number }) | null {
     const s = this.spending?.()
     if (!s) return null
     const c = providerSpending(s, provider).credit
@@ -211,7 +215,12 @@ export class SpendLedger {
       return this.spentIn({ start: from, end: now + 1 }, provider, kinds)
     }
     const state = creditState(c, now, this.timeZone(), spentSince)
-    return { ...state, source: fromOutside ? 'outside' : 'app' }
+    const uncertain = fromOutside ? (this.outsideUncertain?.() ?? 0) : 0
+    return {
+      ...state,
+      source: fromOutside ? 'outside' : 'app',
+      ...(uncertain > 0 ? { uncertainUsd: uncertain } : {})
+    }
   }
 
   /** The budgets that are on, now: overall (calendar month), then each provider's. */

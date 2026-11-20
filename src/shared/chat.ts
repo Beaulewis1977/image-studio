@@ -288,7 +288,15 @@ export function layerOptions(
     if (!layer) continue
     const { image, ...rest } = layer as SendOptionsPatch & { tools?: unknown }
     delete (rest as { tools?: unknown }).tools
-    out = { ...out, ...rest, image: { ...out.image, ...(image ?? {}) } }
+    out = {
+      ...out,
+      ...rest,
+      image: {
+        ...out.image,
+        ...(image ?? {}),
+        extras: { ...out.image.extras, ...(image?.extras ?? {}) }
+      }
+    }
   }
   return out
 }
@@ -348,6 +356,10 @@ export function mergeOverrides(
   patch: SendOptionsPatch
 ): SendOptionsPatch {
   const out: SendOptionsPatch = { ...(cur ?? {}), ...patch }
-  if (cur?.image || patch.image) out.image = { ...(cur?.image ?? {}), ...(patch.image ?? {}) }
+  if (cur?.image || patch.image) {
+    out.image = { ...(cur?.image ?? {}), ...(patch.image ?? {}) }
+    if (cur?.image?.extras || patch.image?.extras)
+      out.image.extras = { ...(cur?.image?.extras ?? {}), ...(patch.image?.extras ?? {}) }
+  }
   return out
 }

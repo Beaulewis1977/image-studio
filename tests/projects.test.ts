@@ -7,7 +7,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { layerOptions, sendOptionsFrom } from '../src/shared/chat'
+import { layerOptions, mergeOverrides, sendOptionsFrom } from '../src/shared/chat'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { checkProjectPatch } from '../src/main/chat/validate'
 import { TrashService } from '../src/main/services/trash'
@@ -51,6 +51,17 @@ describe('option layers', () => {
       ...base.image,
       quality: 'low'
     })
+  })
+  it('extras merge key by key (a chat changing one extra keeps the project’s and global ones)', () => {
+    const out = layerOptions(
+      base,
+      { image: { extras: { compression: 50 } } },
+      mergeOverrides({ image: { extras: { moderation: 'low' } } }, { image: { size: '1024x1024' } })
+    )
+    expect(out.image.extras).toEqual({ ...base.image.extras, compression: 50, moderation: 'low' })
+    expect(
+      mergeOverrides({ image: { extras: { a: 1 } } }, { image: { extras: { b: 2 } } }).image?.extras
+    ).toEqual({ a: 1, b: 2 })
   })
   it('a project patch is checked (unknown fields, bad colors and too many images refused)', () => {
     expect(() => checkProjectPatch({ name: 'x', path: 'C:\\' })).toThrow()

@@ -168,7 +168,8 @@ export interface BillingSummary {
     provider: string
     label: string
     credit: CreditSettings
-    state: CreditState & { source: 'app' | 'outside' }
+    /** uncertainUsd: other apps' spend on the renewal's UTC day, counted in, that may be from before it. */
+    state: CreditState & { source: 'app' | 'outside'; uncertainUsd?: number }
   }[]
   budgets: BudgetLine[]
   warnAt: number[]

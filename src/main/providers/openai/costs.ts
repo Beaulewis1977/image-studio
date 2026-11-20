@@ -113,6 +113,7 @@ export class CostsService {
   async load(): Promise<void> {
     await this.store.load()
     this.o.ledger.outside = (provider, from) => this.spentSince(provider, from)
+    this.o.ledger.outsideUncertain = () => this.uncertain
   }
 
   /** Read at start, then once an hour, while a credit or a budget is on (and an Admin key is saved). */
@@ -186,6 +187,12 @@ export class CostsService {
     })
   }
 
+  /**
+   * Of the last credit worked out from OpenAI's numbers: other apps' spend on
+   * the renewal's UTC day, which may be from before the renewal (counted in).
+   */
+  uncertain = 0
+
   /** What OpenAI reported for one UTC day (today's, for "Match my balance"). */
   reportedForDay(t: number): number | undefined {
     const org = this.store.value.org
@@ -227,12 +234,12 @@ export class CostsService {
    *    day and the one before), the whole org total (this app's own spend
    *    may be in it too: counted twice until it's a day old, the safe side);
    *    for older days, the org total less this app's own spend that day;
-   *  - the UTC day `from` falls in: after a balance you matched, less what
-   *    other apps had already been reported for that day; after a renewal
-   *    (local midnight is mid-UTC-day), shared out by time (an estimate:
-   *    OpenAI reports whole UTC days; Match my balance makes it exact).
+   *  - the UTC day `from` falls in: after a balance you matched, only what
+   *    was reported since; after a renewal (local midnight is mid-UTC-day),
+   *    all of it, with that amount kept in `uncertain` for the Billing page.
    */
   private othersSince(from: number, matchedDayUsd: number | undefined): number {
+    this.uncertain = 0
     const v = this.store.value
     const org = v.org!
     const projectId = providerSpending(this.o.spending(), 'openai').costsProjectId
@@ -252,12 +259,22 @@ export class CostsService {
         others = Math.max(0, b.usd - mine)
       } else if (b.start >= recent) others = b.usd
       else others = Math.max(0, b.usd - ownDay(b.start))
-      if (b.start === day0) {
-        if (matchedDayUsd !== undefined) {
-          // What other apps had been reported that day when you matched the balance.
-          const ownBefore = this.o.ledger.spentIn({ start: day0, end: from }, 'openai')
-          others = Math.max(0, others - Math.max(0, matchedDayUsd - ownBefore))
-        } else if (from > day0) others *= (day0 + DAY - from) / DAY
+      if (b.start === day0 && matchedDayUsd !== undefined) {
+        // The day you matched your balance: everything OpenAI had reported
+        // for it then is in the balance. Only what was reported since is new;
+        // this app's own part of that comes off once the day is settled (while
+        // it's recent it may not be reported yet: counted twice, the safe side).
+        const fresh = Math.max(0, b.usd - matchedDayUsd)
+        others =
+          b.start >= recent
+            ? fresh
+            : Math.max(0, fresh - this.o.ledger.spentIn({ start: from, end: day0 + DAY }, 'openai'))
+      } else if (b.start === day0 && from > day0) {
+        // The renewal's UTC day: OpenAI's day buckets can't say whether other
+        // apps spent before or after the renewal. All of it counts against the
+        // new credit (the safe side), and the Billing page says how much of
+        // that may be from before (uncertain); Match my balance makes it exact.
+        this.uncertain = others
       }
       sum += others
     }

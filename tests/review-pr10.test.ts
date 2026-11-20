@@ -395,7 +395,25 @@ describe('the credit with OpenAI’s numbers (3, 4)', () => {
     expect(ledger.credit('openai')!.remaining).toBe(95)
   })
 
-  it('4. the renewal’s UTC day: the app’s own 11 p.m. charge stays in the old period; other apps’ spend after the renewal counts (by time)', async () => {
+  it('4b. Match my balance: what was spent before it (this app’s and others’) never comes off again', async () => {
+    const { ledger, costs } = await setup()
+    await ledger.add(cost(10), { openai: 10 }, 's', 'm', 'j1', now - 2 * H)
+    fake.costs.push({ day: Math.floor(now / 1000), usd: 15 }) // the app's $10 and another app's $5
+    await costs.refresh()
+    spending.providers.openai.credit.balance = {
+      usd: 100,
+      at: now,
+      openaiDayUsd: costs.reportedForDay(now)
+    }
+    expect(ledger.credit('openai')).toMatchObject({ remaining: 100, fromBalance: true })
+    // Later, another app spends $3 more that day.
+    fake.costs[0].usd = 18
+    now += H
+    await costs.refresh()
+    expect(ledger.credit('openai')!.remaining).toBe(97)
+  })
+
+  it('4. the renewal’s UTC day: the app’s own 11 p.m. charge stays in the old period; other apps’ spend that day counts (uncertain)', async () => {
     const renewal = startOfDay(2026, 11, 15, CHI) // 06:00 UTC
     expect(creditPeriod(now, 15, CHI).start).toBe(renewal)
     // The app's $8 at 23:00 Chicago on Nov 14 (05:00 UTC Nov 15), and $50 from
@@ -404,8 +422,12 @@ describe('the credit with OpenAI’s numbers (3, 4)', () => {
     const { ledger, costs } = await setup()
     await ledger.add(cost(8), { openai: 8 }, 's', 'm', 'old', renewal - H)
     await costs.refresh()
-    // Other apps' $50 of that day, 3/4 of it after the renewal: $37.50 (an
-    // estimate: OpenAI reports whole UTC days; Match my balance makes it exact).
-    expect(ledger.credit('openai')).toMatchObject({ remaining: 62.5, source: 'outside' })
+    // Other apps' $50 that day: the buckets can't say if it was before or after
+    // the renewal, so all of it counts (the safe side) and is shown as uncertain.
+    expect(ledger.credit('openai')).toMatchObject({
+      remaining: 50,
+      source: 'outside',
+      uncertainUsd: 50
+    })
   })
 })

@@ -195,6 +195,8 @@ export function Composer({
     projectId ? s.projects.find((p) => p.id === projectId)?.references : undefined
   )
   const [sentCount, setSentCount] = useState(0)
+  /** The options as they were before a preset's options were put over them (this message only). */
+  const presetBase = useRef<SendOptions | null>(null)
   /** The style preset picked for this message (its text goes with it; cleared after Send). */
   const [preset, setPreset] = useState<StylePreset | null>(null)
   useEffect(() => {
@@ -205,6 +207,9 @@ export function Composer({
       setItems((cur) => cur.filter((x) => !x.fromProject || keep.has(x.assetId)))
     const always = (projectRefs ?? []).filter((r) => r.use === 'always')
     const key = `${draftKey}|${projectId ?? ''}`
+    // Another project's prefill for this draft is over (moving back brings its images again).
+    for (const k of [...prefilled])
+      if (k.startsWith(`${draftKey}|`) && k !== key) prefilled.delete(k)
     if (!always.length || prefilled.has(key)) return
     prefilled.add(key)
     let live = true
@@ -236,14 +241,13 @@ export function Composer({
       if (live) {
         setOpts(o)
         setPreset(null)
+        presetBase.current = null
       }
     })
     return () => {
       live = false
     }
   }, [sessionId, projectId, projectDefaults])
-  /** The options as they were before a preset's options were put over them (this message only). */
-  const presetBase = useRef<SendOptions | null>(null)
   const dropPreset = (): void => {
     setPreset(null)
     const base = presetBase.current
@@ -302,11 +306,19 @@ export function Composer({
     const saved: SendOptionsPatch = { ...patch }
     if (patch.image) {
       const before = opts.image as unknown as Record<string, unknown>
-      const changed = Object.fromEntries(
+      const changed: Record<string, unknown> = Object.fromEntries(
         Object.entries(patch.image).filter(
-          ([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])
+          ([k, v]) => k !== 'extras' && JSON.stringify(v) !== JSON.stringify(before[k])
         )
       )
+      // Extras one by one too: a preset's other extras never get saved.
+      const was = (before.extras ?? {}) as Record<string, unknown>
+      const extras = Object.fromEntries(
+        Object.entries(patch.image.extras ?? {}).filter(
+          ([k, v]) => JSON.stringify(v) !== JSON.stringify(was[k])
+        )
+      )
+      if (Object.keys(extras).length) changed.extras = extras
       if (Object.keys(changed).length) saved.image = changed
       else delete saved.image
     }

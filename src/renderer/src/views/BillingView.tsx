@@ -271,6 +271,13 @@ export function BillingView() {
                     ? ' Past the credit, requests are billed to your card (paid credits or auto-recharge).'
                     : ' When the credit is used up, OpenAI refuses requests until it renews.'}
                 </p>
+                {openai.state.uncertainUsd ? (
+                  <p className="mt-1 text-2xs text-warning" data-credit-uncertain>
+                    Includes {usd(openai.state.uncertainUsd)} other apps spent on the renewal’s UTC
+                    day: OpenAI reports whole UTC days, so some of it may be from before the
+                    renewal. Match my balance makes it exact.
+                  </p>
+                ) : null}
                 {costs?.error && (
                   <p className="mt-1 text-2xs text-warning">
                     Couldn’t read OpenAI’s costs: {costs.error.message}
