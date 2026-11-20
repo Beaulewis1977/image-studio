@@ -12,6 +12,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { Check, CloudOff, ImageOff, Play, Star } from 'lucide-react'
 import { formatRelative, formatUsd } from '@shared/format'
 import { ORIGIN_LABEL, type GalleryCard, type GallerySettings } from '@shared/gallery'
+import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import {
   cellId,
@@ -19,6 +20,7 @@ import {
   columnsFor,
   extendSelect,
   moveFocus,
+  releaseWhenIdle,
   thumbSrc,
   tileLabel,
   toggleSelect,
@@ -66,6 +68,13 @@ export function Grid(props: GridProps) {
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
+  }, [])
+
+  // Let go of thumbnails scrolled past (see releaseWhenIdle).
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    return releaseWhenIdle(el, () => api.releaseImageMemory?.())
   }, [])
 
   const list = view === 'list'
@@ -262,6 +271,12 @@ function Pill({ children, title }: { children: React.ReactNode; title?: string }
   )
 }
 
+/** A ref that takes the picture off an <img> when it's unmounted (see Thumb). */
+function dropSrcOnUnmount(el: HTMLImageElement | null): (() => void) | undefined {
+  if (!el) return undefined
+  return () => el.removeAttribute('src')
+}
+
 function Thumb({ card, px, fit }: { card: GalleryCard; px: number; fit: boolean }) {
   const [failed, setFailed] = useState(false)
   if (card.file !== 'ok' || failed)
@@ -281,12 +296,16 @@ function Thumb({ card, px, fit }: { card: GalleryCard; px: number; fit: boolean 
         </span>
       </div>
     )
+  // No loading="lazy" (the grid only mounts the rows on screen), and the src is
+  // taken off when the tile goes away: Chromium keeps an <img> removed while its
+  // load is pending alive, with its whole tile, so scrolling past 5,000 images
+  // kept ~74,000 detached nodes (and their pictures) until the window closed.
   return (
     <img
+      ref={dropSrcOnUnmount}
       src={thumbSrc(card, px)}
       alt=""
       draggable={false}
-      loading="lazy"
       decoding="async"
       onError={() => setFailed(true)}
       className={cn('size-full', fit ? 'object-contain' : 'object-cover')}

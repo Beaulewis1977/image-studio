@@ -2,7 +2,7 @@
 // (src/shared/api.ts), as window.studio. The page gets no Node, no Electron,
 // and no keys.
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { StudioApi } from '@shared/api'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
@@ -25,6 +25,7 @@ const api: StudioApi = {
   getSettings: () => invoke('settings:get'),
   updateSettings: (patch) => invoke('settings:update', patch),
   setTheme: (pref, resolved) => invoke('theme:set', pref, resolved),
+  releaseImageMemory: () => webFrame.clearCache(),
 
   keyStatus: () => invoke('keys:status'),
   setKey: (kind, key) => invoke('keys:set', kind, key),

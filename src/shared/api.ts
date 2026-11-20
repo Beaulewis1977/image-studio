@@ -115,6 +115,11 @@ export interface StudioApi {
   /** Merge and save; resolves to what was saved. Rejects (nothing saved) when invalid. */
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
   setTheme(pref: ThemePref, resolved: 'light' | 'dark'): Promise<void>
+  /**
+   * Let go of decoded pictures the window no longer shows (Chromium keeps every
+   * thumbnail it has drawn until the window closes). Synchronous, cheap.
+   */
+  releaseImageMemory(): void
 
   keyStatus(): Promise<KeyStatus>
   /** Encrypt and save a key (replaces the one saved). Rejects when Windows can't encrypt it. */

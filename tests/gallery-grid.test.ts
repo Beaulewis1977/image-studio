@@ -2,7 +2,7 @@
 // focus, selecting with clicks, Space and Shift, keeping only what's still
 // shown, and the date filter's ranges.
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   clickSelect,
   columnsFor,
@@ -11,6 +11,7 @@ import {
   keepVisible,
   moveFocus,
   rangeIds,
+  releaseWhenIdle,
   toggleSelect,
   type Selection
 } from '../src/renderer/src/lib/gallery-grid'
@@ -88,5 +89,49 @@ describe('date filter', () => {
     expect(dateRange('7d', now).from).toBe(new Date(2026, 10, 13).getTime())
     expect(dateRange('year', now).from).toBe(new Date(2026, 0, 1).getTime())
     expect(dateRange('any', now)).toEqual({})
+  })
+})
+
+describe('letting go of thumbnails scrolled past', () => {
+  type El = EventTarget & { scrollTop: number }
+  const el = (): El => {
+    const t = new EventTarget() as unknown as El
+    t.scrollTop = 0
+    return t
+  }
+  const scroll = (e: El, to: number): void => {
+    e.scrollTop = to
+    e.dispatchEvent(new Event('scroll'))
+  }
+
+  it('once scrolling stops after a long scroll, and when the grid goes away', () => {
+    vi.useFakeTimers()
+    try {
+      const e = el()
+      const release = vi.fn()
+      const stop = releaseWhenIdle(e, release, { idleMs: 100, minPx: 1000 })
+      scroll(e, 500)
+      vi.advanceTimersByTime(150)
+      expect(release).not.toHaveBeenCalled() // only 500 px
+      scroll(e, 900)
+      vi.advanceTimersByTime(50)
+      scroll(e, 3000)
+      vi.advanceTimersByTime(99)
+      expect(release).not.toHaveBeenCalled() // still scrolling
+      vi.advanceTimersByTime(1)
+      expect(release).toHaveBeenCalledTimes(1)
+      // Down and back up to where it was: still a long scroll.
+      scroll(e, 6000)
+      scroll(e, 3000)
+      vi.advanceTimersByTime(100)
+      expect(release).toHaveBeenCalledTimes(2)
+      stop()
+      expect(release).toHaveBeenCalledTimes(3)
+      scroll(e, 9000)
+      vi.advanceTimersByTime(500)
+      expect(release).toHaveBeenCalledTimes(3) // no listener after cleanup
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

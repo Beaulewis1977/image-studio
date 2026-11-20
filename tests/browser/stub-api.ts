@@ -512,6 +512,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   )
   const api: StudioApi = {
+    releaseImageMemory: () => undefined,
     ...galleryApi,
     getInfo: async () => ({
       version: '0.1.0',
