@@ -13,9 +13,11 @@ import {
   Info,
   Loader2,
   Pencil,
-  RefreshCw
+  RefreshCw,
+  Sparkles,
+  Wrench
 } from 'lucide-react'
-import type { Message, ReplyImage, ReplyItem, ReplyTool } from '@shared/chat'
+import type { Message, ReplyImage, ReplyItem, ReplyTool, ToolIcon } from '@shared/chat'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
@@ -31,10 +33,33 @@ const run = (p: Promise<unknown>): void => {
   p.catch((e: unknown) => toast.error('Didn’t work', { description: errorMessage(e) }))
 }
 
+// Cards save their label and icon (from the tool registry). Older saved
+// cards have neither: these keep them reading as before.
 const TOOL_LABEL: Record<string, string> = {
   create_image: 'Create image',
   edit_image: 'Edit image',
   create_video: 'Create video'
+}
+const OLD_ICON: Record<string, ToolIcon> = {
+  create_image: 'image-plus',
+  edit_image: 'pencil',
+  create_video: 'clapperboard'
+}
+/** A card's icon: its own, the old image tools' one, or the generic one for any other tool. */
+function ToolCardIcon({ item }: { item: ReplyTool }) {
+  const c = 'size-4 text-muted-foreground'
+  switch (item.icon ?? OLD_ICON[item.name] ?? 'wrench') {
+    case 'image-plus':
+      return <ImagePlus className={c} />
+    case 'pencil':
+      return <Pencil className={c} />
+    case 'clapperboard':
+      return <Clapperboard className={c} />
+    case 'sparkles':
+      return <Sparkles className={c} />
+    default:
+      return <Wrench className={c} />
+  }
 }
 
 function ToolCard({
@@ -47,8 +72,8 @@ function ToolCard({
   messageId: string
 }) {
   const catalog = useCatalog()
-  const Icon =
-    item.name === 'create_video' ? Clapperboard : item.name === 'edit_image' ? Pencil : ImagePlus
+  // Approval (the tool's setting) reads "Allow"; the spending gate's OK reads "Send".
+  const approval = item.confirm?.reason === 'approval'
   return (
     <div
       className={cn(
@@ -62,8 +87,8 @@ function ToolCard({
       data-tool-card={item.status}
     >
       <div className="flex items-center gap-2">
-        <Icon className="size-4 text-muted-foreground" />
-        <span className="font-medium">{TOOL_LABEL[item.name] ?? item.name}</span>
+        <ToolCardIcon item={item} />
+        <span className="font-medium">{item.label ?? TOOL_LABEL[item.name] ?? item.name}</span>
         {item.model && (
           <span className="text-2xs text-muted-foreground">
             with {modelLabel(catalog, item.model)}
@@ -78,6 +103,7 @@ function ToolCard({
                 : 'Working…'}
             </span>
           )}
+          {item.status === 'waiting' && 'Waiting for your OK'}
           {item.status === 'done' && 'Done'}
           {item.status === 'refused' && 'Not done'}
           {item.status === 'cancelled' && 'Stopped'}
@@ -92,6 +118,11 @@ function ToolCard({
           {item.prompt}
         </div>
       )}
+      {!item.prompt && item.summary && (
+        <div className="mt-1 line-clamp-3 text-2xs text-muted-foreground selectable">
+          {item.summary}
+        </div>
+      )}
       {item.note && <div className="mt-1 text-2xs text-warning">{item.note}</div>}
       {item.error && (
         <div className="mt-1 text-2xs text-destructive">
@@ -99,7 +130,10 @@ function ToolCard({
         </div>
       )}
       {item.status === 'waiting' && item.confirm && (
-        <div className="mt-2 flex items-center gap-2 rounded-lg bg-warning-soft px-2.5 py-2">
+        <div
+          className="mt-2 flex items-center gap-2 rounded-lg bg-warning-soft px-2.5 py-2"
+          data-tool-confirm={approval ? 'approval' : 'cost'}
+        >
           <AlertTriangle className="size-3.5 shrink-0 text-warning" />
           <span className="flex-1 text-2xs">{item.confirm.message}</span>
           <Button
@@ -114,7 +148,7 @@ function ToolCard({
             variant="primary"
             onClick={() => run(api.confirm(sessionId, messageId, item.key, true))}
           >
-            Send
+            {approval ? 'Allow' : 'Send'}
           </Button>
         </div>
       )}
