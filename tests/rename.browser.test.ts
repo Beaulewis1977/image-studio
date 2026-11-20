@@ -549,6 +549,12 @@ describe('the ? sheet', () => {
       expect(text).toContain('A chat’s, project’s or image’s menu: Rename and more')
       expect(text).toContain('Rename the image focused in the gallery (the file too)')
       expect(text).toContain('Rename (the file too)')
+      // The plus key shows as one key, not as an empty pair around a separator.
+      const zoomIn = sheet
+        .locator('div', { hasText: /^Zoom in/ })
+        .last()
+        .locator('kbd')
+      expect(await zoomIn.allTextContents()).toEqual(['+'])
     } finally {
       await closePage(page)
     }
