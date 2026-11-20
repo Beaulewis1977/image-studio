@@ -30,7 +30,8 @@ describe('--fixture-images', () => {
     const lib = join(dir, 'library')
     await mkdir(join(lib, 'Brand kit'), { recursive: true })
     const projects = [{ id: 'p1', name: 'Brand kit' }]
-    const first = await perfLibrary(data, lib, projects, 200, Date.UTC(2026, 10, 19))
+    const small = { distinct: 6, scale: 1 / 32 }
+    const first = await perfLibrary(data, lib, projects, 200, Date.UTC(2026, 10, 19), small)
     expect(first.assets).toHaveLength(200)
     expect(first.assets.filter((a) => a.source === 'upload')).toHaveLength(4)
     expect(first.assets.some((a) => a.lineage?.kind === 'edit')).toBe(true)
@@ -38,8 +39,8 @@ describe('--fixture-images', () => {
     expect(missing).toHaveLength(2)
     const one = first.assets.find((a) => a.source !== 'upload' && existsSync(a.path))!
     await writeFile(one.path, 'MINE')
-    await perfLibrary(data, lib, projects, 200, Date.UTC(2026, 10, 19))
+    await perfLibrary(data, lib, projects, 200, Date.UTC(2026, 10, 19), small)
     expect(await readFile(one.path, 'utf8')).toBe('MINE')
-    expect((await readdir(join(data, 'perf-sources'))).length).toBe(120)
+    expect((await readdir(join(data, 'perf-sources'))).length).toBe(6)
   })
 })

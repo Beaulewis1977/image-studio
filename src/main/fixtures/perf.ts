@@ -44,8 +44,8 @@ const SIZES: [number, number][] = [
 const DISTINCT = 120
 
 /** Draw the distinct images (a gradient, a sun and hills, like the other samples). */
-function draw(i: number): { bytes: Buffer; w: number; h: number } {
-  const [w, h] = SIZES[i % SIZES.length]
+function draw(i: number, scale = 1): { bytes: Buffer; w: number; h: number } {
+  const [w, h] = SIZES[i % SIZES.length].map((v) => Math.max(8, Math.round(v * scale)))
   const hue = (i * 47) % 360
   const c = (d: number): number => Math.round(127 + 100 * Math.sin(((hue + d) * Math.PI) / 180))
   const top = [c(0), c(120), c(240)]
@@ -75,13 +75,16 @@ export async function perfLibrary(
   libraryDir: string,
   projects: { id: string; name: string }[],
   count: number,
-  now: number
+  now: number,
+  /** Tests: fewer, smaller distinct pictures (drawing them is the slow part). */
+  o: { distinct?: number; scale?: number } = {}
 ): Promise<PerfLibrary> {
+  const distinct = o.distinct ?? DISTINCT
   const sources: { path: string; w: number; h: number; bytes: number }[] = []
   const srcDir = join(dataDir, 'perf-sources')
   await mkdir(srcDir, { recursive: true })
-  for (let i = 0; i < DISTINCT; i++) {
-    const d = draw(i)
+  for (let i = 0; i < distinct; i++) {
+    const d = draw(i, o.scale)
     const path = join(srcDir, `${i}.png`)
     await writeFile(path, d.bytes, { flag: 'wx' }).catch(() => undefined)
     sources.push({ path, w: d.w, h: d.h, bytes: d.bytes.byteLength })
@@ -98,7 +101,7 @@ export async function perfLibrary(
   const jobs: (() => Promise<void>)[] = []
   const H = 3_600_000
   for (let i = 0; i < count; i++) {
-    const src = sources[i % DISTINCT]
+    const src = sources[i % distinct]
     const s = sessions[i % sessions.length]
     const project = projects.find((p) => p.id === s.projectId)?.name ?? 'No project'
     const createdAt = now - i * (H / 4)

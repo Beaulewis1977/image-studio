@@ -180,6 +180,8 @@ export interface TrashedFile {
   /** Where it is now (inside a .trash folder). */
   to: string
   bytes: number
+  /** An image's sidecar .json: the image's `from` (it comes back next to the image, under its name). */
+  sidecarFor?: string
 }
 
 export interface TrashItem {

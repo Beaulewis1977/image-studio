@@ -36,8 +36,10 @@ import {
   type CopyMark
 } from '../core/file-moves'
 import { log } from '../core/logger'
+import { isOurSidecar, sidecarOf } from '../core/sidecar'
 import { assertRealInside, isInside } from '../core/safe-paths'
 import { imageSize } from '../chat/image-store'
+import { inspectImage } from '../edits/inspect'
 import type { Database } from '../services/db'
 import { TRASH_DIR } from '../services/trash'
 
@@ -68,19 +70,7 @@ async function exists(p: string): Promise<boolean> {
   )
 }
 
-/** A sidecar the app wrote (never someone else's .json). */
-export async function isOurSidecar(path: string): Promise<boolean> {
-  try {
-    const st = await stat(path)
-    if (!st.isFile() || st.size > 1_000_000) return false
-    const j = JSON.parse(await readFile(path, 'utf8')) as { app?: unknown }
-    return j?.app === 'Image Studio'
-  } catch {
-    return false
-  }
-}
-
-const sidecarOf = (p: string): string => p.slice(0, p.length - extname(p).length) + '.json'
+export { isOurSidecar }
 
 interface Picked {
   path: string
@@ -361,14 +351,27 @@ export class FileOps {
     }
     await assertRealInside(target, [root])
     const size = imageSize(bytes)
+    // The file you picked may be another type than the one saved (a JPEG for a
+    // PNG): the record takes its real type, so it's shown and exported as what it is.
+    const facts = ((): { mime: string; animated?: boolean } => {
+      try {
+        return inspectImage(bytes)
+      } catch {
+        return { mime: '' }
+      }
+    })()
     const next: Asset = {
       ...a,
       path: target,
       libraryRoot: root,
       bytes: bytes.byteLength,
       ...(size ? { width: size.width, height: size.height } : {}),
+      format: formatOf(facts.mime, target),
+      mime: facts.mime || `image/${formatOf('', target) === 'jpg' ? 'jpeg' : formatOf('', target)}`,
       sha256: createHash('sha256').update(bytes).digest('hex')
     }
+    if (facts.animated) next.animated = true
+    else delete (next as Partial<Asset>).animated
     delete (next as Partial<Asset>).pending
     db.assets.put(next)
     await db.assets.flush()
@@ -598,4 +601,15 @@ export async function removeAppCopies(
     }
   }
   return n
+}
+
+/** The record's format for a file's real type (its extension when the type isn't known). */
+export function formatOf(mime: string, path: string): string {
+  const m = mime.toLowerCase()
+  if (m === 'image/jpeg') return 'jpg'
+  if (m === 'image/png') return 'png'
+  if (m === 'image/webp') return 'webp'
+  if (m === 'image/gif') return 'gif'
+  const ext = extname(path).slice(1).toLowerCase()
+  return ext === 'jpeg' ? 'jpg' : ext || 'png'
 }

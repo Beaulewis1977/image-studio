@@ -359,3 +359,16 @@ describe('the app’s own copies after the Trash is emptied', () => {
     expect([existsSync(up1), existsSync(up2), existsSync(lib)]).toEqual([false, true, true])
   })
 })
+
+describe('review fix: Locate… takes the picked file’s real type', () => {
+  it('a JPEG picked for a missing PNG makes the record a JPEG', async () => {
+    const a = await image('a1', 'fox.png')
+    await realUnlink(a.path)
+    const jpg = join(library, 'fox.jpg')
+    await writeFile(jpg, Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9]))
+    const check = await ops.checkLocate('a1', jpg)
+    expect(check.match).toBe('different')
+    const r = await ops.locate('a1', check.token)
+    expect(r.asset).toMatchObject({ path: jpg, format: 'jpg', mime: 'image/jpeg' })
+  })
+})

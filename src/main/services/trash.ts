@@ -42,6 +42,7 @@ import { uniqueName } from '@shared/naming'
 import { JsonStore, writeFileAtomic } from '../core/json-store'
 import { assertRealInside, isInside, UnsafeWriteError } from '../core/safe-paths'
 import { log } from '../core/logger'
+import { isOurSidecar, sidecarOf } from '../core/sidecar'
 import {
   copyMove,
   isRecordedFile,
@@ -557,22 +558,48 @@ export class TrashService {
     const trashRoot = join(library, TRASH_DIR)
     const files: TrashedFile[] = []
     const names = new Set<string>()
+    const moving = new Set(list.map((a) => a.id))
+    // A file another record still uses (an image that stays, or one already in
+    // the Trash) never moves: only these records go, and the file stays put.
+    const usedElsewhere = new Set<string>()
+    for (const a of this.o.db.assets.list())
+      if (!moving.has(a.id)) usedElsewhere.add(a.path.toLowerCase())
+    for (const i of this.store.value.items)
+      for (const e of i.entries)
+        if (e.kind === 'image') usedElsewhere.add((e.record as Asset).path.toLowerCase())
+    const taken = new Set<string>()
+    const place = (base: string, ext: string): string => {
+      // Two files with the same name (from different folders) each keep theirs.
+      const name = uniqueName(base, ext, (n) => names.has(n.toLowerCase()))
+      names.add(name.toLowerCase())
+      return join(trashRoot, itemId, name)
+    }
     for (const a of list) {
       // Only a file in its library folder moves. An upload or an image waiting
       // for the library (the app's own copy in its data folder) stays where it
       // is; it's removed only if you empty the Trash.
+      const key = a.path?.toLowerCase()
       if (!a.path || !isInside(a.path, library) || !(await exists(a.path))) continue
+      // Two records of one file in this move: it moves once.
+      if (taken.has(key) || usedElsewhere.has(key)) continue
+      taken.add(key)
       await assertRealInside(a.path, [library])
       await trustedTrashDir(trashRoot, library, true)
       const ext = extname(a.path)
-      // Two images with the same file name (from different folders) each keep theirs.
-      const name = uniqueName(basename(a.path, ext), ext, (n) => names.has(n.toLowerCase()))
-      names.add(name.toLowerCase())
-      files.push({
-        from: a.path,
-        to: join(trashRoot, itemId, name),
-        bytes: (await stat(a.path)).size
-      })
+      const to = place(basename(a.path, ext), ext)
+      files.push({ from: a.path, to, bytes: (await stat(a.path)).size })
+      // The app's own sidecar .json goes with its image (and comes back with it).
+      const sc = sidecarOf(a.path)
+      if (!taken.has(sc.toLowerCase()) && (await isOurSidecar(sc))) {
+        taken.add(sc.toLowerCase())
+        await assertRealInside(sc, [library])
+        files.push({
+          from: sc,
+          to: place(basename(to, extname(to)), '.json'),
+          bytes: (await stat(sc)).size,
+          sidecarFor: a.path
+        })
+      }
     }
     return this.commitTrash(
       itemId,
@@ -700,7 +727,16 @@ export class TrashService {
     const chosenPaths = new Set(
       chosen.filter((e) => e.kind === 'image').map((e) => (e.record as Asset).path)
     )
-    const files = only ? item.files.filter((f) => chosenPaths.has(f.from)) : item.files
+    const files = (
+      only
+        ? item.files.filter(
+            (f) => chosenPaths.has(f.from) || (!!f.sidecarFor && chosenPaths.has(f.sidecarFor))
+          )
+        : item.files
+    )
+      // Images first: a sidecar's name follows its image's.
+      .slice()
+      .sort((x, y) => Number(!!x.sidecarFor) - Number(!!y.sidecarFor))
     const rest: StoredItem | null =
       only && chosen.length < item.entries.length
         ? (() => {
@@ -726,14 +762,17 @@ export class TrashService {
       if (!(await trustedTrashDir(root, library, false)) || !(await exists(f.to)))
         throw new FileUnavailableError(item.label, f.to)
       await assertTrashFile(f.to, root, item.id)
+      // A sidecar goes next to its image, with the image's name (a new one if it got one).
+      const imageBack = f.sidecarFor ? newPaths.get(f.sidecarFor) : undefined
+      const want = imageBack ? sidecarOf(imageBack) : f.from
       // Back into the app's folders, or the library it was in (if you changed the library since).
-      await assertRealInside(f.from, [...this.o.roots(), library])
-      const dir = dirname(f.from)
-      const ext = extname(f.from)
+      await assertRealInside(want, [...this.o.roots(), library])
+      const dir = dirname(want)
+      const ext = extname(want)
       const names = new Set(
         (await readdir(dir).catch(() => [] as string[])).map((n) => n.toLowerCase())
       )
-      const name = uniqueName(basename(f.from, ext), ext, (n) => {
+      const name = uniqueName(basename(want, ext), ext, (n) => {
         const key = join(dir, n).toLowerCase()
         return names.has(n.toLowerCase()) || taken.has(key)
       })
@@ -741,7 +780,8 @@ export class TrashService {
       taken.add(target.toLowerCase())
       moves.push({ from: f.to, to: target })
       newPaths.set(f.from, target)
-      if (!same(target, f.from)) renamed.push(target)
+      // (A sidecar that only follows its image's new name isn't news.)
+      if (!same(target, f.from) && !f.sidecarFor) renamed.push(target)
     }
     const journal: Journal = { op: 'restore', item, moves, at: this.now() }
     await this.journaled(journal, async () => {
