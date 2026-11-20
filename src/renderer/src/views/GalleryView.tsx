@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { toast } from 'sonner'
 import {
+  Download,
   FolderInput,
   ImageOff,
   Images,
@@ -34,6 +35,9 @@ import {
   useGallery
 } from '@/lib/gallery'
 import { ImportDialog, LocateDialog } from '@/components/gallery/FileDialogs'
+import { ExportDialog } from '@/components/gallery/ExportDialog'
+import { CompareDialog } from '@/components/gallery/Compare'
+import { BulkBar } from '@/components/gallery/BulkBar'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -183,6 +187,14 @@ export function GalleryView() {
     const list = targets(id)
     if (e.key === 'Delete' && list.length) {
       void trashImages(list)
+      return true
+    }
+    if (e.key.toLowerCase() === 'c' && list.length >= 2 && list.length <= 4) {
+      s.set({ compare: list })
+      return true
+    }
+    if (e.key.toLowerCase() === 'e' && list.length) {
+      s.set({ exportIds: list })
       return true
     }
     if (e.key === 'F2' && id) {
@@ -406,6 +418,17 @@ export function GalleryView() {
               document.querySelector<HTMLElement>('[data-gallery-grid]')?.focus()
             }}
             onOpenViewer={(id) => g.set({ viewerId: id })}
+            footer={(d) => (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={d.file !== 'ok'}
+                onClick={() => g.set({ exportIds: [d.asset.id] })}
+                data-export-one
+              >
+                <Download /> Export…
+              </Button>
+            )}
             onSelectVersion={(id) => {
               if (ids.includes(id))
                 g.set({ focusId: id, selection: { selected: new Set([id]), anchor: id } })
@@ -417,6 +440,14 @@ export function GalleryView() {
           />
         )}
       </div>
+      {selectedCount > 0 && (
+        <BulkBar
+          ids={[...g.selection.selected]}
+          allFavorite={[...g.selection.selected].every(
+            (id) => cards.find((c) => c.id === id)?.favorite
+          )}
+        />
+      )}
       {viewerAsset && (
         <Viewer
           key={viewerAsset.id}
@@ -445,6 +476,8 @@ export function GalleryView() {
         }
       />
       {g.importing && <ImportDialog onClose={() => g.set({ importing: false })} />}
+      {g.exportIds && <ExportDialog ids={g.exportIds} onClose={() => g.set({ exportIds: null })} />}
+      {g.compare && <CompareDialog ids={g.compare} onClose={() => g.set({ compare: null })} />}
       {locateAsset && (
         <LocateDialog
           key={locateAsset.id}

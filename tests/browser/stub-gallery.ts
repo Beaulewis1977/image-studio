@@ -124,6 +124,8 @@ type GalleryApi = Pick<
   | 'locateOthers'
   | 'scanLibrary'
   | 'importFiles'
+  | 'exportPreview'
+  | 'exportImages'
   | 'createCollection'
   | 'renameCollection'
   | 'reorderCollections'
@@ -278,6 +280,39 @@ export function stubGalleryApi(
         ],
         more: 0
       }
+    },
+    exportPreview: async (ids, o) => {
+      log('exportPreview', ids, o)
+      const list = g.images.filter((a) => ids.includes(a.id))
+      const meta = (a: Asset) => ({
+        app: 'Image Studio',
+        ...(o.fields.includes('prompt') && a.prompt ? { prompt: a.prompt } : {}),
+        ...(o.fields.includes('cost') && a.cost ? { costUsd: a.cost.usd } : {})
+      })
+      return {
+        count: list.length,
+        missing: 0,
+        more: 0,
+        items: list.map((a) => ({
+          id: a.id,
+          name: a.name,
+          fileName: `${a.name}.png`,
+          metadataAs: o.metadata,
+          metadata:
+            o.metadata === 'none'
+              ? null
+              : o.metadata === 'sidecar'
+                ? `${JSON.stringify(meta(a), null, 2)}\n`
+                : JSON.stringify(meta(a)),
+          carried: ['ICC profile: sRGB'],
+          locationRemoved: o.removeLocation && a.id === 'img-1' ? ['GPS location (EXIF)'] : [],
+          bytes: a.bytes ?? 0
+        }))
+      }
+    },
+    exportImages: async (ids, o) => {
+      log('exportImages', ids, o)
+      return { written: ids.length, skipped: [], folder: 'C:\\Users\\alex\\Pictures\\Export' }
     },
     importFiles: async (token, ids) => {
       log('importFiles', token, ids)

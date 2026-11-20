@@ -307,3 +307,45 @@ export interface ImportScan {
   /** More were found than listed. */
   more: number
 }
+
+// ─── Export (Phase 4) ───
+
+/** One image in the Export dialog's preview: exactly what will be written. */
+export interface ExportItemPreview {
+  id: string
+  name: string
+  /** The copy's file name (a taken name gets a suffix when it's written). */
+  fileName: string
+  /** Where the metadata goes (PNG text only for PNGs; others get a sidecar). */
+  metadataAs: 'none' | 'sidecar' | 'png-text'
+  /** The exact sidecar text, or the exact PNG text value (null: no metadata). */
+  metadata: string | null
+  /** What the file itself still carries (EXIF, ICC profile…), after location removal. */
+  carried: string[]
+  /** What was taken out (location data). */
+  locationRemoved: string[]
+  bytes: number
+}
+
+export interface ExportPreview {
+  count: number
+  items: ExportItemPreview[]
+  /** Images whose file isn't available (skipped). */
+  missing: number
+  /** Images not shown in full (the preview reads the first ones only). */
+  more: number
+}
+
+export interface ExportOptions {
+  metadata: 'none' | 'sidecar' | 'png-text'
+  fields: ExportField[]
+  /** Remove location data from the copies (on by default: Settings → Edits & references). */
+  removeLocation: boolean
+}
+
+export interface ExportResult {
+  written: number
+  /** Images whose file wasn't available (missing, or a drive that isn't connected). */
+  skipped: string[]
+  folder: string
+}

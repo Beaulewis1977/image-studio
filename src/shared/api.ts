@@ -28,6 +28,9 @@ import type {
   GalleryQuery,
   GalleryResult,
   ImageHit,
+  ExportOptions,
+  ExportPreview,
+  ExportResult,
   ImportScan,
   LocateCheck,
   LocateResult,
@@ -251,6 +254,10 @@ export interface StudioApi {
   scanLibrary(): Promise<ImportScan>
   /** Add the files you chose from a scan (their ids), where they are. Resolves to how many. */
   importFiles(token: string, ids: string[]): Promise<number>
+  /** What an export would write (the first images in full; nothing is written). */
+  exportPreview(ids: string[], o: ExportOptions): Promise<ExportPreview>
+  /** Choose a folder and write copies there (never over a file). null: cancelled. */
+  exportImages(ids: string[], o: ExportOptions): Promise<ExportResult | null>
   listCollections(): Promise<Collection[]>
   createCollection(name: string): Promise<Collection>
   renameCollection(id: string, name: string): Promise<Collection>

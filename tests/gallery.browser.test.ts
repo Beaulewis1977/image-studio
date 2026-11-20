@@ -522,3 +522,109 @@ describe('Gallery: files and the Trash', () => {
     }
   })
 })
+
+describe('Gallery: the bulk bar, export and compare', () => {
+  it('the bulk bar: favorite, tag and Trash many at once', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-2').click()
+      await page.locator('#gallery-cell-img-3').click({ modifiers: ['Shift'] })
+      const bar = page.locator('[data-bulk-bar]')
+      expect(await bar.textContent()).toMatch(/2 images selected/)
+      await bar.getByRole('button', { name: 'Favorite' }).click()
+      await bar.getByRole('button', { name: /Tag/ }).click()
+      await page.getByRole('textbox', { name: 'Tags to add' }).fill('cover, draft')
+      await page.getByRole('textbox', { name: 'Tags to add' }).press('Enter')
+      const updates = (await calls(page))
+        .filter((c) => c.name === 'updateImages')
+        .map((c) => c.args)
+      expect(updates).toEqual([
+        [['img-2', 'img-3'], { favorite: true }],
+        [['img-2', 'img-3'], { addTags: ['cover', 'draft'] }]
+      ])
+      await page.keyboard.press('Escape')
+      await bar.locator('[data-bulk-trash]').click()
+      await expect.poll(() => shown(page)).not.toContain('img-2')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Export shows exactly what each file includes before writing anything', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-1').click()
+      await page.keyboard.press('e')
+      const dialog = page.locator('[data-export-dialog]')
+      await expect
+        .poll(() => dialog.locator('[data-export-metadata]').textContent())
+        .toMatch(/"app": "Image Studio",\s+"prompt": "a red fox, soft light"/)
+      expect(await dialog.locator('[data-export-location]').textContent()).toMatch(/GPS location/)
+      expect(await dialog.locator('[data-export-carried]').textContent()).toMatch(/ICC profile/)
+      // Cost is off by default; turning it on shows it in the preview.
+      expect(await dialog.locator('[data-export-metadata]').textContent()).not.toMatch(/costUsd/)
+      await dialog.getByRole('checkbox', { name: 'Cost' }).click()
+      await expect
+        .poll(() => dialog.locator('[data-export-metadata]').textContent())
+        .toMatch(/costUsd/)
+      // Nothing was written yet.
+      expect((await calls(page)).some((c) => c.name === 'exportImages')).toBe(false)
+      await dialog.locator('[data-export-run]').click()
+      const run = (await calls(page)).find((c) => c.name === 'exportImages')!
+      expect(run.args[0]).toEqual(['img-1'])
+      expect(run.args[1]).toMatchObject({ metadata: 'sidecar', removeLocation: true })
+      expect((run.args[1] as { fields: string[] }).fields).toContain('cost')
+      await expect
+        .poll(() => page.locator('[data-sonner-toast]').first().textContent())
+        .toMatch(/Exported 1 image/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Compare: 2–4 images side by side with what differs; swipe for two', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-1').click()
+      await page.locator('#gallery-cell-img-2').click({ modifiers: ['Control'] })
+      await page.locator('#gallery-cell-img-3').click({ modifiers: ['Control'] })
+      await page.keyboard.press('c')
+      const side = page.locator('[data-compare-side]')
+      await expect.poll(() => side.locator('img').count()).toBe(3)
+      // Model differs (2.6 / 2.5 / 2.6); the size of img-3 differs (1536 wide).
+      expect(await page.locator('[data-compare-row="Model"]').getAttribute('data-differ')).toBe(
+        'true'
+      )
+      expect(await page.locator('[data-compare-row="Size"]').getAttribute('data-differ')).toBe(
+        'true'
+      )
+      await page.keyboard.press('Escape')
+      await page.locator('#gallery-cell-img-3').click({ modifiers: ['Control'] })
+      await page.locator('[data-bulk-bar]').getByRole('button', { name: 'Compare' }).click()
+      await page.getByRole('radio', { name: 'Swipe' }).click()
+      await page.locator('[data-compare-swipe]').waitFor()
+      const divider = page.getByRole('slider', { name: 'Divider' })
+      await divider.focus()
+      await page.keyboard.press('ArrowLeft')
+      expect(Number(await divider.getAttribute('aria-valuenow'))).toBe(49)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Compare needs 2 to 4 images', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('#gallery-cell-img-1').click()
+      expect(
+        await page.locator('[data-bulk-bar]').getByRole('button', { name: 'Compare' }).isDisabled()
+      ).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

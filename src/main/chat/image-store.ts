@@ -22,6 +22,8 @@ import { renderPattern, uniqueName } from '@shared/naming'
 import type { Cost, ModelRef } from '@shared/providers/types'
 import type { LibrarySettings } from '@shared/types'
 import { writeFileAtomic } from '../core/json-store'
+import { isPng } from '../edits/png'
+import { buildMeta, SAVED_FIELDS, sidecarText, withPngText } from '../gallery/metadata'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
@@ -127,7 +129,6 @@ export class ImageStore {
     const id = randomUUID()
     const ext = extFor(img.mime)
     const pending = join(this.d.dataDir, PENDING_DIR, `${id}.${ext}`)
-    await writeFileAtomic(pending, img.bytes, [this.d.dataDir])
     const size = imageSize(img.bytes)
     const now = (this.d.now?.() ?? new Date()).getTime()
     const title = (img.revisedPrompt ?? img.prompt ?? 'image').split(/\s+/).slice(0, 8).join(' ')
@@ -156,6 +157,19 @@ export class ImageStore {
       pending: true,
       createdAt: now
     }
+    // Settings → Library & files → Metadata "In the PNG": the prompt, model and
+    // options go inside the file as text (other formats get a sidecar).
+    let bytes = img.bytes
+    if (this.d.library().metadata === 'png-text' && isPng(bytes)) {
+      try {
+        bytes = new Uint8Array(withPngText(bytes, buildMeta(asset, SAVED_FIELDS)))
+      } catch (err) {
+        log.warn(`The PNG text couldn’t be added: ${(err as Error).message}`)
+      }
+    }
+    asset.bytes = bytes.byteLength
+    asset.sha256 = createHash('sha256').update(bytes).digest('hex')
+    await writeFileAtomic(pending, bytes, [this.d.dataDir])
     this.d.db.assets.put(asset)
     await this.d.db.assets.flush()
     const placed = await this.place(asset, img).catch((err: unknown) => {
@@ -228,7 +242,8 @@ export class ImageStore {
       delete (placed as Partial<Asset>).placingRoot
       this.d.db.assets.put(placed)
       await this.d.db.assets.flush()
-      if (lib.metadata === 'sidecar') await this.writeSidecar(placed).catch(() => undefined)
+      if (lib.metadata === 'sidecar' || (lib.metadata === 'png-text' && placed.format !== 'png'))
+        await this.writeSidecar(placed).catch(() => undefined)
       for (const l of this.listeners) l(placed)
       return placed
     } finally {
@@ -249,21 +264,11 @@ export class ImageStore {
   private async writeSidecar(a: Asset): Promise<void> {
     const path = a.path.replace(/\.[^.\\/]+$/, '') + '.json'
     await assertRealInside(path, [this.d.libraryDir()])
-    const meta = {
-      prompt: a.prompt,
-      revisedPrompt: a.revisedPrompt,
-      provider: a.imageRef?.provider,
-      model: a.imageRef?.model,
-      chatModel: a.chatRef?.model,
-      options: a.options,
-      costUsd: a.cost?.usd,
-      createdAt: new Date(a.createdAt).toISOString(),
-      app: 'Image Studio'
-    }
+    const meta = buildMeta(a, SAVED_FIELDS)
     const fh = await open(path, 'wx').catch(() => null)
     if (!fh) return
     try {
-      const buf = Buffer.from(JSON.stringify(meta, null, 2), 'utf8')
+      const buf = Buffer.from(sidecarText(meta), 'utf8')
       await writeFully(fh, buf, buf.length, 0)
     } finally {
       await fh.close()

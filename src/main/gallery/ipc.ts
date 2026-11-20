@@ -6,6 +6,9 @@ import type { GalleryFilters, GalleryQuery, GallerySort, Origin, Shape } from '@
 import { checkId } from '../chat/validate'
 import { handle } from '../ipc-guard'
 import type { TrashService } from '../services/trash'
+import { EXPORT_FIELDS } from '@shared/gallery'
+import type { MetadataExport } from '@shared/types'
+import { previewExport, runExport, type ExportDeps, type ExportOptions } from './export'
 import { FileOpError, type FileOps } from './files'
 import type { GalleryService } from './service'
 import type { ThumbnailService } from './thumbs'
@@ -17,7 +20,22 @@ export interface GalleryIpcDeps {
   trash: TrashService
   /** The native "choose an image" dialog (a path only the main process sees). */
   pickImage: (title: string, defaultPath: string) => Promise<string | null>
+  /** The native "choose a folder" dialog for exports (fixtures mode: its own exports folder). */
+  pickExportFolder: () => Promise<string | null>
   libraryDir: () => string
+  exportDeps: ExportDeps
+}
+
+const METADATA_KINDS: MetadataExport[] = ['none', 'sidecar', 'png-text']
+
+export function checkExportOptions(v: unknown): ExportOptions {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid export options')
+  const o = v as Record<string, unknown>
+  return {
+    metadata: members([o.metadata], METADATA_KINDS, 'metadata')[0],
+    fields: members(o.fields, EXPORT_FIELDS, 'fields'),
+    removeLocation: o.removeLocation === true
+  }
 }
 
 /** File operation errors carry a message for you; anything else is logged and summed up. */
@@ -205,6 +223,16 @@ export function registerGalleryIpc(d: GalleryIpcDeps): void {
     })
   )
   handle('gallery:scanLibrary', () => friendly(() => files.scanLibrary()))
+  handle('gallery:exportPreview', (_e, v: unknown, o: unknown) =>
+    previewExport(d.exportDeps, ids(v), checkExportOptions(o))
+  )
+  handle('gallery:export', async (_e, v: unknown, o: unknown) => {
+    const list = ids(v)
+    const opts = checkExportOptions(o)
+    const folder = await d.pickExportFolder()
+    if (!folder) return null
+    return runExport(d.exportDeps, list, opts, folder)
+  })
   handle('gallery:importFiles', (_e, token: unknown, v: unknown) =>
     friendly(() => files.importFiles(text(token, 'token', 100), strings(v, 'files', 5000, 12)))
   )

@@ -47,6 +47,8 @@ export interface GalleryState {
   locateId: string | null
   /** Import from library folder is open. */
   importing: boolean
+  /** The Export dialog is open for these images. */
+  exportIds: string[] | null
   set: (patch: Partial<GalleryState>) => void
 }
 
@@ -70,6 +72,7 @@ export const useGallery = create<GalleryState>((set) => ({
   renamingId: null,
   locateId: null,
   importing: false,
+  exportIds: null,
   set: (patch) => set(patch)
 }))
 

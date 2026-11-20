@@ -43,6 +43,8 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
       ['F', 'Favorite'],
       ['F2', 'Rename (the file too)'],
       ['Delete', 'Move to the Trash (Undo in the message)'],
+      ['E', 'Export the selection'],
+      ['C', 'Compare 2–4 selected images'],
       ['1', 'Rate 1–5 stars (0 clears)'],
       [`${MOD}+=`, 'Bigger thumbnails'],
       [`${MOD}+-`, 'Smaller thumbnails'],

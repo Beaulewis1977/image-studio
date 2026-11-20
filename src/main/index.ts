@@ -421,6 +421,19 @@ async function main(): Promise<void> {
     files: fileOps,
     trash,
     libraryDir,
+    exportDeps: { db, fileOf: (id) => images.fileOf(id) },
+    pickExportFolder: async () => {
+      // Fixtures mode never picks a real folder: its exports go next to its sample data.
+      if (layout) return join(layout.root, 'exports')
+      const opts = {
+        title: 'Export to folder',
+        defaultPath: app.getPath('pictures'),
+        properties: ['openDirectory', 'createDirectory'] as ('openDirectory' | 'createDirectory')[]
+      }
+      const w = mainWindow
+      const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    },
     pickImage: async (title, defaultPath) => {
       const opts = {
         title,
