@@ -24,6 +24,8 @@ export interface StubOptions {
   renameBusy?: boolean
   /** What renaming does (default: the file too). */
   renameEffect?: RenameEffect
+  /** Checking what a rename does fails with this message. */
+  renameEffectError?: string
   /** A rename takes this long (ms). */
   renameDelay?: number
 }

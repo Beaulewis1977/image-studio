@@ -4,7 +4,7 @@
 // for tool outputs), the models and options, the cost, the file, the chat it
 // came from (click to open it at that message), and its versions (lineage).
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
   Copy,
@@ -113,7 +113,7 @@ export function DetailPanel({
         {renaming ? (
           <NameEditor
             initial={a.name}
-            onSave={(name) => void renameImage(a.id, name).then((ok) => ok && stopRename())}
+            onSave={(name) => renameImage(a.id, name).then((ok) => ok && stopRename())}
             onCancel={stopRename}
           />
         ) : (
@@ -428,34 +428,49 @@ async function startChatWith(id: string): Promise<void> {
   }
 }
 
-/** The panel header's name field (Enter saves, Escape cancels). */
+/**
+ * The panel header's name field (Enter saves, Escape cancels). While the
+ * rename runs it's read-only (Enter and Escape do nothing), so a name typed
+ * meanwhile is never silently dropped and a rename isn't left half-cancelled.
+ */
 function NameEditor({
   initial,
   onSave,
   onCancel
 }: {
   initial: string
-  onSave: (name: string) => void
+  onSave: (name: string) => Promise<unknown>
   onCancel: () => void
 }) {
   const [draft, setDraft] = useState(initial)
+  const [saving, setSaving] = useState(false)
+  /** Taken before the first await (Enter pressed again in the same moment). */
+  const inFlight = useRef(false)
   return (
     <form
       className="min-w-0 flex-1"
       onSubmit={(e) => {
         e.preventDefault()
-        onSave(draft)
+        if (inFlight.current) return
+        inFlight.current = true
+        setSaving(true)
+        void onSave(draft).finally(() => {
+          inFlight.current = false
+          setSaving(false)
+        })
       }}
     >
       <Input
         autoFocus
         value={draft}
+        readOnly={saving}
+        aria-busy={saving || undefined}
         onChange={(e) => setDraft(e.target.value)}
         onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
-            onCancel()
+            if (!inFlight.current) onCancel()
           }
         }}
         aria-label="Image name"

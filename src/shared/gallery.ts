@@ -276,8 +276,9 @@ export const DEFAULT_EXPORT_FIELDS: ExportField[] = [
 
 /**
  * What renaming an image does: `file` renames its file in the library folder
- * too; the others change only the name in the app (`pending`: the file gets it
- * when it moves into the library; `outside`: an upload or a file outside the
+ * too; the others change only the name in the app (`pending`: the file is
+ * named by the file name pattern when it moves into the library, with this
+ * name only if the pattern uses {title}; `outside`: an upload or a file outside the
  * library; `trash`: an image in the Trash uses the same file); `missing`: it
  * can't be renamed until it's found (Locate…).
  */

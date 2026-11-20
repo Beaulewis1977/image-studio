@@ -291,11 +291,15 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** What a rename will do, said before you rename (from the main process's own checks). */
-const EFFECT_TEXT: Record<RenameEffect, string> = {
+/**
+ * What a rename will do, said before you rename (from the main process's own
+ * checks). `unknown`: the check itself failed (e.g. the drive isn't there).
+ */
+type Shown = RenameEffect | 'unknown'
+const EFFECT_TEXT: Record<Exclude<Shown, 'unknown'>, string> = {
   file: 'Its file in your library folder gets the new name too. Another file is never replaced: a taken name gets a number.',
   pending:
-    'Only the name in the app changes for now: the file gets it when it moves into your library folder.',
+    'Only the name in the app changes for now. When the image moves into your library folder, its file is named by your file name pattern (with this name only if the pattern uses {title}).',
   outside:
     'Only the name in the app changes: this file isn’t in your library folder, so its own name stays.',
   trash:
@@ -323,7 +327,8 @@ export function RenameImageDialog({
   onClose: (renamed: boolean) => void
 }) {
   const [draft, setDraft] = useState(name)
-  const [effect, setEffect] = useState<RenameEffect | null>(null)
+  const [effect, setEffect] = useState<Shown | null>(null)
+  const [checkError, setCheckError] = useState('')
   const [busy, setBusy] = useState(false)
   /** Taken before the first await: Enter pressed again can't start a second rename. */
   const inFlight = useRef(false)
@@ -331,8 +336,11 @@ export function RenameImageDialog({
     let live = true
     api.renameEffect(id).then(
       (e) => live && setEffect(e),
-      // The rename itself checks again and says what it did.
-      () => live && setEffect('file')
+      (e: unknown) => {
+        if (!live) return
+        setCheckError(errorMessage(e))
+        setEffect('unknown')
+      }
     )
     return () => {
       live = false
@@ -370,7 +378,13 @@ export function RenameImageDialog({
         <DialogHeader
           icon={<Pencil className="size-4" />}
           title="Rename image"
-          description={effect ? EFFECT_TEXT[effect] : 'Checking its file…'}
+          description={
+            !effect
+              ? 'Checking its file…'
+              : effect === 'unknown'
+                ? `Couldn’t check what renaming will do (${checkError}). If you rename it, the app checks again and says whether its file got the new name.`
+                : EFFECT_TEXT[effect]
+          }
         />
         <form
           className="mx-5 my-3"

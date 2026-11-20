@@ -61,7 +61,8 @@ export class FileOpError extends Error {
 
 /** Why only the app's name changed (the file keeps its own). */
 const RENAME_NOTE: Record<Exclude<RenameEffect, 'file' | 'missing'>, string> = {
-  pending: 'Renamed in the app; the file gets this name when it moves into the library folder.',
+  pending:
+    'Renamed in the app. When it moves into the library folder, its file is named by your file name pattern (with this name if the pattern uses {title}).',
   outside: 'Renamed in the app (this file isn’t in your library folder, so its own name stays).',
   trash: 'Renamed in the app. The file keeps its name: an image in the Trash uses it too.'
 }

@@ -80,12 +80,13 @@ moved or deleted by itself.
 - **Images in a chat:** the image card's ⋯ menu has **Rename…**, the same
   rename as the gallery (the file too, never over another file, and a file
   open in another app is reported with nothing renamed). It says first when
-  only the name in the app will change (an image waiting for the library, a
-  file outside it, or a file an image in the Trash also uses), and it can't
-  be closed halfway through a rename.
-- A rename can't run twice at once: pressing `Enter` again while it works
-  starts nothing, and the main process refuses a second rename of the same
-  image until the first is done.
+  only the name in the app will change (an image waiting for the library,
+  whose file is then named by your file name pattern; a file outside it; or a
+  file an image in the Trash also uses), says so if it couldn't check, and it
+  can't be closed halfway through a rename.
+- A rename can't run twice at once: while it works the name field is
+  read-only (in the gallery's details panel too), and the main process
+  refuses a second rename of the same image until the first is done.
 - **Gallery:** the Rename button and `F2` stay, and right-clicking a tile
   opens its menu (Show details, Open full size, Rename…, Export…, Move to
   Trash).

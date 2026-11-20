@@ -17,6 +17,8 @@ export interface GalleryStubState {
   renameBusy?: boolean
   /** What renaming does (default: the file too). */
   renameEffect?: RenameEffect
+  /** Checking what a rename does fails with this message (e.g. the drive isn't there). */
+  renameEffectError?: string
   /** A rename takes this long (ms), to see the dialog while it works. */
   renameDelay?: number
 }
@@ -239,6 +241,7 @@ export function stubGalleryApi(
     },
     renameEffect: async (id) => {
       log('renameEffect', id)
+      if (g.renameEffectError) throw new Error(g.renameEffectError)
       return g.renameEffect ?? 'file'
     },
     renameImage: async (id, name) => {

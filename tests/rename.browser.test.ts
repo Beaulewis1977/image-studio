@@ -363,6 +363,70 @@ describe('renaming an image', () => {
     } finally {
       await closePage(page)
     }
+    // Waiting for the library: the file name comes from the pattern, maybe without this name.
+    page = await chatWithImage({ renameEffect: 'pending' })
+    try {
+      await openRename(page)
+      const dialog = page.locator('[data-rename-image-dialog]')
+      await expect
+        .poll(() => dialog.textContent())
+        .toMatch(
+          /named by your file name pattern \(with this name only if the pattern uses \{title\}\)/
+        )
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a check that fails says so (it doesn’t claim the file gets the name)', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await chatWithImage({ renameEffectError: 'The drive isn’t connected.' })
+    try {
+      await openRename(page)
+      const dialog = page.locator('[data-rename-image-dialog]')
+      await expect.poll(() => dialog.getAttribute('data-effect')).toBe('unknown')
+      const text = await dialog.textContent()
+      expect(text).toMatch(/Couldn’t check what renaming will do \(The drive isn’t connected\.\)/)
+      expect(text).toMatch(/checks again and says whether its file got the new name/)
+      expect(text).not.toMatch(/gets the new name too/)
+      // You can still try: the rename checks again and reports what it did.
+      expect(await dialog.locator('[data-rename-save]').isDisabled()).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the gallery’s name field: read-only while it renames, so nothing typed is dropped', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { renameDelay: 1200 })
+    try {
+      await side(page)
+        .getByRole('button', { name: /^Gallery/ })
+        .click()
+      await page.locator('#gallery-cell-img-8').click()
+      await page.keyboard.press('F2')
+      const input = page.locator('[data-detail-panel="img-8"] [data-rename-input]')
+      await input.fill('Starry night')
+      await input.press('Enter')
+      await expect.poll(() => input.getAttribute('aria-busy')).toBe('true')
+      expect(await input.getAttribute('readonly')).not.toBeNull()
+      // Typing, Enter and Escape while it works change nothing.
+      await page.keyboard.type(' 2')
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Escape')
+      expect(await input.inputValue()).toBe('Starry night')
+      expect(await input.count()).toBe(1)
+      await expect
+        .poll(() => page.locator('[data-detail-panel="img-8"] [data-detail-name]').textContent(), {
+          timeout: 4000
+        })
+        .toBe('Starry night')
+      expect(await calls(page, 'renameImage')).toEqual([['img-8', 'Starry night']])
+    } finally {
+      await closePage(page)
+    }
   })
 
   it('from a gallery tile’s right-click menu (F2 still works)', async ({ skip }) => {

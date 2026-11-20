@@ -186,7 +186,9 @@ describe('rename', () => {
     expect(r.note).toMatch(/isn’t in your library folder/)
     expect(existsSync(up)).toBe(true)
     db.assets.put({ id: 'p1', path: up, name: 'p', format: 'png', pending: true, createdAt: 1 })
-    expect((await ops.rename('p1', 'Later')).note).toMatch(/when it moves into the library/)
+    expect((await ops.rename('p1', 'Later')).note).toMatch(
+      /moves into the library folder.*pattern uses \{title\}/
+    )
   })
   it('a missing file can’t be renamed (Locate… first)', async () => {
     const a = await image('a1', 'fox.png')
