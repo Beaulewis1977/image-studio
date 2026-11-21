@@ -741,3 +741,76 @@ describe('the PC’s phone settings reach a connected phone', () => {
     ws.close()
   })
 })
+
+describe('review round 2', () => {
+  beforeEach(() => start())
+
+  const ticketOf = async (token: string): Promise<string> =>
+    ((await json(token, '/api/ws-ticket', {})).json() as { ticket: string }).ticket
+  const socket = async (token: string): Promise<{ ws: WebSocket; events: { type: string }[] }> => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, {
+      headers: { Origin: `http://127.0.0.1:${port}` }
+    })
+    const events: { type: string }[] = []
+    ws.on('message', (d) => events.push(JSON.parse(String(d))))
+    await new Promise((r) => ws.once('open', r))
+    // A watch sent before signing in is ignored (not a failed sign-in).
+    ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
+    ws.send(JSON.stringify({ type: 'auth', ticket: await ticketOf(token) }))
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
+    return { ws, events }
+  }
+
+  it('short labelled secrets are masked too; a message starting with a path keeps its text', async () => {
+    const token = await pair()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('C:\\Users\\sam\\x.png password=abc123 secret: s3 api_key=k1'))
+    await h.idle(s.id)
+    const view = (await rpc(token, 'openChat', s.id)).json() as { messages: Message[] }
+    const user = view.messages.find((m) => m.role === 'user')!
+    expect(typeof user.text).toBe('string')
+    expect(user.text).toContain('(a folder on the PC)')
+    for (const leak of ['abc123', 's3', 'k1', 'sam']) expect(user.text).not.toContain(leak)
+  })
+
+  it('a download’s file name is a fixed one (an image’s own name never goes in a header)', async () => {
+    const token = await pair()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a red fox'))
+    await h.idle(s.id)
+    const a = h.db.assets.list()[0]
+    h.db.assets.put({ ...a, name: 'Bearer abcdefghijklmnopqrst' })
+    const dl = await raw('GET', `/api/image/${a.id}/download`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+    expect(String(dl.headers['content-disposition'])).toMatch(
+      /^attachment; filename="image-[A-Za-z0-9-]{1,8}\.[a-z]+"$/
+    )
+  })
+
+  it('read-only refuses renaming the phone and turning push alerts on or off', async () => {
+    const token = await pair()
+    await phone.update({ readOnly: true, push: true })
+    expect((await json(token, '/api/rename-device', { name: 'x' })).status).toBe(403)
+    expect((await json(token, '/api/push/unsubscribe', {})).status).toBe(403)
+    expect((await json(token, '/api/push/subscribe', { subscription: {} })).status).toBe(403)
+  })
+
+  it('two tabs of one phone: one hiding doesn’t stop the other watching', async () => {
+    const token = await pair()
+    const device = phone.registry.list()[0].id
+    const s = h.chat.createSession()
+    const a = await socket(token)
+    const b = await socket(token)
+    a.ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
+    b.ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
+    await vi.waitFor(() => expect(phone.isWatching(device, s.id)).toBe(true))
+    a.ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(phone.isWatching(device, s.id)).toBe(true)
+    b.ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
+    await vi.waitFor(() => expect(phone.isWatching(device, s.id)).toBe(false))
+    a.ws.close()
+    b.ws.close()
+  })
+})

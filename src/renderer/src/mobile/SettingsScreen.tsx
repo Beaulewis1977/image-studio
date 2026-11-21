@@ -84,7 +84,7 @@ export function SettingsScreen({
             type="submit"
             variant="outline"
             className="h-10"
-            disabled={name.trim() === me.device.name}
+            disabled={me.readOnly || name.trim() === me.device.name}
           >
             Save
           </Button>

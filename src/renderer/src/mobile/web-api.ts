@@ -149,18 +149,45 @@ let retry = 0
 let retryTimer: number | undefined
 let pollTimer: number | undefined
 
+/** Signed in on the current socket (nothing but the sign-in goes before that). */
+let authed = false
+
 /** Which chat the phone has on screen (none while the page is hidden). */
 function sendWatch(): void {
   const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
-  if (ws?.readyState === WebSocket.OPEN)
+  if (authed && ws?.readyState === WebSocket.OPEN)
     ws.send(JSON.stringify({ type: 'watch', sessionId: visible ? watching : null }))
 }
 
+/** Getting a ticket for a new socket (connect() isn't entered twice meanwhile). */
+let connecting = false
+
 function connect(): void {
-  if (!token || ws) return
+  if (!token || ws || connecting) return
   window.clearTimeout(retryTimer)
   setConn('connecting')
+  // Browsers can't add headers to a WebSocket: sign in with a one-time ticket
+  // (30 s) fetched with the token in the Authorization header first, so the
+  // socket's 5-second sign-in deadline never waits on this request. The token
+  // itself never goes in a WebSocket message.
   const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`
+  const pending = request<{ ticket: string }>('/api/ws-ticket', {})
+  connecting = true
+  void pending.then(
+    ({ ticket }) => {
+      connecting = false
+      if (token) open(url, ticket)
+    },
+    () => {
+      connecting = false
+      // 401 has unpaired already; anything else (the PC unreachable): try again.
+      if (token) scheduleReconnect()
+      else setConn('offline')
+    }
+  )
+}
+
+function open(url: string, ticket: string): void {
   let socket: WebSocket
   try {
     socket = new WebSocket(url)
@@ -169,18 +196,8 @@ function connect(): void {
     return
   }
   ws = socket
-  // Browsers can't add headers to a WebSocket: sign in with a one-time ticket
-  // (30 s) fetched with the token in the Authorization header. The token itself
-  // never goes in a WebSocket message.
-  socket.onopen = () => {
-    void request<{ ticket: string }>('/api/ws-ticket', {}).then(
-      ({ ticket }) => {
-        if (socket.readyState === WebSocket.OPEN)
-          socket.send(JSON.stringify({ type: 'auth', ticket }))
-      },
-      () => socket.close()
-    )
-  }
+  authed = false
+  socket.onopen = () => socket.send(JSON.stringify({ type: 'auth', ticket }))
   socket.onmessage = (m) => {
     let ev: PhoneEvent
     try {
@@ -189,6 +206,7 @@ function connect(): void {
       return
     }
     if (ev.type === 'ready') {
+      authed = true
       retry = 0
       window.clearInterval(pollTimer)
       pollTimer = undefined
@@ -198,7 +216,7 @@ function connect(): void {
       fire()
       if (watching) void reloadWatched()
     } else if (ev.type === 'event') fire(ev.channel)
-    else if (ev.type === 'chat') chatListeners.forEach((cb) => cb(ev.change as ChatChange))
+    else if (ev.type === 'chat') deliver(ev.change as ChatChange)
     else if (ev.type === 'partial')
       partialListeners.forEach((cb) => cb(ev.partial as PartialPreview))
     else if (ev.type === 'toast') toastListeners.forEach((cb) => cb(ev))
@@ -206,10 +224,15 @@ function connect(): void {
   }
   socket.onclose = (e) => {
     ws = undefined
+    authed = false
     if (e.code === 4401 || e.code === 4403) {
-      // The token isn't valid: check with a normal request (401 unpairs).
-      void request('/api/me').catch(() => undefined)
+      // Signed out? A normal request tells (401 unpairs). Still paired (a
+      // ticket too late, say): connect again.
       setConn('offline')
+      void request('/api/me').then(
+        () => scheduleReconnect(),
+        () => undefined
+      )
       return
     }
     scheduleReconnect()
@@ -219,6 +242,7 @@ function connect(): void {
 function scheduleReconnect(): void {
   setConn('offline')
   if (!token) return
+  window.clearTimeout(retryTimer)
   retry++
   // WebSockets can be blocked: poll instead until they're back.
   if (retry >= 3 && !pollTimer)
@@ -229,17 +253,33 @@ function scheduleReconnect(): void {
   retryTimer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry, 5)))
 }
 
-const resyncListeners = new Set<(sessionId: string) => void>()
+const resyncListeners = new Set<(sessionId: string) => Promise<void>>()
+/** Live changes for a chat being reloaded: held, then applied on top of the reload. */
+let held: { sessionId: string; changes: ChatChange[] } | null = null
+
+function deliver(c: ChatChange): void {
+  if (held && held.sessionId === c.sessionId) held.changes.push(c)
+  else chatListeners.forEach((cb) => cb(c))
+}
 
 /**
  * After a reconnect (or the phone coming back to the screen): the open chat
  * is loaded again in full and replaces what the phone had, since changes
- * (a queued message removed on the PC, say) may have been missed. Never
- * merged into the old copy.
+ * (a queued message removed on the PC, say) may have been missed. Live
+ * changes that arrive while it loads are held and applied after it, so an
+ * older snapshot never overwrites a newer change.
  */
 async function reloadWatched(): Promise<void> {
   const sid = watching
-  if (sid) resyncListeners.forEach((cb) => cb(sid))
+  if (!sid || held) return
+  held = { sessionId: sid, changes: [] }
+  try {
+    await Promise.all([...resyncListeners].map((cb) => cb(sid).catch(() => undefined)))
+  } finally {
+    const later = held.changes
+    held = null
+    for (const c of later) chatListeners.forEach((cb) => cb(c))
+  }
 }
 
 if (typeof document !== 'undefined')
@@ -642,7 +682,7 @@ export const phone = {
   },
   on: (channel: Channel, cb: () => void): (() => void) => subscribe(channel, cb),
   /** The open chat must be loaded again in full (after a reconnect, or back on screen). */
-  onResync(cb: (sessionId: string) => void): () => void {
+  onResync(cb: (sessionId: string) => Promise<void>): () => void {
     resyncListeners.add(cb)
     return () => resyncListeners.delete(cb)
   },

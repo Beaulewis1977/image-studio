@@ -53,10 +53,13 @@ function decrypt(body: Buffer): unknown {
   return JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString('utf8'))
 }
 
+let stores: JsonStore<PhoneFile>[] = []
+
 function service(fixtures = false): { svc: PhoneService; store: JsonStore<PhoneFile> } {
   const store = new JsonStore<PhoneFile>(join(dir, 'phone.json'), [dir], emptyPhoneFile, {
     parse: parsePhoneFile
   })
+  stores.push(store)
   const post: PushPost = async (url, _headers, body) => {
     posts.push({ url, body })
     return { status }
@@ -100,6 +103,10 @@ beforeEach(async () => {
   status = 201
 })
 afterEach(async () => {
+  // Saved before the folder goes: a late save would make it again (CI's leftover-folder check).
+  await new Promise((r) => setTimeout(r, 60))
+  await Promise.all(stores.map((s) => s.flush().catch(() => undefined)))
+  stores = []
   await removeTemp(dir)
 })
 

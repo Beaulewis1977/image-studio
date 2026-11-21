@@ -241,7 +241,7 @@ export function PhoneApp() {
       // Read-only, Confirm on PC or push changed on the PC.
       phone.on('policy', reloadMe),
       // Reconnected (or back on screen): the open chat in full, replacing the old copy.
-      phone.onResync((sid) => void loadChat(sid).catch(() => undefined))
+      phone.onResync((sid) => loadChat(sid))
     ]
     return () => {
       boot.cancel()

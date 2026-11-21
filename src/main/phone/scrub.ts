@@ -13,9 +13,24 @@ const ABS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/
 /** A Windows path inside a text: from the drive letter (or \\server) to the next quote, space-free run or end. */
 const PATH_IN_TEXT = /(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/])[^\s"'`“”‘’<>|]*/g
 const KEY_IN_TEXT = /\b(?:sk|fk)-[A-Za-z0-9_-]{8,}/g
-/** Secrets after token=, secret: or password = (with or without quotes). */
+/**
+ * A labelled secret: token=, secret:, password =, api_key=… (with or without
+ * quotes), masked whatever its length, from its first character (a reply
+ * that streams in never shows the start of one).
+ */
 const SECRET_IN_TEXT =
-  /\b((?:access[_-]?|refresh[_-]?|auth[_-]?)?token|secret|password|passwd|pwd)(["']?\s*[:=]\s*["']?)[^\s"'`,;&]{8,}/gi
+  /\b((?:access[_-]?|refresh[_-]?|auth[_-]?)?token|(?:client[_-]?)?secret|password|passwd|pwd|api[_-]?key|x-api-key|private[_-]?key)(["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi
+/** Fields that hold a path on this PC: left out entirely (any other text keeps its field, paths masked). */
+const PATH_FIELDS: ReadonlySet<string> = new Set([
+  'path',
+  'dir',
+  'folder',
+  'dataDir',
+  'libraryDir',
+  'logsDir',
+  'libraryRoot',
+  'filePath'
+])
 const ON_PC = '(a folder on the PC)'
 const MAX_DEPTH = 40
 
@@ -48,8 +63,9 @@ function walk(v: unknown, o: ScrubOptions, depth: number): unknown {
   if (v instanceof Map || v instanceof Set) return undefined
   const out: Record<string, unknown> = {}
   for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-    // A field that is a path on this PC is left out entirely.
-    if (typeof x === 'string' && ABS_PATH.test(x)) continue
+    // A path field (an image's file, a folder) is left out entirely. Any other
+    // text keeps its field (a message may start with a path): the path in it is masked.
+    if (typeof x === 'string' && PATH_FIELDS.has(k) && ABS_PATH.test(x)) continue
     const y = walk(x, o, depth + 1)
     if (y !== undefined) out[k] = y
   }

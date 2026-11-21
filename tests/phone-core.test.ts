@@ -40,10 +40,15 @@ let dir: string
 let now = Date.parse('2026-11-21T12:00:00Z')
 const clock = (): number => now
 
+/** Every store a test made: saved before its folder goes (a late save would make it again). */
+let stores: JsonStore<PhoneFile>[] = []
+
 function store(): JsonStore<PhoneFile> {
-  return new JsonStore<PhoneFile>(join(dir, 'phone.json'), [dir], emptyPhoneFile, {
+  const s = new JsonStore<PhoneFile>(join(dir, 'phone.json'), [dir], emptyPhoneFile, {
     parse: parsePhoneFile
   })
+  stores.push(s)
+  return s
 }
 
 beforeEach(async () => {
@@ -51,6 +56,8 @@ beforeEach(async () => {
   now = Date.parse('2026-11-21T12:00:00Z')
 })
 afterEach(async () => {
+  await Promise.all(stores.map((s) => s.flush().catch(() => undefined)))
+  stores = []
   await removeTemp(dir)
 })
 

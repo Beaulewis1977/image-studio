@@ -83,7 +83,7 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
   private changeTimer: NodeJS.Timeout | undefined
   private eventTimers = new Map<string, NodeJS.Timeout>()
   /** The chat each phone has open (its live changes go to that phone). */
-  private watching = new Map<string, string>()
+  private watching = new Map<string, ReadonlySet<string>>()
   private lastActivity: Record<string, SessionActivity> = {}
 
   constructor(private readonly deps: PhoneServiceDeps) {
@@ -106,8 +106,8 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
       hosts: () => this.hosts(),
       scrub: deps.scrub,
       changed: () => this.changed(),
-      watch: (id, sid) => {
-        if (sid) this.watching.set(id, sid)
+      watch: (id, sids) => {
+        if (sids.length) this.watching.set(id, new Set(sids))
         else this.watching.delete(id)
       },
       push: {
@@ -171,14 +171,14 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
   /** A chat changed: to the phones that have it open (scrubbed by the server). */
   chatChanged(change: { sessionId: string }): void {
     if (!this.server.running) return
-    for (const [id, sid] of this.watching)
-      if (sid === change.sessionId) this.server.broadcast({ type: 'chat', change }, id)
+    for (const [id, sids] of this.watching)
+      if (sids.has(change.sessionId)) this.server.broadcast({ type: 'chat', change }, id)
   }
 
   partial(p: { sessionId: string }): void {
     if (!this.server.running) return
-    for (const [id, sid] of this.watching)
-      if (sid === p.sessionId) this.server.broadcast({ type: 'partial', partial: p }, id)
+    for (const [id, sids] of this.watching)
+      if (sids.has(p.sessionId)) this.server.broadcast({ type: 'partial', partial: p }, id)
   }
 
   /**
@@ -213,7 +213,7 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
    * visible: a hidden or locked phone stops watching), so it needs no alert.
    */
   isWatching(deviceId: string, sessionId: string): boolean {
-    return this.server.isConnected(deviceId) && this.watching.get(deviceId) === sessionId
+    return this.server.isConnected(deviceId) && !!this.watching.get(deviceId)?.has(sessionId)
   }
 
   /** A phone is connected right now. */

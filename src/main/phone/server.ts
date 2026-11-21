@@ -51,7 +51,7 @@ export interface ServerDeps {
   /** Devices or connections changed (for Settings → Phone & remote). */
   changed(): void
   /** A phone watches this chat (its live changes go to that phone only). */
-  watch?(deviceId: string, sessionId: string | null): void
+  watch?(deviceId: string, sessionIds: readonly string[]): void
   /** Web Push (opt-in): the public VAPID key, and this phone's subscription. */
   push?: {
     publicKey(): Promise<string>
@@ -195,6 +195,9 @@ function safeName(name: string | undefined, type: string): string {
   return /\.[a-z0-9]{2,5}$/i.test(base) ? base : `${base || 'image'}.${ext}`
 }
 
+/** The chat each socket (a tab) has on screen. */
+const watched = new WeakMap<WebSocket, string | null>()
+
 const NOT_PAIRED = 'This phone isn’t paired (or was revoked). Pair it again.'
 const READ_ONLY = 'Read-only mode is on. Change it on the PC.'
 
@@ -291,15 +294,19 @@ export class PhoneServer {
       // outside any request's error handling, in the app's main process.
       try {
         if (device) {
-          // Signed in: the only thing a phone may say is which chat it has open.
+          // Signed in: the only thing a phone may say is which chat it has open (per tab).
           const m = parseMessage(data)
           if (m?.type !== 'watch') return
           const sid = m.sessionId === null ? null : String(m.sessionId ?? '')
           if (sid !== null && !ID_RE.test(sid)) return
           if (!this.deps.registry.isActive(device.id)) return
-          this.deps.watch?.(device.id, sid)
+          watched.set(ws, sid)
+          this.reportWatch(device.id)
           return
         }
+        // Before signing in, anything but a sign-in is ignored (the deadline still runs).
+        const m = parseMessage(data)
+        if (m?.type !== 'auth') return
         clearTimeout(timer)
         const d = this.useTicket(authTicket(data))
         if (!d) {
@@ -319,10 +326,9 @@ export class PhoneServer {
       if (!device) return
       const set = this.sockets.get(device.id)
       set?.delete(ws)
-      if (set && !set.size) {
-        this.sockets.delete(device.id)
-        this.deps.watch?.(device.id, null)
-      }
+      watched.delete(ws)
+      if (set && !set.size) this.sockets.delete(device.id)
+      this.reportWatch(device.id)
       this.deps.changed()
     })
     ws.on('error', () => ws.terminate())
@@ -405,7 +411,7 @@ export class PhoneServer {
       ws.close(4403, 'revoked')
     }
     this.sockets.delete(deviceId)
-    this.deps.watch?.(deviceId, null)
+    this.reportWatch(deviceId)
   }
 
   // ---------------------------------------------------------------- HTTP
@@ -444,6 +450,23 @@ export class PhoneServer {
     h['Content-Length'] = String(data.length)
     res.writeHead(status, h)
     res.end(req.method === 'HEAD' ? undefined : data)
+  }
+
+  /** What each open tab of each phone has on screen (one tab hiding doesn't stop another). */
+  private reportWatch(deviceId: string): void {
+    const ids = new Set<string>()
+    for (const ws of this.sockets.get(deviceId) ?? []) {
+      const sid = watched.get(ws)
+      if (sid) ids.add(sid)
+    }
+    this.deps.watch?.(deviceId, [...ids])
+  }
+
+  /** A pairing token or sign-in ticket: exactly as made, never scrubbed. */
+  private credential(req: IncomingMessage, res: ServerResponse, value: object): void {
+    this.reply(req, res, 200, JSON.stringify(value), 'application/json; charset=utf-8', {
+      'Cache-Control': 'no-store'
+    })
   }
 
   private json(req: IncomingMessage, res: ServerResponse, status: number, value: unknown): void {
@@ -546,7 +569,10 @@ export class PhoneServer {
     this.reply(req, res, 200, img.body, img.type, {
       'Cache-Control': kind === 'download' ? 'no-store' : 'private, max-age=3600',
       ...(kind === 'download'
-        ? { 'Content-Disposition': `attachment; filename="${safeName(img.name, img.type)}"` }
+        ? // A fixed name: an image's own name never goes into a header (the phone names the file itself).
+          {
+            'Content-Disposition': `attachment; filename="${safeName(`image-${m[1].slice(0, 8)}`, img.type)}"`
+          }
         : {})
     })
   }
@@ -586,7 +612,8 @@ export class PhoneServer {
       )
       if (!r.ok) throw new HttpError(r.status, r.error)
       this.deps.changed()
-      this.json(req, res, 200, {
+      // A credential the server just made: sent exactly as made (never through the scrubber).
+      this.credential(req, res, {
         token: r.token,
         device: { id: r.device.id, name: r.device.name, createdAt: r.device.createdAt }
       })
@@ -608,7 +635,7 @@ export class PhoneServer {
         return
       }
       case '/api/ws-ticket': {
-        this.json(req, res, 200, { ticket: this.makeTicket(d) })
+        this.credential(req, res, { ticket: this.makeTicket(d) })
         return
       }
       case '/api/rpc': {
@@ -699,6 +726,9 @@ export class PhoneServer {
           this.json(req, res, 200, push.state(d.id, body.endpoint))
           return
         }
+        // Turning alerts on or off changes the PC's record of this phone: not in read-only mode.
+        if (path !== '/api/push/test' && this.deps.flags().readOnly)
+          throw new HttpError(403, READ_ONLY)
         if (!this.writeLimiter.take(d.id))
           throw new HttpError(429, 'Too many changes. Wait a minute.')
         if (path === '/api/push/subscribe') {
@@ -724,6 +754,7 @@ export class PhoneServer {
       }
       case '/api/rename-device': {
         const body = (await readJson(req)) as { name?: unknown }
+        this.writable(d)
         this.deps.registry.rename(d.id, cleanDeviceName(body.name))
         this.deps.changed()
         this.json(req, res, 200, { ok: true })
