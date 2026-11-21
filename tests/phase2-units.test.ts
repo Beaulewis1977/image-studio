@@ -329,7 +329,7 @@ describe('settings upgrade (v1 → v2)', () => {
     }
     await writeFile(path, JSON.stringify(v2))
     const v = await new SettingsService(path, [dir]).load()
-    expect(v.schemaVersion).toBe(3)
+    expect(v.schemaVersion).toBe(SETTINGS_VERSION)
     expect(v.theme).toBe('dark')
     expect(v.spending).toEqual({
       ...DEFAULT_SETTINGS.spending,
@@ -338,7 +338,25 @@ describe('settings upgrade (v1 → v2)', () => {
     })
     expect(v.spending.providers.openai.credit).toMatchObject({ enabled: false, monthlyUsd: 100 })
     expect(JSON.parse(await readFile(join(dir, 'settings.v2-backup.json'), 'utf8'))).toEqual(v2)
-    expect(JSON.parse(await readFile(path, 'utf8')).schemaVersion).toBe(3)
+    expect(JSON.parse(await readFile(path, 'utf8')).schemaVersion).toBe(SETTINGS_VERSION)
+  })
+  it('version 3 → 4 (Phase 6): keeps every choice, adds the phone companion off, and keeps a backup', async () => {
+    const path = join(dir, 'settings.json')
+    const { phone: _phone, ...rest } = structuredClone(DEFAULT_SETTINGS)
+    const v3 = { ...rest, schemaVersion: 3, theme: 'dark' }
+    await writeFile(path, JSON.stringify(v3))
+    const v = await new SettingsService(path, [dir]).load()
+    expect(v.schemaVersion).toBe(4)
+    expect(v.theme).toBe('dark')
+    expect(v.phone).toEqual({
+      enabled: false,
+      port: 47821,
+      httpsPort: 8443,
+      readOnly: false,
+      confirmOnPc: true,
+      push: false
+    })
+    expect(JSON.parse(await readFile(join(dir, 'settings.v3-backup.json'), 'utf8'))).toEqual(v3)
   })
   it('never overwrites an earlier backup', async () => {
     const path = join(dir, 'settings.json')

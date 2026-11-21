@@ -12,7 +12,12 @@ export default defineConfig({
     resolve: { alias: { '@shared': shared, '@tools': tools } },
     build: {
       // Dependencies are bundled into out/main, so the app ships no node_modules.
-      externalizeDeps: false
+      externalizeDeps: false,
+      rollupOptions: {
+        // ws (the phone companion's live updates) tries these optional native
+        // add-ons and works without them: they're never installed (rule 5).
+        external: ['bufferutil', 'utf-8-validate']
+      }
     }
   },
   preload: {

@@ -664,7 +664,9 @@ export const SET_ELSEWHERE: Record<string, string> = {
   schemaVersion: 'The settings file’s version (upgrades keep a backup of the old file)',
   pickers: 'The model pickers (favorites and recent models)',
   onboarded: 'The first-run setup',
-  window: 'The window’s size and place (saved when you move it)'
+  window: 'The window’s size and place (saved when you move it)',
+  phone:
+    'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)'
 }
 
 export type TargetKind = 'section' | 'sub' | 'setting'
