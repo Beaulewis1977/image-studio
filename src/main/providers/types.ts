@@ -312,7 +312,26 @@ export interface ChatOps {
   resume?(handle: JobHandle, req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
   /** Stop it at the provider too, where the provider allows it. */
   cancel?(handle: JobHandle): Promise<void>
+  /**
+   * A request that ended early (stopped, or picked up after it was): what the
+   * provider says about it, read back by its id (nothing is sent again). null:
+   * the provider can't say (it doesn't keep the request). `usage` is null until
+   * the provider reports what it cost.
+   */
+  ended?(handle: JobHandle, model: string): Promise<EndedChat | null>
 }
+
+/** A chat request that ended early, as its provider reports it. */
+export type EndedChat =
+  /** Still running there (a cancel hasn't taken yet): it may cost all it was allowed. */
+  | { running: true }
+  | {
+      running: false
+      /** What it cost, when the provider reports it (with every image it made). */
+      usage: UsageLine[] | null
+      /** The provider's own image tool started an image in it. */
+      image: boolean
+    }
 
 export interface ImageOps {
   run(req: ImageRequest, ctx: ImageContext): Promise<ImageOutcome>

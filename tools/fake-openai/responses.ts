@@ -20,6 +20,13 @@
 //  moderation_image  the image call fails with moderation_blocked
 //  tool_refuse   a 2.6 model in the image tool is refused (400)
 //  slow_stream   the stream sends its events slowly (a reply stays under way)
+//  slow_usage    as slow_stream, and a cancelled response still reports its usage
+//                (OpenAI's cancel example returns "usage": null, as the others do)
+//  slow_drop_image as slow_usage, but the cancelled response has no image call
+//                and no image usage (the chat's usage only)
+//  slow_lost_image as slow_stream, but cancelling fails (500), and reading it back
+//                later gives the chat's usage only (no image call, no image usage)
+//  slow_job_usage as slow_job, and a cancelled response still reports its usage
 //  slow_job      a background response stays in progress for a few checks
 //  fail_stream   the stream sends response.failed (server_error)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
@@ -40,6 +47,10 @@ export interface StoredResponse {
   /** Checks left before a slow background response is done. */
   pendingChecks: number
   cancelled: boolean
+  /** A cancelled response still reports its usage (slow_usage), without its image (slow_drop_image). */
+  usageOnCancel?: 'all' | 'chat'
+  /** Cancelling fails, and reading it back gives the chat's usage only (slow_lost_image). */
+  lostImage?: boolean
 }
 
 export interface ResponsesState {
@@ -341,7 +352,32 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     return { id, events, final: failed, pendingChecks: 0, cancelled: false }
   }
   ev('response.completed', { response: final })
-  return { id, events, final, pendingChecks: scenario === 'slow_job' ? 3 : 0, cancelled: false }
+  return {
+    id,
+    events,
+    final,
+    pendingChecks: scenario === 'slow_job' || scenario === 'slow_job_usage' ? 3 : 0,
+    cancelled: false,
+    ...(scenario === 'slow_usage' || scenario === 'slow_job_usage'
+      ? { usageOnCancel: 'all' as const }
+      : scenario === 'slow_drop_image' || scenario === 'slow_lost_image'
+        ? { usageOnCancel: 'chat' as const }
+        : {}),
+    ...(scenario === 'slow_lost_image' ? { lostImage: true } : {})
+  }
+}
+
+/** A cancelled response as OpenAI returns it (the cancel reference's example: "usage": null). */
+function cancelledBody(r: StoredResponse): Json {
+  if (!r.usageOnCancel) return { ...r.final, status: 'cancelled', usage: null }
+  if (r.usageOnCancel === 'all') return { ...r.final, status: 'cancelled' }
+  const { tool_usage: _image, ...rest } = r.final
+  const output = Array.isArray(rest.output) ? (rest.output as Json[]) : []
+  return {
+    ...rest,
+    status: 'cancelled',
+    output: output.filter((i) => i.type !== 'image_generation_call')
+  }
 }
 
 function sse(res: ServerResponse): void {
@@ -464,7 +500,9 @@ export async function handleResponses(
         res,
         r.events,
         scenario === 'drop_mid' ? 6 : undefined,
-        scenario === 'slow_stream' ? 60 : 2
+        ['slow_stream', 'slow_usage', 'slow_drop_image', 'slow_lost_image'].includes(scenario)
+          ? 60
+          : 2
       )
     } else json(res, 200, r.final)
     return true
@@ -478,13 +516,17 @@ export async function handleResponses(
   }
   if (m[2]) {
     if (req.method !== 'POST') return false
+    if (r.lostImage) {
+      json(res, 500, apiErr('The server had an error.', 'server_error', null))
+      return true
+    }
     r.cancelled = true
-    json(res, 200, { ...r.final, status: 'cancelled' })
+    json(res, 200, cancelledBody(r))
     return true
   }
   if (req.method !== 'GET') return false
-  if (r.cancelled) {
-    json(res, 200, { ...r.final, status: 'cancelled' })
+  if (r.cancelled || (r.lostImage && url.searchParams.get('stream') !== 'true')) {
+    json(res, 200, cancelledBody(r))
     return true
   }
   if (r.pendingChecks > 0) {

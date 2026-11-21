@@ -84,7 +84,7 @@ import {
 import type { Database } from '../services/db'
 import { buildContext, contextImage, contextSize, imageHandles, type ImageLoader } from './context'
 import type { ImageStore } from './image-store'
-import type { JobJournal, JobRecord } from './jobs'
+import type { JobJournal, JobRecord, RoundProgress } from './jobs'
 import { messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
@@ -92,7 +92,7 @@ import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { holdKey, PaidWork } from './paid-work'
+import { holdKey, maybeKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
@@ -1308,7 +1308,7 @@ export class ChatService {
   /** Start the next queued message, if the chat is free and the queue moves. */
   private async pump(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
-    if (!rt || rt.live || rt.paused) return
+    if (!rt || rt.live || rt.paused || this.closing) return
     const next = rt.log
       .list()
       .filter((m) => m.role === 'user' && (m.status === 'queued' || m.status === 'waiting'))
@@ -1697,12 +1697,14 @@ export class ChatService {
         this.setActivity(sid, 'finished')
         return
       }
+      // The app is quitting: the reply stays as it is on disk (picked up at the next start).
+      if (live.quitting) return
       const stopped = live.abort.signal.aborted && live.stopping
       const pe = err instanceof ProviderError ? err : undefined
       const info = pe?.info ?? toErrorInfo(err, 'The reply failed')
       if (stopped) {
         // Stop it at the provider too, where it can be (a background reply).
-        if (live.handle && live.provider?.chat?.cancel)
+        if (live.handle && !live.cancelled && live.provider?.chat?.cancel)
           await live.provider.chat.cancel(live.handle).catch(() => undefined)
       } else log.warn(`Reply failed (${info.kind}): ${info.title}`)
       // The chat model refused the reasoning effort: this chat's choice moves to
@@ -1735,12 +1737,15 @@ export class ChatService {
       if (live.current) this.paid.keepHold(live.current.jobId, live.current.hold)
       this.d.spend.release(asstId)
       if (rt.live === live) rt.live = undefined
-      const s = this.d.db.sessions.get(sid)
-      if (s) this.saveSession({ ...s, updatedAt: this.now(), messageCount: rt.log.list().length })
-      if (rt.log.large) await rt.log.compact().catch(() => undefined)
-      await rt.log.flush().catch(() => undefined)
-      this.touch(sid)
-      void this.pump(sid)
+      // Quitting: nothing more is written (the next start picks it up from disk).
+      if (!live.quitting) {
+        const s = this.d.db.sessions.get(sid)
+        if (s) this.saveSession({ ...s, updatedAt: this.now(), messageCount: rt.log.list().length })
+        if (rt.log.large) await rt.log.compact().catch(() => undefined)
+        await rt.log.flush().catch(() => undefined)
+        this.touch(sid)
+        void this.pump(sid)
+      }
     }
   }
 
@@ -1767,6 +1772,14 @@ export class ChatService {
     const emit = (e: ChatEvent): void => {
       const m = rt.log.get(asstId)
       if (!m) return
+      // How far this round got (what a stop holds).
+      const round = live.round?.jobId === jobId ? live.round : undefined
+      if (round) {
+        if (e.type === 'text') round.outBytes += Buffer.byteLength(e.delta)
+        else if (e.type === 'text-replace')
+          round.outBytes = Math.max(round.outBytes, Buffer.byteLength(e.text))
+        else if (e.type.startsWith('image-')) round.image = true
+      }
       if (m.status === 'sending')
         this.patch(sid, rt, asstId, (x) => ({ ...x, status: 'streaming' }))
       switch (e.type) {
@@ -2067,7 +2080,7 @@ export class ChatService {
         let capped = false
         for (;;) {
           const stamp = this.paid.capStamp()
-          const { block, maxOutputTokens, held } = this.paid.claimChat(
+          const { block, maxOutputTokens, held, parts } = this.paid.claimChat(
             asstId,
             estimate,
             this.capOn() ? this.roundBound(send, req) : null,
@@ -2096,7 +2109,8 @@ export class ChatService {
             chatMode: mode,
             // The built-in tool's likely edit source, fixed now (recovery uses this one).
             ...(editParent ? { editParent } : {}),
-            ...(roundHold > 0 ? { hold: roundHold } : {})
+            ...(roundHold > 0 ? { hold: roundHold } : {}),
+            ...(roundHold > 0 && parts ? { holdParts: parts } : {})
           })
           if (this.paid.capStamp() === stamp) break
           // Nothing was sent: closed, and checked again (the built-in image tool
@@ -2119,6 +2133,20 @@ export class ChatService {
         editParent
       })
       let outcome: ChatOutcome
+      live.round = {
+        jobId: job.id,
+        outBytes: 0,
+        // Only a request with the provider's own image tool can make an image. It
+        // can be seen starting only in a stream: a model that doesn't stream, or a
+        // round read back whole after a restart, shows nothing until it's done, so
+        // its image is held as started.
+        image:
+          !!req.nativeImage && ((round === 0 && !!resume) || chatInfo?.chat?.streaming !== true),
+        mayImage: !!req.nativeImage,
+        // A resumable reply runs in the provider's background: only a cancel stops it
+        // there. One picked up again is taken to (today's setting may not be how it went).
+        background: (round === 0 && !!resume) || (!!req.resumable && !!provider.chat.resume)
+      }
       try {
         outcome =
           round === 0 && resume?.handle && provider.chat.resume
@@ -2127,6 +2155,11 @@ export class ChatService {
         await this.waitSaves(ctx)
       } catch (err) {
         await this.waitSaves(ctx).catch(() => undefined)
+        // The app is quitting: left as it is (how far it got is in the journal).
+        if (live.quitting) throw err
+        // Stopped: how far it got, so only what it can have cost stays held.
+        const stopped = live.abort.signal.aborted && !!live.stopping
+        const ended = stopped ? await this.stopRound(provider, live, job, send.chatModel.model) : {}
         // Once its provider id is on disk it may still finish there: a passing
         // failure (the first check of a background reply, a dropped connection)
         // leaves it open to be picked up again.
@@ -2139,9 +2172,15 @@ export class ChatService {
             this.d.jobs.get(job.id) ?? job,
             live.abort.signal.aborted ? 'cancelled' : 'failed',
             job.hold ?? roundHold,
-            err
+            err,
+            ended.progress,
+            ended.imageStarted
           )
+        // What OpenAI says it really cost, when it says: that counts, and the rest goes.
+        if (ended.usage) await this.chargeLate(this.d.jobs.get(job.id) ?? job, ended.usage, rt)
         throw err
+      } finally {
+        live.round = undefined
       }
       if (outcome.status === 'incomplete')
         this.patch(sid, rt, asstId, (m) => ({
@@ -2636,6 +2675,11 @@ export class ChatService {
     // closed, with no provider id to ask): what was held for it keeps counting
     // against the day it was sent, at every start.
     for (const j of this.d.jobs.all()) if (j.maybeCharged) this.paid.holdMaybe(j)
+    // A chat request that may have been charged, with an id its provider can be
+    // asked about: what it really cost, when the provider reports it now (read
+    // only; nothing is sent again). Then that counts, and its hold goes.
+    for (const j of this.d.jobs.all())
+      if (j.maybeCharged && j.op === 'chat' && j.handle) void this.askLate(j)
     // A reply's requests run one after another: an earlier one still open when a
     // later one exists had finished (it was counted before the next was sent;
     // only closing it didn't make it to disk), so it's closed, never run again.
@@ -2864,9 +2908,115 @@ export class ChatService {
     await this.d.jobs.flush()
   }
 
-  /** On quit: replies under way stay as they are on disk (resumed or marked interrupted at the next start). */
+  /** The app is quitting (nothing new is sent). */
+  private closing = false
+
+  /**
+   * On quit: replies under way stay as they are on disk (resumed or marked
+   * interrupted at the next start). A chat round streaming outside the
+   * provider's background stops with the app (its connection closes): it's
+   * closed now, and how far it got is written down first, so the next start
+   * holds only what it can have cost.
+   */
   async close(): Promise<void> {
+    this.closing = true
+    const quits: Promise<void>[] = []
+    for (const rt of this.rts.values()) {
+      const live = rt.live
+      const r = live?.round
+      if (!live || !r || r.background) continue
+      live.quitting = true
+      live.abort.abort()
+      const p = { endedAt: this.now(), outBytes: r.outBytes, image: r.image }
+      quits.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
+    }
+    await Promise.all(quits)
     await this.flush()
+  }
+
+  /**
+   * A chat round you stopped: how far it got. Closing the connection stops a
+   * reply at OpenAI ("For a synchronous response, close the connection
+   * instead", its background guide); one in the provider's background is
+   * cancelled first, and counts as stopped once the cancel is acknowledged,
+   * then read back by its id (what it cost, when the provider reports it, and
+   * whether an image started). When it can't be told when it stopped (no id to
+   * cancel yet, the cancel failed, it's still running): nothing, so its whole
+   * hold stays. An image it can't be told about is held.
+   */
+  private async stopRound(
+    provider: Provider,
+    live: Live,
+    job: JobRecord,
+    model: string
+  ): Promise<{ progress?: RoundProgress; usage?: UsageLine[]; imageStarted?: boolean }> {
+    const r = live.round
+    if (!r) return {}
+    // When it stopped can't be told: its whole hold stays, but an image it may
+    // have started is still written down (a later read-back without it isn't the whole cost).
+    const uncertain = { imageStarted: r.image }
+    if (!r.background)
+      return { progress: { endedAt: this.now(), outBytes: r.outBytes, image: r.image } }
+    const handle = this.d.jobs.get(job.id)?.handle
+    if (!handle || !provider.chat?.cancel) return uncertain
+    try {
+      await provider.chat.cancel(handle)
+    } catch {
+      return uncertain
+    }
+    live.cancelled = true
+    const endedAt = this.now()
+    // Not read back: an image it may have made (it had the image tool) stays held.
+    let image = r.mayImage
+    let usage: UsageLine[] | undefined
+    try {
+      const e = await provider.chat.ended?.(handle, model)
+      if (e?.running) return uncertain
+      if (e) {
+        image = r.image || e.image
+        usage = e.usage ?? undefined
+      }
+    } catch {
+      // As above.
+    }
+    return { progress: { endedAt, outBytes: r.outBytes, image }, ...(usage ? { usage } : {}) }
+  }
+
+  /** Ask a provider what a request that may have been charged really cost (after a restart). */
+  private async askLate(job: JobRecord): Promise<void> {
+    const p = this.d.registry.get(job.provider)
+    if (!p?.chat?.ended || !job.handle) return
+    try {
+      const e = await p.chat.ended(job.handle, job.model)
+      if (e && !e.running && e.usage) await this.chargeLate(job, e.usage)
+    } catch (err) {
+      log.warn(`Couldn’t ask what job ${job.id} cost: ${(err as Error).message}`)
+    }
+  }
+
+  /**
+   * What a request that may have been charged really cost, as its provider
+   * reported it later: counted (once, by its journal id, on the day it was
+   * sent) in the ledger and its reply, and what was held for it goes. A price
+   * that isn't known, or a reply that's gone, leaves the hold as it is.
+   */
+  private chargeLate(job: JobRecord, usage: UsageLine[], rt?: Runtime): Promise<void> {
+    return this.paid.locked(`late:${job.id}`, async () => {
+      const now = this.d.jobs.get(job.id)
+      if (!now?.maybeCharged) return
+      // An image that started but isn't in the usage: not the whole cost (the hold stays).
+      if ((now.imageStarted || now.progress?.image) && !usage.some((l) => l.category === 'image'))
+        return
+      const cost = costOf(usage, this.d.registry.prices())
+      if (cost.unknown) return
+      const r = rt ?? (await this.open(job.sessionId, (m) => m.id === job.messageId))
+      if (!r.log.get(job.messageId)) return
+      await this.paid.charge(job.sessionId, r, job.messageId, job.id, cost, job.createdAt)
+      await r.log.flush()
+      await this.d.jobs.chargedLate(job.id, cost)
+      this.d.spend.release(maybeKey(job.id))
+      this.touch(job.sessionId)
+    })
   }
 
   /** For tests: whether a session's reply is under way. */

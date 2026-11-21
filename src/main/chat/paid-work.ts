@@ -15,7 +15,7 @@ import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
 import { log } from '../core/logger'
 import { ProviderError } from '../providers/types'
-import type { JobRecord } from './jobs'
+import type { HoldParts, JobRecord, RoundProgress } from './jobs'
 import { finished, type Live, type Runtime } from './runtime'
 import type { ChatServiceDeps } from './service'
 
@@ -67,11 +67,24 @@ export class PaidWork {
     job: JobRecord,
     state: 'failed' | 'cancelled',
     hold: number,
-    err?: unknown
+    err?: unknown,
+    /** A chat round that was stopped: how far it got (else what the journal has, from a quit). */
+    progress?: RoundProgress,
+    /** An image may have started in it (written down even when the time it stopped can't be told). */
+    imageStarted?: boolean
   ): Promise<void> {
     const maybe = hold > 0 && !(err instanceof ProviderError && err.charged === 'no')
-    if (maybe) this.holdMaybe({ ...job, hold })
-    await this.d.jobs.end(job.id, state, maybe ? { maybeCharged: true } : undefined)
+    if (!maybe) return this.d.jobs.end(job.id, state)
+    // A round that ended early holds only what it can have cost; anything else, its whole hold.
+    const p = progress ?? job.progress
+    const held = stoppedHold(hold, job.createdAt, job.holdParts, p)
+    this.holdMaybe({ ...job, hold: held })
+    await this.d.jobs.end(job.id, state, {
+      maybeCharged: true,
+      hold: held,
+      ...(p ? { progress: p } : {}),
+      ...(imageStarted || p?.image ? { imageStarted: true } : {})
+    })
   }
 
   /**
@@ -234,7 +247,7 @@ export class PaidWork {
     estimate: Cost,
     bound: Cost | null,
     modelMax: number | undefined
-  ): { block?: ConfirmNeed; maxOutputTokens?: number; held?: number } {
+  ): { block?: ConfirmNeed; maxOutputTokens?: number; held?: number; parts?: HoldParts } {
     this.d.spend.release(key)
     const cap = this.d.settings().spending.dailyCap
     // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
@@ -245,10 +258,22 @@ export class PaidWork {
     const out = est.lines.find(
       (l) => l.unit === 'output_token' && typeof l.usd === 'number' && l.usd > 0 && l.quantity > 0
     )
+    // What the provider's own image tool adds (one image), apart from the chat's own tokens.
+    const image = est.lines.reduce((s, l) => s + (l.category === 'image' ? (l.usd ?? 0) : 0), 0)
     if (!cap.enabled || !out) {
       const block = this.capBlock(est)
-      if (!block) this.d.spend.reserve(key, est.usd, shareByProvider(est, est.usd))
-      return block ? { block } : { held: est.usd }
+      if (block) return { block }
+      this.d.spend.reserve(key, est.usd, shareByProvider(est, est.usd))
+      const outUsd = out?.usd ?? 0
+      return {
+        held: est.usd,
+        parts: {
+          fixed: Math.max(0, est.usd - outUsd - image),
+          perToken: out ? outUsd / out.quantity : 0,
+          tokens: out?.quantity ?? 0,
+          image
+        }
+      }
     }
     const perToken = out.usd! / out.quantity
     const fixed = est.usd - out.usd!
@@ -265,7 +290,11 @@ export class PaidWork {
       fixed + allowed * perToken,
       shareByProvider(est, fixed + allowed * perToken)
     )
-    return { maxOutputTokens: allowed, held: fixed + allowed * perToken }
+    return {
+      maxOutputTokens: allowed,
+      held: fixed + allowed * perToken,
+      parts: { fixed: Math.max(0, fixed - image), perToken, tokens: allowed, image }
+    }
   }
 
   private async recordCost(
@@ -289,6 +318,35 @@ export class PaidWork {
       ...(cost.unknown || s.costUnknown ? { costUnknown: true } : {})
     })
   }
+}
+
+/**
+ * The most output tokens (reasoning ones too) a chat model is taken to make in
+ * a second. OpenAI publishes no such limit: this is the app's own safety
+ * margin, set far above any speed it lists, so a round stopped after a few
+ * seconds holds a few seconds' worth, never less than it can have cost.
+ */
+export const MAX_TOKENS_PER_SECOND = 2_000
+
+/**
+ * What a chat round that ended early can have cost: its input, the output
+ * tokens it can have made by the time it stopped (no more than the text that
+ * came, or the seconds it ran at MAX_TOKENS_PER_SECOND, whichever is more;
+ * never more than it was allowed), and its image only if one started. Without
+ * its parts or its progress (an older entry, a crash): its whole hold.
+ */
+export function stoppedHold(
+  hold: number,
+  startedAt: number,
+  parts: HoldParts | undefined,
+  p: RoundProgress | undefined
+): number {
+  if (!parts || !p) return hold
+  const seconds = Math.max(0, p.endedAt - startedAt) / 1000
+  const made = Math.max(Math.ceil(p.outBytes), Math.ceil(seconds * MAX_TOKENS_PER_SECOND))
+  const usd =
+    parts.fixed + parts.perToken * Math.min(parts.tokens, made) + (p.image ? parts.image : 0)
+  return Math.min(hold, usd)
 }
 
 /** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */

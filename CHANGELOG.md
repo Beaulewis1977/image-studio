@@ -100,6 +100,37 @@ CLAUDE.md (each phase is one pull request).
 - New dependencies, pinned and pure JavaScript: ws 8.23.0, qrcode 1.5.4
   (and their types).
 
+### Fixed
+
+- **A stopped chat reply no longer holds its whole worst case until
+  midnight.** With the daily cap on, a chat round holds the most it may cost
+  while it runs (on GPT-6.2 Sol, about $0.64 of output tokens). After you
+  pressed Stop, all of that stayed held against the daily cap and your
+  budgets for the rest of the day, even for a reply you stopped after a
+  second. Now, when a reply is stopped, the hold drops to what it can
+  really have cost:
+  - its input;
+  - the output tokens it can have made before it stopped: the more of the
+    text that came (in bytes) and the seconds it ran at 2,000 tokens a
+    second, never more than it was allowed. Reasoning tokens are billed but
+    never shown, so the app can't count them; 2,000 a second is the app's
+    own safety margin, well above any speed OpenAI lists, not an OpenAI
+    limit;
+  - the built-in image tool's image only if its call had started (or if
+    that can't be told).
+- **A reply in OpenAI's background** (resumable replies, on by default) is
+  cancelled first, and counts as stopped only once OpenAI acknowledges the
+  cancel. If it can't be cancelled, or has no id yet, the whole hold stays.
+- **What it really cost, when OpenAI says.** After a stop the app reads the
+  response back by its id (read only, nothing is sent again), and again at
+  each start. If OpenAI reports its usage, that cost counts (once, on the
+  day it was sent) and the rest of the hold goes. OpenAI's cancel example
+  returns no usage, so this may not happen often.
+- **The app closing mid-reply.** A reply streaming outside OpenAI's
+  background stops when the app quits. The journal now records how far it
+  got, so the next start holds the same reduced amount. After a crash no
+  such record exists, so the whole hold stays, as before.
+
 ### Not in this release
 
 - Home Wi-Fi mode (deferred: Tailscale only for now).
