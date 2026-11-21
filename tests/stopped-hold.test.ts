@@ -290,6 +290,62 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(h.spend.today().spent).toBe(0)
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
+
+  it('an image seen starting stays written down when the stop can’t be confirmed', async () => {
+    h = await chatHarness('stop-lost-image')
+    // Cancelling fails; reading it back later gives the chat's usage only.
+    h.key.value = 'sk-fake-slow_lost_image-chattestchat2'
+    const { asstId } = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
+      (m.items ?? []).some((i) => i.type === 'image')
+    )
+    const job = roundOf(h, asstId)!
+    expect(job.maybeCharged).toBe(true)
+    expect(job.imageStarted).toBe(true)
+    expect(job.hold!).toBeCloseTo(fullOf(job), 9)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)))
+        throw new Error('not asked yet')
+    })
+    await new Promise((r) => setTimeout(r, 200))
+    // Usage without the image that started isn't the whole cost: the hold stays.
+    expect(roundOf(h, asstId)!.maybeCharged).toBe(true)
+    expect(h.spend.today().spent).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+  })
+
+  it('a request without the image tool settles to chat-only usage, even when it doesn’t stream', async () => {
+    h = await chatHarness('stop-job-usage', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    // GPT-5.5 Pro doesn't stream: sent in the background and checked until done.
+    h.key.value = 'sk-fake-slow_job_usage-chattestchat2'
+    const s = h.chat.createSession()
+    const user = await h.chat.send(
+      s.id,
+      h.draft('hello there', { chatModel: { provider: 'openai', model: 'gpt-5.5-pro' } })
+    )
+    let asstId = ''
+    await vi.waitFor(
+      async () => {
+        const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
+        if (!a || !roundOf(h!, a.id)?.handle) throw new Error('not yet')
+        asstId = a.id
+      },
+      { timeout: 10_000, interval: 10 }
+    )
+    await h.chat.stop(s.id)
+    await h.idle(s.id)
+    const job = roundOf(h, asstId)!
+    // With the daily cap on the image tool isn't sent: no image could start.
+    expect(job.holdParts!.image).toBe(0)
+    expect(job.imageStarted).toBeUndefined()
+    expect(job.maybeCharged).toBeUndefined()
+    expect(h.spend.today().spent).toBeCloseTo(job.settle!.cost.usd, 9)
+    expect(h.spend.today().spent).toBeGreaterThan(0)
+    expect(h.spend.today().reserved).toBe(0)
+  })
 })
 
 describe('reading a stopped response back', () => {

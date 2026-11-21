@@ -2136,10 +2136,13 @@ export class ChatService {
       live.round = {
         jobId: job.id,
         outBytes: 0,
-        // An image can be seen starting only in a stream: a model that doesn't
-        // stream, or a round read back whole after a restart, shows nothing until
-        // it's done, so its image is held as started.
-        image: (round === 0 && !!resume) || chatInfo?.chat?.streaming !== true,
+        // Only a request with the provider's own image tool can make an image. It
+        // can be seen starting only in a stream: a model that doesn't stream, or a
+        // round read back whole after a restart, shows nothing until it's done, so
+        // its image is held as started.
+        image:
+          !!req.nativeImage && ((round === 0 && !!resume) || chatInfo?.chat?.streaming !== true),
+        mayImage: !!req.nativeImage,
         // A resumable reply runs in the provider's background: only a cancel stops it
         // there. One picked up again is taken to (today's setting may not be how it went).
         background: (round === 0 && !!resume) || (!!req.resumable && !!provider.chat.resume)
@@ -2170,7 +2173,8 @@ export class ChatService {
             live.abort.signal.aborted ? 'cancelled' : 'failed',
             job.hold ?? roundHold,
             err,
-            ended.progress
+            ended.progress,
+            ended.imageStarted
           )
         // What OpenAI says it really cost, when it says: that counts, and the rest goes.
         if (ended.usage) await this.chargeLate(this.d.jobs.get(job.id) ?? job, ended.usage, rt)
@@ -2945,31 +2949,35 @@ export class ChatService {
     live: Live,
     job: JobRecord,
     model: string
-  ): Promise<{ progress?: RoundProgress; usage?: UsageLine[] }> {
+  ): Promise<{ progress?: RoundProgress; usage?: UsageLine[]; imageStarted?: boolean }> {
     const r = live.round
     if (!r) return {}
+    // When it stopped can't be told: its whole hold stays, but an image it may
+    // have started is still written down (a later read-back without it isn't the whole cost).
+    const uncertain = { imageStarted: r.image }
     if (!r.background)
       return { progress: { endedAt: this.now(), outBytes: r.outBytes, image: r.image } }
     const handle = this.d.jobs.get(job.id)?.handle
-    if (!handle || !provider.chat?.cancel) return {}
+    if (!handle || !provider.chat?.cancel) return uncertain
     try {
       await provider.chat.cancel(handle)
     } catch {
-      return {}
+      return uncertain
     }
     live.cancelled = true
     const endedAt = this.now()
-    let image = true
+    // Not read back: an image it may have made (it had the image tool) stays held.
+    let image = r.mayImage
     let usage: UsageLine[] | undefined
     try {
       const e = await provider.chat.ended?.(handle, model)
-      if (e?.running) return {}
+      if (e?.running) return uncertain
       if (e) {
         image = r.image || e.image
         usage = e.usage ?? undefined
       }
     } catch {
-      // Not read back: what it can't tell (an image) stays held.
+      // As above.
     }
     return { progress: { endedAt, outBytes: r.outBytes, image }, ...(usage ? { usage } : {}) }
   }
@@ -2997,7 +3005,8 @@ export class ChatService {
       const now = this.d.jobs.get(job.id)
       if (!now?.maybeCharged) return
       // An image that started but isn't in the usage: not the whole cost (the hold stays).
-      if (now.progress?.image && !usage.some((l) => l.category === 'image')) return
+      if ((now.imageStarted || now.progress?.image) && !usage.some((l) => l.category === 'image'))
+        return
       const cost = costOf(usage, this.d.registry.prices())
       if (cost.unknown) return
       const r = rt ?? (await this.open(job.sessionId, (m) => m.id === job.messageId))

@@ -24,6 +24,9 @@
 //                (OpenAI's cancel example returns "usage": null, as the others do)
 //  slow_drop_image as slow_usage, but the cancelled response has no image call
 //                and no image usage (the chat's usage only)
+//  slow_lost_image as slow_stream, but cancelling fails (500), and reading it back
+//                later gives the chat's usage only (no image call, no image usage)
+//  slow_job_usage as slow_job, and a cancelled response still reports its usage
 //  slow_job      a background response stays in progress for a few checks
 //  fail_stream   the stream sends response.failed (server_error)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
@@ -46,6 +49,8 @@ export interface StoredResponse {
   cancelled: boolean
   /** A cancelled response still reports its usage (slow_usage), without its image (slow_drop_image). */
   usageOnCancel?: 'all' | 'chat'
+  /** Cancelling fails, and reading it back gives the chat's usage only (slow_lost_image). */
+  lostImage?: boolean
 }
 
 export interface ResponsesState {
@@ -351,13 +356,14 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     id,
     events,
     final,
-    pendingChecks: scenario === 'slow_job' ? 3 : 0,
+    pendingChecks: scenario === 'slow_job' || scenario === 'slow_job_usage' ? 3 : 0,
     cancelled: false,
-    ...(scenario === 'slow_usage'
+    ...(scenario === 'slow_usage' || scenario === 'slow_job_usage'
       ? { usageOnCancel: 'all' as const }
-      : scenario === 'slow_drop_image'
+      : scenario === 'slow_drop_image' || scenario === 'slow_lost_image'
         ? { usageOnCancel: 'chat' as const }
-        : {})
+        : {}),
+    ...(scenario === 'slow_lost_image' ? { lostImage: true } : {})
   }
 }
 
@@ -494,7 +500,7 @@ export async function handleResponses(
         res,
         r.events,
         scenario === 'drop_mid' ? 6 : undefined,
-        scenario === 'slow_stream' || scenario === 'slow_usage' || scenario === 'slow_drop_image'
+        ['slow_stream', 'slow_usage', 'slow_drop_image', 'slow_lost_image'].includes(scenario)
           ? 60
           : 2
       )
@@ -510,12 +516,16 @@ export async function handleResponses(
   }
   if (m[2]) {
     if (req.method !== 'POST') return false
+    if (r.lostImage) {
+      json(res, 500, apiErr('The server had an error.', 'server_error', null))
+      return true
+    }
     r.cancelled = true
     json(res, 200, cancelledBody(r))
     return true
   }
   if (req.method !== 'GET') return false
-  if (r.cancelled) {
+  if (r.cancelled || (r.lostImage && url.searchParams.get('stream') !== 'true')) {
     json(res, 200, cancelledBody(r))
     return true
   }

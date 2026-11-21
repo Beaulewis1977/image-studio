@@ -95,6 +95,12 @@ export interface JobRecord {
   holdParts?: HoldParts
   /** A chat round that ended early: how far it got (see RoundProgress). */
   progress?: RoundProgress
+  /**
+   * A chat round that ended early may have started an image (seen in its
+   * stream, or it couldn't be seen): what its provider reports later counts as
+   * its cost only with the image in it.
+   */
+  imageStarted?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -263,7 +269,12 @@ export class JobJournal {
   async end(
     id: string,
     state: Exclude<JobState, 'submitting' | 'running'>,
-    o: { maybeCharged?: boolean; hold?: number; progress?: RoundProgress } = {}
+    o: {
+      maybeCharged?: boolean
+      hold?: number
+      progress?: RoundProgress
+      imageStarted?: boolean
+    } = {}
   ): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
@@ -274,6 +285,7 @@ export class JobJournal {
       // What stays held for the day (a stopped round: only what it can have cost).
       ...(o.hold !== undefined ? { hold: o.hold } : {}),
       ...(o.progress ? { progress: o.progress } : {}),
+      ...(o.imageStarted ? { imageStarted: true } : {}),
       updatedAt: this.now()
     }
     this.jobs.set(id, u)

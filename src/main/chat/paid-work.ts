@@ -69,7 +69,9 @@ export class PaidWork {
     hold: number,
     err?: unknown,
     /** A chat round that was stopped: how far it got (else what the journal has, from a quit). */
-    progress?: RoundProgress
+    progress?: RoundProgress,
+    /** An image may have started in it (written down even when the time it stopped can't be told). */
+    imageStarted?: boolean
   ): Promise<void> {
     const maybe = hold > 0 && !(err instanceof ProviderError && err.charged === 'no')
     if (!maybe) return this.d.jobs.end(job.id, state)
@@ -80,7 +82,8 @@ export class PaidWork {
     await this.d.jobs.end(job.id, state, {
       maybeCharged: true,
       hold: held,
-      ...(p ? { progress: p } : {})
+      ...(p ? { progress: p } : {}),
+      ...(imageStarted || p?.image ? { imageStarted: true } : {})
     })
   }
 
