@@ -303,8 +303,10 @@ export class PhoneServer {
           watched.set(ws, sid)
           this.reportWatch(device.id)
           // Said after the watch is in place: a snapshot the phone loads after
-          // this, plus the changes that follow it here, misses nothing.
-          this.send(ws, { type: 'watching', sessionId: sid })
+          // this, plus the changes that follow it here, misses nothing. `n`
+          // is the phone's number for this watch (which request it answers).
+          const n = Number.isSafeInteger(m.n) ? (m.n as number) : undefined
+          this.send(ws, { type: 'watching', sessionId: sid, ...(n === undefined ? {} : { n }) })
           return
         }
         // Before signing in, anything but a sign-in is ignored (the deadline still runs).

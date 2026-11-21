@@ -65,7 +65,8 @@ CLAUDE.md (each phase is one pull request).
   is never touched: the app says whose it is and suggests the next free one.
   The app's own rule (HTTPS only) is never lost: one left on an earlier port
   is removed before a new one is added, and if that fails nothing new is
-  added and it says so.
+  added and it says so. The server doesn't even listen while another rule
+  (Funnel or plain HTTP, say) already forwards to its local port.
 - Requests are checked before anything else:
   - each phone has its own token, kept only as its hash, sent only in the
     Authorization header (one in an address is refused), never logged;

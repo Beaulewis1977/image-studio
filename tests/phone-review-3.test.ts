@@ -15,7 +15,13 @@ import { JsonStore } from '../src/main/core/json-store'
 import { emptyPhoneFile, parsePhoneFile, type PhoneFile } from '../src/main/phone/devices'
 import { PhoneService } from '../src/main/phone/service'
 import { toPhone } from '../src/main/phone/scrub'
-import { fakeTailscale, parseServe, serveOffArgs } from '../src/main/phone/tailscale'
+import {
+  fakeTailscale,
+  parseServe,
+  serveOffArgs,
+  TailscaleClient
+} from '../src/main/phone/tailscale'
+import type { PushPost } from '../src/main/phone/webpush'
 import { PcOnlyError } from '../src/main/chat/service'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp, testKeyBox } from './helpers'
@@ -60,7 +66,16 @@ let calls: string[][]
 let store: JsonStore<PhoneFile>
 let svc: PhoneService | undefined
 
-function service(existing: Record<string, string>, failOff?: () => boolean): PhoneService {
+function service(
+  existing: Record<string, string>,
+  failOff?: () => boolean,
+  extra: {
+    funnel?: string[]
+    tailscale?: TailscaleClient
+    pushPost?: PushPost
+    fixtures?: boolean
+  } = {}
+): PhoneService {
   store = new JsonStore<PhoneFile>(join(dir, 'phone.json'), [dir], emptyPhoneFile, {
     parse: parsePhoneFile
   })
@@ -77,10 +92,11 @@ function service(existing: Record<string, string>, failOff?: () => boolean): Pho
     copy: async () => null,
     web: { file: async () => undefined },
     webAppFile: join(dir, 'missing.html'),
-    tailscale: fakeTailscale({ existing, calls, failOff }),
+    tailscale: extra.tailscale ?? fakeTailscale({ existing, calls, failOff, funnel: extra.funnel }),
+    pushPost: extra.pushPost,
     keys: testKeyBox(),
     appVersion: '0.6.0',
-    fixtures: true,
+    fixtures: extra.fixtures ?? true,
     scrub: () => ({ hide: [] })
   })
   return svc
@@ -194,7 +210,7 @@ describe('push alerts in read-only mode', () => {
     settings = { ...settings, readOnly: true }
     const res = await pending
     expect(res.ok).toBe(false)
-    expect(res.error).toMatch(/Read-only/)
+    expect(res.error).toMatch(/read-only/i)
     expect(phone.registry.pushTargets()).toHaveLength(0)
   })
 })
@@ -226,5 +242,86 @@ describe('Confirm on PC comes from Settings → Phone & remote', () => {
     await h.chat.confirm(s.id, (await user(s.id)).id, null, true, 'phone')
     const ms = await h.idle(s.id)
     expect(ms.find((m) => m.role === 'assistant')?.status).toBe('done')
+  })
+})
+
+// ─── Final check ──────────────────────────────────────────────────────
+
+describe('final check', () => {
+  beforeEach(async () => {
+    dir = await makeTemp('phone-final')
+    calls = []
+  })
+  afterEach(async () => {
+    await svc?.shutdown()
+    svc = undefined
+    await removeTemp(dir)
+  })
+
+  const ecdh = createECDH('prime256v1')
+  ecdh.generateKeys()
+  const subscription = {
+    endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+    keys: {
+      p256dh: ecdh.getPublicKey().toString('base64url'),
+      auth: Buffer.alloc(16, 9).toString('base64url')
+    }
+  }
+
+  it('a Funnel rule already forwarding to the local port: the server never listens', async () => {
+    settings = { ...DEFAULT_PHONE, enabled: true, port: 0, httpsPort: 8444 }
+    const phone = service({ '443': LOCAL }, undefined, { funnel: ['443'] })
+    const st = await phone.start()
+    expect(st.running).toBe(false)
+    expect(st.error).toMatch(/port 443, with Funnel: the public internet.*wasn’t turned on/)
+    expect(ruleCalls()).toEqual([])
+  })
+
+  it('Tailscale can’t be found: its rule isn’t taken as removed (kept on record, tried again)', async () => {
+    const missing = new TailscaleClient(
+      async () => ({ code: 0, stdout: '', stderr: '' }),
+      async () => undefined
+    )
+    expect((await missing.serveOff(8444, 47822)).ok).toBe(false)
+    settings = { ...DEFAULT_PHONE, enabled: true, port: 0, httpsPort: 8444 }
+    const phone = service({}, undefined, { tailscale: missing })
+    store.update((f) => {
+      f.serveRule = { httpsPort: 8444, target: LOCAL }
+    })
+    const st = await phone.stop()
+    expect(st.error).toMatch(/can’t be found/)
+    expect(store.value.serveRule).toEqual({ httpsPort: 8444, target: LOCAL })
+  })
+
+  it('read-only turned on while new push keys are made: nothing is saved', async () => {
+    settings = { ...DEFAULT_PHONE, enabled: true, push: true }
+    const phone = service({})
+    const p = phone.registry.startPairing('https://pc')
+    const r = phone.registry.pair(p.code, 'Phone')
+    if (!r.ok) throw new Error('pairing failed')
+    const pending = phone.subscribePush(r.device.id, subscription)
+    settings = { ...settings, readOnly: true } // while the key is being sealed
+    expect((await pending).ok).toBe(false)
+    expect(store.value.vapid).toBeUndefined()
+    await expect(phone.pushPublicKey()).rejects.toThrow(/read-only/)
+    expect(store.value.vapid).toBeUndefined()
+  })
+
+  it('read-only: a subscription the push service says is gone is kept, and dropped once it’s off', async () => {
+    settings = { ...DEFAULT_PHONE, enabled: true, push: true }
+    const phone = service({}, undefined, {
+      fixtures: false,
+      pushPost: async () => ({ status: 410 })
+    })
+    const p = phone.registry.startPairing('https://pc')
+    const r = phone.registry.pair(p.code, 'Phone')
+    if (!r.ok) throw new Error('pairing failed')
+    expect((await phone.subscribePush(r.device.id, subscription)).ok).toBe(true)
+    settings = { ...settings, readOnly: true }
+    expect(await phone.webPush({ kind: 'test' }, r.device.id)).toBe(0)
+    expect(phone.registry.pushTargets()).toHaveLength(1)
+    settings = { ...settings, readOnly: false }
+    await phone.webPush({ kind: 'test' }, r.device.id)
+    expect(phone.registry.pushTargets()).toHaveLength(0)
   })
 })

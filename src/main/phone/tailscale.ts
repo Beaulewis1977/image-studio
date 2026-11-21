@@ -72,6 +72,40 @@ export function servePorts(text: string): Map<number, string> {
   return out
 }
 
+export interface ServeRoute {
+  port: number
+  https: boolean
+  funnel: boolean
+}
+
+/** The serve rules that forward to this local port (web proxies and TCP forwards), whatever their HTTPS port. */
+export function routesTo(text: string, localPort: number): ServeRoute[] | undefined {
+  let j: ServeJson
+  try {
+    j = JSON.parse(text || '{}') as ServeJson
+  } catch {
+    return undefined
+  }
+  const target = serveTarget(localPort)
+  const funnel = (port: number): boolean =>
+    Object.entries(j.AllowFunnel ?? {}).some(([hp, on]) => on && hp.endsWith(`:${port}`))
+  const ports = new Set<number>()
+  for (const [hp, w] of Object.entries(j.Web ?? {}))
+    if (Object.values(w.Handlers ?? {}).some((h) => h.Proxy === target))
+      ports.add(Number(hp.slice(hp.lastIndexOf(':') + 1)))
+  for (const [port, t] of Object.entries(j.TCP ?? {}))
+    if (
+      t.TCPForward &&
+      /^(?:127\.0\.0\.1|localhost):(\d+)$/.exec(t.TCPForward)?.[1] === String(localPort)
+    )
+      ports.add(Number(port))
+  return [...ports].map((port) => ({
+    port,
+    https: j.TCP?.[String(port)]?.HTTPS === true && !j.TCP?.[String(port)]?.TCPForward,
+    funnel: funnel(port)
+  }))
+}
+
 /** The first port after `from` (up to 65535, then from 1024) that no serve rule uses. */
 export function nextFreePort(used: ReadonlyMap<number, string>, from: number): number {
   for (let p = from + 1; p <= 65535; p++) if (!used.has(p)) return p
@@ -328,7 +362,13 @@ export class TailscaleClient {
     localPort: number
   ): Promise<{ ok: boolean; error?: string; notOurs?: boolean }> {
     const st = await this.status(httpsPort, localPort)
-    if (!st.installed || st.serve === 'off') return { ok: true }
+    // Can't be found: the rule may still be there (kept on record, tried again).
+    if (!st.installed)
+      return {
+        ok: false,
+        error: 'Tailscale can’t be found on this PC, so its rule couldn’t be removed. Try again.'
+      }
+    if (st.serve === 'off') return { ok: true }
     if (st.serve === 'conflict')
       return {
         ok: false,
@@ -340,6 +380,29 @@ export class TailscaleClient {
     const r = await this.exec(serveOffArgs(httpsPort), 20_000)
     if (r.code !== 0) return { ok: false, error: (r.stderr || r.stdout).trim().slice(0, 400) }
     return { ok: true }
+  }
+
+  /**
+   * Before the server listens: no rule may already publish its local port
+   * other than the app's own (HTTPS on `httpsPort`, no Funnel). A Funnel or
+   * HTTP rule to that port would make it reachable the moment it listens.
+   * Not signed in: nothing is served. Resolves to the reason not to listen.
+   */
+  async exposure(httpsPort: number, localPort: number): Promise<string | undefined> {
+    const st = await this.status(httpsPort, localPort)
+    if (!st.installed || !st.loggedIn) return undefined
+    const s = await this.exec(['serve', 'status', '--json'])
+    const routes = s.code === 0 ? routesTo(s.stdout, localPort) : undefined
+    if (!routes)
+      return "Couldn't read Tailscale's serve settings, so phone access wasn't turned on. Try again."
+    const other = routes.find((r) => r.funnel || r.port !== httpsPort || !r.https)
+    if (!other) return undefined
+    const what = other.funnel
+      ? 'with Funnel: the public internet'
+      : other.https
+        ? 'on your tailnet'
+        : 'over plain HTTP'
+    return `Another Tailscale rule (port ${other.port}, ${what}) already forwards to this PC’s port ${localPort}, so phone access wasn’t turned on. Remove that rule first (tailscale serve status shows it).`
   }
 
   /** Start signing in: the link to open in the browser. */
@@ -368,6 +431,8 @@ export function fakeTailscale(opts: {
   calls?: string[][]
   /** Removing a rule fails while this says so. */
   failOff?: () => boolean
+  /** Existing rules with Funnel on (the public internet). */
+  funnel?: string[]
 }): TailscaleClient {
   const dns = opts.dnsName ?? 'my-pc.tail1234.ts.net'
   const rules = new Map<string, string>(Object.entries(opts.existing ?? {}))
@@ -400,7 +465,10 @@ export function fakeTailscale(opts: {
         TCP[port] = { HTTPS: true }
         Web[`${dns}:${port}`] = { Handlers: { '/': { Proxy: target } } }
       }
-      return ok(JSON.stringify(rules.size ? { TCP, Web } : {}))
+      const AllowFunnel = Object.fromEntries(
+        (opts.funnel ?? []).filter((p) => rules.has(p)).map((p) => [`${dns}:${p}`, true])
+      )
+      return ok(JSON.stringify(rules.size ? { TCP, Web, AllowFunnel } : {}))
     }
     if (args[0] === 'serve') {
       const port = args.find((a) => a.startsWith('--https='))!.slice(8)

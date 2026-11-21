@@ -755,7 +755,7 @@ describe('review round 2', () => {
     ws.on('message', (d) => events.push(JSON.parse(String(d))))
     await new Promise((r) => ws.once('open', r))
     // A watch sent before signing in is ignored (not a failed sign-in).
-    ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
+    ws.send(JSON.stringify({ type: 'watch', sessionId: null, n: 8 }))
     ws.send(JSON.stringify({ type: 'auth', ticket: await ticketOf(token) }))
     await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
     return { ws, events }
@@ -826,7 +826,7 @@ describe('review round 3', () => {
     expect((await json(token, '/api/push/key', {})).status).toBe(200)
   })
 
-  it('a watch is acknowledged only once it’s in place', async () => {
+  it('a watch is acknowledged (by its number) only once it’s in place', async () => {
     const token = await pair()
     const device = phone.registry.list()[0].id
     const s = h.chat.createSession()
@@ -844,10 +844,14 @@ describe('review round 3', () => {
     await new Promise((r) => ws.once('open', r))
     ws.send(JSON.stringify({ type: 'auth', ticket }))
     await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
-    ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
-    await vi.waitFor(() => expect(events).toContainEqual({ type: 'watching', sessionId: s.id }))
-    ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
-    await vi.waitFor(() => expect(events).toContainEqual({ type: 'watching', sessionId: null }))
+    ws.send(JSON.stringify({ type: 'watch', sessionId: s.id, n: 7 }))
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({ type: 'watching', sessionId: s.id, n: 7 })
+    )
+    ws.send(JSON.stringify({ type: 'watch', sessionId: null, n: 8 }))
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({ type: 'watching', sessionId: null, n: 8 })
+    )
     ws.close()
   })
 })

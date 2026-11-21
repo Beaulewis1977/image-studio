@@ -121,7 +121,7 @@ export interface PhoneMe {
 export type PhoneEvent =
   | { type: 'ready' }
   /** The PC has the phone's watch for this chat (or none) in place. */
-  | { type: 'watching'; sessionId: string | null }
+  | { type: 'watching'; sessionId: string | null; n?: number }
   /** Something changed: fetch it again. */
   | { type: 'event'; channel: 'sessions' | 'gallery' | 'models' | 'policy' }
   /** The open chat changed (scrubbed, like every answer to the phone). */

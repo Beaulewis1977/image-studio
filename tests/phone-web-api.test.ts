@@ -46,6 +46,8 @@ class FakeSocket {
 let page: { visibilityState: string; fire(): void }
 let fetched: string[]
 let me: () => Promise<Response>
+/** The chat snapshot request waits for this, when set. */
+let rpcGate: Promise<void> | undefined
 
 const ok = (v: unknown): Response =>
   new Response(JSON.stringify(v), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -55,6 +57,7 @@ beforeEach(() => {
   FakeSocket.all = []
   fetched = []
   me = async () => ok({})
+  rpcGate = undefined
   const handlers: (() => void)[] = []
   page = {
     visibilityState: 'visible',
@@ -78,6 +81,7 @@ beforeEach(() => {
     fetched.push(path)
     if (path === '/api/ws-ticket') return ok({ ticket: 'one-time' })
     if (path === '/api/me') return me()
+    if (path === '/api/rpc') await rpcGate
     return ok({})
   })
   vi.resetModules()
@@ -92,20 +96,34 @@ const flush = async (): Promise<void> => {
   await vi.advanceTimersByTimeAsync(0)
 }
 
+const socket = (): FakeSocket => FakeSocket.all.at(-1)!
+const watches = (ws: FakeSocket): Ev[] => ws.sent.filter((m) => m.type === 'watch')
+
+/** The PC answers a watch the phone sent (by its number; default: the last one). */
+function ack(nth = -1, ws = socket()): void {
+  const w = watches(ws).at(nth)!
+  ws.say({ type: 'watching', sessionId: w.sessionId, n: w.n })
+}
+
 async function live(): Promise<{ api: typeof import('../src/renderer/src/mobile/web-api') }> {
   const api = await import('../src/renderer/src/mobile/web-api')
   api.phone.connect()
   await flush()
-  const ws = FakeSocket.all.at(-1)!
-  ws.open()
-  ws.say({ type: 'ready' })
-  ws.say({ type: 'watching', sessionId: null }) // no chat open yet
+  socket().open()
+  socket().say({ type: 'ready' })
+  ack() // no chat open yet
   await flush()
   return { api }
 }
 
-const socket = (): FakeSocket => FakeSocket.all.at(-1)!
-const watches = (ws: FakeSocket): Ev[] => ws.sent.filter((m) => m.type === 'watch')
+const SID = '3f2b8c1e-9a4d-4e6f-8b2a-1c3d5e7f9a0b'
+
+async function opened(api: Awaited<ReturnType<typeof live>>['api']): Promise<void> {
+  const p = api.phoneApi.openChat(SID)
+  await flush()
+  ack()
+  await p
+}
 
 describe('the phone’s connection to the PC', () => {
   it('a refused sign-in while the check fails too (the phone just woke): it connects again', async () => {
@@ -123,13 +141,12 @@ describe('the phone’s connection to the PC', () => {
 
   it('a chat is loaded only once the PC watches it; after a reconnect too', async () => {
     const { api } = await live()
-    const sid = '3f2b8c1e-9a4d-4e6f-8b2a-1c3d5e7f9a0b'
-    const opened = api.phoneApi.openChat(sid)
+    const p = api.phoneApi.openChat(SID)
     await flush()
-    expect(watches(socket()).at(-1)).toEqual({ type: 'watch', sessionId: sid })
+    expect(watches(socket()).at(-1)).toMatchObject({ type: 'watch', sessionId: SID })
     expect(fetched).not.toContain('/api/rpc') // not before the PC has the watch
-    socket().say({ type: 'watching', sessionId: sid })
-    await opened
+    ack()
+    await p
     expect(fetched).toContain('/api/rpc')
     // Reconnected: the chat is reloaded only after the new socket's watch is in place.
     const resync = vi.fn(async () => undefined)
@@ -139,31 +156,86 @@ describe('the phone’s connection to the PC', () => {
     socket().open()
     socket().say({ type: 'ready' })
     await flush()
-    expect(watches(socket())).toEqual([{ type: 'watch', sessionId: sid }])
+    expect(watches(socket())).toMatchObject([{ type: 'watch', sessionId: SID }])
     expect(resync).not.toHaveBeenCalled()
-    socket().say({ type: 'watching', sessionId: sid })
+    ack()
     await flush()
-    expect(resync).toHaveBeenCalledWith(sid)
+    expect(resync).toHaveBeenCalledWith(SID)
+  })
+
+  it('each answer is for one watch: A → hidden → A waits for the last A’s own answer', async () => {
+    const { api } = await live()
+    const resync = vi.fn(async () => undefined)
+    api.phone.onResync(resync)
+    const p = api.phoneApi.openChat(SID) // A
+    await flush()
+    page.visibilityState = 'hidden'
+    page.fire() // hidden
+    page.visibilityState = 'visible'
+    page.fire() // A again
+    await flush()
+    const ws = socket()
+    expect(
+      watches(ws)
+        .slice(-3)
+        .map((w) => w.sessionId)
+    ).toEqual([SID, null, SID])
+    ack(-3) // the first A
+    await p
+    await flush()
+    expect(resync).not.toHaveBeenCalled() // the later A isn't in place yet
+    ack(-2)
+    await flush()
+    expect(resync).not.toHaveBeenCalled()
+    ack(-1)
+    await flush()
+    expect(resync).toHaveBeenCalledWith(SID)
+  })
+
+  it('a watch the PC never answers: the connection starts again (and the chat still opens)', async () => {
+    const { api } = await live()
+    const first = socket()
+    const p = api.phoneApi.openChat(SID)
+    await vi.advanceTimersByTimeAsync(5000)
+    await p
+    expect(first.readyState).toBe(3) // closed
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(socket()).not.toBe(first) // a new one
+  })
+
+  it('a change that arrives while a chat loads is applied after the snapshot is in place', async () => {
+    const { api } = await live()
+    const order: string[] = []
+    api.phoneApi.onChatChanged?.(() => order.push('change'))
+    let answer: () => void = () => undefined
+    rpcGate = new Promise((r) => (answer = r))
+    const p = api.phoneApi.openChat(SID).then(() => order.push('snapshot in place'))
+    await flush()
+    ack()
+    await flush()
+    expect(fetched).toContain('/api/rpc') // the snapshot is loading
+    socket().say({ type: 'chat', change: { sessionId: SID, messages: [] } })
+    expect(order).toEqual([])
+    answer()
+    await p
+    await flush()
+    expect(order).toEqual(['snapshot in place', 'change'])
   })
 
   it('back on screen while a reload is still loading: it reloads again after it', async () => {
     const { api } = await live()
-    const sid = '3f2b8c1e-9a4d-4e6f-8b2a-1c3d5e7f9a0b'
-    const opened = api.phoneApi.openChat(sid)
-    await flush()
-    socket().say({ type: 'watching', sessionId: sid })
-    await opened
+    await opened(api)
     let finish: () => void = () => undefined
     const resync = vi.fn(() => new Promise<void>((r) => (finish = r)))
     api.phone.onResync(resync)
     const backOnScreen = async (): Promise<void> => {
       page.visibilityState = 'hidden'
       page.fire()
-      socket().say({ type: 'watching', sessionId: null })
+      ack()
       page.visibilityState = 'visible'
       page.fire()
       await flush()
-      socket().say({ type: 'watching', sessionId: sid })
+      ack()
       await flush()
     }
     await backOnScreen()

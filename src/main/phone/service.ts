@@ -373,6 +373,10 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     if (this.closing) return this.status(false)
     const s = this.settings
     this.lastError = await this.dropStaleRule(s)
+    // Before listening: a Funnel or HTTP rule to the local port would publish it at once.
+    this.lastError ??= await this.deps.tailscale
+      .exposure(s.httpsPort, s.port)
+      .catch((err: Error) => err.message)
     if (this.lastError) {
       this.changed()
       return this.status()
@@ -591,24 +595,35 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
 
   private async loadVapid(): Promise<VapidKeys> {
     const saved = this.deps.store.value.vapid
+    // In read-only mode nothing is saved or cleared (checked where it would be, after each wait).
+    const readOnly = (): boolean => this.settings.readOnly
+    const needsWrite = (): Error =>
+      new Error('Push alerts need setting up on the PC first: turn read-only mode off.')
     if (saved) {
+      let opened: Awaited<ReturnType<typeof openSecret>> | undefined
       try {
-        const { plain, resave } = await openSecret(this.deps.keys, saved.privateKey)
-        if (resave)
+        opened = await openSecret(this.deps.keys, saved.privateKey)
+      } catch (err) {
+        if (err instanceof SecretUnavailableError) throw err
+      }
+      if (opened) {
+        const { plain, resave } = opened
+        if (resave && !readOnly())
           this.deps.store.update((f) => {
             if (f.vapid?.publicKey === saved.publicKey)
               f.vapid = { publicKey: saved.publicKey, privateKey: resave }
           })
         return { publicKey: saved.publicKey, privateKeyPkcs8: plain }
-      } catch (err) {
-        if (err instanceof SecretUnavailableError) throw err
-        // Can't be read on this PC any more: new keys. Phones turn push on
-        // again (their subscriptions belong to the old key); they stay paired.
-        this.registry.clearPush()
       }
+      // Can't be read on this PC any more: new keys. Phones turn push on
+      // again (their subscriptions belong to the old key); they stay paired.
+      if (readOnly()) throw needsWrite()
+      this.registry.clearPush()
     }
+    if (readOnly()) throw needsWrite()
     const k = createVapidKeys()
     const sealed = await sealSecret(this.deps.keys, k.privateKeyPkcs8)
+    if (readOnly()) throw needsWrite()
     this.deps.store.update((f) => {
       f.vapid = { publicKey: k.publicKey, privateKey: sealed }
     })
@@ -712,6 +727,16 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     let sent = 0
     for (const { d, r } of results) {
       if (r.ok) sent++
+      else if (r.gone && this.settings.readOnly)
+        // Read-only: the phone's record isn't changed; it's dropped once read-only is off.
+        this.registry.log({
+          action: 'push',
+          deviceId: d.id,
+          device: d.name,
+          detail:
+            'The phone ended its push subscription (kept while read-only mode is on, dropped after)',
+          ok: false
+        })
       else if (r.gone) {
         this.registry.setPush(d.id, undefined)
         this.registry.log({
