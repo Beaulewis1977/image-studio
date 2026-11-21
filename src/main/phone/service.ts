@@ -372,7 +372,11 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
   private async doStart(): Promise<PhoneStatus> {
     if (this.closing) return this.status(false)
     const s = this.settings
-    this.lastError = undefined
+    this.lastError = await this.dropStaleRule(s)
+    if (this.lastError) {
+      this.changed()
+      return this.status()
+    }
     try {
       await this.server.start(s.port)
     } catch (err) {
@@ -395,6 +399,50 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     return this.status()
   }
 
+  /**
+   * Remove the serve rule the app recorded (serveOff removes it only while it
+   * still points at the app's server). Forgotten once it's gone, or once it
+   * isn't the app's any more (left alone); kept on record when removing it
+   * failed, so it's tried again. Resolves to the error, if any.
+   */
+  private async removeRecorded(
+    rule: { httpsPort: number; target: string },
+    fallbackPort: number
+  ): Promise<string | undefined> {
+    const r = await this.deps.tailscale
+      .serveOff(rule.httpsPort, recordedPort(rule.target) ?? fallbackPort)
+      .catch((err: Error) => ({ ok: false, error: err.message, notOurs: false }))
+    if (r.ok || r.notOurs) {
+      this.deps.store.update((f) => {
+        if (f.serveRule?.httpsPort === rule.httpsPort && f.serveRule.target === rule.target)
+          f.serveRule = undefined
+      })
+      if (r.notOurs)
+        this.registry.log({
+          action: 'tailscale',
+          detail: `The rule on port ${rule.httpsPort} was changed by someone else: left in place and no longer the app's`,
+          ok: true
+        })
+      return undefined
+    }
+    return r.error ?? 'unknown error'
+  }
+
+  /**
+   * Before adding a rule: one the app recorded on another port or target (the
+   * port was changed, or a setting was reset) is removed first. If that fails
+   * the new one isn't added: the app records one rule, and would lose the old.
+   */
+  private async dropStaleRule(s: PhoneSettings): Promise<string | undefined> {
+    const had = this.deps.store.value.serveRule
+    if (!had || (had.httpsPort === s.httpsPort && had.target === `http://${LOOPBACK}:${s.port}`))
+      return undefined
+    const error = await this.removeRecorded(had, s.port)
+    return error
+      ? `The app’s earlier Tailscale rule on port ${had.httpsPort} couldn’t be removed (${error}), so nothing new was added. Try again.`
+      : undefined
+  }
+
   /** Stop the server and remove the app's serve rule: only the one it recorded, never another. */
   private async doStop(prev: PhoneSettings, keepEnabled: boolean): Promise<PhoneStatus> {
     await this.server.stop()
@@ -404,15 +452,8 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     this.lastError = undefined
     const rule = this.deps.store.value.serveRule
     if (rule) {
-      // serveOff removes it only while it still points at the app's server.
-      const r = await this.deps.tailscale
-        .serveOff(rule.httpsPort, recordedPort(rule.target) ?? prev.port)
-        .catch((err: Error) => ({ ok: false, error: err.message }))
-      if (r.ok)
-        this.deps.store.update((f) => {
-          f.serveRule = undefined
-        })
-      else this.lastError = r.error
+      const error = await this.removeRecorded(rule, prev.port)
+      if (error) this.lastError = error
     }
     if (!keepEnabled && this.settings.enabled)
       await this.deps.saveSettings({ ...this.settings, enabled: false })
@@ -427,30 +468,24 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
   /**
    * Development builds of 0.6.0 used the Claude Session Dashboard's ports
    * (HTTPS 8443, local 47821), so its phone app could reach Image Studio.
-   * Moved to 8444 / 47822. The old 8443 rule is forgotten, and removed only
-   * if it can't be the dashboard's (its address isn't 127.0.0.1:47821, the
-   * dashboard's own default): otherwise it's left for the dashboard, whose
-   * phone app reaches the dashboard again once Image Studio leaves 47821.
+   * Moved to 8444 / 47822. A recorded 8443 → 127.0.0.1:47821 rule may be the
+   * dashboard's own (its defaults): forgotten, never removed, so the
+   * dashboard's phone app reaches it again once Image Studio leaves 47821.
+   * Any other recorded rule stays on record: it's removed before the new one
+   * is added (and phone access waits, saying so, if that fails).
    */
   async moveOffSharedPorts(): Promise<boolean> {
     const s = this.settings
     const rule = this.deps.store.value.serveRule
-    const old = (s.httpsPort === 8443 && s.port === 47821) || rule?.httpsPort === 8443
-    if (!old) return false
-    if (rule) {
-      if (rule.target !== `http://${LOOPBACK}:47821`)
-        await this.deps.tailscale
-          .serveOff(rule.httpsPort, recordedPort(rule.target) ?? s.port)
-          .catch(() => undefined)
+    const dashboards = rule?.httpsPort === 8443 && rule.target === `http://${LOOPBACK}:47821`
+    const oldPorts = s.httpsPort === 8443 && s.port === 47821
+    if (!oldPorts && !dashboards) return false
+    if (dashboards)
       this.deps.store.update((f) => {
         f.serveRule = undefined
       })
-    }
-    await this.deps.saveSettings({
-      ...s,
-      ...(s.httpsPort === 8443 ? { httpsPort: 8444 } : {}),
-      ...(s.port === 47821 ? { port: 47822 } : {})
-    })
+    if (!oldPorts) return true
+    await this.deps.saveSettings({ ...s, httpsPort: 8444, port: 47822 })
     this.notice =
       'Phone access moved to port 8444 (port 8443 belongs to Claude Session Dashboard). The phone address changed: on your phone, remove the old Image Studio Home Screen icon, open the new address from Settings → Phone & remote, add it to the Home Screen again, and pair again.'
     this.registry.log({
@@ -482,7 +517,8 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
   private async doRetryServe(): Promise<PhoneStatus> {
     const s = this.settings
     if (this.server.running) {
-      this.lastError = undefined
+      this.lastError = await this.dropStaleRule(s)
+      if (this.lastError) return this.status()
       const r = await this.deps.tailscale.serveOn(s.httpsPort, s.port)
       if (r.ok) this.recordRule(r, s)
       else this.lastError = r.link ? `Tailscale needs your OK first: ${r.link}` : r.error
@@ -583,17 +619,23 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     return (await this.vapid()).publicKey
   }
 
-  private async subscribePush(
-    deviceId: string,
-    raw: unknown
-  ): Promise<{ ok: boolean; error?: string }> {
+  /** A phone turns its push alerts on: checked again right before it's saved (read-only may have come on meanwhile). */
+  async subscribePush(deviceId: string, raw: unknown): Promise<{ ok: boolean; error?: string }> {
     const sub = parseSubscription(raw)
     if ('error' in sub) return { ok: false, error: sub.error }
+    const refused = (): string | undefined =>
+      this.settings.readOnly
+        ? 'Read-only mode is on. Change it on the PC.'
+        : !this.settings.push
+          ? 'Push alerts are off on the PC (Settings → Phone & remote).'
+          : undefined
+    if (refused()) return { ok: false, error: refused() }
     try {
       await this.vapid()
     } catch (err) {
       return { ok: false, error: (err as Error).message }
     }
+    if (refused()) return { ok: false, error: refused() }
     const d = this.registry.get(deviceId)
     this.registry.setPush(deviceId, sub)
     this.registry.log({

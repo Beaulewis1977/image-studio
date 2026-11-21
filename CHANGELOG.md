@@ -63,6 +63,9 @@ CLAUDE.md (each phase is one pull request).
   Phone address port, 1024–65535) and 127.0.0.1:47822 on the PC, never Claude
   Session Dashboard's (8443 and 47821). A port another app's serve rule uses
   is never touched: the app says whose it is and suggests the next free one.
+  The app's own rule (HTTPS only) is never lost: one left on an earlier port
+  is removed before a new one is added, and if that fails nothing new is
+  added and it says so.
 - Requests are checked before anything else:
   - each phone has its own token, kept only as its hash, sent only in the
     Authorization header (one in an address is refused), never logged;

@@ -302,6 +302,9 @@ export class PhoneServer {
           if (!this.deps.registry.isActive(device.id)) return
           watched.set(ws, sid)
           this.reportWatch(device.id)
+          // Said after the watch is in place: a snapshot the phone loads after
+          // this, plus the changes that follow it here, misses nothing.
+          this.send(ws, { type: 'watching', sessionId: sid })
           return
         }
         // Before signing in, anything but a sign-in is ignored (the deadline still runs).
@@ -705,12 +708,15 @@ export class PhoneServer {
       case '/api/push/unsubscribe':
       case '/api/push/test':
       case '/api/push/check': {
-        // Allowed in read-only mode: push alerts change nothing on the PC.
+        // In read-only mode only checking and a test alert (they change nothing on the PC).
         const push = this.deps.push
         if (!push) throw new HttpError(404, 'Not available')
         const body = (await readJson(req)) as { subscription?: unknown; endpoint?: unknown }
         this.stillPaired(d)
         if (path === '/api/push/key') {
+          // Only for turning alerts on (refused in read-only mode), and getting
+          // it may make or replace the PC's push keys: not in read-only mode.
+          if (this.deps.flags().readOnly) throw new HttpError(403, READ_ONLY)
           if (!flags.pushAllowed)
             throw new HttpError(403, 'Push alerts are off on the PC (Settings → Phone & remote).')
           let publicKey: string
@@ -735,6 +741,7 @@ export class PhoneServer {
           if (!flags.pushAllowed)
             throw new HttpError(403, 'Push alerts are off on the PC (Settings → Phone & remote).')
           const r = await push.subscribe(d.id, body.subscription)
+          if (!r.ok && this.deps.flags().readOnly) throw new HttpError(403, READ_ONLY)
           if (!r.ok) throw new HttpError(400, r.error ?? 'Bad subscription')
           this.deps.changed()
           this.json(req, res, 200, { ok: true })

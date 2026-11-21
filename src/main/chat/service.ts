@@ -142,7 +142,7 @@ export interface ChatServiceDeps {
   approvals?: () => ApprovalOverrides
   /** Requests per reply with tools before the app stops it (default 6; agent-style work may raise it later). */
   maxToolRounds?: number
-  /** Settings → Phone & remote: what the phone may OK (missing: every OK comes from the PC). */
+  /** For tests: what the phone may OK (default: Settings → Phone & remote's Confirm on PC). */
   phonePolicy?: () => PhonePolicy
 }
 
@@ -840,9 +840,12 @@ export class ChatService {
    * gate runs exactly as before), origin and policy for the phone.
    */
   private from(origin: RequestOrigin | undefined): Pick<GateInput, 'origin' | 'phone'> {
-    return origin === 'phone'
-      ? { origin: 'phone', phone: this.d.phonePolicy?.() ?? { confirmOnPc: true } }
-      : {}
+    return origin === 'phone' ? { origin: 'phone', phone: this.phonePolicy() } : {}
+  }
+
+  /** Settings → Phone & remote (a test may set it directly); unreadable: every OK comes from the PC. */
+  private phonePolicy(): PhonePolicy {
+    return this.d.phonePolicy?.() ?? { confirmOnPc: this.d.settings().phone?.confirmOnPc !== false }
   }
 
   /** The estimate for sending `text` with these options now (shown next to Send). */
@@ -1299,8 +1302,7 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    if (!phoneMayConfirm(need, this.d.phonePolicy?.() ?? { confirmOnPc: true }))
-      throw new PcOnlyError()
+    if (!phoneMayConfirm(need, this.phonePolicy())) throw new PcOnlyError()
   }
 
   /** Start the next queued message, if the chat is free and the queue moves. */

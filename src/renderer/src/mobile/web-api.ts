@@ -152,11 +152,40 @@ let pollTimer: number | undefined
 /** Signed in on the current socket (nothing but the sign-in goes before that). */
 let authed = false
 
-/** Which chat the phone has on screen (none while the page is hidden). */
-function sendWatch(): void {
+/** Waiting for the PC to say a watch is in place (by chat). */
+let watchWaiters: { sid: string | null; done: () => void }[] = []
+
+function watchAcked(sid: string | null): void {
+  const done = watchWaiters.filter((w) => w.sid === sid)
+  watchWaiters = watchWaiters.filter((w) => w.sid !== sid)
+  done.forEach((w) => w.done())
+}
+
+/**
+ * Tell the PC which chat the phone has on screen (none while the page is
+ * hidden). Resolves once the PC has it in place, so a snapshot loaded after
+ * that misses no change; at once while not connected (signing in again
+ * reloads the chat anyway), and after 5 s at most.
+ */
+function sendWatch(): Promise<void> {
   const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
-  if (authed && ws?.readyState === WebSocket.OPEN)
-    ws.send(JSON.stringify({ type: 'watch', sessionId: visible ? watching : null }))
+  const sid = visible ? watching : null
+  if (!authed || ws?.readyState !== WebSocket.OPEN) return Promise.resolve()
+  ws.send(JSON.stringify({ type: 'watch', sessionId: sid }))
+  return new Promise((resolve) => {
+    const w = {
+      sid,
+      done: () => {
+        window.clearTimeout(timer)
+        resolve()
+      }
+    }
+    const timer = window.setTimeout(() => {
+      watchWaiters = watchWaiters.filter((x) => x !== w)
+      resolve()
+    }, 5000)
+    watchWaiters.push(w)
+  })
 }
 
 /** Getting a ticket for a new socket (connect() isn't entered twice meanwhile). */
@@ -211,11 +240,12 @@ function open(url: string, ticket: string): void {
       window.clearInterval(pollTimer)
       pollTimer = undefined
       setConn('live')
-      sendWatch()
-      // Catch up on anything missed while disconnected.
+      // Catch up on anything missed while disconnected: the open chat once
+      // the PC watches it for this socket.
       fire()
-      if (watching) void reloadWatched()
-    } else if (ev.type === 'event') fire(ev.channel)
+      void sendWatch().then(() => reloadWatched())
+    } else if (ev.type === 'watching') watchAcked(ev.sessionId)
+    else if (ev.type === 'event') fire(ev.channel)
     else if (ev.type === 'chat') deliver(ev.change as ChatChange)
     else if (ev.type === 'partial')
       partialListeners.forEach((cb) => cb(ev.partial as PartialPreview))
@@ -225,13 +255,20 @@ function open(url: string, ticket: string): void {
   socket.onclose = (e) => {
     ws = undefined
     authed = false
+    // Nothing waits on this socket's watch any more.
+    const waiting = watchWaiters
+    watchWaiters = []
+    waiting.forEach((w) => w.done())
     if (e.code === 4401 || e.code === 4403) {
       // Signed out? A normal request tells (401 unpairs). Still paired (a
-      // ticket too late, say): connect again.
+      // ticket too late, say), or the request failed too (the phone just
+      // woke up): connect again.
       setConn('offline')
       void request('/api/me').then(
         () => scheduleReconnect(),
-        () => undefined
+        () => {
+          if (token) scheduleReconnect()
+        }
       )
       return
     }
@@ -269,9 +306,16 @@ function deliver(c: ChatChange): void {
  * changes that arrive while it loads are held and applied after it, so an
  * older snapshot never overwrites a newer change.
  */
+/** A reload asked for while one was loading: run again after it (that one may be older). */
+let reloadAgain = false
+
 async function reloadWatched(): Promise<void> {
   const sid = watching
-  if (!sid || held) return
+  if (!sid) return
+  if (held) {
+    reloadAgain = true
+    return
+  }
   held = { sessionId: sid, changes: [] }
   try {
     await Promise.all([...resyncListeners].map((cb) => cb(sid).catch(() => undefined)))
@@ -279,19 +323,24 @@ async function reloadWatched(): Promise<void> {
     const later = held.changes
     held = null
     for (const c of later) chatListeners.forEach((cb) => cb(c))
+    if (reloadAgain) {
+      reloadAgain = false
+      void reloadWatched()
+    }
   }
 }
 
 if (typeof document !== 'undefined')
   document.addEventListener('visibilitychange', () => {
     // Hidden (locked, another app): stop watching, so the PC sends push
-    // alerts for the open chat. Back on screen: watch it and reload it.
-    sendWatch()
+    // alerts for the open chat. Back on screen: watch it, and reload it once
+    // the PC watches it again.
+    const watched = sendWatch()
     if (document.visibilityState !== 'visible') return
     if (token && !ws) {
       retry = 0
       connect()
-    } else void reloadWatched()
+    } else void watched.then(() => reloadWatched())
   })
 
 // ------------------------------------------------------------ files
@@ -422,7 +471,8 @@ export const phoneApi: StudioApi = {
 
   openChat: async (sid) => {
     watching = sid
-    sendWatch()
+    // Loaded once the PC watches it: no change falls between the two.
+    await sendWatch()
     return rpc('openChat', sid)
   },
   sendDefaults: (sid) => rpc('sendDefaults', sid),
@@ -678,7 +728,7 @@ export const phone = {
   /** The chat that's no longer on screen. */
   unwatch(): void {
     watching = null
-    sendWatch()
+    void sendWatch()
   },
   on: (channel: Channel, cb: () => void): (() => void) => subscribe(channel, cb),
   /** The open chat must be loaded again in full (after a reconnect, or back on screen). */

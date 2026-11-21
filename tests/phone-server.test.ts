@@ -814,3 +814,40 @@ describe('review round 2', () => {
     b.ws.close()
   })
 })
+
+describe('review round 3', () => {
+  beforeEach(() => start())
+
+  it('read-only: the push key isn’t given out (getting it may make the PC’s push keys)', async () => {
+    const token = await pair()
+    await phone.update({ readOnly: true, push: true })
+    expect((await json(token, '/api/push/key', {})).status).toBe(403)
+    await phone.update({ readOnly: false })
+    expect((await json(token, '/api/push/key', {})).status).toBe(200)
+  })
+
+  it('a watch is acknowledged only once it’s in place', async () => {
+    const token = await pair()
+    const device = phone.registry.list()[0].id
+    const s = h.chat.createSession()
+    const ticket = ((await json(token, '/api/ws-ticket', {})).json() as { ticket: string }).ticket
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, {
+      headers: { Origin: `http://127.0.0.1:${port}` }
+    })
+    const events: { type: string; sessionId?: string | null }[] = []
+    ws.on('message', (d) => {
+      const ev = JSON.parse(String(d)) as { type: string; sessionId?: string | null }
+      // When the phone hears it, the PC is already watching for it.
+      if (ev.type === 'watching' && ev.sessionId) expect(phone.isWatching(device, s.id)).toBe(true)
+      events.push(ev)
+    })
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'auth', ticket }))
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
+    ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'watching', sessionId: s.id }))
+    ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'watching', sessionId: null }))
+    ws.close()
+  })
+})

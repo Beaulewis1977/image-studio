@@ -155,6 +155,8 @@ export function parseServe(
     return 'conflict'
   if (!j.TCP?.[port] && !hostPorts.length) return 'off'
   if (j.TCP?.[port]?.TCPForward) return 'conflict'
+  // The app's rule is HTTPS: a plain-HTTP listener on the port, even to the right target, isn't it.
+  if (j.TCP?.[port]?.HTTPS !== true) return 'conflict'
   const target = serveTarget(opts.localPort)
   const ours = hostPorts.some((hp) => {
     const handlers = j.Web?.[hp]?.Handlers ?? {}
@@ -317,12 +319,24 @@ export class TailscaleClient {
     return { ok: true, added: true }
   }
 
-  /** Remove our rule only, and only if it's still ours. */
-  async serveOff(httpsPort: number, localPort: number): Promise<{ ok: boolean; error?: string }> {
+  /**
+   * Remove our rule only, and only if it's still ours. `notOurs`: the port's
+   * rule is someone else's now (changed or replaced), so it's left alone.
+   */
+  async serveOff(
+    httpsPort: number,
+    localPort: number
+  ): Promise<{ ok: boolean; error?: string; notOurs?: boolean }> {
     const st = await this.status(httpsPort, localPort)
     if (!st.installed || st.serve === 'off') return { ok: true }
+    if (st.serve === 'conflict')
+      return {
+        ok: false,
+        notOurs: true,
+        error: `The rule on port ${httpsPort} isn't the app's; left unchanged.`
+      }
     if (st.serve !== 'on')
-      return { ok: false, error: `The rule on port ${httpsPort} isn't the app's; left unchanged.` }
+      return { ok: false, error: "Couldn't read Tailscale's serve settings. Try again." }
     const r = await this.exec(serveOffArgs(httpsPort), 20_000)
     if (r.code !== 0) return { ok: false, error: (r.stderr || r.stdout).trim().slice(0, 400) }
     return { ok: true }
@@ -352,6 +366,8 @@ export function fakeTailscale(opts: {
   /** Serve rules that exist before the app adds its own (port → proxy target). */
   existing?: Record<string, string>
   calls?: string[][]
+  /** Removing a rule fails while this says so. */
+  failOff?: () => boolean
 }): TailscaleClient {
   const dns = opts.dnsName ?? 'my-pc.tail1234.ts.net'
   const rules = new Map<string, string>(Object.entries(opts.existing ?? {}))
@@ -388,8 +404,10 @@ export function fakeTailscale(opts: {
     }
     if (args[0] === 'serve') {
       const port = args.find((a) => a.startsWith('--https='))!.slice(8)
-      if (args.at(-1) === 'off') rules.delete(port)
-      else {
+      if (args.at(-1) === 'off') {
+        if (opts.failOff?.()) return { code: 1, stdout: '', stderr: 'serve: access denied' }
+        rules.delete(port)
+      } else {
         if (opts.httpsEnabled === false)
           return {
             code: null,

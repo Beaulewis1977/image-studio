@@ -12,14 +12,13 @@ import { redactKeys } from '@shared/errors'
 const ABS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/
 /** A Windows path inside a text: from the drive letter (or \\server) to the next quote, space-free run or end. */
 const PATH_IN_TEXT = /(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/])[^\s"'`“”‘’<>|]*/g
-const KEY_IN_TEXT = /\b(?:sk|fk)-[A-Za-z0-9_-]{8,}/g
-/**
- * A labelled secret: token=, secret:, password =, api_key=… (with or without
- * quotes), masked whatever its length, from its first character (a reply
- * that streams in never shows the start of one).
- */
+// Keys, Bearer values and labelled secrets are masked whatever their length,
+// from their first character: a reply that streams in never shows the start of one.
+const KEY_IN_TEXT = /\b(?:sk|fk)-[A-Za-z0-9_*.-]+/g
+const BEARER_IN_TEXT = /\bBearer\s+[^\s"'`,;&]+/gi
+/** A labelled secret: token=, secret:, password =, api_key=, key=… (with or without quotes). */
 const SECRET_IN_TEXT =
-  /\b((?:access[_-]?|refresh[_-]?|auth[_-]?)?token|(?:client[_-]?)?secret|password|passwd|pwd|api[_-]?key|x-api-key|private[_-]?key)(["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi
+  /\b((?:access[_-]?|refresh[_-]?|auth[_-]?)?token|(?:client[_-]?)?secret|password|passwd|pwd|api[_-]?key|x-api-key|private[_-]?key|key)(["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi
 /** Fields that hold a path on this PC: left out entirely (any other text keeps its field, paths masked). */
 const PATH_FIELDS: ReadonlySet<string> = new Set([
   'path',
@@ -49,7 +48,7 @@ function cleanText(s: string, hide: readonly string[]): string {
   for (const h of hide)
     if (h && h.length > 2) out = out.replace(new RegExp(escapeRe(h) + PATH_TAIL, 'gi'), ON_PC)
   out = out.replace(PATH_IN_TEXT, ON_PC).replace(KEY_IN_TEXT, '(a key)')
-  return redactKeys(out).replace(SECRET_IN_TEXT, '$1$2…')
+  return redactKeys(out).replace(BEARER_IN_TEXT, 'Bearer …').replace(SECRET_IN_TEXT, '$1$2…')
 }
 
 function walk(v: unknown, o: ScrubOptions, depth: number): unknown {
