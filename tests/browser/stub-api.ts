@@ -25,6 +25,7 @@ import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
 import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
 import { lineageTree } from '../../src/main/edits/lineage'
+import { stubPhoneApi } from './stub-phone'
 
 /** The fake second provider's models (as tools/fake-provider-b/provider.ts describes them). */
 const FAKECO: ModelInfo[] = [
@@ -549,6 +550,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const api: StudioApi = {
     releaseImageMemory: () => undefined,
     ...galleryApi,
+    ...stubPhoneApi(log, { tailscale: opts.tailscale }),
     getInfo: async () => ({
       version: '0.1.0',
       fixtures: true,

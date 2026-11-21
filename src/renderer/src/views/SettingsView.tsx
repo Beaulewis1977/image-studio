@@ -65,6 +65,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
 import { PresetList } from '@/components/PresetList'
+import { PhoneSettingsSection } from '@/components/settings/PhoneSettings'
 import {
   BudgetFields,
   CostsProjectField,
@@ -911,13 +912,7 @@ export function SettingsView() {
           </SettingsSection>
 
           <SettingsSection id="phone">
-            <SettingItem id="phone.later">
-              <LaterNote>
-                Phase 6: the Tailscale setup wizard, pairing with a QR code, paired devices, push
-                when a generation finishes, read-only mode and confirm-on-PC. Off by default; your
-                keys never leave this PC.
-              </LaterNote>
-            </SettingItem>
+            <PhoneSettingsSection />
           </SettingsSection>
 
           <SettingsSection id="video">

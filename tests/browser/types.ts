@@ -28,4 +28,6 @@ export interface StubOptions {
   renameEffectError?: string
   /** A rename takes this long (ms). */
   renameDelay?: number
+  /** Settings → Phone & remote: how far Tailscale is (default: installed and signed in). */
+  tailscale?: 'missing' | 'signed-out' | 'ready'
 }

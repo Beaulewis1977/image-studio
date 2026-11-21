@@ -30,6 +30,7 @@
     "tests/browser/types.ts",
     "tests/browser/stub-gallery.ts",
     "tests/browser/stub-billing.ts",
+    "tests/browser/stub-phone.ts",
     "src/main/gallery/query.ts",
     "src/main/edits/lineage.ts",
     "tools/fake-openai/models.ts",

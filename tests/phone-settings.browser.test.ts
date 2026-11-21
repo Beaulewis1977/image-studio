@@ -1,0 +1,128 @@
+// Browser test: Settings → Phone & remote (Phase 6) on the PC, with the
+// in-memory phone stub (tests/browser/stub-phone.ts): the setup checklist,
+// turning phone access on (and off: only the app's own serve rule), the
+// pairing QR code, paired phones (rename, revoke with a confirm), read-only
+// and Confirm on PC, and installing Tailscale only through the PC's own
+// confirmation. Nothing runs, nothing is served.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+
+beforeAll(async () => {
+  h = await startApp('phone-settings-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+async function openPhone(page: Page): Promise<void> {
+  await page.keyboard.press('Control+,')
+  await page.locator('[data-setting-id="phone.access"]').scrollIntoViewIfNeeded()
+}
+
+const calls = (page: Page) =>
+  page.evaluate(
+    () =>
+      (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } }).stub.calls
+  )
+
+describe('Settings → Phone & remote', () => {
+  it('off by default; the steps say what’s done; on, pair by QR code; off again', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openPhone(page)
+      await expect
+        .poll(() => page.locator('[data-phone-access]').getAttribute('data-phone-access'))
+        .toBe('off')
+      const step = (n: number) => page.locator(`[data-phone-step="${n}"]`)
+      expect(await step(1).getAttribute('data-check')).toBe('ok')
+      expect(await step(2).getAttribute('data-check')).toBe('ok')
+      expect(await step(5).getAttribute('data-check')).toBe('todo')
+      await step(5).getByRole('button', { name: 'Turn on phone access' }).click()
+      await expect
+        .poll(() => page.locator('[data-phone-access]').getAttribute('data-phone-access'))
+        .toBe('on')
+      await expect.poll(() => step(5).getAttribute('data-check')).toBe('ok')
+      const access = page.locator('[data-setting-id="phone.access"]')
+      await expect.poll(() => access.textContent()).toMatch(/removes only this rule/)
+      await page.getByRole('button', { name: 'Show the QR code' }).click()
+      await page.locator('[data-pairing] svg[role="img"]').waitFor()
+      expect(await page.locator('[data-pair-code]').textContent()).toBe('K7QM-2XRA')
+      await page.getByRole('switch', { name: 'Phone access' }).click()
+      await expect
+        .poll(() => page.locator('[data-phone-access]').getAttribute('data-phone-access'))
+        .toBe('off')
+      expect(await page.locator('[data-pairing]').count()).toBe(0)
+      expect((await calls(page)).map((c) => c.name)).toEqual(
+        expect.arrayContaining(['phoneStart', 'phonePair', 'phoneStop'])
+      )
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Tailscale missing: “Install with winget…” shows the command and leaves the asking to the PC', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { tailscale: 'missing' })
+    try {
+      await openPhone(page)
+      const step1 = page.locator('[data-phone-step="1"]')
+      await expect.poll(() => step1.getAttribute('data-check')).toBe('fail')
+      expect(await step1.textContent()).toContain(
+        'winget install --id Tailscale.Tailscale -e --source winget'
+      )
+      // Turning on needs Tailscale first.
+      expect(await page.getByRole('button', { name: 'Turn on phone access' }).isDisabled()).toBe(
+        true
+      )
+      await step1.getByRole('button', { name: 'Install with winget…' }).click()
+      await expect
+        .poll(async () => (await calls(page)).map((c) => c.name))
+        .toContain('tailscaleInstall')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('paired phones: rename, revoke after a confirm; read-only and Confirm on PC', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openPhone(page)
+      const list = page.locator('[data-phone-devices]')
+      await list.waitFor()
+      expect(await list.locator('[data-device]').count()).toBe(2)
+      expect(await list.textContent()).toMatch(/push alerts on/)
+      await page.getByRole('button', { name: 'Rename Tablet' }).click()
+      const name = page.getByRole('textbox', { name: 'Phone name' })
+      await name.fill('Kitchen tablet')
+      await name.press('Enter')
+      await expect.poll(() => list.textContent()).toMatch(/Kitchen tablet/)
+      await list.locator('[data-device="dev-2"]').getByRole('button', { name: 'Revoke' }).click()
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click()
+      await expect.poll(() => list.locator('[data-device]').count()).toBe(1)
+      // Confirm on PC is on by default.
+      const confirm = page.getByRole('switch', { name: 'Confirm on PC' })
+      expect(await confirm.getAttribute('aria-checked')).toBe('true')
+      await page.getByRole('switch', { name: 'Read-only' }).click()
+      await expect
+        .poll(async () =>
+          (await calls(page)).filter((c) => c.name === 'phoneUpdate').map((c) => c.args[0])
+        )
+        .toContainEqual({ readOnly: true })
+    } finally {
+      await closePage(page)
+    }
+  })
+})

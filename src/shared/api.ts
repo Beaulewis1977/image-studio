@@ -43,6 +43,7 @@ import type { CopyChange, ImageFacts, LineageTree } from './edits'
 import type { Catalog, ErrorInfo, ModelKind, ModelRef } from './providers/types'
 import type { BudgetLine, CreditState, Range } from './billing'
 import type { CreditSettings } from './types'
+import type { ActivityEntry, PairingInfo, PhoneSettings, PhoneStatus } from './phone'
 import type {
   AppInfo,
   AppSettings,
@@ -400,6 +401,34 @@ export interface StudioApi {
 
   openExternal(url: string): Promise<void>
   copyText(text: string): Promise<void>
+
+  // ─── Phone & remote (Phase 6): the PC's window only, never on the phone's allow-list ───
+  phoneStatus(): Promise<PhoneStatus>
+  /** Read-only, Confirm on PC, push, ports. */
+  phoneUpdate(patch: Partial<PhoneSettings>): Promise<PhoneStatus>
+  /** Turn phone access on: the server on 127.0.0.1 and the app's own `tailscale serve` rule. */
+  phoneStart(): Promise<PhoneStatus>
+  /** Turn it off, and remove only the serve rule the app made. */
+  phoneStop(): Promise<PhoneStatus>
+  phoneRetryServe(): Promise<PhoneStatus>
+  phonePair(): Promise<PairingInfo | { error: string }>
+  phoneCancelPair(): Promise<void>
+  phoneRevoke(id: string): Promise<void>
+  phoneRename(id: string, name: string): Promise<void>
+  phoneActivity(): Promise<ActivityEntry[]>
+  /** A test message over the live connection; how many got it. */
+  phoneSendTest(id?: string): Promise<number>
+  phonePushOff(id: string): Promise<void>
+  phonePushTest(id: string): Promise<number>
+  /** For "Copy diagnostics": no tokens, codes, keys or e-mail. */
+  phoneDiagnostics(): Promise<string>
+  /** Shows the exact winget command and runs it only after your OK. */
+  tailscaleInstall(): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
+  tailscaleLogin(): Promise<{ ok: boolean; opened?: boolean; app?: boolean; error?: string }>
+  /** Only Tailscale's sign-in pages and the phone app stores. */
+  phoneOpenLink(url: string): Promise<void>
+  /** Phone access, pairing or the devices changed. */
+  onPhoneChanged(cb: () => void): () => void
 
   /** The models state changed (a refresh started or ended, or a key changed). */
   onModelsChanged(
