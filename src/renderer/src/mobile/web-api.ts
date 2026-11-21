@@ -149,9 +149,11 @@ let retry = 0
 let retryTimer: number | undefined
 let pollTimer: number | undefined
 
+/** Which chat the phone has on screen (none while the page is hidden). */
 function sendWatch(): void {
+  const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
   if (ws?.readyState === WebSocket.OPEN)
-    ws.send(JSON.stringify({ type: 'watch', sessionId: watching }))
+    ws.send(JSON.stringify({ type: 'watch', sessionId: visible ? watching : null }))
 }
 
 function connect(): void {
@@ -167,7 +169,18 @@ function connect(): void {
     return
   }
   ws = socket
-  socket.onopen = () => socket.send(JSON.stringify({ type: 'auth', token }))
+  // Browsers can't add headers to a WebSocket: sign in with a one-time ticket
+  // (30 s) fetched with the token in the Authorization header. The token itself
+  // never goes in a WebSocket message.
+  socket.onopen = () => {
+    void request<{ ticket: string }>('/api/ws-ticket', {}).then(
+      ({ ticket }) => {
+        if (socket.readyState === WebSocket.OPEN)
+          socket.send(JSON.stringify({ type: 'auth', ticket }))
+      },
+      () => socket.close()
+    )
+  }
   socket.onmessage = (m) => {
     let ev: PhoneEvent
     try {
@@ -216,26 +229,29 @@ function scheduleReconnect(): void {
   retryTimer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(retry, 5)))
 }
 
-/** After a reconnect: the open chat as it is now (changes may have been missed). */
+const resyncListeners = new Set<(sessionId: string) => void>()
+
+/**
+ * After a reconnect (or the phone coming back to the screen): the open chat
+ * is loaded again in full and replaces what the phone had, since changes
+ * (a queued message removed on the PC, say) may have been missed. Never
+ * merged into the old copy.
+ */
 async function reloadWatched(): Promise<void> {
   const sid = watching
-  if (!sid) return
-  const v = await rpc<{ messages: ChatChange['messages']; queuePaused: boolean; busy: boolean }>(
-    'openChat',
-    sid
-  ).catch(() => null)
-  if (v && watching === sid)
-    chatListeners.forEach((cb) =>
-      cb({ sessionId: sid, messages: v.messages, queuePaused: v.queuePaused, busy: v.busy })
-    )
+  if (sid) resyncListeners.forEach((cb) => cb(sid))
 }
 
 if (typeof document !== 'undefined')
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && token && !ws) {
+    // Hidden (locked, another app): stop watching, so the PC sends push
+    // alerts for the open chat. Back on screen: watch it and reload it.
+    sendWatch()
+    if (document.visibilityState !== 'visible') return
+    if (token && !ws) {
       retry = 0
       connect()
-    }
+    } else void reloadWatched()
   })
 
 // ------------------------------------------------------------ files
@@ -625,6 +641,11 @@ export const phone = {
     sendWatch()
   },
   on: (channel: Channel, cb: () => void): (() => void) => subscribe(channel, cb),
+  /** The open chat must be loaded again in full (after a reconnect, or back on screen). */
+  onResync(cb: (sessionId: string) => void): () => void {
+    resyncListeners.add(cb)
+    return () => resyncListeners.delete(cb)
+  },
   onToast(cb: (t: { title: string; body?: string }) => void): () => void {
     toastListeners.add(cb)
     return () => toastListeners.delete(cb)

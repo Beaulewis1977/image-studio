@@ -11,7 +11,7 @@ import type { PhoneMe } from '@shared/phone'
 import type { ThemePref } from '@shared/types'
 import { api } from '@/lib/api'
 import { applyModelsEvent, openSession, useApp } from '@/lib/store'
-import { applyChatChange, applyPartial, loadActivity } from '@/lib/chat'
+import { applyChatChange, applyPartial, loadActivity, loadChat } from '@/lib/chat'
 import { setPhonePolicy } from '@/lib/platform'
 import { useThemeEffect } from '@/lib/theme'
 import { cn } from '@/lib/utils'
@@ -238,8 +238,10 @@ export function PhoneApp() {
         )
         void loadActivity().catch(() => undefined)
       }),
-      // Read-only or Confirm on PC changed on the PC.
-      phone.on('policy', reloadMe)
+      // Read-only, Confirm on PC or push changed on the PC.
+      phone.on('policy', reloadMe),
+      // Reconnected (or back on screen): the open chat in full, replacing the old copy.
+      phone.onResync((sid) => void loadChat(sid).catch(() => undefined))
     ]
     return () => {
       boot.cancel()

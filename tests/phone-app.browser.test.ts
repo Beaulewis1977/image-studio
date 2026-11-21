@@ -407,13 +407,73 @@ describe('the phone app', () => {
     }
   }, 60_000)
 
+  it('after a reconnect the open chat is loaded in full: a queued message removed meanwhile is gone', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const key = h.key.value
+    const s = h.chat.createSession()
+    const { ctx, page } = await paired()
+    try {
+      await page.locator(`[data-phone-chat="${s.id}"]`).click()
+      await page.locator(`[data-chat="${s.id}"]`).waitFor()
+      h.key.value = 'sk-fake-slow-chattestchattest01'
+      await h.chat.send(s.id, h.draft('Draw the first one'))
+      await h.chat.send(s.id, h.draft('Draw the second one'))
+      await expect.poll(() => page.locator('[data-queue] [data-queued]').count()).toBe(1)
+      // The phone loses the PC; meanwhile the queued message is removed on the PC.
+      const port = phone.server.address()!.port
+      await phone.server.stop()
+      const queued = (await h.messages(s.id)).find((m) => m.status === 'queued')!
+      await h.chat.removeQueued(s.id, queued.id)
+      await phone.server.start(port)
+      await expect
+        .poll(() => page.locator('[data-queue] [data-queued]').count(), { timeout: 20_000 })
+        .toBe(0)
+      h.key.value = key
+      await h.idle(s.id)
+    } finally {
+      h.key.value = key
+      await ctx.close()
+    }
+  }, 90_000)
+
+  it('a hidden or locked phone stops watching its chat (so its alerts aren’t held back)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const s = h.chat.createSession()
+    const { ctx, page } = await paired()
+    try {
+      const device = phone.registry.list().at(-1)!.id
+      await page.locator(`[data-phone-chat="${s.id}"]`).click()
+      await page.locator(`[data-chat="${s.id}"]`).waitFor()
+      await expect.poll(() => phone.isWatching(device, s.id)).toBe(true)
+      const visibility = (state: 'hidden' | 'visible') =>
+        page.evaluate((v) => {
+          // Runs in the page (the test file's types have no DOM).
+          const doc = (globalThis as unknown as { document: EventTarget }).document
+          Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => v })
+          doc.dispatchEvent(new Event('visibilitychange'))
+        }, state)
+      await visibility('hidden')
+      await expect.poll(() => phone.isWatching(device, s.id)).toBe(false)
+      await visibility('visible')
+      await expect.poll(() => phone.isWatching(device, s.id)).toBe(true)
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
   it('read-only: a banner, no New chat, and sending is refused', async ({ skip }) => {
     if (!browser) return skip(unavailableReason)
     const { ctx, page } = await paired()
     try {
       await phone.update({ readOnly: true })
       await page.locator('[data-read-only]').waitFor()
-      await expect.poll(() => page.getByRole('button', { name: 'New chat' }).count()).toBe(0)
+      await expect
+        .poll(() => page.getByRole('button', { name: 'New chat', exact: true }).count())
+        .toBe(0)
     } finally {
       await phone.update({ readOnly: false })
       await ctx.close()

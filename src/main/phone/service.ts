@@ -203,13 +203,17 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
               ? 'waiting'
               : undefined
       if (!kind) continue
-      void this.webPush(
-        { kind, ref: sid },
-        undefined,
-        (deviceId) => this.server.isConnected(deviceId) && this.watching.get(deviceId) === sid
-      )
+      void this.webPush({ kind, ref: sid }, undefined, (deviceId) => this.isWatching(deviceId, sid))
     }
     return waiting
+  }
+
+  /**
+   * This phone has this chat on screen right now (connected, and the page
+   * visible: a hidden or locked phone stops watching), so it needs no alert.
+   */
+  isWatching(deviceId: string, sessionId: string): boolean {
+    return this.server.isConnected(deviceId) && this.watching.get(deviceId) === sessionId
   }
 
   /** A phone is connected right now. */
@@ -330,11 +334,38 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
       }
       await this.doStart()
     }
-    // Phones show (or hide) their send and edit controls from this.
-    if (before.readOnly !== next.readOnly || before.confirmOnPc !== next.confirmOnPc)
+    // Phones show (or hide) their send and edit controls, and push alerts, from this.
+    if (
+      before.readOnly !== next.readOnly ||
+      before.confirmOnPc !== next.confirmOnPc ||
+      before.push !== next.push
+    )
       this.server.broadcast({ type: 'event', channel: 'policy' })
     this.changed()
     return this.status()
+  }
+
+  /**
+   * After serveOn: the rule is the app's only if this call added it, or the
+   * app recorded it before (the same port and target, e.g. left after a
+   * crash). A matching rule that was already there is used but never recorded,
+   * so turning phone access off never removes it.
+   */
+  private recordRule(r: { ok: boolean; added?: boolean }, s: PhoneSettings): void {
+    if (!r.ok) return
+    const target = `http://${LOOPBACK}:${s.port}`
+    const had = this.deps.store.value.serveRule
+    const ours = r.added === true || (had?.httpsPort === s.httpsPort && had.target === target)
+    if (ours)
+      this.deps.store.update((f) => {
+        f.serveRule = { httpsPort: s.httpsPort, target }
+      })
+    else
+      this.registry.log({
+        action: 'tailscale',
+        detail: `A matching serve rule on port ${s.httpsPort} was already there: used, and left in place when phone access is off`,
+        ok: true
+      })
   }
 
   private async doStart(): Promise<PhoneStatus> {
@@ -355,12 +386,8 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     const r = await this.deps.tailscale
       .serveOn(s.httpsPort, s.port)
       .catch((err: Error) => ({ ok: false, link: undefined, error: err.message }))
-    if (r.ok) {
-      // Recorded only when the app added it (or it was already the app's).
-      this.deps.store.update((f) => {
-        f.serveRule = { httpsPort: s.httpsPort, target: `http://${LOOPBACK}:${s.port}` }
-      })
-    } else if (r.link) this.lastError = `Tailscale needs your OK first: ${r.link}`
+    if (r.ok) this.recordRule(r, s)
+    else if (r.link) this.lastError = `Tailscale needs your OK first: ${r.link}`
     else this.lastError = r.error
     this.registry.log({ action: 'server', detail: 'Phone access on (Tailscale)', ok: true })
     this.changed()
@@ -414,10 +441,7 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     if (this.server.running) {
       this.lastError = undefined
       const r = await this.deps.tailscale.serveOn(s.httpsPort, s.port)
-      if (r.ok)
-        this.deps.store.update((f) => {
-          f.serveRule = { httpsPort: s.httpsPort, target: `http://${LOOPBACK}:${s.port}` }
-        })
+      if (r.ok) this.recordRule(r, s)
       else this.lastError = r.link ? `Tailscale needs your OK first: ${r.link}` : r.error
     }
     return this.status()

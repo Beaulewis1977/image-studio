@@ -4,12 +4,18 @@
 // error message) is replaced; the data folder, the library folder and your
 // user folder are replaced wherever they appear. Keys never reach this point
 // (the phone's allow-list has no handler that returns one), and any text
-// that looks like an API key is masked anyway.
+// that looks like a key or secret is masked anyway: the app's own redactor
+// (sk-…, Bearer …, api_key= / key= …) and token= / secret= / password= forms.
+
+import { redactKeys } from '@shared/errors'
 
 const ABS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/
 /** A Windows path inside a text: from the drive letter (or \\server) to the next quote, space-free run or end. */
 const PATH_IN_TEXT = /(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/])[^\s"'`“”‘’<>|]*/g
 const KEY_IN_TEXT = /\b(?:sk|fk)-[A-Za-z0-9_-]{8,}/g
+/** Secrets after token=, secret: or password = (with or without quotes). */
+const SECRET_IN_TEXT =
+  /\b((?:access[_-]?|refresh[_-]?|auth[_-]?)?token|secret|password|passwd|pwd)(["']?\s*[:=]\s*["']?)[^\s"'`,;&]{8,}/gi
 const ON_PC = '(a folder on the PC)'
 const MAX_DEPTH = 40
 
@@ -27,7 +33,8 @@ function cleanText(s: string, hide: readonly string[]): string {
   // Windows paths aren't case-sensitive: a hidden folder goes in any case, with what follows it.
   for (const h of hide)
     if (h && h.length > 2) out = out.replace(new RegExp(escapeRe(h) + PATH_TAIL, 'gi'), ON_PC)
-  return out.replace(PATH_IN_TEXT, ON_PC).replace(KEY_IN_TEXT, '(a key)')
+  out = out.replace(PATH_IN_TEXT, ON_PC).replace(KEY_IN_TEXT, '(a key)')
+  return redactKeys(out).replace(SECRET_IN_TEXT, '$1$2…')
 }
 
 function walk(v: unknown, o: ScrubOptions, depth: number): unknown {

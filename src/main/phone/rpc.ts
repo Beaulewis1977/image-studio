@@ -18,6 +18,8 @@ export interface RpcMethod {
   args: number
   /** Narrow the answer before it's scrubbed (e.g. only some settings). */
   result?: (out: unknown) => unknown
+  /** A small change not worth a line in the activity log. */
+  quiet?: boolean
 }
 
 /** The settings a phone sees: what its screens need, never folders, keys, budgets or the data folder. */
@@ -69,10 +71,10 @@ export const RPC: Readonly<Record<string, RpcMethod>> = Object.freeze({
   listTags: read('gallery:tags'),
   listCollections: read('collections:list'),
   renameEffect: read('gallery:renameEffect', 1),
-  // "Seen" changes nothing that matters (the sidebar's dot): fine in read-only mode.
-  markSeen: read('chat:seen', 1),
 
   // Changing (refused in read-only mode)
+  // Clears the PC's "finished" dot: a change, so not in read-only mode (quietly logged as none).
+  markSeen: { ...write('chat:seen', 1), quiet: true },
   createSession: write('sessions:create', 1),
   renameSession: write('sessions:rename', 2),
   pinSession: write('sessions:pin', 2),

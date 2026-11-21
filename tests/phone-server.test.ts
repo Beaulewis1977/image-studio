@@ -509,13 +509,16 @@ describe('live updates over the WebSocket', () => {
   const connect = (origin = `http://127.0.0.1:${port}`): WebSocket =>
     new WebSocket(`ws://127.0.0.1:${port}/api/ws`, { headers: { Origin: origin } })
 
-  it('signs in with the token, then gets the open chat’s changes (scrubbed); revoking closes it', async () => {
+  const ticket = async (token: string): Promise<string> =>
+    ((await json(token, '/api/ws-ticket', {})).json() as { ticket: string }).ticket
+
+  it('signs in with a one-time ticket, then gets the open chat’s changes (scrubbed); revoking closes it', async () => {
     const token = await pair()
     const ws = connect()
     const events: { type: string; change?: { messages?: Message[] } }[] = []
     ws.on('message', (d) => events.push(JSON.parse(String(d))))
     await new Promise((r) => ws.once('open', r))
-    ws.send(JSON.stringify({ type: 'auth', token }))
+    ws.send(JSON.stringify({ type: 'auth', ticket: await ticket(token) }))
     await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
     const s = h.chat.createSession()
     ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
@@ -545,6 +548,31 @@ describe('live updates over the WebSocket', () => {
     ws.send(JSON.stringify({ type: 'auth', token: 'x'.repeat(43) }))
     expect(await closed).toBe(4401)
   })
+
+  it('the long-lived token is never accepted over the WebSocket; a ticket works once, and only with the header', async () => {
+    const token = await pair()
+    const signIn = async (msg: object): Promise<number | 'ready'> => {
+      const ws = connect()
+      await new Promise((r) => ws.once('open', r))
+      const out = new Promise<number | 'ready'>((r) => {
+        ws.once('message', (d) => {
+          if (JSON.parse(String(d)).type === 'ready') {
+            r('ready')
+            ws.close()
+          }
+        })
+        ws.once('close', (code) => r(code))
+      })
+      ws.send(JSON.stringify(msg))
+      return out
+    }
+    expect(await signIn({ type: 'auth', token })).toBe(4401)
+    const t = await ticket(token)
+    expect(await signIn({ type: 'auth', ticket: t })).toBe('ready')
+    expect(await signIn({ type: 'auth', ticket: t })).toBe(4401) // used
+    // No ticket without the token in the header.
+    expect((await json(null, '/api/ws-ticket', {})).status).toBe(401)
+  })
 })
 
 describe('turning phone access off', () => {
@@ -564,6 +592,45 @@ describe('turning phone access off', () => {
     expect(ruleCalls()).toHaveLength(before)
     expect(settings.enabled).toBe(false)
     await expect(raw('GET', '/')).rejects.toThrow()
+  })
+
+  it('a matching rule that was already there (not made by the app): used, never recorded or removed', async () => {
+    h = await chatHarness('phone-server-premade')
+    const store = new JsonStore<PhoneFile>(
+      join(h.dataDir, 'phone.json'),
+      [h.dataDir],
+      emptyPhoneFile
+    )
+    calls = []
+    settings = { ...DEFAULT_PHONE, port: 0 }
+    phone = new PhoneService({
+      store,
+      settings: () => settings,
+      saveSettings: async (n) => {
+        settings = { ...n }
+      },
+      call: callAsPhone,
+      image: async () => undefined,
+      upload: async () => null,
+      layer: async () => null,
+      copy: async () => null,
+      web,
+      webAppFile: join(h.dir, 'missing.html'),
+      // Exactly the rule the app would make (same port, same target), added by someone else.
+      tailscale: fakeTailscale({ existing: { '8443': 'http://127.0.0.1:0' }, calls }),
+      keys: testKeyBox(),
+      appVersion: '0.6.0',
+      fixtures: true,
+      scrub: () => ({ hide: [] })
+    })
+    const st = await phone.start()
+    expect(st.running).toBe(true)
+    expect(st.error).toBeUndefined()
+    expect(st.serveRule).toBeUndefined()
+    await phone.stop()
+    await phone.shutdown()
+    expect(calls.filter((c) => c[0] === 'serve' && c[1] !== 'status')).toEqual([])
+    expect((await phone.tailscale.status(8443, 0)).serve).toBe('on')
   })
 
   it('a rule already on the app’s port that isn’t the app’s: phone access starts, the rule is kept', async () => {
@@ -603,6 +670,28 @@ describe('turning phone access off', () => {
   })
 })
 
+describe('secrets in a chat never reach the phone', () => {
+  beforeEach(() => start())
+
+  it('Bearer, api_key=, key= and token= values in a PC chat are masked in the phone’s answers', async () => {
+    const token = await pair()
+    const s = h.chat.createSession()
+    const secret =
+      'Use Bearer abcdefghijklmnopqrst and api_key=ABCDEFGHIJKLMNOPQR and token=zyxwvutsrqponm1234 and password: Hunter2Hunter2'
+    await h.chat.send(s.id, h.draft(secret))
+    await h.idle(s.id)
+    const view = (await rpc(token, 'openChat', s.id)).body.toString('utf8')
+    for (const leak of [
+      'abcdefghijklmnopqrst',
+      'ABCDEFGHIJKLMNOPQR',
+      'zyxwvutsrqponm1234',
+      'Hunter2Hunter2'
+    ])
+      expect(view).not.toContain(leak)
+    expect(view).toContain('Bearer …')
+  })
+})
+
 describe('the scrubber', () => {
   it('drops path fields, replaces paths and folders in text, masks keys; keeps ids and lineage', async () => {
     const { toPhone, phoneError } = await import('../src/main/phone/scrub')
@@ -628,5 +717,27 @@ describe('the scrubber', () => {
     expect(phoneError(new Error('Couldn’t read C:\\Users\\sam\\x.json'), o)).toBe(
       'Couldn’t read (a folder on the PC)'
     )
+  })
+})
+
+describe('the PC’s phone settings reach a connected phone', () => {
+  beforeEach(() => start())
+
+  it('turning push alerts on or off on the PC tells connected phones to check again', async () => {
+    const token = await pair()
+    const t = ((await json(token, '/api/ws-ticket', {})).json() as { ticket: string }).ticket
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, {
+      headers: { Origin: `http://127.0.0.1:${port}` }
+    })
+    const events: { type: string; channel?: string }[] = []
+    ws.on('message', (d) => events.push(JSON.parse(String(d))))
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'auth', ticket: t }))
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
+    await phone.update({ push: true })
+    await vi.waitFor(() =>
+      expect(events.some((e) => e.type === 'event' && e.channel === 'policy')).toBe(true)
+    )
+    ws.close()
   })
 })

@@ -270,7 +270,7 @@ describe('tailscale serve', () => {
   it('turning off removes only the app’s rule; a busy port is never taken over', async () => {
     const calls: string[][] = []
     const ts = fakeTailscale({ existing: { '443': 'http://127.0.0.1:3000' }, calls })
-    expect(await ts.serveOn(8443, 47821)).toEqual({ ok: true })
+    expect(await ts.serveOn(8443, 47821)).toEqual({ ok: true, added: true })
     expect((await ts.status(8443, 47821)).serve).toBe('on')
     expect(await ts.serveOff(8443, 47821)).toEqual({ ok: true })
     expect((await ts.status(443, 3000)).serve).toBe('on') // theirs is still there

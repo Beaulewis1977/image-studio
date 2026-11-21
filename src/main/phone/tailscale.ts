@@ -254,11 +254,12 @@ export class TailscaleClient {
   async serveOn(
     httpsPort: number,
     localPort: number
-  ): Promise<{ ok: boolean; link?: string; error?: string }> {
+  ): Promise<{ ok: boolean; link?: string; error?: string; added?: boolean }> {
     const before = await this.status(httpsPort, localPort)
     if (!before.installed) return { ok: false, error: 'Tailscale is not installed.' }
     if (!before.loggedIn) return { ok: false, error: 'Sign in to Tailscale first.' }
-    if (before.serve === 'on') return { ok: true }
+    // Already there (not added now): ok, but not this call's rule.
+    if (before.serve === 'on') return { ok: true, added: false }
     // Only add a rule when we know the port is free: an unreadable status
     // could hide someone else's rule there.
     if (before.serve === 'unknown')
@@ -278,7 +279,7 @@ export class TailscaleClient {
         ok: false,
         error: (r.stderr || r.stdout).trim().slice(0, 400) || 'tailscale serve failed.'
       }
-    return { ok: true }
+    return { ok: true, added: true }
   }
 
   /** Remove our rule only, and only if it's still ours. */

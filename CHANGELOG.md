@@ -65,7 +65,9 @@ CLAUDE.md (each phase is one pull request).
   - only the server's own host names (421 otherwise);
   - POSTs from other sites are refused;
   - pairing, requests, changes and uploads are rate-limited;
-  - the WebSocket must sign in within 5 seconds.
+  - the WebSocket must sign in within 5 seconds, with a one-time ticket (30
+    seconds) fetched with the token in the header: the token itself never goes
+    in a WebSocket message.
 - The phone can call only a short list of the window's own handlers. Keys,
   settings, budgets, Costs and the Admin key, the Trash, export, import,
   folders and links stay on the PC.

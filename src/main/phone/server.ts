@@ -10,6 +10,7 @@
 // a URL, never logged). Every answer is scrubbed (scrub.ts): no path on this
 // PC, no key.
 
+import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import { gzipSync } from 'node:zlib'
 import { WebSocketServer, type WebSocket } from 'ws'
@@ -66,6 +67,8 @@ export interface ServerDeps {
 /** JSON bodies: a message's text is at most 100,000 characters. */
 const MAX_JSON = 512 * 1024
 const AUTH_TIMEOUT_MS = 5000
+/** A WebSocket sign-in ticket lasts this long, and works once. */
+const TICKET_TTL_MS = 30_000
 const MAX_SOCKETS_PER_DEVICE = 4
 const ID_RE = /^[A-Za-z0-9-]{1,80}$/
 
@@ -107,10 +110,15 @@ export class HttpError extends Error {
   }
 }
 
-/** The token from a phone's first WebSocket message ({"type":"auth","token":…}), if any. */
-export function authToken(data: unknown): string | undefined {
+/**
+ * The ticket from a phone's first WebSocket message ({"type":"auth","ticket":…}),
+ * if any. Browsers can't add headers to a WebSocket, so the phone first gets a
+ * one-time ticket (30 s) with its token in the Authorization header: the
+ * long-lived token itself never goes anywhere but that header.
+ */
+export function authTicket(data: unknown): string | undefined {
   const m = parseMessage(data)
-  return m?.type === 'auth' && typeof m.token === 'string' ? m.token : undefined
+  return m?.type === 'auth' && typeof m.ticket === 'string' ? m.ticket : undefined
 }
 
 function parseMessage(data: unknown): Record<string, unknown> | undefined {
@@ -293,7 +301,7 @@ export class PhoneServer {
           return
         }
         clearTimeout(timer)
-        const d = this.deps.registry.authenticate(authToken(data))
+        const d = this.useTicket(authTicket(data))
         if (!d) {
           this.authFailed()
           ws.close(4401, 'not paired')
@@ -543,6 +551,28 @@ export class PhoneServer {
     })
   }
 
+  /** One-time WebSocket tickets: ticket → the phone it was made for, until when. */
+  private tickets = new Map<string, { deviceId: string; until: number }>()
+
+  private makeTicket(d: StoredDevice): string {
+    const t = (this.deps.now ?? Date.now)()
+    for (const [k, v] of this.tickets) if (v.until < t) this.tickets.delete(k)
+    const ticket = randomBytes(24).toString('base64url')
+    this.tickets.set(ticket, { deviceId: d.id, until: t + TICKET_TTL_MS })
+    return ticket
+  }
+
+  /** The phone a ticket was made for (once; expired, unknown or revoked: none). */
+  private useTicket(ticket: string | undefined): StoredDevice | undefined {
+    if (!ticket) return undefined
+    const v = this.tickets.get(ticket)
+    this.tickets.delete(ticket)
+    if (!v || v.until < (this.deps.now ?? Date.now)()) return undefined
+    if (!this.deps.registry.isActive(v.deviceId)) return undefined
+    this.deps.registry.touch(v.deviceId)
+    return this.deps.registry.get(v.deviceId)
+  }
+
   private async api(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     if (path === '/api/pair') {
       const from = clientKey(req)
@@ -577,6 +607,10 @@ export class PhoneServer {
         this.json(req, res, 200, me)
         return
       }
+      case '/api/ws-ticket': {
+        this.json(req, res, 200, { ticket: this.makeTicket(d) })
+        return
+      }
       case '/api/rpc': {
         const body = (await readJson(req)) as { method?: unknown; args?: unknown }
         this.stillPaired(d)
@@ -590,7 +624,7 @@ export class PhoneServer {
         } catch (err) {
           throw this.callError(err)
         }
-        if (m.kind === 'write') this.logWrite(d, String(body.method))
+        if (m.kind === 'write' && !m.quiet) this.logWrite(d, String(body.method))
         this.json(req, res, 200, m.result ? m.result(out) : out)
         return
       }
@@ -601,6 +635,8 @@ export class PhoneServer {
         const q = new URL(req.url ?? '/', 'http://x').searchParams
         const bytes = await readBody(req, MAX_UPLOAD_BYTES)
         this.stillPaired(d)
+        // The body may take a while: read-only may have been turned on meanwhile.
+        if (this.deps.flags().readOnly) throw new HttpError(403, READ_ONLY)
         if (!bytes.length) throw new HttpError(400, 'Nothing was sent.')
         let out: unknown
         try {
