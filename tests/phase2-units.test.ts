@@ -350,8 +350,8 @@ describe('settings upgrade (v1 → v2)', () => {
     expect(v.theme).toBe('dark')
     expect(v.phone).toEqual({
       enabled: false,
-      port: 47821,
-      httpsPort: 8443,
+      port: 47822,
+      httpsPort: 8444,
       readOnly: false,
       confirmOnPc: true,
       push: false

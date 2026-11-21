@@ -86,7 +86,7 @@ export function stubPhoneApi(
           httpsEnabled: ts === 'ready',
           phones: [{ name: 'iphone-15', os: 'iOS', online: true }],
           serve: ts !== 'ready' ? 'unknown' : rule ? 'on' : 'off',
-          ...(rule ? { serveUrl: `https://${DNS}:8443/` } : {})
+          ...(rule ? { serveUrl: `https://${DNS}:8444/` } : {})
         }
   const status = async (): Promise<PhoneStatus> => ({
     settings,
@@ -133,7 +133,7 @@ export function stubPhoneApi(
       if (!running) return { error: 'Turn on phone access first.' }
       pairing = {
         code: 'K7QM-2XRA',
-        url: `https://${DNS}:8443/#pair=K7QM-2XRA`,
+        url: `https://${DNS}:8444/#pair=K7QM-2XRA`,
         expiresAt: new Date(Date.now() + 5 * 60_000).toISOString()
       }
       changed()

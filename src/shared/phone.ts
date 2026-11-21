@@ -24,8 +24,10 @@ export interface PhoneSettings {
 
 export const DEFAULT_PHONE: PhoneSettings = {
   enabled: false,
-  port: 47821,
-  httpsPort: 8443,
+  // Not the Claude Session Dashboard's (47821 and 8443): two apps' phone
+  // companions on one PC must never share an address.
+  port: 47822,
+  httpsPort: 8444,
   readOnly: false,
   confirmOnPc: true,
   push: false
@@ -99,6 +101,8 @@ export interface PhoneStatus {
   pairing?: PairingInfo
   /** The built phone app is missing (development without `npm run build`). */
   webAppMissing?: boolean
+  /** Something to tell you once (the phone address changed). */
+  notice?: string
 }
 
 /** What a paired phone learns about itself and the PC. */

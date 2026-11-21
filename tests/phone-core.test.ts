@@ -289,7 +289,7 @@ describe('tailscale serve', () => {
     const busy = fakeTailscale({ existing: { '8443': 'http://127.0.0.1:9999' }, calls: [] })
     const r = await busy.serveOn(8443, 47821)
     expect(r.ok).toBe(false)
-    expect(r.error).toMatch(/already used/)
+    expect(r.error).toMatch(/is used by another app/)
     expect((await busy.serveOff(8443, 47821)).ok).toBe(false)
     expect((await busy.status(8443, 9999)).serve).toBe('on')
   })

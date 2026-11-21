@@ -157,6 +157,9 @@ export function PhoneSettingsSection() {
       <SettingItem id="phone.access">
         <AccessRow status={status} busy={busy} run={run} />
       </SettingItem>
+      <SettingItem id="phone.port">
+        <PortRow status={status} busy={busy} update={update} />
+      </SettingItem>
       <SettingItem id="phone.setup">
         <SetupSteps status={status} busy={busy} run={run} />
       </SettingItem>
@@ -218,6 +221,84 @@ export function PhoneSettingsSection() {
 }
 
 type Run = (fn: () => Promise<PhoneStatus>, ok?: string) => Promise<void>
+
+/** A port the phone's address may use: 1024–65535 (whole numbers). */
+function validPhonePort(v: string): number | null {
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : null
+}
+
+function PortRow({
+  status,
+  busy,
+  update
+}: {
+  status: PhoneStatus
+  busy: boolean
+  update: (patch: Partial<PhoneSettingsT>) => Promise<void>
+}) {
+  const current = status.settings.httpsPort
+  const [text, setText] = useState(String(current))
+  const [shown, setShown] = useState(current)
+  if (shown !== current) {
+    setShown(current)
+    setText(String(current))
+  }
+  const port = validPhonePort(text)
+  const taken = /Use port (\d+)/.exec(status.error ?? '')?.[1]
+  const host = status.tailscale?.dnsName ?? 'this-pc.your-tailnet.ts.net'
+  return (
+    <Row
+      label="Phone address port"
+      hint={
+        <>
+          The port in your phone’s address:{' '}
+          <span className="font-mono text-foreground" data-phone-address>
+            https://{host}:{port ?? current}/
+          </span>
+          . 1024–65535, and not one another app uses (Claude Session Dashboard uses 8443). Changing
+          it moves phone access: open the new address on your phone, add it to the Home Screen again
+          and pair again.
+          {port === null && (
+            <span className="mt-0.5 block text-destructive">
+              Use a whole number from 1024 to 65535.
+            </span>
+          )}
+          {taken && (
+            <Button
+              size="xs"
+              variant="link"
+              className="px-0"
+              onClick={() => void update({ httpsPort: Number(taken) })}
+            >
+              Use port {taken}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (port !== null && port !== current) void update({ httpsPort: port })
+        }}
+      >
+        <Input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          inputMode="numeric"
+          aria-label="Phone address port"
+          aria-invalid={port === null}
+          className="h-8 w-24"
+        />
+        <Button size="sm" type="submit" disabled={busy || port === null || port === current}>
+          Save
+        </Button>
+      </form>
+    </Row>
+  )
+}
 
 function AccessRow({ status, busy, run }: { status: PhoneStatus; busy: boolean; run: Run }) {
   const link = tailscaleLinkIn(status.error)
@@ -439,7 +520,11 @@ function Pairing({ status }: { status: PhoneStatus }) {
           {p.code}
         </div>
         <p>
-          Expires in <Countdown until={p.expiresAt} />. It works once.
+          The phone opens{' '}
+          <span className="font-mono text-foreground" data-pair-address>
+            {p.url.replace(/#.*$/, '')}
+          </span>
+          . Expires in <Countdown until={p.expiresAt} />. It works once.
         </p>
         <Button size="sm" variant="ghost" onClick={() => void api.phoneCancelPair()}>
           Cancel

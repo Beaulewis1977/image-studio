@@ -51,6 +51,34 @@ export function assertSafeTailscaleArgs(args: string[]): void {
   }
 }
 
+/** The HTTPS ports serve rules use now, with where each forwards ("Funnel", a TCP forward or a proxy target). */
+export function servePorts(text: string): Map<number, string> {
+  const out = new Map<number, string>()
+  let j: ServeJson
+  try {
+    j = JSON.parse(text || '{}') as ServeJson
+  } catch {
+    return out
+  }
+  for (const [port, t] of Object.entries(j.TCP ?? {}))
+    out.set(Number(port), t.TCPForward ? `a TCP forward to ${t.TCPForward}` : 'a web rule')
+  for (const [hp, w] of Object.entries(j.Web ?? {})) {
+    const port = Number(hp.slice(hp.lastIndexOf(':') + 1))
+    const proxy = Object.values(w.Handlers ?? {}).find((h) => h.Proxy)?.Proxy
+    if (proxy) out.set(port, proxy)
+  }
+  for (const [hp, on] of Object.entries(j.AllowFunnel ?? {}))
+    if (on) out.set(Number(hp.slice(hp.lastIndexOf(':') + 1)), 'Funnel (the public internet)')
+  return out
+}
+
+/** The first port after `from` (up to 65535, then from 1024) that no serve rule uses. */
+export function nextFreePort(used: ReadonlyMap<number, string>, from: number): number {
+  for (let p = from + 1; p <= 65535; p++) if (!used.has(p)) return p
+  for (let p = 1024; p < from; p++) if (!used.has(p)) return p
+  return from
+}
+
 export function serveTarget(localPort: number): string {
   return `http://127.0.0.1:${localPort}`
 }
@@ -254,7 +282,7 @@ export class TailscaleClient {
   async serveOn(
     httpsPort: number,
     localPort: number
-  ): Promise<{ ok: boolean; link?: string; error?: string; added?: boolean }> {
+  ): Promise<{ ok: boolean; link?: string; error?: string; added?: boolean; suggest?: number }> {
     const before = await this.status(httpsPort, localPort)
     if (!before.installed) return { ok: false, error: 'Tailscale is not installed.' }
     if (!before.loggedIn) return { ok: false, error: 'Sign in to Tailscale first.' }
@@ -267,11 +295,18 @@ export class TailscaleClient {
         ok: false,
         error: "Couldn't read Tailscale's serve settings, so nothing was changed. Try again."
       }
-    if (before.serve === 'conflict')
+    if (before.serve === 'conflict') {
+      // Never touch another app's rule: say whose port it is, and which one is free.
+      const s = await this.exec(['serve', 'status', '--json'])
+      const used = s.code === 0 ? servePorts(s.stdout) : new Map<number, string>()
+      const what = used.get(httpsPort)
+      const next = nextFreePort(used, httpsPort)
       return {
         ok: false,
-        error: `HTTPS port ${httpsPort} is already used by another Tailscale serve rule (or Funnel). Pick another port in Settings → Phone & remote; the app won't change that rule.`
+        suggest: next,
+        error: `Port ${httpsPort} is used by another app (${what ? `its Tailscale rule forwards to ${what}` : 'another Tailscale serve rule or Funnel'}). The app won't change that rule. Use port ${next} instead: Settings → Phone & remote → Phone address port.`
       }
+    }
     const r = await this.exec(serveOnArgs(httpsPort, localPort), 30_000, true)
     if (r.link) return { ok: false, link: r.link }
     if (r.code !== 0)

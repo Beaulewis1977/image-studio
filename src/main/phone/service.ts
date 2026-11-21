@@ -261,7 +261,8 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
       ...(rule ? { serveRule: rule } : {}),
       devices: this.registry.list((id) => this.server.isConnected(id)),
       pairing: this.pairing,
-      webAppMissing
+      webAppMissing,
+      ...(this.notice ? { notice: this.notice } : {})
     }
   }
 
@@ -306,7 +307,7 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     const port = (v: unknown): number | undefined =>
       typeof v === 'number' && Number.isInteger(v) && v >= 1024 && v <= 65535 ? v : undefined
     next.port = port(patch.port) ?? next.port
-    next.httpsPort = port(patch.httpsPort) ?? (patch.httpsPort === 443 ? 443 : next.httpsPort)
+    next.httpsPort = port(patch.httpsPort) ?? next.httpsPort
     await this.deps.saveSettings(next)
     if (
       before.readOnly !== next.readOnly ||
@@ -420,8 +421,50 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
     return this.status()
   }
 
-  /** At app start: bring the companion back if it was on. */
+  /** Said once to the PC's window (e.g. the phone address changed). */
+  private notice: string | undefined
+
+  /**
+   * Development builds of 0.6.0 used the Claude Session Dashboard's ports
+   * (HTTPS 8443, local 47821), so its phone app could reach Image Studio.
+   * Moved to 8444 / 47822. The old 8443 rule is forgotten, and removed only
+   * if it can't be the dashboard's (its address isn't 127.0.0.1:47821, the
+   * dashboard's own default): otherwise it's left for the dashboard, whose
+   * phone app reaches the dashboard again once Image Studio leaves 47821.
+   */
+  async moveOffSharedPorts(): Promise<boolean> {
+    const s = this.settings
+    const rule = this.deps.store.value.serveRule
+    const old = (s.httpsPort === 8443 && s.port === 47821) || rule?.httpsPort === 8443
+    if (!old) return false
+    if (rule) {
+      if (rule.target !== `http://${LOOPBACK}:47821`)
+        await this.deps.tailscale
+          .serveOff(rule.httpsPort, recordedPort(rule.target) ?? s.port)
+          .catch(() => undefined)
+      this.deps.store.update((f) => {
+        f.serveRule = undefined
+      })
+    }
+    await this.deps.saveSettings({
+      ...s,
+      ...(s.httpsPort === 8443 ? { httpsPort: 8444 } : {}),
+      ...(s.port === 47821 ? { port: 47822 } : {})
+    })
+    this.notice =
+      'Phone access moved to port 8444 (port 8443 belongs to Claude Session Dashboard). The phone address changed: on your phone, remove the old Image Studio Home Screen icon, open the new address from Settings → Phone & remote, add it to the Home Screen again, and pair again.'
+    this.registry.log({
+      action: 'settings',
+      detail:
+        'Moved phone access off the dashboard’s ports (HTTPS 8443 → 8444, local 47821 → 47822)',
+      ok: true
+    })
+    return true
+  }
+
+  /** At app start: move off the dashboard's ports if needed, then bring the companion back if it was on. */
   async autoStart(): Promise<void> {
+    await this.serial(() => this.moveOffSharedPorts())
     if (this.settings.enabled) await this.start()
   }
 

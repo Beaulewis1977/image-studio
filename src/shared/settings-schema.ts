@@ -151,7 +151,7 @@ export const gallerySchema = z.object({
 export const phoneSchema = z.object({
   enabled: z.boolean(),
   port: z.number().int().min(1024).max(65535),
-  httpsPort: z.number().int().min(1).max(65535),
+  httpsPort: z.number().int().min(1024).max(65535),
   readOnly: z.boolean(),
   confirmOnPc: z.boolean(),
   push: z.boolean()

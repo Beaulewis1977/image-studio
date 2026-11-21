@@ -518,6 +518,13 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['companion', 'mobile', 'serve', 'on', 'off', 'tailnet']
   },
   {
+    id: 'phone.port',
+    section: 'phone',
+    label: 'Phone address port',
+    description: 'The HTTPS port in the phone’s address (default 8444; not another app’s).',
+    keywords: ['port', 'address', 'url', '8444', 'tailscale serve']
+  },
+  {
     id: 'phone.setup',
     section: 'phone',
     label: 'Set up your phone',

@@ -217,7 +217,7 @@ describe('the server', () => {
     expect(rebind.status).toBe(421)
     expect((await raw('GET', '/assets/../phone.json')).status).toBe(404)
     // The Tailscale name is answered too (that's how the phone reaches it).
-    const ts = await raw('GET', '/', { headers: { Host: 'my-pc.tail1234.ts.net:8443' } })
+    const ts = await raw('GET', '/', { headers: { Host: 'my-pc.tail1234.ts.net:8444' } })
     expect(ts.status).toBe(200)
   })
 
@@ -253,7 +253,7 @@ describe('the server', () => {
   it('pairing: a one-time code, rate-limited', async () => {
     const p = phone.startPairing()
     if ('error' in p) throw new Error(p.error)
-    expect(p.url).toMatch(/^https:\/\/my-pc\.tail1234\.ts\.net:8443\/#pair=/)
+    expect(p.url).toMatch(/^https:\/\/my-pc\.tail1234\.ts\.net:8444\/#pair=/)
     const wrong = await json(null, '/api/pair', { code: 'AAAA-AAAA' })
     expect(wrong.status).toBe(403)
     expect((await json(null, '/api/pair', { code: p.code })).status).toBe(200)
@@ -582,7 +582,7 @@ describe('turning phone access off', () => {
     expect(ruleCalls()).toHaveLength(1) // the app's rule was added
     const st = await phone.stop()
     expect(st.running).toBe(false)
-    expect(ruleCalls().at(-1)).toEqual(serveOffArgs(8443))
+    expect(ruleCalls().at(-1)).toEqual(serveOffArgs(8444))
     expect(st.serveRule).toBeUndefined()
     // The other app's rule on 443 is still there.
     expect((await phone.tailscale.status(443, 3000)).serve).toBe('on')
@@ -617,7 +617,7 @@ describe('turning phone access off', () => {
       web,
       webAppFile: join(h.dir, 'missing.html'),
       // Exactly the rule the app would make (same port, same target), added by someone else.
-      tailscale: fakeTailscale({ existing: { '8443': 'http://127.0.0.1:0' }, calls }),
+      tailscale: fakeTailscale({ existing: { '8444': 'http://127.0.0.1:0' }, calls }),
       keys: testKeyBox(),
       appVersion: '0.6.0',
       fixtures: true,
@@ -630,7 +630,7 @@ describe('turning phone access off', () => {
     await phone.stop()
     await phone.shutdown()
     expect(calls.filter((c) => c[0] === 'serve' && c[1] !== 'status')).toEqual([])
-    expect((await phone.tailscale.status(8443, 0)).serve).toBe('on')
+    expect((await phone.tailscale.status(8444, 0)).serve).toBe('on')
   })
 
   it('a rule already on the app’s port that isn’t the app’s: phone access starts, the rule is kept', async () => {
@@ -655,18 +655,18 @@ describe('turning phone access off', () => {
       copy: async () => null,
       web,
       webAppFile: join(h.dir, 'missing.html'),
-      tailscale: fakeTailscale({ existing: { '8443': 'http://127.0.0.1:9999' }, calls }),
+      tailscale: fakeTailscale({ existing: { '8444': 'http://127.0.0.1:9999' }, calls }),
       keys: testKeyBox(),
       appVersion: '0.6.0',
       fixtures: true,
       scrub: () => ({ hide: [] })
     })
     const st = await phone.start()
-    expect(st.error).toMatch(/already used/)
+    expect(st.error).toMatch(/is used by another app/)
     expect(st.serveRule).toBeUndefined()
     await phone.stop()
     expect(calls.filter((c) => c.at(-1) === 'off')).toEqual([])
-    expect((await phone.tailscale.status(8443, 9999)).serve).toBe('on')
+    expect((await phone.tailscale.status(8444, 9999)).serve).toBe('on')
   })
 })
 

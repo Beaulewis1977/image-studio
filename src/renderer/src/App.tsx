@@ -3,7 +3,7 @@
 // here; Back / Forward in lib/navigation.ts.
 
 import { lazy, Suspense, useEffect } from 'react'
-import { Toaster } from 'sonner'
+import { Toaster, toast } from 'sonner'
 import { api } from '@/lib/api'
 import { applyModelsEvent, loadAll, loadBillingAlert, reloadLists, useApp } from '@/lib/store'
 import { applyChatChange, applyPartial, loadActivity } from '@/lib/chat'
@@ -85,6 +85,14 @@ export function App() {
     ]
     void loadActivity().catch(() => undefined)
     void loadBillingAlert()
+    // Phone access may have something to say once (its address changed).
+    void api.phoneStatus?.().then(
+      (s) => {
+        if (s?.notice)
+          toast.warning('The phone address changed', { description: s.notice, duration: 30_000 })
+      },
+      () => undefined
+    )
     return () => offs.forEach((off) => off?.())
   }, [])
 

@@ -59,6 +59,10 @@ CLAUDE.md (each phase is one pull request).
   tailnet; never Funnel, never a router port, nothing on your LAN.
   Turning phone access off removes only the serve rule the app made; any
   other rule is left as it is.
+- Its own ports: HTTPS 8444 on your tailnet (Settings → Phone & remote →
+  Phone address port, 1024–65535) and 127.0.0.1:47822 on the PC, never Claude
+  Session Dashboard's (8443 and 47821). A port another app's serve rule uses
+  is never touched: the app says whose it is and suggests the next free one.
 - Requests are checked before anything else:
   - each phone has its own token, kept only as its hash, sent only in the
     Authorization header (one in an address is refused), never logged;

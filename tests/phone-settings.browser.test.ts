@@ -93,6 +93,36 @@ describe('Settings → Phone & remote', () => {
     }
   })
 
+  it('the phone address port: 8444 by default, shown in the full address; only 1024–65535', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openPhone(page)
+      const field = page.getByRole('textbox', { name: 'Phone address port' })
+      await field.waitFor()
+      expect(await field.inputValue()).toBe('8444')
+      expect(await page.locator('[data-phone-address]').textContent()).toBe(
+        'https://my-pc.tail1234.ts.net:8444/'
+      )
+      const row = page.locator('[data-setting-id="phone.port"]')
+      await field.fill('80')
+      await expect.poll(() => row.textContent()).toMatch(/whole number from 1024 to 65535/)
+      const save = row.getByRole('button', { name: 'Save' })
+      expect(await save.isDisabled()).toBe(true)
+      await field.fill('9443')
+      await save.click()
+      await expect
+        .poll(async () =>
+          (await calls(page)).filter((c) => c.name === 'phoneUpdate').map((c) => c.args[0])
+        )
+        .toContainEqual({ httpsPort: 9443 })
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('paired phones: rename, revoke after a confirm; read-only and Confirm on PC', async ({
     skip
   }) => {
