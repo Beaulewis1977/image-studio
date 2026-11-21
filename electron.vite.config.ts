@@ -45,6 +45,9 @@ export default defineConfig({
     },
     plugins: [react(), tailwindcss()],
     build: {
+      // No <link rel="modulepreload"> tags: the window loads from disk (nothing
+      // to gain), and the links would put this PC's install path in the page.
+      modulePreload: false,
       rollupOptions: {
         input: {
           index: resolve(import.meta.dirname, 'src/renderer/index.html'),
