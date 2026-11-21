@@ -1,6 +1,6 @@
 // The budget guard (Phase 5), built on the spending gate and the daily cap:
 // monthly budgets per provider and overall (warnings at 75% and 90%; a hard
-// stop that the PC can send past and the phone can't); "billed to card" only
+// stop that the PC can send past and the phone can't OK); "billed to card" only
 // when you've said you have paid credits (or for a provider with no credit);
 // the daily cap still absolute; the spend log in your time zone; and a chat
 // against the fake server (a hard stop waits for "Send anyway"; an OpenAI
@@ -49,17 +49,18 @@ const spending: SpendingSettings = { ...DEFAULT_SETTINGS.spending, askAboveUsd: 
 const today = { spent: 0, reserved: 0 }
 
 describe('the gate with budgets', () => {
-  it('a hard stop: the PC can send anyway, the phone can’t; under it nothing asks', () => {
+  it('a hard stop: the PC can send anyway, the phone waits for the PC; under it nothing asks', () => {
     const est = cost([['openai', 'image', 0.2]])
     const budgets = [line('openai', 10, 9.9)]
     const pc = gate({ estimate: est, spending, today, budgets })
     expect(pc).toMatchObject({ reason: 'budget', limitUsd: 10 })
     expect(pc?.blocked).toBeUndefined()
+    expect(pc?.pcOnly).toBeUndefined()
     expect(confirmLabel(pc!)).toBe('Send anyway')
-    expect(gate({ estimate: est, spending, today, budgets, origin: 'phone' })).toMatchObject({
-      reason: 'budget',
-      blocked: true
-    })
+    // Phase 6: from the phone it waits (not a hard stop the PC can't pass): only the PC can OK it.
+    const phone = gate({ estimate: est, spending, today, budgets, origin: 'phone' })
+    expect(phone).toMatchObject({ reason: 'budget', pcOnly: true })
+    expect(phone?.blocked).toBeUndefined()
     expect(gate({ estimate: est, spending, today, budgets: [line('openai', 10, 9.7)] })).toBeNull()
     // Exactly at the limit is still inside it.
     expect(gate({ estimate: est, spending, today, budgets: [line('openai', 10, 9.8)] })).toBeNull()

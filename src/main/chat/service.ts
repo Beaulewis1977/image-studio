@@ -40,7 +40,16 @@ import {
 } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
-import { gate, needItems, spendWarnings, uncovered } from '@shared/gate'
+import {
+  gate,
+  needItems,
+  phoneMayConfirm,
+  spendWarnings,
+  uncovered,
+  type GateInput,
+  type PhonePolicy,
+  type RequestOrigin
+} from '@shared/gate'
 import { approve, approvedFor, forget } from './runtime'
 import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
 import { addCosts, costOf, familyOf, shareByProvider } from '@shared/pricing'
@@ -104,6 +113,14 @@ export interface ActionOptions {
 }
 const MAX_RESULT_BYTES = 512 * 1024 * 1024
 
+/** An OK from the phone for something only the PC can OK (the phone shows "Confirm this on your PC"). */
+export class PcOnlyError extends Error {
+  constructor() {
+    super('Only the PC can OK this: confirm it in Image Studio on your PC.')
+    this.name = 'PcOnlyError'
+  }
+}
+
 export interface ChatServiceDeps {
   dataDir: string
   roots: () => readonly string[]
@@ -125,6 +142,8 @@ export interface ChatServiceDeps {
   approvals?: () => ApprovalOverrides
   /** Requests per reply with tools before the app stops it (default 6; agent-style work may raise it later). */
   maxToolRounds?: number
+  /** Settings → Phone & remote: what the phone may OK (missing: every OK comes from the PC). */
+  phonePolicy?: () => PhonePolicy
 }
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
@@ -190,6 +209,7 @@ export class ChatService {
       spend: d.spend,
       paid: this.paid,
       settings: () => d.settings(),
+      from: (origin) => this.from(origin),
       capOn: () => this.capOn(),
       addItem: (sid, rt, id, item) => this.addItem(sid, rt, id, item),
       patchItem: (sid, rt, id, key, fn, sync) => this.patchItem(sid, rt, id, key, fn, sync),
@@ -815,8 +835,18 @@ export class ChatService {
     return extra.length ? JSON.stringify(extra).length : 0
   }
 
+  /**
+   * The gate's input for where a request comes from: nothing for the PC (the
+   * gate runs exactly as before), origin and policy for the phone.
+   */
+  private from(origin: RequestOrigin | undefined): Pick<GateInput, 'origin' | 'phone'> {
+    return origin === 'phone'
+      ? { origin: 'phone', phone: this.d.phonePolicy?.() ?? { confirmOnPc: true } }
+      : {}
+  }
+
   /** The estimate for sending `text` with these options now (shown next to Send). */
-  async estimate(sid: string | null, draft: Draft): Promise<Estimate> {
+  async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
     const send = draft
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -865,7 +895,12 @@ export class ChatService {
     const settings = this.d.settings()
     const snap = this.d.spend.snapshot(cost)
     const today = snap.today
-    const need = gate({ estimate: cost, spending: settings.spending, ...snap })
+    const need = gate({
+      estimate: cost,
+      spending: settings.spending,
+      ...snap,
+      ...this.from(origin)
+    })
     const warnings = spendWarnings(cost, snap.budgets, snap.card, settings.spending.warnAt)
     return {
       cost,
@@ -1029,9 +1064,10 @@ export class ChatService {
     sid: string,
     base: SendOptions,
     action: ImageAction,
-    o: ActionOptions = {}
+    o: ActionOptions = {},
+    origin?: RequestOrigin
   ): Promise<Estimate> {
-    return this.estimate(sid, await this.actionDraft(base, action, o))
+    return this.estimate(sid, await this.actionDraft(base, action, o), origin)
   }
 
   /** Send an image card action (into the queue like any message). */
@@ -1039,9 +1075,10 @@ export class ChatService {
     sid: string,
     base: SendOptions,
     action: ImageAction,
-    o: ActionOptions = {}
+    o: ActionOptions = {},
+    origin?: RequestOrigin
   ): Promise<Message> {
-    return this.send(sid, await this.actionDraft(base, action, o))
+    return this.send(sid, await this.actionDraft(base, action, o), origin)
   }
 
   /** The chat model drives its provider's own image tool with this image model. */
@@ -1084,7 +1121,7 @@ export class ChatService {
   }
 
   /** Send a message: now if the chat is free, or into the queue while a reply is under way. */
-  async send(sid: string, draft: Draft): Promise<Message> {
+  async send(sid: string, draft: Draft, origin?: RequestOrigin): Promise<Message> {
     this.checkDraft(draft)
     const rt = await this.open(sid)
     const t = this.now()
@@ -1110,6 +1147,7 @@ export class ChatService {
       ...(ordered.length ? { attachments: ordered } : {}),
       ...(action ? { action } : {}),
       ...(preset ? { preset } : {}),
+      ...(origin === 'phone' ? { origin: 'phone' as const } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
       ...(steer && rt.live ? { steer: true } : {})
@@ -1217,15 +1255,28 @@ export class ChatService {
    * Your answer to "needs your OK": for a waiting message (`key` null) or a
    * tool call in a reply (`key`: its key).
    */
-  async confirm(sid: string, messageId: string, key: string | null, ok: boolean): Promise<void> {
+  async confirm(
+    sid: string,
+    messageId: string,
+    key: string | null,
+    ok: boolean,
+    origin?: RequestOrigin
+  ): Promise<void> {
     const rt = await this.open(sid)
     if (key) {
       const w = rt.waiters.get(`${messageId}:${key}`)
-      if (w) w(ok)
+      if (!w) return
+      // From the phone, an OK only for what the phone may OK (Skip always).
+      if (ok && origin === 'phone') {
+        const item = rt.log.get(messageId)?.items?.find((i) => i.key === key)
+        this.phoneMayOk(item?.type === 'tool' ? item.confirm : undefined)
+      }
+      w(ok)
       return
     }
     const m = rt.log.get(messageId)
     if (!m || m.status !== 'waiting') return
+    if (ok && origin === 'phone') this.phoneMayOk(m.confirm)
     if (!ok) {
       await this.removeQueued(sid, messageId)
       return
@@ -1240,6 +1291,16 @@ export class ChatService {
     this.touch(sid, messageId)
     if (this.activity.get(sid) === 'waiting') this.setActivity(sid, null)
     void this.pump(sid)
+  }
+
+  /** Throws unless the phone may give this OK (Settings → Phone & remote; never a hard stop, budget, card, video or approval). */
+  private phoneMayOk(need: ConfirmNeed | undefined): void {
+    if (need?.blocked)
+      throw new Error(
+        'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
+      )
+    if (!phoneMayConfirm(need, this.d.phonePolicy?.() ?? { confirmOnPc: true }))
+      throw new PcOnlyError()
   }
 
   /** Start the next queued message, if the chat is free and the queue moves. */
@@ -1260,11 +1321,11 @@ export class ChatService {
       return
     }
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
-    const est = await this.estimate(sid, {
-      ...next.send!,
-      text: next.text,
-      attachments: next.attachments
-    })
+    const est = await this.estimate(
+      sid,
+      { ...next.send!, text: next.text, attachments: next.attachments },
+      next.origin
+    )
     // An OK covers the reasons it was shown: a new one (another chat filled a
     // budget meanwhile, part of it would now be billed to card) asks again.
     const need =
@@ -1293,13 +1354,13 @@ export class ChatService {
   }
 
   /** Retry a reply that stopped, failed or was interrupted. A paid background reply is resumed first (free). */
-  retry(sid: string, assistantId: string): Promise<void> {
+  retry(sid: string, assistantId: string, origin?: RequestOrigin): Promise<void> {
     // Serialized per chat: a second Retry arriving at once finds the first under
     // way (or finished) and never starts another paid request.
-    return this.paid.locked(`retry:${sid}`, () => this.retryNow(sid, assistantId))
+    return this.paid.locked(`retry:${sid}`, () => this.retryNow(sid, assistantId, origin))
   }
 
-  private async retryNow(sid: string, assistantId: string): Promise<void> {
+  private async retryNow(sid: string, assistantId: string, origin?: RequestOrigin): Promise<void> {
     const rt = await this.open(sid)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
@@ -1345,7 +1406,8 @@ export class ChatService {
       estimate: est.cost,
       spending: this.d.settings().spending,
       ...this.d.spend.snapshot(est.cost),
-      mayChargeAgain: a.charged === 'maybe'
+      mayChargeAgain: a.charged === 'maybe',
+      ...this.from(origin)
     })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
@@ -1358,7 +1420,12 @@ export class ChatService {
   }
 
   /** "Retry anyway" after the retry's warning. */
-  async confirmRetry(sid: string, assistantId: string, ok: boolean): Promise<void> {
+  async confirmRetry(
+    sid: string,
+    assistantId: string,
+    ok: boolean,
+    origin?: RequestOrigin
+  ): Promise<void> {
     const rt = await this.open(sid)
     const a = rt.log.get(assistantId)
     if (!a) return
@@ -1371,8 +1438,9 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
+    if (origin === 'phone') this.phoneMayOk(a.confirm)
     approve(rt, `retry:${a.id}`, a.confirm)
-    await this.retry(sid, assistantId)
+    await this.retry(sid, assistantId, origin)
   }
 
   // ─── A turn ─────────────────────────────────────────────────────────
@@ -2213,7 +2281,8 @@ export class ChatService {
     let need = gate({
       estimate,
       spending: this.d.settings().spending,
-      ...this.d.spend.snapshot(estimate)
+      ...this.d.spend.snapshot(estimate),
+      ...this.from(user.origin)
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return true
@@ -2225,7 +2294,8 @@ export class ChatService {
       const known = gate({
         estimate: { ...estimate, unknown: false },
         spending: this.d.settings().spending,
-        ...this.d.spend.snapshot(estimate)
+        ...this.d.spend.snapshot(estimate),
+        ...this.from(user.origin)
       })
       if (!known || known.blocked) return true
       need = {
@@ -2264,7 +2334,8 @@ export class ChatService {
       const again = gate({
         estimate,
         spending: this.d.settings().spending,
-        ...this.d.spend.snapshot(estimate)
+        ...this.d.spend.snapshot(estimate),
+        ...this.from(user.origin)
       })
       if (!again || again.blocked || !uncovered(again, approved).length) break
       for (const r of needItems(again)) approved.add(r)

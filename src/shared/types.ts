@@ -65,7 +65,8 @@ export interface BudgetLimit {
   usd: number
   /**
    * Off: going over only warns. On: anything that would go over is blocked,
-   * unless you confirm that request on the PC ("Send anyway"); never from the phone.
+   * unless you confirm that request on the PC ("Send anyway"); a request from
+   * the phone waits for that OK on the PC.
    */
   hardStop: boolean
 }

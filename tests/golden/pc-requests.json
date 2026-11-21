@@ -1,0 +1,383 @@
+{
+  "plain": {
+    "estimate": null,
+    "waiting": null,
+    "openai": [
+      {
+        "path": "/v1/responses",
+        "body": {
+          "model": "gpt-6.2-sol",
+          "input": [
+            {
+              "role": "developer",
+              "content": "Images in this conversation are named img_<id>, img_<id> … in order; use these names when you refer to one. Use the image generation tool when the user asks for an image or a change to one."
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_text",
+                  "text": "Draw a red fox"
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "store": true,
+          "background": true,
+          "tools": [
+            {
+              "type": "image_generation",
+              "model": "gpt-image-2.6-sunburst",
+              "size": "1024x1024",
+              "quality": "medium",
+              "output_format": "png",
+              "background": "auto",
+              "partial_images": 1,
+              "moderation": "auto",
+              "complexity": "high"
+            }
+          ],
+          "tool_choice": "auto",
+          "max_tool_calls": 1
+        }
+      }
+    ],
+    "fakeco": []
+  },
+  "direct": {
+    "estimate": null,
+    "waiting": null,
+    "openai": [
+      {
+        "path": "/v1/images/generations",
+        "body": {
+          "model": "gpt-image-2.6-sunburst",
+          "prompt": "A lighthouse at dusk",
+          "n": 1,
+          "size": "1024x1024",
+          "quality": "medium",
+          "output_format": "png",
+          "background": "auto",
+          "moderation": "auto",
+          "complexity": "high",
+          "stream": true,
+          "partial_images": 1
+        }
+      }
+    ],
+    "fakeco": []
+  },
+  "overLimit": {
+    "estimate": {
+      "reason": "over-limit",
+      "estimateUsd": 0.055978,
+      "limitUsd": 0.0001,
+      "message": "About $0.056, over your $0.000 per-request limit.",
+      "items": [
+        "over-limit"
+      ]
+    },
+    "waiting": [
+      {
+        "reason": "over-limit",
+        "estimateUsd": 0.055978,
+        "limitUsd": 0.0001,
+        "message": "About $0.056, over your $0.000 per-request limit.",
+        "items": [
+          "over-limit"
+        ]
+      }
+    ],
+    "openai": [
+      {
+        "path": "/v1/responses",
+        "body": {
+          "model": "gpt-6.2-sol",
+          "input": [
+            {
+              "role": "developer",
+              "content": "Images in this conversation are named img_<id>, img_<id> … in order; use these names when you refer to one. Use the image generation tool when the user asks for an image or a change to one."
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_text",
+                  "text": "Draw a red fox"
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "store": true,
+          "background": true,
+          "tools": [
+            {
+              "type": "image_generation",
+              "model": "gpt-image-2.6-sunburst",
+              "size": "1024x1024",
+              "quality": "medium",
+              "output_format": "png",
+              "background": "auto",
+              "partial_images": 1,
+              "moderation": "auto",
+              "complexity": "high"
+            }
+          ],
+          "tool_choice": "auto",
+          "max_tool_calls": 1
+        }
+      }
+    ],
+    "fakeco": []
+  },
+  "budget": {
+    "estimate": {
+      "reason": "budget",
+      "item": "budget:openai",
+      "estimateUsd": 0.055978,
+      "limitUsd": 0.0001,
+      "message": "This would go over your OpenAI budget of $0.000 (used: $0.000, this: about $0.056). It’s a hard stop: send it anyway?",
+      "items": [
+        "budget:openai"
+      ]
+    },
+    "waiting": [
+      {
+        "reason": "budget",
+        "item": "budget:openai",
+        "estimateUsd": 0.055978,
+        "limitUsd": 0.0001,
+        "message": "This would go over your OpenAI budget of $0.000 (used: $0.000, this: about $0.056). It’s a hard stop: send it anyway?",
+        "items": [
+          "budget:openai"
+        ]
+      }
+    ],
+    "openai": [
+      {
+        "path": "/v1/responses",
+        "body": {
+          "model": "gpt-6.2-sol",
+          "input": [
+            {
+              "role": "developer",
+              "content": "Images in this conversation are named img_<id>, img_<id> … in order; use these names when you refer to one. Use the image generation tool when the user asks for an image or a change to one."
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_text",
+                  "text": "Draw a red fox"
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "store": true,
+          "background": true,
+          "tools": [
+            {
+              "type": "image_generation",
+              "model": "gpt-image-2.6-sunburst",
+              "size": "1024x1024",
+              "quality": "medium",
+              "output_format": "png",
+              "background": "auto",
+              "partial_images": 1,
+              "moderation": "auto",
+              "complexity": "high"
+            }
+          ],
+          "tool_choice": "auto",
+          "max_tool_calls": 1
+        }
+      }
+    ],
+    "fakeco": []
+  },
+  "mixed": {
+    "estimate": null,
+    "waiting": null,
+    "openai": [
+      {
+        "path": "/v1/responses",
+        "body": {
+          "model": "gpt-6.2-sol",
+          "input": [
+            {
+              "role": "developer",
+              "content": "Images in this conversation are named img_<id>, img_<id> … in order; use these names when you refer to one. Make images with the create_image tool and change earlier ones with edit_image. They use Fakeco Image Pro (the user’s choice; you can’t pick another)."
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_text",
+                  "text": "Make a picture of a boat"
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "store": true,
+          "background": true,
+          "tools": [
+            {
+              "type": "function",
+              "name": "create_image",
+              "description": "Create new images with Fakeco Image Pro (the image model the user chose). Write a complete, detailed prompt. Returns the new images and their ids (img_<id>).",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "description": "The full image prompt."
+                  },
+                  "count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "description": "How many images (1–4); null for the user’s default."
+                  }
+                },
+                "required": [
+                  "prompt",
+                  "count"
+                ],
+                "additionalProperties": false
+              },
+              "strict": true
+            },
+            {
+              "type": "function",
+              "name": "edit_image",
+              "description": "Edit earlier images with Fakeco Image Pro: give the ids of the images to change or use as references (img_<id>), and a prompt saying what to change. At most 4 images.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "description": "What to change, in full."
+                  },
+                  "image_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "The ids of the images to edit or use as references (e.g. [\"img_<id>\"])."
+                  }
+                },
+                "required": [
+                  "prompt",
+                  "image_ids"
+                ],
+                "additionalProperties": false
+              },
+              "strict": true
+            }
+          ],
+          "tool_choice": "auto"
+        }
+      },
+      {
+        "path": "/v1/responses",
+        "body": {
+          "model": "gpt-6.2-sol",
+          "input": [
+            {
+              "role": "assistant",
+              "content": "Sure, here’s “Make a picture of a boat”."
+            },
+            {
+              "type": "function_call",
+              "call_<id>": "call_<id>",
+              "name": "create_image",
+              "arguments": "{\"prompt\":\"A detailed image of Make a picture of a boat\",\"count\":null}"
+            },
+            {
+              "type": "function_call_output",
+              "call_<id>": "call_<id>",
+              "output": [
+                {
+                  "type": "input_text",
+                  "text": "Done: made img_<id> with Fakeco Image Pro."
+                },
+                {
+                  "type": "input_image",
+                  "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAB50lEQVR4nNXODWsMABzH8d9LkSRJkiRJkiRJzMzMzMzM3N3ubre72+2ed7fbPT/t7nabmZmZmZmRJElLkiRJkiQv5ut1/D+v4KMLjh10OHZy0bmLTuduLrn20OXay+WRfXSP7OeK+wA97oNc9Ryi13OYa94j9HmPcn30GP2jx7nhO8GA7yQ3x04xOHaaW/4zDPnPcjtwjuHAee4EO3AEO3GOd+Ea72Yk1IM71Itnog/vRD+j4QF84UHGIkP4I8MEog6CURfjMTehmJeJuI9w3E8kESSaCBFLhoknoyQm4yQnk8hyPpVKIcv5dCqNLOenUhlkOZ9JZ5Hl/HQ6jyzns1NFZDmfmyojy/l8poos5wuZOrKcL043kOV8abqFLOfL2TaynK9k55HlfDW3gCzna7lFZDlfzy8hy/mZ/DKynG8UVpDlfLOwiiznW8U1ZDk/W1xHlvPt0gaynJ8rbSLL+fnyFrKcv1t+iSznFyqvkOX8vcprZDm/WH2DLOfvV98iy/ml2jtkOf+g9h5Zzi/Xt5Hl/MP6B2Q5vzLzEVnOP5r5hCznVxufkeX848YXZDm/1vyKLOefNL8hy/n11ndkOf+09QNZzm/M/kSW889mfyHL+c32b2Q5/7z9B1nOb839RZbzL+b+8R8pxkuptZssjgAAAABJRU5ErkJggg==",
+                  "detail": "auto"
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "store": true,
+          "background": true,
+          "tools": [
+            {
+              "type": "function",
+              "name": "create_image",
+              "description": "Create new images with Fakeco Image Pro (the image model the user chose). Write a complete, detailed prompt. Returns the new images and their ids (img_<id>).",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "description": "The full image prompt."
+                  },
+                  "count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "description": "How many images (1–4); null for the user’s default."
+                  }
+                },
+                "required": [
+                  "prompt",
+                  "count"
+                ],
+                "additionalProperties": false
+              },
+              "strict": true
+            },
+            {
+              "type": "function",
+              "name": "edit_image",
+              "description": "Edit earlier images with Fakeco Image Pro: give the ids of the images to change or use as references (img_<id>), and a prompt saying what to change. At most 4 images.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "description": "What to change, in full."
+                  },
+                  "image_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "The ids of the images to edit or use as references (e.g. [\"img_<id>\"])."
+                  }
+                },
+                "required": [
+                  "prompt",
+                  "image_ids"
+                ],
+                "additionalProperties": false
+              },
+              "strict": true
+            }
+          ],
+          "tool_choice": "auto",
+          "previous_response_id": "resp_<id>"
+        }
+      }
+    ],
+    "fakeco": []
+  }
+}
