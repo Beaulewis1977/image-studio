@@ -321,6 +321,70 @@ describe('the phone app', () => {
     }
   }, 90_000)
 
+  it('gallery → an image: favorite, its prompt, its chat; mask edit by touch (two fingers don’t paint)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a paper boat'))
+    await h.idle(s.id)
+    const { ctx, page } = await paired()
+    try {
+      await page.locator('[data-phone-tab="gallery"]').click()
+      const tile = page.locator('[data-phone-tile]').first()
+      await tile.waitFor()
+      const id = (await tile.getAttribute('data-phone-tile'))!
+      await tile.click()
+      await page.locator(`[data-phone-image="${id}"]`).waitFor()
+      await page.getByRole('button', { name: 'Add to favorites' }).click()
+      await expect.poll(() => h.db.assets.get(id)?.favorite).toBe(true)
+      await page.getByRole('button', { name: 'Open its chat' }).click()
+      // The chat the image came from.
+      const chat = page.locator('[data-chat]')
+      await chat.waitFor()
+      expect(await chat.getAttribute('data-chat')).toBe(h.db.assets.get(id)?.sessionId)
+
+      // Mask edit from the image card, painted with touch.
+      const card = page.locator('[data-image-card="done"]').first()
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.getByRole('menuitem', { name: 'Mask edit…' }).click()
+      const canvas = page.locator('[data-mask-canvas]')
+      await canvas.waitFor()
+      await expect.poll(() => canvas.getAttribute('data-changes')).toBe('0')
+      // Real touches (Chrome's input, as a phone's fingers), in the canvas's own coordinates.
+      const cdp = await ctx.newCDPSession(page)
+      const box = (await canvas.boundingBox())!
+      const at = (fx: number, fy: number, id: number) => ({
+        x: box.x + box.width * fx,
+        y: box.y + box.height * fy,
+        id
+      })
+      const touch = (
+        type: 'touchStart' | 'touchMove' | 'touchEnd',
+        points: { x: number; y: number; id: number }[]
+      ) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points })
+      // Two fingers: a pinch, not paint.
+      await touch('touchStart', [at(0.4, 0.5, 1)])
+      await touch('touchStart', [at(0.4, 0.5, 1), at(0.6, 0.5, 2)])
+      await touch('touchMove', [at(0.3, 0.5, 1), at(0.7, 0.5, 2)])
+      await touch('touchEnd', [])
+      expect(await canvas.getAttribute('data-changes')).toBe('0')
+      // One finger: a stroke.
+      await touch('touchStart', [at(0.3, 0.5, 3)])
+      await touch('touchMove', [at(0.5, 0.5, 3)])
+      await touch('touchMove', [at(0.7, 0.5, 3)])
+      await touch('touchEnd', [])
+      await expect.poll(() => canvas.getAttribute('data-changes')).toBe('1')
+      const masks = h.db.assets.list().filter((x) => x.source === 'mask').length
+      await page.getByRole('button', { name: 'Use this mask' }).click()
+      await expect
+        .poll(() => h.db.assets.list().filter((x) => x.source === 'mask').length)
+        .toBe(masks + 1)
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
   it('read-only: a banner, no New chat, and sending is refused', async ({ skip }) => {
     if (!browser) return skip(unavailableReason)
     const { ctx, page } = await paired()

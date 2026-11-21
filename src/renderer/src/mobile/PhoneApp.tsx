@@ -21,6 +21,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { ChatView } from '@/views/ChatView'
 import { bootstrap } from './bootstrap'
 import { ChatsScreen } from './ChatsScreen'
+import { GalleryScreen } from './GalleryScreen'
 import { PairScreen } from './PairScreen'
 import { SettingsScreen } from './SettingsScreen'
 import { phone, type Conn } from './web-api'
@@ -127,6 +128,8 @@ function Main({ me, conn, reloadMe }: { me: PhoneMe; conn: Conn; reloadMe: () =>
         <ErrorBoundary resetKey={`${view}:${tab}`}>
           {inChat ? (
             <ChatView />
+          ) : tab === 'gallery' ? (
+            <GalleryScreen readOnly={me.readOnly} />
           ) : tab === 'settings' ? (
             <SettingsScreen
               me={me}

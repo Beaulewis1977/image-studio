@@ -22,6 +22,21 @@ describe('paint engine', () => {
     expect(l.changes).toBe(2)
   })
 
+  it('a stroke cancelled midway (a second finger: a pinch) leaves no paint and no undo step', () => {
+    const l = new PaintLayer(100, 40)
+    l.beginStroke('brush', 6, MASK_PAINT, 5, 20)
+    l.endStroke()
+    l.beginStroke('brush', 6, MASK_PAINT, 50, 20)
+    l.strokeTo(90, 20)
+    expect(alphaAt(l, 70, 20)).toBe(255)
+    l.cancelStroke()
+    expect(alphaAt(l, 70, 20)).toBe(0)
+    expect(alphaAt(l, 5, 20)).toBe(255)
+    expect(l.changes).toBe(1)
+    l.cancelStroke() // nothing under way: nothing happens
+    expect(l.changes).toBe(1)
+  })
+
   it('shapes (the keyboard tool), invert and clear', () => {
     const l = new PaintLayer(10, 10)
     l.shape('rect', 0, 0, 5, 10, MASK_PAINT)
