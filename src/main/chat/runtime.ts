@@ -18,6 +18,16 @@ export interface Live {
   finished?: boolean
   /** The chat round or Direct request under way, and what was held for it. */
   current?: { jobId: string; hold: number }
+  /**
+   * The chat round being streamed right now: the bytes of text that came and
+   * whether an image started (what a stop holds), and whether it runs in the
+   * provider's background (closing the connection doesn't stop it there).
+   */
+  round?: { jobId: string; outBytes: number; image: boolean; background: boolean }
+  /** It was cancelled at the provider already (not again). */
+  cancelled?: boolean
+  /** The app is quitting: the reply stays as it is on disk (picked up at the next start). */
+  quitting?: boolean
 }
 
 export interface Runtime {

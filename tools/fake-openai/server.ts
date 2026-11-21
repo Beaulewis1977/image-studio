@@ -43,6 +43,7 @@ export const SCENARIOS = [
   'moderation_image',
   'tool_refuse',
   'slow_stream',
+  'slow_usage',
   'slow_job',
   'fail_stream',
   'short_images',

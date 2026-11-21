@@ -39,6 +39,7 @@ import {
   type ChatState,
   type ContextImage,
   type ContextItem,
+  type EndedChat,
   type ImageOptions,
   type JobHandle,
   type ToolCall
@@ -309,7 +310,7 @@ export function responseUsage(
 // ─── The stream ─────────────────────────────────────────────────────────
 
 interface Turn {
-  req: Pick<ChatRequest, 'model' | 'nativeImage'>
+  req: Pick<ChatRequest, 'model' | 'nativeImage' | 'resumable'>
   ctx: ChatContext
   responseId?: string
   cursor?: number
@@ -427,7 +428,8 @@ async function onEvent(t: Turn, type: string, ev: Json): Promise<boolean> {
           op: 'chat',
           id: resp.id,
           cursor: String(t.cursor ?? 0),
-          ...(t.imageModel ? { data: { imageModel: t.imageModel } } : {})
+          // Whether OpenAI keeps it (store), so it can be read back by its id.
+          data: { ...(t.imageModel ? { imageModel: t.imageModel } : {}), stored: !!t.req.resumable }
         })
       }
       return false
@@ -777,7 +779,7 @@ export async function runChatNoStream(
         op: 'chat',
         id,
         cursor: '0',
-        ...(imageModel ? { data: { imageModel } } : {})
+        data: { ...(imageModel ? { imageModel } : {}), stored: !!req.resumable }
       }
     : undefined
   if (handle && req.resumable) {
@@ -796,6 +798,42 @@ export async function runChatNoStream(
   const status = String(resp.status ?? '')
   if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
   throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
+}
+
+/**
+ * A response that ended early, read back by its id (GET /responses/{id}): the
+ * cancel reference's example returns "usage": null, so its cost is taken only
+ * when OpenAI reports it, and only when it reports what any image it made cost
+ * (the image tool's usage "can be omitted"): otherwise null, and what's held
+ * for it stays. A response OpenAI doesn't keep (store: false) can't be read.
+ */
+export async function endedChat(
+  client: OpenAIClient,
+  handle: JobHandle,
+  model: string
+): Promise<EndedChat | null> {
+  if (handle.data?.stored === false) return null
+  let resp: Json
+  try {
+    resp = await client.request<Json>('GET', `/responses/${handle.id}`, {
+      timeoutMs: 15_000,
+      maxBytes: 256 * 1024 * 1024
+    })
+  } catch (err) {
+    // Not kept there (an entry from before `stored` was written down): it can't say.
+    if (err instanceof OpenAIError && err.info.kind === 'not_found') return null
+    throw err
+  }
+  const status = String(resp.status ?? '')
+  if (status === 'queued' || status === 'in_progress') return { running: true }
+  const calls = outputItems(resp).filter((i) => i.type === 'image_generation_call')
+  const imageModel =
+    typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : undefined
+  const reported = !!resp.usage && typeof resp.usage === 'object'
+  let usage: UsageLine[] | null = reported ? responseUsage(resp, model, imageModel) : null
+  const made = calls.some((c) => typeof c.result === 'string' && c.result)
+  if (usage && made && !usage.some((l) => l.category === 'image')) usage = null
+  return { running: false, usage, image: calls.length > 0 }
 }
 
 /** POST /responses/{id}/cancel (background responses only; cancelling twice is fine). */

@@ -20,6 +20,31 @@ import type { JobHandle } from '../providers/types'
 
 export type JobState = 'submitting' | 'running' | 'done' | 'failed' | 'cancelled' | 'unknown'
 
+/**
+ * A chat round's hold in parts (USD), so a round that's stopped can let go of
+ * what it can't have cost: `fixed` (its input, billed once it's accepted),
+ * `tokens` output tokens at `perToken` each (reasoning ones too), and `image`
+ * (the provider's own image tool, one image: billed only if it started).
+ */
+export interface HoldParts {
+  fixed: number
+  perToken: number
+  tokens: number
+  image: number
+}
+
+/**
+ * How far a chat round got when it ended early (stopped, or the app quit):
+ * when it stopped at the provider (closing the connection, or a cancel it
+ * acknowledged), the bytes of text that came, and whether an image started
+ * (true when it can't be told).
+ */
+export interface RoundProgress {
+  endedAt: number
+  outBytes: number
+  image: boolean
+}
+
 export interface JobRecord {
   id: string
   sessionId: string
@@ -66,6 +91,10 @@ export interface JobRecord {
    * counting against the daily cap of the day it was sent.
    */
   maybeCharged?: boolean
+  /** A chat round: its hold in parts (see HoldParts). */
+  holdParts?: HoldParts
+  /** A chat round that ended early: how far it got (see RoundProgress). */
+  progress?: RoundProgress
   createdAt: number
   updatedAt: number
 }
@@ -234,7 +263,7 @@ export class JobJournal {
   async end(
     id: string,
     state: Exclude<JobState, 'submitting' | 'running'>,
-    o: { maybeCharged?: boolean } = {}
+    o: { maybeCharged?: boolean; hold?: number; progress?: RoundProgress } = {}
   ): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
@@ -242,11 +271,40 @@ export class JobJournal {
       ...j,
       state,
       ...(o.maybeCharged ? { maybeCharged: true } : {}),
+      // What stays held for the day (a stopped round: only what it can have cost).
+      ...(o.hold !== undefined ? { hold: o.hold } : {}),
+      ...(o.progress ? { progress: o.progress } : {}),
       updatedAt: this.now()
     }
     this.jobs.set(id, u)
     this.dirtyCursors.delete(id)
     this.closed(id)
+    await this.write(u, true)
+  }
+
+  /** How far a round got as the app quits (synced): the next start holds only what it can have cost. */
+  async progress(id: string, p: RoundProgress): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const u: JobRecord = { ...j, progress: p, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
+  /**
+   * What a request that may have been charged really cost, reported by its
+   * provider later (and counted already): it's no longer "maybe" (synced).
+   */
+  async chargedLate(id: string, cost: Cost): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j?.maybeCharged) return
+    const { maybeCharged: _known, ...rest } = j
+    const u: JobRecord = {
+      ...rest,
+      settle: { cost, final: false, at: j.createdAt },
+      updatedAt: this.now()
+    }
+    this.jobs.set(id, u)
     await this.write(u, true)
   }
 

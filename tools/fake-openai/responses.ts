@@ -20,6 +20,8 @@
 //  moderation_image  the image call fails with moderation_blocked
 //  tool_refuse   a 2.6 model in the image tool is refused (400)
 //  slow_stream   the stream sends its events slowly (a reply stays under way)
+//  slow_usage    as slow_stream, and a cancelled response still reports its usage
+//                (OpenAI's cancel example returns "usage": null, as the others do)
 //  slow_job      a background response stays in progress for a few checks
 //  fail_stream   the stream sends response.failed (server_error)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
@@ -40,6 +42,8 @@ export interface StoredResponse {
   /** Checks left before a slow background response is done. */
   pendingChecks: number
   cancelled: boolean
+  /** A cancelled response still reports its usage (the slow_usage scenario). */
+  usageOnCancel?: boolean
 }
 
 export interface ResponsesState {
@@ -341,7 +345,19 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     return { id, events, final: failed, pendingChecks: 0, cancelled: false }
   }
   ev('response.completed', { response: final })
-  return { id, events, final, pendingChecks: scenario === 'slow_job' ? 3 : 0, cancelled: false }
+  return {
+    id,
+    events,
+    final,
+    pendingChecks: scenario === 'slow_job' ? 3 : 0,
+    cancelled: false,
+    ...(scenario === 'slow_usage' ? { usageOnCancel: true } : {})
+  }
+}
+
+/** A cancelled response as OpenAI returns it (the cancel reference's example: "usage": null). */
+function cancelledBody(r: StoredResponse): Json {
+  return { ...r.final, status: 'cancelled', ...(r.usageOnCancel ? {} : { usage: null }) }
 }
 
 function sse(res: ServerResponse): void {
@@ -464,7 +480,7 @@ export async function handleResponses(
         res,
         r.events,
         scenario === 'drop_mid' ? 6 : undefined,
-        scenario === 'slow_stream' ? 60 : 2
+        scenario === 'slow_stream' || scenario === 'slow_usage' ? 60 : 2
       )
     } else json(res, 200, r.final)
     return true
@@ -479,12 +495,12 @@ export async function handleResponses(
   if (m[2]) {
     if (req.method !== 'POST') return false
     r.cancelled = true
-    json(res, 200, { ...r.final, status: 'cancelled' })
+    json(res, 200, cancelledBody(r))
     return true
   }
   if (req.method !== 'GET') return false
   if (r.cancelled) {
-    json(res, 200, { ...r.final, status: 'cancelled' })
+    json(res, 200, cancelledBody(r))
     return true
   }
   if (r.pendingChecks > 0) {

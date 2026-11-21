@@ -8,6 +8,7 @@ import {
   type ChatContext,
   type ChatOutcome,
   type ChatRequest,
+  type EndedChat,
   type JobHandle,
   type Provider
 } from '../types'
@@ -24,7 +25,13 @@ import {
   openaiPrices,
   PRICES_CHECKED
 } from './prices'
-import { cancelChat, resumeChat, runChat as runStream, runChatNoStream } from './responses'
+import {
+  cancelChat,
+  endedChat,
+  resumeChat,
+  runChat as runStream,
+  runChatNoStream
+} from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
 import { CAPABILITIES_CHECKED, chatCapabilities } from './capabilities'
 import { isEffortRefusal, refusedOption, type EffortMemory } from './effort-memory'
@@ -262,7 +269,9 @@ export class OpenAIProvider implements Provider {
         ctx
       )
     },
-    cancel: (handle: JobHandle): Promise<void> => cancelChat(this.d.client(), handle)
+    cancel: (handle: JobHandle): Promise<void> => cancelChat(this.d.client(), handle),
+    ended: (handle: JobHandle, model: string): Promise<EndedChat | null> =>
+      endedChat(this.d.client(), handle, model)
   }
 
   /** Reasoning efforts refused per model (Settings → OpenAI account). */
