@@ -3,6 +3,110 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 0.6.0: Phone companion (Phase 6)
+
+### New
+
+- **Use Image Studio from your phone** over your own Tailscale tailnet. Off
+  by default. Settings → Phone & remote walks you through it:
+  1. Tailscale on this PC ("Install with winget…" shows the exact command
+     and runs it only after you OK it).
+  2. Signed in.
+  3. HTTPS certificates on.
+  4. The Tailscale app on your phone.
+  5. Phone access on.
+  6. A pairing QR code (a one-time code that lasts 5 minutes).
+- **On the phone:**
+  - **Chats:** projects, pinned, recent and archived, with what each is
+    doing; search; New.
+  - **The chat:** streaming replies and partial previews, image cards, the
+    queue (Send now, Queue, Stop and send now). The same chat open on the
+    PC and the phone stays in sync.
+  - **The composer:** the Chat and Create pickers and the options, with
+    the estimate next to Send.
+  - **Attach:** photos (on iPhone the picker sends JPEG; HEIC is still
+    refused, with the same message as on the PC).
+  - **Images:** edits, variations and mask editing by touch (one finger
+    paints, two zoom and pan).
+  - **The gallery:** search and favorites, an image's details, tags,
+    rename, Save to phone (the share sheet), and the chat it came from.
+  - **Its own Settings:** the phone's name, its theme, Unpair, and what
+    the PC set.
+- **Only the PC can OK it:**
+  - always: a budget's hard stop ("Send anyway"), anything billed to your
+    card, video, and add-on approvals;
+  - while **Confirm on PC** is on (the default): everything else too.
+    With it off, the phone may OK only "over the per-request limit",
+    "unknown price" and "may charge again".
+
+  The phone shows "Confirm this on your PC" and can still Skip. The PC
+  checks it on every request. The daily cap stays a hard stop
+  everywhere.
+
+- **Read-only mode:** phones can look and download, nothing else.
+- **Paired phones:** last seen, rename, test alert, and revoke (signed out
+  at once). A phone unused for 30 days is forgotten. There's an activity
+  log (kinds of changes, never a prompt) and Copy diagnostics.
+- **Push alerts (opt-in on the PC and on each phone):** when an image is
+  ready, a chat waits for your OK on the PC, or a generation stops with
+  an error. An alert holds only that and the chat's id (encrypted for the
+  phone). Tapping it opens the chat. On iPhone, add the app to the Home
+  Screen first.
+
+### Privacy and security
+
+- The PC listens on 127.0.0.1 only. `tailscale serve` publishes it to your
+  tailnet; never Funnel, never a router port, nothing on your LAN.
+  Turning phone access off removes only the serve rule the app made; any
+  other rule is left as it is.
+- Its own ports: HTTPS 8444 on your tailnet (Settings → Phone & remote →
+  Phone address port, 1024–65535) and 127.0.0.1:47822 on the PC, never Claude
+  Session Dashboard's (8443 and 47821). A port another app's serve rule uses
+  is never touched: the app says whose it is and suggests the next free one.
+  The app's own rule (HTTPS only) is never lost: one left on an earlier port
+  is removed before a new one is added, and if that fails nothing new is
+  added and it says so. The server doesn't even listen while another rule
+  (Funnel or plain HTTP, say) already forwards to its local port.
+- Requests are checked before anything else:
+  - each phone has its own token, kept only as its hash, sent only in the
+    Authorization header (one in an address is refused), never logged;
+  - only the server's own host names (421 otherwise);
+  - POSTs from other sites are refused;
+  - pairing, requests, changes and uploads are rate-limited;
+  - the WebSocket must sign in within 5 seconds, with a one-time ticket (30
+    seconds) fetched with the token in the header: the token itself never goes
+    in a WebSocket message.
+- The phone can call only a short list of the window's own handlers. Keys,
+  settings, budgets, Costs and the Admin key, the Trash, export, import,
+  folders and links stay on the PC.
+- Every answer is cleaned: no file path, data or library folder, user
+  folder, or anything that looks like a key reaches the phone. Images
+  come by id only. Uploads go through the Phase 3 checks.
+- Network: push alerts go only to the push services you approved
+  (fcm.googleapis.com, *.push.apple.com, updates.push.services.mozilla.com,
+  push.services.mozilla.com): HTTPS POST, only to an endpoint a paired
+  phone gave, checked before each send, no redirects, never a key.
+  CLAUDE.md hard rule 3 lists this.
+
+### Changed
+
+- From the phone, a budget's hard stop now waits for the PC's "Send
+  anyway" (it was refused outright). Nothing changes for the PC: its
+  gate decisions and request bodies are tested to match 0.5.0 exactly.
+- Settings file version 4 adds the phone group. A backup of the version 3
+  file is kept.
+- The renderer build has a second page (the phone's) and no module
+  preload links.
+- New dependencies, pinned and pure JavaScript: ws 8.23.0, qrcode 1.5.4
+  (and their types).
+
+### Not in this release
+
+- Home Wi-Fi mode (deferred: Tailscale only for now).
+- From the phone: the Trash, deleting, export, import, Locate, changing
+  settings, keys or budgets, billing pages, add-ons.
+- Decoding HEIC.
+
 ## 0.5.0: Projects, presets, billing & budget (Phase 5)
 
 ### New

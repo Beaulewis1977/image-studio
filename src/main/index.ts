@@ -5,7 +5,16 @@
 
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, safeStorage, session, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  nativeImage,
+  nativeTheme,
+  safeStorage,
+  session,
+  shell
+} from 'electron'
 import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
@@ -28,7 +37,7 @@ import {
 } from './core/net-guard'
 import { createFetcher, createStreamFetcher } from './net/http'
 import { setOutgoingFilter, toRenderer } from './outgoing'
-import { setAppPage } from './ipc-guard'
+import { callAsPhone, setAppPage } from './ipc-guard'
 import { modelsState, registerIpc } from './ipc'
 import { OpenAIClient } from './providers/openai/client'
 import { ModelsService } from './providers/openai/models-service'
@@ -63,6 +72,13 @@ import {
 } from './fixtures'
 import { fixtureImageCount } from './fixtures/perf'
 import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
+import { JsonStore } from './core/json-store'
+import { emptyPhoneFile, parsePhoneFile, type PhoneFile } from './phone/devices'
+import { PhoneService, webAppFile } from './phone/service'
+import { fakeTailscale, TailscaleClient } from './phone/tailscale'
+import { webAssets } from './phone/web-assets'
+import type { ImageKind } from './phone/server'
+import { registerPhoneIpc } from './ipc-phone'
 
 // Windows looks for a program in the current folder before PATH; this
 // documented opt-out turns that off for this process and any it starts.
@@ -498,20 +514,113 @@ async function main(): Promise<void> {
     }
   })
 
+  // ─── The phone companion (Phase 6): off by default, Tailscale only ───
+  const phoneStore = new JsonStore<PhoneFile>(
+    join(dataDir, 'phone.json'),
+    [dataDir],
+    emptyPhoneFile,
+    {
+      parse: parsePhoneFile
+    }
+  )
+  await phoneStore.load()
+  const rendererDir = join(__dirname, '../renderer')
+  const icons = new Map<string, Buffer>()
+  const appIcon = (size: number, maskable: boolean): Buffer | undefined => {
+    const k = `${size}:${maskable}`
+    if (!icons.has(k)) {
+      const img = nativeImage.createFromPath(join(appRoot, 'resources', 'icon.png'))
+      if (img.isEmpty()) return undefined
+      icons.set(k, img.resize({ width: size, height: size, quality: 'best' }).toPNG())
+    }
+    return icons.get(k)
+  }
+  const phoneImage = async (
+    id: string,
+    kind: ImageKind
+  ): Promise<{ body: Buffer; type: string; name?: string } | undefined> => {
+    if (kind === 'thumb-256' || kind === 'thumb-512') {
+      const p = await thumbs.get(id, kind === 'thumb-512' ? 512 : 256).catch(() => null)
+      return p ? { body: await readFile(p), type: 'image/webp' } : undefined
+    }
+    // Only images the app knows, from inside its own folders (as studio-asset://).
+    const f = await images.fileOf(id)
+    if (!f) return undefined
+    const body = await readFile(f.path).catch(() => null)
+    return body ? { body, type: f.mime, name: db.assets.get(id)?.name } : undefined
+  }
+  const phone = new PhoneService({
+    store: phoneStore,
+    settings: () => settings.value.phone,
+    saveSettings: async (next) => {
+      settings.update({ phone: next })
+    },
+    call: callAsPhone,
+    image: phoneImage,
+    upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
+    layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
+    copy: (id, bytes, changes) => callAsPhone('attach:copy', [id, bytes, changes]),
+    web: webAssets(rendererDir, appIcon),
+    webAppFile: webAppFile(rendererDir),
+    // Fixtures mode never runs the real Tailscale: a fake answers.
+    tailscale: layout ? fakeTailscale({}) : new TailscaleClient(),
+    keys: keyBox,
+    appVersion: app.getVersion(),
+    fixtures: FIXTURES,
+    scrub: () => ({
+      hide: [dataDir, libraryDir(), app.getPath('home'), ...(layout ? [layout.root, appRoot] : [])]
+    })
+  })
+  // Web Push may POST only to endpoints a paired phone gave (core/net-guard.ts).
+  const withPush = (p: NetPolicy): NetPolicy => ({
+    ...p,
+    pushEndpoints: () => phone.registry.pushEndpoints()
+  })
+  policy = withPush(policy ?? { bases: [apiBase], grants })
+  registerPhoneIpc({
+    phone,
+    window: () => mainWindow,
+    fixtures: FIXTURES,
+    openExternal: (url) => shell.openExternal(url)
+  })
+
   const send = (channel: string, value: unknown): void => {
     const w = mainWindow
     if (!w || w.isDestroyed()) return
     w.webContents.send(channel, toRenderer(value))
   }
-  gallery.onChange(() => send('gallery:changed', null))
+  gallery.onChange(() => {
+    send('gallery:changed', null)
+    phone.notify('gallery')
+  })
   // The window hears whenever the models state changes, so its controls never stay "busy".
-  registry.onChange(() =>
+  registry.onChange(() => {
     send('models:changed', { models: modelsState(registry), connection: models.lastConnection() })
-  )
-  chat.onChange((c) => send('chat:changed', c))
-  chat.onPartial((p) => send('chat:partial', p))
-  chat.onSessions(() => send('sessions:changed', null))
-  images.onChange(() => send('sessions:changed', null))
+    phone.notify('models')
+  })
+  chat.onChange((c) => {
+    send('chat:changed', c)
+    phone.chatChanged(c)
+  })
+  chat.onPartial((p) => {
+    send('chat:partial', p)
+    phone.partial(p)
+  })
+  chat.onSessions(() => {
+    send('sessions:changed', null)
+    phone.notify('sessions')
+    // A chat waiting for an OK while a phone is connected: the PC's taskbar
+    // button flashes (only the PC can OK most things).
+    const waiting = phone.activityChanged(chat.activities())
+    const w = mainWindow
+    if (waiting.length && phone.anyConnected() && w && !w.isDestroyed() && !w.isFocused())
+      w.flashFrame(true)
+  })
+  images.onChange(() => {
+    send('sessions:changed', null)
+    phone.notify('sessions')
+  })
+  phone.on('changed', () => send('phone:changed', null))
 
   // The models list (free) refreshes in the background when a key is saved.
   if (secrets.has('api')) void models.refresh()
@@ -528,6 +637,8 @@ async function main(): Promise<void> {
     e.preventDefault()
     quitting = true
     void (async () => {
+      // Stop serving the phone first (and remove the app's own serve rule).
+      await phone.shutdown().catch(() => undefined)
       await chat.close().catch(() => undefined)
       images.stop()
       thumbWorker.close()
@@ -551,6 +662,10 @@ async function main(): Promise<void> {
 
   nativeTheme.themeSource = settings.value.theme
   createWindow()
+  // Phone access comes back on if it was on when the app closed.
+  void phone
+    .autoStart()
+    .catch((err: unknown) => log.warn(`Phone access: ${(err as Error).message}`))
 
   function createWindow(): void {
     const theme = resolvedTheme()

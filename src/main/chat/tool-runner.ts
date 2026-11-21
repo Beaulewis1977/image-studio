@@ -27,7 +27,14 @@ import type {
   SessionActivity
 } from '@shared/chat'
 import { appError, toErrorInfo } from '@shared/errors'
-import { approvalCovers, gate, needItems, uncovered } from '@shared/gate'
+import {
+  approvalCovers,
+  gate,
+  needItems,
+  uncovered,
+  type GateInput,
+  type RequestOrigin
+} from '@shared/gate'
 import { costOf } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
@@ -56,6 +63,8 @@ export interface ToolRunnerHost {
   spend: SpendLedger
   paid: PaidWork
   settings(): AppSettings
+  /** The gate's input for where the message came from (nothing for the PC). */
+  from(origin: RequestOrigin | undefined): Pick<GateInput, 'origin' | 'phone'>
   capOn(): boolean
   addItem(sid: string, rt: Runtime, id: string, item: ReplyImage | ReplyTool): void
   patchItem(
@@ -175,7 +184,8 @@ export class ToolRunner {
         estimate,
         spending: h.settings().spending,
         ...h.spend.snapshot(estimate),
-        video: priced.video
+        video: priced.video,
+        ...h.from(ctx.user?.origin)
       })
     let need = gateNow()
     if (need?.blocked) {
@@ -195,6 +205,8 @@ export class ToolRunner {
             ? {
                 reason: 'approval',
                 estimateUsd: estimate.usd,
+                // An add-on's approval is always the PC's.
+                ...(ctx.user?.origin === 'phone' ? { pcOnly: true } : {}),
                 message: `${plugin.card.label} waits for your OK${tool.summary ? `: ${tool.summary}` : ''}.${need ? ` ${need.message}` : ''}`
               }
             : need!

@@ -10,6 +10,7 @@ import type { InputPlan } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import type { CopyChange, ImageFacts, MessageAttachment } from '@shared/edits'
 import { api } from './api'
+import { imageUrl } from './image-url'
 
 export interface TrayItem extends MessageAttachment {
   /** For the tray: the name you'd recognise ("Holiday photo.jpg", or the image's title). */
@@ -23,7 +24,9 @@ export interface TrayItem extends MessageAttachment {
   fromProject?: boolean
 }
 
-export const assetUrl = (id: string): string => `studio-asset://${id}`
+export { imageUrl, type ImageSize } from './image-url'
+
+export const assetUrl = (id: string): string => imageUrl(id)
 
 /** What the app drags when you drag an image card (the composer adds it). */
 export const ASSET_DRAG = 'application/x-studio-asset'

@@ -89,11 +89,10 @@ export interface ConfirmNeed {
   /** Over this per-request limit. */
   limitUsd?: number
   message: string
-  /**
-   * A hard stop that can't be confirmed here: the daily cap (raise it in
-   * Settings), or a budget's hard stop from the phone.
-   */
+  /** A hard stop that can't be confirmed anywhere: the daily cap (raise it in Settings). */
   blocked?: boolean
+  /** Asked from the phone: only the PC can OK it (the phone may still Skip). */
+  pcOnly?: boolean
 }
 
 /** An image in a reply (from the provider's image tool, the app's tools, or Direct mode). */
@@ -171,6 +170,8 @@ export interface Message {
   action?: ImageAction
   /** The style preset it was sent with (its text is already in `text`). */
   preset?: { id: string; name: string }
+  /** User messages sent from the phone companion (absent: from the PC). */
+  origin?: 'phone'
   /** Queued messages: their place in the queue. */
   queueOrder?: number
   /** Queued with "Send now": added at the reply's next step (it goes before the rest of the queue). */

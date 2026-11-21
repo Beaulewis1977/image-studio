@@ -120,6 +120,13 @@ export class PaintLayer {
     if (op) this.commit(op, false)
   }
 
+  /** Drop the stroke under way (a second finger came down: it's a pinch, not paint). */
+  cancelStroke(): void {
+    if (!this.live) return
+    this.live = null
+    this.rebuild()
+  }
+
   // ─── Other operations ───────────────────────────────────────────────
 
   shape(

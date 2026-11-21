@@ -2,7 +2,7 @@
 // choices). Every message and tool call shows its estimate; it asks first
 // only when:
 //   - a monthly budget with a hard stop would be passed (on the PC you can
-//     "Send anyway"; from the phone it's blocked),
+//     "Send anyway"; from the phone it waits for the PC),
 //   - part of it would be billed to your card (Settings → Billing & budget),
 //   - the estimate is over your per-request limit,
 //   - the price isn't known,
@@ -10,6 +10,11 @@
 //   - or it's a Retry of something that may already have been charged.
 // The daily cap (off by default) is a hard stop: above it nothing is sent,
 // and it can't be confirmed past (the phone can't either). Pure functions.
+//
+// From the phone (Phase 6) the same reasons ask, and the card says when only
+// the PC can OK it (pcOnly): a budget's hard stop, a card charge, video and
+// an add-on's approval always; the rest too while "Confirm on PC" is on.
+// ChatService.confirm checks it again with phoneMayConfirm.
 
 import type { ConfirmNeed } from './chat'
 import { warnLevel, type BudgetLine, type CardCheck } from './billing'
@@ -17,8 +22,21 @@ import { byProvider } from './pricing'
 import type { Cost } from './providers/types'
 import type { SpendingSettings } from './types'
 
-/** Where a request comes from: the phone can't confirm past a hard stop (Phase 6 sends 'phone'). */
+/** Where a request comes from (the phone companion sends 'phone'). */
 export type RequestOrigin = 'pc' | 'phone'
+
+/** Settings → Phone & remote: what the phone may OK by itself. */
+export interface PhonePolicy {
+  /** On (the default): every OK comes from the PC. */
+  confirmOnPc: boolean
+}
+
+/** The only reasons the phone may OK, and only while "Confirm on PC" is off. */
+const PHONE_MAY_OK: ReadonlySet<string> = new Set([
+  'over-limit',
+  'unknown-price',
+  'may-charge-again'
+])
 
 export interface GateInput {
   estimate: Cost
@@ -30,6 +48,8 @@ export interface GateInput {
   /** The part billed to your card (Phase 5). */
   card?: CardCheck
   origin?: RequestOrigin
+  /** With origin 'phone': Settings → Phone & remote (missing: Confirm on PC is on). */
+  phone?: PhonePolicy
   video?: boolean
   /** A Retry of a request that may already have been charged. */
   mayChargeAgain?: boolean
@@ -83,16 +103,6 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
     const used = b.spentUsd + b.reservedUsd
     if (!b.hardStop || used + part <= b.limitUsd) continue
     const what = `your ${b.scope === 'overall' ? 'overall' : b.label} budget of ${usd(b.limitUsd)} (used: ${usd(used)}, this: about ${usd(part)})`
-    if (i.origin === 'phone')
-      return [
-        {
-          reason: 'budget',
-          estimateUsd: est,
-          limitUsd: b.limitUsd,
-          blocked: true,
-          message: `This would go over ${what}. It’s a hard stop: only the PC can send it anyway.`
-        }
-      ]
     out.push({
       reason: 'budget',
       item: `budget:${b.scope}`,
@@ -135,7 +145,22 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
       limitUsd: i.spending.askAboveUsd,
       message: `About ${usd(est)}, over your ${usd(i.spending.askAboveUsd)} per-request limit.`
     })
-  return out
+  return i.origin === 'phone' ? out.map((n) => forPhone(n, i.phone)) : out
+}
+
+/** A need asked from the phone: marked when only the PC can OK it. */
+export function forPhone(n: ConfirmNeed, p: PhonePolicy | undefined): ConfirmNeed {
+  return n.blocked || phoneMayConfirm(n, p) ? n : { ...n, pcOnly: true }
+}
+
+/**
+ * May the phone OK this card? Never a hard stop, a budget's hard stop, a
+ * card charge, video or an add-on's approval; the rest only while "Confirm
+ * on PC" is off (no policy: it's on).
+ */
+export function phoneMayConfirm(n: ConfirmNeed | null | undefined, p?: PhonePolicy): boolean {
+  if (!n || n.blocked || !p || p.confirmOnPc) return false
+  return needItems(n).every((it) => PHONE_MAY_OK.has(it))
 }
 
 /**
@@ -153,7 +178,8 @@ export function combineNeeds(needs: readonly ConfirmNeed[]): ConfirmNeed | null 
   return {
     ...first,
     items: needs.map(itemOf),
-    ...(needs.length > 1 ? { message: needs.map((n) => n.message).join(' ') } : {})
+    ...(needs.length > 1 ? { message: needs.map((n) => n.message).join(' ') } : {}),
+    ...(needs.some((n) => n.pcOnly) ? { pcOnly: true } : {})
   }
 }
 

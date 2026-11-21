@@ -134,13 +134,22 @@ export function MaskEditor({
   const [askDiscard, setAskDiscard] = useState(false)
   const space = useRef(false)
   const drag = useRef<null | {
-    mode: 'paint' | 'pan' | 'box'
+    mode: 'paint' | 'pan' | 'box' | 'pinch'
     sx: number
     sy: number
     v: View
     ix: number
     iy: number
+    /** Pinch: the fingers' distance at the start. */
+    dist?: number
   }>(null)
+  /** Fingers on the canvas (touch): one paints, two pinch to zoom and pan. */
+  const touches = useRef(new Map<number, { x: number; y: number }>())
+  const pinchOf = (): { dist: number; x: number; y: number } | null => {
+    const [a, b] = [...touches.current.values()]
+    if (!a || !b) return null
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+  }
   const paint = kind === 'mask' ? MASK_PAINT : color
   // The latest onClose (the parent's may change every render: the image isn't reloaded for that).
   const closeRef = useRef(onClose)
@@ -627,7 +636,30 @@ export function MaskEditor({
               onWheel={(e) => zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1)}
               onPointerDown={(e) => {
                 if (!layer) return
-                ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+                try {
+                  ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+                } catch {
+                  // A pointer the browser no longer tracks: paint without capture.
+                }
+                if (e.pointerType === 'touch') {
+                  touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+                  const pin = touches.current.size >= 2 ? pinchOf() : null
+                  if (pin) {
+                    // A second finger: not paint after all.
+                    if (drag.current?.mode === 'paint') layer.cancelStroke()
+                    setBox(null)
+                    drag.current = {
+                      mode: 'pinch',
+                      sx: pin.x,
+                      sy: pin.y,
+                      v: view,
+                      ix: 0,
+                      iy: 0,
+                      dist: pin.dist
+                    }
+                    return
+                  }
+                }
                 const p = toImage(e.clientX, e.clientY)
                 if (space.current || e.button === 1) {
                   drag.current = {
@@ -666,8 +698,17 @@ export function MaskEditor({
               onPointerMove={(e) => {
                 const r = canvasRef.current!.getBoundingClientRect()
                 setCursor({ x: e.clientX - r.left, y: e.clientY - r.top })
+                if (touches.current.has(e.pointerId))
+                  touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
                 const d = drag.current
                 if (!d || !layer) return
+                if (d.mode === 'pinch') {
+                  const pin = pinchOf()
+                  if (!pin) return
+                  const zoom = Math.min(16, Math.max(0.25, d.v.zoom * (pin.dist / d.dist!)))
+                  setView({ zoom, x: d.v.x + pin.x - d.sx, y: d.v.y + pin.y - d.sy })
+                  return
+                }
                 if (d.mode === 'pan') {
                   setView({ ...d.v, x: d.v.x + e.clientX - d.sx, y: d.v.y + e.clientY - d.sy })
                   return
@@ -687,8 +728,19 @@ export function MaskEditor({
                   layer.strokeTo(q.x, q.y)
                 }
               }}
-              onPointerUp={() => {
+              onPointerCancel={(e) => {
+                touches.current.delete(e.pointerId)
+                if (drag.current?.mode === 'paint') layer?.cancelStroke()
+                drag.current = null
+              }}
+              onPointerUp={(e) => {
+                touches.current.delete(e.pointerId)
                 const d = drag.current
+                // A pinch ends when the fingers lift (no paint from the one left).
+                if (d?.mode === 'pinch') {
+                  if (!touches.current.size) drag.current = null
+                  return
+                }
                 drag.current = null
                 if (d?.mode === 'paint') layer?.endStroke()
                 if (d?.mode === 'box' && box && box.w > 1 && box.h > 1) applyBox(tool === 'eraser')

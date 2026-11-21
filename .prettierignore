@@ -7,3 +7,4 @@ fixtures
 CLAUDE.md
 docs/screenshots
 package-lock.json
+tests/golden/

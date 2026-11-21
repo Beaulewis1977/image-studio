@@ -136,6 +136,24 @@ const api: StudioApi = {
   openExternal: (url) => invoke('shell:openExternal', url),
   copyText: (text) => invoke('clipboard:write', text),
 
+  phoneStatus: () => invoke('phone:status'),
+  phoneUpdate: (patch) => invoke('phone:update', patch),
+  phoneStart: () => invoke('phone:start'),
+  phoneStop: () => invoke('phone:stop'),
+  phoneRetryServe: () => invoke('phone:retryServe'),
+  phonePair: () => invoke('phone:pair'),
+  phoneCancelPair: () => invoke('phone:cancelPair'),
+  phoneRevoke: (id) => invoke('phone:revoke', id),
+  phoneRename: (id, name) => invoke('phone:rename', id, name),
+  phoneActivity: () => invoke('phone:activity'),
+  phoneSendTest: (id) => invoke('phone:sendTest', id ?? null),
+  phonePushOff: (id) => invoke('phone:pushOff', id),
+  phonePushTest: (id) => invoke('phone:pushTest', id),
+  phoneDiagnostics: () => invoke('phone:diagnostics'),
+  tailscaleInstall: () => invoke('phone:tailscaleInstall'),
+  tailscaleLogin: () => invoke('phone:tailscaleLogin'),
+  phoneOpenLink: (url) => invoke('phone:openLink', url),
+
   onModelsChanged: (cb) => subscribe('models:changed', cb),
   onChatChanged: (cb) => subscribe('chat:changed', cb),
   onPartial: (cb) => subscribe('chat:partial', cb),
@@ -148,6 +166,12 @@ const api: StudioApi = {
   onGalleryChanged: (cb) =>
     subscribe(
       'gallery:changed',
+      () => cb(),
+      () => true
+    ),
+  onPhoneChanged: (cb) =>
+    subscribe(
+      'phone:changed',
       () => cb(),
       () => true
     ),

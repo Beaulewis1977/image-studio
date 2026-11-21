@@ -12,7 +12,12 @@ export default defineConfig({
     resolve: { alias: { '@shared': shared, '@tools': tools } },
     build: {
       // Dependencies are bundled into out/main, so the app ships no node_modules.
-      externalizeDeps: false
+      externalizeDeps: false,
+      rollupOptions: {
+        // ws (the phone companion's live updates) tries these optional native
+        // add-ons and works without them: they're never installed (rule 5).
+        external: ['bufferutil', 'utf-8-validate']
+      }
     }
   },
   preload: {
@@ -38,6 +43,18 @@ export default defineConfig({
         '@shared': shared
       }
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [react(), tailwindcss()],
+    build: {
+      // No <link rel="modulepreload"> tags: the window loads from disk (nothing
+      // to gain), and the links would put this PC's install path in the page.
+      modulePreload: false,
+      rollupOptions: {
+        input: {
+          index: resolve(import.meta.dirname, 'src/renderer/index.html'),
+          // The phone companion's web app (served by the main process, src/main/phone).
+          mobile: resolve(import.meta.dirname, 'src/renderer/mobile.html')
+        }
+      }
+    }
   }
 })

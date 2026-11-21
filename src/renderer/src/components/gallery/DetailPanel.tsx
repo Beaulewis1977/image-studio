@@ -27,7 +27,7 @@ import { api, errorMessage } from '@/lib/api'
 import { costBreakdown, formatCost } from '@/lib/cost'
 import { modelLabel, providerLabel, useCatalog } from '@/lib/models'
 import { openSession } from '@/lib/store'
-import { fromAsset, sendToComposer } from '@/lib/attachments'
+import { fromAsset, imageUrl, sendToComposer } from '@/lib/attachments'
 import { reloadLists } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -141,9 +141,7 @@ export function DetailPanel({
         >
           {d.file === 'ok' ? (
             <img
-              src={
-                a.format === 'svg' ? `studio-asset://${a.id}` : `studio-asset://${a.id}/thumb-512`
-              }
+              src={a.format === 'svg' ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')}
               alt=""
               className="size-full object-contain"
             />

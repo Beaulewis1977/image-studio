@@ -37,12 +37,15 @@ import {
 import { makeTemp, removeTemp } from './helpers'
 import type { AnyTool } from '../src/main/tools/registry'
 import type { ApprovalOverrides } from '../src/main/tools/types'
+import type { PhonePolicy } from '../src/shared/gate'
 
 /** Optional extras for the chat service (Step 0's tool tests): more tools, approvals, the round limit. */
 export interface HarnessExtras {
   tools?: AnyTool[]
   approvals?: () => ApprovalOverrides
   maxToolRounds?: number
+  /** Settings → Phone & remote (Phase 6). */
+  phonePolicy?: () => PhonePolicy
 }
 
 export interface ChatHarness {

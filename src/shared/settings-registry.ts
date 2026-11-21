@@ -120,7 +120,6 @@ export const SECTIONS: SectionDef[] = [
     description:
       'Use Image Studio from your phone over your Tailscale tailnet. Off by default; your keys never leave this PC.',
     icon: 'phone',
-    later: 'Phase 6',
     keywords: ['mobile', 'tailscale', 'pair']
   },
   {
@@ -511,10 +510,62 @@ export const SETTINGS: SettingDef[] = [
     keys: ['gallery.includeUploads']
   },
   {
-    id: 'phone.later',
+    id: 'phone.access',
     section: 'phone',
-    label: 'Phone companion',
-    keywords: ['pair', 'qr', 'push', 'tailscale', 'read-only']
+    label: 'Phone access',
+    description:
+      'Off by default. On: 127.0.0.1 only, published to your tailnet with tailscale serve (never Funnel or a router port).',
+    keywords: ['companion', 'mobile', 'serve', 'on', 'off', 'tailnet']
+  },
+  {
+    id: 'phone.port',
+    section: 'phone',
+    label: 'Phone address port',
+    description: 'The HTTPS port in the phone’s address (default 8444; not another app’s).',
+    keywords: ['port', 'address', 'url', '8444', 'tailscale serve']
+  },
+  {
+    id: 'phone.setup',
+    section: 'phone',
+    label: 'Set up your phone',
+    description: 'Tailscale on this PC and your phone, HTTPS certificates, then pairing.',
+    keywords: ['wizard', 'tailscale', 'install', 'winget', 'sign in', 'https', 'qr', 'pair', 'code']
+  },
+  {
+    id: 'phone.devices',
+    section: 'phone',
+    label: 'Paired phones',
+    description: 'Rename, test push alerts or revoke a phone; last seen for each.',
+    keywords: ['devices', 'revoke', 'unpair', 'last seen']
+  },
+  {
+    id: 'phone.readOnly',
+    section: 'phone',
+    label: 'Read-only',
+    description: 'Phones can look and download, but not send, change or upload.',
+    keywords: ['read only', 'view only']
+  },
+  {
+    id: 'phone.confirmOnPc',
+    section: 'phone',
+    label: 'Confirm on PC',
+    description: 'Every “needs your OK” from the phone is confirmed on the PC.',
+    keywords: ['approve', 'confirm', 'budget', 'billed to card']
+  },
+  {
+    id: 'phone.push',
+    section: 'phone',
+    label: 'Push alerts',
+    description:
+      'When a generation finishes, fails or waits for your OK; no prompt or image in it.',
+    keywords: ['notifications', 'web push', 'alerts']
+  },
+  {
+    id: 'phone.activity',
+    section: 'phone',
+    label: 'Activity',
+    description: 'What phones did, a test of the live connection, and diagnostics.',
+    keywords: ['log', 'diagnostics', 'history']
   },
   {
     id: 'video.status',
@@ -664,7 +715,9 @@ export const SET_ELSEWHERE: Record<string, string> = {
   schemaVersion: 'The settings file’s version (upgrades keep a backup of the old file)',
   pickers: 'The model pickers (favorites and recent models)',
   onboarded: 'The first-run setup',
-  window: 'The window’s size and place (saved when you move it)'
+  window: 'The window’s size and place (saved when you move it)',
+  phone:
+    'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)'
 }
 
 export type TargetKind = 'section' | 'sub' | 'setting'

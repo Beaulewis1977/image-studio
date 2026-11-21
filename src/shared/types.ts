@@ -9,6 +9,7 @@ import {
   type ExportField,
   type GallerySettings
 } from './gallery'
+import { DEFAULT_PHONE, type PhoneSettings } from './phone'
 
 export type ThemePref = 'light' | 'dark' | 'system'
 
@@ -65,7 +66,8 @@ export interface BudgetLimit {
   usd: number
   /**
    * Off: going over only warns. On: anything that would go over is blocked,
-   * unless you confirm that request on the PC ("Send anyway"); never from the phone.
+   * unless you confirm that request on the PC ("Send anyway"); a request from
+   * the phone waits for that OK on the PC.
    */
   hardStop: boolean
 }
@@ -199,12 +201,13 @@ export interface WindowBounds {
   maximized?: boolean
 }
 
-export const SETTINGS_VERSION = 3
+export const SETTINGS_VERSION = 4
 
 export interface AppSettings {
   /**
    * 2 since Phase 2 (models became provider + model), 3 since Phase 5 (budgets
-   * and credits). A copy of the old file is kept at each upgrade.
+   * and credits), 4 since Phase 6 (the phone companion). A copy of the old
+   * file is kept at each upgrade.
    */
   schemaVersion: number
   theme: ThemePref
@@ -223,6 +226,8 @@ export interface AppSettings {
   /** Settings → Gallery (Phase 4). */
   gallery: GallerySettings
   data: DataSettings
+  /** Settings → Phone & remote (Phase 6). Off by default. */
+  phone: PhoneSettings
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
   window?: WindowBounds
@@ -276,6 +281,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   gallery: { ...DEFAULT_GALLERY_SETTINGS },
   data: { trashRetentionDays: 0 },
+  phone: { ...DEFAULT_PHONE },
   onboarded: false
 }
 

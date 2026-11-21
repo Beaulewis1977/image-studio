@@ -33,7 +33,7 @@ import {
 } from './chat/validate'
 import { log } from './core/logger'
 import { externalAllowed } from './core/net-guard'
-import { handle } from './ipc-guard'
+import { handle, originOf } from './ipc-guard'
 import type { ProviderRegistry } from './providers/registry'
 import type { Database } from './services/db'
 import { storageUsage } from './services/library'
@@ -304,11 +304,13 @@ export function registerIpc(d: IpcDeps): void {
 
   handle('chat:open', (_e, sid: unknown) => d.chat.view(checkId(sid)))
   handle('chat:defaults', (_e, sid: unknown) => d.chat.defaults(optionalId(sid, 'session')))
-  handle('chat:estimate', (_e, sid: unknown, draft: unknown) =>
-    d.chat.estimate(optionalId(sid, 'session'), checkDraft(draft))
+  // From the phone (phone/rpc.ts), these carry its origin: the gate asks as
+  // for the phone, and it can't OK what only the PC may.
+  handle('chat:estimate', (e, sid: unknown, draft: unknown) =>
+    d.chat.estimate(optionalId(sid, 'session'), checkDraft(draft), originOf(e))
   )
-  handle('chat:send', (_e, sid: unknown, draft: unknown) =>
-    d.chat.send(checkId(sid), checkDraft(draft))
+  handle('chat:send', (e, sid: unknown, draft: unknown) =>
+    d.chat.send(checkId(sid), checkDraft(draft), originOf(e))
   )
   handle('chat:stop', (_e, sid: unknown) => d.chat.stop(checkId(sid)))
   handle('chat:stopAndSend', (_e, sid: unknown, mid: unknown) =>
@@ -321,14 +323,14 @@ export function registerIpc(d: IpcDeps): void {
     d.chat.removeQueued(checkId(sid), checkId(mid, 'message'))
   )
   handle('chat:resumeQueue', (_e, sid: unknown) => d.chat.resumeQueue(checkId(sid)))
-  handle('chat:confirm', (_e, sid: unknown, mid: unknown, key: unknown, ok: unknown) =>
-    d.chat.confirm(checkId(sid), checkId(mid, 'message'), checkKey(key), ok === true)
+  handle('chat:confirm', (e, sid: unknown, mid: unknown, key: unknown, ok: unknown) =>
+    d.chat.confirm(checkId(sid), checkId(mid, 'message'), checkKey(key), ok === true, originOf(e))
   )
-  handle('chat:retry', (_e, sid: unknown, mid: unknown) =>
-    d.chat.retry(checkId(sid), checkId(mid, 'message'))
+  handle('chat:retry', (e, sid: unknown, mid: unknown) =>
+    d.chat.retry(checkId(sid), checkId(mid, 'message'), originOf(e))
   )
-  handle('chat:confirmRetry', (_e, sid: unknown, mid: unknown, ok: unknown) =>
-    d.chat.confirmRetry(checkId(sid), checkId(mid, 'message'), ok === true)
+  handle('chat:confirmRetry', (e, sid: unknown, mid: unknown, ok: unknown) =>
+    d.chat.confirmRetry(checkId(sid), checkId(mid, 'message'), ok === true, originOf(e))
   )
   handle('chat:seen', (_e, sid: unknown) => d.chat.markSeen(checkId(sid)))
 
@@ -468,13 +470,13 @@ export function registerIpc(d: IpcDeps): void {
       }
     }
   }
-  handle('chat:estimateAction', (_e, sid: unknown, base: unknown, action: unknown, o: unknown) => {
+  handle('chat:estimateAction', (e, sid: unknown, base: unknown, action: unknown, o: unknown) => {
     const x = actionArgs(base, action, o)
-    return d.chat.estimateAction(checkId(sid, 'session'), x.base, x.action, x.o)
+    return d.chat.estimateAction(checkId(sid, 'session'), x.base, x.action, x.o, originOf(e))
   })
-  handle('chat:runAction', (_e, sid: unknown, base: unknown, action: unknown, o: unknown) => {
+  handle('chat:runAction', (e, sid: unknown, base: unknown, action: unknown, o: unknown) => {
     const x = actionArgs(base, action, o)
-    return d.chat.runAction(checkId(sid, 'session'), x.base, x.action, x.o)
+    return d.chat.runAction(checkId(sid, 'session'), x.base, x.action, x.o, originOf(e))
   })
   handle('assets:lineage', (_e, id: unknown) =>
     lineageTree(d.db.assets.list(), checkId(id, 'image'))

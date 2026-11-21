@@ -148,6 +148,15 @@ export const gallerySchema = z.object({
   includeUploads: z.boolean()
 })
 
+export const phoneSchema = z.object({
+  enabled: z.boolean(),
+  port: z.number().int().min(1024).max(65535),
+  httpsPort: z.number().int().min(1024).max(65535),
+  readOnly: z.boolean(),
+  confirmOnPc: z.boolean(),
+  push: z.boolean()
+})
+
 export const settingsSchema = z.object({
   schemaVersion: z.literal(SETTINGS_VERSION),
   theme: z.enum(['light', 'dark', 'system']),
@@ -162,6 +171,7 @@ export const settingsSchema = z.object({
   library: librarySchema,
   gallery: gallerySchema,
   data: z.object({ trashRetentionDays: z.number().int().min(0).max(3650) }),
+  phone: phoneSchema,
   onboarded: z.boolean(),
   window: z
     .object({
@@ -220,6 +230,8 @@ export function migrateSettings(raw: unknown): { value: unknown; from: number | 
   if (version < 2) out = fromVersion1(raw, out)
   // 2 -> 3 (Phase 5): budgets, credits and the time zone are new fields with
   // defaults (loadSettings fills them in); nothing that's there changes.
+  // 3 -> 4 (Phase 6): the phone companion's settings, new with defaults
+  // (off, Confirm on PC on); nothing that's there changes.
   return { value: out, from: version }
 }
 

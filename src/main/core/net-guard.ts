@@ -15,6 +15,10 @@
 //     and they never carry a key (src/main/net/downloader.ts).
 //  4. The window's own requests (renderer) are cancelled unless they're the
 //     app's files or the dev server (rendererRequestAllowed).
+//  5. Web Push (phone companion, opt-in): an encrypted POST to a push
+//     endpoint a paired phone gave, only on the browsers' push services
+//     (PUSH_EXACT_HOSTS, PUSH_SUFFIX_HOSTS), checked again before each send,
+//     no redirects, never a key (src/main/phone/webpush.ts).
 
 import { isDevServerUrl } from './app-url'
 
@@ -140,20 +144,61 @@ export class DownloadGrants {
   }
 }
 
+/**
+ * The browsers' push services (Web Push for the phone companion, Phase 6):
+ * Chrome and Android, Safari and iOS, Firefox. Approved 2026-11-21; nothing
+ * else (no Windows notification service).
+ */
+export const PUSH_EXACT_HOSTS: readonly string[] = [
+  'fcm.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'push.services.mozilla.com'
+]
+export const PUSH_SUFFIX_HOSTS: readonly string[] = ['.push.apple.com']
+
+/**
+ * A push endpoint on one of those hosts: HTTPS on the default port, no user
+ * name or password, at most 2,048 characters. Anything else (a host on the
+ * tailnet, an IP address, a port) is refused, so a phone can't make the PC
+ * call it.
+ */
+export function isAllowedPushEndpoint(url: unknown): boolean {
+  if (typeof url !== 'string' || url.length > 2048) return false
+  const u = parse(url)
+  if (!u || u.protocol !== 'https:' || u.username || u.password || u.port) return false
+  const host = u.hostname.toLowerCase()
+  if (PUSH_EXACT_HOSTS.includes(host)) return true
+  return PUSH_SUFFIX_HOSTS.some((s) => host.endsWith(s) && /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host))
+}
+
 /** What the main process may connect to right now. */
 export interface NetPolicy {
   /** API bases (each with its path): a URL must be under one of them. */
   bases: string[]
   /** Exact result-download URLs a provider returned. */
   grants?: DownloadGrants
+  /**
+   * Web Push: the endpoints paired phones gave (POST only, and only on the
+   * push services' hosts above). Read on each request.
+   */
+  pushEndpoints?: () => ReadonlySet<string>
 }
 
 /** May the main process open `url` under this policy? */
-export function policyAllows(url: string, policy: NetPolicy | string | null): boolean {
+export function policyAllows(
+  url: string,
+  policy: NetPolicy | string | null,
+  method = 'GET'
+): boolean {
   if (!policy) return false
   if (typeof policy === 'string') return outboundAllowed(url, policy)
   if (policy.bases.some((b) => outboundAllowed(url, b))) return true
-  return !!policy.grants?.has(url)
+  if (policy.grants?.has(url)) return true
+  return (
+    method.toUpperCase() === 'POST' &&
+    isAllowedPushEndpoint(url) &&
+    !!policy.pushEndpoints?.().has(url)
+  )
 }
 
 /**
@@ -164,7 +209,10 @@ export function guardFetch(inner: FetchFn, getPolicy: () => NetPolicy | string |
   return (input, init) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
-    if (!policyAllows(url, getPolicy())) return Promise.reject(new NetworkBlockedError(url))
+    const method =
+      init?.method ??
+      (typeof input === 'string' || input instanceof URL ? 'GET' : (input as Request).method)
+    if (!policyAllows(url, getPolicy(), method)) return Promise.reject(new NetworkBlockedError(url))
     return inner(input, init)
   }
 }

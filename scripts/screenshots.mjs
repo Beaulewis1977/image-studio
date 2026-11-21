@@ -17,7 +17,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { _electron as electron } from 'playwright'
+import { _electron as electron, chromium } from 'playwright'
 import electronPath from 'electron'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -236,6 +236,54 @@ const failures = []
     await win.waitForTimeout(300)
     await shot(win, 'shortcuts')
     await win.keyboard.press('Escape')
+
+    // Phase 6: Settings → Phone & remote (a fake Tailscale in fixtures mode),
+    // with the pairing QR code; then the phone app itself, paired with that
+    // code, at a phone's size (served by the app on 127.0.0.1).
+    await win.evaluate(() => window.studio.phoneStart())
+    const pairing = await win.evaluate(() => window.studio.phonePair())
+    await go(win, 'settings')
+    await win.evaluate(() => document.querySelector('[data-menu-item="phone"]')?.click())
+    await win.waitForSelector('[data-pairing] svg')
+    await win.waitForTimeout(900)
+    await shot(win, 'settings-phone')
+    const status = await win.evaluate(() => window.studio.phoneStatus())
+    // Playwright's Chromium, or Chrome / Edge (as the browser tests).
+    let browser
+    for (const channel of [undefined, 'chrome', 'msedge']) {
+      browser = await chromium.launch(channel ? { channel } : {}).catch(() => undefined)
+      if (browser) break
+    }
+    if (!browser)
+      throw new Error('No browser for the phone screenshots (Chromium, Chrome or Edge).')
+    try {
+      const ctx = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 2,
+        isMobile: true,
+        hasTouch: true,
+        colorScheme: 'dark'
+      })
+      const phone = await ctx.newPage()
+      phone.on('pageerror', (e) => problems.push(`phone pageerror: ${e.message}`))
+      await phone.goto(`http://${status.listening}/#pair=${pairing.code}`)
+      await phone.getByRole('button', { name: 'Pair this phone' }).click()
+      await phone.waitForSelector('[data-phone-chats]')
+      await phone.waitForTimeout(800)
+      await shot(phone, 'phone-chats')
+      await phone.locator('[data-phone-chat]').first().click()
+      await phone.waitForSelector('[data-chat]')
+      await phone.waitForTimeout(1200)
+      await shot(phone, 'phone-chat')
+      await phone.getByRole('button', { name: 'Back to chats' }).click()
+      await phone.locator('[data-phone-tab="gallery"]').click()
+      await phone.waitForSelector('[data-phone-tile] img')
+      await phone.waitForTimeout(1200)
+      await shot(phone, 'phone-gallery')
+    } finally {
+      await browser.close()
+      await win.evaluate(() => window.studio.phoneStop())
+    }
   } finally {
     failures.push(...problems)
     await close()

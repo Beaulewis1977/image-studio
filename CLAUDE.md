@@ -28,6 +28,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - from Phase 10, the API hosts of Runway Dev, Atlas Cloud and my own Microsoft Foundry resource (its address is specific to my Azure account, so I enter it in Settings). Check each provider's docs for the exact hosts;
    - **custom endpoints** (Phase 10): only hosts I add myself in Settings, HTTPS only, shown in a list I can review and remove. Never `http://` except `localhost` (for a local model server, if I add one);
    - **result downloads:** generated images and videos are often served from a provider's storage or CDN. The app may download a result only from an HTTPS URL that the provider returned for my own job, and never sends my API key to that URL.
+   - **Web Push** (phone companion, Phase 6; approved 2026-11-21): the browsers' push services, only `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `push.services.mozilla.com`. HTTPS POST only, only to the push subscription endpoints a paired phone gave, checked again before each send, no redirects followed, never an API key. The alert is encrypted for the phone and holds no prompt or image.
    - No telemetry and no other services.
    - No runtime downloads, except an explicitly approved one-time download such as ffmpeg (see Phase 7).
    - Official provider CLIs (Phase 13, only if allowed) run as separate programs with their own connections. The app never reads, copies or reuses their sign-in tokens.

@@ -7,13 +7,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { toast } from 'sonner'
-import { ChevronDown, FolderInput, MessageSquare, MoreHorizontal, Pencil } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronLeft,
+  FolderInput,
+  MessageSquare,
+  MoreHorizontal,
+  Pencil
+} from 'lucide-react'
 import type { Draft } from '@shared/chat'
 import { api, errorMessage } from '@/lib/api'
 import { loadChat, queueOf, shownMessages, useChats } from '@/lib/chat'
 import { usd } from '@/lib/cost'
 import { moveToProject, renameSession, sessionActions } from '@/lib/row-actions'
 import { openProject, useApp } from '@/lib/store'
+import { onPhone } from '@/lib/platform'
 import { DropdownActions } from '@/components/ActionMenu'
 import { ProjectIcon } from '@/components/brand'
 import { Composer } from '@/components/chat/Composer'
@@ -188,7 +196,18 @@ export function ChatView() {
 
   return (
     <main aria-label="Chat" className="flex h-full flex-col bg-background" data-chat={id}>
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2 sm:px-4">
+        {onPhone() && (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="Back to chats"
+            onClick={() => useApp.getState().set({ view: 'home', sessionId: null })}
+            data-phone-back
+          >
+            <ChevronLeft />
+          </Button>
+        )}
         <h1 className="flex min-w-0">
           <Title
             key={id}
@@ -280,7 +299,7 @@ export function ChatView() {
                 key={row.key}
                 data-index={row.index}
                 ref={virtual.measureElement}
-                className="absolute top-0 left-0 w-full px-6 py-3"
+                className="absolute top-0 left-0 w-full px-3 py-3 sm:px-6"
                 style={{ transform: `translateY(${row.start}px)` }}
               >
                 <MessageView m={m} />
@@ -290,10 +309,16 @@ export function ChatView() {
         </div>
       </div>
 
-      <div className="mx-auto w-full max-w-[820px] shrink-0 px-6 pt-2 pb-4">
+      <div className="mx-auto w-full max-w-[820px] shrink-0 px-3 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
         <QueueList sessionId={id} queue={queue} paused={!!chat?.queuePaused} busy={!!chat?.busy} />
         {/* One composer per chat: a draft never follows you into another chat. */}
-        <Composer key={id} sessionId={id} busy={!!chat?.busy} onSend={send} autoFocus />
+        <Composer
+          key={id}
+          sessionId={id}
+          busy={!!chat?.busy}
+          onSend={send}
+          autoFocus={!onPhone()}
+        />
       </div>
     </main>
   )

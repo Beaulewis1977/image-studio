@@ -5,6 +5,7 @@
 
 import { formatRelative } from '@shared/format'
 import { ORIGIN_LABEL, type GalleryCard } from '@shared/gallery'
+import { imageUrl } from './image-url'
 
 export interface GridMetrics {
   /** Items in the grid. */
@@ -135,9 +136,9 @@ export const cellId = (id: string): string => `gallery-cell-${id}`
 
 /** The tile's picture: the cached thumbnail (the image itself for formats with none). */
 export function thumbSrc(c: GalleryCard, px: number): string {
-  if (c.format === 'svg') return `studio-asset://${c.id}`
+  if (c.format === 'svg') return imageUrl(c.id)
   const size = px > 280 ? 512 : 256
-  return `studio-asset://${c.id}/thumb-${size}?v=${c.version}`
+  return imageUrl(c.id, size === 512 ? 'thumb-512' : 'thumb-256', c.version)
 }
 
 const DAY = 86_400_000
