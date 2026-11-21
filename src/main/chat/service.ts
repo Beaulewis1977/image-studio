@@ -2136,7 +2136,10 @@ export class ChatService {
       live.round = {
         jobId: job.id,
         outBytes: 0,
-        image: false,
+        // An image can be seen starting only in a stream: a model that doesn't
+        // stream, or a round read back whole after a restart, shows nothing until
+        // it's done, so its image is held as started.
+        image: (round === 0 && !!resume) || chatInfo?.chat?.streaming !== true,
         // A resumable reply runs in the provider's background: only a cancel stops it
         // there. One picked up again is taken to (today's setting may not be how it went).
         background: (round === 0 && !!resume) || (!!req.resumable && !!provider.chat.resume)
@@ -2991,7 +2994,10 @@ export class ChatService {
    */
   private chargeLate(job: JobRecord, usage: UsageLine[], rt?: Runtime): Promise<void> {
     return this.paid.locked(`late:${job.id}`, async () => {
-      if (!this.d.jobs.get(job.id)?.maybeCharged) return
+      const now = this.d.jobs.get(job.id)
+      if (!now?.maybeCharged) return
+      // An image that started but isn't in the usage: not the whole cost (the hold stays).
+      if (now.progress?.image && !usage.some((l) => l.category === 'image')) return
       const cost = costOf(usage, this.d.registry.prices())
       if (cost.unknown) return
       const r = rt ?? (await this.open(job.sessionId, (m) => m.id === job.messageId))

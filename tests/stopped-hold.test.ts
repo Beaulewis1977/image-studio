@@ -11,6 +11,8 @@ import type { Cost } from '../src/shared/providers/types'
 import { PaidWork, stoppedHold, MAX_TOKENS_PER_SECOND } from '../src/main/chat/paid-work'
 import { SpendLedger } from '../src/main/chat/spend'
 import type { HoldParts, JobRecord } from '../src/main/chat/jobs'
+import { endedChat } from '../src/main/providers/openai/responses'
+import type { OpenAIClient } from '../src/main/providers/openai/client'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
 
@@ -241,5 +243,81 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     await vi.waitFor(() => {
       if (Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9) throw new Error('not yet')
     })
+  })
+
+  it('a request that doesn’t stream holds its image (it can’t be seen starting)', async () => {
+    h = await chatHarness('stop-nostream', {
+      advanced: { ...DEFAULT_SETTINGS.advanced, resumableChats: false }
+    })
+    // GPT-5.5 Pro doesn't stream: nothing arrives until it's done (slow: 3 s).
+    h.key.value = 'sk-fake-slow-chattestchat2'
+    const s = h.chat.createSession()
+    const user = await h.chat.send(
+      s.id,
+      h.draft('Draw a kite over the sea', {
+        chatModel: { provider: 'openai', model: 'gpt-5.5-pro' }
+      })
+    )
+    let asstId = ''
+    await vi.waitFor(
+      async () => {
+        const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
+        if (!a || !roundOf(h!, a.id)) throw new Error('not yet')
+        asstId = a.id
+      },
+      { timeout: 10_000, interval: 10 }
+    )
+    await new Promise((r) => setTimeout(r, 300))
+    await h.chat.stop(s.id)
+    await h.idle(s.id)
+    const job = roundOf(h, asstId)!
+    expect(job.holdParts!.image).toBeGreaterThan(0)
+    expect(job.progress!.image).toBe(true)
+    expect(job.hold!).toBeGreaterThanOrEqual(job.holdParts!.image)
+  })
+
+  it('usage that leaves out an image the stream showed starting isn’t taken as the cost', async () => {
+    h = await chatHarness('stop-drop-image')
+    h.key.value = 'sk-fake-slow_drop_image-chattestchat2'
+    const { asstId } = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
+      (m.items ?? []).some((i) => i.type === 'image')
+    )
+    const job = roundOf(h, asstId)!
+    // OpenAI's read-back had the chat's usage only: the hold (with its image) stays.
+    expect(job.maybeCharged).toBe(true)
+    expect(job.progress!.image).toBe(true)
+    expect(job.hold!).toBeGreaterThanOrEqual(job.holdParts!.image)
+    expect(h.spend.today().spent).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+  })
+})
+
+describe('reading a stopped response back', () => {
+  const client = (resp: Record<string, unknown>): OpenAIClient =>
+    ({ request: async () => resp }) as unknown as OpenAIClient
+  const handle = { provider: 'openai', op: 'chat' as const, id: 'resp_1', data: { stored: true } }
+  const chatUsage = { input_tokens: 100, output_tokens: 50 }
+
+  it('an image call cut off before its result makes chat-only usage not the whole cost', async () => {
+    const r = await endedChat(
+      client({
+        status: 'cancelled',
+        output: [{ type: 'image_generation_call', id: 'ig_1', status: 'in_progress' }],
+        usage: chatUsage
+      }),
+      handle,
+      'gpt-6.2-sol'
+    )
+    expect(r).toEqual({ running: false, usage: null, image: true })
+  })
+
+  it('with no image call, the chat’s usage is the cost', async () => {
+    const r = await endedChat(
+      client({ status: 'cancelled', output: [], usage: chatUsage }),
+      handle,
+      'gpt-6.2-sol'
+    )
+    expect(r).toMatchObject({ running: false, image: false })
+    expect(r && !r.running && r.usage?.length).toBeTruthy()
   })
 })

@@ -803,7 +803,7 @@ export async function runChatNoStream(
 /**
  * A response that ended early, read back by its id (GET /responses/{id}): the
  * cancel reference's example returns "usage": null, so its cost is taken only
- * when OpenAI reports it, and only when it reports what any image it made cost
+ * when OpenAI reports it, and only when it reports what any image it started cost
  * (the image tool's usage "can be omitted"): otherwise null, and what's held
  * for it stays. A response OpenAI doesn't keep (store: false) can't be read.
  */
@@ -831,8 +831,9 @@ export async function endedChat(
     typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : undefined
   const reported = !!resp.usage && typeof resp.usage === 'object'
   let usage: UsageLine[] | null = reported ? responseUsage(resp, model, imageModel) : null
-  const made = calls.some((c) => typeof c.result === 'string' && c.result)
-  if (usage && made && !usage.some((l) => l.category === 'image')) usage = null
+  // Any image call (one cancelled part-way, or with only a partial image, too)
+  // may have cost something: usage without the image tool's isn't the whole cost.
+  if (usage && calls.length && !usage.some((l) => l.category === 'image')) usage = null
   return { running: false, usage, image: calls.length > 0 }
 }
 

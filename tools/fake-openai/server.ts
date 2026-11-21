@@ -44,6 +44,7 @@ export const SCENARIOS = [
   'tool_refuse',
   'slow_stream',
   'slow_usage',
+  'slow_drop_image',
   'slow_job',
   'fail_stream',
   'short_images',

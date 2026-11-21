@@ -22,6 +22,8 @@
 //  slow_stream   the stream sends its events slowly (a reply stays under way)
 //  slow_usage    as slow_stream, and a cancelled response still reports its usage
 //                (OpenAI's cancel example returns "usage": null, as the others do)
+//  slow_drop_image as slow_usage, but the cancelled response has no image call
+//                and no image usage (the chat's usage only)
 //  slow_job      a background response stays in progress for a few checks
 //  fail_stream   the stream sends response.failed (server_error)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
@@ -42,8 +44,8 @@ export interface StoredResponse {
   /** Checks left before a slow background response is done. */
   pendingChecks: number
   cancelled: boolean
-  /** A cancelled response still reports its usage (the slow_usage scenario). */
-  usageOnCancel?: boolean
+  /** A cancelled response still reports its usage (slow_usage), without its image (slow_drop_image). */
+  usageOnCancel?: 'all' | 'chat'
 }
 
 export interface ResponsesState {
@@ -351,13 +353,25 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     final,
     pendingChecks: scenario === 'slow_job' ? 3 : 0,
     cancelled: false,
-    ...(scenario === 'slow_usage' ? { usageOnCancel: true } : {})
+    ...(scenario === 'slow_usage'
+      ? { usageOnCancel: 'all' as const }
+      : scenario === 'slow_drop_image'
+        ? { usageOnCancel: 'chat' as const }
+        : {})
   }
 }
 
 /** A cancelled response as OpenAI returns it (the cancel reference's example: "usage": null). */
 function cancelledBody(r: StoredResponse): Json {
-  return { ...r.final, status: 'cancelled', ...(r.usageOnCancel ? {} : { usage: null }) }
+  if (!r.usageOnCancel) return { ...r.final, status: 'cancelled', usage: null }
+  if (r.usageOnCancel === 'all') return { ...r.final, status: 'cancelled' }
+  const { tool_usage: _image, ...rest } = r.final
+  const output = Array.isArray(rest.output) ? (rest.output as Json[]) : []
+  return {
+    ...rest,
+    status: 'cancelled',
+    output: output.filter((i) => i.type !== 'image_generation_call')
+  }
 }
 
 function sse(res: ServerResponse): void {
@@ -480,7 +494,9 @@ export async function handleResponses(
         res,
         r.events,
         scenario === 'drop_mid' ? 6 : undefined,
-        scenario === 'slow_stream' || scenario === 'slow_usage' ? 60 : 2
+        scenario === 'slow_stream' || scenario === 'slow_usage' || scenario === 'slow_drop_image'
+          ? 60
+          : 2
       )
     } else json(res, 200, r.final)
     return true
