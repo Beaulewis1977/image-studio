@@ -23,6 +23,11 @@ slot, command palette, shortcuts sheet, ui/ components) and the Settings page
 framework (src/shared/settings-registry.ts, src/renderer/src/lib/settings-*.ts,
 src/renderer/src/components/settings/page.tsx and SettingsMenu.tsx,
 src/renderer/src/views/SettingsView.tsx), the screenshot and icon scripts.
+Phase 6 adds the phone companion: pairing and devices, the rate limiter,
+host checks, the Tailscale client, Web Push and the web files allow-list
+(src/main/phone/*, src/shared/phone.ts, src/main/core/which.ts), the phone
+server, the phone web app's transport, shell and pairing screen, the service
+worker and manifest, the Settings wizard and QR code, and their tests.
 Each adapted file says so in its header.
 
 MIT License
