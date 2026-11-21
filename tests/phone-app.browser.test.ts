@@ -385,6 +385,28 @@ describe('the phone app', () => {
     }
   }, 60_000)
 
+  it('push alerts: off on the PC says so; on, the phone offers to turn them on', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const { ctx, page } = await paired()
+    try {
+      await page.locator('[data-phone-tab="settings"]').click()
+      const push = page.locator('[data-phone-push]')
+      await push.waitFor()
+      await expect.poll(() => push.textContent()).toMatch(/off on the PC/)
+      await phone.update({ push: true })
+      // The phone hears the change and asks the PC again.
+      await page.locator('[data-phone-tab="chats"]').click()
+      await page.reload()
+      await page.locator('[data-phone-tab="settings"]').click()
+      await expect.poll(() => push.textContent()).toMatch(/Turn on push alerts|Home Screen|blocked/)
+    } finally {
+      await phone.update({ push: false })
+      await ctx.close()
+    }
+  }, 60_000)
+
   it('read-only: a banner, no New chat, and sending is refused', async ({ skip }) => {
     if (!browser) return skip(unavailableReason)
     const { ctx, page } = await paired()

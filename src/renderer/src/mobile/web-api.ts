@@ -492,8 +492,111 @@ export const phoneApi: StudioApi = {
   onNavigate: () => () => undefined
 }
 
+// ------------------------------------------------------------ push (opt-in)
+
+function pushSupported(): boolean {
+  return (
+    window.isSecureContext &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+  )
+}
+
+function base64UrlBytes(s: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(
+    s
+      .replace(/-/g, '+')
+      .replace(/_/g, '/')
+      .padEnd(Math.ceil(s.length / 4) * 4, '=')
+  )
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+function sameKey(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+  if (!a || a.byteLength !== b.length) return false
+  const x = new Uint8Array(a)
+  return x.every((v, i) => v === b[i])
+}
+
+export type PushState = 'on' | 'off' | 'denied' | 'unsupported' | 'unknown'
+
 /** What only the phone app needs: pairing, its own device, push. */
 export const phone = {
+  /** This browser can receive push alerts here (iPhone: only from the Home Screen). */
+  pushSupported,
+  /**
+   * 'on' only when this browser has a subscription and the PC holds that
+   * same one for this phone; 'unknown' when the PC can't be reached.
+   */
+  async pushState(): Promise<PushState> {
+    if (!pushSupported()) return 'unsupported'
+    if (Notification.permission === 'denied') return 'denied'
+    const reg = await navigator.serviceWorker.getRegistration()
+    const sub = await reg?.pushManager.getSubscription()
+    if (!sub || Notification.permission !== 'granted') return 'off'
+    try {
+      const pc = await request<{ on: boolean; matches: boolean }>('/api/push/check', {
+        endpoint: sub.endpoint
+      })
+      return pc.on && pc.matches ? 'on' : 'off'
+    } catch {
+      return 'unknown'
+    }
+  },
+  /** From a tap: asks for permission, subscribes, and gives the subscription to the PC. */
+  async enablePush(): Promise<{ ok: boolean; error?: string }> {
+    if (!pushSupported()) {
+      const ios = /iPhone|iPad|iPod/.test(navigator.userAgent)
+      const standalone =
+        window.matchMedia?.('(display-mode: standalone)').matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone === true
+      return {
+        ok: false,
+        error:
+          ios && !standalone
+            ? 'On iPhone and iPad, push alerts only work after adding this app to the Home Screen (Share → Add to Home Screen). Open it from there and try again.'
+            : 'This browser can’t receive push alerts here.'
+      }
+    }
+    try {
+      const permission = await Notification.requestPermission()
+      if (permission !== 'granted')
+        return {
+          ok: false,
+          error:
+            permission === 'denied'
+              ? 'Notifications are blocked for this site. Allow them in the browser’s settings, then try again.'
+              : 'Notifications weren’t allowed.'
+        }
+      const reg = await navigator.serviceWorker.ready
+      const { publicKey } = await request<{ publicKey: string }>('/api/push/key', {})
+      const key = base64UrlBytes(publicKey)
+      let sub = await reg.pushManager.getSubscription()
+      // One made for another key (the PC made new keys) is replaced.
+      if (sub && !sameKey(sub.options.applicationServerKey, key)) {
+        await sub.unsubscribe()
+        sub = null
+      }
+      sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+      await request('/api/push/subscribe', { subscription: sub.toJSON() })
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+  },
+  /** Off once the PC says so (if it can't be reached, it throws and stays on). */
+  async disablePush(): Promise<void> {
+    await request('/api/push/unsubscribe', {})
+    if (!pushSupported()) return
+    const reg = await navigator.serviceWorker.getRegistration()
+    await (await reg?.pushManager.getSubscription())?.unsubscribe()
+  },
+  /** A test alert to this phone; resolves to how many were sent (0 or 1). */
+  testPush: async (): Promise<number> =>
+    (await request<{ sent: number }>('/api/push/test', {})).sent,
   paired: (): boolean => !!token,
   connection: (): Conn => conn,
   async pair(code: string, name: string): Promise<void> {

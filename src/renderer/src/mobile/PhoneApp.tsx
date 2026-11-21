@@ -23,6 +23,7 @@ import { bootstrap } from './bootstrap'
 import { ChatsScreen } from './ChatsScreen'
 import { GalleryScreen } from './GalleryScreen'
 import { PairScreen } from './PairScreen'
+import { PushSection } from './PushSection'
 import { SettingsScreen } from './SettingsScreen'
 import { phone, type Conn } from './web-api'
 
@@ -137,6 +138,7 @@ function Main({ me, conn, reloadMe }: { me: PhoneMe; conn: Conn; reloadMe: () =>
               theme={theme}
               setTheme={setTheme}
               reloadMe={reloadMe}
+              push={<PushSection allowed={me.pushAllowed} />}
             />
           ) : (
             <ChatsScreen readOnly={me.readOnly} />
