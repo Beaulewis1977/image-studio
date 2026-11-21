@@ -56,6 +56,7 @@ import { RenameImageDialog } from '../gallery/FileDialogs'
 import { revealImage } from '@/lib/gallery'
 import { useApp } from '@/lib/store'
 import { Viewer } from '../edit/Viewer'
+import { onPhone } from '@/lib/platform'
 
 function Action({
   label,
@@ -99,6 +100,7 @@ export function ImageCard({
   sessionId?: string
 }) {
   const catalog = useCatalog()
+  const phone = onPhone()
   const partial = useChats((s) => s.partials[`${messageId}:${item.key}`])
   const [asset, setAsset] = useState<Asset | null>(null)
   const [open, setOpen] = useState(false)
@@ -175,24 +177,28 @@ export function ImageCard({
       >
         <Trash2 className="size-5 text-muted-foreground" />
         <div className="text-[13px] font-medium">This image is in the Trash</div>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() =>
-            void api.restoreImage(item.assetId!).then(
-              (r) => {
-                if (r.unavailable.length)
-                  toast.error('Its file isn’t available', {
-                    description: 'Reconnect its drive and try again.'
-                  })
-                setReload((n) => n + 1)
-              },
-              (e: unknown) => toast.error('Couldn’t restore', { description: errorMessage(e) })
-            )
-          }
-        >
-          <RotateCcw /> Restore
-        </Button>
+        {phone ? (
+          <div className="text-2xs text-muted-foreground">Restore it on the PC.</div>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void api.restoreImage(item.assetId!).then(
+                (r) => {
+                  if (r.unavailable.length)
+                    toast.error('Its file isn’t available', {
+                      description: 'Reconnect its drive and try again.'
+                    })
+                  setReload((n) => n + 1)
+                },
+                (e: unknown) => toast.error('Couldn’t restore', { description: errorMessage(e) })
+              )
+            }
+          >
+            <RotateCcw /> Restore
+          </Button>
+        )}
       </div>
     )
 
@@ -217,7 +223,7 @@ export function ImageCard({
           className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
         />
       </button>
-      <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
         <Action label="Open full size" icon={<Maximize2 />} onClick={() => setOpen(true)} />
         {sessionId && <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />}
         <Action
@@ -273,9 +279,11 @@ export function ImageCard({
             >
               <Images /> Show in gallery
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setCollect(true)}>
-              <Library /> Add to collection…
-            </DropdownMenuItem>
+            {!phone && (
+              <DropdownMenuItem onSelect={() => setCollect(true)}>
+                <Library /> Add to collection…
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => setRenaming(true)} disabled={!asset}>
               <PencilLine /> Rename…
             </DropdownMenuItem>
@@ -284,11 +292,13 @@ export function ImageCard({
                 <MessageSquareQuote /> Copy prompt
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onSelect={() => run(api.showImageInFolder(item.assetId!))}>
-              <FolderOpen /> Show in folder
-            </DropdownMenuItem>
+            {!phone && (
+              <DropdownMenuItem onSelect={() => run(api.showImageInFolder(item.assetId!))}>
+                <FolderOpen /> Show in folder
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => run(api.saveImageCopy(item.assetId!))}>
-              <Download /> Save a copy…
+              <Download /> {phone ? 'Save to phone…' : 'Save a copy…'}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

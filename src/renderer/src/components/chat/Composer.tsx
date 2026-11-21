@@ -47,6 +47,7 @@ import { StylePicker } from './StylePicker'
 import { MaskEditor } from '../edit/MaskEditor'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
 import { useApp } from '@/lib/store'
+import { onPhone } from '@/lib/platform'
 import { cn, MOD } from '@/lib/utils'
 import { formatCost } from '@/lib/cost'
 import { ModelPicker } from '../models/ModelPicker'
@@ -909,7 +910,9 @@ export function Composer({
             >
               {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
               Send
-              <Kbd className="border-white/30 bg-transparent text-white/80">{MOD}↵</Kbd>
+              {!onPhone() && (
+                <Kbd className="border-white/30 bg-transparent text-white/80">{MOD}↵</Kbd>
+              )}
             </Button>
           )}
         </div>

@@ -47,6 +47,7 @@ export interface PhoneServiceDeps {
   image: ServerDeps['image']
   upload: ServerDeps['upload']
   layer: ServerDeps['layer']
+  copy: ServerDeps['copy']
   web: WebAssets
   /** The built phone app (out/renderer/mobile.html). */
   webAppFile: string
@@ -94,6 +95,7 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
       image: deps.image,
       upload: deps.upload,
       layer: deps.layer,
+      copy: deps.copy,
       web: deps.web,
       flags: () => ({
         readOnly: this.settings.readOnly,

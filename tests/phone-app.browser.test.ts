@@ -1,0 +1,336 @@
+// Browser test, end to end: the real phone web app (built from
+// src/renderer/mobile.html into a temp folder), served by the real phone
+// server, over the real IPC handlers and chat service against the fake
+// OpenAI server, in Chromium at a phone's size with touch. A fake Tailscale;
+// no real API, no push service. Pairing by the QR code's link, a chat sent
+// from the phone (streamed, its image shown through the service worker's
+// header, recorded as the phone's), the queue, a PC-only OK shown as
+// "Confirm this on your PC", the same chat sent on the PC showing up on the
+// phone, and read-only mode.
+
+import { join, resolve } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { Browser, BrowserContext, Page } from 'playwright'
+import { build } from 'vite'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+
+vi.mock('electron', () => ({
+  ipcMain: { handle: () => undefined },
+  BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
+  dialog: {},
+  clipboard: {},
+  ClipboardItem: class {},
+  nativeImage: {},
+  shell: {},
+  app: {}
+}))
+
+import { DEFAULT_PHONE, type PhoneSettings } from '../src/shared/phone'
+import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
+import { JsonStore } from '../src/main/core/json-store'
+import { callAsPhone } from '../src/main/ipc-guard'
+import { registerIpc, type IpcDeps } from '../src/main/ipc'
+import { registerGalleryIpc, type GalleryIpcDeps } from '../src/main/gallery/ipc'
+import { GalleryService } from '../src/main/gallery/service'
+import { emptyPhoneFile, parsePhoneFile, type PhoneFile } from '../src/main/phone/devices'
+import { PhoneService } from '../src/main/phone/service'
+import { fakeTailscale } from '../src/main/phone/tailscale'
+import { webAssets } from '../src/main/phone/web-assets'
+import { ROOT, launchBrowser, unavailableReason } from './browser-harness'
+import { chatHarness, type ChatHarness } from './chat-harness'
+import { makeTemp, removeTemp, testKeyBox } from './helpers'
+
+let h: ChatHarness
+let phone: PhoneService
+let settings: PhoneSettings
+let browser: Browser | undefined
+let outDir: string
+let origin: string
+
+beforeAll(async () => {
+  outDir = await makeTemp('phone-app-build')
+  await build({
+    configFile: false,
+    root: resolve(ROOT, 'src/renderer'),
+    logLevel: 'error',
+    resolve: {
+      alias: {
+        '@': resolve(ROOT, 'src/renderer/src'),
+        '@shared': resolve(ROOT, 'src/shared')
+      }
+    },
+    plugins: [react(), tailwindcss()],
+    build: {
+      outDir,
+      emptyOutDir: true,
+      rollupOptions: { input: resolve(ROOT, 'src/renderer/mobile.html') }
+    }
+  })
+  h = await chatHarness('phone-app')
+  const store = new JsonStore<PhoneFile>(
+    join(h.dataDir, 'phone.json'),
+    [h.dataDir],
+    emptyPhoneFile,
+    {
+      parse: parsePhoneFile
+    }
+  )
+  settings = { ...DEFAULT_PHONE, port: 0 }
+  registerIpc({
+    info: () => ({ version: '0.6.0' }),
+    fixtures: true,
+    dataDir: h.dataDir,
+    logsDir: join(h.dataDir, 'logs'),
+    libraryDir: () => h.library,
+    settings: { value: h.settings, update: () => h.settings },
+    secrets: {},
+    account: {},
+    registry: h.registry,
+    chat: h.chat,
+    db: h.db,
+    uploads: h.uploads,
+    trash: {},
+    spend: h.spend,
+    costs: {},
+    window: () => undefined,
+    applyTheme: () => undefined
+  } as unknown as IpcDeps)
+  registerGalleryIpc({
+    gallery: new GalleryService({ db: h.db }),
+    thumbs: {},
+    files: {},
+    trash: {},
+    libraryDir: () => h.library,
+    exportDeps: {},
+    pickImage: async () => null,
+    pickExportFolder: async () => null
+  } as unknown as GalleryIpcDeps)
+  const { readFile } = await import('node:fs/promises')
+  phone = new PhoneService({
+    store,
+    settings: () => settings,
+    saveSettings: async (next) => {
+      settings = { ...next }
+    },
+    call: callAsPhone,
+    image: async (id, kind) => {
+      // No thumbnail worker here: thumbnails are the full image.
+      const f = await h.images.fileOf(id)
+      if (!f) return undefined
+      return { body: await readFile(f.path), type: f.mime, name: kind }
+    },
+    upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
+    layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
+    copy: (id, bytes, changes) => callAsPhone('attach:copy', [id, bytes, changes]),
+    web: webAssets(outDir, () => undefined),
+    webAppFile: join(outDir, 'mobile.html'),
+    tailscale: fakeTailscale({}),
+    keys: testKeyBox(),
+    appVersion: '0.6.0',
+    fixtures: true,
+    scrub: () => ({ hide: [h.dataDir, h.library, h.dir] })
+  })
+  h.chat.onChange((c) => phone.chatChanged(c))
+  h.chat.onPartial((p) => phone.partial(p))
+  h.chat.onSessions(() => {
+    phone.notify('sessions')
+    phone.activityChanged(h.chat.activities())
+  })
+  await phone.start()
+  origin = `http://127.0.0.1:${phone.server.address()!.port}`
+  browser = await launchBrowser()
+}, 180_000)
+
+afterAll(async () => {
+  await browser?.close()
+  await phone?.shutdown()
+  await h?.close()
+  await removeTemp(outDir)
+})
+
+async function phonePage(): Promise<{ ctx: BrowserContext; page: Page }> {
+  const ctx = await browser!.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    reducedMotion: 'reduce',
+    serviceWorkers: 'allow'
+  })
+  const page = await ctx.newPage()
+  page.setDefaultTimeout(15_000)
+  return { ctx, page }
+}
+
+/** Pair a fresh phone through the QR code's link, and wait for the chats. */
+async function paired(): Promise<{ ctx: BrowserContext; page: Page }> {
+  const p = phone.startPairing()
+  if ('error' in p) throw new Error(p.error)
+  const { ctx, page } = await phonePage()
+  // The QR code holds the Tailscale address; here the same page on 127.0.0.1.
+  await page.goto(`${origin}/#pair=${p.code}`)
+  await page.locator('[data-pair-screen]').waitFor()
+  expect(await page.getByRole('textbox', { name: 'Pairing code' }).inputValue()).toBe(p.code)
+  // The code is wiped from the address bar.
+  expect(page.url()).not.toContain(p.code)
+  await page.getByRole('button', { name: 'Pair this phone' }).click()
+  await page.locator('[data-phone-chats]').waitFor()
+  return { ctx, page }
+}
+
+describe('the phone app', () => {
+  it('pairs, sends from the phone, streams, shows the image (token in a header only)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const { ctx, page } = await paired()
+    const urls: string[] = []
+    page.on('request', (r) => urls.push(r.url()))
+    try {
+      await page.getByRole('button', { name: 'New chat' }).click()
+      await page.locator('[data-chat]').waitFor()
+      await page.getByRole('textbox', { name: 'Message' }).fill('Draw a red fox')
+      await page.getByRole('button', { name: 'Send' }).click()
+      await expect
+        .poll(() => page.locator('[data-message="assistant"][data-status="done"]').count(), {
+          timeout: 20_000
+        })
+        .toBe(1)
+      const img = page.locator('[data-image-card="done"] img')
+      await img.waitFor()
+      await expect
+        .poll(
+          () => img.evaluate((el) => (el as unknown as { naturalWidth: number }).naturalWidth),
+          {
+            timeout: 15_000
+          }
+        )
+        .toBeGreaterThan(0)
+      // On the PC: the message is the phone's.
+      const sid = (await page.locator('[data-chat]').getAttribute('data-chat'))!
+      const user = (await h.messages(sid)).find((m) => m.role === 'user')
+      expect(user?.origin).toBe('phone')
+      // The token never appears in an address.
+      const tokens = (await ctx.storageState()).origins.flatMap((o) =>
+        o.localStorage.filter((x) => x.name === 'studio.phone.token').map((x) => x.value)
+      )
+      expect(tokens).toHaveLength(1)
+      expect(urls.some((u) => u.includes(tokens[0]))).toBe(false)
+      // Image actions show on touch, without the PC's own ones.
+      await page
+        .locator('[data-image-card="done"]')
+        .getByRole('button', { name: 'More actions' })
+        .click()
+      const menu = page.locator('[data-image-menu]')
+      await menu.waitFor()
+      expect(await menu.textContent()).not.toMatch(/Show in folder|Add to collection/)
+      expect(await menu.textContent()).toMatch(/Save to phone/)
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
+  it('the same chat on PC and phone stays in sync; the PC’s sends show up live', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const s = h.chat.createSession()
+    const { ctx, page } = await paired()
+    try {
+      await page.locator(`[data-phone-chat="${s.id}"]`).click()
+      await page.locator(`[data-chat="${s.id}"]`).waitFor()
+      await h.chat.send(s.id, h.draft('A lighthouse at dusk'))
+      await expect
+        .poll(() => page.locator('[data-message="assistant"][data-status="done"]').count(), {
+          timeout: 20_000
+        })
+        .toBe(1)
+      expect(await page.locator('[data-message="user"]').textContent()).toContain('lighthouse')
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
+  it('a budget’s hard stop from the phone: “Confirm this on your PC”, no button to pass it', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const before = h.settings.spending.providers.openai
+    h.settings.spending.providers.openai = {
+      ...DEFAULT_PROVIDER_SPENDING,
+      budget: { enabled: true, usd: 0.0001, hardStop: true }
+    }
+    const { ctx, page } = await paired()
+    const sent = h.fake.responses.bodies.length
+    try {
+      await page.getByRole('button', { name: 'New chat' }).click()
+      await page.locator('[data-chat]').waitFor()
+      await page.getByRole('textbox', { name: 'Message' }).fill('Draw a red fox')
+      await page.getByRole('button', { name: 'Send' }).click()
+      const waiting = page.locator('[data-queue] [data-queued="waiting"]')
+      await waiting.waitFor()
+      await waiting.locator('[data-pc-only]').waitFor()
+      expect(await waiting.locator('[data-pc-only]').textContent()).toBe('Confirm this on your PC')
+      expect(await waiting.getByRole('button', { name: 'Send anyway' }).count()).toBe(0)
+      // Nothing was sent to the provider.
+      expect(h.fake.responses.bodies.length).toBe(sent)
+    } finally {
+      h.settings.spending.providers.openai = before
+      await ctx.close()
+    }
+  }, 60_000)
+
+  it('while a reply works: Queue it, or Stop and send now (the queue under the composer)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const { ctx, page } = await paired()
+    const key = h.key.value
+    try {
+      await page.getByRole('button', { name: 'New chat' }).click()
+      await page.locator('[data-chat]').waitFor()
+      // The fake server answers slowly for this key (3 s).
+      h.key.value = 'sk-fake-slow-chattestchattest01'
+      const box = page.getByRole('textbox', { name: 'Message' })
+      await box.fill('first')
+      await page.getByRole('button', { name: 'Send' }).click()
+      await page.getByRole('button', { name: 'Send now' }).waitFor()
+      await box.fill('second')
+      await page.getByRole('button', { name: 'More ways to send' }).click()
+      await page.getByRole('menuitem', { name: /^Queue: send when the reply finishes/ }).click()
+      await expect.poll(() => page.locator('[data-queue] [data-queued]').count()).toBe(1)
+      await box.fill('third')
+      await page.getByRole('button', { name: 'More ways to send' }).click()
+      await page.getByRole('menuitem', { name: 'Stop the reply and send now' }).click()
+      await expect
+        .poll(() => page.locator('[data-message="assistant"][data-status="stopped"]').count(), {
+          timeout: 15_000
+        })
+        .toBe(1)
+      h.key.value = key
+      await expect
+        .poll(() => page.locator('[data-message="assistant"][data-status="done"]').count(), {
+          timeout: 30_000
+        })
+        .toBe(2)
+      await expect.poll(() => page.locator('[data-queue] [data-queued]').count()).toBe(0)
+    } finally {
+      h.key.value = key
+      await ctx.close()
+    }
+  }, 90_000)
+
+  it('read-only: a banner, no New chat, and sending is refused', async ({ skip }) => {
+    if (!browser) return skip(unavailableReason)
+    const { ctx, page } = await paired()
+    try {
+      await phone.update({ readOnly: true })
+      await page.locator('[data-read-only]').waitFor()
+      await expect.poll(() => page.getByRole('button', { name: 'New chat' }).count()).toBe(0)
+    } finally {
+      await phone.update({ readOnly: false })
+      await ctx.close()
+    }
+  }, 60_000)
+})

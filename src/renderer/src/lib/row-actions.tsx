@@ -21,6 +21,7 @@ import type { Project, Session } from '@shared/entities'
 import type { MenuAction } from '@/components/ActionMenu'
 import { api, errorMessage } from './api'
 import { openProject, openSession, reloadLists, useApp } from './store'
+import { onPhone } from './platform'
 
 const run = (p: Promise<unknown>, done?: string, description?: string): void => {
   p.then(
@@ -46,7 +47,7 @@ export function renameProject(id: string, from: string, to: string): void {
 
 /** `f2`: F2 renames it where the menu is (the sidebar). */
 export function sessionActions(s: Session, rename: () => void, f2 = true): MenuAction[] {
-  return [
+  const all: MenuAction[] = [
     {
       key: 'rename',
       label: 'Rename',
@@ -111,6 +112,8 @@ export function sessionActions(s: Session, rename: () => void, f2 = true): MenuA
         )
     }
   ]
+  // The Trash is the PC's (Phase 6: nothing is deleted from the phone).
+  return onPhone() ? all.filter((a) => a.key !== 'trash') : all
 }
 
 /** Move a chat into a project (or out of one). */

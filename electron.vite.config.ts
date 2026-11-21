@@ -43,6 +43,15 @@ export default defineConfig({
         '@shared': shared
       }
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [react(), tailwindcss()],
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve(import.meta.dirname, 'src/renderer/index.html'),
+          // The phone companion's web app (served by the main process, src/main/phone).
+          mobile: resolve(import.meta.dirname, 'src/renderer/mobile.html')
+        }
+      }
+    }
   }
 })

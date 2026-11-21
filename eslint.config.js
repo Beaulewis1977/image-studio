@@ -32,6 +32,11 @@ export default tseslint.config(
     languageOptions: { globals: { ...globals.node } }
   },
   {
+    // The phone companion's service worker (plain JS, served as is).
+    files: ['src/renderer/public/sw.js'],
+    languageOptions: { globals: { ...globals.serviceworker } }
+  },
+  {
     // CommonJS hooks electron-builder loads (scripts/check-asar.cjs).
     files: ['scripts/**/*.cjs'],
     languageOptions: { sourceType: 'commonjs', globals: { ...globals.node } },

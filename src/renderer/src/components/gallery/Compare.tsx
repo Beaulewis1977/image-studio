@@ -9,6 +9,7 @@ import { Dialog as D } from 'radix-ui'
 import type { Asset } from '@shared/entities'
 import { formatRelative } from '@shared/format'
 import { api } from '@/lib/api'
+import { assetUrl } from '@/lib/attachments'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -83,7 +84,7 @@ export function CompareDialog({ ids, onClose }: { ids: string[]; onClose: () => 
   }
   const img = (a: Asset, extra?: string) => (
     <img
-      src={`studio-asset://${a.id}`}
+      src={assetUrl(a.id)}
       alt={a.name}
       draggable={false}
       className={cn('absolute top-1/2 left-1/2 max-h-full max-w-full select-none', extra)}

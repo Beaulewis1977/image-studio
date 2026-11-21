@@ -559,6 +559,7 @@ async function main(): Promise<void> {
     image: phoneImage,
     upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
     layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
+    copy: (id, bytes, changes) => callAsPhone('attach:copy', [id, bytes, changes]),
     web: webAssets(rendererDir, appIcon),
     webAppFile: webAppFile(rendererDir),
     // Fixtures mode never runs the real Tailscale: a fake answers.

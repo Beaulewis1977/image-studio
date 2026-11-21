@@ -15,6 +15,7 @@ import {
 } from '../ui/dropdown-menu'
 import type { Message } from '@shared/chat'
 import { confirmLabel } from '@shared/gate'
+import { onlyOnPc } from '@/lib/platform'
 import { api, errorMessage } from '@/lib/api'
 import { Button } from '../ui/button'
 import { Textarea } from '../ui/input'
@@ -112,14 +113,23 @@ function Row({ m, busy }: { m: Message; busy: boolean }) {
         >
           <AlertTriangle className="size-3.5 shrink-0 text-warning" />
           <span className="flex-1">{m.confirm.message}</span>
-          {!m.confirm.blocked && (
-            <Button
-              size="xs"
-              variant="primary"
-              onClick={() => run(api.confirm(m.sessionId, m.id, null, true))}
+          {onlyOnPc(m.confirm) ? (
+            <span
+              className="shrink-0 rounded-full bg-background/70 px-2 py-0.5 font-medium text-foreground"
+              data-pc-only
             >
-              {confirmLabel(m.confirm)}
-            </Button>
+              Confirm this on your PC
+            </span>
+          ) : (
+            !m.confirm.blocked && (
+              <Button
+                size="xs"
+                variant="primary"
+                onClick={() => run(api.confirm(m.sessionId, m.id, null, true))}
+              >
+                {confirmLabel(m.confirm)}
+              </Button>
+            )
           )}
         </div>
       )}

@@ -28,6 +28,8 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Tooltip } from '../ui/tooltip'
 import { ImageCard } from './ImageCard'
+import { assetUrl } from '@/lib/attachments'
+import { onlyOnPc } from '@/lib/platform'
 import { Markdown } from './Markdown'
 
 const run = (p: Promise<unknown>): void => {
@@ -144,13 +146,17 @@ function ToolCard({
           >
             Skip
           </Button>
-          <Button
-            size="xs"
-            variant="primary"
-            onClick={() => run(api.confirm(sessionId, messageId, item.key, true))}
-          >
-            {approval ? 'Allow' : confirmLabel(item.confirm)}
-          </Button>
+          {onlyOnPc(item.confirm) ? (
+            <PcOnly approval={approval} />
+          ) : (
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => run(api.confirm(sessionId, messageId, item.key, true))}
+            >
+              {approval ? 'Allow' : confirmLabel(item.confirm)}
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -234,6 +240,17 @@ function Reply({ m }: { m: Message }) {
   )
 }
 
+function PcOnly({ approval }: { approval?: boolean }) {
+  return (
+    <span
+      className="shrink-0 rounded-full bg-background/70 px-2 py-0.5 text-2xs font-medium text-foreground"
+      data-pc-only
+    >
+      {approval ? 'Approve this on your PC' : 'Confirm this on your PC'}
+    </span>
+  )
+}
+
 function Status({ m }: { m: Message }) {
   const retry = (): void => run(api.retry(m.sessionId, m.id))
   if (m.confirm && (m.status === 'failed' || m.status === 'interrupted' || m.status === 'stopped'))
@@ -251,14 +268,18 @@ function Status({ m }: { m: Message }) {
         >
           Cancel
         </Button>
-        {!m.confirm.blocked && (
-          <Button
-            size="xs"
-            variant="primary"
-            onClick={() => run(api.confirmRetry(m.sessionId, m.id, true))}
-          >
-            {confirmLabel(m.confirm, 'Retry anyway')}
-          </Button>
+        {onlyOnPc(m.confirm) ? (
+          <PcOnly />
+        ) : (
+          !m.confirm.blocked && (
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => run(api.confirmRetry(m.sessionId, m.id, true))}
+            >
+              {confirmLabel(m.confirm, 'Retry anyway')}
+            </Button>
+          )
         )}
       </div>
     )
@@ -345,7 +366,7 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
                   title={`${a.role === 'edit' ? 'Edited' : 'Reference'}${a.maskId ? ' · with a mask' : a.markupId ? ' · with markup' : ''}${a.changes?.length ? ` · sent as a copy (${a.changes.map((c) => COPY_CHANGE_LABEL[c]).join(', ')})` : ''}`}
                 >
                   <img
-                    src={`studio-asset://${a.assetId}`}
+                    src={assetUrl(a.assetId)}
                     alt={a.role === 'edit' ? 'The image to edit' : 'A reference image'}
                     className="size-full object-cover"
                   />
