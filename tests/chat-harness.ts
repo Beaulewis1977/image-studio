@@ -46,8 +46,6 @@ export interface HarnessExtras {
   maxToolRounds?: number
   /** Settings → Phone & remote (Phase 6). */
   phonePolicy?: () => PhonePolicy
-  /** How long close() waits for stopped replies (ChatServiceDeps.closeWaitMs). */
-  closeWaitMs?: number
 }
 
 export interface ChatHarness {
@@ -262,6 +260,19 @@ export async function chatHarness(
     ...p
   })
   h.close = async () => {
+    // Replies still running when a test ends (a slow or background reply, the
+    // next queued message after "Stop and send now") are stopped and waited
+    // for first: one left running kept writing after this folder was removed,
+    // which left a studio-test-* folder behind (CI run 45061006140).
+    const busy = (): string[] =>
+      Object.entries(h.chat.activities())
+        .filter(([, a]) => a === 'busy')
+        .map(([sid]) => sid)
+    const until = Date.now() + 10_000
+    while (busy().length && Date.now() < until) {
+      for (const sid of busy()) await h.chat.stop(sid).catch(() => undefined)
+      await new Promise((r) => setTimeout(r, 50))
+    }
     await h.chat.close().catch(() => undefined)
     h.images.stop()
     await h.db.flush().catch(() => undefined)

@@ -66,12 +66,6 @@ export interface JobRecord {
   /** Paid, but some results couldn't be saved: kept open so they're fetched again (never made again). */
   unsaved?: boolean
   /**
-   * You stopped its reply. Written the moment you do, so a stop that hasn't
-   * finished when the app closes (its cancel at the provider still waiting) is
-   * never resumed at the next start: it's cancelled there and closed instead.
-   */
-  stopRequested?: boolean
-  /**
    * It completed: what it cost, and whether it was its reply's last request.
    * Written (synced) before the cost is counted and the reply saved, so the
    * next start can finish both from here, even with no provider id to ask.
@@ -219,31 +213,7 @@ export class JobJournal {
     if (!j) return
     const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
     this.jobs.set(id, u)
-    this.handleWrites.add(id)
-    try {
-      await this.write(u, true)
-    } finally {
-      this.handleWrites.delete(id)
-    }
-    for (const fn of this.handleWaiters.get(id) ?? []) fn()
-    this.handleWaiters.delete(id)
-  }
-
-  /** Jobs whose provider id is being written (in memory, not yet on disk). */
-  private handleWrites = new Set<string>()
-  private handleWaiters = new Map<string, (() => void)[]>()
-
-  /** Its provider id is on disk (the next start can find it by that id). */
-  handleOnDisk(id: string): boolean {
-    return !!this.jobs.get(id)?.handle && !this.handleWrites.has(id)
-  }
-
-  /** Resolves once its provider id is on disk (never, if it never gets one). */
-  whenHandleOnDisk(id: string): Promise<void> {
-    if (this.handleOnDisk(id)) return Promise.resolve()
-    return new Promise((r) =>
-      this.handleWaiters.set(id, [...(this.handleWaiters.get(id) ?? []), r])
-    )
+    await this.write(u, true)
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */
@@ -275,23 +245,6 @@ export class JobJournal {
     const u: JobRecord = { ...j, unsaved: true, updatedAt: this.now() }
     this.jobs.set(id, u)
     await this.write(u, true)
-  }
-
-  /** You stopped its reply (synced): the next start never resumes it (see JobRecord.stopRequested). */
-  async stopRequested(id: string): Promise<void> {
-    const j = this.jobs.get(id)
-    if (!j || j.stopRequested) return
-    const u: JobRecord = { ...j, stopRequested: true, updatedAt: this.now() }
-    this.jobs.set(id, u)
-    try {
-      await this.write(u, true)
-    } catch (err) {
-      // Not on disk: not marked in memory either, so it's written again (close).
-      const now = this.jobs.get(id)
-      if (now === u) this.jobs.set(id, j)
-      else if (now) this.jobs.set(id, { ...now, stopRequested: undefined })
-      throw err
-    }
   }
 
   /** A newer resume position (saved every few seconds, not on each event). */
