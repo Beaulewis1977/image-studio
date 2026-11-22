@@ -15,6 +15,7 @@
 // same behavior.
 
 import type { Message } from '@shared/chat'
+import { refusedFormat } from '@shared/options'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
 import type { InputTokenMemory } from '../edits/input-memory'
@@ -261,6 +262,15 @@ async function checkImageCall(
       )
     }
   }
+  // A format the provider refused (e.g. GIF): not done, never a PNG instead.
+  const refused = video ? null : refusedFormat(turn.send.image, info.image, info.label)
+  if (refused)
+    return reject(
+      'refused',
+      refused,
+      `Not done: ${refused} Tell the user; don't try again with another format yourself.`,
+      card
+    )
   const opts = video ? undefined : d.imageOptions(turn.send, info, name === EDIT_IMAGE)
   if (opts && parsed.count) opts.count = Math.min(parsed.count, info.image?.maxCount ?? 1)
   const inDims = [
@@ -361,6 +371,7 @@ function imagePlugin(
             parentId: a.inputs[0]?.assetId ?? null,
             options: a.opts,
             capTool: ctx.turn.capTool,
+            ...(ctx.turn.gifTool ? { gifTool: true } : {}),
             ...(a.lineage ? { lineage: a.lineage } : {})
           })
           if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)

@@ -66,6 +66,8 @@ export interface TurnInfo {
   imagePath: 'native' | 'tools' | 'none'
   /** The app's image tools are used only because the daily cap is on (said on the image card). */
   capTool: boolean
+  /** … or only because the images are GIFs (the built-in tool doesn't document GIF). */
+  gifTool?: boolean
 }
 
 /** One call, as a plug-in sees it. */
@@ -141,6 +143,8 @@ export interface SaveMeta {
   options?: ImageOptions
   /** Made with the app's image tool because the daily cap is on (said on the image card). */
   capTool?: boolean
+  /** Made with the app's image tool because it's a GIF (said on the image card). */
+  gifTool?: boolean
   lineage?: Lineage
   /** The tool that made it (added by the tool runner). */
   tool?: AssetTool

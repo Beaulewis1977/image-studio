@@ -100,7 +100,9 @@ const OPTION_FIELDS: Record<string, string> = {
   complexity: 'complexity',
   moderation: 'moderation',
   output_compression: 'compression',
-  input_fidelity: 'inputFidelity'
+  input_fidelity: 'inputFidelity',
+  'svg.model': 'svgModel',
+  svg: 'svgModel'
 }
 
 /**
@@ -119,6 +121,35 @@ export function refusedOption(
   for (const [field, id] of Object.entries(OPTION_FIELDS))
     if (id in sent && (msg.includes(field) || msg.includes(field.replace('_', ' ')))) return id
   return null
+}
+
+/** The GIF fields a refusal may name (as `param` or in the message). */
+const GIF_FIELDS = ['output_format', 'frame_count', 'frame_duration_ms']
+
+/**
+ * A GIF request OpenAI refused (nothing charged), or null: 'pixels' when it
+ * says the frames don't fit (fewer frames, a smaller size or fewer images
+ * would), 'gif' when it refuses GIF itself, e.g. without the GIF preview
+ * (OpenAI doesn't document that error, checked 2026-11-21, so this goes by
+ * the fields and words it names: HTTP 400 or 403).
+ */
+export function gifRefusal(
+  info: { kind: string; status?: number; param?: string; message?: string },
+  format: string | undefined
+): 'gif' | 'pixels' | null {
+  if (format !== 'gif') return null
+  const refused =
+    info.kind === 'bad_request' ||
+    info.kind === 'permission' ||
+    info.status === 400 ||
+    info.status === 403
+  if (!refused) return null
+  const param = (info.param ?? '').toLowerCase()
+  const msg = (info.message ?? '').toLowerCase()
+  const names = GIF_FIELDS.includes(param) || /\bgif\b|frame_count|frame_duration/.test(msg)
+  if (!names && param !== 'size' && param !== 'n') return null
+  if (/pixel|budget|too (large|many|big)|exceed/.test(msg)) return 'pixels'
+  return names ? 'gif' : null
 }
 
 /** Does this refusal look like "the model doesn't accept that reasoning effort"? */

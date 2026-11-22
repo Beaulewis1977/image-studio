@@ -137,6 +137,22 @@ export function canPreview(format: string, caps: ImageCaps): boolean {
  * Image options made valid for a model's capabilities. `forEdit`: the
  * request edits images (formats only for new images move to PNG).
  */
+/**
+ * The format asked for, refused by the provider for this model for now
+ * (e.g. GIF without OpenAI's GIF preview): what to tell you, or null. A send
+ * (a queued one too) that asks for it stops, uncharged, until you pick
+ * another format: coerceImageOptions would quietly make a PNG instead.
+ */
+export function refusedFormat(
+  g: Pick<ImageOptionValues, 'format'>,
+  caps: ImageCaps | undefined,
+  label = 'this model'
+): string | null {
+  const why = caps?.refusedFormats?.[g.format]
+  if (!why) return null
+  return `${optionLabel(g.format)} isn’t available on ${label} now: ${why}. Pick another format in Options and send it again. Nothing was sent or charged.`
+}
+
 export function coerceImageOptions(
   g: ImageOptionValues,
   caps: ImageCaps,

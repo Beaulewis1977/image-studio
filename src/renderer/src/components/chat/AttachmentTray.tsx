@@ -56,6 +56,7 @@ export function AttachmentTray({
   max,
   canMask,
   canMarkup,
+  layerBlock,
   actions
 }: {
   items: TrayItem[]
@@ -66,6 +67,8 @@ export function AttachmentTray({
   max: number
   canMask: boolean
   canMarkup: boolean
+  /** Why no mask or markup can go with these options (e.g. "not with GIF output"). */
+  layerBlock?: string
   actions: TrayActions
 }) {
   const [details, setDetails] = useState(false)
@@ -183,18 +186,18 @@ export function AttachmentTray({
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuItem
-                      disabled={!canMask}
+                      disabled={!canMask || !!layerBlock}
                       onSelect={() => actions.paint(it.assetId, 'mask')}
                     >
                       {it.maskId ? 'Change the mask…' : 'Paint a mask…'}
-                      {!canMask && ' (not with this model)'}
+                      {!canMask ? ' (not with this model)' : layerBlock ? ` (${layerBlock})` : ''}
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      disabled={!canMarkup}
+                      disabled={!canMarkup || !!layerBlock}
                       onSelect={() => actions.paint(it.assetId, 'markup')}
                     >
                       {it.markupId ? 'Change the markup…' : 'Mark up…'}
-                      {!canMarkup && ' (not with this model)'}
+                      {!canMarkup ? ' (not with this model)' : layerBlock ? ` (${layerBlock})` : ''}
                     </DropdownMenuItem>
                     {(it.maskId || it.markupId) && (
                       <DropdownMenuItem onSelect={() => actions.clearLayer(it.assetId)}>

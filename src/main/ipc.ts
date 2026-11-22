@@ -1,7 +1,9 @@
 // The IPC handlers behind window.studio (src/shared/api.ts). Every value from
 // the renderer is checked here before it's used.
 
-import { copyFile, stat } from 'node:fs/promises'
+import { copyFile, readFile, stat, writeFile } from 'node:fs/promises'
+import { safeSvgBytes } from './media/svg-safe'
+import { FFMPEG_LINKS } from '@shared/ffmpeg-pin'
 import { basename, extname, isAbsolute } from 'node:path'
 import { clipboard, ClipboardItem, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
 import type {
@@ -509,7 +511,12 @@ export function registerIpc(d: IpcDeps): void {
     const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
     if (r.canceled || !r.filePath) return null
     // A copy only. Windows' Save dialog asks before replacing a file you picked.
-    await copyFile(a.path, r.filePath)
+    // An SVG goes out cleaned (no scripts, handlers or outside links).
+    if (ext.toLowerCase() === 'svg') {
+      const safe = safeSvgBytes(new Uint8Array(await readFile(a.path)))
+      if (!safe) throw new Error('That SVG couldn’t be read.')
+      await writeFile(r.filePath, safe.bytes)
+    } else await copyFile(a.path, r.filePath)
     log.info('Saved a copy of an image')
     return r.filePath
   })
@@ -551,7 +558,7 @@ export function registerIpc(d: IpcDeps): void {
 
   handle('shell:openExternal', async (_e, url: unknown) => {
     const u = str(url, 'url', 2000)
-    if (!externalAllowed(u, d.registry.linkHosts()))
+    if (!externalAllowed(u, d.registry.linkHosts()) && !FFMPEG_LINKS.includes(u))
       throw new Error('Only the providers’ own pages open from here.')
     await shell.openExternal(u)
   })

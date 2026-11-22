@@ -1,8 +1,8 @@
 // Adapted from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 //
 // The left sidebar's slot: the normal sidebar and, while Settings is open,
-// the Settings menu. Both stay mounted side by side and slide, so leaving
-// Settings shows the sidebar exactly as it was. The one out of view is inert.
+// the Settings menu. Both stay mounted in the same place, so leaving Settings
+// shows the sidebar exactly as it was. The one out of view is hidden and inert.
 // Collapsible (Ctrl+B) and resizable: drag its right edge, double-click to
 // reset; the width is remembered on this PC.
 
@@ -73,21 +73,29 @@ export function SidebarSlot() {
       style={{ width: open ? width : 0 }}
       data-sidebar-slot={settings ? 'settings' : 'main'}
     >
-      <div
-        className="flex h-full transition-transform duration-200 ease-out motion-reduce:transition-none"
-        style={{ width: width * 2, transform: settings ? `translateX(-${width}px)` : undefined }}
-      >
+      {/*
+        Both in the same place; the one out of view is hidden (visibility), with
+        a short fade and slide. They used to sit side by side and slide with a
+        transform, and Chromium sometimes never drew the Settings menu (clipped
+        off to the side when the slide started): an empty panel until a scroll
+        changed it. Making it visible always draws it.
+      */}
+      <div className="relative h-full" style={{ width }}>
         <div
-          className="h-full shrink-0"
-          style={{ width }}
+          className={cn(
+            'absolute inset-0 transition-[opacity,transform,visibility] duration-200 ease-out motion-reduce:transition-none',
+            settings ? 'invisible -translate-x-3 opacity-0' : 'visible translate-x-0 opacity-100'
+          )}
           inert={settings || !open}
           data-main-sidebar
         >
           <Sidebar />
         </div>
         <div
-          className="h-full shrink-0"
-          style={{ width }}
+          className={cn(
+            'absolute inset-0 transition-[opacity,transform,visibility] duration-200 ease-out motion-reduce:transition-none',
+            settings ? 'visible translate-x-0 opacity-100' : 'invisible translate-x-3 opacity-0'
+          )}
           inert={!settings || !open}
           data-settings-sidebar
         >

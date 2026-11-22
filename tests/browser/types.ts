@@ -30,4 +30,6 @@ export interface StubOptions {
   renameDelay?: number
   /** Settings → Phone & remote: how far Tailscale is (default: installed and signed in). */
   tailscale?: 'missing' | 'signed-out' | 'ready'
+  /** Settings → Video & animation: ffmpeg set up already (default: not). */
+  ffmpeg?: 'none' | 'ready'
 }

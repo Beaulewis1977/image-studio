@@ -29,6 +29,20 @@ const nextAttach = (page: Page, names: string[]): Promise<void> =>
     ;(globalThis as unknown as { stub: { nextAttach: string[] } }).stub.nextAttach = list
   }, names)
 
+type Hold = { stub: { estimateHold: (() => void)[] | null } }
+/** Estimates wait (unanswered) until releaseEstimates. */
+const holdEstimates = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    ;(globalThis as unknown as Hold).stub.estimateHold = []
+  })
+const releaseEstimates = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const s = (globalThis as unknown as Hold).stub
+    const waiting = s.estimateHold ?? []
+    s.estimateHold = null
+    for (const r of waiting) r()
+  })
+
 describe('attachment tray', () => {
   it('shows each image’s job and location, lists what’s sent, and sends the copy without location', async ({
     skip
@@ -302,18 +316,23 @@ describe('image card actions', () => {
       await expect
         .poll(() => dialog.locator('[data-action-estimate]').textContent())
         .toMatch(/≈ \$0\.02/)
-      // A new count: Make waits until the estimate is for that count.
+      // A new count: Make waits until the estimate is for that count. The
+      // stub holds the estimate while we look, so the check doesn't race it.
       const run = dialog.locator('[data-action-run]')
+      await holdEstimates(page)
       await dialog.getByRole('combobox', { name: 'How many' }).click()
       await page.getByRole('option', { name: '10', exact: true }).click()
       expect(await run.textContent()).toContain('Make 10')
       expect(await run.isDisabled()).toBe(true)
+      await releaseEstimates(page)
       await expect.poll(() => run.isDisabled()).toBe(false)
       await dialog.getByRole('combobox', { name: 'How many' }).click()
       await page.getByRole('option', { name: '2', exact: true }).click()
       await expect.poll(() => run.isDisabled()).toBe(false)
+      await holdEstimates(page)
       await dialog.getByRole('textbox', { name: 'What to vary' }).fill('in winter')
       expect(await run.isDisabled()).toBe(true)
+      await releaseEstimates(page)
       await expect.poll(() => run.isDisabled()).toBe(false)
       await run.click()
       await expect.poll(async () => (await calls(page, 'runImageAction')).length).toBe(1)

@@ -226,8 +226,65 @@ describe('the phone app', () => {
       await menu.waitFor()
       expect(await menu.textContent()).not.toMatch(/Show in folder|Add to collection/)
       expect(await menu.textContent()).toMatch(/Save to phone/)
+      // Show in gallery: the phone's own Gallery tab, with this image open (review 4).
+      const shownId = (await h.messages(sid))
+        .flatMap((m) => m.items ?? [])
+        .find((i) => i.type === 'image')!
+      await menu.getByRole('menuitem', { name: /Show in gallery/ }).click()
+      await page
+        .locator(`[data-phone-image="${(shownId as { assetId: string }).assetId}"]`)
+        .waitFor()
+      expect(await page.locator('[data-phone-tab="gallery"]').getAttribute('aria-current')).toBe(
+        'page'
+      )
+      expect(await page.locator('[data-chat]').count()).toBe(0)
     } finally {
       await ctx.close()
+    }
+  }, 60_000)
+
+  it('the composer’s Options fit the phone’s screen (rows wrap, nothing runs off the side)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const { ctx, page } = await paired()
+    let sid: string | null = null
+    try {
+      await page.getByRole('button', { name: 'New chat' }).click()
+      await page.locator('[data-chat]').waitFor()
+      sid = await page.locator('[data-chat]').getAttribute('data-chat')
+      await page.locator('[data-composer]').getByRole('button', { name: 'Options' }).click()
+      const pop = page.locator('[data-options-popover]')
+      await pop.waitFor()
+      await page.waitForTimeout(300)
+      const r = await pop.evaluate((el) => {
+        const vw = el.ownerDocument.documentElement.clientWidth
+        const vh = el.ownerDocument.documentElement.clientHeight
+        const box = el.getBoundingClientRect()
+        // Every button and box inside stays within the popover and the screen.
+        const outside = [...el.querySelectorAll('button, [role="radio"], [role="combobox"]')]
+          .map((c) => c.getBoundingClientRect())
+          .filter((b) => b.width > 0 && (b.right > Math.min(vw, box.right) + 1 || b.left < -1))
+        return {
+          vw,
+          vh,
+          left: box.left,
+          right: box.right,
+          bottom: box.bottom,
+          outside: outside.length
+        }
+      })
+      expect(r.left).toBeGreaterThanOrEqual(0)
+      expect(r.right).toBeLessThanOrEqual(r.vw)
+      expect(r.bottom).toBeLessThanOrEqual(r.vh)
+      expect(r.outside).toBe(0)
+    } finally {
+      await ctx.close()
+      // The empty chat it made isn't left for the next tests (their "New chat").
+      if (sid) {
+        h.db.sessions.remove(sid)
+        phone.notify('sessions')
+      }
     }
   }, 60_000)
 

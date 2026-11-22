@@ -23,6 +23,9 @@ import {
 } from '../../src/shared/types'
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
+import type { FfmpegStatus } from '../../src/shared/ffmpeg'
+import { OUTPUTS, type ConvertJob, type OutputFormat } from '../../src/shared/recipe'
+import { FFMPEG_PIN } from '../../src/shared/ffmpeg-pin'
 import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
 import { lineageTree } from '../../src/main/edits/lineage'
 import { stubPhoneApi } from './stub-phone'
@@ -123,6 +126,8 @@ export interface StubState {
   failSettings: boolean
   /** What the next "Attach images" dialog picks (file names; see stubAttach). */
   nextAttach: string[]
+  /** While set, estimateImageAction waits here until the test lets it through. */
+  estimateHold: (() => void)[] | null
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
 }
@@ -230,10 +235,52 @@ const sessions: Session[] = [
   }
 ]
 
+const PIN = FFMPEG_PIN
+const PINNED: FfmpegStatus['pinned'] = {
+  version: PIN.version,
+  bytes: PIN.bytes,
+  sha256: PIN.sha256,
+  host: 'github.com',
+  redirectHost: PIN.redirectHosts[0],
+  license: PIN.license,
+  sourceUrl: PIN.sourceUrl,
+  buildUrl: PIN.buildUrl,
+  licenseUrl: PIN.licenseUrl
+}
+function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
+  return {
+    state: 'ready',
+    source,
+    path: 'C:\\Users\\alex\\AppData\\Roaming\\ImageStudio\\tools\\ffmpeg\\n9.0.2-39-g7adfbe40dc\\bin\\ffmpeg.exe',
+    version: PIN.version,
+    license: 'LGPL-3.0',
+    encoders: { gif: true, webp: true, h264: true, vp9: true, av1: true },
+    checkedAt: Date.now(),
+    pinned: PINNED
+  }
+}
+
 export function installStubApi(opts: StubOptions = {}): StubState {
+  const convertListeners = new Set<(j: ConvertJob) => void>()
+  // Conversions of the tests' animation (anim-1): its MP4 (anim-9), and any
+  // a test makes with Convert… (anim-10, anim-11…).
+  const conversions = new Map<string, { format: OutputFormat; createdAt: number }>([
+    ['anim-9', { format: 'mp4', createdAt: Date.now() - 1000 }]
+  ])
+  const ffmpeg = {
+    status:
+      opts.ffmpeg === 'ready'
+        ? ffmpegReady('download')
+        : ({ state: 'none', pinned: PINNED } as FfmpegStatus),
+    listeners: new Set<() => void>(),
+    emit(): void {
+      for (const l of this.listeners) l()
+    }
+  }
   const state: StubState = {
     calls: [],
     nextAttach: [],
+    estimateHold: null,
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
       ...(opts.renameBusy ? { renameBusy: true } : {}),
@@ -847,6 +894,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         mode: draft.mode,
         reasoningEffort: draft.reasoningEffort,
         chatModel: draft.chatModel,
+        image: draft.image,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.preset ? { preset: draft.preset } : {})
       })
@@ -938,6 +986,31 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     getAsset: async (id) => {
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
+      // Animated GIFs in the tests' chats (Phase 7).
+      if (/^anim-\d+$/.test(id))
+        return {
+          id,
+          path: `C:\\Users\\alex\\Pictures\\Image Studio\\${id}.gif`,
+          name: 'A kite looping',
+          format: 'gif',
+          mime: 'image/gif',
+          width: 1024,
+          height: 1024,
+          ...(conversions.has(id)
+            ? {
+                format: OUTPUTS[conversions.get(id)!.format].ext,
+                mime: OUTPUTS[conversions.get(id)!.format].mime,
+                ...(OUTPUTS[conversions.get(id)!.format].media === 'video'
+                  ? { media: 'video' as const }
+                  : { animated: true, frames: 9 }),
+                durationMs: 1800,
+                lineage: { kind: 'convert' as const, parentId: 'anim-1', inputIds: ['anim-1'] },
+                options: { convert: { output: { format: conversions.get(id)!.format } } }
+              }
+            : { animated: true, frames: 9, durationMs: 1800, plays: 0 }),
+          prompt: 'a kite looping',
+          createdAt: Date.now() - 1000
+        }
       // Generated images in the tests' chats: gen-1 → gen-2 (an edit).
       if (!/^gen-\d+$/.test(id)) return null
       return {
@@ -1017,6 +1090,26 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     lineage: async (id) => {
       if (state.gallery.images.some((x) => x.id === id))
         return lineageTree(state.gallery.images, id)
+      // An animation and its MP4 conversion (Phase 7).
+      if (id === 'anim-1' || conversions.has(id))
+        return {
+          root: {
+            assetId: 'anim-1',
+            name: 'A kite looping',
+            source: 'generated' as const,
+            createdAt: Date.now() - 2000,
+            children: [...conversions].map(([cid, c]) => ({
+              assetId: cid,
+              name: `A kite looping (${OUTPUTS[c.format].ext.toUpperCase()})`,
+              kind: 'convert' as const,
+              source: 'generated' as const,
+              createdAt: c.createdAt,
+              children: []
+            }))
+          },
+          path: id === 'anim-1' ? ['anim-1'] : ['anim-1', id],
+          count: 1 + conversions.size
+        }
       if (!/^gen-[12]$/.test(id)) return null
       const t = Date.now()
       return {
@@ -1040,10 +1133,14 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         count: 2
       }
     },
-    estimateImageAction: async () => ({
-      cost: { lines: [], usd: 0.02, unknown: false, estimated: true },
-      models: 'Direct'
-    }),
+    estimateImageAction: async () => {
+      const hold = state.estimateHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      return {
+        cost: { lines: [], usd: 0.02, unknown: false, estimated: true },
+        models: 'Direct'
+      }
+    },
     runImageAction: async (sid, base, action, o) => {
       log('runImageAction', sid, action, o ?? {})
       return api.send(sid, {
@@ -1054,7 +1151,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     copyImage: async (id) => log('copyImage', id),
     showImageInFolder: async (id) => log('showImageInFolder', id),
-    saveImageCopy: async () => null,
+    saveImageCopy: async (id) => {
+      log('saveImageCopy', id)
+      return null
+    },
     listTrash: async () => state.trash,
     restoreFromTrash: async (ids, only) => {
       log('restoreFromTrash', ids, ...(only ? [only] : []))
@@ -1095,6 +1195,67 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }),
     openExternal: async (url) => log('openExternal', url),
     copyText: async () => undefined,
+    ffmpegStatus: async () => ffmpeg.status,
+    ffmpegCheck: async () => ffmpeg.status,
+    ffmpegInstall: async () => {
+      log('ffmpegInstall')
+      ffmpeg.status = {
+        ...ffmpeg.status,
+        state: 'installing',
+        progress: { step: 'download', received: 0, total: PIN.bytes }
+      }
+      ffmpeg.emit()
+      await new Promise((r) => setTimeout(r, 150))
+      ffmpeg.status = ffmpegReady('download')
+      ffmpeg.emit()
+      return ffmpeg.status
+    },
+    ffmpegCancel: async () => log('ffmpegCancel'),
+    ffmpegUseOwn: async () => {
+      log('ffmpegUseOwn')
+      ffmpeg.status = {
+        ...ffmpegReady('own'),
+        path: 'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        license: 'GPL-3.0'
+      }
+      ffmpeg.emit()
+      return ffmpeg.status
+    },
+    ffmpegRemove: async () => {
+      log('ffmpegRemove')
+      ffmpeg.status = { state: 'none', pinned: ffmpeg.status.pinned }
+      ffmpeg.emit()
+      return ffmpeg.status
+    },
+    convertStart: async (recipe) => {
+      log('convertStart', recipe)
+      const job: ConvertJob = {
+        id: `cv-${state.calls.length}`,
+        state: 'running',
+        progress: 0.4,
+        label: OUTPUTS[recipe.output.format].label,
+        inputs: recipe.inputs,
+        startedAt: Date.now()
+      }
+      for (const l of convertListeners) l(job)
+      setTimeout(() => {
+        const assetId = `anim-${9 + conversions.size}`
+        if (recipe.inputs[0] === 'anim-1')
+          conversions.set(assetId, { format: recipe.output.format, createdAt: Date.now() })
+        for (const l of convertListeners) l({ ...job, state: 'done', progress: 1, assetId })
+      }, 200)
+      return job
+    },
+    convertCancel: async (id) => log('convertCancel', id),
+    convertJobs: async () => [],
+    onConvertChanged: (cb) => {
+      convertListeners.add(cb)
+      return () => convertListeners.delete(cb)
+    },
+    onFfmpegChanged: (cb) => {
+      ffmpeg.listeners.add(cb)
+      return () => ffmpeg.listeners.delete(cb)
+    },
     onModelsChanged: (cb) => {
       modelListeners.add(cb)
       return () => modelListeners.delete(cb)

@@ -51,6 +51,12 @@ describe('selection', () => {
   it('a click selects one; Ctrl adds or removes; Shift selects the range', () => {
     let s = clickSelect(none, ids, 'b', {})
     expect(sel(s)).toEqual(['b'])
+    // Clicking the only selected image again deselects it; with others selected,
+    // a plain click keeps just that one.
+    expect(sel(clickSelect(s, ids, 'b', {}))).toEqual([])
+    expect(sel(clickSelect({ selected: new Set(['b', 'c']), anchor: 'b' }, ids, 'b', {}))).toEqual([
+      'b'
+    ])
     s = clickSelect(s, ids, 'd', { ctrl: true })
     expect(sel(s)).toEqual(['b', 'd'])
     s = clickSelect(s, ids, 'd', { ctrl: true })

@@ -11,6 +11,7 @@
 // PC, no key.
 
 import { randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import { gzipSync } from 'node:zlib'
 import { WebSocketServer, type WebSocket } from 'ws'
@@ -24,6 +25,9 @@ import { phoneError, toPhone, type ScrubOptions } from './scrub'
 import type { WebAssets } from './web-assets'
 import { toRenderer } from '../outgoing'
 import { log } from '../core/logger'
+import { byteRange, videoSpan } from '../core/byte-range'
+
+export { byteRange }
 
 export type ImageKind = 'thumb-256' | 'thumb-512' | 'full' | 'download'
 
@@ -36,6 +40,11 @@ export interface ServerDeps {
     id: string,
     kind: ImageKind
   ): Promise<{ body: Buffer; type: string; name?: string } | undefined>
+  /**
+   * A video's own file (the app's, by id) and its size, or undefined (not a
+   * video): its byte ranges are streamed from the file, never read whole.
+   */
+  video?(id: string): Promise<{ path: string; size: number; type: string } | undefined>
   /** An image the phone attached (the Phase 3 checks: type, size, location). */
   upload(bytes: Uint8Array, name: string): Promise<unknown>
   /** A mask or markup layer painted on the phone (checked: PNG, transparency, same size). */
@@ -80,6 +89,10 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Permissions-Policy': 'microphone=(), geolocation=(), payment=(), usb=()'
 }
+
+/** For image and video files: no scripts, no outside loads, not framed (an SVG opened on its own). */
+export const IMAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'"
 
 function csp(host: string): string {
   return [
@@ -568,10 +581,43 @@ export class PhoneServer {
     const m = /^\/api\/image\/([A-Za-z0-9-]{1,80})\/(thumb-256|thumb-512|full|download)$/.exec(path)
     if (!m) throw new HttpError(404, 'Not found')
     const kind = m[2] as ImageKind
+    // A video: only the bytes asked for, streamed from its file.
+    if (kind === 'full') {
+      const v = await this.deps.video?.(m[1])
+      if (v) {
+        this.stillPaired(d)
+        this.sendVideo(req, res, v)
+        return
+      }
+    }
     const img = await this.deps.image(m[1], kind)
     if (!img) throw new HttpError(404, 'That image isn’t there any more.')
     this.stillPaired(d)
+    // Nothing in an image runs, even opened on its own (an SVG in a new tab):
+    // a sandbox with no scripts, in no frame.
+    const sandbox = { 'Content-Security-Policy': IMAGE_CSP }
+    // Videos (MP4, WebM conversions): byte ranges, which phone browsers
+    // (Safari) need to play them. Only one range; anything else gets it all.
+    if (kind === 'full' && img.type.startsWith('video/')) {
+      const range = byteRange(String(req.headers.range ?? ''), img.body.length)
+      if (range === 'bad') {
+        res.writeHead(416, { ...SECURITY_HEADERS, 'Content-Range': `bytes */${img.body.length}` })
+        res.end()
+        return
+      }
+      const part = range ? img.body.subarray(range.start, range.end + 1) : img.body
+      this.reply(req, res, range ? 206 : 200, part, img.type, {
+        ...sandbox,
+        'Cache-Control': 'private, max-age=3600',
+        'Accept-Ranges': 'bytes',
+        ...(range
+          ? { 'Content-Range': `bytes ${range.start}-${range.end}/${img.body.length}` }
+          : {})
+      })
+      return
+    }
     this.reply(req, res, 200, img.body, img.type, {
+      ...sandbox,
       'Cache-Control': kind === 'download' ? 'no-store' : 'private, max-age=3600',
       ...(kind === 'download'
         ? // A fixed name: an image's own name never goes into a header (the phone names the file itself).
@@ -580,6 +626,36 @@ export class PhoneServer {
           }
         : {})
     })
+  }
+
+  /** A video's one byte range (or all of it), streamed from its file as it's sent. */
+  private sendVideo(
+    req: IncomingMessage,
+    res: ServerResponse,
+    v: { path: string; size: number; type: string }
+  ): void {
+    const span = videoSpan(String(req.headers.range ?? ''), v.size)
+    if (span === 'bad') {
+      res.writeHead(416, { ...SECURITY_HEADERS, 'Content-Range': `bytes */${v.size}` })
+      res.end()
+      return
+    }
+    res.writeHead(span.status, {
+      ...SECURITY_HEADERS,
+      'Content-Type': v.type,
+      // Nothing in it runs, even opened on its own.
+      'Content-Security-Policy': IMAGE_CSP,
+      'Cache-Control': 'private, max-age=3600',
+      ...span.headers
+    })
+    if (req.method === 'HEAD' || v.size === 0) {
+      res.end()
+      return
+    }
+    const stream = createReadStream(v.path, { start: span.start, end: span.end })
+    stream.on('error', () => res.destroy())
+    res.on('close', () => stream.destroy())
+    stream.pipe(res)
   }
 
   /** One-time WebSocket tickets: ticket → the phone it was made for, until when. */

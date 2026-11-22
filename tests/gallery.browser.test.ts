@@ -69,6 +69,18 @@ describe('Gallery', () => {
         /file missing/
       )
       expect(await page.locator('#gallery-cell-img-7').textContent()).toMatch(/File missing/)
+      // Every tile with a file asks for its thumbnail (StrictMode once left them
+      // with no src at all). This browser can't load studio-asset://, so a tile
+      // that asked shows "No preview"; one that never asked stays a blank <img>.
+      await expect
+        .poll(() =>
+          page.locator('#gallery-cell-img-1').evaluate((el) => {
+            const img = el.querySelector('img')
+            if (img) return img.getAttribute('src') ?? 'no src'
+            return el.textContent?.includes('No preview') ? 'asked' : 'nothing'
+          })
+        )
+        .toBe('asked')
       await expect
         .poll(() => page.locator('[data-gallery-announce]').textContent())
         .toBe('7 images')
@@ -198,7 +210,7 @@ describe('Gallery', () => {
     try {
       await page.keyboard.press('Control+,')
       await page.getByRole('switch', { name: 'Show uploaded images in All' }).click()
-      await page.locator('[data-main-sidebar], [data-settings-sidebar]').first().waitFor()
+      await page.locator('[data-settings-sidebar]').waitFor()
       await page.keyboard.press('Alt+ArrowLeft')
       await page
         .locator('[data-main-sidebar]')
@@ -248,6 +260,13 @@ describe('Gallery: the detail panel, collections and the palette', () => {
       expect(await panel.locator('[data-detail-path]').textContent()).toMatch(
         /^C:\\Users\\alex\\Pictures\\Image Studio\\/
       )
+      // The location opens its folder (the file selected), and can be copied.
+      await panel.locator('[data-detail-path]').click()
+      await expect
+        .poll(async () => (await calls(page)).filter((c) => c.name === 'showImageInFolder'))
+        .toEqual([{ name: 'showImageInFolder', args: ['img-2'] }])
+      await panel.getByRole('button', { name: 'Copy location' }).click()
+      await expect.poll(() => page.getByText('Location copied').count()).toBeGreaterThan(0)
       // Its versions: the original and this edit.
       expect(await panel.locator('[data-detail-versions] [role="treeitem"]').count()).toBe(2)
       await page.locator('[data-gallery-grid]').focus()

@@ -21,7 +21,13 @@ import { imageOutputTokens } from './prices'
 /** Custom sizes offered as presets on models that take custom sizes. */
 export const CUSTOM_PRESETS = ['1536x864', '864x1536', '2048x2048', '2560x1440', '3840x2160']
 
-function extrasFor(c: ImageCapabilities): OptionSpec[] {
+/** A chat model that may author SVGs (the Images reference names no list). */
+export interface SvgAuthor {
+  id: string
+  label: string
+}
+
+function extrasFor(c: ImageCapabilities, authors: SvgAuthor[]): OptionSpec[] {
   const out: OptionSpec[] = []
   if (c.complexity?.length)
     out.push({
@@ -58,6 +64,49 @@ function extrasFor(c: ImageCapabilities): OptionSpec[] {
     default: 100,
     when: { format: ['jpeg', 'webp'] }
   })
+  // Animated GIF (2.6 only): frame_count and frame_duration_ms, sent only with GIF.
+  if (c.gifFrames) {
+    const { count, durationMs } = c.gifFrames
+    out.push({
+      id: 'frameCount',
+      kind: 'number',
+      label: 'Frames',
+      help: `How many frames the GIF has (${count.min}–${count.max}). Each frame is likely billed like an image: OpenAI doesn’t publish how frames are counted.`,
+      min: count.min,
+      max: count.max,
+      step: 1,
+      default: count.default,
+      when: { format: ['gif'] }
+    })
+    out.push({
+      id: 'frameDuration',
+      kind: 'number',
+      label: 'Frame length (ms)',
+      help: `How long each frame shows (${durationMs.min}–${durationMs.max} ms, rounded to ${durationMs.step} ms).`,
+      min: durationMs.min,
+      max: durationMs.max,
+      step: durationMs.step,
+      default: durationMs.default,
+      when: { format: ['gif'] }
+    })
+  }
+  // SVG output: the model that writes the SVG (svg.model, the Images
+  // reference 2026-11-21). Only for accounts with "SVG model selection";
+  // otherwise the object is left out (Default). Its tokens are billed at its
+  // own rates (svg_usage).
+  if (c.formats.includes('svg'))
+    out.push({
+      id: 'svgModel',
+      kind: 'choice',
+      label: 'SVG author',
+      help: 'The model that writes the SVG from the reference image. Default: OpenAI’s. Another needs “SVG model selection” on your OpenAI account; its tokens are billed at its own rates.',
+      choices: [
+        { value: 'default', label: 'Default' },
+        ...authors.map((a) => ({ value: a.id, label: a.label }))
+      ],
+      default: 'default',
+      when: { format: ['svg'] }
+    })
   if (c.inputFidelity?.length)
     out.push({
       id: 'inputFidelity',
@@ -71,7 +120,7 @@ function extrasFor(c: ImageCapabilities): OptionSpec[] {
   return out
 }
 
-export function imageCaps(c: ImageCapabilities): ImageCaps {
+export function imageCaps(c: ImageCapabilities, authors: SvgAuthor[] = []): ImageCaps {
   return {
     generate: true,
     edit: true,
@@ -102,7 +151,7 @@ export function imageCaps(c: ImageCapabilities): ImageCaps {
     singleImageFormats: ['svg'],
     previewFormats: c.previewFormats,
     ...(c.unconfirmedFormats?.length ? { unconfirmedFormats: c.unconfirmedFormats } : {}),
-    extras: extrasFor(c),
+    extras: extrasFor(c, authors),
     ...(c.unconfirmed?.length ? { unconfirmed: c.unconfirmed } : {})
   }
 }
@@ -135,12 +184,12 @@ export function imagePriceHint(id: string, outputUsdPerM = 30): string | undefin
   return `≈ ${usd((t * outputUsdPerM) / 1e6)} / image (medium, 1024²)`
 }
 
-function imageInfo(o: ImageModelOption): ModelInfo {
+function imageInfo(o: ImageModelOption, authors: SvgAuthor[] = []): ModelInfo {
   return {
     ref: { provider: OPENAI_ID, model: o.id },
     label: o.label,
     blurb: o.blurb,
-    image: imageCaps(o.caps),
+    image: imageCaps(o.caps, authors),
     known: o.known,
     ...(o.snapshot ? { snapshot: true } : {}),
     ...(o.shutdownDate ? { shutdownDate: o.shutdownDate } : {}),
@@ -169,9 +218,10 @@ export function catalogInfo(
   chatHint: (id: string) => string | undefined
 ): ModelInfo[] {
   const toolModels = cat.image.filter((m) => m.caps.inTool !== false).map((m) => m.id)
+  const authors = cat.chat.filter((m) => !m.snapshot).map((m) => ({ id: m.id, label: m.label }))
   return [
     ...cat.chat.map((m) => chatInfo(m, toolModels, chatHint(m.id))),
-    ...cat.image.map(imageInfo)
+    ...cat.image.map((m) => imageInfo(m, authors))
   ]
 }
 
@@ -182,6 +232,10 @@ export function knownInfo(
 ): ModelInfo[] {
   const images = IMAGE_FAMILIES.filter((f) => !isGone(f.shutdownDate))
   const toolModels = images.filter((f) => f.inTool !== false).map((f) => f.family)
+  const authors = CHAT_FAMILIES.filter((f) => !isGone(f.shutdownDate)).map((f) => ({
+    id: f.family,
+    label: f.label
+  }))
   return [
     ...CHAT_FAMILIES.filter((f) => !isGone(f.shutdownDate)).map((f) =>
       chatInfo(
@@ -201,17 +255,20 @@ export function knownInfo(
       )
     ),
     ...images.map((f) =>
-      imageInfo({
-        kind: 'image',
-        id: f.family,
-        label: f.label,
-        blurb: f.blurb,
-        known: true,
-        snapshot: false,
-        shutdownDate: f.shutdownDate,
-        recommended: !!f.recommended,
-        caps: f
-      })
+      imageInfo(
+        {
+          kind: 'image',
+          id: f.family,
+          label: f.label,
+          blurb: f.blurb,
+          known: true,
+          snapshot: false,
+          shutdownDate: f.shutdownDate,
+          recommended: !!f.recommended,
+          caps: f
+        },
+        authors
+      )
     )
   ]
 }

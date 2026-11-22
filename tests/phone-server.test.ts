@@ -45,6 +45,8 @@ let phone: PhoneService
 let settings: PhoneSettings
 let calls: string[][]
 let port: number
+/** Ids whose whole file was asked for (image()). */
+let wholeFile: string[] = []
 
 const web: WebAssets = {
   async file(path) {
@@ -174,10 +176,18 @@ async function start(spending?: Parameters<typeof chatHarness>[1]): Promise<void
     call: callAsPhone,
     image: async (id, kind) => {
       if (kind !== 'full' && kind !== 'download') return undefined
+      wholeFile.push(id)
       const f = await h.images.fileOf(id)
       if (!f) return undefined
       const { readFile } = await import('node:fs/promises')
       return { body: await readFile(f.path), type: f.mime, name: h.db.assets.get(id)?.name }
+    },
+    // As the app wires it (src/main/index.ts): a video's own file and size.
+    video: async (id) => {
+      const f = await h.images.fileOf(id)
+      if (!f || !f.mime.startsWith('video/')) return undefined
+      const { stat } = await import('node:fs/promises')
+      return { path: f.path, size: (await stat(f.path)).size, type: f.mime }
     },
     upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
     layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
@@ -421,12 +431,56 @@ describe('the server', () => {
     const full = await raw('GET', `/api/image/${id}/full`, { headers: auth })
     expect(full.status).toBe(200)
     expect(String(full.headers['content-type'])).toMatch(/^image\//)
+    // Opened on its own (an SVG in a new tab), nothing in it runs.
+    expect(String(full.headers['content-security-policy'])).toMatch(/default-src 'none'.*sandbox/)
     const dl = await raw('GET', `/api/image/${id}/download`, { headers: auth })
     expect(String(dl.headers['content-disposition'])).toMatch(/^attachment; filename="[^"\\/]+"$/)
     expect(dl.body.equals(full.body)).toBe(true)
     for (const bad of ['..%2F..%2Fsettings.json', 'C:', 'x/full/y', `${id}/raw`])
       expect((await raw('GET', `/api/image/${bad}/full`, { headers: auth })).status).not.toBe(200)
     expect((await raw('GET', `/api/image/nope-123/full`, { headers: auth })).status).toBe(404)
+  })
+
+  it('a video: only the bytes asked for, from its file (never the whole file read; review 4)', async () => {
+    const token = await pair()
+    const auth = { Authorization: `Bearer ${token}` }
+    // A 3 MB MP4 (its bytes only need to look like one here).
+    const bytes = new Uint8Array(3 * 1024 * 1024)
+    bytes.set([0, 0, 0, 0x18, ...Buffer.from('ftypisom', 'latin1')])
+    for (let i = 12; i < bytes.length; i++) bytes[i] = i % 251
+    const v = await h.images.save({
+      bytes,
+      mime: 'video/mp4',
+      sessionId: null,
+      messageId: null,
+      n: 1,
+      prompt: 'a clip',
+      durationMs: 1000
+    })
+    wholeFile = []
+    const probe = await raw('GET', `/api/image/${v.id}/full`, {
+      headers: { ...auth, Range: 'bytes=1048576-1048577' }
+    })
+    expect(probe.status).toBe(206)
+    expect(String(probe.headers['content-range'])).toBe(`bytes 1048576-1048577/${bytes.length}`)
+    expect([...probe.body]).toEqual([1048576 % 251, 1048577 % 251])
+    const tail = await raw('GET', `/api/image/${v.id}/full`, {
+      headers: { ...auth, Range: 'bytes=-4' }
+    })
+    expect(tail.body.length).toBe(4)
+    expect(
+      (
+        await raw('GET', `/api/image/${v.id}/full`, {
+          headers: { ...auth, Range: 'bytes=9999999-' }
+        })
+      ).status
+    ).toBe(416)
+    // No Range: all of it, still streamed.
+    const all = await raw('GET', `/api/image/${v.id}/full`, { headers: auth })
+    expect(all.status).toBe(200)
+    expect(all.body.equals(Buffer.from(bytes))).toBe(true)
+    expect(String(all.headers['content-security-policy'])).toMatch(/default-src 'none'.*sandbox/)
+    expect(wholeFile).toEqual([])
   })
 
   it('uploads go through the Phase 3 checks (type from the bytes, HEIC refused, location found)', async () => {

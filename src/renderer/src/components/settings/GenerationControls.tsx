@@ -245,15 +245,43 @@ export function FormatControl({
         value: f,
         label: optionLabel(f),
         disabled: !caps.formats.includes(f),
-        title: caps.unconfirmedFormats?.includes(f)
-          ? `${optionLabel(f)} on ${label}: not confirmed in the docs`
-          : !caps.formats.includes(f)
-            ? `${label} doesn’t make ${optionLabel(f)} files`
-            : caps.previewFormats?.includes(f)
-              ? `${optionLabel(f)} may need preview access on your account`
-              : undefined
+        title: caps.refusedFormats?.[f]
+          ? `${optionLabel(f)} on ${label}: ${caps.refusedFormats[f]}`
+          : caps.unconfirmedFormats?.includes(f)
+            ? `${optionLabel(f)} on ${label}: not confirmed in the docs`
+            : !caps.formats.includes(f)
+              ? `${label} doesn’t make ${optionLabel(f)} files`
+              : caps.previewFormats?.includes(f)
+                ? `${optionLabel(f)} may need preview access on your account`
+                : undefined
       }))}
     />
+  )
+}
+
+/**
+ * Under GIF options: how long one play is, and what GIF can't do (masks,
+ * markup and previews), so the disabled controls make sense.
+ */
+export function GifNote({ values, caps }: { values: ImageOptionValues; caps: ImageCaps }) {
+  if (values.format !== 'gif' || !caps.formats.includes('gif')) return null
+  const count = caps.extras.find((x) => x.id === 'frameCount')
+  const len = caps.extras.find((x) => x.id === 'frameDuration')
+  const frames = count ? Number(coerceExtra(count, values.extras.frameCount)) : null
+  const ms = len ? Number(coerceExtra(len, values.extras.frameDuration)) : null
+  const total = frames !== null && ms !== null ? (frames * Math.round(ms / 10) * 10) / 1000 : null
+  return (
+    <p className="mt-1 text-2xs leading-relaxed text-muted-foreground" data-gif-note>
+      {total !== null && (
+        <>
+          {frames} frames × {Math.round(ms! / 10) * 10} ms ={' '}
+          <span className="tabular-nums">{Number(total.toFixed(2))} s</span> per loop.{' '}
+        </>
+      )}
+      Each frame is likely billed like one image (OpenAI doesn’t publish how frames count). No
+      masks, markup or previews with GIF.
+      {caps.previewFormats?.includes('gif') && ' GIF is a preview: your account may need access.'}
+    </p>
   )
 }
 
@@ -373,7 +401,19 @@ export function ExtraControl({
           className="w-32 accent-[var(--primary)]"
           aria-label={spec.label}
         />
-        <span className="w-9 text-right tabular-nums">{String(v)}</span>
+        <input
+          type="number"
+          min={spec.min}
+          max={spec.max}
+          step={spec.step ?? 1}
+          value={Number(v)}
+          onChange={(e) => {
+            const n = Number(e.target.value)
+            if (Number.isFinite(n)) onChange(Math.min(spec.max, Math.max(spec.min, n)))
+          }}
+          aria-label={`${spec.label}, number`}
+          className="w-16 rounded-md border border-border bg-background px-1.5 py-0.5 text-right tabular-nums text-foreground"
+        />
       </label>
     )
   return (

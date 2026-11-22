@@ -42,6 +42,50 @@ describe('Settings page', () => {
     }
   })
 
+  it('the menu shows in place of the sidebar (and the sidebar comes back)', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      const menu = page.locator('[data-settings-sidebar]')
+      const main = page.locator('[data-main-sidebar]')
+      // Hidden by visibility, not slid off to the side (Chromium once never drew it).
+      expect(
+        await menu.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).visibility)
+      ).toBe('hidden')
+      await openSettings(page)
+      await expect
+        .poll(() =>
+          menu.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).visibility)
+        )
+        .toBe('visible')
+      await expect
+        .poll(() => page.getByRole('button', { name: 'Back to the app' }).isVisible())
+        .toBe(true)
+      expect(await menu.locator('[data-menu-item]').count()).toBeGreaterThan(10)
+      const box = (await menu.boundingBox())!
+      expect(box.x).toBe(0)
+      await expect
+        .poll(() =>
+          main.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).visibility)
+        )
+        .toBe('hidden')
+      expect(await main.getAttribute('inert')).not.toBeNull()
+      await page.getByRole('button', { name: 'Back to the app' }).click()
+      await expect
+        .poll(() =>
+          main.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).visibility)
+        )
+        .toBe('visible')
+      await expect
+        .poll(() =>
+          menu.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).visibility)
+        )
+        .toBe('hidden')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('search filters as you type, and clearing brings everything back', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

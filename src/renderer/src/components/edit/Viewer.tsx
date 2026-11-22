@@ -9,6 +9,9 @@ import type { Asset } from '@shared/entities'
 import type { LineageTree as Tree } from '@shared/edits'
 import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
+import { imageUrl } from '@/lib/image-url'
+import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
+import { isMoving, usePlayback } from '@/lib/playback'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent } from '../ui/dialog'
 import { LineageTree } from './LineageTree'
@@ -28,6 +31,17 @@ export function Viewer({
   // Its versions, when it has any: pick one to see it here.
   const [tree, setTree] = useState<Tree | null>(null)
   const [shown, setShown] = useState(first.id)
+  // The version picked in the tree: its own record (a related GIF or video
+  // plays with its own controls).
+  const [picked, setPicked] = useState<Asset | null>(null)
+  useEffect(() => {
+    if (shown === first.id) return
+    let live = true
+    void api.getAsset(shown).then((a) => live && setPicked(a))
+    return () => {
+      live = false
+    }
+  }, [shown, first.id])
   useEffect(() => {
     let live = true
     void api.lineage(first.id).then((t) => live && setTree(t && t.count > 1 ? t : null))
@@ -35,14 +49,23 @@ export function Viewer({
       live = false
     }
   }, [first.id])
-  const asset = { ...first, id: shown }
+  const current: Asset =
+    shown === first.id
+      ? first
+      : picked?.id === shown
+        ? picked
+        : { ...first, id: shown, animated: false, media: 'image' }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[90vh] w-[90vw] max-w-none p-0" aria-describedby={undefined}>
+      {/* A narrow screen (the phone): the versions are a short strip above the picture. */}
+      <DialogContent
+        className="flex h-[90vh] w-[96vw] max-w-none flex-col p-0 sm:w-[90vw] sm:flex-row"
+        aria-describedby={undefined}
+      >
         <D.Title className="sr-only">{first.name}</D.Title>
         {tree && (
           <aside
-            className="w-[240px] shrink-0 overflow-y-auto border-r border-border p-2"
+            className="max-h-[28%] w-full shrink-0 overflow-y-auto border-b border-border p-2 sm:max-h-none sm:w-[240px] sm:border-r sm:border-b-0"
             aria-label="Versions"
             data-viewer-versions
           >
@@ -61,7 +84,8 @@ export function Viewer({
           </aside>
         )}
         <div
-          className="checkerboard relative h-full min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
+          data-viewer-stage
+          className="checkerboard relative min-h-0 min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
           onWheel={(e) =>
             setZoom((z) => Math.min(8, Math.max(0.25, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))))
           }
@@ -81,11 +105,9 @@ export function Viewer({
             setPan({ x: 0, y: 0 })
           }}
         >
-          <img
-            src={assetUrl(asset.id)}
-            alt={first.prompt ?? first.name}
-            draggable={false}
-            className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
+          <ViewerMedia
+            key={current.id}
+            asset={current}
             style={{
               transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
             }}
@@ -125,5 +147,36 @@ export function Viewer({
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** The picture: an animation or video plays (with its own Pause / Play); a still is an image. */
+function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSProperties }) {
+  const playback = usePlayback()
+  const className = 'absolute top-1/2 left-1/2 max-h-full max-w-full select-none'
+  if (!isMoving(asset))
+    return (
+      <img
+        src={assetUrl(asset.id)}
+        alt={asset.prompt ?? asset.name}
+        draggable={false}
+        className={className}
+        style={style}
+      />
+    )
+  return (
+    <>
+      <AnimatedMedia
+        playback={playback}
+        src={assetUrl(asset.id)}
+        still={imageUrl(asset.id, 'thumb-512')}
+        video={asset.media === 'video'}
+        alt={asset.prompt ?? asset.name}
+        draggable={false}
+        className={className}
+        style={style}
+      />
+      <PlayToggle playback={playback} className="top-3 bottom-auto left-3" />
+    </>
   )
 }

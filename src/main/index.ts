@@ -3,7 +3,7 @@
 // `--fixtures --fake-providers`) and the chat runner. Window setup adapted
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   app,
@@ -30,6 +30,7 @@ import { isDevServerUrl } from './core/app-url'
 import {
   checkApiBase,
   DownloadGrants,
+  ToolDownloads,
   installFetchGuard,
   OPENAI_BASE,
   rendererRequestAllowed,
@@ -79,6 +80,10 @@ import { fakeTailscale, TailscaleClient } from './phone/tailscale'
 import { webAssets } from './phone/web-assets'
 import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
+import { registerMediaIpc } from './ipc-media'
+import { FfmpegTool } from './media/ffmpeg-tool'
+import { ConvertService } from './media/convert'
+import { forDownload } from './media/svg-safe'
 
 // Windows looks for a program in the current folder before PATH; this
 // documented opt-out turns that off for this process and any it starts.
@@ -216,7 +221,9 @@ async function main(): Promise<void> {
   }
   // Result downloads: only URLs a provider returned for your job (loopback ones only for the fakes).
   const grants = new DownloadGrants(!!layout)
-  policy = { bases: [apiBase], grants }
+  // The ffmpeg download: only while an install you agreed to runs (never in fixtures mode).
+  const toolDownloads = new ToolDownloads()
+  policy = { bases: [apiBase], grants, ...(layout ? {} : { tools: toolDownloads }) }
 
   const settings = new SettingsService(join(dataDir, 'settings.json'), [dataDir])
   await settings.load()
@@ -276,7 +283,11 @@ async function main(): Promise<void> {
     const server = await fc.startFakeco()
     fakeco = server
     providers.push(new fc.FakecoProvider({ base: server.base, key: fc.FAKECO_KEY }))
-    policy = { bases: [apiBase, checkApiBase(server.base, true)], grants }
+    policy = {
+      bases: [apiBase, checkApiBase(server.base, true)],
+      grants,
+      ...(layout ? {} : { tools: toolDownloads })
+    }
   }
   const registry = new ProviderRegistry(providers)
 
@@ -324,6 +335,28 @@ async function main(): Promise<void> {
     inputMemory,
     uploads
   })
+  // ffmpeg for conversions (Phase 7): the pinned download you agree to, or your
+  // own ffmpeg.exe. Fixtures mode uses the fake one and never downloads.
+  const ffmpeg = new FfmpegTool({
+    dataDir,
+    allowDownload: (d) => toolDownloads.allow(d),
+    ...(layout
+      ? {
+          fixtures: {
+            exe: {
+              file: process.execPath,
+              prefix: [join(appRoot, 'tools', 'fake-ffmpeg', 'ffmpeg.mjs')],
+              env: { ELECTRON_RUN_AS_NODE: '1' }
+            },
+            path: 'C:\\Users\\alex\\AppData\\Roaming\\ImageStudio\\tools\\ffmpeg\\n9.0.2-39-g7adfbe40dc\\bin\\ffmpeg.exe'
+          }
+        }
+      : {})
+  })
+  await ffmpeg.load()
+  const convert = new ConvertService({ dataDir, db, images, ffmpeg })
+  // What a crash left half-done (the app's own convert-tmp only).
+  await convert.sweep().catch(() => 0)
   const gallery = new GalleryService({ db })
   const fileOps = new FileOps({
     dataDir,
@@ -341,6 +374,7 @@ async function main(): Promise<void> {
   const thumbs = new ThumbnailService({
     dataDir,
     fileOf: (id) => images.fileOf(id),
+    posterOf: (id) => convert.posterOf(id),
     asset: (id) => db.assets.get(id),
     assets: () => db.assets.list(),
     render: thumbWorker.render,
@@ -546,8 +580,12 @@ async function main(): Promise<void> {
     // Only images the app knows, from inside its own folders (as studio-asset://).
     const f = await images.fileOf(id)
     if (!f) return undefined
-    const body = await readFile(f.path).catch(() => null)
-    return body ? { body, type: f.mime, name: db.assets.get(id)?.name } : undefined
+    const raw = await readFile(f.path).catch(() => null)
+    // An SVG goes cleaned (older ones weren't when saved): like a PC export.
+    const body = raw ? forDownload(raw, f.mime) : null
+    return body
+      ? { body: Buffer.from(body), type: f.mime, name: db.assets.get(id)?.name }
+      : undefined
   }
   const phone = new PhoneService({
     store: phoneStore,
@@ -557,6 +595,13 @@ async function main(): Promise<void> {
     },
     call: callAsPhone,
     image: phoneImage,
+    // A video's own file and size: its byte ranges are streamed, never read whole.
+    video: async (id) => {
+      const f = await images.fileOf(id)
+      if (!f || !f.mime.startsWith('video/')) return undefined
+      const st = await stat(f.path).catch(() => null)
+      return st?.isFile() ? { path: f.path, size: st.size, type: f.mime } : undefined
+    },
     upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
     layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
     copy: (id, bytes, changes) => callAsPhone('attach:copy', [id, bytes, changes]),
@@ -577,6 +622,7 @@ async function main(): Promise<void> {
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
   policy = withPush(policy ?? { bases: [apiBase], grants })
+  registerMediaIpc({ ffmpeg, convert, window: () => mainWindow, fixtures: FIXTURES })
   registerPhoneIpc({
     phone,
     window: () => mainWindow,
@@ -589,6 +635,8 @@ async function main(): Promise<void> {
     if (!w || w.isDestroyed()) return
     w.webContents.send(channel, toRenderer(value))
   }
+  ffmpeg.onChange(() => send('ffmpeg:changed', null))
+  convert.onChange((j) => send('convert:changed', j))
   gallery.onChange(() => {
     send('gallery:changed', null)
     phone.notify('gallery')

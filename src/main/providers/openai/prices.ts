@@ -183,6 +183,36 @@ export function imageOutputTokens(
   return OLD_TOKENS[quality]?.[`${width}x${height}`] ?? null
 }
 
+/**
+ * How many frames a request's images have: GIF output's frame_count (its
+ * default, 9, when not sent), else 1. OpenAI doesn't publish how GIF frames
+ * are billed, so the estimate and the bound assume each frame costs like one
+ * image of the frame's size and quality (checked against real usage).
+ */
+export function framesOf(o: ImageOptions): number {
+  if (o.format !== 'gif') return 1
+  const n = o.extras.frameCount
+  return typeof n === 'number' && Number.isFinite(n) ? Math.min(16, Math.max(2, Math.round(n))) : 9
+}
+
+/**
+ * SVG output: the author model's tokens, an app estimate (the docs give no
+ * typical count; the real usage replaces it). With "Default" the author
+ * isn't named, so its price is unknown and the gate asks first.
+ */
+export const SVG_AUTHOR_ESTIMATE = { input: 3_000, output: 8_000 }
+
+function svgAuthorLines(o: ImageOptions): UsageLine[] {
+  if (o.format !== 'svg') return []
+  const m = o.extras.svgModel
+  const model = typeof m === 'string' && m !== 'default' ? m : 'svg-author'
+  return usage(
+    'image',
+    { provider: OPENAI_ID, model },
+    { input_token: SVG_AUTHOR_ESTIMATE.input, output_token: SVG_AUTHOR_ESTIMATE.output }
+  )
+}
+
 /** A text's tokens, roughly (4 characters each): for estimates only. */
 export function roughTokens(chars: number): number {
   return Math.ceil(Math.max(0, chars) / 4)
@@ -229,11 +259,14 @@ export function estimateImage(
   if (per === null) return null
   const count = Math.max(1, o.count)
   const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
-  return usage('image', ref, {
-    image_output_token: (per + partials * 100) * count,
-    image_text_input_token: roughTokens(promptChars),
-    image_input_token: list.reduce((s, d) => s + estimateInputTokens(d), 0)
-  })
+  return [
+    ...usage('image', ref, {
+      image_output_token: (per * framesOf(o) + partials * 100) * count,
+      image_text_input_token: roughTokens(promptChars),
+      image_input_token: list.reduce((s, d) => s + estimateInputTokens(d), 0)
+    }),
+    ...svgAuthorLines(o)
+  ]
 }
 
 // ─── Upper bounds (the daily cap) ───────────────────────────────────────
@@ -315,6 +348,9 @@ export function boundImage(
   // GPT Image 1.5 (and chatgpt-image-latest) also bill text output, which has
   // no documented limit: no bound (with the daily cap on, it isn't sent).
   if (IMAGE_ROWS.some(([m, , , , , to]) => m === familyOf(model) && to !== undefined)) return null
+  // SVG output: the author model's tokens have no documented limit (with the
+  // daily cap on, it isn't sent).
+  if (o.format === 'svg') return null
   const qualities = (imageCapabilities(model)?.qualities ?? ['high']).filter((q) => q !== 'auto')
   const quality = !o.quality || o.quality === 'auto' ? (qualities.at(-1) ?? 'high') : o.quality
   const m = /^(\d+)x(\d+)$/.exec(o.size ?? '')
@@ -326,7 +362,7 @@ export function boundImage(
   const count = Math.max(1, o.count)
   const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
   return usage('image', ref, {
-    image_output_token: (per + partials * 100) * count,
+    image_output_token: (per * framesOf(o) + partials * 100) * count,
     image_text_input_token: promptBytes + ITEM_TOKENS,
     image_input_token: inputs.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
   })

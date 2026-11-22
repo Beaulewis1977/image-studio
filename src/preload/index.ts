@@ -175,6 +175,22 @@ const api: StudioApi = {
       () => cb(),
       () => true
     ),
+  ffmpegStatus: () => invoke('ffmpeg:status'),
+  ffmpegCheck: () => invoke('ffmpeg:check'),
+  ffmpegInstall: () => invoke('ffmpeg:install'),
+  ffmpegCancel: () => invoke('ffmpeg:cancel'),
+  ffmpegUseOwn: () => invoke('ffmpeg:useOwn'),
+  ffmpegRemove: () => invoke('ffmpeg:remove'),
+  onFfmpegChanged: (cb) =>
+    subscribe(
+      'ffmpeg:changed',
+      () => cb(),
+      () => true
+    ),
+  convertStart: (recipe) => invoke('convert:start', recipe),
+  convertCancel: (id) => invoke('convert:cancel', id),
+  convertJobs: () => invoke('convert:list'),
+  onConvertChanged: (cb) => subscribe('convert:changed', cb),
   onNavigate: (cb) =>
     subscribe<'back' | 'forward'>('app:navigate', cb, (d) => d === 'back' || d === 'forward')
 }

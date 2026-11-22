@@ -128,7 +128,6 @@ export const SECTIONS: SectionDef[] = [
     description:
       'Animated images: GIF output from the image models, and local conversion with ffmpeg.',
     icon: 'film',
-    later: 'Phase 7',
     keywords: ['gif', 'animation', 'ffmpeg', 'sora', 'mp4', 'webp']
   },
   {
@@ -572,8 +571,33 @@ export const SETTINGS: SettingDef[] = [
     section: 'video',
     label: 'Video generation',
     description:
-      'OpenAI shut down the Sora video API on September 24, 2026, with no replacement, so the app can’t generate video. Animated GIFs from the image models and ffmpeg conversion arrive in Phase 7.',
-    keywords: ['sora', 'video', 'gif', 'animation', 'mp4']
+      'OpenAI shut down the Sora video API on September 24, 2026, with no replacement, so the app can’t generate video with OpenAI. Video with Google Veo arrives in Phase 9.',
+    keywords: ['sora', 'video', 'veo', 'mp4']
+  },
+  {
+    id: 'video.ffmpeg',
+    section: 'video',
+    label: 'ffmpeg',
+    description:
+      'Converts animations to GIF, animated WebP, MP4 or WebM on this PC (free). A one-time download you agree to (the pinned LGPL build), or your own ffmpeg.exe.',
+    keywords: ['ffmpeg', 'convert', 'mp4', 'webm', 'webp', 'download', 'license', 'lgpl']
+  },
+  {
+    id: 'video.convert',
+    section: 'video',
+    label: 'Conversion defaults (Convert… only)',
+    description:
+      'What Convert… and Make animation… start with: format, frames per second, width, loop or repeat, WebP quality, frame length. Conversions run on this PC and are free.',
+    keys: ['animation'],
+    keywords: ['convert', 'gif', 'webp', 'mp4', 'webm', 'vp9', 'av1', 'loop', 'fps', 'frames']
+  },
+  {
+    id: 'video.gif',
+    section: 'video',
+    label: 'Animated GIF defaults',
+    description:
+      'Frames and frame length for GIFs from GPT-Image 2.6 Sunburst and Flare (it may need preview access).',
+    keywords: ['gif', 'animation', 'frames', 'frame length', 'animated']
   },
 
   // Library & files

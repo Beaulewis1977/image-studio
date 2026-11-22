@@ -30,7 +30,8 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - **result downloads:** generated images and videos are often served from a provider's storage or CDN. The app may download a result only from an HTTPS URL that the provider returned for my own job, and never sends my API key to that URL.
    - **Web Push** (phone companion, Phase 6; approved 2026-11-21): the browsers' push services, only `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `push.services.mozilla.com`. HTTPS POST only, only to the push subscription endpoints a paired phone gave, checked again before each send, no redirects followed, never an API key. The alert is encrypted for the phone and holds no prompt or image.
    - No telemetry and no other services.
-   - No runtime downloads, except an explicitly approved one-time download such as ffmpeg (see Phase 7).
+   - **The one-time ffmpeg download** (Phase 7; approved 2026-11-21): only after I agree in Settings → Video & animation (the dialog shows host, size, SHA-256 and license), a GET of the one pinned URL on `github.com` (FFmpeg-Builds' October 2026 month-end LGPL build) and of the signed address it redirects to on `release-assets.githubusercontent.com`, HTTPS, only while that install runs, never an API key. Size and SHA-256 are checked before anything is unpacked. It is never downloaded again or updated without asking.
+   - No other runtime downloads.
    - Official provider CLIs (Phase 13, only if allowed) run as separate programs with their own connections. The app never reads, copies or reuses their sign-in tokens.
 4. **Spending safety:**
    - Show the estimated cost before anything expensive (high quality, many images, animations, any video).
@@ -264,14 +265,19 @@ Make it feel like generating images in ChatGPT.
 ## Animated images & video
 
 - **No OpenAI video.** OpenAI shut down the Sora 2 models and the Videos API (`/v1/videos`) on **September 24, 2026**, with no replacement (checked 2026-11-17: developers.openai.com/api/docs/guides/video-generation and the deprecations page).
-- **Animated GIF output from the image models (Phase 7):**
-  - GPT-Image 2.5 / 2.6 (Sunburst and Flare) take `output_format: "gif"` on `/v1/images/generations` and `/v1/images/edits`, with `frame_count` (2–16) and `frame_duration_ms` (20–2000);
-  - it may need preview access on the account; no streaming, partial images or mask with GIF;
-  - check the current docs again before building (details may have changed).
+- **Animated GIF output from the image models (Phase 7, checked 2026-11-21):**
+  - only **GPT-Image 2.6 Sunburst and Flare** (not 2.5) take `output_format: "gif"` on `/v1/images/generations` and `/v1/images/edits` ("animated GIF output through the Image API"), with `frame_count` (2–16, default 9) and `frame_duration_ms` (20–2000, default 200, rounded to 10 ms);
+  - `size` is each frame's (`auto`, or multiples of 16); frames × frame size × `n` must fit an unpublished pixel budget;
+  - "requires access to the GIF preview for the selected model" (the error for no access isn't documented); no streaming, partial images, masks or custom `output_compression` with GIF;
+  - the Responses reference also lists GIF fields on the `image_generation` tool, but the guide documents GIF only through the Image API, so Chat mode makes GIFs with the app's own image tool;
+  - billing is per token; the docs don't say how frames are counted (the app estimates each frame as one image and checks it against real usage).
+- **SVG output** (GPT-Image 2.6, generations only): the author model's tokens are billed at its own rates (`svg_usage`); `svg.model` picks the author, only with "SVG model selection" on the account. SVGs are shown only where scripts can't run (`<img>`, served with a CSP sandbox) and are cleaned (allow-list) when saved or exported.
 - **Local conversion with ffmpeg (Phase 7):**
-  - turn a GIF (or a sequence of generated frames) into **GIF / animated WebP / MP4**;
-  - ffmpeg is a bundled binary or a one-time approved download, not a Node native module;
-  - options for trim, fps, size and loop.
+  - an animation (GIF, animated WebP, APNG, MP4, WebM) or 2–60 stills → **GIF / animated WebP / MP4 / WebM (VP9 or AV1)**, with trim, fps, width and loop/repeat; free, on the PC;
+  - ffmpeg: FFmpeg-Builds' **LGPL** (v3) shared build, pinned and SHA-checked, a one-time download I agree to (see hard rule 3), or my own ffmpeg.exe; it runs as a separate program, never linked;
+  - **MP4 is H.264 by Windows' own encoder (`h264_mf`)**; no x264/x265/OpenH264. Windows "N" editions need the Media Feature Pack for MP4 (WebM still works);
+  - a conversion is an allow-listed **recipe** (data) built into a fixed argument list: never a raw command line from me or the AI. No shell, `-protocol_whitelist file,pipe` on every input, inputs only the app's assets, outputs new assets through the never-overwrite path (lineage `convert`), a timeout, progress and Cancel, no network.
+- **Phase 7b (0.7.1), the ffmpeg toolkit:** more recipe operations and outputs on the same safety rules: APNG, still PNG/JPEG/WebP/AVIF; resize, crop with aspect presets, rotate, flip, letterbox; trim, speed, reverse, boomerang, loop, fps, frame interpolation, fade; brightness/contrast/saturation, grayscale, sharpen, blur; text caption and watermark from the gallery; join clips, slideshow with crossfades, side-by-side/grid; extract frames as stills, poster frame, contact sheet; "fit under N MB" and GIF quality/dithering; a quick low-res preview before the full render; SVG → PNG/JPEG/WebP at any size; animated SVG (a chat model writes CSS/SMIL animation into an SVG, from a prompt or a gallery SVG, sanitized, a new asset with lineage `animate`, text-model cost only) → GIF/WebP/MP4/WebM, rendered frame by frame in the app's hidden window and encoded with ffmpeg; one `convert_media` registry tool so the chat can request recipes. Audio waits for Phase 9.
 - **Video with Google Veo (Phase 9):** through the Gemini API with my Gemini key.
   - When Phase 9 starts, check the current Veo models, options (length, resolution, aspect ratio, audio, image-to-video), prices and retirement dates. Google retires preview models often.
   - Video is expensive. Always show the estimated cost and ask before each run, even under the budget.
@@ -305,7 +311,7 @@ Make it feel like generating images in ChatGPT.
   - **File access** (Phase 12): approved folders (add/remove), read-only or "may suggest writes" per folder, the app's output folder for written files, and the file-access log.
   - **Gallery:** default view and size.
   - **Phone & remote:** the wizard, paired devices, push, read-only mode, confirm on PC.
-  - **Video & animation:** says OpenAI video isn't available (shut down); animated-image options in Phase 7; Veo video options in Phase 9.
+  - **Video & animation:** says OpenAI video isn't available (shut down); ffmpeg (download / my own / remove), conversion defaults, GIF defaults (Phase 7); Veo video options in Phase 9.
   - **Data:** backup/export and import, Trash retention (never auto-empty unless I enable it), storage usage.
   - **Advanced:** logs, cache, about.
 - `Ctrl+,` opens Settings.
@@ -373,7 +379,9 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
    - style presets;
    - monthly credit tracking, optional Admin Costs API, budget guard (built per provider from the start, with OpenAI as the only provider for now).
 6. **Phone companion:** the Tailscale wizard, pairing, PWA, generation from the phone with the budget guard, push on completion.
-7. **Animated images:** GIF output from the image models, and local ffmpeg conversion to GIF / animated WebP / MP4 (details decided when the phase starts).
+7. **Animated images** (two PRs):
+   - **7a (0.7.0):** GIF output from GPT-Image 2.6; animations play with Pause and respect reduce motion; the Animated filter; the SVG safety check and `svg.model`; the one-time ffmpeg download (or my own); conversions to GIF / animated WebP / MP4 / WebM from an animation or stills.
+   - **7b (0.7.1):** the ffmpeg toolkit (see Animated images & video).
 8. **Polish & release 1.0:**
    - README with a table of contents and every feature (screenshots from fixtures);
    - performance pass (measure on a large library);

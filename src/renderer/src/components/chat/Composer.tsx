@@ -24,7 +24,7 @@ import {
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { withPreset, type SendOptionsPatch } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
-import { coerceEffort, coerceImageOptions } from '@shared/options'
+import { coerceEffort, coerceImageOptions, optionLabel } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import type { AttachResult } from '@shared/api'
@@ -68,6 +68,7 @@ import {
   CountControl,
   ExtrasControls,
   FormatControl,
+  GifNote,
   PartialsControl,
   QualityControl,
   SizeControl
@@ -75,7 +76,8 @@ import {
 
 function OptionRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-1">
+    // On a narrow screen (the phone) the control goes under its label.
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-1">
       <span className="text-[12.5px] text-muted-foreground">{label}</span>
       {children}
     </div>
@@ -582,6 +584,9 @@ export function Composer({
         max={imageCaps.maxInputImages}
         canMask={imageCaps.mask}
         canMarkup={!!imageCaps.markup}
+        {...(imageCaps.noMaskFormats?.includes(opts.image.format)
+          ? { layerBlock: `not with ${optionLabel(opts.image.format)} output` }
+          : {})}
         actions={trayActions}
       />
       {painting && (
@@ -810,6 +815,7 @@ export function Composer({
                 </OptionRow>
               )}
             />
+            <GifNote values={opts.image} caps={imageCaps} />
           </PopoverContent>
         </Popover>
         <div className="ml-auto flex items-center gap-2">

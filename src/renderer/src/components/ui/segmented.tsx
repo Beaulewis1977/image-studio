@@ -31,7 +31,11 @@ export function Segmented<T extends string>({
       value={value}
       aria-label={ariaLabel}
       onValueChange={(v) => v && onChange(v as T)}
-      className={cn('inline-flex rounded-lg border border-border bg-secondary p-0.5', className)}
+      className={cn(
+        // Wraps onto a second line when there isn't room (the phone).
+        'inline-flex max-w-full flex-wrap rounded-lg border border-border bg-secondary p-0.5',
+        className
+      )}
     >
       {options.map((o) => (
         <ToggleGroup.Item

@@ -51,7 +51,7 @@ import {
   type RequestOrigin
 } from '@shared/gate'
 import { approve, approvedFor, forget } from './runtime'
-import { appliedExtras, coerceEffort, coerceImageOptions } from '@shared/options'
+import { appliedExtras, coerceEffort, coerceImageOptions, refusedFormat } from '@shared/options'
 import { addCosts, costOf, familyOf, shareByProvider } from '@shared/pricing'
 import {
   ZERO_COST,
@@ -820,7 +820,14 @@ export class ChatService {
       videoInfo,
       imagePath: mode,
       // The built-in tool would have made the images, but the daily cap is on.
-      capTool: mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
+      capTool: mode === 'tools' && !forced && this.capOn() && this.nativeTool(send, chatInfo),
+      // … or they're GIFs or SVGs (the Image API; see gifOut).
+      gifTool:
+        mode === 'tools' &&
+        !forced &&
+        !this.capOn() &&
+        this.gifOut(send) &&
+        this.nativeTool(send, chatInfo)
     }
   }
 
@@ -879,7 +886,13 @@ export class ChatService {
       cost = chatLines
         ? costOf(chatLines, this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
-      if (imageInfo?.image && (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)) {
+      // No image when the format picked is refused for now (e.g. GIF): the
+      // app's tool won't make one, so it isn't counted against the cap either.
+      if (
+        imageInfo?.image &&
+        !refusedFormat(send.image, imageInfo.image, imageInfo.label) &&
+        (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
+      ) {
         includesImage = true
         cost = addCosts(
           cost,
@@ -1090,7 +1103,24 @@ export class ChatService {
     // prompt is known before each image request is sent, so its cost is
     // bounded exactly (the built-in tool's prompt, written by the chat model,
     // has no documented limit).
-    return !this.capOn() && this.nativeTool(send, chatInfo)
+    return !this.capOn() && !this.gifOut(send) && this.nativeTool(send, chatInfo)
+  }
+
+  /**
+   * The images are animated GIFs or SVGs: the chat makes them with the app's
+   * own image tool (the Image API). The image guide documents GIF only there;
+   * for SVG the app's tool sends the SVG author you picked (svg.model) and
+   * bills its svg_usage, which the built-in tool's path doesn't.
+   */
+  private gifOut(send: SendOptions): boolean {
+    const info = this.d.registry.model(send.imageModel)
+    if (!info?.image) return false
+    // A format the provider refused for now (e.g. GIF without its preview):
+    // the app's tool says so if an image is asked for; the built-in tool
+    // would quietly make (and charge) the next format, a PNG.
+    if (refusedFormat(send.image, info.image, info.label)) return true
+    const format = this.imageOptions(send, info).format
+    return format === 'gif' || format === 'svg'
   }
 
   /** The chat model can drive its provider's own image tool with this image model (cap or not). */
@@ -1971,6 +2001,9 @@ export class ChatService {
     }
     // A resumed request is handled the way it was sent (its returned tool calls
     // run, through today's cap checks); a new one by today's settings.
+    // A format the provider refused (e.g. GIF) doesn't stop the chat: a text
+    // reply goes ahead, and the images go through the app's own tool, which
+    // refuses that request with why (gifOut), never the built-in tool as a PNG.
     const turn = this.turnFor(send, !!forced, resume?.chatMode)
     const mode = turn.imagePath
     let native = mode === 'native'
@@ -2428,6 +2461,8 @@ export class ChatService {
       options?: ImageOptions
       /** Made with the app's own tool because the daily cap is on (said on the image card). */
       capTool?: boolean
+      /** Made with the app's own tool because it's a GIF (said on the image card). */
+      gifTool?: boolean
       lineage?: Lineage
       tool?: AssetTool
     }
@@ -2452,7 +2487,8 @@ export class ChatService {
         model: meta.ref,
         prompt: meta.prompt,
         ...(callId ? { callId } : {}),
-        ...(meta.capTool ? { capTool: true } : {})
+        ...(meta.capTool ? { capTool: true } : {}),
+        ...(meta.gifTool ? { gifTool: true } : {})
       })
       try {
         let bytes: Uint8Array
@@ -2530,6 +2566,10 @@ export class ChatService {
     const get = (id: string) => this.d.db.assets.get(id)
     const ri = requestInputs(attachments, get, this.loader, imageHandles(rt.log.list()))
     const lineage = lineageFor(attachments, user.action)
+    // A format the provider refused since it was queued (e.g. GIF): stop, not a PNG.
+    const refused = refusedFormat(send.image, info?.image, info?.label)
+    if (refused)
+      throw new ProviderError(appError('bad_request', 'That format isn’t available', refused), 'no')
     const opts = this.imageOptions(send, info, ri.inputs.length > 0)
     const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
     let directCost: Cost

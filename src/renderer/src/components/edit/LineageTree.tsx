@@ -6,12 +6,19 @@
 // goes to its parent), Home / End, Enter picks.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { GitBranch, Loader2, Upload } from 'lucide-react'
+import { Download, FolderOpen, GitBranch, Images, Loader2, Upload } from 'lucide-react'
+import { toast } from 'sonner'
 import type { Asset } from '@shared/entities'
 import { LINEAGE_LABEL, type LineageNode, type LineageTree as Tree } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
+import { imageUrl } from '@/lib/image-url'
 import { cn } from '@/lib/utils'
+import { revealImage } from '@/lib/gallery'
+import { onPhone } from '@/lib/platform'
+import { showInPhoneGallery } from '@/lib/phone-nav'
+import { useApp } from '@/lib/store'
+import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogHeader } from '../ui/dialog'
 
 interface Row {
@@ -56,12 +63,15 @@ export function LineageTree({
   const refs = useRef(new Map<string, HTMLLIElement>())
   const onPath = new Set(tree.path)
 
-  const first = useRef(true)
+  // The row last given the focus: only a change moves it. (Not a "first run"
+  // flag: StrictMode in npm run dev runs this twice on mount, and the second
+  // run took the focus off the gallery grid, so F2 and the keys stopped.)
+  const focused = useRef<string | null>(autoFocus ? null : focus)
   useEffect(() => {
-    const skip = first.current && !autoFocus
-    first.current = false
-    if (!skip) refs.current.get(focus)?.focus({ preventScroll: false })
-  }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (focused.current === focus) return
+    focused.current = focus
+    refs.current.get(focus)?.focus({ preventScroll: false })
+  }, [focus])
 
   const move = (id: string): void => setFocus(id)
   const onKey = (e: React.KeyboardEvent, r: Row, i: number): void => {
@@ -123,7 +133,12 @@ export function LineageTree({
                 onPath.has(n.assetId) ? 'border-primary' : 'border-border'
               )}
             >
-              <img src={assetUrl(n.assetId)} alt="" className="size-full object-cover" />
+              {/* The thumbnail: a still for every version (a video's poster frame). */}
+              <img
+                src={imageUrl(n.assetId, 'thumb-256')}
+                alt=""
+                className="size-full object-cover"
+              />
             </span>
             <span className="min-w-0">
               <span className="flex items-center gap-1 text-[12.5px] font-medium">
@@ -159,6 +174,7 @@ export function LineageDialog({
   const [selected, setSelected] = useState(assetId)
   const [asset, setAsset] = useState<Asset | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const phone = onPhone()
   useEffect(() => {
     if (!open) return
     let live = true
@@ -186,8 +202,9 @@ export function LineageDialog({
             tree ? `${tree.count} image${tree.count === 1 ? '' : 's'} in this family.` : undefined
           }
         />
-        <div className="grid grid-cols-[260px_1fr] gap-4 px-5 pt-2 pb-5">
-          <div className="max-h-[60vh] overflow-y-auto">
+        {/* A narrow screen (the phone): the tree above the picture. */}
+        <div className="grid grid-cols-1 gap-4 px-5 pt-2 pb-5 sm:grid-cols-[260px_1fr]">
+          <div className="max-h-[25vh] overflow-y-auto sm:max-h-[60vh]">
             {error ? (
               <p className="text-2xs text-destructive">{error}</p>
             ) : tree === undefined ? (
@@ -200,12 +217,73 @@ export function LineageDialog({
           </div>
           <div className="min-w-0">
             <div className="checkerboard flex max-h-[52vh] items-center justify-center overflow-hidden rounded-lg border border-border">
-              <img
-                src={assetUrl(selected)}
-                alt={asset?.prompt ?? asset?.name ?? ''}
-                className="max-h-[52vh] max-w-full object-contain"
-              />
+              {/* A video (a conversion) plays here; an <img> can't show it. */}
+              {asset?.id === selected && asset.media === 'video' ? (
+                <video
+                  key={selected}
+                  src={assetUrl(selected)}
+                  poster={imageUrl(selected, 'thumb-512')}
+                  aria-label={asset.name}
+                  controls
+                  muted
+                  loop
+                  playsInline
+                  preload="metadata"
+                  className="max-h-[52vh] max-w-full object-contain"
+                />
+              ) : (
+                <img
+                  src={assetUrl(selected)}
+                  alt={asset?.prompt ?? asset?.name ?? ''}
+                  className="max-h-[52vh] max-w-full object-contain"
+                />
+              )}
             </div>
+            {asset?.id === selected && (
+              <div className="mt-2 flex flex-wrap gap-1.5" data-lineage-actions>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void api
+                      .saveImageCopy(selected)
+                      .catch((e: unknown) =>
+                        toast.error('Didn’t work', { description: errorMessage(e) })
+                      )
+                  }
+                >
+                  <Download /> {phone ? 'Save to phone…' : 'Save a copy…'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    onOpenChange(false)
+                    // The phone shows its own Gallery tab (not the PC's gallery).
+                    if (phone) return showInPhoneGallery(selected)
+                    revealImage(selected, asset.source === 'upload' ? 'upload' : undefined)
+                    useApp.getState().set({ view: 'gallery' })
+                  }}
+                >
+                  <Images /> Show in gallery
+                </Button>
+                {!phone && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      void api
+                        .showImageInFolder(selected)
+                        .catch((e: unknown) =>
+                          toast.error('Didn’t work', { description: errorMessage(e) })
+                        )
+                    }
+                  >
+                    <FolderOpen /> Show in folder
+                  </Button>
+                )}
+              </div>
+            )}
             {asset && (
               <div className="mt-2 space-y-0.5 text-2xs text-muted-foreground" data-lineage-info>
                 <div className="font-medium text-foreground">

@@ -45,6 +45,7 @@ export interface PhoneServiceDeps {
   saveSettings(next: PhoneSettings): Promise<void>
   call: ServerDeps['call']
   image: ServerDeps['image']
+  video?: ServerDeps['video']
   upload: ServerDeps['upload']
   layer: ServerDeps['layer']
   copy: ServerDeps['copy']
@@ -93,6 +94,7 @@ export class PhoneService extends EventEmitter<{ changed: [] }> {
       registry: this.registry,
       call: deps.call,
       image: deps.image,
+      ...(deps.video ? { video: deps.video } : {}),
       upload: deps.upload,
       layer: deps.layer,
       copy: deps.copy,

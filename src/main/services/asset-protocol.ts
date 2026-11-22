@@ -6,14 +6,21 @@
 // studio-asset://<asset id>/thumb-256 (or thumb-512): the image's cached
 // thumbnail (Phase 4), made first if needed; 404 when it can't be made.
 
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
+import { Readable } from 'node:stream'
 import { protocol } from 'electron'
 import { ASSET_SCHEME } from '../core/net-guard'
+import { videoSpan } from '../core/byte-range'
 
 /** Before the app is ready: the scheme is standard and secure (so <img> can load it). */
 export function registerAssetScheme(): void {
   protocol.registerSchemesAsPrivileged([
-    { scheme: ASSET_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }
+    // stream: videos (MP4 / WebM conversions) play from it (Chromium needs it, and byte ranges).
+    {
+      scheme: ASSET_SCHEME,
+      privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+    }
   ])
 }
 
@@ -49,13 +56,42 @@ export function handleAssetProtocol(
     const f = await fileOf(id).catch(() => null)
     if (!f) return new Response('Not found', { status: 404 })
     try {
+      // Videos: one byte range when asked (the player seeks with them), only
+      // that span read from the file, as it's sent.
+      if (f.mime.startsWith('video/')) {
+        const size = (await stat(f.path)).size
+        const span = videoSpan(req.headers.get('range') ?? '', size)
+        if (span === 'bad')
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${size}` }
+          })
+        const body =
+          size === 0
+            ? null
+            : (Readable.toWeb(
+                createReadStream(f.path, { start: span.start, end: span.end })
+              ) as ReadableStream<Uint8Array>)
+        return new Response(body, {
+          status: span.status,
+          headers: {
+            'Content-Type': f.mime,
+            ...span.headers,
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'private, max-age=3600'
+          }
+        })
+      }
       const bytes = await readFile(f.path)
       return new Response(bytes, {
         status: 200,
         headers: {
           'Content-Type': f.mime,
-          // SVGs are shown as images only (no scripts run in <img>); never framed.
-          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+          // SVGs are shown as images only (no scripts run in <img>); opened on
+          // their own, the sandbox keeps any script from running.
+          'Content-Security-Policy':
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'",
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'private, max-age=3600'
         }

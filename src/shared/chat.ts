@@ -114,6 +114,12 @@ export interface ReplyImage {
   waitingForLibrary?: boolean
   /** Made with the app's own image tool because the daily cap is on (the provider's built-in tool otherwise). */
   capTool?: boolean
+  /**
+   * Made with the app's own image tool because it's a GIF (the built-in tool
+   * doesn't document GIF) or an SVG (its author and svg_usage go only through
+   * the Image API path). The name is kept for chats saved before SVG.
+   */
+  gifTool?: boolean
 }
 
 /** A tool card's icon (the window maps these; anything else gets the generic one). */
@@ -362,5 +368,34 @@ export function mergeOverrides(
     if (cur?.image?.extras || patch.image?.extras)
       out.image.extras = { ...(cur?.image?.extras ?? {}), ...(patch.image?.extras ?? {}) }
   }
+  return out
+}
+
+/** The send options that differ from the defaults (what a new chat keeps as its own). */
+export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatch {
+  const out: SendOptionsPatch = {}
+  for (const k of [
+    'mode',
+    'chatModel',
+    'imageModel',
+    'videoModel',
+    'reasoningEffort',
+    'stream'
+  ] as const)
+    if (JSON.stringify(d[k]) !== JSON.stringify(base[k])) (out as Record<string, unknown>)[k] = d[k]
+  const image: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(d.image))
+    if (
+      k !== 'extras' &&
+      JSON.stringify(v) !== JSON.stringify((base.image as unknown as Record<string, unknown>)[k])
+    )
+      image[k] = v
+  const extras = Object.fromEntries(
+    Object.entries(d.image.extras ?? {}).filter(
+      ([k, v]) => JSON.stringify(v) !== JSON.stringify(base.image.extras?.[k])
+    )
+  )
+  if (Object.keys(extras).length) image.extras = extras
+  if (Object.keys(image).length) out.image = image as SendOptionsPatch['image']
   return out
 }

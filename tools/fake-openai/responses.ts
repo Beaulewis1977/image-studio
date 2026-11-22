@@ -36,6 +36,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
+import { sampleGif } from '../../src/main/fixtures/gif'
 import { checkEdit, type EditSeen } from './edits'
 
 type Json = Record<string, unknown>
@@ -547,6 +548,54 @@ export async function handleResponses(
   return true
 }
 
+/** Why the fake refuses a GIF request (like the API would), or null. */
+function gifRefusal(
+  b: Json,
+  gif: boolean,
+  scenario: string
+): { status: number; message: string; type: string; code: string; param: string } | null {
+  const bad = (message: string, param: string, code = 'invalid_value') => ({
+    status: 400,
+    message,
+    type: 'invalid_request_error',
+    code,
+    param
+  })
+  if (!gif) {
+    if (b.frame_count !== undefined)
+      return bad('frame_count is only supported with output_format=gif.', 'frame_count')
+    if (b.frame_duration_ms !== undefined)
+      return bad('frame_duration_ms is only supported with output_format=gif.', 'frame_duration_ms')
+    return null
+  }
+  if (!/^gpt-image-2\.6/.test(String(b.model ?? '')))
+    return bad('GIF output is not supported for this model.', 'output_format')
+  if (b.stream) return bad('GIF output does not support streaming.', 'stream')
+  if (b.mask) return bad('GIF output does not support masks.', 'mask')
+  if (b.output_compression !== undefined)
+    return bad('GIF output does not support output_compression.', 'output_compression')
+  const fc = b.frame_count
+  if (fc !== undefined && (!Number.isInteger(fc) || Number(fc) < 2 || Number(fc) > 16))
+    return bad('frame_count must be between 2 and 16.', 'frame_count')
+  const fd = b.frame_duration_ms
+  if (fd !== undefined && (!Number.isInteger(fd) || Number(fd) < 20 || Number(fd) > 2000))
+    return bad('frame_duration_ms must be between 20 and 2000.', 'frame_duration_ms')
+  if (scenario === 'gif_no_access')
+    return {
+      status: 403,
+      message: 'Your organization does not have access to the GIF preview for this model.',
+      type: 'invalid_request_error',
+      code: 'model_feature_not_available',
+      param: 'output_format'
+    }
+  if (scenario === 'gif_too_big')
+    return bad(
+      'The requested GIF exceeds the total request pixel budget. Reduce frame_count, the frame size or n.',
+      'frame_count'
+    )
+  return null
+}
+
 /** Handle /v1/images/generations and /v1/images/edits; false for other paths. */
 export async function handleImages(
   st: ResponsesState,
@@ -618,16 +667,57 @@ export async function handleImages(
   const n = Math.max(1, Math.min(10, Number(b.n ?? 1) || 1))
   const prompt = String(b.prompt ?? '')
   const fmt = String(b.output_format ?? 'png')
+  // Animated GIF (the Images reference, 2026-11-21): 2.6 only, frame fields
+  // only with GIF, no streaming; the preview may not be on the account.
+  const gif = fmt === 'gif'
+  const gifProblem = gifRefusal(b, gif, scenario)
+  if (gifProblem) {
+    json(
+      res,
+      gifProblem.status,
+      apiErr(gifProblem.message, gifProblem.type, gifProblem.code, gifProblem.param)
+    )
+    return true
+  }
+  const frames = gif ? Number(b.frame_count ?? 9) : 1
   const inTokens = edit ? (seen?.imageTokens ?? 1000) : 0
+  const outTokens = 1056 * frames * n
   const usage = {
     input_tokens: 40 + inTokens,
     input_tokens_details: { text_tokens: 40, image_tokens: inTokens },
-    output_tokens: 1056 * n,
-    output_tokens_details: { image_tokens: 1056 * n, text_tokens: 0 },
-    total_tokens: 40 + 1056 * n + inTokens
+    output_tokens: outTokens,
+    output_tokens_details: { image_tokens: outTokens, text_tokens: 0 },
+    total_tokens: 40 + outTokens + inTokens
+  }
+  // SVG (the Images reference, 2026-11-21): svg.model only with "SVG model
+  // selection" (the svg_no_selection scenario refuses it); the author's
+  // tokens come as svg_usage. The fake's SVG carries a script and a handler
+  // on purpose: the app must clean them out before saving.
+  const svg = fmt === 'svg'
+  const author = (b.svg as { model?: string } | undefined)?.model
+  if (svg && author && scenario === 'svg_no_selection') {
+    json(
+      res,
+      400,
+      apiErr(
+        'SVG model selection is not enabled for this project.',
+        'invalid_request_error',
+        'invalid_value',
+        'svg.model'
+      )
+    )
+    return true
   }
   const images = Array.from({ length: n }, (_, i) =>
-    fakePng(`${prompt}#${i}`, 64, b.background === 'transparent').toString('base64')
+    (gif
+      ? sampleGif(`${prompt}#${i}`, frames, Number(b.frame_duration_ms ?? 200))
+      : svg
+        ? Buffer.from(
+            `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" onload="alert(1)"><script>alert(1)</script><rect width="64" height="64" fill="#3a7"/><text x="4" y="36">${prompt.replace(/[<&]/g, '')}</text></svg>`,
+            'utf8'
+          )
+        : fakePng(`${prompt}#${i}`, 64, b.background === 'transparent')
+    ).toString('base64')
   )
   if (b.stream) {
     sse(res)
@@ -673,7 +763,18 @@ export async function handleImages(
     created: Math.floor(Date.now() / 1000),
     output_format: fmt,
     data: images.map((b64_json) => ({ b64_json })),
-    usage
+    usage,
+    ...(svg
+      ? {
+          svg_usage: {
+            input_tokens: 2000,
+            model: author ?? 'gpt-5.5',
+            output_tokens: 5000,
+            reasoning_tokens: 1000,
+            total_tokens: 7000
+          }
+        }
+      : {})
   })
   return true
 }

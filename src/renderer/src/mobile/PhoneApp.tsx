@@ -26,8 +26,7 @@ import { PairScreen } from './PairScreen'
 import { PushSection } from './PushSection'
 import { SettingsScreen } from './SettingsScreen'
 import { phone, type Conn } from './web-api'
-
-type Tab = 'chats' | 'gallery' | 'settings'
+import { usePhoneNav, type PhoneTab } from '@/lib/phone-nav'
 
 const THEME_KEY = 'studio.phone.theme'
 
@@ -95,7 +94,8 @@ function useOpenFromPush(): void {
 
 function Main({ me, conn, reloadMe }: { me: PhoneMe; conn: Conn; reloadMe: () => void }) {
   const view = useApp((s) => s.view)
-  const [tab, setTab] = useState<Tab>('chats')
+  const tab = usePhoneNav((s) => s.tab)
+  const setTab = (t: PhoneTab): void => usePhoneNav.setState({ tab: t })
   const [theme, setThemeState] = useState<ThemePref>(readTheme)
   const resolved = useThemeEffect(theme)
   const setTheme = (t: ThemePref): void => {

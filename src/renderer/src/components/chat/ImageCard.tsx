@@ -14,6 +14,7 @@ import {
   Copy,
   Download,
   Eraser,
+  Film,
   FolderOpen,
   GitBranch,
   Highlighter,
@@ -57,6 +58,13 @@ import { revealImage } from '@/lib/gallery'
 import { useApp } from '@/lib/store'
 import { Viewer } from '../edit/Viewer'
 import { onPhone } from '@/lib/platform'
+import { showInPhoneGallery } from '@/lib/phone-nav'
+import { imageUrl } from '@/lib/image-url'
+import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
+import { ConvertDialog } from '../media/ConvertDialog'
+import { isMoving, usePlayback } from '@/lib/playback'
+import { OUTPUTS, type OutputFormat } from '@shared/recipe'
+import { Conversions } from './Conversions'
 
 function Action({
   label,
@@ -99,10 +107,50 @@ export function ImageCard({
   /** The chat it's in (its composer gets "Edit", "Use as reference"…). */
   sessionId?: string
 }) {
+  // Its conversions (Convert…) show under it, each with this same card.
+  const card = (
+    <ImageCardInner item={item} messageId={messageId} {...(sessionId ? { sessionId } : {})} />
+  )
+  if (item.status !== 'done' || !item.assetId) return card
+  return (
+    <div className="flex w-fit max-w-full flex-col gap-2" data-image-family>
+      {card}
+      <Conversions
+        assetId={item.assetId}
+        card={(id) => (
+          <ImageCard
+            item={{ type: 'image', key: `convert:${id}`, at: 0, status: 'done', assetId: id }}
+            messageId={messageId}
+            {...(sessionId ? { sessionId } : {})}
+          />
+        )}
+      />
+    </div>
+  )
+}
+
+/** A conversion's caption: what it was made into ("MP4 (H.264)"), on this PC. */
+function convertedLabel(a: Asset): string {
+  const fmt = (a.options?.convert as { output?: { format?: string } } | undefined)?.output?.format
+  const spec = fmt && fmt in OUTPUTS ? OUTPUTS[fmt as OutputFormat] : undefined
+  return `Converted to ${spec?.label ?? a.format.toUpperCase()} on this PC (free)`
+}
+
+function ImageCardInner({
+  item,
+  messageId,
+  sessionId: chatId
+}: {
+  item: ReplyImage
+  messageId: string
+  sessionId?: string
+}) {
   const catalog = useCatalog()
   const phone = onPhone()
   const partial = useChats((s) => s.partials[`${messageId}:${item.key}`])
   const [asset, setAsset] = useState<Asset | null>(null)
+  const playback = usePlayback()
+  const [converting, setConverting] = useState(false)
   const [open, setOpen] = useState(false)
   const [showRevised, setShowRevised] = useState(false)
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
@@ -112,6 +160,10 @@ export function ImageCard({
   /** The image's record isn't there (moved to the Trash from the gallery). */
   const [gone, setGone] = useState(false)
   const [reload, setReload] = useState(0)
+  // A video (a conversion) can't go to an image model: no Edit, mask, markup,
+  // variations, regenerate, background or reference for it.
+  const sessionId = asset?.media === 'video' ? undefined : chatId
+  const converted = asset?.lineage?.kind === 'convert'
   const toComposer = (role: 'edit' | 'reference', openMask?: 'mask' | 'markup'): void => {
     if (!asset || !sessionId) return
     sendToComposer(sessionId, fromAsset(asset, role), openMask ? { openMask } : undefined)
@@ -205,32 +257,50 @@ export function ImageCard({
   const prompt = item.revisedPrompt ?? item.prompt ?? asset?.prompt ?? ''
   return (
     <figure className="group relative w-fit max-w-full" data-image-card="done">
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="checkerboard block overflow-hidden rounded-xl border border-border focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
-        aria-label="Open full size"
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData(ASSET_DRAG, item.assetId!)
-          e.dataTransfer.effectAllowed = 'copy'
-        }}
-      >
-        <img
-          src={assetUrl(item.assetId)}
-          alt={prompt || 'Generated image'}
-          loading="lazy"
-          className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
-        />
-      </button>
+      {/* The picture and its Pause button (on the picture, not over the caption). */}
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="checkerboard block overflow-hidden rounded-xl border border-border focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
+          aria-label="Open full size"
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData(ASSET_DRAG, item.assetId!)
+            e.dataTransfer.effectAllowed = 'copy'
+          }}
+        >
+          {isMoving(asset) ? (
+            <AnimatedMedia
+              playback={playback}
+              src={assetUrl(item.assetId)}
+              still={imageUrl(item.assetId, 'thumb-512')}
+              video={asset?.media === 'video'}
+              alt={prompt || 'Generated image'}
+              loading="lazy"
+              className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
+            />
+          ) : (
+            <img
+              src={assetUrl(item.assetId)}
+              alt={prompt || 'Generated image'}
+              loading="lazy"
+              className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
+            />
+          )}
+        </button>
+        {isMoving(asset) && <PlayToggle playback={playback} />}
+      </div>
       <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
         <Action label="Open full size" icon={<Maximize2 />} onClick={() => setOpen(true)} />
         {sessionId && <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />}
-        <Action
-          label="Copy image"
-          icon={<Copy />}
-          onClick={() => run(api.copyImage(item.assetId!), 'Image copied')}
-        />
+        {asset?.media !== 'video' && (
+          <Action
+            label="Copy image"
+            icon={<Copy />}
+            onClick={() => run(api.copyImage(item.assetId!), 'Image copied')}
+          />
+        )}
         <DropdownMenu>
           <Tooltip content="More">
             <DropdownMenuTrigger asChild>
@@ -256,9 +326,11 @@ export function ImageCard({
                 <DropdownMenuItem onSelect={() => setAction('variation')}>
                   <Layers /> Variations…
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setAction('regenerate')}>
-                  <RefreshCw /> Regenerate…
-                </DropdownMenuItem>
+                {!converted && (
+                  <DropdownMenuItem onSelect={() => setAction('regenerate')}>
+                    <RefreshCw /> Regenerate…
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={() => setAction('background')}>
                   <Eraser /> Remove background…
                 </DropdownMenuItem>
@@ -268,11 +340,18 @@ export function ImageCard({
                 <DropdownMenuSeparator />
               </>
             )}
+            {!phone && isMoving(asset) && (
+              <DropdownMenuItem onSelect={() => setConverting(true)} data-card-convert>
+                <Film /> Convert… (on this PC, free)
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => setLineage(true)}>
               <GitBranch /> Versions (lineage)
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => {
+                // The phone shows its own Gallery tab (not the PC's gallery).
+                if (phone) return showInPhoneGallery(item.assetId!)
                 revealImage(item.assetId!, asset?.source === 'upload' ? 'upload' : undefined)
                 useApp.getState().set({ view: 'gallery' })
               }}
@@ -304,7 +383,9 @@ export function ImageCard({
         </DropdownMenu>
       </div>
       <figcaption className="mt-1 flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground">
-        <span>{modelLabel(catalog, item.model)}</span>
+        <span data-image-made>
+          {converted && asset ? convertedLabel(asset) : modelLabel(catalog, item.model)}
+        </span>
         {asset?.width && (
           <span>
             {asset.width} × {asset.height}
@@ -333,6 +414,22 @@ export function ImageCard({
             Made with the app’s image tool because the daily cap is on
           </span>
         )}
+        {item.gifTool &&
+          (asset?.format === 'svg' ? (
+            <span
+              data-gif-tool
+              title="The SVG author you picked, and what it costs, go with the Image API"
+            >
+              Made with the app’s image tool: SVGs use the Images API
+            </span>
+          ) : (
+            <span
+              data-gif-tool
+              title="OpenAI documents animated GIFs only through the Image API, not the chat’s built-in image tool"
+            >
+              Made with the app’s image tool: GIFs use the Images API
+            </span>
+          ))}
         {item.revisedPrompt && (
           <button
             type="button"
@@ -360,6 +457,9 @@ export function ImageCard({
       )}
       {/* A new viewer each time it opens: zoom and pan start fresh. */}
       {asset && open && <Viewer asset={asset} open={open} onOpenChange={setOpen} />}
+      {converting && item.assetId && (
+        <ConvertDialog ids={[item.assetId]} open onOpenChange={setConverting} />
+      )}
       {asset && action && sessionId && (
         <ImageActionDialog
           sessionId={sessionId}

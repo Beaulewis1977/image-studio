@@ -34,7 +34,7 @@ import {
 } from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
 import { CAPABILITIES_CHECKED, chatCapabilities } from './capabilities'
-import { isEffortRefusal, refusedOption, type EffortMemory } from './effort-memory'
+import { gifRefusal, isEffortRefusal, refusedOption, type EffortMemory } from './effort-memory'
 import { effortLabel, nearestEffort } from '@shared/options'
 
 export interface OpenAIProviderDeps {
@@ -97,10 +97,22 @@ export class OpenAIProvider implements Provider {
       const refused = this.d.options.refused(m.ref.model)
       if (!refused.length) return m
       const until = new Map(refused.map((r) => [r.value, r.until]))
+      const day = (id: string): string => new Date(until.get(id)!).toISOString().slice(0, 10)
+      // GIF output refused (e.g. no preview access): not offered until then.
+      const gif = until.has('gif') && m.image.formats.includes('gif')
       return {
         ...m,
         image: {
           ...m.image,
+          ...(gif
+            ? {
+                formats: m.image.formats.filter((f) => f !== 'gif'),
+                refusedFormats: {
+                  ...m.image.refusedFormats,
+                  gif: `OpenAI refused GIF output for this model (it may need preview access); tried again after ${day('gif')}`
+                }
+              }
+            : {}),
           extras: m.image.extras.map((x) =>
             until.has(x.id) && !x.unavailable
               ? {
@@ -287,9 +299,32 @@ export class OpenAIProvider implements Provider {
   private optionRefusal(
     err: unknown,
     model: string,
-    extras: Record<string, unknown> | undefined
+    extras: Record<string, unknown> | undefined,
+    format?: string
   ): never {
     if (err instanceof ProviderError && err.charged === 'no') {
+      const gif = gifRefusal(err.info, format)
+      if (gif) {
+        const name = this.models().find((x) => x.ref.model === model)?.label ?? model
+        if (gif === 'gif') this.d.options.record(model, 'gif')
+        throw new ProviderError(
+          gif === 'gif'
+            ? {
+                ...err.info,
+                title: 'GIF not available',
+                message: `OpenAI refused GIF output for ${name} (nothing was charged). Animated GIF is a preview your account may not have yet. The app won’t offer GIF for this model for a week (Settings → OpenAI account shows it). Pick another format to make a still image.`,
+                retryable: false,
+                optionRefused: { model, option: 'gif', label: 'GIF output' }
+              }
+            : {
+                ...err.info,
+                title: 'Too many pixels for one GIF',
+                message: `OpenAI says this GIF doesn’t fit ${name}’s limits (nothing was charged). Use fewer frames, a smaller size or fewer images.`,
+                retryable: false
+              },
+          'no'
+        )
+      }
       const option = refusedOption(err.info, extras)
       if (option) {
         this.d.options.record(model, option)
@@ -315,7 +350,7 @@ export class OpenAIProvider implements Provider {
       try {
         return await runImages(this.d.client(), req, ctx)
       } catch (err) {
-        return this.optionRefusal(err, req.model, req.options.extras)
+        return this.optionRefusal(err, req.model, req.options.extras, req.options.format)
       }
     }
   }

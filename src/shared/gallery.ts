@@ -22,7 +22,14 @@ export const ORIGIN_LABEL: Record<Origin, string> = {
 }
 
 /** Lineage kinds that make an image an edit (a regeneration or "from references" is a new image). */
-const EDIT_KINDS = new Set<LineageKind>(['edit', 'mask', 'markup', 'variation', 'background'])
+const EDIT_KINDS = new Set<LineageKind>([
+  'edit',
+  'mask',
+  'markup',
+  'variation',
+  'background',
+  'convert'
+])
 
 export function originOf(a: Asset): Origin {
   const s = assetSource(a)
@@ -101,6 +108,8 @@ export interface GalleryFilters {
   sizes?: string[]
   /** Images that have later versions (edits, variations…). */
   hasEdits?: boolean
+  /** Only animations: animated GIF, WebP or PNG, and videos (Phase 7). */
+  animated?: boolean
   /** Only files that are missing or on a drive that isn't connected. */
   missing?: boolean
   media?: ('image' | 'video')[]
@@ -160,6 +169,7 @@ export type Facets = Record<FacetKey, Record<string, number>> & {
   favorites: number
   hasEdits: number
   missing: number
+  animated: number
 }
 
 export interface GalleryResult {

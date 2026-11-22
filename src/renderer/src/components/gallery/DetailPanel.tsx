@@ -17,7 +17,8 @@ import {
   Search,
   Star,
   Trash2,
-  X
+  X,
+  Film
 } from 'lucide-react'
 import type { ImageDetail, ImagePatch } from '@shared/api'
 import type { LineageTree as Tree } from '@shared/edits'
@@ -35,6 +36,9 @@ import { Input } from '@/components/ui/input'
 import { renameImage, trashImages, useGallery } from '@/lib/gallery'
 import { LineageTree } from '@/components/edit/LineageTree'
 import { TagEditor, CollectionPicker } from './Labels'
+import { ConvertDialog } from '../media/ConvertDialog'
+import { isMoving } from '@/lib/playback'
+import { onPhone } from '@/lib/platform'
 
 export function DetailPanel({
   id,
@@ -62,6 +66,7 @@ export function DetailPanel({
     document.querySelector<HTMLElement>('[data-gallery-grid]')?.focus()
   }
   const [tree, setTree] = useState<Tree | null>(null)
+  const [converting, setConverting] = useState(false)
 
   useEffect(() => {
     let live = true
@@ -197,6 +202,18 @@ export function DetailPanel({
           >
             <Maximize2 /> Full size
           </Button>
+          {isMoving(a) && !onPhone() && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={d.file !== 'ok'}
+              onClick={() => setConverting(true)}
+              data-detail-convert
+            >
+              <Film /> Convert…
+            </Button>
+          )}
+          {converting && <ConvertDialog ids={[a.id]} open onOpenChange={setConverting} />}
           <Button size="sm" variant="outline" onClick={() => void startChatWith(a.id)}>
             <MessageSquarePlus /> Use in a new chat
           </Button>
@@ -320,12 +337,42 @@ export function DetailPanel({
           )}
           {a.pending && <Fact label="Saved">Waiting for the library folder</Fact>}
           <Fact label="Location">
-            <span
-              className="font-mono text-[11px] break-all text-muted-foreground"
-              data-detail-path
-            >
-              {a.path}
-            </span>
+            {/* On the PC the path opens its folder in Explorer, with the file selected. */}
+            {onPhone() || d.file !== 'ok' ? (
+              <span
+                className="font-mono text-[11px] break-all text-muted-foreground"
+                data-detail-path
+              >
+                {a.path}
+              </span>
+            ) : (
+              <span className="flex items-start gap-1">
+                <button
+                  type="button"
+                  title="Show in folder"
+                  onClick={() =>
+                    void api
+                      .showImageInFolder(a.id)
+                      .catch((e: unknown) =>
+                        toast.error('Couldn’t open the folder', { description: errorMessage(e) })
+                      )
+                  }
+                  className="min-w-0 text-left font-mono text-[11px] break-all text-primary underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                  data-detail-path
+                >
+                  {a.path}
+                </button>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Copy location"
+                  className="-mt-0.5 shrink-0"
+                  onClick={() => copy(a.path, 'Location')}
+                >
+                  <Copy />
+                </Button>
+              </span>
+            )}
           </Fact>
         </dl>
 

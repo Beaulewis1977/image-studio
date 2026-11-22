@@ -62,6 +62,8 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { FfmpegRow } from '@/components/settings/FfmpegSettings'
+import { ConvertControls } from '@/components/media/ConvertControls'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
 import { PresetList } from '@/components/PresetList'
@@ -77,7 +79,9 @@ import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings
 import {
   BackgroundControl,
   CountControl,
+  ExtraControl,
   ExtrasControls,
+  GifNote,
   FormatControl,
   PartialsControl,
   QualityControl,
@@ -920,12 +924,112 @@ export function SettingsView() {
               <Row
                 stack
                 label="Video generation"
-                hint="OpenAI shut down the Sora 2 models and the Videos API on September 24, 2026, with no replacement, so the app can’t generate video."
+                hint="OpenAI shut down the Sora 2 models and the Videos API on September 24, 2026, with no replacement, so the app can’t generate video with OpenAI."
               >
                 <LaterNote>
-                  Phase 7: animated GIFs from the image models, and converting frames to GIF,
-                  animated WebP or MP4 locally with ffmpeg.
+                  Video with Google Veo arrives with the Gemini provider (Phase 9).
                 </LaterNote>
+              </Row>
+            </SettingItem>
+            <FfmpegRow />
+            <SettingItem id="video.convert">
+              <Row
+                stack
+                label="Conversion defaults (Convert… only)"
+                hint="What Convert… and Make animation… start with: converting images you already have, on this PC with ffmpeg, free. This isn’t the format new images are made in (that’s the composer’s Options, or Generation defaults)."
+              >
+                <div className="space-y-1" data-convert-defaults>
+                  <ConvertControls
+                    value={settings.animation}
+                    onChange={(p) => void save({ animation: { ...settings.animation, ...p } })}
+                    frames
+                    row={(label, control, hint) => (
+                      <div key={label} className="flex items-center justify-between gap-4 py-0.5">
+                        <div className="min-w-0">
+                          <div className="text-[13px]">{label}</div>
+                          {hint && <div className="text-2xs text-muted-foreground">{hint}</div>}
+                        </div>
+                        {control}
+                      </div>
+                    )}
+                  />
+                </div>
+              </Row>
+            </SettingItem>
+            <SettingItem id="video.gif">
+              <Row
+                stack
+                label="Animated GIF defaults"
+                hint="GPT-Image 2.6 Sunburst and Flare make animated GIFs (Images API; it may need preview access on your OpenAI account). Pick GIF as the file format in the composer or under Generation defaults."
+              >
+                {imageCaps.extras.some((x) => x.id === 'frameCount') ? (
+                  <div className="space-y-2" data-gif-defaults>
+                    {imageCaps.extras
+                      .filter((x) => x.id === 'frameCount' || x.id === 'frameDuration')
+                      .map((spec) => (
+                        <div
+                          key={spec.id}
+                          className="flex items-center justify-between gap-4"
+                          data-extra={spec.id}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13px]">{spec.label}</div>
+                            {spec.help && (
+                              <div className="text-2xs text-muted-foreground">{spec.help}</div>
+                            )}
+                          </div>
+                          {spec.unavailable ? (
+                            <span className="text-2xs text-muted-foreground">
+                              Unavailable: {spec.unavailable}
+                            </span>
+                          ) : (
+                            <ExtraControl
+                              spec={spec}
+                              value={gen.extras[spec.id]}
+                              onChange={(v) =>
+                                updateGen({ extras: { ...gen.extras, [spec.id]: v } })
+                              }
+                            />
+                          )}
+                        </div>
+                      ))}
+                    <GifNote values={{ ...gen, format: 'gif' }} caps={imageCaps} />
+                    <div
+                      className="flex items-center justify-between gap-3 rounded-md bg-secondary px-2.5 py-1.5 text-2xs"
+                      data-gif-default-format
+                    >
+                      {gen.format === 'gif' ? (
+                        <span>New images are made as GIFs by default.</span>
+                      ) : (
+                        <>
+                          <span>
+                            New images are made as {optionLabel(gen.format)} by default: these apply
+                            only when Format is GIF (in the composer’s Options, or here).
+                          </span>
+                          {imageCaps.formats.includes('gif') && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => updateGen({ format: 'gif' })}
+                            >
+                              Make GIF the default
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {imageCaps.refusedFormats?.gif && (
+                      <p className="text-2xs text-warning" data-gif-refused>
+                        {imageCaps.refusedFormats.gif}.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-2xs text-muted-foreground" data-gif-defaults-none>
+                    {imageLabel} doesn’t make animated GIFs. Choose GPT-Image 2.6 Sunburst or Flare
+                    as the default image model to set GIF defaults here.
+                  </p>
+                )}
               </Row>
             </SettingItem>
           </SettingsSection>
@@ -1011,6 +1115,12 @@ export function SettingsView() {
                   )}
                 </div>
               </Row>
+              <p className="mt-2 text-2xs leading-relaxed text-muted-foreground" data-about-ffmpeg>
+                Conversions use FFmpeg, a separate program under the GNU LGPL v3 that the app
+                doesn’t include: it’s downloaded only if you choose “Get ffmpeg…” (or you use your
+                own). Image Studio and its author don’t own FFmpeg. See THIRD_PARTY_NOTICES next to
+                the app.
+              </p>
             </SettingItem>
           </SettingsSection>
           <SeeAlsoFooter />

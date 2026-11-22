@@ -2,6 +2,7 @@
 // the renderer asks for. A change is merged over the current settings and the
 // whole result must be valid, or nothing is saved.
 
+import { LIMITS } from './recipe'
 import { z } from 'zod'
 import { DEFAULT_SETTINGS, SETTINGS_VERSION, type AppSettings } from './types'
 import { EXPORT_FIELDS, GALLERY_SIZE, type ExportField } from './gallery'
@@ -157,6 +158,17 @@ export const phoneSchema = z.object({
   push: z.boolean()
 })
 
+export const animationSchema = z.object({
+  format: z.enum(['gif', 'webp', 'mp4', 'webm-vp9', 'webm-av1']),
+  fps: z.number().int().min(0).max(LIMITS.fps.max),
+  width: z.number().int().min(0).max(LIMITS.width.max),
+  plays: z.number().int().min(LIMITS.plays.min).max(LIMITS.plays.max),
+  repeat: z.number().int().min(LIMITS.repeat.min).max(LIMITS.repeat.max),
+  webpQuality: z.number().int().min(0).max(100),
+  webpLossless: z.boolean(),
+  frameMs: z.number().int().min(LIMITS.frameMs.min).max(LIMITS.frameMs.max)
+})
+
 export const settingsSchema = z.object({
   schemaVersion: z.literal(SETTINGS_VERSION),
   theme: z.enum(['light', 'dark', 'system']),
@@ -172,6 +184,7 @@ export const settingsSchema = z.object({
   gallery: gallerySchema,
   data: z.object({ trashRetentionDays: z.number().int().min(0).max(3650) }),
   phone: phoneSchema,
+  animation: animationSchema,
   onboarded: z.boolean(),
   window: z
     .object({
@@ -232,6 +245,8 @@ export function migrateSettings(raw: unknown): { value: unknown; from: number | 
   // defaults (loadSettings fills them in); nothing that's there changes.
   // 3 -> 4 (Phase 6): the phone companion's settings, new with defaults
   // (off, Confirm on PC on); nothing that's there changes.
+  // 4 -> 5 (Phase 7): conversion defaults, new with defaults; nothing that's
+  // there changes (GIF frames are the image model's own options).
   return { value: out, from: version }
 }
 

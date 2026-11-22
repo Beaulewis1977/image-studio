@@ -28,6 +28,8 @@ import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
 import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../core/file-moves'
+import { animFields } from '../media/anim-info'
+import { isSvgMime, safeSvgBytes } from '../media/svg-safe'
 
 export const PENDING_DIR = 'pending'
 
@@ -80,16 +82,22 @@ export function imageSize(b: Uint8Array): { width: number; height: number } | un
 export interface NewImage {
   bytes: Uint8Array
   mime: string
-  sessionId: string
-  messageId: string
-  sessionTitle: string
+  /** The chat it came from (a conversion keeps its source's; may be none). */
+  sessionId: string | null
+  messageId: string | null
+  sessionTitle?: string
   projectName?: string
   /** The image's number in its message (1-based). */
   n: number
   prompt?: string
   revisedPrompt?: string
-  imageRef: ModelRef
+  /** The model that made it (absent: made on this PC, e.g. a conversion). */
+  imageRef?: ModelRef
   chatRef?: ModelRef
+  /** Its name (default: from the prompt). */
+  name?: string
+  /** Videos (conversions): one play, in ms. */
+  durationMs?: number
   options?: Record<string, unknown>
   cost?: Cost
   parentId?: string | null
@@ -126,6 +134,15 @@ export class ImageStore {
 
   /** Save an image now (steps 1–2), then move it into the library (step 3; never fails the save). */
   async save(img: NewImage): Promise<Asset> {
+    // An SVG is kept only cleaned (no scripts, handlers or outside links): it
+    // may be opened outside the app later.
+    if (isSvgMime(img.mime)) {
+      const safe = safeSvgBytes(img.bytes)
+      if (!safe) throw new Error('The SVG couldn’t be read, so it wasn’t saved.')
+      if (safe.removed.length)
+        log.warn(`Removed from an SVG before saving: ${safe.removed.join(', ')}`)
+      img = { ...img, bytes: safe.bytes }
+    }
     const id = randomUUID()
     const ext = extFor(img.mime)
     const pending = join(this.d.dataDir, PENDING_DIR, `${id}.${ext}`)
@@ -135,8 +152,9 @@ export class ImageStore {
     const asset: Asset = {
       id,
       path: pending,
-      name: title.slice(0, 80) || 'image',
+      name: (img.name ?? title).slice(0, 80) || 'image',
       ...(size ? { width: size.width, height: size.height } : {}),
+      ...animFields(img.bytes),
       bytes: img.bytes.byteLength,
       // Locate… checks a file you point it to is this one (Phase 4).
       sha256: createHash('sha256').update(img.bytes).digest('hex'),
@@ -144,8 +162,10 @@ export class ImageStore {
       mime: img.mime,
       ...(img.prompt ? { prompt: img.prompt } : {}),
       ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {}),
-      imageModel: img.imageRef.model,
-      imageRef: img.imageRef,
+      ...(img.imageRef ? { imageModel: img.imageRef.model, imageRef: img.imageRef } : {}),
+      ...(img.mime.startsWith('video/')
+        ? { media: 'video' as const, ...(img.durationMs ? { durationMs: img.durationMs } : {}) }
+        : {}),
       ...(img.chatRef ? { chatModel: img.chatRef.model, chatRef: img.chatRef } : {}),
       ...(img.options ? { options: img.options } : {}),
       ...(img.cost ? { cost: img.cost, costUsd: img.cost.usd } : {}),

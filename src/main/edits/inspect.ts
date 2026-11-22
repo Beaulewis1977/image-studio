@@ -8,6 +8,7 @@ import type { ImageFacts, MetadataFact } from '@shared/edits'
 import { imageSize } from '../chat/image-store'
 import { isPng, pngChunks, pngHasAlpha, pngHeader } from './png'
 import { inflateSync } from 'node:zlib'
+import { animInfo } from '../media/anim-info'
 
 /** The file's real type, from its first bytes ('' when unknown). */
 export function sniffType(b: Uint8Array): string {
@@ -368,37 +369,6 @@ export function webpChunks(u: Buffer): WebpChunk[] {
   return out
 }
 
-/** How many frames a GIF has (stops counting at 2). */
-export function gifFrames(u: Buffer): number {
-  try {
-    let o = 13
-    const flags = u[10]
-    if (flags & 0x80) o += 3 * (1 << ((flags & 7) + 1))
-    let frames = 0
-    while (o < u.length) {
-      const b = u[o]
-      if (b === 0x3b) break
-      if (b === 0x21) {
-        o += 2
-        while (o < u.length && u[o] !== 0) o += u[o] + 1
-        o += 1
-      } else if (b === 0x2c) {
-        frames++
-        if (frames > 1) return frames
-        const f = u[o + 9]
-        o += 10
-        if (f & 0x80) o += 3 * (1 << ((f & 7) + 1))
-        o += 1
-        while (o < u.length && u[o] !== 0) o += u[o] + 1
-        o += 1
-      } else break
-    }
-    return frames
-  } catch {
-    return 1
-  }
-}
-
 function pngText(data: Buffer, type: string): { keyword: string; text: string } {
   const z = data.indexOf(0)
   const keyword = data.toString('latin1', 0, z < 0 ? data.length : z)
@@ -481,7 +451,7 @@ export function inspectImage(bytes: Uint8Array): ImageFacts {
       else if (c.fourcc === 'ANIM') animated = true
     }
   } else if (mime === 'image/gif') {
-    animated = gifFrames(u) > 1
+    animated = (animInfo(u)?.frames ?? 1) > 1
     hasAlpha = true
   }
   const width = size?.width ?? 0
