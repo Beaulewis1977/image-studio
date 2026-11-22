@@ -1653,11 +1653,28 @@ export class ChatService {
         stopping: undefined
       }))
     await rt.log.flush()
-    // One you stopped is never picked up again, not even to fetch results it couldn't save.
-    if (job.unsaved && job.handle && !job.stopRequested && this.canResume(job))
+    if (job.unsaved && job.handle && this.canResume(job)) {
+      // One you stopped that had already finished there: only the images it
+      // made (paid for) are read back and saved. Nothing continues or is sent
+      // again, and the reply stays Stopped.
+      if (job.stopRequested) return this.fetchStoppedImages(job, rt, a)
       return this.resumeJob(job)
+    }
     await this.d.jobs.end(job.id, 'done')
     this.touch(sid)
+  }
+
+  /**
+   * A reply you stopped whose request had already finished (settled) with
+   * images that weren't saved: they're read back by its id and saved (the
+   * images only: its text, status and Stopped stay as they are). It's never
+   * continued: no tools run, nothing is sent again.
+   */
+  private async fetchStoppedImages(job: JobRecord, rt: Runtime, a: Message): Promise<void> {
+    const user = a.replyTo ? rt.log.get(a.replyTo) : undefined
+    const provider = this.d.registry.get(job.provider)
+    if (job.op !== 'chat' || !user?.send || !provider || rt.live) return
+    await this.refetchChatImages(job, rt, a, user, provider)
   }
 
   /** Results of a paid request that couldn't be saved: kept for later when the provider can hand them over again. */

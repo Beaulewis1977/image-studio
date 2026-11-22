@@ -310,18 +310,22 @@ describe('stop marks and ids on disk, not just in memory', () => {
     expect(again.get(rec.id)?.handle?.id).toBe('resp_9')
   })
 
-  it('a settled request you stopped isn’t picked up again to fetch results it couldn’t save', async () => {
-    h = await chatHarness('ds-settled-stop', CAP, { timing: FAST })
+  it('a stopped reply that had already finished there: its unsaved images are fetched and saved, it stays Stopped, nothing is continued or sent again', async () => {
+    // No daily cap: OpenAI chat uses its own image tool (an image in the stored response).
+    h = await chatHarness('ds-settled-stop', {}, { timing: FAST })
     h.key.value = 'sk-fake-slow_usage-chattestchat2'
-    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
-    await waitText(h, sid, asstId)
+    // Stopped at once (before its image came).
+    const { sid, asstId } = await sendAndWaitPost(h, 'Draw a red kite over the sea, please')
     const jobsPath = h.jobs.path
     const msgPath = messagesPath(h.dataDir, sid)
     await h.chat.stop(sid)
     const atStop = { jobs: await readFile(jobsPath, 'utf8'), msgs: await readFile(msgPath, 'utf8') }
     await h.idle(sid)
     const job = roundOf(h, asstId)!
-    // As if it had completed (settled, with results that couldn't be saved) after the mark.
+    expect(job.chatMode).toBe('native')
+    // As if it had completed at OpenAI before the cancel reached it (settled,
+    // with an image that couldn't be saved): kept there as completed.
+    h.fake.responses.stored.get(job.handle!.id)!.cancelled = false
     const rows = atStop.jobs
       .trim()
       .split('\n')
@@ -332,6 +336,25 @@ describe('stop marks and ids on disk, not just in memory', () => {
       settle: { cost: { lines: [], usd: 0.01, unknown: false }, final: false, at: last.createdAt },
       unsaved: true
     }
+    const textAtStop = (
+      JSON.parse(
+        atStop.msgs
+          .trim()
+          .split('\n')
+          .reverse()
+          .find((l) => l.includes(asstId))!
+      ) as { m?: { text?: string } }
+    ).m?.text
+    const atStopMsg = JSON.parse(
+      atStop.msgs
+        .trim()
+        .split('\n')
+        .reverse()
+        .find((l) => l.includes(asstId))!
+    ) as { m?: { items?: { type: string }[] } }
+    expect((atStopMsg.m?.items ?? []).some((i) => i.type === 'image')).toBe(false)
+    const posts = calls(h, POSTS)
+    const reads = calls(h, /^\/v1\/responses\/resp_\w+$/, 'GET')
     await h.restart({
       kill: true,
       before: async () => {
@@ -340,13 +363,19 @@ describe('stop marks and ids on disk, not just in memory', () => {
       }
     })
     await h.chat.recover()
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
-    expect(
-      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
-    ).toHaveLength(0)
-    const a = (await h.messages(sid)).find((m) => m.id === asstId)!
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'), { timeout: 10_000 })
+    const a = (await h.idle(sid)).find((m) => m.id === asstId)!
+    // The image is saved (read back by its id)...
+    const img = (a.items ?? []).find((i) => i.type === 'image')
+    expect(img).toMatchObject({ status: 'done' })
+    expect(h.db.assets.get((img as { assetId: string }).assetId)).toBeDefined()
+    expect(calls(h, /^\/v1\/responses\/resp_\w+$/, 'GET')).toBeGreaterThan(reads)
+    // ...and nothing else: still Stopped, its text as it was, counted once, nothing sent again.
     expect(a.status).toBe('stopped')
-    expect(a.costJobs).toContain(job.id)
+    if (textAtStop !== undefined) expect(a.text).toBe(textAtStop)
+    expect(a.costJobs?.filter((x) => x === job.id)).toHaveLength(1)
+    expect(calls(h, POSTS)).toBe(posts)
+    expect(calls(h, CANCELS)).toBe(1)
   })
 })
 
