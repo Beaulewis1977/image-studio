@@ -17,6 +17,7 @@ import { log } from '../core/logger'
 import { inspectImage } from '../edits/inspect'
 import { removeLocation } from '../edits/location'
 import { isPng } from '../edits/png'
+import { isSvgMime, safeSvgBytes } from '../media/svg-safe'
 import type { Database } from '../services/db'
 import { buildMeta, pngTextValue, sidecarText, withPngText, type MetaContext } from './metadata'
 
@@ -58,6 +59,12 @@ async function plan(
   const f = await d.fileOf(a.id)
   if (!f) return null
   let bytes: Uint8Array = new Uint8Array(await readFile(f.path))
+  // An SVG goes out cleaned (the app's are already; this covers any other).
+  if (isSvgMime(f.mime) || /\.svg$/i.test(f.path)) {
+    const safe = safeSvgBytes(bytes)
+    if (!safe) return null
+    bytes = safe.bytes
+  }
   let locationRemoved: string[] = []
   if (o.removeLocation) {
     const r = removeLocation(bytes)

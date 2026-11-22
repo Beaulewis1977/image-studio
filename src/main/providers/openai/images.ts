@@ -40,6 +40,21 @@ function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
 }
 
+/**
+ * SVG output's author tokens (`svg_usage`, the Images reference 2026-11-21):
+ * billed at the author model's own token rates, separate from the image's.
+ * Its output tokens include its reasoning.
+ */
+export function svgUsage(u: unknown): UsageLine[] {
+  const x = (u ?? {}) as Json
+  const model = typeof x.model === 'string' && x.model ? x.model : 'svg-author'
+  return usage(
+    'image',
+    { provider: OPENAI_ID, model },
+    { input_token: num(x.input_tokens), output_token: num(x.output_tokens) }
+  )
+}
+
 /** The Images API's usage → usage lines. */
 export function imagesUsage(model: string, u: unknown): UsageLine[] {
   const x = (u ?? {}) as Json
@@ -77,6 +92,10 @@ export async function requestBody(
     body.complexity = ex.complexity
   if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
     body.output_compression = ex.compression
+  // SVG: the author model, only when one is chosen (the account needs SVG
+  // model selection; otherwise the object is left out).
+  if (o.format === 'svg' && typeof ex.svgModel === 'string' && ex.svgModel !== 'default')
+    body.svg = { model: ex.svgModel }
   // GIF frames: only with GIF output, on a model the docs confirm (2.6).
   const gif = o.format === 'gif' ? imageCapabilities(req.model)?.gifFrames : undefined
   if (gif) {
@@ -168,7 +187,13 @@ export async function runImages(
         },
         'maybe'
       )
-    return { results, usage: imagesUsage(req.model, res.usage) }
+    return {
+      results,
+      usage: [
+        ...imagesUsage(req.model, res.usage),
+        ...(res.svg_usage ? svgUsage(res.svg_usage) : [])
+      ]
+    }
   }
   // Streamed: partial previews, then one completed event per image.
   const results: ResultRef[] = []

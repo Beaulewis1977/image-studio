@@ -100,7 +100,9 @@ const OPTION_FIELDS: Record<string, string> = {
   complexity: 'complexity',
   moderation: 'moderation',
   output_compression: 'compression',
-  input_fidelity: 'inputFidelity'
+  input_fidelity: 'inputFidelity',
+  'svg.model': 'svgModel',
+  svg: 'svgModel'
 }
 
 /**

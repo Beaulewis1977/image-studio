@@ -54,8 +54,10 @@ export function handleAssetProtocol(
         status: 200,
         headers: {
           'Content-Type': f.mime,
-          // SVGs are shown as images only (no scripts run in <img>); never framed.
-          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+          // SVGs are shown as images only (no scripts run in <img>); opened on
+          // their own, the sandbox keeps any script from running.
+          'Content-Security-Policy':
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'",
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'private, max-age=3600'
         }

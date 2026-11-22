@@ -29,6 +29,7 @@ import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
 import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../core/file-moves'
 import { animFields } from '../media/anim-info'
+import { isSvgMime, safeSvgBytes } from '../media/svg-safe'
 
 export const PENDING_DIR = 'pending'
 
@@ -127,6 +128,15 @@ export class ImageStore {
 
   /** Save an image now (steps 1–2), then move it into the library (step 3; never fails the save). */
   async save(img: NewImage): Promise<Asset> {
+    // An SVG is kept only cleaned (no scripts, handlers or outside links): it
+    // may be opened outside the app later.
+    if (isSvgMime(img.mime)) {
+      const safe = safeSvgBytes(img.bytes)
+      if (!safe) throw new Error('The SVG couldn’t be read, so it wasn’t saved.')
+      if (safe.removed.length)
+        log.warn(`Removed from an SVG before saving: ${safe.removed.join(', ')}`)
+      img = { ...img, bytes: safe.bytes }
+    }
     const id = randomUUID()
     const ext = extFor(img.mime)
     const pending = join(this.d.dataDir, PENDING_DIR, `${id}.${ext}`)

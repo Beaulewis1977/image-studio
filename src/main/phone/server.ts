@@ -81,6 +81,10 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Permissions-Policy': 'microphone=(), geolocation=(), payment=(), usb=()'
 }
 
+/** For image and video files: no scripts, no outside loads, not framed (an SVG opened on its own). */
+export const IMAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'"
+
 function csp(host: string): string {
   return [
     "default-src 'self'",
@@ -596,6 +600,9 @@ export class PhoneServer {
     const img = await this.deps.image(m[1], kind)
     if (!img) throw new HttpError(404, 'That image isn’t there any more.')
     this.stillPaired(d)
+    // Nothing in an image runs, even opened on its own (an SVG in a new tab):
+    // a sandbox with no scripts, in no frame.
+    const sandbox = { 'Content-Security-Policy': IMAGE_CSP }
     // Videos (MP4, WebM conversions): byte ranges, which phone browsers
     // (Safari) need to play them. Only one range; anything else gets it all.
     if (kind === 'full' && img.type.startsWith('video/')) {
@@ -607,6 +614,7 @@ export class PhoneServer {
       }
       const part = range ? img.body.subarray(range.start, range.end + 1) : img.body
       this.reply(req, res, range ? 206 : 200, part, img.type, {
+        ...sandbox,
         'Cache-Control': 'private, max-age=3600',
         'Accept-Ranges': 'bytes',
         ...(range
@@ -616,6 +624,7 @@ export class PhoneServer {
       return
     }
     this.reply(req, res, 200, img.body, img.type, {
+      ...sandbox,
       'Cache-Control': kind === 'download' ? 'no-store' : 'private, max-age=3600',
       ...(kind === 'download'
         ? // A fixed name: an image's own name never goes into a header (the phone names the file itself).

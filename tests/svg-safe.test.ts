@@ -1,0 +1,102 @@
+// Phase 7: SVGs the app saves or exports are cleaned (allow-list, rebuilt
+// from tokens): no scripts, handlers, outside references, foreignObject,
+// DOCTYPE/entities. What OpenAI makes (static vector art) comes through.
+
+import { describe, expect, it } from 'vitest'
+import { safeCss, safeSvgBytes, sanitizeSvg } from '../src/main/media/svg-safe'
+
+const clean = (s: string): string => sanitizeSvg(s)!.svg
+
+describe('sanitizeSvg', () => {
+  it('keeps ordinary vector art (case of SVG names kept)', () => {
+    const src =
+      '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient></defs><title>Logo &amp; mark</title><path d="M0 0L10 10" fill="url(#g)" style="stroke:#000"/><text x="1" y="9">Field &amp; Flour</text></svg>'
+    const out = clean(src)
+    expect(out).toContain('<linearGradient id="g">')
+    expect(out).toContain('fill="url(#g)"')
+    expect(out).toContain('viewBox="0 0 10 10"')
+    expect(out).toContain('Field &amp; Flour')
+    expect(out).toContain('style="stroke:#000"')
+    expect(sanitizeSvg(src)!.removed).toEqual([])
+  })
+
+  it('removes scripts, handlers, foreignObject, iframes and images', () => {
+    const out = clean(
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script><script href="x.js"/><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><img src=x onerror=alert(1)></div></foreignObject><iframe src="https://evil.example"/><image href="https://evil.example/a.png"/><rect onclick="alert(1)" width="1" height="1"/></svg>'
+    )
+    expect(out).not.toMatch(/script|onload|onclick|onerror|foreignObject|iframe|image|alert|evil/i)
+    expect(out).toContain('<rect width="1" height="1"/>')
+  })
+
+  it('removes links out of the file, however they are written', () => {
+    const out = clean(
+      '<svg><a href="javascript:alert(1)"><circle r="1"/></a><use href="https://evil.example/s.svg#x"/><use xlink:href="data:image/svg+xml;base64,PHN2Zz4="/><use href="#ok"/><rect fill="url(https://evil.example/p.svg#x)" filter="url( &#x6a;avascript:1 )"/><rect style="background:url(&quot;https://evil.example&quot;)"/></svg>'
+    )
+    expect(out).not.toMatch(/evil|javascript|data:|<a\b/i)
+    expect(out).toContain('<use href="#ok"/>')
+    // The circle inside the dropped link goes with it.
+    expect(out).not.toContain('circle')
+  })
+
+  it('encoded schemes and whitespace tricks are caught', () => {
+    for (const v of [
+      '&#106;avascript:1',
+      'java\tscript:1',
+      'JaVaScRiPt:1',
+      '&#x6A;avascript&colon;1'
+    ])
+      expect(clean(`<svg><rect mask="${v}"/></svg>`)).toBe(
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+      )
+  })
+
+  it('no DOCTYPE, entities, comments or processing instructions', () => {
+    const out = clean(
+      '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x SYSTEM "file:///c:/windows/win.ini"><!ENTITY lol "lol">]><!-- hi --><?xml-stylesheet href="https://evil.example/s.css"?><svg><text>&x;&lol;&#65;</text></svg>'
+    )
+    expect(out).not.toMatch(/DOCTYPE|ENTITY|win\.ini|evil|stylesheet|hi/)
+    // Undefined entities are escaped (shown as text), never expanded.
+    expect(out).toContain('&amp;x;&amp;lol;&#65;')
+  })
+
+  it('CSS: no @import, no url() out of the file, no expressions', () => {
+    expect(safeCss('@import url(https://e.example/x.css); .a{fill:red}').css).toBe(' .a{fill:red}')
+    expect(safeCss('.a{fill:url(#g)}').css).toBe('.a{fill:url(#g)}')
+    expect(safeCss('.a{background:url(https://e.example)}').css).toBe('.a{background:none}')
+    expect(safeCss('.a{width:expression(alert(1))}').css).toBe('')
+    const out = clean(
+      '<svg><style>@import "https://e.example/x.css"; .a{fill:url(https://e.example/p)} </style><style><![CDATA[ .b{fill:#000} ]]></style></svg>'
+    )
+    expect(out).not.toMatch(/e\.example|@import/)
+    expect(out).toContain('.b{fill:#000}')
+  })
+
+  it('animations stay (7b) but can’t change a link, a handler or a style', () => {
+    const out = clean(
+      '<svg><circle r="1"><animate attributeName="r" from="1" to="5" dur="1s" repeatCount="indefinite"/></circle><a2/><set attributeName="href" to="javascript:alert(1)"/><animate attributeName="onclick" values="alert(1)"/></svg>'
+    )
+    expect(out).toContain(
+      '<animate attributeName="r" from="1" to="5" dur="1s" repeatCount="indefinite"/>'
+    )
+    expect(out).not.toMatch(/javascript|alert|attributeName="href"|attributeName="onclick"/)
+  })
+
+  it('only an <svg> root; anything after it is dropped', () => {
+    expect(sanitizeSvg('<html><svg/></html>')).toBeNull()
+    expect(sanitizeSvg('not xml')).toBeNull()
+    expect(clean('<svg><rect/></svg><script>alert(1)</script>')).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+    )
+    // A cut-off file is closed.
+    expect(clean('<svg><g><rect/>')).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg"><g><rect/></g></svg>'
+    )
+  })
+
+  it('bytes: an XML declaration and UTF-8', () => {
+    const r = safeSvgBytes(new TextEncoder().encode('<svg><text>é</text></svg>'))!
+    expect(new TextDecoder().decode(r.bytes)).toBe(
+      '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"><text>é</text></svg>'
+    )
+  })
+})

@@ -1,0 +1,370 @@
+// Making an SVG safe to keep and pass on (Phase 7). The app only ever shows
+// SVGs where nothing in them can run (an <img>, served with a CSP sandbox),
+// but a saved or exported .svg can be opened anywhere (a browser, another
+// app), so what the app writes is cleaned first: an allow-list of SVG
+// elements and attributes, rebuilt from the tokens (never passed through).
+//
+// Removed: <script>, <foreignObject>, <iframe>/<object>/<embed>, <image>
+// (OpenAI's SVGs have no raster images), <a> links, event handlers (on*),
+// any reference that isn't inside the file (href / url() not starting with
+// #, @import), javascript:/data: values, DOCTYPE and entities, processing
+// instructions, comments. Animation elements are kept (Phase 7b animates
+// SVGs) but may not change a link or a handler.
+//
+// Pure string work: no DOM, no network, no entity expansion.
+
+const ELEMENTS = new Set([
+  'svg',
+  'g',
+  'defs',
+  'symbol',
+  'use',
+  'title',
+  'desc',
+  'metadata',
+  'path',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'tspan',
+  'textpath',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'clippath',
+  'mask',
+  'pattern',
+  'marker',
+  'style',
+  'filter',
+  'feblend',
+  'fecolormatrix',
+  'fecomponenttransfer',
+  'fecomposite',
+  'feconvolvematrix',
+  'fediffuselighting',
+  'fedisplacementmap',
+  'fedistantlight',
+  'fedropshadow',
+  'feflood',
+  'fefunca',
+  'fefuncb',
+  'fefuncg',
+  'fefuncr',
+  'fegaussianblur',
+  'femerge',
+  'femergenode',
+  'femorphology',
+  'feoffset',
+  'fepointlight',
+  'fespecularlighting',
+  'fespotlight',
+  'fetile',
+  'feturbulence',
+  'animate',
+  'animatetransform',
+  'animatemotion',
+  'mpath',
+  'set'
+])
+
+/** Attributes (lower case) an animation may not change. */
+const UNANIMATABLE = /^(xlink:)?href$|^on|^style$/
+
+const ATTR_NAME = /^[A-Za-z_][\w.-]*(:[A-Za-z_][\w.-]*)?$/
+const NAMESPACED_OK = new Set([
+  'xmlns',
+  'xmlns:xlink',
+  'xmlns:svg',
+  'xml:space',
+  'xml:lang',
+  'xlink:href'
+])
+
+export interface SafeSvg {
+  svg: string
+  /** What was taken out, in words (for the log). */
+  removed: string[]
+}
+
+function escapeText(s: string): string {
+  return s
+    .replace(/&(?!(?:#\d{1,7}|#x[0-9a-fA-F]{1,6}|amp|lt|gt|quot|apos);)/g, '&amp;')
+    .replace(/</g, '&lt;')
+}
+
+function escapeAttr(s: string): string {
+  return escapeText(s).replace(/"/g, '&quot;').replace(/>/g, '&gt;')
+}
+
+/** A character reference's text, so "&#106;avascript:" is caught too. */
+function decodeRefs(s: string): string {
+  return s
+    .replace(/&#x([0-9a-f]{1,6});?/gi, (_, h: string) =>
+      String.fromCodePoint(parseInt(h, 16) % 0x110000)
+    )
+    .replace(/&#(\d{1,7});?/g, (_, d: string) => String.fromCodePoint(Number(d) % 0x110000))
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;|&newline;/gi, '')
+}
+
+/** Without whitespace and controls, lower case: for scheme checks. */
+function squash(s: string): string {
+  let out = ''
+  for (const c of decodeRefs(s)) {
+    const n = c.codePointAt(0)!
+    if (n <= 0x20 || c === '\\' || /\s/.test(c)) continue
+    out += c
+  }
+  return out.toLowerCase()
+}
+
+/** CSS that only points inside the file (url(#id)), with no @import or expressions. */
+export function safeCss(css: string): { css: string; changed: boolean } {
+  let changed = false
+  let out = css.replace(/@import[^;]*;?/gi, () => {
+    changed = true
+    return ''
+  })
+  out = out.replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (m, _q: string, target: string) => {
+    if (/^#[\w.:-]+$/.test(target.trim())) return m
+    changed = true
+    return 'none'
+  })
+  // Anything still able to reach out (a url( that didn't parse, an expression, a behaviour).
+  const flat = squash(out).replace(/url\((['"]?)#[\w.:-]+\1\)/g, '')
+  if (/url\(|expression\(|javascript:|behavior:|-moz-binding|@import/.test(flat)) {
+    changed = true
+    return { css: '', changed }
+  }
+  return { css: out, changed }
+}
+
+function safeAttr(
+  el: string,
+  name: string,
+  value: string,
+  attrs: Map<string, string>
+): string | null {
+  const n = name.toLowerCase()
+  if (!ATTR_NAME.test(name)) return null
+  if (n.startsWith('on')) return null
+  if (n.includes(':') && !NAMESPACED_OK.has(n)) return null
+  const v = squash(value)
+  if (n === 'href' || n === 'xlink:href')
+    return /^#[\w.:-]+$/.test(value.trim()) ? value.trim() : null
+  if (/javascript:|vbscript:|data:/.test(v)) return null
+  if (n === 'style') {
+    const c = safeCss(value)
+    return c.css.trim() ? c.css : null
+  }
+  if (/url\(/.test(v) && !/^url\(#[\w.:-]+\)$/.test(v)) return null
+  // Animations: never of a link, a handler or a style.
+  if (el.startsWith('animate') || el === 'set') {
+    if (n === 'attributename' && UNANIMATABLE.test(value.trim().toLowerCase())) return null
+    const target = (attrs.get('attributeName') ?? attrs.get('attributename') ?? '').toLowerCase()
+    if ((n === 'to' || n === 'from' || n === 'values' || n === 'by') && UNANIMATABLE.test(target))
+      return null
+  }
+  return value
+}
+
+/**
+ * The SVG with only safe parts, or null when it isn't an SVG (its root
+ * element must be <svg>) or can't be read.
+ */
+export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
+  const src =
+    typeof input === 'string' ? input : new TextDecoder('utf-8', { fatal: false }).decode(input)
+  if (src.length > 50 * 1024 * 1024) return null
+  const removed = new Set<string>()
+  const out: string[] = []
+  const stack: string[] = []
+  /** Where on the stack the element being dropped (with all it holds) is; -1: none. */
+  let skipAt = -1
+  let sawRoot = false
+  let rootClosed = false
+  let i = 0
+  const text = (t: string): void => {
+    if (skipAt >= 0 || !stack.length) return
+    if (stack[stack.length - 1] === 'style') {
+      const c = safeCss(t)
+      if (c.changed) removed.add('outside references in CSS')
+      out.push(c.css.replace(/</g, ''))
+    } else out.push(escapeText(t))
+  }
+  while (i < src.length) {
+    const lt = src.indexOf('<', i)
+    if (lt < 0) {
+      text(src.slice(i))
+      break
+    }
+    if (lt > i) text(src.slice(i, lt))
+    if (src.startsWith('<!--', lt)) {
+      const end = src.indexOf('-->', lt + 4)
+      i = end < 0 ? src.length : end + 3
+      continue
+    }
+    if (src.startsWith('<![CDATA[', lt)) {
+      const end = src.indexOf(']]>', lt + 9)
+      text(src.slice(lt + 9, end < 0 ? src.length : end))
+      i = end < 0 ? src.length : end + 3
+      continue
+    }
+    if (src.startsWith('<?', lt)) {
+      const end = src.indexOf('?>', lt + 2)
+      i = end < 0 ? src.length : end + 2
+      continue
+    }
+    if (src.startsWith('<!', lt)) {
+      // DOCTYPE (with an internal subset: entities are never expanded).
+      removed.add('DOCTYPE')
+      let depth = 0
+      let j = lt + 2
+      for (; j < src.length; j++) {
+        const c = src[j]
+        if (c === '[') depth++
+        else if (c === ']') depth--
+        else if (c === '>' && depth <= 0) break
+      }
+      i = j + 1
+      continue
+    }
+    // A tag: find its end outside quotes.
+    let j = lt + 1
+    let quote = ''
+    for (; j < src.length; j++) {
+      const c = src[j]
+      if (quote) {
+        if (c === quote) quote = ''
+      } else if (c === '"' || c === "'") quote = c
+      else if (c === '>') break
+    }
+    if (j >= src.length) return null
+    const raw = src.slice(lt + 1, j)
+    i = j + 1
+    if (raw.startsWith('/')) {
+      const name = raw.slice(1).trim().toLowerCase().replace(/^svg:/, '')
+      // Closes the nearest open element of that name (and any left open
+      // inside it, e.g. HTML's <img> in a dropped foreignObject).
+      const k = stack.lastIndexOf(name)
+      if (k < 0) continue
+      while (stack.length > k) {
+        const at = stack.length - 1
+        const open = stack.pop()!
+        if (skipAt < 0 || at < skipAt) out.push(`</${originalCase(open)}>`)
+        if (at === skipAt) skipAt = -1
+      }
+      if (!stack.length) rootClosed = true
+      continue
+    }
+    const m = /^([A-Za-z_][\w.:-]*)([\s\S]*?)(\/?)\s*$/.exec(raw)
+    if (!m) return null
+    const name = m[1].toLowerCase().replace(/^svg:/, '')
+    const selfClose = m[3] === '/'
+    if (rootClosed) continue
+    if (!sawRoot) {
+      if (name !== 'svg') return null
+      sawRoot = true
+    }
+    if (skipAt >= 0 || !ELEMENTS.has(name)) {
+      if (skipAt < 0) removed.add(`<${name}>`)
+      if (!selfClose) {
+        stack.push(name)
+        if (skipAt < 0) skipAt = stack.length - 1
+      }
+      continue
+    }
+    const attrs = new Map<string, string>()
+    const re = /([^\s=/]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))|([^\s=/]+)/g
+    let a: RegExpExecArray | null
+    while ((a = re.exec(m[2]))) {
+      if (a[6]) continue // a bare attribute name: not valid XML, dropped
+      attrs.set(a[1], a[3] ?? a[4] ?? a[5] ?? '')
+    }
+    const kept: string[] = []
+    for (const [k, v] of attrs) {
+      const s = safeAttr(name, k, v, attrs)
+      if (s === null) {
+        removed.add(k.toLowerCase().startsWith('on') ? 'event handlers' : `${k}="…"`)
+        continue
+      }
+      kept.push(` ${k}="${escapeAttr(s)}"`)
+    }
+    if (name === 'svg' && !attrs.has('xmlns')) kept.unshift(' xmlns="http://www.w3.org/2000/svg"')
+    out.push(`<${originalCase(name)}${kept.join('')}${selfClose ? '/' : ''}>`)
+    if (!selfClose) stack.push(name)
+    else if (name === 'svg' && stack.length === 0) rootClosed = true
+  }
+  if (!sawRoot) return null
+  // Close anything left open (a cut-off file).
+  while (stack.length) {
+    const at = stack.length - 1
+    const name = stack.pop()!
+    if (skipAt < 0 || at < skipAt) out.push(`</${originalCase(name)}>`)
+    if (at === skipAt) skipAt = -1
+  }
+  return { svg: out.join(''), removed: [...removed] }
+}
+
+/** SVG element names are case-sensitive: the lower-cased allow-list back to SVG's spelling. */
+const CASED: Record<string, string> = {
+  textpath: 'textPath',
+  lineargradient: 'linearGradient',
+  radialgradient: 'radialGradient',
+  clippath: 'clipPath',
+  animatetransform: 'animateTransform',
+  animatemotion: 'animateMotion'
+}
+function originalCase(name: string): string {
+  if (CASED[name]) return CASED[name]
+  if (name.startsWith('fe') && name.length > 2) {
+    const rest = name.slice(2)
+    const fe: Record<string, string> = {
+      blend: 'Blend',
+      colormatrix: 'ColorMatrix',
+      componenttransfer: 'ComponentTransfer',
+      composite: 'Composite',
+      convolvematrix: 'ConvolveMatrix',
+      diffuselighting: 'DiffuseLighting',
+      displacementmap: 'DisplacementMap',
+      distantlight: 'DistantLight',
+      dropshadow: 'DropShadow',
+      flood: 'Flood',
+      funca: 'FuncA',
+      funcb: 'FuncB',
+      funcg: 'FuncG',
+      funcr: 'FuncR',
+      gaussianblur: 'GaussianBlur',
+      merge: 'Merge',
+      mergenode: 'MergeNode',
+      morphology: 'Morphology',
+      offset: 'Offset',
+      pointlight: 'PointLight',
+      specularlighting: 'SpecularLighting',
+      spotlight: 'SpotLight',
+      tile: 'Tile',
+      turbulence: 'Turbulence'
+    }
+    if (fe[rest]) return `fe${fe[rest]}`
+  }
+  return name
+}
+
+/** Bytes of a safe SVG, or null when it isn't one. */
+export function safeSvgBytes(bytes: Uint8Array): { bytes: Uint8Array; removed: string[] } | null {
+  const r = sanitizeSvg(bytes)
+  if (!r) return null
+  return {
+    bytes: new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>\n${r.svg}`),
+    removed: r.removed
+  }
+}
+
+export function isSvgMime(mime: string | undefined): boolean {
+  return !!mime && /^image\/svg\+xml\b/i.test(mime)
+}

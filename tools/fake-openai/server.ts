@@ -54,7 +54,8 @@ export const SCENARIOS = [
   'effort_refuse',
   'option_refuse',
   'gif_no_access',
-  'gif_too_big'
+  'gif_too_big',
+  'svg_no_selection'
 ] as const
 export type Scenario = (typeof SCENARIOS)[number]
 

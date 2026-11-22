@@ -689,10 +689,34 @@ export async function handleImages(
     output_tokens_details: { image_tokens: outTokens, text_tokens: 0 },
     total_tokens: 40 + outTokens + inTokens
   }
+  // SVG (the Images reference, 2026-11-21): svg.model only with "SVG model
+  // selection" (the svg_no_selection scenario refuses it); the author's
+  // tokens come as svg_usage. The fake's SVG carries a script and a handler
+  // on purpose: the app must clean them out before saving.
+  const svg = fmt === 'svg'
+  const author = (b.svg as { model?: string } | undefined)?.model
+  if (svg && author && scenario === 'svg_no_selection') {
+    json(
+      res,
+      400,
+      apiErr(
+        'SVG model selection is not enabled for this project.',
+        'invalid_request_error',
+        'invalid_value',
+        'svg.model'
+      )
+    )
+    return true
+  }
   const images = Array.from({ length: n }, (_, i) =>
     (gif
       ? sampleGif(`${prompt}#${i}`, frames, Number(b.frame_duration_ms ?? 200))
-      : fakePng(`${prompt}#${i}`, 64, b.background === 'transparent')
+      : svg
+        ? Buffer.from(
+            `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" onload="alert(1)"><script>alert(1)</script><rect width="64" height="64" fill="#3a7"/><text x="4" y="36">${prompt.replace(/[<&]/g, '')}</text></svg>`,
+            'utf8'
+          )
+        : fakePng(`${prompt}#${i}`, 64, b.background === 'transparent')
     ).toString('base64')
   )
   if (b.stream) {
@@ -739,7 +763,18 @@ export async function handleImages(
     created: Math.floor(Date.now() / 1000),
     output_format: fmt,
     data: images.map((b64_json) => ({ b64_json })),
-    usage
+    usage,
+    ...(svg
+      ? {
+          svg_usage: {
+            input_tokens: 2000,
+            model: author ?? 'gpt-5.5',
+            output_tokens: 5000,
+            reasoning_tokens: 1000,
+            total_tokens: 7000
+          }
+        }
+      : {})
   })
   return true
 }

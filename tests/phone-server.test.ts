@@ -421,6 +421,8 @@ describe('the server', () => {
     const full = await raw('GET', `/api/image/${id}/full`, { headers: auth })
     expect(full.status).toBe(200)
     expect(String(full.headers['content-type'])).toMatch(/^image\//)
+    // Opened on its own (an SVG in a new tab), nothing in it runs.
+    expect(String(full.headers['content-security-policy'])).toMatch(/default-src 'none'.*sandbox/)
     const dl = await raw('GET', `/api/image/${id}/download`, { headers: auth })
     expect(String(dl.headers['content-disposition'])).toMatch(/^attachment; filename="[^"\\/]+"$/)
     expect(dl.body.equals(full.body)).toBe(true)
