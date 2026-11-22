@@ -820,7 +820,14 @@ export class ChatService {
       videoInfo,
       imagePath: mode,
       // The built-in tool would have made the images, but the daily cap is on.
-      capTool: mode === 'tools' && !forced && this.nativeTool(send, chatInfo)
+      capTool: mode === 'tools' && !forced && this.capOn() && this.nativeTool(send, chatInfo),
+      // … or they're GIFs (Image API only).
+      gifTool:
+        mode === 'tools' &&
+        !forced &&
+        !this.capOn() &&
+        this.gifOut(send) &&
+        this.nativeTool(send, chatInfo)
     }
   }
 
@@ -1090,7 +1097,16 @@ export class ChatService {
     // prompt is known before each image request is sent, so its cost is
     // bounded exactly (the built-in tool's prompt, written by the chat model,
     // has no documented limit).
-    return !this.capOn() && this.nativeTool(send, chatInfo)
+    return !this.capOn() && !this.gifOut(send) && this.nativeTool(send, chatInfo)
+  }
+
+  /**
+   * The images are animated GIFs: the image guide documents GIF only through
+   * the Image API, so the chat makes them with the app's own image tool.
+   */
+  private gifOut(send: SendOptions): boolean {
+    const info = this.d.registry.model(send.imageModel)
+    return !!info?.image && this.imageOptions(send, info).format === 'gif'
   }
 
   /** The chat model can drive its provider's own image tool with this image model (cap or not). */
@@ -2428,6 +2444,8 @@ export class ChatService {
       options?: ImageOptions
       /** Made with the app's own tool because the daily cap is on (said on the image card). */
       capTool?: boolean
+      /** Made with the app's own tool because it's a GIF (said on the image card). */
+      gifTool?: boolean
       lineage?: Lineage
       tool?: AssetTool
     }
@@ -2452,7 +2470,8 @@ export class ChatService {
         model: meta.ref,
         prompt: meta.prompt,
         ...(callId ? { callId } : {}),
-        ...(meta.capTool ? { capTool: true } : {})
+        ...(meta.capTool ? { capTool: true } : {}),
+        ...(meta.gifTool ? { gifTool: true } : {})
       })
       try {
         let bytes: Uint8Array

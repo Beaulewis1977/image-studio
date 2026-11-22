@@ -333,6 +333,14 @@ export function ImageCard({
             Made with the app’s image tool because the daily cap is on
           </span>
         )}
+        {item.gifTool && (
+          <span
+            data-gif-tool
+            title="OpenAI documents animated GIFs only through the Image API, not the chat’s built-in image tool"
+          >
+            Made with the app’s image tool: GIFs use the Images API
+          </span>
+        )}
         {item.revisedPrompt && (
           <button
             type="button"

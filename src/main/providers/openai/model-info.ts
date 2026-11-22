@@ -58,6 +58,32 @@ function extrasFor(c: ImageCapabilities): OptionSpec[] {
     default: 100,
     when: { format: ['jpeg', 'webp'] }
   })
+  // Animated GIF (2.6 only): frame_count and frame_duration_ms, sent only with GIF.
+  if (c.gifFrames) {
+    const { count, durationMs } = c.gifFrames
+    out.push({
+      id: 'frameCount',
+      kind: 'number',
+      label: 'Frames',
+      help: `How many frames the GIF has (${count.min}–${count.max}). Each frame is likely billed like an image: OpenAI doesn’t publish how frames are counted.`,
+      min: count.min,
+      max: count.max,
+      step: 1,
+      default: count.default,
+      when: { format: ['gif'] }
+    })
+    out.push({
+      id: 'frameDuration',
+      kind: 'number',
+      label: 'Frame length (ms)',
+      help: `How long each frame shows (${durationMs.min}–${durationMs.max} ms, rounded to ${durationMs.step} ms).`,
+      min: durationMs.min,
+      max: durationMs.max,
+      step: durationMs.step,
+      default: durationMs.default,
+      when: { format: ['gif'] }
+    })
+  }
   if (c.inputFidelity?.length)
     out.push({
       id: 'inputFidelity',

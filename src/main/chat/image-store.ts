@@ -28,6 +28,7 @@ import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
 import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../core/file-moves'
+import { animFields } from '../media/anim-info'
 
 export const PENDING_DIR = 'pending'
 
@@ -137,6 +138,7 @@ export class ImageStore {
       path: pending,
       name: title.slice(0, 80) || 'image',
       ...(size ? { width: size.width, height: size.height } : {}),
+      ...animFields(img.bytes),
       bytes: img.bytes.byteLength,
       // Locate… checks a file you point it to is this one (Phase 4).
       sha256: createHash('sha256').update(img.bytes).digest('hex'),

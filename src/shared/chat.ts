@@ -114,6 +114,8 @@ export interface ReplyImage {
   waitingForLibrary?: boolean
   /** Made with the app's own image tool because the daily cap is on (the provider's built-in tool otherwise). */
   capTool?: boolean
+  /** Made with the app's own image tool because it's a GIF (the built-in tool doesn't document GIF). */
+  gifTool?: boolean
 }
 
 /** A tool card's icon (the window maps these; anything else gets the generic one). */

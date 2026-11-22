@@ -181,6 +181,8 @@ export interface ImageCaps {
   previewFormats?: string[]
   /** Formats the docs don't confirm for this model (shown as unavailable, never sent). */
   unconfirmedFormats?: string[]
+  /** Formats the provider refused lately (not in `formats`): why, shown as unavailable. */
+  refusedFormats?: Record<string, string>
   /** The model's own extra options (e.g. compression, moderation). */
   extras: OptionSpec[]
   /** Some of these details aren't confirmed by the provider's docs. */

@@ -361,6 +361,7 @@ function imagePlugin(
             parentId: a.inputs[0]?.assetId ?? null,
             options: a.opts,
             capTool: ctx.turn.capTool,
+            ...(ctx.turn.gifTool ? { gifTool: true } : {}),
             ...(a.lineage ? { lineage: a.lineage } : {})
           })
           if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)

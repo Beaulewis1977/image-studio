@@ -188,10 +188,14 @@ export interface Asset {
   tool?: AssetTool
   /** Image (absent) or video (Phase 9). */
   media?: 'image' | 'video'
-  /** Videos: length in milliseconds. */
+  /** Videos and animations: length in milliseconds (one play). */
   durationMs?: number
-  /** An animated GIF or WebP. */
+  /** An animated GIF, WebP or PNG. */
   animated?: boolean
+  /** Animations: how many frames. */
+  frames?: number
+  /** Animations: how many times it plays (0: forever). */
+  plays?: number
   /** 1–5 stars (absent: not rated). */
   rating?: number
   /** The collections it's in. */

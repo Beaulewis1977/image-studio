@@ -46,6 +46,7 @@ import { IMAGE_EXTS, isOurSidecar, ownSidecar, sidecarOf } from '../core/sidecar
 import { assertRealInside, isInside } from '../core/safe-paths'
 import { imageSize } from '../chat/image-store'
 import { inspectImage } from '../edits/inspect'
+import { animFields } from '../media/anim-info'
 import type { Database } from '../services/db'
 import { TRASH_DIR } from '../services/trash'
 
@@ -430,8 +431,9 @@ export class FileOps {
       mime: facts.mime || `image/${formatOf('', target) === 'jpg' ? 'jpeg' : formatOf('', target)}`,
       sha256: createHash('sha256').update(bytes).digest('hex')
     }
-    if (facts.animated) next.animated = true
-    else delete (next as Partial<Asset>).animated
+    for (const k of ['animated', 'frames', 'durationMs', 'plays'] as const)
+      delete (next as Partial<Asset>)[k]
+    Object.assign(next, animFields(bytes))
     delete (next as Partial<Asset>).pending
     db.assets.put(next)
     await db.assets.flush()
@@ -583,6 +585,7 @@ export class FileOps {
           format: ext === 'jpeg' ? 'jpg' : ext,
           mime: `image/${ext === 'jpg' ? 'jpeg' : ext}`,
           sha256: createHash('sha256').update(bytes).digest('hex'),
+          ...animFields(bytes),
           ...(meta.prompt ? { prompt: meta.prompt } : {}),
           ...(meta.revisedPrompt ? { revisedPrompt: meta.revisedPrompt } : {}),
           ...(imageRef ? { imageRef, imageModel: imageRef.model } : {}),

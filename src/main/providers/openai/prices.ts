@@ -183,6 +183,18 @@ export function imageOutputTokens(
   return OLD_TOKENS[quality]?.[`${width}x${height}`] ?? null
 }
 
+/**
+ * How many frames a request's images have: GIF output's frame_count (its
+ * default, 9, when not sent), else 1. OpenAI doesn't publish how GIF frames
+ * are billed, so the estimate and the bound assume each frame costs like one
+ * image of the frame's size and quality (checked against real usage).
+ */
+export function framesOf(o: ImageOptions): number {
+  if (o.format !== 'gif') return 1
+  const n = o.extras.frameCount
+  return typeof n === 'number' && Number.isFinite(n) ? Math.min(16, Math.max(2, Math.round(n))) : 9
+}
+
 /** A text's tokens, roughly (4 characters each): for estimates only. */
 export function roughTokens(chars: number): number {
   return Math.ceil(Math.max(0, chars) / 4)
@@ -230,7 +242,7 @@ export function estimateImage(
   const count = Math.max(1, o.count)
   const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
   return usage('image', ref, {
-    image_output_token: (per + partials * 100) * count,
+    image_output_token: (per * framesOf(o) + partials * 100) * count,
     image_text_input_token: roughTokens(promptChars),
     image_input_token: list.reduce((s, d) => s + estimateInputTokens(d), 0)
   })
@@ -326,7 +338,7 @@ export function boundImage(
   const count = Math.max(1, o.count)
   const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
   return usage('image', ref, {
-    image_output_token: (per + partials * 100) * count,
+    image_output_token: (per * framesOf(o) + partials * 100) * count,
     image_text_input_token: promptBytes + ITEM_TOKENS,
     image_input_token: inputs.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
   })

@@ -40,6 +40,19 @@
 //    sends it without.
 //  - Input file types for edits aren't stated; the vision guide lists PNG,
 //    JPEG, WebP and non-animated GIF for model inputs. GIF goes as a PNG copy.
+// Animated GIF output re-checked on 2026-11-21 (Phase 7):
+//  - Only GPT-Image 2.6 Sunburst and Flare ("animated GIF output through the
+//    Image API"): output_format "gif" on /v1/images/generations and /edits,
+//    frame_count 2–16 (default 9), frame_duration_ms 20–2000 (default 200,
+//    rounded to 10 ms). `size` is each frame's (auto, or multiples of 16);
+//    frames × frame size × n must fit an unpublished pixel budget. No
+//    streaming, partial images, masks or custom output_compression. The
+//    reference: "Requires access to the GIF preview for the selected model."
+//  - The Responses reference lists gif and the frame fields on the
+//    image_generation tool too, but the guide documents GIF only through the
+//    Image API, so Chat mode makes GIFs with the app's own image tool.
+//  - Billing is per token; nothing says how frames count. The estimate
+//    assumes each frame costs like one image of its size and quality.
 // Update it when OpenAI adds or changes models.
 
 import type { ImageBackground, ImageFormat, ImageQuality, ReasoningEffort } from '@shared/types'
@@ -48,12 +61,24 @@ import type { CustomSizeRules } from '@shared/providers/types'
 export type { CustomSizeRules }
 export type ImageComplexity = 'low' | 'medium' | 'high'
 
-export const CAPABILITIES_CHECKED = '2026-11-19'
+/** frame_count and frame_duration_ms for GIF output (the Images reference, 2026-11-21). */
+export interface GifFrameRules {
+  count: { min: number; max: number; default: number }
+  durationMs: { min: number; max: number; step: number; default: number }
+}
+
+export const GIF_FRAMES: GifFrameRules = {
+  count: { min: 2, max: 16, default: 9 },
+  durationMs: { min: 20, max: 2000, step: 10, default: 200 }
+}
+
+export const CAPABILITIES_CHECKED = '2026-11-21'
 export const CAPABILITIES_SOURCES = [
   'https://developers.openai.com/api/docs/models/all',
   'https://developers.openai.com/api/docs/guides/image-generation',
   'https://developers.openai.com/api/docs/guides/tools-image-generation',
   'https://developers.openai.com/api/docs/guides/images-vision',
+  'https://developers.openai.com/api/reference/resources/images/methods/generate',
   'https://developers.openai.com/api/reference/resources/images/methods/edit',
   'https://developers.openai.com/api/reference/resources/images/methods/create_variation',
   'https://developers.openai.com/api/docs/guides/reasoning',
@@ -96,6 +121,8 @@ export interface ImageCapabilities {
   previewFormats?: ImageFormat[]
   /** Formats only for new images (no edits). */
   generateOnlyFormats?: ImageFormat[]
+  /** Animated GIF output's frame options (only where the docs confirm GIF). */
+  gifFrames?: GifFrameRules
   /** Details the docs don't confirm for this model (never sent: shown as unavailable). */
   unconfirmed?: string[]
   /** Formats the docs don't confirm for this model: not offered (shown as unavailable). */
@@ -124,6 +151,7 @@ const NEW_GEN: Omit<ImageCapabilities, 'family' | 'label' | 'blurb'> = {
   formats: ['png', 'webp', 'jpeg', 'gif', 'svg'],
   previewFormats: ['gif', 'svg'],
   generateOnlyFormats: ['svg'],
+  gifFrames: GIF_FRAMES,
   backgrounds: ['auto', 'opaque', 'transparent'],
   complexity: ['low', 'medium', 'high'],
   maxCount: 10,
@@ -152,11 +180,17 @@ const OLD_GEN: Omit<ImageCapabilities, 'family' | 'label' | 'blurb'> = {
  */
 const NOT_CONFIRMED_ON_25: Pick<
   ImageCapabilities,
-  'formats' | 'previewFormats' | 'generateOnlyFormats' | 'unconfirmed' | 'unconfirmedFormats'
+  | 'formats'
+  | 'previewFormats'
+  | 'generateOnlyFormats'
+  | 'gifFrames'
+  | 'unconfirmed'
+  | 'unconfirmedFormats'
 > = {
   formats: ['png', 'webp', 'jpeg'],
   previewFormats: [],
   generateOnlyFormats: [],
+  gifFrames: undefined,
   unconfirmed: ['GIF output', 'SVG output', 'complexity'],
   unconfirmedFormats: ['gif', 'svg']
 }

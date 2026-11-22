@@ -11,7 +11,7 @@
 // still have been charged: the message says so, and Retry asks first).
 // Every result is base64 (GPT Image models never return URLs).
 
-import { complexityConfirmed, fidelityConfirmed } from './capabilities'
+import { complexityConfirmed, fidelityConfirmed, imageCapabilities } from './capabilities'
 import { usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
 import { parseSse } from '../../net/sse'
@@ -77,6 +77,19 @@ export async function requestBody(
     body.complexity = ex.complexity
   if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
     body.output_compression = ex.compression
+  // GIF frames: only with GIF output, on a model the docs confirm (2.6).
+  const gif = o.format === 'gif' ? imageCapabilities(req.model)?.gifFrames : undefined
+  if (gif) {
+    if (typeof ex.frameCount === 'number')
+      body.frame_count = Math.round(Math.min(gif.count.max, Math.max(gif.count.min, ex.frameCount)))
+    if (typeof ex.frameDuration === 'number') {
+      const { min, max, step } = gif.durationMs
+      body.frame_duration_ms = Math.min(
+        max,
+        Math.max(min, Math.round(ex.frameDuration / step) * step)
+      )
+    }
+  }
   const streams = o.partialImages > 0 && o.format !== 'gif' && o.format !== 'svg'
   if (streams) {
     body.stream = true
