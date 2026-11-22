@@ -14,6 +14,11 @@ const mode = process.env.FAKE_FFMPEG ?? ''
 const out = (s) => process.stdout.write(s)
 const err = (s) => process.stderr.write(s)
 
+// probe-hang: the version check never answers (a slow first start), so Stop must end it.
+if (mode === 'probe-hang' && args.includes('-version')) {
+  setInterval(() => undefined, 1000)
+  await new Promise(() => undefined)
+}
 if (args.includes('-version')) {
   const conf =
     mode === 'gpl'

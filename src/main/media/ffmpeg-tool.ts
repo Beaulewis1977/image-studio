@@ -178,10 +178,19 @@ export class FfmpegTool {
     return this.status()
   }
 
-  private async facts(exe: FfmpegExe): Promise<FfmpegFacts> {
+  /** Its version and encoders (two short runs). `signal`: Stop ends them at once. */
+  private async facts(exe: FfmpegExe, signal?: AbortSignal): Promise<FfmpegFacts> {
     const cwd = this.dir
     await mkdir(cwd, { recursive: true })
-    const run = (args: string[]) => runFfmpeg(exe, args, { cwd, timeoutMs: 20_000 })
+    const run = async (args: string[]) => {
+      const r = await runFfmpeg(exe, args, {
+        cwd,
+        timeoutMs: 20_000,
+        ...(signal ? { signal } : {})
+      })
+      if (r.cancelled || signal?.aborted) throw new FfmpegError('Stopped.')
+      return r
+    }
     const v = await run(['-hide_banner', '-version'])
     if (v.code !== 0) throw new FfmpegError(firstLine(v.stderr) || 'it exited with an error.')
     const e = await run(['-hide_banner', '-encoders'])
@@ -270,7 +279,8 @@ export class FfmpegTool {
       stopped()
       step('check', this.pin.bytes)
       const exe = join(work, 'bin', 'ffmpeg.exe')
-      const facts = await this.facts(this.runAs(exe))
+      // Stop ends these runs at once (not only after their time limit).
+      const facts = await this.facts(this.runAs(exe), abort.signal)
       stopped()
       if (!facts.version.startsWith(this.pin.version))
         throw new FfmpegError(`The build reports ${facts.version}, not ${this.pin.version}.`)

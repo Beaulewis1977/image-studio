@@ -155,6 +155,28 @@ describe('the ffmpeg download', () => {
     expect(again.status().state).toBe('none')
   })
 
+  it('Stop during “Checking it runs…” ends the check at once (fifth review)', async () => {
+    const { pin } = await fakeGithub(zipOf())
+    let started = 0
+    const t: FfmpegTool = new FfmpegTool({
+      dataDir: dir,
+      pin,
+      // The version check never answers by itself; Stop is clicked while it runs.
+      runAs: (p) => {
+        started = Date.now()
+        setTimeout(() => t.cancel(), 300)
+        return fakeExe({ FAKE_FFMPEG: 'probe-hang' })(p)
+      },
+      allowDownload: () => () => undefined
+    })
+    await t.load()
+    await expect(t.install()).rejects.toThrow(/stopped\. Nothing was kept/)
+    // Ended by Stop, not by the probe's 20-second time limit.
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(t.status()).toMatchObject({ state: 'none' })
+    expect(await readdir(join(dir, 'tools', 'ffmpeg'))).toEqual([])
+  }, 15_000)
+
   it('a wrong SHA-256: refused, nothing kept', async () => {
     const { pin } = await fakeGithub(zipOf())
     const t = tool({ ...pin, sha256: '0'.repeat(64) })

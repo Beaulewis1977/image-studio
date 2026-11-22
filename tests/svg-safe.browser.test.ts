@@ -67,3 +67,42 @@ describe('a cleaned SVG opened on its own', () => {
     expect(rawHits).toBeGreaterThanOrEqual(4)
   })
 })
+
+describe('a cleaned stylesheet (fourth review of PR #14)', () => {
+  it('stays valid XML, and the browser reads exactly the CSS that was checked', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    // An & and a < inside CSS strings: valid as CDATA, and as escaped text.
+    const css = '.a::after{content:"fish & chips < 5"}.b{fill:#3a7}'
+    for (const [i, style] of [
+      `<style><![CDATA[${css}]]></style>`,
+      `<style>${css.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</style>`
+    ].entries()) {
+      const clean = sanitizeSvg(wrap(`${style}<rect class="b" width="9" height="9"/>`))!.svg
+      const p = join(dir, `style-${i}.svg`)
+      writeFileSync(p, clean)
+      const page = await h.browser.newPage()
+      try {
+        await page.goto(pathToFileURL(p).href)
+        const r = await page.evaluate(() => {
+          const doc = (
+            globalThis as unknown as {
+              document: {
+                getElementsByTagName(n: string): { length: number }
+                querySelector(s: string): { textContent: string | null } | null
+              }
+            }
+          ).document
+          return {
+            parseError: doc.getElementsByTagName('parsererror').length,
+            sheet: doc.querySelector('style')?.textContent ?? null
+          }
+        })
+        expect(r, style).toEqual({ parseError: 0, sheet: css })
+      } finally {
+        await page.close()
+      }
+    }
+  })
+})

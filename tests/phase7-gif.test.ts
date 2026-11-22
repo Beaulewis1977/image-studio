@@ -375,20 +375,44 @@ describe('making GIFs (fake OpenAI)', () => {
     expect(imageBodies(h)).toHaveLength(1)
 
     // A GIF sent (or queued) after that stops: never made as a paid PNG.
-    for (const mode of ['direct', 'chat'] as const) {
-      await h.chat.send(
-        s.id,
-        h.draft('make an image of a kite again', { mode, imageModel: FLARE, image: gifImage(h) })
-      )
-      const again = reply(await h.idle(s.id))
-      expect(again).toMatchObject({ status: 'failed', charged: 'no' })
-      expect(again.error?.message).toMatch(
-        /GIF isn’t available on .*refused GIF output.*Pick another format.*Nothing was sent or charged/
-      )
-    }
-    expect(imageBodies(h)).toHaveLength(1)
-    expect(responseBodies(h)).toHaveLength(0)
+    // Direct (only ever an image): stops before anything is sent.
+    await h.chat.send(
+      s.id,
+      h.draft('a kite again', { mode: 'direct', imageModel: FLARE, image: gifImage(h) })
+    )
+    const direct = reply(await h.idle(s.id))
+    expect(direct).toMatchObject({ status: 'failed', charged: 'no' })
+    expect(direct.error?.message).toMatch(
+      /GIF isn’t available on .*refused GIF output.*Pick another format.*Nothing was sent or charged/
+    )
     expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
+
+    // Chat with GIF still picked: a text question is answered (fourth review)…
+    await h.chat.send(
+      s.id,
+      h.draft('What is two plus two?', { imageModel: FLARE, image: gifImage(h) })
+    )
+    const text = reply(await h.idle(s.id))
+    expect(text.status).toBe('done')
+    expect(responseBodies(h)).toHaveLength(1)
+    // … not through the built-in tool, which would have made a PNG.
+    const offered = (responseBodies(h)[0].tools as { type: string; name?: string }[]).map(
+      (t) => t.name ?? t.type
+    )
+    expect(offered).not.toContain('image_generation')
+
+    // … and an image asked for in the chat is refused by the app's tool, with why.
+    await h.chat.send(
+      s.id,
+      h.draft('make an image of a kite again', { imageModel: FLARE, image: gifImage(h) })
+    )
+    const asked = reply(await h.idle(s.id))
+    expect(asked.status).toBe('done')
+    expect(tools(asked)[0]).toMatchObject({ name: 'create_image', status: 'refused' })
+    expect(JSON.stringify(tools(asked)[0])).toMatch(/GIF isn’t available on .*Pick another format/)
+
+    // Never made as a still by itself: no image request after the refusal, no PNG.
+    expect(imageBodies(h)).toHaveLength(1)
     expect(h.db.assets.list().filter((x) => x.format === 'png' && x.source !== 'upload')).toEqual(
       []
     )

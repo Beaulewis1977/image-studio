@@ -7,13 +7,14 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkRecipe, RecipeError } from '../src/shared/recipe'
 import { buildArgs, looksLike, sniffInput } from '../src/main/media/recipe-args'
 import { assertSafeArgs, MAX_ARGS, MAX_COMMAND_LINE } from '../src/main/media/ffmpeg-run'
-import { ConvertService, CONVERT_TMP } from '../src/main/media/convert'
+import { ConvertService, CONVERT_TMP, sniffFile } from '../src/main/media/convert'
 import { FfmpegTool } from '../src/main/media/ffmpeg-tool'
 import type { Asset } from '../src/shared/entities'
 import { DEFAULT_ANIMATION, recipeOf } from '../src/shared/recipe'
@@ -360,6 +361,27 @@ describe('inputs are read as what their bytes are (review 4)', () => {
       demuxer: 'matroska',
       moving: true
     })
+  })
+
+  it('an APNG with large metadata before its animation header is still an APNG (fourth review)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'studio-sniff-'))
+    try {
+      const big = (...more: (string | number[])[]): Uint8Array =>
+        bytes(PNG_SIG, ...chunk('IHDR', 13), ...chunk('tEXt', 80_000), ...more)
+      const apng = join(dir, 'meta.png')
+      await writeFile(apng, big(...chunk('acTL', 8), ...chunk('IDAT', 4)))
+      expect(await sniffFile(apng)).toEqual({ demuxer: 'apng', moving: true })
+      // The first 64 KB alone can't tell (that's why the file is read on).
+      expect(sniffInput(big(...chunk('acTL', 8)).subarray(0, 64 * 1024))).toEqual({
+        demuxer: 'png_pipe',
+        moving: false
+      })
+      const still = join(dir, 'still.png')
+      await writeFile(still, big(...chunk('IDAT', 4), ...chunk('acTL', 8)))
+      expect(await sniffFile(still)).toEqual({ demuxer: 'png_pipe', moving: false })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('anything else is refused: a playlist or a concat list named .png never reaches ffmpeg', () => {

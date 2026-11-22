@@ -1109,6 +1109,10 @@ export class ChatService {
   private gifOut(send: SendOptions): boolean {
     const info = this.d.registry.model(send.imageModel)
     if (!info?.image) return false
+    // A format the provider refused for now (e.g. GIF without its preview):
+    // the app's tool says so if an image is asked for; the built-in tool
+    // would quietly make (and charge) the next format, a PNG.
+    if (refusedFormat(send.image, info.image, info.label)) return true
     const format = this.imageOptions(send, info).format
     return format === 'gif' || format === 'svg'
   }
@@ -1991,10 +1995,9 @@ export class ChatService {
     }
     // A resumed request is handled the way it was sent (its returned tool calls
     // run, through today's cap checks); a new one by today's settings.
-    // A format the provider refused since it was queued (e.g. GIF): stop, not a PNG.
-    const refused = resume ? null : refusedFormat(send.image, imageInfo?.image, imageInfo?.label)
-    if (refused)
-      throw new ProviderError(appError('bad_request', 'That format isn’t available', refused), 'no')
+    // A format the provider refused (e.g. GIF) doesn't stop the chat: a text
+    // reply goes ahead, and the images go through the app's own tool, which
+    // refuses that request with why (gifOut), never the built-in tool as a PNG.
     const turn = this.turnFor(send, !!forced, resume?.chatMode)
     const mode = turn.imagePath
     let native = mode === 'native'

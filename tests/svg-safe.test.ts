@@ -143,6 +143,15 @@ describe('sanitizeSvg', () => {
       '<svg><style>@im<desc>z</desc>port "https://e.example/x.css";</style></svg>'
     ]
     for (const svg of split) expect(clean(svg), svg).not.toMatch(/e\.example|@im\s*port/)
+    // Written escaped, exactly as checked (never changed after: an & or < in a
+    // CSS string once made invalid XML, or was removed; fourth review).
+    expect(clean('<svg><style><![CDATA[.a::after{content:"a & b < c"}]]></style></svg>')).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg"><style>.a::after{content:&quot;a &amp; b &lt; c&quot;}</style></svg>'
+    )
+    // Text that XML can't read (a bare &): the stylesheet is dropped.
+    expect(clean('<svg><style>.a{fill:#123} & x</style></svg>')).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg"><style></style></svg>'
+    )
     // The written sheet is one piece of text, checked whole.
     expect(clean('<svg><style>.a{fill:<!-- c -->#123}</style></svg>')).toContain(
       '<style>.a{fill:#123}</style>'

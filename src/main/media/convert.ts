@@ -23,7 +23,14 @@ import type { ImageStore } from '../chat/image-store'
 import type { Database } from '../services/db'
 import type { FfmpegTool } from './ffmpeg-tool'
 import { runFfmpeg } from './ffmpeg-run'
-import { buildArgs, looksLike, posterArgs, sniffInput, type InputFile } from './recipe-args'
+import {
+  buildArgs,
+  looksLike,
+  posterArgs,
+  sniffInput,
+  type InputFile,
+  type SniffedInput
+} from './recipe-args'
 
 export const CONVERT_TMP = 'convert-tmp'
 export const POSTERS_DIR = 'posters'
@@ -212,7 +219,7 @@ export class ConvertService {
           throw new Error(`“${a.name}” isn’t in the app’s folders (or its drive isn’t connected).`)
         // Read as what its bytes are (never ffmpeg's guess): a file that isn't
         // a GIF, PNG, JPEG, WebP, MP4 or WebM is refused.
-        const sniffed = sniffInput(await headOf(f.path))
+        const sniffed = await sniffFile(f.path)
         if (!sniffed)
           throw new Error(
             `“${a.name}” isn’t a GIF, PNG, JPEG, WebP, MP4 or WebM file, so it wasn’t converted.`
@@ -321,13 +328,32 @@ const CONVERTED_TAG: Record<Recipe['output']['format'], string> = {
   'webm-av1': 'WebM AV1'
 }
 
-/** A file's first 64 KB (what sniffInput reads). */
-async function headOf(path: string): Promise<Uint8Array> {
+/**
+ * What a file is, from its bytes (sniffInput on its first 64 KB). A PNG's
+ * chunks are then read through the file to its animation header (acTL) or
+ * its first image data (IDAT), however much metadata comes first: an APNG
+ * with large metadata was once taken for a still (fourth review).
+ */
+export async function sniffFile(path: string): Promise<SniffedInput | null> {
   const fh = await open(path, 'r')
   try {
-    const buf = new Uint8Array(64 * 1024)
-    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-    return buf.subarray(0, bytesRead)
+    const head = new Uint8Array(64 * 1024)
+    const { bytesRead } = await fh.read(head, 0, head.length, 0)
+    const sniffed = sniffInput(head.subarray(0, bytesRead))
+    if (sniffed?.demuxer !== 'png_pipe') return sniffed
+    // Chunk headers only (8 bytes each), at most 100,000 of them.
+    const h = new Uint8Array(8)
+    let at = 8
+    for (let n = 0; n < 100_000; n++) {
+      const r = await fh.read(h, 0, 8, at)
+      if (r.bytesRead < 8) break
+      const len = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0
+      const type = Buffer.from(h.subarray(4, 8)).toString('latin1')
+      if (type === 'acTL') return { demuxer: 'apng', moving: true }
+      if (type === 'IDAT' || type === 'IEND') break
+      at += 12 + len
+    }
+    return sniffed
   } finally {
     await fh.close()
   }

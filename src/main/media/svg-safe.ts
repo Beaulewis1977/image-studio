@@ -254,17 +254,30 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
    * CDATA once each passed alone and joined into an outside reference).
    */
   let styleText: string[] | null = null
-  const text = (t: string): void => {
+  /** A text piece of the stylesheet that XML can't read (a bare &, an unknown entity): it's dropped. */
+  let styleBad = false
+  /**
+   * Text: `cdata` is literal (never decoded); other text is XML, which the
+   * browser decodes (&amp; → &) before CSS reads it, so a stylesheet's text
+   * is decoded here too: it's checked as the browser will read it.
+   */
+  const text = (t: string, cdata = false): void => {
     if (skipAt >= 0 || !stack.length) return
-    if (stack[stack.length - 1] === 'style') styleText?.push(t)
-    else out.push(escapeText(t))
+    if (stack[stack.length - 1] === 'style') {
+      const css = cdata ? t : xmlDecode(t)
+      if (css === null) styleBad = true
+      else styleText?.push(css)
+    } else out.push(cdata ? escapeAttr(t) : escapeText(t))
   }
   const closeStyle = (): void => {
     if (styleText === null) return
-    const c = safeCss(styleText.join(''))
+    const c = styleBad ? { css: '', changed: true } : safeCss(styleText.join(''))
     if (c.changed) removed.add('outside references in CSS')
-    out.push(c.css.replace(/</g, ''))
+    // Exactly the text that was checked, escaped for XML (the browser decodes
+    // it back to the same text): nothing removed or changed after the check.
+    out.push(escapeAttr(c.css))
     styleText = null
+    styleBad = false
   }
   while (i < src.length) {
     const lt = src.indexOf('<', i)
@@ -280,7 +293,7 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
     }
     if (src.startsWith('<![CDATA[', lt)) {
       const end = src.indexOf(']]>', lt + 9)
-      text(src.slice(lt + 9, end < 0 ? src.length : end))
+      text(src.slice(lt + 9, end < 0 ? src.length : end), true)
       i = end < 0 ? src.length : end + 3
       continue
     }
