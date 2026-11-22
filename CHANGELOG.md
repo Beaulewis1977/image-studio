@@ -3,6 +3,65 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 0.7.0: Animated images (Phase 7a)
+
+### Added
+
+- **Animated GIFs from GPT-Image 2.6 Sunburst and Flare.** Pick GIF as the
+  file format: Frames (2–16) and Frame length (20–2000 ms) appear, with how
+  long one loop is. OpenAI documents GIF only for 2.6, through the Images
+  API, and it may need preview access on your account. GIFs have no masks,
+  markup or previews (those controls say so). In Chat mode they're made with
+  the app's own image tool (the card says why).
+  - **Cost:** OpenAI doesn't publish how frames are billed, so the estimate
+    counts each frame like one image of its size and quality; the real
+    usage is what's charged. Gate, daily cap, budgets and the phone's rules
+    apply as for any image.
+  - **No GIF access** (or too many pixels for one GIF): said clearly,
+    nothing charged, never retried as a still; a refused GIF isn't offered
+    for that model for a week.
+  - Saved GIFs (and located or imported animations) record their frames,
+    length and loop.
+- **Animations play, and pause.** GIF, animated WebP / PNG and videos play in
+  the chat, the full-size viewer and on the phone, with a Pause / Play
+  button. With reduce motion on (Windows' animation effects off) they start
+  paused. Gallery thumbnails stay still, with a GIF / WebP / APNG pill.
+- **Gallery: an Animated filter** (animated images and videos).
+- **Conversions, on your PC and free:** Convert… on an animation (the image
+  card's menu, the gallery's detail panel), or Make animation… from 2–60
+  selected stills (in the order you set). To GIF, animated WebP, MP4 (H.264)
+  or WebM (VP9 or AV1), with trim, frames per second, width, loop (or repeat
+  for videos) and WebP quality; defaults in Settings → Video & animation.
+  The result is a new image (lineage "Converted"); the original never
+  changes. Nothing is sent anywhere.
+- **ffmpeg, a one-time download you agree to** (Settings → Video &
+  animation → Get ffmpeg…): FFmpeg-Builds' pinned LGPL build (n9.0.2, 73 MB)
+  from github.com, its size and SHA-256 checked before anything is unpacked;
+  never downloaded again by itself. Or "Use my own ffmpeg.exe…". Remove asks
+  first (and only forgets your own). MP4 uses Windows' own H.264 encoder: on
+  Windows "N" editions, install the Media Feature Pack (WebM still works).
+- **SVG author** (GPT-Image 2.6 with SVG): the model that writes the SVG, for
+  accounts with OpenAI's "SVG model selection".
+
+### Fixed
+
+- **SVGs were shown safely on the PC, but not on the phone:** "Full size"
+  opened the file in a new tab without a CSP, where a script in an SVG could
+  have run in the phone app. Images and videos now come with a sandbox CSP
+  (the PC's too), and SVGs are cleaned (no scripts, handlers, links out,
+  foreignObject, entities…) when they're saved, exported or saved as a copy.
+- **SVG costs were too low:** the author model's tokens (`svg_usage`) weren't
+  counted. They are now, at its own rates; with the Default author its price
+  isn't known, so the app asks first, and with the daily cap on an SVG isn't
+  sent (its author has no documented limit).
+
+### Changed
+
+- Settings → Video & animation: ffmpeg, conversion defaults and GIF
+  defaults; video generation says OpenAI shut it down (Veo comes in Phase 9).
+- Settings file version 5 (a backup of version 4 is kept).
+- New dependency: fflate 0.8.3 (MIT) to unpack the ffmpeg download.
+
 ## 0.6.1: Stopped replies hold only what they can have cost
 
 ### Fixed
