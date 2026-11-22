@@ -286,6 +286,30 @@ describe('stop marks and ids on disk, not just in memory', () => {
     expect(j.stopMarkOnDisk(rec.id)).toBe(true)
   })
 
+  it('a wait for an id is told at once when its write fails (so quitting can write it again)', async () => {
+    dir = await makeTemp('ds-id-wake')
+    const roots = { v: [dir] as string[] }
+    const j = new JobJournal(join(dir, 'jobs.ndjson'), () => roots.v)
+    await j.load()
+    const rec = await j.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    const wait = j.whenHandleOnDisk(rec.id, 5_000)
+    const t0 = Date.now()
+    roots.v = []
+    await expect(
+      j.attach(rec.id, { provider: 'openai', op: 'chat', id: 'resp_w' })
+    ).rejects.toThrow()
+    expect(await wait).toBe(false)
+    expect(Date.now() - t0).toBeLessThan(1_000)
+    roots.v = [dir]
+    expect(await j.persistHandle(rec.id)).toBe(true)
+  })
+
   it('an id whose write failed is written again when the app quits', async () => {
     dir = await makeTemp('ds-id-again')
     const roots = { v: [dir] as string[] }
@@ -430,7 +454,7 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
     // Read back, never continued or sent again; nothing owed.
     expect(calls(h, POSTS)).toBe(1)
     const job = roundOf(h, asstId)!
-    expect(job.unsaved).toBeUndefined()
+    expect(job.imagesOwed).toBeUndefined()
     expect(job.cancelPending).toBeUndefined()
   })
 
@@ -445,7 +469,7 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
     await h.idle(sid)
     h.images.save = save
     const job = roundOf(h, asstId)!
-    expect(job.unsaved).toBe(true)
+    expect(job.imagesOwed).toBe(true)
     expect(job.stopRequested).toBeGreaterThan(0)
     await h.restart()
     await h.chat.recover()
@@ -453,10 +477,68 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
       const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
       expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
     })
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.unsaved).toBeUndefined())
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined())
     const m = (await h.messages(sid)).find((x) => x.id === asstId)!
     expect(m.status).toBe('stopped')
     expect(calls(h, POSTS)).toBe(1)
+  })
+
+  it('the app quitting while a stopped reply’s finished image is being saved: the row that closed it says it’s owed, and the next start saves it', async () => {
+    h = await chatHarness('ds-stop-image-quit', {}, { timing: FAST })
+    h.key.value = 'sk-fake-slow_usage-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'Draw a red kite over the sea, please')
+    // The save never finishes (the process ends first).
+    h.images.save = () => new Promise(() => undefined)
+    void h.chat.stop(sid)
+    await vi.waitFor(() => expect(roundOf(h!, asstId)?.state).toBe('cancelled'))
+    const jobsPath = h.jobs.path
+    await h.restart({ kill: true })
+    // On disk, in the row that closed it.
+    const rows = (await readFile(jobsPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { j: JobRecord })
+      .filter((r) => r.j.messageId === asstId)
+    expect(rows.find((r) => r.j.state === 'cancelled')?.j.imagesOwed).toBe(true)
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
+      expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
+    })
+    await vi.waitFor(() =>
+      expect(h!.jobs.forMessage(asstId).find((j) => j.op === 'chat')?.imagesOwed).toBeUndefined()
+    )
+    expect(calls(h, POSTS)).toBe(1)
+  })
+
+  it('an id that arrives while the app quits during a Stop, and whose write fails, is written again', async () => {
+    h = await chatHarness('ds-stop-late-id-quit', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-slow_id-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    expect(roundOf(h, asstId)?.handle).toBeUndefined()
+    // The first write of its id fails.
+    const jr = h.jobs as unknown as { write: (r: JobRecord, sync: boolean) => Promise<void> }
+    const write = jr.write.bind(h.jobs)
+    let failed = false
+    jr.write = (r, sync) => {
+      if (!failed && r.messageId === asstId && r.handle) {
+        failed = true
+        return Promise.reject(new Error('disk busy'))
+      }
+      return write(r, sync)
+    }
+    // Stop (it waits for the id), then quit at once.
+    void h.chat.stop(sid)
+    const jobsPath = h.jobs.path
+    await h.restart({ kill: true })
+    expect(failed).toBe(true)
+    const onDisk = (await readFile(jobsPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { j: JobRecord })
+      .filter((r) => r.j.messageId === asstId)
+    expect(onDisk.some((r) => r.j.handle?.id?.startsWith('resp_'))).toBe(true)
+    expect(roundOf(h, asstId)?.handle?.id).toMatch(/^resp_/)
   })
 
   it('quitting during a Stop writes an id that’s only in memory again', async () => {

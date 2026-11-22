@@ -115,6 +115,13 @@ export interface JobRecord {
    */
   cancelPending?: boolean
   /**
+   * You stopped it and its provider had finished images in it that aren't
+   * saved yet: written in the same row that closes it (so a quit right after
+   * can't lose them), then cleared once they're saved. Every start reads it
+   * back and saves them.
+   */
+  imagesOwed?: boolean
+  /**
    * You marked it resolved in Billing (when): it's no longer checked at
    * OpenAI, and its record is kept (never dropped as old).
    */
@@ -132,7 +139,7 @@ const KEEP_FINISHED_MS = 7 * 86_400_000
  */
 export function stillOwed(j: JobRecord): boolean {
   if (j.resolvedAt) return false
-  return !!j.cancelPending || (!!j.stopRequested && !!j.unsaved)
+  return !!j.cancelPending || !!j.imagesOwed
 }
 
 /** After this long a job still being checked can be marked resolved in Billing. */
@@ -257,7 +264,13 @@ export class JobJournal {
     if (!j) return
     const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
     this.jobs.set(id, u)
-    await this.write(u, true)
+    try {
+      await this.write(u, true)
+    } catch (err) {
+      // In memory only: whoever waits for it is told now (and can write it again).
+      this.wakeIdWaiters(id, false)
+      throw err
+    }
     // Only now is the id on disk (a failed write leaves it in memory only).
     this.idOnDisk.add(id)
     this.wakeIdWaiters(id, true)
@@ -413,8 +426,8 @@ export class JobJournal {
    * Whether a stopped job's finished images are still to be saved (synced).
    * Unlike markUnsaved, it doesn't keep the job open: it stays stopped.
    */
-  setUnsaved(id: string, unsaved: boolean): Promise<void> {
-    return this.setFlags(id, { unsaved })
+  setImagesOwed(id: string, owed: boolean): Promise<void> {
+    return this.setFlags(id, { imagesOwed: owed })
   }
 
   /**
@@ -424,7 +437,7 @@ export class JobJournal {
   async resolve(id: string): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
-    const { cancelPending: _c, unsaved: _u, ...rest } = j
+    const { cancelPending: _c, imagesOwed: _o, ...rest } = j
     const at = this.now()
     const u: JobRecord = { ...rest, resolvedAt: at, updatedAt: at }
     this.jobs.set(id, u)
@@ -433,13 +446,13 @@ export class JobJournal {
 
   private async setFlags(
     id: string,
-    f: { cancelPending?: boolean; unsaved?: boolean }
+    f: { cancelPending?: boolean; imagesOwed?: boolean }
   ): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
     const next: JobRecord = { ...j }
     let changed = false
-    for (const k of ['cancelPending', 'unsaved'] as const) {
+    for (const k of ['cancelPending', 'imagesOwed'] as const) {
       const v = f[k]
       if (v === undefined || !!j[k] === v) continue
       changed = true
@@ -462,6 +475,7 @@ export class JobJournal {
       progress?: RoundProgress
       imageStarted?: boolean
       cancelPending?: boolean
+      imagesOwed?: boolean
     } = {}
   ): Promise<void> {
     const j = this.jobs.get(id)
@@ -475,6 +489,7 @@ export class JobJournal {
       ...(o.progress ? { progress: o.progress } : {}),
       ...(o.imageStarted ? { imageStarted: true } : {}),
       ...(o.cancelPending ? { cancelPending: true } : {}),
+      ...(o.imagesOwed ? { imagesOwed: true } : {}),
       updatedAt: this.now()
     }
     this.jobs.set(id, u)

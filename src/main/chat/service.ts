@@ -1712,7 +1712,7 @@ export class ChatService {
     for (const e of images) ctx.emit(e)
     await this.waitSaves(ctx)
     await rt.log.flush().catch(() => undefined)
-    await this.d.jobs.setUnsaved(job.id, this.saveFailures(ctx) > 0)
+    await this.d.jobs.setImagesOwed(job.id, this.saveFailures(ctx) > 0)
     this.touch(sid)
   }
 
@@ -2321,7 +2321,10 @@ export class ChatService {
             err,
             ended.progress,
             ended.imageStarted,
-            ended.unconfirmed
+            ended.unconfirmed,
+            // Images it finished: owed in the row that closes it (a quit
+            // before they're saved can't lose them), cleared once saved.
+            !!ended.images?.length
           )
         // What OpenAI says it really cost, when it says: that counts, and the rest goes.
         if (ended.usage) await this.chargeLate(this.d.jobs.get(job.id) ?? job, ended.usage, rt)
@@ -3137,6 +3140,20 @@ export class ChatService {
    * closed now, and how far it got is written down first, so the next start
    * holds only what it can have cost.
    */
+  /**
+   * Quitting: a background reply's provider id onto disk. One in memory whose
+   * write failed is written again (twice at most); one still on its way is
+   * waited for (its write failing wakes the wait at once), then written again
+   * if that write failed.
+   */
+  private async idToDisk(jobId: string): Promise<boolean> {
+    const again = (): Promise<boolean> =>
+      this.d.jobs.persistHandle(jobId).then((ok) => ok || this.d.jobs.persistHandle(jobId))
+    if (this.d.jobs.get(jobId)?.handle) return again()
+    const ok = await this.d.jobs.whenHandleOnDisk(jobId, this.timing.closeWaitMs)
+    return ok || again()
+  }
+
   /** The app is quitting: from now on nothing new is sent (called first, before anything else closes). */
   beginClose(): void {
     this.closing = true
@@ -3158,14 +3175,9 @@ export class ChatService {
           quits.push(
             this.d.jobs.markStop(r.jobId).then((ok) => ok || this.d.jobs.markStop(r.jobId))
           )
-        // Its id too, if it arrived but its write failed (without it, the next
-        // start can't cancel it or read it back).
-        if (r?.background && this.d.jobs.get(r.jobId)?.handle && !this.d.jobs.handleOnDisk(r.jobId))
-          quits.push(
-            this.d.jobs
-              .persistHandle(r.jobId)
-              .then((ok) => ok || this.d.jobs.persistHandle(r.jobId))
-          )
+        // Its id too: written again if its write failed, waited for if it's on
+        // its way (without it, the next start can't cancel it or read it back).
+        if (r?.background && !this.d.jobs.handleOnDisk(r.jobId)) waits.push(this.idToDisk(r.jobId))
         if (live.done) waits.push(live.done)
         continue
       }
@@ -3177,14 +3189,7 @@ export class ChatService {
         // way to find a response without its id, so one that doesn't come in
         // time is held as "may have been charged" at the next start.)
         live.quitting = true
-        if (!this.d.jobs.handleOnDisk(r.jobId))
-          waits.push(
-            this.d.jobs.get(r.jobId)?.handle
-              ? this.d.jobs.persistHandle(r.jobId)
-              : this.d.jobs
-                  .whenHandleOnDisk(r.jobId, this.timing.closeWaitMs)
-                  .then((ok) => ok || this.d.jobs.persistHandle(r.jobId))
-          )
+        if (!this.d.jobs.handleOnDisk(r.jobId)) waits.push(this.idToDisk(r.jobId))
         continue
       }
       live.quitting = true
@@ -3297,7 +3302,7 @@ export class ChatService {
       }
       if (e && !e.running && e.usage) await this.chargeLate(job, e.usage)
       // One you stopped: the images it finished are saved (paid for); it stays stopped.
-      if (e && !e.running && job.stopRequested && (e.images?.length || job.unsaved))
+      if (e && !e.running && (job.imagesOwed || (job.stopRequested && e.images?.length)))
         await this.saveStoppedImages(job.id, e.images ?? [])
       // Only a read-back that says it has ended stops the tries. Still running,
       // or it can't say (null: not found there): tried again at the next start.

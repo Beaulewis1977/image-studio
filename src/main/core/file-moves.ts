@@ -5,7 +5,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { link, lstat, open, rename, stat, unlink, type FileHandle } from 'node:fs/promises'
+import { link, lstat, open, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 import { guardWrite } from './write-guard'
 
@@ -145,12 +145,15 @@ async function copyMoveNow(
  * at any moment (a forced quit), the name is either missing or complete; at
  * worst a `.part` file is left.
  *
- * Where links aren't possible (FAT/exFAT, some network shares) the name is
- * claimed first with an empty file made exclusively (so nothing else's file is
- * ever replaced), then the complete part file is renamed over that empty
- * claim in one step. There, cut short in between, an empty file can be left
- * under the name: never a partial one. An existing name rejects with EEXIST
- * (nothing touched).
+ * Where links aren't possible (FAT/exFAT, some network shares) there's no way
+ * (in Node) to put a finished file under a name without possibly replacing one
+ * another program made there in between, so the name is claimed with an
+ * exclusive create and the bytes are written into that file through its own
+ * handle: nothing is ever renamed over or deleted by name, so no other file is
+ * touched. There a failed write leaves the claimed file empty (truncated
+ * through its handle; the error names it), and a forced quit mid-write (only
+ * if the disk stalls past the quit's write wait) can leave it partial. An
+ * existing name rejects with EEXIST (nothing touched).
  */
 export function writeNewFile(path: string, data: Uint8Array): Promise<void> {
   return guardWrite(async () => {
@@ -168,7 +171,7 @@ export function writeNewFile(path: string, data: Uint8Array): Promise<void> {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code ?? ''
       if (code === 'EEXIST' || !NO_LINKS.has(code)) throw err
-      await claimThenReplace(part, path)
+      await writeIntoClaim(path, buf)
     } finally {
       await unlink(part).catch(() => undefined)
     }
@@ -176,30 +179,24 @@ export function writeNewFile(path: string, data: Uint8Array): Promise<void> {
 }
 
 /**
- * No hard links here: claim `path` with an empty file of the app's own
- * (exclusive create: EEXIST if the name is taken), then rename the complete
- * `part` over it. The claim is checked to still be the app's empty file just
- * before; if anything fails, the claim is removed only while it's still that.
+ * No hard links here: claim `path` (exclusive create: EEXIST if the name is
+ * taken) and write every byte into that file through its handle. On a failure
+ * it's emptied through the same handle (never deleted by name: by then the name
+ * could be someone else's), and the error says an empty file was left.
  */
-async function claimThenReplace(part: string, path: string): Promise<void> {
-  const claim = await open(path, 'wx')
-  let id: { dev: bigint; ino: bigint }
+async function writeIntoClaim(path: string, buf: Buffer): Promise<void> {
+  const fh = await open(path, 'wx')
   try {
-    const st = await claim.stat({ bigint: true })
-    id = { dev: st.dev, ino: st.ino }
-  } finally {
-    await claim.close()
-  }
-  const stillOurs = async (): Promise<boolean> => {
-    const st = await lstat(path, { bigint: true }).catch(() => null)
-    return !!st && st.dev === id.dev && st.ino === id.ino && st.size === 0n
-  }
-  try {
-    if (!(await stillOurs())) throw new WontOverwriteError(path)
-    await rename(part, path)
+    await writeFully(fh, buf, buf.length, 0)
+    await fh.sync()
   } catch (err) {
-    if (await stillOurs()) await unlink(path).catch(() => undefined)
-    throw err
+    await fh.truncate(0).catch(() => undefined)
+    throw new Error(
+      `${(err as Error).message} (an empty ${basename(path)} was left; it can be deleted)`,
+      { cause: err }
+    )
+  } finally {
+    await fh.close()
   }
 }
 

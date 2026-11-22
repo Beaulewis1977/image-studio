@@ -77,11 +77,13 @@ export class PaidWork {
      * be charged) whatever was held, so it's "may have been charged" and every
      * start cancels it again and reads it back.
      */
-    cancelPending?: boolean
+    cancelPending?: boolean,
+    /** You stopped it and it has finished images still to save (written in the same row). */
+    imagesOwed?: boolean
   ): Promise<void> {
     const maybe =
       (hold > 0 || !!cancelPending) && !(err instanceof ProviderError && err.charged === 'no')
-    if (!maybe) return this.d.jobs.end(job.id, state)
+    if (!maybe) return this.d.jobs.end(job.id, state, imagesOwed ? { imagesOwed: true } : {})
     // A round that ended early holds only what it can have cost; anything else, its whole hold.
     const p = progress ?? job.progress
     const held = stoppedHold(hold, job.createdAt, job.holdParts, p)
@@ -91,7 +93,8 @@ export class PaidWork {
       hold: held,
       ...(p ? { progress: p } : {}),
       ...(imageStarted || p?.image ? { imageStarted: true } : {}),
-      ...(cancelPending ? { cancelPending: true } : {})
+      ...(cancelPending ? { cancelPending: true } : {}),
+      ...(imagesOwed ? { imagesOwed: true } : {})
     })
   }
 
