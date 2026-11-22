@@ -63,8 +63,18 @@ jobs:
           if [ "$EVENT" = "pull_request" ]; then
             files="$(git diff --name-only --no-renames "$BASE...$HEAD")"
             printf 'Changed files:\n%s\n' "$files"
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Ev '^([^/"]+\.md|docs/[^"]+\.(md|png|jpe?g|gif|webp))$' > /dev/null; then
-              docs_only=true
+            if [ -n "$files" ]; then
+              # grep -v lists the files that aren't documentation. Its status
+              # decides: 1 = none (documentation only), 0 = some; anything
+              # else (or printf failing) is an error, and every check runs.
+              set +e
+              printf '%s\n' "$files" | grep -Ev '^([^/"]+\.md|docs/[^"]+\.(md|png|jpe?g|gif|webp))$' > /dev/null
+              codes=("${PIPESTATUS[@]}")
+              set -e
+              echo "printf: ${codes[0]}, grep: ${codes[1]}"
+              if [ "${codes[0]}" -eq 0 ] && [ "${codes[1]}" -eq 1 ]; then
+                docs_only=true
+              fi
             fi
           fi
           echo "Documentation only: $docs_only"
