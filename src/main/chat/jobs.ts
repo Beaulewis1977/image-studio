@@ -114,6 +114,11 @@ export interface JobRecord {
    * as old).
    */
   cancelPending?: boolean
+  /**
+   * You marked it resolved in Billing (when): it's no longer checked at
+   * OpenAI, and its record is kept (never dropped as old).
+   */
+  resolvedAt?: number
   createdAt: number
   updatedAt: number
 }
@@ -126,8 +131,12 @@ const KEEP_FINISHED_MS = 7 * 86_400_000
  * again at every start, and never dropped from the journal as old.
  */
 export function stillOwed(j: JobRecord): boolean {
+  if (j.resolvedAt) return false
   return !!j.cancelPending || (!!j.stopRequested && !!j.unsaved)
 }
+
+/** After this long a job still being checked can be marked resolved in Billing. */
+export const RESOLVE_AFTER_MS = 7 * 86_400_000
 const CURSOR_SAVE_MS = 2_000
 
 export class JobJournal {
@@ -171,6 +180,7 @@ export class JobJournal {
       (j) =>
         !['done', 'failed', 'cancelled'].includes(j.state) ||
         stillOwed(j) ||
+        !!j.resolvedAt ||
         this.now() - j.updatedAt < KEEP_FINISHED_MS
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
@@ -405,6 +415,20 @@ export class JobJournal {
    */
   setUnsaved(id: string, unsaved: boolean): Promise<void> {
     return this.setFlags(id, { unsaved })
+  }
+
+  /**
+   * You marked it resolved (Billing): no more read-backs or cancels for it,
+   * and nothing more to fetch; the record stays (synced).
+   */
+  async resolve(id: string): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const { cancelPending: _c, unsaved: _u, ...rest } = j
+    const at = this.now()
+    const u: JobRecord = { ...rest, resolvedAt: at, updatedAt: at }
+    this.jobs.set(id, u)
+    await this.write(u, true)
   }
 
   private async setFlags(

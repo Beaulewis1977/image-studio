@@ -479,6 +479,114 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
   })
 })
 
+describe('a job still being checked: held only on its day, and "Mark as resolved" after 7 days', () => {
+  const DAY = 86_400_000
+  const row = (id: string, respId: string, ageDays: number, hold: number): string => {
+    const t = Date.now() - ageDays * DAY
+    const j: JobRecord = {
+      id,
+      sessionId: 's-gone',
+      messageId: `m-${id}`,
+      op: 'chat',
+      provider: 'openai',
+      model: 'gpt-6.2-sol',
+      state: 'cancelled',
+      handle: { provider: 'openai', op: 'chat', id: respId, cursor: '0', data: { stored: true } },
+      maybeCharged: true,
+      cancelPending: true,
+      stopRequested: t,
+      hold,
+      createdAt: t,
+      updatedAt: t
+    }
+    return JSON.stringify({ t: 'job', j }) + '\n'
+  }
+
+  it('holds nothing against today, the month’s budgets or the credit; lists it; resolves only old ones; then no more checks, record kept', async () => {
+    h = await chatHarness('ds-resolve', {
+      spending: {
+        askAboveUsd: 100,
+        dailyCap: { enabled: true, usd: 5 },
+        overall: { enabled: true, usd: 50, hardStop: false }
+      }
+    })
+    const jobsPath = h.jobs.path
+    await h.restart({
+      before: async () =>
+        writeFile(jobsPath, row('old-1', 'resp_old1', 9, 0.42) + row('new-1', 'resp_new1', 2, 0.3))
+    })
+    await h.chat.recover()
+    // Asked at this start (not found there: it can't say, so still pending).
+    await vi.waitFor(() =>
+      expect(h!.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBeGreaterThan(0)
+    )
+    // Held only on the day each was sent: nothing today, in the month's budget, or against the credit.
+    expect(h.spend.today().reserved).toBe(0)
+    expect(h.spend.heldNow('openai')).toBe(0)
+    expect(h.spend.budgets().every((b) => b.reservedUsd === 0)).toBe(true)
+    // Its own day still counts it.
+    const day = h.spend.dayOf(Date.now() - 9 * DAY)
+    const onItsDay = (h.spend as unknown as { dayHolds: Map<string, { day: string; usd: number }> })
+      .dayHolds
+    expect([...onItsDay.values()].find((x) => x.day === day)?.usd).toBeCloseTo(0.42, 9)
+
+    const list = h.chat.pendingChecks()
+    expect(list.map((c) => [c.jobId, c.canResolve, c.why, c.gone])).toEqual([
+      ['old-1', true, 'cancel', true],
+      ['new-1', false, 'cancel', true]
+    ])
+    // Too recent: refused.
+    await expect(h.chat.resolvePendingCheck('new-1')).rejects.toThrow(/7 days/)
+    await h.chat.resolvePendingCheck('old-1')
+    expect(h.jobs.get('old-1')).toMatchObject({ resolvedAt: expect.any(Number) })
+    expect(h.jobs.get('old-1')?.cancelPending).toBeUndefined()
+    expect(h.chat.pendingChecks().map((c) => c.jobId)).toEqual(['new-1'])
+    // The next start: the resolved one isn't checked again; the other still is.
+    const before = h.fake.calls.filter((c) => c.path.includes('resp_old1')).length
+    const beforeNew = h.fake.calls.filter((c) => c.path.includes('resp_new1')).length
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() =>
+      expect(h!.fake.calls.filter((c) => c.path.includes('resp_new1')).length).toBeGreaterThan(
+        beforeNew
+      )
+    )
+    expect(h.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBe(before)
+    expect(h.jobs.get('old-1')?.resolvedAt).toBeGreaterThan(0)
+    // A second "resolve" finds nothing to do.
+    await expect(h.chat.resolvePendingCheck('old-1')).rejects.toThrow(/isn.t being checked/)
+  })
+
+  it('a resolved job’s record is kept however old', async () => {
+    dir = await makeTemp('ds-resolved-keep')
+    const t = { now: Date.now() }
+    const path = join(dir, 'jobs.ndjson')
+    const j = new JobJournal(
+      path,
+      () => [dir!],
+      () => t.now
+    )
+    await j.load()
+    const rec = await j.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    await j.end(rec.id, 'cancelled', { maybeCharged: true, cancelPending: true })
+    await j.resolve(rec.id)
+    t.now += 400 * DAY
+    const later = new JobJournal(
+      path,
+      () => [dir!],
+      () => t.now
+    )
+    await later.load()
+    expect(later.get(rec.id)).toMatchObject({ resolvedAt: expect.any(Number), state: 'cancelled' })
+  })
+})
+
 describe('M3: a Stop whose cancel fails', () => {
   it('is tried again; if it never gets through, a notice, its whole hold, and the next start cancels it and counts its cost', async () => {
     h = await chatHarness('ds-cancel-down', CAP, { timing: FAST })

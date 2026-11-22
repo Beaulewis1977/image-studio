@@ -239,6 +239,11 @@ export function registerIpc(d: IpcDeps): void {
       now: Date.now()
     })
   )
+  // PC only (not in the phone's allow-list).
+  handle('billing:pendingChecks', () => d.chat.pendingChecks())
+  handle('billing:resolvePendingCheck', (_e, id: unknown) =>
+    d.chat.resolvePendingCheck(checkId(id, 'job'))
+  )
   handle('billing:costs', () => d.costs.status())
   handle('billing:refreshCosts', () => d.costs.refresh())
   handle('billing:matchBalance', async (_e, v: unknown) => {

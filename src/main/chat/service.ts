@@ -61,6 +61,7 @@ import {
   type UsageLine
 } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
+import type { PendingCheck } from '@shared/api'
 import { log } from '../core/logger'
 import { coalesce } from '../core/ndjson'
 import type { DownloadGrants } from '../core/net-guard'
@@ -84,7 +85,13 @@ import {
 import type { Database } from '../services/db'
 import { buildContext, contextImage, contextSize, imageHandles, type ImageLoader } from './context'
 import type { ImageStore } from './image-store'
-import { stillOwed, type JobJournal, type JobRecord, type RoundProgress } from './jobs'
+import {
+  RESOLVE_AFTER_MS,
+  stillOwed,
+  type JobJournal,
+  type JobRecord,
+  type RoundProgress
+} from './jobs'
 import { messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
@@ -2841,7 +2848,8 @@ export class ChatService {
     // asked about: what it really cost, when the provider reports it now (read
     // only; nothing is sent again). Then that counts, and its hold goes.
     for (const j of this.d.jobs.all())
-      if ((j.maybeCharged || stillOwed(j)) && j.op === 'chat' && j.handle) void this.askLate(j)
+      if ((j.maybeCharged || stillOwed(j)) && !j.resolvedAt && j.op === 'chat' && j.handle)
+        void this.askLate(j)
     // A reply's requests run one after another: an earlier one still open when a
     // later one exists had finished (it was counted before the next was sent;
     // only closing it didn't make it to disk), so it's closed, never run again.
@@ -3334,6 +3342,43 @@ export class ChatService {
         rt.live.quitting = true
         rt.live.abort.abort()
       }
+  }
+
+  /** Replies you stopped that are still checked at their provider at every start (Billing). */
+  pendingChecks(): PendingCheck[] {
+    const now = this.now()
+    return this.d.jobs
+      .all()
+      .filter(stillOwed)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((j) => {
+        const s = this.d.db.sessions.get(j.sessionId)
+        return {
+          jobId: j.id,
+          sessionId: j.sessionId,
+          sessionTitle: s?.title ?? 'A chat that’s gone',
+          ...(!s ? { gone: true } : {}),
+          provider: j.provider,
+          model: j.model,
+          at: j.createdAt,
+          heldUsd: j.hold ?? 0,
+          why: j.cancelPending ? ('cancel' as const) : ('images' as const),
+          canResolve: now - j.createdAt >= RESOLVE_AFTER_MS
+        }
+      })
+  }
+
+  /**
+   * Stop checking one at its provider (Billing → Mark as resolved, after you
+   * confirm; only once it's 7 days old). Its record stays; what it held still
+   * counts only on the day it was sent.
+   */
+  async resolvePendingCheck(jobId: string): Promise<void> {
+    const j = this.d.jobs.get(jobId)
+    if (!j || !stillOwed(j)) throw new Error('That reply isn’t being checked any more.')
+    if (this.now() - j.createdAt < RESOLVE_AFTER_MS)
+      throw new Error('It can be marked resolved 7 days after it was sent.')
+    await this.d.jobs.resolve(jobId)
   }
 
   /** For tests: whether a session's reply is under way. */
