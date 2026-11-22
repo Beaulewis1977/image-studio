@@ -57,6 +57,8 @@ import type { SpendLedger } from './spend'
 
 /** What the runner needs from the chat service. */
 export interface ToolRunnerHost {
+  /** Throws (as a quit) once the app is closing: nothing new is sent then. */
+  quitIfClosing(live: Live): void
   tools: ToolRegistry
   registry: ProviderRegistry
   jobs: JobJournal
@@ -261,6 +263,8 @@ export class ToolRunner {
       }))
     } else h.addItem(sid, rt, asstId, tool)
     const reserveKey = `${asstId}:${call.id}`
+    // The app is closing: nothing new is sent (the reply stops as a quit).
+    h.quitIfClosing(live)
     let toolCost = estimate
     let toolJob: string | undefined
     try {

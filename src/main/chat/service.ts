@@ -149,9 +149,10 @@ export interface ChatServiceDeps {
 }
 
 /**
- * How long closing waits for replies being stopped (by you, or by the quit)
- * to finish writing down how far they got: after that it goes on as before
- * (what's on disk is resumed or marked interrupted at the next start).
+ * The most closing takes, all of it (writing down how far replies got,
+ * waiting for ones being stopped, the last flush): after that it goes on as
+ * before (what's on disk is resumed, or closed if you stopped it, at the
+ * next start).
  */
 export const CLOSE_WAIT_MS = 5_000
 
@@ -212,6 +213,7 @@ export class ChatService {
       d.approvals
     )
     this.runner = new ToolRunner({
+      quitIfClosing: (live) => this.quitIfClosing(live),
       tools: this.tools,
       registry: d.registry,
       jobs: d.jobs,
@@ -1257,11 +1259,35 @@ export class ChatService {
   async stop(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
     if (!rt?.live) return
-    rt.live.stopping = 'stop'
+    const live = rt.live
+    live.stopping = 'stop'
     // The queue waits after a Stop (you may not want the next one either).
     rt.paused = rt.log.list().some((m) => m.status === 'queued')
-    rt.live.abort.abort()
+    live.abort.abort()
     for (const w of rt.waiters.values()) w(false)
+    await this.noteStopped(live)
+  }
+
+  /**
+   * A chat round you stopped is written down as stopped in the journal at
+   * once: if the app closes before the stop finishes (its cancel at the
+   * provider still waiting), the next start never resumes it.
+   */
+  private async noteStopped(live: Live): Promise<void> {
+    const jobId = live.round?.jobId
+    if (jobId) await this.d.jobs.stopRequested(jobId).catch(() => undefined)
+  }
+
+  /**
+   * Once the app is closing nothing new is sent: a reply about to start, or
+   * about to send its next request (a round, a Direct image, a tool), stops
+   * as a quit instead (nothing written; what's on disk is picked up at the
+   * next start). Checked right before each paid request.
+   */
+  private quitIfClosing(live: Live): void {
+    if (!this.closing) return
+    live.quitting = true
+    throw new ProviderError(appError('network', 'The app is closing', 'Nothing was sent.'), 'no')
   }
 
   /** Stop the reply under way and send this queued message next. */
@@ -1287,9 +1313,11 @@ export class ChatService {
     this.touch(sid, id)
     rt.paused = false
     if (rt.live) {
-      rt.live.stopping = 'now'
-      rt.live.abort.abort()
+      const live = rt.live
+      live.stopping = 'now'
+      live.abort.abort()
       for (const w of rt.waiters.values()) w(false)
+      await this.noteStopped(live)
     } else void this.pump(sid)
   }
 
@@ -1728,6 +1756,8 @@ export class ChatService {
     const send = user.send!
     let result: TurnResult | undefined
     try {
+      // A reply that would start once the app is closing doesn't (nothing is sent).
+      this.quitIfClosing(live)
       // The files that go, checked first (a copy meant to have no location never goes with some).
       if (!resume) user = await this.verifyAttachments(sid, rt, user)
       result =
@@ -2136,6 +2166,8 @@ export class ChatService {
       else {
         let capped = false
         for (;;) {
+          // Closing: no new request (the reply stops as a quit).
+          this.quitIfClosing(live)
           const stamp = this.paid.capStamp()
           const { block, maxOutputTokens, held, parts } = this.paid.claimChat(
             asstId,
@@ -2601,6 +2633,8 @@ export class ChatService {
     // Held against the cap, then written down; checked again if the cap's
     // settings changed while it was written down (nothing was sent yet).
     for (;;) {
+      // Closing: no new request (the reply stops as a quit).
+      this.quitIfClosing(live)
       const stamp = this.paid.capStamp()
       directCost = this.capOn()
         ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
@@ -2756,6 +2790,13 @@ export class ChatService {
         bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
         continue
       }
+      // A reply you stopped whose stop didn't finish before the app closed:
+      // never resumed. Cancelled at the provider where it can be, closed with
+      // its hold kept until what it cost is read back, and shown as stopped.
+      if (job.stopRequested && job.op === 'chat') {
+        await this.closeStopped(job)
+        continue
+      }
       if (latest.get(job.messageId) !== job && !job.unsaved) {
         await this.d.jobs.end(job.id, 'done')
         continue
@@ -2779,6 +2820,31 @@ export class ChatService {
             log.warn(`Couldn’t resume job ${job.id}: ${(err as Error).message}`)
           )
       })()
+  }
+
+  private async closeStopped(job: JobRecord): Promise<void> {
+    const p = this.d.registry.get(job.provider)
+    if (job.handle && p?.chat?.cancel) {
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([
+        p.chat.cancel(job.handle).catch(() => undefined),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, 15_000)
+        })
+      ])
+      clearTimeout(timer)
+    }
+    await this.paid.endPaid(job, 'cancelled', job.hold ?? 0)
+    const ended = this.d.jobs.get(job.id)
+    if (ended?.maybeCharged && ended.handle) void this.askLate(ended)
+    const rt = await this.open(job.sessionId).catch(() => undefined)
+    if (!rt) return
+    this.patch(job.sessionId, rt, job.messageId, (m) =>
+      m.status === 'streaming' || m.status === 'sending' || m.status === 'interrupted'
+        ? { ...m, status: 'stopped' }
+        : m
+    )
+    await rt.log.flush().catch(() => undefined)
   }
 
   private async resumeJob(job: JobRecord): Promise<void> {
@@ -2986,40 +3052,58 @@ export class ChatService {
    */
   async close(): Promise<void> {
     this.closing = true
-    const quits: Promise<void>[] = []
+    // One deadline for all of closing (the writes below, the wait, the last
+    // flush): it never takes longer, whatever a disk or a provider does.
+    const deadline = Date.now() + (this.d.closeWaitMs ?? CLOSE_WAIT_MS)
+    let timer: NodeJS.Timeout | undefined
+    const within = async (p: Promise<unknown>): Promise<void> => {
+      const left = deadline - Date.now()
+      if (left <= 0) return
+      await Promise.race([
+        p.then(
+          () => undefined,
+          () => undefined
+        ),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, left)
+        })
+      ])
+      clearTimeout(timer)
+    }
+    const writes: Promise<void>[] = []
     for (const rt of this.rts.values()) {
       const live = rt.live
       const r = live?.round
+      if (!live || !r) continue
       // One you stopped finishes its stop (written down as stopped, cancelled at
-      // the provider): it's waited for below, never turned into a quit.
-      if (!live || !r || live.stopping) continue
+      // the provider): it's waited for below, never turned into a quit. Its
+      // journal entry says it was stopped (in case that doesn't finish in time).
+      if (live.stopping) {
+        writes.push(this.noteStopped(live))
+        continue
+      }
+      // A reply in the provider's background goes on there: its stream is let
+      // go only once the journal has the provider's id for it (the next start
+      // picks it up by that id). Before that, it's left alone, as before.
+      if (r.background && !this.d.jobs.get(r.jobId)?.handle) continue
       // Quitting: nothing more is written for it, and it's never cancelled at
-      // the provider (only a Stop does that); its stream is let go.
+      // the provider (only a Stop does that).
       live.quitting = true
       live.abort.abort()
       if (r.background) continue
       const p = { endedAt: this.now(), outBytes: r.outBytes, image: r.image }
-      quits.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
+      writes.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
     }
-    await Promise.all(quits)
+    await within(Promise.all(writes))
     // Replies being stopped (by you, or just now by the quit) finish writing
-    // down how far they got first, within CLOSE_WAIT_MS: closing never waits
-    // longer, and never starts anything (`closing` keeps the queue still, so
-    // nothing is sent or retried). A reply in the provider's background only
-    // lets its stream go (above), so it ends at once; one waiting on something
-    // else (a confirmation, a Direct request) isn't touched or waited for.
+    // down how far they got first, within the deadline. Closing never starts
+    // anything: `closing` keeps the queue still, and quitIfClosing stops any
+    // request about to be sent, so nothing is sent or retried.
     const winding = [...this.turns]
       .filter(([live]) => live.quitting || live.stopping)
       .map(([, p]) => p)
-    if (winding.length) {
-      let timer: NodeJS.Timeout | undefined
-      const limit = new Promise<void>((r) => {
-        timer = setTimeout(r, this.d.closeWaitMs ?? CLOSE_WAIT_MS)
-      })
-      await Promise.race([Promise.all(winding), limit])
-      clearTimeout(timer)
-    }
-    await this.flush()
+    if (winding.length) await within(Promise.all(winding))
+    await within(this.flush())
   }
 
   /**

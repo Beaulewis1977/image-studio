@@ -66,6 +66,12 @@ export interface JobRecord {
   /** Paid, but some results couldn't be saved: kept open so they're fetched again (never made again). */
   unsaved?: boolean
   /**
+   * You stopped its reply. Written the moment you do, so a stop that hasn't
+   * finished when the app closes (its cancel at the provider still waiting) is
+   * never resumed at the next start: it's cancelled there and closed instead.
+   */
+  stopRequested?: boolean
+  /**
    * It completed: what it cost, and whether it was its reply's last request.
    * Written (synced) before the cost is counted and the reply saved, so the
    * next start can finish both from here, even with no provider id to ask.
@@ -243,6 +249,15 @@ export class JobJournal {
     const j = this.jobs.get(id)
     if (!j) return
     const u: JobRecord = { ...j, unsaved: true, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
+  /** You stopped its reply (synced): the next start never resumes it (see JobRecord.stopRequested). */
+  async stopRequested(id: string): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j || j.stopRequested) return
+    const u: JobRecord = { ...j, stopRequested: true, updatedAt: this.now() }
     this.jobs.set(id, u)
     await this.write(u, true)
   }

@@ -8,7 +8,8 @@
 # Actions are pinned to exact commits (their release tag in the comment).
 #
 # A pull request that changes only documentation (Markdown files at the top
-# level, and anything under docs/) skips the checks: the "Changes" job decides,
+# level, and Markdown or images under docs/: .md .png .jpg .jpeg .gif .webp;
+# any other file, code under docs/ included, runs the checks) skips the checks: the "Changes" job decides,
 # and "Checks (Windows)" is skipped by its condition, so it still reports (a
 # skipped job counts as passing if it's ever made a required check; skipping
 # the whole workflow would leave it waiting forever). It fails closed: pushes
@@ -48,7 +49,7 @@ jobs:
 
       # Every file the pull request changes, renames as two paths (where it
       # came from counts too). Only "true" when there is at least one file and
-      # every one is a top-level .md or under docs/.
+      # every one is a top-level .md, or a .md or image under docs/.
       - name: Only documentation changed?
         id: files
         env:
@@ -62,7 +63,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ]; then
             files="$(git diff --name-only --no-renames "$BASE...$HEAD")"
             printf 'Changed files:\n%s\n' "$files"
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Ev '^([^/"]+\.md|docs/[^"]+)$' > /dev/null; then
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Ev '^([^/"]+\.md|docs/[^"]+\.(md|png|jpe?g|gif|webp))$' > /dev/null; then
               docs_only=true
             fi
           fi

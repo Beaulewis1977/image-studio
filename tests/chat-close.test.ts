@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '../src/shared/chat'
 import { chatHarness, type ChatHarness } from './chat-harness'
+import { FAKE_TOOL, fakeTool } from './fake-tool'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -112,5 +113,102 @@ describe('closing waits for replies being stopped', () => {
     await h.chat.close()
     expect(Date.now() - t).toBeLessThan(250)
     turns.clear()
+  })
+})
+
+describe('closing: the third review', () => {
+  it('a background reply whose provider id isn’t in the journal yet is left alone (not let go)', async () => {
+    h = await chatHarness('close-no-handle', {}, { closeWaitMs: 300 })
+    // The provider's id never reaches the journal (as if response.created
+    // hadn't been handled yet when the app closed).
+    h.jobs.attach = () => new Promise(() => undefined)
+    h.key.value = 'sk-fake-slow_stream-closeclose0003'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Tell me about kites'))
+    const turns = (h.chat as unknown as { turns: Map<{ quitting?: boolean }, Promise<void>> }).turns
+    await vi.waitFor(() => {
+      if (!turns.size) throw new Error('not yet')
+    })
+    await pause(300)
+    await h.chat.close()
+    expect([...turns.keys()].every((l) => !l.quitting)).toBe(true)
+  })
+
+  it('a stopped reply whose stop can’t finish before closing is never resumed; it’s closed as stopped', async () => {
+    h = await chatHarness('close-stop-hangs', {}, { closeWaitMs: 300 })
+    h.key.value = 'sk-fake-slow_stream-closeclose0004'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Tell me about kites'))
+    await streaming(h, s.id)
+    const asstId = reply(await h.messages(s.id))!.id
+    // The cancel at the provider never answers: the stop can't finish.
+    const cancel = h.openai.chat.cancel
+    h.openai.chat.cancel = () => new Promise(() => undefined)
+    await h.chat.stop(s.id)
+    // Written down at once: the journal says it was stopped.
+    const job = h.jobs.all().find((j) => j.messageId === asstId && j.op === 'chat')!
+    expect(job).toMatchObject({ stopRequested: true })
+    expect(job.handle).toBeTruthy()
+    const t = Date.now()
+    await h.chat.close()
+    expect(Date.now() - t).toBeLessThan(3_000)
+    h.openai.chat.cancel = cancel
+    // The next start: closed (cancelled at the provider), never resumed.
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      if (reply(await h!.messages(s.id))?.status !== 'stopped') throw new Error('not yet')
+    })
+    expect(h.jobs.open().filter((j) => j.messageId === asstId)).toEqual([])
+    // Cancelled at the provider at the next start (the fake marks the response).
+    const stored = (h.fake.responses as unknown as { stored: Map<string, { cancelled?: boolean }> })
+      .stored
+    expect([...stored.values()].some((r) => r.cancelled)).toBe(true)
+  })
+
+  it('a tool waiting for your OK when closing starts sends nothing afterwards', async () => {
+    const f = fakeTool({ usd: 0.01 })
+    h = await chatHarness(
+      'close-tool-after',
+      {},
+      {
+        tools: [f.tool],
+        approvals: () => ({ addons: { 'fake-addon': 'always' } }),
+        closeWaitMs: 300
+      }
+    )
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Please write a note about tea'))
+    const card = async () => {
+      const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
+      const t = a?.items?.find((i) => i.type === 'tool' && i.name === FAKE_TOOL) as
+        { key: string; confirm?: { reason: string } } | undefined
+      return { a, t }
+    }
+    await vi.waitFor(async () => {
+      if ((await card()).t?.confirm?.reason !== 'approval') throw new Error('not yet')
+    })
+    const requests = chatRequests(h)
+    await h.chat.close()
+    // An OK that arrives after closing began: the tool never runs.
+    const c = await card()
+    await h.chat.confirm(s.id, c.a!.id, c.t!.key, true).catch(() => undefined)
+    await pause(500)
+    expect(f.runs).toHaveLength(0)
+    expect(chatRequests(h)).toBe(requests)
+  })
+
+  it('a write that never finishes can’t hold closing past its limit', async () => {
+    h = await chatHarness('close-stalled-write', {}, { closeWaitMs: 300 })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hello'))
+    await h.idle(s.id)
+    // The journal's last flush never finishes (a stalled disk).
+    const flush = h.jobs.flush.bind(h.jobs)
+    h.jobs.flush = () => new Promise(() => undefined)
+    const t = Date.now()
+    await h.chat.close()
+    expect(Date.now() - t).toBeLessThan(3_000)
+    h.jobs.flush = flush
   })
 })
