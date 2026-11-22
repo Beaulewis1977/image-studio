@@ -51,3 +51,53 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+fflate — https://github.com/101arrowz/fflate
+--------------------------------------------------------------------------------
+
+Used (unchanged, bundled) to unpack the ffmpeg download (Phase 7).
+
+MIT License
+
+Copyright (c) 2026 Arjun Barrett
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+FFmpeg — https://ffmpeg.org (not included; downloaded only if you agree)
+--------------------------------------------------------------------------------
+
+Image Studio does not include FFmpeg. If you choose "Get ffmpeg…" in
+Settings → Video & animation, the app downloads, once, this build made by
+FFmpeg-Builds (https://github.com/FFmpeg-Builds/FFmpeg-Builds):
+
+  ffmpeg-n9.0.2-39-g7adfbe40dc-win64-lgpl-shared-9.0.zip
+  SHA-256 e907b01fa4783913151237e37df2a10fa97d99a1598a021bf59d4ae62ffed4c0
+
+FFmpeg is free software licensed under the GNU Lesser General Public License
+version 3 or later (this build is configured with --enable-version3, and
+without --enable-gpl or --enable-nonfree). FFmpeg is a trademark of Fabrice
+Bellard; Image Studio and its author do not own FFmpeg. Image Studio runs it
+as a separate program and does not link to it. Its source code at that
+build's commit: https://github.com/FFmpeg/FFmpeg/commit/7adfbe40dc ; the
+scripts that built it:
+https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59 ;
+the license: https://www.gnu.org/licenses/lgpl-3.0.html (its text is also in
+LICENSE.txt next to the downloaded ffmpeg.exe). See https://ffmpeg.org/legal.html.

@@ -575,6 +575,14 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['sora', 'video', 'veo', 'mp4']
   },
   {
+    id: 'video.ffmpeg',
+    section: 'video',
+    label: 'ffmpeg',
+    description:
+      'Converts animations to GIF, animated WebP, MP4 or WebM on this PC (free). A one-time download you agree to (the pinned LGPL build), or your own ffmpeg.exe.',
+    keywords: ['ffmpeg', 'convert', 'mp4', 'webm', 'webp', 'download', 'license', 'lgpl']
+  },
+  {
     id: 'video.gif',
     section: 'video',
     label: 'Animated GIF defaults',

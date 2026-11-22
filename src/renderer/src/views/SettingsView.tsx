@@ -62,6 +62,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { FfmpegRow } from '@/components/settings/FfmpegSettings'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
 import { PresetList } from '@/components/PresetList'
@@ -929,6 +930,7 @@ export function SettingsView() {
                 </LaterNote>
               </Row>
             </SettingItem>
+            <FfmpegRow />
             <SettingItem id="video.gif">
               <Row
                 stack
@@ -1064,6 +1066,12 @@ export function SettingsView() {
                   )}
                 </div>
               </Row>
+              <p className="mt-2 text-2xs leading-relaxed text-muted-foreground" data-about-ffmpeg>
+                Conversions use FFmpeg, a separate program under the GNU LGPL v3 that the app
+                doesn’t include: it’s downloaded only if you choose “Get ffmpeg…” (or you use your
+                own). Image Studio and its author don’t own FFmpeg. See THIRD_PARTY_NOTICES next to
+                the app.
+              </p>
             </SettingItem>
           </SettingsSection>
           <SeeAlsoFooter />

@@ -1,0 +1,39 @@
+// ffmpeg's state as Settings → Video & animation shows it (Phase 7).
+
+export interface FfmpegEncoders {
+  gif: boolean
+  webp: boolean
+  /** H.264 through Windows Media Foundation (MP4). */
+  h264: boolean
+  vp9: boolean
+  av1: boolean
+}
+
+export interface FfmpegStatus {
+  /** none: not set up; installing: downloading or checking; ready; broken: set up but it doesn't run. */
+  state: 'none' | 'installing' | 'ready' | 'broken'
+  /** download: the app's pinned build; own: an ffmpeg.exe you picked; fixtures: the fake one. */
+  source?: 'download' | 'own' | 'fixtures'
+  /** Where it is (on this PC; never sent to the phone). */
+  path?: string
+  version?: string
+  license?: string
+  encoders?: FfmpegEncoders
+  /** What went wrong, in words (a failed install, a check that failed). */
+  problem?: string
+  checkedAt?: number
+  /** While installing: bytes so far / in all. */
+  progress?: { received: number; total: number; step: 'download' | 'verify' | 'unpack' | 'check' }
+  /** The build the app may download (shown before you agree). */
+  pinned: {
+    version: string
+    bytes: number
+    sha256: string
+    host: string
+    redirectHost: string
+    license: string
+    sourceUrl: string
+    buildUrl: string
+    licenseUrl: string
+  }
+}

@@ -44,6 +44,7 @@ import type { Catalog, ErrorInfo, ModelKind, ModelRef } from './providers/types'
 import type { BudgetLine, CreditState, Range } from './billing'
 import type { CreditSettings } from './types'
 import type { ActivityEntry, PairingInfo, PhoneSettings, PhoneStatus } from './phone'
+import type { FfmpegStatus } from './ffmpeg'
 import type {
   AppInfo,
   AppSettings,
@@ -429,6 +430,19 @@ export interface StudioApi {
   phoneOpenLink(url: string): Promise<void>
   /** Phone access, pairing or the devices changed. */
   onPhoneChanged(cb: () => void): () => void
+
+  // ─── ffmpeg (Phase 7): the PC's window only, never on the phone's allow-list ───
+  ffmpegStatus(): Promise<FfmpegStatus>
+  /** Run it once to check it (version, license, encoders). */
+  ffmpegCheck(): Promise<FfmpegStatus>
+  /** Download the pinned build (after the window showed what and asked). */
+  ffmpegInstall(): Promise<FfmpegStatus>
+  ffmpegCancel(): Promise<void>
+  /** Pick an ffmpeg.exe you already have (null: cancelled). */
+  ffmpegUseOwn(): Promise<FfmpegStatus | null>
+  /** The app's download is deleted (its own folder only); your own is only forgotten. */
+  ffmpegRemove(): Promise<FfmpegStatus>
+  onFfmpegChanged(cb: () => void): () => void
 
   /** The models state changed (a refresh started or ended, or a key changed). */
   onModelsChanged(

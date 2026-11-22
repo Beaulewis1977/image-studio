@@ -3,6 +3,7 @@
 
 import { copyFile, readFile, stat, writeFile } from 'node:fs/promises'
 import { safeSvgBytes } from './media/svg-safe'
+import { FFMPEG_LINKS } from '@shared/ffmpeg-pin'
 import { basename, extname, isAbsolute } from 'node:path'
 import { clipboard, ClipboardItem, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
 import type {
@@ -557,7 +558,7 @@ export function registerIpc(d: IpcDeps): void {
 
   handle('shell:openExternal', async (_e, url: unknown) => {
     const u = str(url, 'url', 2000)
-    if (!externalAllowed(u, d.registry.linkHosts()))
+    if (!externalAllowed(u, d.registry.linkHosts()) && !FFMPEG_LINKS.includes(u))
       throw new Error('Only the providers’ own pages open from here.')
     await shell.openExternal(u)
   })

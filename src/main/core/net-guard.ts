@@ -19,6 +19,10 @@
 //     endpoint a paired phone gave, only on the browsers' push services
 //     (PUSH_EXACT_HOSTS, PUSH_SUFFIX_HOSTS), checked again before each send,
 //     no redirects, never a key (src/main/phone/webpush.ts).
+//  6. The one-time ffmpeg download (Phase 7, approved 2026-11-21): only while
+//     an install you agreed to runs (ToolDownloads), a GET of the pinned URL
+//     on github.com and of the signed address it redirects to on
+//     release-assets.githubusercontent.com; never a key (media/ffmpeg-tool.ts).
 
 import { isDevServerUrl } from './app-url'
 
@@ -171,6 +175,34 @@ export function isAllowedPushEndpoint(url: unknown): boolean {
   return PUSH_SUFFIX_HOSTS.some((s) => host.endsWith(s) && /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host))
 }
 
+/**
+ * The one download allowed at a time (the ffmpeg install you agreed to):
+ * its exact URL, and HTTPS addresses on its redirect hosts (default port, no
+ * user name). Nothing while no install runs.
+ */
+export class ToolDownloads {
+  private current: { url: string; hosts: readonly string[]; id: number } | null = null
+  private next = 1
+
+  /** Allow it until the returned undo is called (calling it twice is fine). */
+  allow(d: { url: string; redirectHosts: readonly string[] }): () => void {
+    const id = this.next++
+    this.current = { url: new URL(d.url).href, hosts: d.redirectHosts, id }
+    return () => {
+      if (this.current?.id === id) this.current = null
+    }
+  }
+
+  has(url: string, method: string): boolean {
+    const c = this.current
+    if (!c || method.toUpperCase() !== 'GET') return false
+    const u = parse(url)
+    if (!u || u.username || u.password) return false
+    if (u.href === c.url) return true
+    return u.protocol === 'https:' && !u.port && c.hosts.includes(u.hostname.toLowerCase())
+  }
+}
+
 /** What the main process may connect to right now. */
 export interface NetPolicy {
   /** API bases (each with its path): a URL must be under one of them. */
@@ -182,6 +214,8 @@ export interface NetPolicy {
    * push services' hosts above). Read on each request.
    */
   pushEndpoints?: () => ReadonlySet<string>
+  /** The ffmpeg download, only while an install you agreed to runs. */
+  tools?: ToolDownloads
 }
 
 /** May the main process open `url` under this policy? */
@@ -194,6 +228,7 @@ export function policyAllows(
   if (typeof policy === 'string') return outboundAllowed(url, policy)
   if (policy.bases.some((b) => outboundAllowed(url, b))) return true
   if (policy.grants?.has(url)) return true
+  if (policy.tools?.has(url, method)) return true
   return (
     method.toUpperCase() === 'POST' &&
     isAllowedPushEndpoint(url) &&

@@ -23,6 +23,8 @@ import {
 } from '../../src/shared/types'
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
+import type { FfmpegStatus } from '../../src/shared/ffmpeg'
+import { FFMPEG_PIN } from '../../src/shared/ffmpeg-pin'
 import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
 import { lineageTree } from '../../src/main/edits/lineage'
 import { stubPhoneApi } from './stub-phone'
@@ -232,7 +234,42 @@ const sessions: Session[] = [
   }
 ]
 
+const PIN = FFMPEG_PIN
+const PINNED: FfmpegStatus['pinned'] = {
+  version: PIN.version,
+  bytes: PIN.bytes,
+  sha256: PIN.sha256,
+  host: 'github.com',
+  redirectHost: PIN.redirectHosts[0],
+  license: PIN.license,
+  sourceUrl: PIN.sourceUrl,
+  buildUrl: PIN.buildUrl,
+  licenseUrl: PIN.licenseUrl
+}
+function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
+  return {
+    state: 'ready',
+    source,
+    path: 'C:\\Users\\alex\\AppData\\Roaming\\ImageStudio\\tools\\ffmpeg\\n9.0.2-39-g7adfbe40dc\\bin\\ffmpeg.exe',
+    version: PIN.version,
+    license: 'LGPL-3.0',
+    encoders: { gif: true, webp: true, h264: true, vp9: true, av1: true },
+    checkedAt: Date.now(),
+    pinned: PINNED
+  }
+}
+
 export function installStubApi(opts: StubOptions = {}): StubState {
+  const ffmpeg = {
+    status:
+      opts.ffmpeg === 'ready'
+        ? ffmpegReady('download')
+        : ({ state: 'none', pinned: PINNED } as FfmpegStatus),
+    listeners: new Set<() => void>(),
+    emit(): void {
+      for (const l of this.listeners) l()
+    }
+  }
   const state: StubState = {
     calls: [],
     nextAttach: [],
@@ -1120,6 +1157,42 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }),
     openExternal: async (url) => log('openExternal', url),
     copyText: async () => undefined,
+    ffmpegStatus: async () => ffmpeg.status,
+    ffmpegCheck: async () => ffmpeg.status,
+    ffmpegInstall: async () => {
+      log('ffmpegInstall')
+      ffmpeg.status = {
+        ...ffmpeg.status,
+        state: 'installing',
+        progress: { step: 'download', received: 0, total: PIN.bytes }
+      }
+      ffmpeg.emit()
+      await new Promise((r) => setTimeout(r, 150))
+      ffmpeg.status = ffmpegReady('download')
+      ffmpeg.emit()
+      return ffmpeg.status
+    },
+    ffmpegCancel: async () => log('ffmpegCancel'),
+    ffmpegUseOwn: async () => {
+      log('ffmpegUseOwn')
+      ffmpeg.status = {
+        ...ffmpegReady('own'),
+        path: 'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        license: 'GPL-3.0'
+      }
+      ffmpeg.emit()
+      return ffmpeg.status
+    },
+    ffmpegRemove: async () => {
+      log('ffmpegRemove')
+      ffmpeg.status = { state: 'none', pinned: ffmpeg.status.pinned }
+      ffmpeg.emit()
+      return ffmpeg.status
+    },
+    onFfmpegChanged: (cb) => {
+      ffmpeg.listeners.add(cb)
+      return () => ffmpeg.listeners.delete(cb)
+    },
     onModelsChanged: (cb) => {
       modelListeners.add(cb)
       return () => modelListeners.delete(cb)

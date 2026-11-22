@@ -30,6 +30,7 @@ import { isDevServerUrl } from './core/app-url'
 import {
   checkApiBase,
   DownloadGrants,
+  ToolDownloads,
   installFetchGuard,
   OPENAI_BASE,
   rendererRequestAllowed,
@@ -79,6 +80,8 @@ import { fakeTailscale, TailscaleClient } from './phone/tailscale'
 import { webAssets } from './phone/web-assets'
 import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
+import { registerMediaIpc } from './ipc-media'
+import { FfmpegTool } from './media/ffmpeg-tool'
 
 // Windows looks for a program in the current folder before PATH; this
 // documented opt-out turns that off for this process and any it starts.
@@ -216,7 +219,9 @@ async function main(): Promise<void> {
   }
   // Result downloads: only URLs a provider returned for your job (loopback ones only for the fakes).
   const grants = new DownloadGrants(!!layout)
-  policy = { bases: [apiBase], grants }
+  // The ffmpeg download: only while an install you agreed to runs (never in fixtures mode).
+  const toolDownloads = new ToolDownloads()
+  policy = { bases: [apiBase], grants, ...(layout ? {} : { tools: toolDownloads }) }
 
   const settings = new SettingsService(join(dataDir, 'settings.json'), [dataDir])
   await settings.load()
@@ -276,7 +281,11 @@ async function main(): Promise<void> {
     const server = await fc.startFakeco()
     fakeco = server
     providers.push(new fc.FakecoProvider({ base: server.base, key: fc.FAKECO_KEY }))
-    policy = { bases: [apiBase, checkApiBase(server.base, true)], grants }
+    policy = {
+      bases: [apiBase, checkApiBase(server.base, true)],
+      grants,
+      ...(layout ? {} : { tools: toolDownloads })
+    }
   }
   const registry = new ProviderRegistry(providers)
 
@@ -324,6 +333,25 @@ async function main(): Promise<void> {
     inputMemory,
     uploads
   })
+  // ffmpeg for conversions (Phase 7): the pinned download you agree to, or your
+  // own ffmpeg.exe. Fixtures mode uses the fake one and never downloads.
+  const ffmpeg = new FfmpegTool({
+    dataDir,
+    allowDownload: (d) => toolDownloads.allow(d),
+    ...(layout
+      ? {
+          fixtures: {
+            exe: {
+              file: process.execPath,
+              prefix: [join(appRoot, 'tools', 'fake-ffmpeg', 'ffmpeg.mjs')],
+              env: { ELECTRON_RUN_AS_NODE: '1' }
+            },
+            path: 'C:\\Users\\alex\\AppData\\Roaming\\ImageStudio\\tools\\ffmpeg\\n9.0.2-39-g7adfbe40dc\\bin\\ffmpeg.exe'
+          }
+        }
+      : {})
+  })
+  await ffmpeg.load()
   const gallery = new GalleryService({ db })
   const fileOps = new FileOps({
     dataDir,
@@ -577,6 +605,7 @@ async function main(): Promise<void> {
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
   policy = withPush(policy ?? { bases: [apiBase], grants })
+  registerMediaIpc({ ffmpeg, window: () => mainWindow, fixtures: FIXTURES })
   registerPhoneIpc({
     phone,
     window: () => mainWindow,
@@ -589,6 +618,7 @@ async function main(): Promise<void> {
     if (!w || w.isDestroyed()) return
     w.webContents.send(channel, toRenderer(value))
   }
+  ffmpeg.onChange(() => send('ffmpeg:changed', null))
   gallery.onChange(() => {
     send('gallery:changed', null)
     phone.notify('gallery')

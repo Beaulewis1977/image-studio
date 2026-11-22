@@ -1,0 +1,121 @@
+// A fake ffmpeg for tests and fixtures mode (Phase 7): run with node (or
+// Electron as node) and the app's real argument lists. It answers -version
+// and -encoders like an LGPL build, refuses arguments the app must never
+// send (no -nostdin, an input without `-protocol_whitelist file,pipe`, a
+// network address, an output that isn't new), reports progress like
+// `-progress pipe:1`, and writes a tiny real file of the output's type.
+// FAKE_FFMPEG=fail | slow | hang | no-mf | gpl changes what it does.
+
+import { existsSync, writeFileSync } from 'node:fs'
+import { extname, isAbsolute } from 'node:path'
+
+const args = process.argv.slice(2)
+const mode = process.env.FAKE_FFMPEG ?? ''
+const out = (s) => process.stdout.write(s)
+const err = (s) => process.stderr.write(s)
+
+if (args.includes('-version')) {
+  const conf =
+    mode === 'gpl'
+      ? '--enable-gpl --enable-version3 --enable-libx264'
+      : '--enable-version3 --enable-libwebp --enable-libvpx --enable-libsvtav1 --enable-libaom'
+  out(
+    `ffmpeg version n9.0.2-39-g7adfbe40dc-20261031 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with gcc 15\nconfiguration: ${conf}\nlibavutil      60.  8.100 / 60.  8.100\n`
+  )
+  process.exit(0)
+}
+if (args.includes('-encoders')) {
+  const list = [
+    ' V....D gif                  GIF (Graphics Interchange Format)',
+    ' V....D libwebp_anim         libwebp WebP image (codec webp)',
+    ' V....D libwebp              libwebp WebP image (codec webp)',
+    ' V....D libvpx-vp9           libvpx VP9 (codec vp9)',
+    ' V....D libsvtav1            SVT-AV1(Scalable Video Technology for AV1) encoder (codec av1)',
+    ' V....D libaom-av1           libaom AV1 (codec av1)'
+  ]
+  if (mode !== 'no-mf')
+    list.push(' V....D h264_mf              H264 via MediaFoundation (codec h264)')
+  out(`Encoders:\n V..... = Video\n ------\n${list.join('\n')}\n`)
+  process.exit(0)
+}
+
+// A conversion: check it the way the app promises to build it.
+const fail = (code, msg) => {
+  err(`${msg}\n`)
+  process.exit(code)
+}
+if (!args.includes('-nostdin')) fail(3, 'fake ffmpeg: -nostdin missing')
+const inputs = []
+for (let i = 0; i < args.length; i++) {
+  if (args[i] !== '-i') continue
+  const p = args[i + 1]
+  const wl = args.lastIndexOf('-protocol_whitelist', i)
+  if (wl < 0 || args[wl + 1] !== 'file,pipe' || args.slice(wl, i).includes('-i'))
+    fail(3, `fake ffmpeg: input ${p} has no -protocol_whitelist file,pipe`)
+  if (!isAbsolute(p) || /^[a-z]+:\/\//i.test(p))
+    fail(3, `fake ffmpeg: input ${p} isn't a local file`)
+  if (!existsSync(p)) fail(1, `${p}: No such file or directory`)
+  inputs.push(p)
+}
+if (!inputs.length) fail(1, 'fake ffmpeg: no input')
+if (!args.includes('-n')) fail(3, 'fake ffmpeg: -n (never overwrite) missing')
+const output = args[args.length - 1]
+if (!isAbsolute(output)) fail(3, 'fake ffmpeg: output must be a full path')
+if (existsSync(output)) fail(1, `File '${output}' already exists. Exiting.`)
+if (mode === 'fail') fail(1, 'Error while filtering: Invalid argument')
+
+const total = Number(process.env.FAKE_FFMPEG_MS ?? 1800)
+const steps = mode === 'slow' || mode === 'hang' ? 40 : 4
+const delay = mode === 'slow' ? 50 : mode === 'hang' ? 1000 : 5
+let n = 0
+const tick = () => {
+  n++
+  out(
+    `frame=${n}\nout_time_us=${Math.round((total * 1000 * n) / steps)}\nprogress=${n < steps ? 'continue' : 'end'}\n`
+  )
+  if (n < steps) return setTimeout(tick, delay)
+  writeFileSync(output, sample(extname(output).toLowerCase()), { flag: 'wx' })
+  process.exit(0)
+}
+setTimeout(tick, delay)
+
+/** A tiny file of that type (enough for the app's own checks). */
+function sample(ext) {
+  if (ext === '.gif') {
+    // Two 1×1 frames, 100 ms each, looping forever.
+    return Buffer.from(
+      '47494638396101000100800000000000ffffff21ff0b4e45545343415045322e30030100000021f904040a0000002c000000000100010000020244010021f904040a0000002c00000000010001000002024401003b',
+      'hex'
+    )
+  }
+  if (ext === '.webp') {
+    const anim = Buffer.from(
+      'ANIM\u0006\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000',
+      'latin1'
+    )
+    const anmf = () => {
+      const d = Buffer.alloc(16)
+      d.writeUIntLE(100, 12, 3)
+      const h = Buffer.alloc(8)
+      h.write('ANMF', 0, 'latin1')
+      h.writeUInt32LE(16, 4)
+      return Buffer.concat([h, d])
+    }
+    const vp8x = Buffer.concat([
+      Buffer.from('VP8X', 'latin1'),
+      Buffer.from([10, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    ])
+    const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), vp8x, anim, anmf(), anmf()])
+    const riff = Buffer.alloc(8)
+    riff.write('RIFF', 0, 'latin1')
+    riff.writeUInt32LE(body.length, 4)
+    return Buffer.concat([riff, body])
+  }
+  if (ext === '.mp4') {
+    const ftyp = Buffer.from('00000018667479706973366d0000020069736f6d6d703431', 'hex')
+    return Buffer.concat([ftyp, Buffer.from('0000000866726565', 'hex')])
+  }
+  if (ext === '.webm')
+    return Buffer.from('1a45dfa39f4286810142f7810142f2810442f381084282847765626d', 'hex')
+  return Buffer.from('fake')
+}

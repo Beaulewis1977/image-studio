@@ -615,6 +615,13 @@ export const phoneApi: StudioApi = {
   tailscaleLogin: onPc('Signing in to Tailscale'),
   phoneOpenLink: onPc('Phone & remote'),
   onPhoneChanged: () => () => undefined,
+  ffmpegStatus: onPc('ffmpeg'),
+  ffmpegCheck: onPc('ffmpeg'),
+  ffmpegInstall: onPc('ffmpeg'),
+  ffmpegCancel: onPc('ffmpeg'),
+  ffmpegUseOwn: onPc('ffmpeg'),
+  ffmpegRemove: onPc('ffmpeg'),
+  onFfmpegChanged: () => () => undefined,
 
   onModelsChanged: (cb) =>
     subscribe('models', () => {

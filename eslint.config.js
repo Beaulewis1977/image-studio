@@ -24,7 +24,7 @@ export default tseslint.config(
     files: [
       'src/main/**/*.ts',
       'src/preload/**/*.ts',
-      'tools/**/*.ts',
+      'tools/**/*.{ts,mjs}',
       'scripts/**/*.{js,mjs}',
       '*.config.{js,ts}',
       'tests/**/*.ts'
