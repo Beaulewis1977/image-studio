@@ -40,7 +40,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
 5. **No native Node modules**, so `npm install` works on Windows without build tools. Use pure JS or WASM, e.g. `sql.js` if a database is needed, or JSON/NDJSON files written atomically.
 6. **Git workflow:**
    - One feature per branch, a PR into `main`, and the agent never merges or pushes to `main`.
-   - GitHub Actions and checks are allowed (approved 2026-11-17). `.github/workflows/ci.yml` runs the checks on every PR into `main`; keep them passing and up to date.
+   - GitHub Actions and checks are allowed (approved 2026-11-17). `.github/workflows/ci.yml` runs the checks on PRs into `main` that are ready for review (not drafts) and on a manual run; not on `main` after a merge (approved 2026-11-22, to save billed minutes). Open PRs as drafts, run `npm run check` locally before each push, and mark the PR ready when done. Keep the checks passing and up to date.
    - Releases are built locally with `npm run dist` and published with `gh release create`.
    - **PR review and CI policy** (also in [AGENTS.md](AGENTS.md)): use the fewest runs needed without weakening verification.
      1. Check the PR's latest commit SHA, its existing CI results, and which checks the target branch actually requires. If you can't verify what's required, say so; don't guess.

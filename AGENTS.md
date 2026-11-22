@@ -8,6 +8,14 @@ and the hard rules (files, keys, network, spending, git) are in
 
 Use the fewest runs needed without weakening verification.
 
+CI runs only on pull requests that are ready for review (not drafts), on
+every push after that, and on a manual run; `main` isn't checked again after
+a merge (approved 2026-11-22, to save billed Windows minutes). So open each
+PR as a **draft**, run `npm run check` locally before every push, and mark it
+ready for review once the work is done (that starts the checks). A PR that's
+already ready for review is checked on every push: batch its fixes and push
+once per review round.
+
 1. Check the PR's latest commit SHA, its existing CI results, and which checks
    the target branch actually requires. If you can't verify what's required,
    say so; don't guess.
