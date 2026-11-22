@@ -3,7 +3,13 @@
 // DOCTYPE/entities. What OpenAI makes (static vector art) comes through.
 
 import { describe, expect, it } from 'vitest'
-import { safeCss, safeSvgBytes, sanitizeSvg, xmlDecode } from '../src/main/media/svg-safe'
+import {
+  forDownload,
+  safeCss,
+  safeSvgBytes,
+  sanitizeSvg,
+  xmlDecode
+} from '../src/main/media/svg-safe'
 
 const clean = (s: string): string => sanitizeSvg(s)!.svg
 
@@ -125,6 +131,24 @@ describe('sanitizeSvg', () => {
     expect(clean('<svg><style>.a{fill:#123}/* note */</style></svg>')).toContain('.a{fill:#123}')
   })
 
+  it('a stylesheet split across XML pieces is checked as written (third review of PR #14)', () => {
+    // Each piece alone looks harmless; joined in the output they'd load e.example.
+    const split = [
+      '<svg><style>@im<!-- x -->port "https://e.example/x.css";</style></svg>',
+      '<svg><style>.a{background:u<!---->rl(https://e.example/p.png)}</style></svg>',
+      '<svg><style>@imp<![CDATA[ort "https://e.example/x.css";]]></style></svg>',
+      '<svg><style><![CDATA[.a{background:ur]]><![CDATA[l(https://e.example/p.png)}]]></style></svg>',
+      '<svg><style>@im<?pi x?>port "https://e.example/x.css";</style></svg>',
+      // An element inside <style> is dropped, never kept to split it.
+      '<svg><style>@im<desc>z</desc>port "https://e.example/x.css";</style></svg>'
+    ]
+    for (const svg of split) expect(clean(svg), svg).not.toMatch(/e\.example|@im\s*port/)
+    // The written sheet is one piece of text, checked whole.
+    expect(clean('<svg><style>.a{fill:<!-- c -->#123}</style></svg>')).toContain(
+      '<style>.a{fill:#123}</style>'
+    )
+  })
+
   it('attributes are checked as the browser decodes them (second review of PR #14)', () => {
     const encoded = [
       // A presentation attribute: XML references hide a CSS escape or a url(.
@@ -161,5 +185,19 @@ describe('sanitizeSvg', () => {
     expect(new TextDecoder().decode(r.bytes)).toBe(
       '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"><text>é</text></svg>'
     )
+  })
+})
+
+describe('forDownload (the phone: its view and Save to phone)', () => {
+  it('an SVG saved before cleaning goes out cleaned; other images as they are', () => {
+    const old = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect onload="x()" fill="#3a7"/></svg>'
+    )
+    const out = new TextDecoder().decode(forDownload(old, 'image/svg+xml')!)
+    expect(out).toContain('<rect fill="#3a7"/>')
+    expect(out).not.toMatch(/script|onload|alert/)
+    expect(forDownload(new TextEncoder().encode('not an svg'), 'image/svg+xml')).toBeNull()
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    expect(forDownload(png, 'image/png')).toBe(png)
   })
 })

@@ -7,11 +7,11 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkRecipe, RecipeError } from '../src/shared/recipe'
-import { buildArgs, looksLike } from '../src/main/media/recipe-args'
+import { buildArgs, looksLike, sniffInput } from '../src/main/media/recipe-args'
 import { assertSafeArgs, MAX_ARGS, MAX_COMMAND_LINE } from '../src/main/media/ffmpeg-run'
 import { ConvertService, CONVERT_TMP } from '../src/main/media/convert'
 import { FfmpegTool } from '../src/main/media/ffmpeg-tool'
@@ -128,7 +128,13 @@ describe('recipes are checked', () => {
 })
 
 describe('the argument list', () => {
-  const one = { path: 'C:\\lib\\kite.gif', width: 1024, height: 1024, durationMs: 1800 }
+  const one = {
+    path: 'C:\\lib\\kite.gif',
+    demuxer: 'gif' as const,
+    width: 1024,
+    height: 1024,
+    durationMs: 1800
+  }
   it('GIF: fixed arguments, the path only after -i, never in the filter graph', () => {
     const r = checkRecipe({
       inputs: ['a'],
@@ -150,6 +156,9 @@ describe('the argument list', () => {
       'pipe:1',
       '-protocol_whitelist',
       'file,pipe',
+      // The demuxer from the file's bytes, never ffmpeg's guess.
+      '-f',
+      'gif',
       '-i',
       'C:\\lib\\kite.gif',
       '-filter_complex',
@@ -208,14 +217,20 @@ describe('the argument list', () => {
       output: { format: 'webp', plays: 0 }
     })
     const ins = [
-      { path: 'C:\\l\\1.png', width: 1000, height: 600 },
-      { path: 'C:\\l\\2.png', width: 800, height: 800 },
-      { path: 'C:\\l\\3.png', width: 1001, height: 601 }
+      { path: 'C:\\l\\1.png', demuxer: 'png_pipe' as const, width: 1000, height: 600 },
+      { path: 'C:\\l\\2.png', demuxer: 'png_pipe' as const, width: 800, height: 800 },
+      { path: 'C:\\l\\3.png', demuxer: 'png_pipe' as const, width: 1001, height: 601 }
     ]
     const b = buildArgs(r, { inputs: ins, outPath: 'C:\\o\\out.webp' })
     for (const f of ins) {
       const at = b.args.indexOf(f.path)
-      expect(b.args.slice(at - 3, at)).toEqual(['-protocol_whitelist', 'file,pipe', '-i'])
+      expect(b.args.slice(at - 5, at)).toEqual([
+        '-protocol_whitelist',
+        'file,pipe',
+        '-f',
+        'png_pipe',
+        '-i'
+      ])
     }
     const graph = b.args[b.args.indexOf('-filter_complex') + 1]
     expect(graph).toContain('scale=1000:600:force_original_aspect_ratio=decrease')
@@ -235,6 +250,7 @@ describe('the argument list', () => {
     const ids = Array.from({ length: 60 }, (_, i) => `still-${i}`)
     const ins = ids.map((_, i) => ({
       path: `C:\\Users\\someone\\Pictures\\Image Studio\\a long folder name\\frame ${i}.png`,
+      demuxer: 'png_pipe' as const,
       width: 1024,
       height: 1024
     }))
@@ -305,6 +321,58 @@ const sha = async (p: string) =>
     .update(await readFile(p))
     .digest('hex')
 
+describe('inputs are read as what their bytes are (review 4)', () => {
+  const bytes = (...parts: (string | number[])[]): Uint8Array =>
+    new Uint8Array(
+      parts.flatMap((p) => (typeof p === 'string' ? [...Buffer.from(p, 'latin1')] : p))
+    )
+  const le32 = (n: number): number[] => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24]
+  const chunk = (type: string, len = 0): (string | number[])[] => [
+    [len >>> 24, (len >> 16) & 255, (len >> 8) & 255, len & 255],
+    type,
+    new Array(len + 4).fill(0)
+  ]
+  const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+  it('each format gets its own demuxer (an animation or a still)', () => {
+    expect(sniffInput(sampleGif('kite', 9, 200))).toEqual({ demuxer: 'gif', moving: true })
+    expect(sniffInput(sampleGif('one', 1, 200))).toEqual({ demuxer: 'gif', moving: false })
+    expect(sniffInput(encodePng(4, 4, () => [0, 0, 0, 255]))).toEqual({
+      demuxer: 'png_pipe',
+      moving: false
+    })
+    const apng = bytes(PNG_SIG, ...chunk('IHDR', 13), ...chunk('acTL', 8), ...chunk('IDAT', 4))
+    expect(sniffInput(apng)).toEqual({ demuxer: 'apng', moving: true })
+    expect(sniffInput(bytes([0xff, 0xd8, 0xff, 0xe0], 'JFIF'))).toEqual({
+      demuxer: 'jpeg_pipe',
+      moving: false
+    })
+    const webp = (flags: number): Uint8Array =>
+      bytes('RIFF', le32(30), 'WEBPVP8X', le32(10), [flags, 0, 0, 0], new Array(6).fill(0))
+    expect(sniffInput(webp(0x02))).toEqual({ demuxer: 'webp_anim', moving: true })
+    expect(sniffInput(webp(0x10))).toEqual({ demuxer: 'webp_pipe', moving: false })
+    expect(sniffInput(bytes('RIFF', le32(20), 'WEBPVP8 ', le32(4), [0, 0, 0, 0]))).toEqual({
+      demuxer: 'webp_pipe',
+      moving: false
+    })
+    expect(sniffInput(bytes([0, 0, 0, 24], 'ftypisom'))).toEqual({ demuxer: 'mov', moving: true })
+    expect(sniffInput(bytes([0x1a, 0x45, 0xdf, 0xa3]))).toEqual({
+      demuxer: 'matroska',
+      moving: true
+    })
+  })
+
+  it('anything else is refused: a playlist or a concat list named .png never reaches ffmpeg', () => {
+    for (const text of [
+      '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\nC:/Users/someone/secret.txt\n',
+      "ffconcat version 1.0\nfile 'C:/Users/someone/secret.txt'\n",
+      '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      ''
+    ])
+      expect(sniffInput(Buffer.from(text)), text).toBeNull()
+  })
+})
+
 describe('converting (fake ffmpeg)', () => {
   it('GIF → animated WebP: a new image, lineage convert, the original untouched', async () => {
     const { gif, convert } = await setup('convert-webp')
@@ -361,6 +429,35 @@ describe('converting (fake ffmpeg)', () => {
       parentId: still2.id,
       inputIds: [still2.id, still1.id, still2.id]
     })
+  })
+
+  it('Make animation refuses an animation among the stills (only its first frame would go; review 4)', async () => {
+    const { gif, still1, convert } = await setup('convert-mixed')
+    await expect(
+      convert.start({
+        inputs: [gif.id, still1.id],
+        frameMs: 200,
+        steps: [],
+        output: { format: 'gif', plays: 0 }
+      })
+    ).rejects.toThrow(/Frames must be still images: “.*” moves/)
+  })
+
+  it('a file that isn’t really an image (a playlist named .png) never reaches ffmpeg (review 4)', async () => {
+    const { still1, convert } = await setup('convert-disguised')
+    // An import names it .png; its bytes are an HLS playlist pointing at another file.
+    const fake = { ...still1, id: 'disguised-1', name: 'holiday' }
+    await writeFile(still1.path, '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\nC:/Users/someone/secret.txt\n')
+    h!.db.assets.put(fake)
+    const job = await convert.convert({
+      inputs: [still1.id, fake.id],
+      frameMs: 200,
+      steps: [],
+      output: { format: 'gif', plays: 0 }
+    })
+    expect(job.state).toBe('failed')
+    expect(job.error).toMatch(/isn’t a GIF, PNG, JPEG, WebP, MP4 or WebM file/)
+    expect(await readdir(join(h!.dataDir, CONVERT_TMP))).toEqual([])
   })
 
   it('the same conversion twice: two files, never overwritten', async () => {
@@ -426,11 +523,38 @@ describe('converting (fake ffmpeg)', () => {
 
   it('after a crash: the half-done work is removed at start, nothing else', async () => {
     const { convert } = await setup('convert-sweep')
-    await mkdir(join(h!.dataDir, CONVERT_TMP, 'old-job'), { recursive: true })
-    await writeFile(join(h!.dataDir, CONVERT_TMP, 'old-job', 'out.gif'), 'half')
+    const job = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    await mkdir(join(h!.dataDir, CONVERT_TMP, job), { recursive: true })
+    await writeFile(join(h!.dataDir, CONVERT_TMP, job, 'out.gif'), 'half')
+    // Not a conversion's folder (its name isn't a job id): left alone.
+    await mkdir(join(h!.dataDir, CONVERT_TMP, 'not-a-job'))
     await writeFile(join(h!.dataDir, 'keep.txt'), 'mine')
     expect(await convert.sweep()).toBe(1)
-    expect(await readdir(join(h!.dataDir, CONVERT_TMP))).toEqual([])
+    expect(await readdir(join(h!.dataDir, CONVERT_TMP))).toEqual(['not-a-job'])
     expect(existsSync(join(h!.dataDir, 'keep.txt'))).toBe(true)
+  })
+
+  it('a convert-tmp that is a junction to another folder: nothing there is touched (review 4)', async () => {
+    const { convert, gif } = await setup('convert-junction')
+    // Someone's shared scratch folder, with a folder named like a job.
+    const shared = join(h!.dir, 'shared-scratch')
+    const job = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    await mkdir(join(shared, job), { recursive: true })
+    await writeFile(join(shared, job, 'theirs.txt'), 'not the app’s')
+    await writeFile(join(shared, 'notes.txt'), 'not the app’s')
+    await rm(join(h!.dataDir, CONVERT_TMP), { recursive: true, force: true })
+    await symlink(shared, join(h!.dataDir, CONVERT_TMP), 'junction')
+    expect(await convert.sweep()).toBe(0)
+    expect(existsSync(join(shared, job, 'theirs.txt'))).toBe(true)
+    expect(existsSync(join(shared, 'notes.txt'))).toBe(true)
+    // And a conversion won't work in it.
+    const done = await convert.convert({
+      inputs: [gif.id],
+      steps: [],
+      output: { format: 'webp', plays: 0 }
+    })
+    expect(done).toMatchObject({ state: 'failed' })
+    expect(done.error).toMatch(/isn’t the app’s own folder/)
+    expect(await readdir(shared)).toEqual([job, 'notes.txt'].sort())
   })
 })

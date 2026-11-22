@@ -248,13 +248,23 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
   let sawRoot = false
   let rootClosed = false
   let i = 0
+  /**
+   * A <style>'s text, gathered and checked as ONE stylesheet when it closes:
+   * exactly what's written is what was checked (pieces split by comments or
+   * CDATA once each passed alone and joined into an outside reference).
+   */
+  let styleText: string[] | null = null
   const text = (t: string): void => {
     if (skipAt >= 0 || !stack.length) return
-    if (stack[stack.length - 1] === 'style') {
-      const c = safeCss(t)
-      if (c.changed) removed.add('outside references in CSS')
-      out.push(c.css.replace(/</g, ''))
-    } else out.push(escapeText(t))
+    if (stack[stack.length - 1] === 'style') styleText?.push(t)
+    else out.push(escapeText(t))
+  }
+  const closeStyle = (): void => {
+    if (styleText === null) return
+    const c = safeCss(styleText.join(''))
+    if (c.changed) removed.add('outside references in CSS')
+    out.push(c.css.replace(/</g, ''))
+    styleText = null
   }
   while (i < src.length) {
     const lt = src.indexOf('<', i)
@@ -315,7 +325,10 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
       while (stack.length > k) {
         const at = stack.length - 1
         const open = stack.pop()!
-        if (skipAt < 0 || at < skipAt) out.push(`</${originalCase(open)}>`)
+        if (skipAt < 0 || at < skipAt) {
+          if (open === 'style') closeStyle()
+          out.push(`</${originalCase(open)}>`)
+        }
         if (at === skipAt) skipAt = -1
       }
       if (!stack.length) rootClosed = true
@@ -330,7 +343,9 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
       if (name !== 'svg') return null
       sawRoot = true
     }
-    if (skipAt >= 0 || !ELEMENTS.has(name)) {
+    // Nothing inside a <style> but its text (an element there is dropped).
+    const inStyle = skipAt < 0 && stack[stack.length - 1] === 'style'
+    if (skipAt >= 0 || !ELEMENTS.has(name) || inStyle) {
       if (skipAt < 0) removed.add(`<${name}>`)
       if (!selfClose) {
         stack.push(name)
@@ -363,6 +378,7 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
     if (name === 'svg' && !attrs.has('xmlns')) kept.unshift(' xmlns="http://www.w3.org/2000/svg"')
     out.push(`<${originalCase(name)}${kept.join('')}${selfClose ? '/' : ''}>`)
     if (!selfClose) stack.push(name)
+    if (!selfClose && name === 'style') styleText = []
     else if (name === 'svg' && stack.length === 0) rootClosed = true
   }
   if (!sawRoot) return null
@@ -370,7 +386,10 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
   while (stack.length) {
     const at = stack.length - 1
     const name = stack.pop()!
-    if (skipAt < 0 || at < skipAt) out.push(`</${originalCase(name)}>`)
+    if (skipAt < 0 || at < skipAt) {
+      if (name === 'style') closeStyle()
+      out.push(`</${originalCase(name)}>`)
+    }
     if (at === skipAt) skipAt = -1
   }
   return { svg: out.join(''), removed: [...removed] }
@@ -432,4 +451,15 @@ export function safeSvgBytes(bytes: Uint8Array): { bytes: Uint8Array; removed: s
 
 export function isSvgMime(mime: string | undefined): boolean {
   return !!mime && /^image\/svg\+xml\b/i.test(mime)
+}
+
+/**
+ * An image's bytes as they may leave the app (the phone's view, Save to
+ * phone): an SVG cleaned like a PC export, older ones (saved before Phase 7
+ * cleaned SVGs) included, since a downloaded file doesn't keep the response's
+ * sandbox; null when an SVG can't be read. Other formats as they are.
+ */
+export function forDownload(bytes: Uint8Array, mime: string): Uint8Array | null {
+  if (!isSvgMime(mime)) return bytes
+  return safeSvgBytes(bytes)?.bytes ?? null
 }

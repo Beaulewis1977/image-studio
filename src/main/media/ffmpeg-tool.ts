@@ -250,6 +250,11 @@ export class FfmpegTool {
       this.progress = { step: s, received, total: this.pin.bytes }
       this.changed()
     }
+    // Stop works through every step, not only the download: before the new
+    // ffmpeg is run to check it, and before it's put in place and recorded.
+    const stopped = (): void => {
+      if (abort.signal.aborted) throw new FfmpegError('Stopped.')
+    }
     try {
       await mkdir(join(work, 'bin'), { recursive: true })
       step('download')
@@ -258,16 +263,20 @@ export class FfmpegTool {
       undo()
       step('verify', this.pin.bytes)
       // (Checked as it downloaded: the size and SHA-256 both match.)
+      stopped()
       step('unpack', this.pin.bytes)
-      await unpack(zip, work)
+      await unpack(zip, work, abort.signal)
       await rm(zip, { force: true })
+      stopped()
       step('check', this.pin.bytes)
       const exe = join(work, 'bin', 'ffmpeg.exe')
       const facts = await this.facts(this.runAs(exe))
+      stopped()
       if (!facts.version.startsWith(this.pin.version))
         throw new FfmpegError(`The build reports ${facts.version}, not ${this.pin.version}.`)
       if (!facts.license.startsWith('LGPL'))
         throw new FfmpegError('The build isn’t the LGPL one, so it wasn’t kept.')
+      stopped()
       if (existsSync(final)) await rm(final, { recursive: true, force: true })
       await rename(work, final)
       this.store.set({
@@ -412,7 +421,7 @@ function safeVersion(v: string): string {
 }
 
 /** Only bin\ffmpeg.exe, bin\*.dll and LICENSE.txt, each written by its own file name. */
-async function unpack(zipPath: string, work: string): Promise<void> {
+async function unpack(zipPath: string, work: string, signal?: AbortSignal): Promise<void> {
   const data = new Uint8Array(await readFile(zipPath))
   const files = await new Promise<Record<string, Uint8Array>>((resolve, reject) =>
     unzip(
@@ -431,6 +440,7 @@ async function unpack(zipPath: string, work: string): Promise<void> {
   )
   let exe = false
   for (const [name, bytes] of Object.entries(files)) {
+    if (signal?.aborted) throw new FfmpegError('Stopped.')
     const m = ZIP_ENTRY.exec(name)!
     const file = basename(m[1])
     if (!/^[\w.+-]+$/.test(file)) continue

@@ -12,20 +12,23 @@
 // is the app's own and is emptied at start. Your images are never changed.
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import { checkRecipe, OUTPUTS, RecipeError, type ConvertJob, type Recipe } from '@shared/recipe'
 import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
+import { UnsafeWriteError } from '../core/safe-paths'
 import type { ImageStore } from '../chat/image-store'
 import type { Database } from '../services/db'
 import type { FfmpegTool } from './ffmpeg-tool'
 import { runFfmpeg } from './ffmpeg-run'
-import { buildArgs, looksLike, posterArgs, type InputFile } from './recipe-args'
+import { buildArgs, looksLike, posterArgs, sniffInput, type InputFile } from './recipe-args'
 
 export const CONVERT_TMP = 'convert-tmp'
 export const POSTERS_DIR = 'posters'
+/** A conversion's working folder: its job id (randomUUID). */
+const JOB_DIR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_OUTPUT = 500 * 1024 * 1024
 
 export interface ConvertDeps {
@@ -57,13 +60,51 @@ export class ConvertService {
     for (const l of this.listeners) l({ ...j })
   }
 
-  /** At start: what a crash left in the app's own working folder (never anything else). */
+  /**
+   * convert-tmp, checked to be the app's own folder: a real folder (not a
+   * link or junction), at <data folder>\convert-tmp once links above it are
+   * resolved. Made first when `make`; null when it isn't there. Throws when
+   * it's anything else: nothing is written or removed through it.
+   */
+  private async ownTmp(make: boolean): Promise<string | null> {
+    if (make) await mkdir(this.tmp, { recursive: true })
+    const st = await lstat(this.tmp).catch(() => null)
+    if (!st) return null
+    const refuse = (): never => {
+      throw new UnsafeWriteError(
+        `${CONVERT_TMP} in the app’s data folder isn’t the app’s own folder (it’s a link, a junction or a file), so conversions don’t use it. Remove it, and the app makes a new one.`
+      )
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) refuse()
+    const [real, data] = await Promise.all([realpath(this.tmp), realpath(this.d.dataDir)])
+    if (real.toLowerCase() !== join(data, CONVERT_TMP).toLowerCase()) refuse()
+    return this.tmp
+  }
+
+  /**
+   * At start: what a crash left in the app's own working folder, and nothing
+   * else: only real folders named like a conversion job (its id), inside a
+   * convert-tmp that is the app's own (never through a link or junction).
+   */
   async sweep(): Promise<number> {
-    const names = await readdir(this.tmp).catch(() => [] as string[])
-    for (const n of names) await rm(join(this.tmp, n), { recursive: true, force: true })
-    if (names.length)
-      log.info(`Removed ${names.length} unfinished conversion(s) from ${CONVERT_TMP}`)
-    return names.length
+    let tmp: string | null
+    try {
+      tmp = await this.ownTmp(false)
+    } catch (err) {
+      log.warn((err as Error).message)
+      return 0
+    }
+    if (!tmp) return 0
+    const entries = await readdir(tmp, { withFileTypes: true }).catch(() => [])
+    let n = 0
+    for (const e of entries) {
+      // A link or junction is never followed (Dirent: neither a directory).
+      if (!JOB_DIR.test(e.name) || !e.isDirectory() || e.isSymbolicLink()) continue
+      await rm(join(tmp, e.name), { recursive: true, force: true })
+      n++
+    }
+    if (n) log.info(`Removed ${n} unfinished conversion(s) from ${CONVERT_TMP}`)
+    return n
   }
 
   list(): ConvertJob[] {
@@ -93,8 +134,14 @@ export class ConvertService {
       const a = list[0]
       if (!a.animated && a.media !== 'video')
         throw new RecipeError('That image doesn’t move: pick an animation, or two or more stills.')
-    } else if (list.some((a) => a.media === 'video'))
-      throw new RecipeError('Frames must be still images.')
+    } else {
+      // Frames are stills: only an animation's first frame would be used.
+      const moving = list.find((a) => a.media === 'video' || a.animated)
+      if (moving)
+        throw new RecipeError(
+          `Frames must be still images: “${moving.name}” moves (only its first frame would be used). Convert it on its own, or leave it out.`
+        )
+    }
     const spec = OUTPUTS[recipe.output.format]
     const status = this.d.ffmpeg.status()
     if (status.state !== 'ready')
@@ -151,8 +198,9 @@ export class ConvertService {
     signal: AbortSignal
   ): Promise<Asset> {
     const spec = OUTPUTS[recipe.output.format]
-    const work = join(this.tmp, job.id)
-    await mkdir(work, { recursive: true })
+    // Only in the app's own convert-tmp (never through a link or junction).
+    const work = join((await this.ownTmp(true))!, job.id)
+    await mkdir(work)
     try {
       const exe = await this.d.ffmpeg.exe()
       if (!exe)
@@ -162,8 +210,23 @@ export class ConvertService {
         const f = await this.d.images.fileOf(a.id)
         if (!f)
           throw new Error(`“${a.name}” isn’t in the app’s folders (or its drive isn’t connected).`)
+        // Read as what its bytes are (never ffmpeg's guess): a file that isn't
+        // a GIF, PNG, JPEG, WebP, MP4 or WebM is refused.
+        const sniffed = sniffInput(await headOf(f.path))
+        if (!sniffed)
+          throw new Error(
+            `“${a.name}” isn’t a GIF, PNG, JPEG, WebP, MP4 or WebM file, so it wasn’t converted.`
+          )
+        // A GIF's frames may lie past the bytes read: its record (from the
+        // whole file when it was saved) counts too.
+        const moving = sniffed.moving || (sniffed.demuxer === 'gif' && !!a.animated)
+        if (sources.length > 1 && moving)
+          throw new Error(`Frames must be still images: “${a.name}” moves.`)
+        if (sources.length === 1 && !moving)
+          throw new Error(`“${a.name}” doesn’t move: pick an animation, or two or more stills.`)
         inputs.push({
           path: f.path,
+          demuxer: sniffed.demuxer,
           width: a.width ?? 1024,
           height: a.height ?? 1024,
           ...(a.durationMs ? { durationMs: a.durationMs } : {})
@@ -200,7 +263,7 @@ export class ConvertService {
       let poster: Uint8Array | null = null
       if (spec.media === 'video') {
         const png = join(work, 'poster.png')
-        const p = await runFfmpeg(exe, posterArgs(out, png), {
+        const p = await runFfmpeg(exe, posterArgs(out, png, recipe.output.format), {
           cwd: work,
           timeoutMs: 60_000,
           signal
@@ -256,6 +319,18 @@ const CONVERTED_TAG: Record<Recipe['output']['format'], string> = {
   mp4: 'MP4',
   'webm-vp9': 'WebM VP9',
   'webm-av1': 'WebM AV1'
+}
+
+/** A file's first 64 KB (what sniffInput reads). */
+async function headOf(path: string): Promise<Uint8Array> {
+  const fh = await open(path, 'r')
+  try {
+    const buf = new Uint8Array(64 * 1024)
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+    return buf.subarray(0, bytesRead)
+  } finally {
+    await fh.close()
+  }
 }
 
 function lastLine(s: string): string {

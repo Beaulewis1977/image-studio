@@ -58,6 +58,7 @@ import { revealImage } from '@/lib/gallery'
 import { useApp } from '@/lib/store'
 import { Viewer } from '../edit/Viewer'
 import { onPhone } from '@/lib/platform'
+import { showInPhoneGallery } from '@/lib/phone-nav'
 import { imageUrl } from '@/lib/image-url'
 import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
 import { ConvertDialog } from '../media/ConvertDialog'
@@ -349,6 +350,8 @@ function ImageCardInner({
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => {
+                // The phone shows its own Gallery tab (not the PC's gallery).
+                if (phone) return showInPhoneGallery(item.assetId!)
                 revealImage(item.assetId!, asset?.source === 'upload' ? 'upload' : undefined)
                 useApp.getState().set({ view: 'gallery' })
               }}
@@ -411,14 +414,22 @@ function ImageCardInner({
             Made with the app’s image tool because the daily cap is on
           </span>
         )}
-        {item.gifTool && (
-          <span
-            data-gif-tool
-            title="OpenAI documents animated GIFs only through the Image API, not the chat’s built-in image tool"
-          >
-            Made with the app’s image tool: GIFs use the Images API
-          </span>
-        )}
+        {item.gifTool &&
+          (asset?.format === 'svg' ? (
+            <span
+              data-gif-tool
+              title="The SVG author you picked, and what it costs, go with the Image API"
+            >
+              Made with the app’s image tool: SVGs use the Images API
+            </span>
+          ) : (
+            <span
+              data-gif-tool
+              title="OpenAI documents animated GIFs only through the Image API, not the chat’s built-in image tool"
+            >
+              Made with the app’s image tool: GIFs use the Images API
+            </span>
+          ))}
         {item.revisedPrompt && (
           <button
             type="button"

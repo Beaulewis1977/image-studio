@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ImageScreen } from './ImageScreen'
+import { usePhoneNav } from '@/lib/phone-nav'
 
 const PAGE = 90
 
@@ -18,7 +19,9 @@ export function GalleryScreen({ readOnly }: { readOnly: boolean }) {
   const [favorites, setFavorites] = useState(false)
   const [cards, setCards] = useState<GalleryCard[] | null>(null)
   const [shown, setShown] = useState(PAGE)
-  const [open, setOpen] = useState<string | null>(null)
+  // The image open here (a chat's "Show in gallery" opens one too).
+  const open = usePhoneNav((s) => s.image)
+  const setOpen = (id: string | null): void => usePhoneNav.setState({ image: id })
 
   const load = useCallback(() => {
     void api

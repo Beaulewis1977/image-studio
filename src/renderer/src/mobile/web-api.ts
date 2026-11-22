@@ -412,7 +412,12 @@ async function upload(bytes: Uint8Array, name: string): Promise<AttachResult> {
 /** Save or share an image on the phone (the share sheet where there is one). */
 async function saveToPhone(id: string, name?: string): Promise<null> {
   const blob = await imageBlob(id, 'download')
-  const ext = blob.type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
+  // image/svg+xml → .svg (not ".svg+xml").
+  const ext =
+    blob.type
+      .split('/')[1]
+      ?.replace('jpeg', 'jpg')
+      .replace(/\+xml$/, '') ?? 'png'
   const fileName = `${(name ?? 'image').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80)}.${ext}`
   const file = new File([blob], fileName, { type: blob.type })
   const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean }

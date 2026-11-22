@@ -114,7 +114,11 @@ export interface ReplyImage {
   waitingForLibrary?: boolean
   /** Made with the app's own image tool because the daily cap is on (the provider's built-in tool otherwise). */
   capTool?: boolean
-  /** Made with the app's own image tool because it's a GIF (the built-in tool doesn't document GIF). */
+  /**
+   * Made with the app's own image tool because it's a GIF (the built-in tool
+   * doesn't document GIF) or an SVG (its author and svg_usage go only through
+   * the Image API path). The name is kept for chats saved before SVG.
+   */
   gifTool?: boolean
 }
 

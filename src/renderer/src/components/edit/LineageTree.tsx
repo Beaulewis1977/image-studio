@@ -16,6 +16,7 @@ import { imageUrl } from '@/lib/image-url'
 import { cn } from '@/lib/utils'
 import { revealImage } from '@/lib/gallery'
 import { onPhone } from '@/lib/platform'
+import { showInPhoneGallery } from '@/lib/phone-nav'
 import { useApp } from '@/lib/store'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogHeader } from '../ui/dialog'
@@ -257,9 +258,11 @@ export function LineageDialog({
                   size="sm"
                   variant="outline"
                   onClick={() => {
+                    onOpenChange(false)
+                    // The phone shows its own Gallery tab (not the PC's gallery).
+                    if (phone) return showInPhoneGallery(selected)
                     revealImage(selected, asset.source === 'upload' ? 'upload' : undefined)
                     useApp.getState().set({ view: 'gallery' })
-                    onOpenChange(false)
                   }}
                 >
                   <Images /> Show in gallery

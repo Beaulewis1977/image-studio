@@ -24,3 +24,29 @@ export function byteRange(
   if (!Number.isSafeInteger(start) || start >= size || end < start) return 'bad'
   return { start, end }
 }
+
+/**
+ * A video's answer to a request: which bytes to send, the status and the
+ * range headers. From the file's size only: the bytes are then streamed from
+ * the file (createReadStream with start/end), never read whole (a seek in a
+ * 200 MB video once read all 200 MB, each time). 'bad': 416.
+ */
+export function videoSpan(
+  header: string,
+  size: number
+): 'bad' | { status: 200 | 206; start: number; end: number; headers: Record<string, string> } {
+  const range = byteRange(header, size)
+  if (range === 'bad') return 'bad'
+  const start = range ? range.start : 0
+  const end = range ? range.end : size - 1
+  return {
+    status: range ? 206 : 200,
+    start,
+    end,
+    headers: {
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(Math.max(0, end - start + 1)),
+      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {})
+    }
+  }
+}

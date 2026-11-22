@@ -133,6 +133,29 @@ describe('the ffmpeg download', () => {
     expect(hits).toHaveLength(2)
   })
 
+  it('Stop while it’s unpacked and checked: nothing is installed (review 4)', async () => {
+    const { pin } = await fakeGithub(zipOf())
+    let t: FfmpegTool | undefined
+    t = new FfmpegTool({
+      dataDir: dir,
+      pin,
+      // Stop clicked while the new ffmpeg is being checked ("Checking…").
+      runAs: (p) => {
+        t!.cancel()
+        return fakeExe({})(p)
+      },
+      allowDownload: () => () => undefined
+    })
+    await t.load()
+    await expect(t.install()).rejects.toThrow(/stopped\. Nothing was kept/)
+    expect(t.status()).toMatchObject({ state: 'none' })
+    expect(await readdir(join(dir, 'tools', 'ffmpeg'))).toEqual([])
+    // Not set up after a restart either.
+    const again = tool(pin)
+    await again.load()
+    expect(again.status().state).toBe('none')
+  })
+
   it('a wrong SHA-256: refused, nothing kept', async () => {
     const { pin } = await fakeGithub(zipOf())
     const t = tool({ ...pin, sha256: '0'.repeat(64) })
@@ -252,6 +275,8 @@ describe('running ffmpeg', () => {
       '-nostdin',
       '-protocol_whitelist',
       'file,pipe',
+      '-f',
+      'gif',
       '-i',
       input,
       '-n',

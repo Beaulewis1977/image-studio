@@ -226,6 +226,18 @@ describe('the phone app', () => {
       await menu.waitFor()
       expect(await menu.textContent()).not.toMatch(/Show in folder|Add to collection/)
       expect(await menu.textContent()).toMatch(/Save to phone/)
+      // Show in gallery: the phone's own Gallery tab, with this image open (review 4).
+      const shownId = (await h.messages(sid))
+        .flatMap((m) => m.items ?? [])
+        .find((i) => i.type === 'image')!
+      await menu.getByRole('menuitem', { name: /Show in gallery/ }).click()
+      await page
+        .locator(`[data-phone-image="${(shownId as { assetId: string }).assetId}"]`)
+        .waitFor()
+      expect(await page.locator('[data-phone-tab="gallery"]').getAttribute('aria-current')).toBe(
+        'page'
+      )
+      expect(await page.locator('[data-chat]').count()).toBe(0)
     } finally {
       await ctx.close()
     }

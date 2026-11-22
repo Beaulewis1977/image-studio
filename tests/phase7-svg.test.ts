@@ -144,6 +144,38 @@ describe('making an SVG (fake OpenAI)', () => {
     expect(author.every((l) => typeof l.usd === 'number' && l.usd > 0)).toBe(true)
   })
 
+  it('Chat mode: the app’s image tool, so the author is sent and its tokens billed', async () => {
+    h = await chatHarness('svg-chat', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 1 } }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('make an image of a bakery logo', {
+        imageModel: FLARE,
+        image: svgImage(h, 'gpt-6.2-sol')
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const chat = h.fake.responses.bodies.filter((b) => b.path === '/v1/responses')[0].body
+    const tools = (chat.tools as { type: string; name?: string }[]).map((t) => t.name ?? t.type)
+    // Not the built-in tool (it doesn't take the author, or bill svg_usage here).
+    expect(tools).not.toContain('image_generation')
+    expect(tools).toContain('create_image')
+    expect(imageBodies(h)[0]).toMatchObject({ output_format: 'svg', svg: { model: 'gpt-6.2-sol' } })
+    expect(images(a)[0]).toMatchObject({ status: 'done', gifTool: true })
+    // The tool's cost is on the reply (the author's tokens with the image's).
+    const author = a.cost!.lines.filter(
+      // The author's tokens are image costs (the chat's own are 'chat').
+      (l) => l.model.model === 'gpt-6.2-sol' && l.category === 'image'
+    )
+    expect(author.map((l) => [l.unit, l.quantity])).toEqual([
+      ['input_token', 2000],
+      ['output_token', 5000]
+    ])
+  })
+
   it('Default author: its price is unknown, so the gate asks first', async () => {
     h = await chatHarness('svg-default', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 1 } }

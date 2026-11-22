@@ -373,6 +373,25 @@ describe('making GIFs (fake OpenAI)', () => {
     expect(sun.formats).toContain('gif')
     // Never retried as a still by itself.
     expect(imageBodies(h)).toHaveLength(1)
+
+    // A GIF sent (or queued) after that stops: never made as a paid PNG.
+    for (const mode of ['direct', 'chat'] as const) {
+      await h.chat.send(
+        s.id,
+        h.draft('make an image of a kite again', { mode, imageModel: FLARE, image: gifImage(h) })
+      )
+      const again = reply(await h.idle(s.id))
+      expect(again).toMatchObject({ status: 'failed', charged: 'no' })
+      expect(again.error?.message).toMatch(
+        /GIF isn’t available on .*refused GIF output.*Pick another format.*Nothing was sent or charged/
+      )
+    }
+    expect(imageBodies(h)).toHaveLength(1)
+    expect(responseBodies(h)).toHaveLength(0)
+    expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
+    expect(h.db.assets.list().filter((x) => x.format === 'png' && x.source !== 'upload')).toEqual(
+      []
+    )
   })
 
   it('too many pixels: said with what to change, not remembered', async () => {

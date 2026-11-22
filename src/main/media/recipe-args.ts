@@ -7,9 +7,11 @@
 
 import { OUTPUTS, type Recipe, type RecipeStep } from '@shared/recipe'
 
-/** What the app knows about each input (from its asset record). */
+/** What the app knows about each input (from its asset record and its bytes). */
 export interface InputFile {
   path: string
+  /** ffmpeg's demuxer for it, from its bytes (sniffInput): always given with -f. */
+  demuxer: Demuxer
   width: number
   height: number
   /** Animations and videos: one play, in ms. */
@@ -28,6 +30,90 @@ export interface Built {
   args: string[]
   /** How long the output is (for progress). */
   expectedMs: number
+}
+
+/**
+ * The demuxers an input may be read with: one per format the app converts,
+ * picked from the file's own bytes, never left to ffmpeg's probing (a file
+ * named .png that's really a playlist or a concat list would otherwise make
+ * ffmpeg open other files).
+ */
+export type Demuxer =
+  'gif' | 'apng' | 'png_pipe' | 'jpeg_pipe' | 'webp_anim' | 'webp_pipe' | 'mov' | 'matroska'
+
+/** An input's file read as what its bytes are. */
+export interface SniffedInput {
+  demuxer: Demuxer
+  /** It moves (an animation or a video), or it's a still. */
+  moving: boolean
+}
+
+/**
+ * What a file is, from its first bytes (64 KB is plenty: a PNG's acTL
+ * comes before its image data), or null when it's none of the formats a
+ * conversion takes. Checked with the pinned ffmpeg (2026-11-22): a still
+ * WebP needs webp_pipe and an animated one webp_anim; an APNG apng.
+ */
+export function sniffInput(b: Uint8Array): SniffedInput | null {
+  const s = (from: number, to: number): string =>
+    Buffer.from(b.subarray(from, to)).toString('latin1')
+  if (/^GIF8[79]a$/.test(s(0, 6))) return { demuxer: 'gif', moving: gifFrames(b) > 1 }
+  if (
+    b[0] === 0x89 &&
+    s(1, 4) === 'PNG' &&
+    b[4] === 0x0d &&
+    b[5] === 0x0a &&
+    b[6] === 0x1a &&
+    b[7] === 0x0a
+  ) {
+    // Chunks until the image data: an acTL makes it an APNG.
+    let at = 8
+    while (at + 8 <= b.length) {
+      const len = ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0
+      const type = s(at + 4, at + 8)
+      if (type === 'acTL') return { demuxer: 'apng', moving: true }
+      if (type === 'IDAT' || type === 'IEND') break
+      at += 12 + len
+    }
+    return { demuxer: 'png_pipe', moving: false }
+  }
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff)
+    return { demuxer: 'jpeg_pipe', moving: false }
+  if (s(0, 4) === 'RIFF' && s(8, 12) === 'WEBP') {
+    // VP8X with the animation flag: animated.
+    const animated = s(12, 16) === 'VP8X' && (b[20] & 0x02) !== 0
+    return animated
+      ? { demuxer: 'webp_anim', moving: true }
+      : { demuxer: 'webp_pipe', moving: false }
+  }
+  if (s(4, 8) === 'ftyp') return { demuxer: 'mov', moving: true }
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3)
+    return { demuxer: 'matroska', moving: true }
+  return null
+}
+
+/** Frames in a GIF's first bytes (2 is enough to say it moves). */
+function gifFrames(b: Uint8Array): number {
+  // Walk the blocks (never a byte search: image data can hold any bytes):
+  // the header and screen descriptor, its colour table, then extensions and
+  // images until the end or the bytes read run out.
+  const skipSubBlocks = (at: number): number => {
+    while (at < b.length && b[at] !== 0) at += b[at] + 1
+    return at + 1
+  }
+  let at = 13 + (b[10] & 0x80 ? 3 * (1 << ((b[10] & 0x07) + 1)) : 0)
+  let n = 0
+  while (at < b.length && n < 2) {
+    const block = b[at]
+    if (block === 0x2c) {
+      n++
+      const flags = b[at + 9]
+      at += 10 + (flags & 0x80 ? 3 * (1 << ((flags & 0x07) + 1)) : 0)
+      at = skipSubBlocks(at + 1) // the LZW code size, then the image data
+    } else if (block === 0x21) at = skipSubBlocks(at + 2)
+    else break // 0x3b (the end), or not a GIF block
+  }
+  return n
 }
 
 const BASE = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1']
@@ -107,7 +193,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
   let expectedMs: number
   if (ctx.inputs.length === 1) {
     const f = ctx.inputs[0]
-    args.push(...INPUT, '-i', f.path)
+    args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
     const trim = r.steps.find((s) => s.op === 'trim')
     expectedMs = trim ? trim.endMs - trim.startMs : (f.durationMs ?? 1000)
     graph = '[0:v]'
@@ -129,7 +215,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     ctx.inputs.forEach((f, i) => {
       // No demuxer options: a still may be a PNG, a JPEG, a WebP or a
       // one-frame GIF (whose demuxer has no -framerate); timing is set below.
-      args.push(...INPUT, '-i', f.path)
+      args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
       parts.push(
         `[${i}:v]trim=end_frame=1,scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba[f${i}]`
       )
@@ -190,11 +276,17 @@ export function looksLike(format: Recipe['output']['format'], b: Uint8Array): bo
   }
 }
 
-/** The first frame of a video, as a PNG poster (its gallery thumbnail). */
-export function posterArgs(video: string, png: string): string[] {
+/** The first frame of a video the app just made, as a PNG poster (its gallery thumbnail). */
+export function posterArgs(
+  video: string,
+  png: string,
+  format: Recipe['output']['format']
+): string[] {
   return [
     ...BASE.filter((a) => a !== '-progress' && a !== 'pipe:1'),
     ...INPUT,
+    '-f',
+    format === 'mp4' ? 'mov' : 'matroska',
     '-i',
     video,
     '-frames:v',

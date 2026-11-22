@@ -3,7 +3,7 @@
 // `--fixtures --fake-providers`) and the chat runner. Window setup adapted
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   app,
@@ -83,6 +83,7 @@ import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
+import { forDownload } from './media/svg-safe'
 
 // Windows looks for a program in the current folder before PATH; this
 // documented opt-out turns that off for this process and any it starts.
@@ -579,8 +580,12 @@ async function main(): Promise<void> {
     // Only images the app knows, from inside its own folders (as studio-asset://).
     const f = await images.fileOf(id)
     if (!f) return undefined
-    const body = await readFile(f.path).catch(() => null)
-    return body ? { body, type: f.mime, name: db.assets.get(id)?.name } : undefined
+    const raw = await readFile(f.path).catch(() => null)
+    // An SVG goes cleaned (older ones weren't when saved): like a PC export.
+    const body = raw ? forDownload(raw, f.mime) : null
+    return body
+      ? { body: Buffer.from(body), type: f.mime, name: db.assets.get(id)?.name }
+      : undefined
   }
   const phone = new PhoneService({
     store: phoneStore,
@@ -590,6 +595,13 @@ async function main(): Promise<void> {
     },
     call: callAsPhone,
     image: phoneImage,
+    // A video's own file and size: its byte ranges are streamed, never read whole.
+    video: async (id) => {
+      const f = await images.fileOf(id)
+      if (!f || !f.mime.startsWith('video/')) return undefined
+      const st = await stat(f.path).catch(() => null)
+      return st?.isFile() ? { path: f.path, size: st.size, type: f.mime } : undefined
+    },
     upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
     layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
     copy: (id, bytes, changes) => callAsPhone('attach:copy', [id, bytes, changes]),

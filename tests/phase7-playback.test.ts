@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { Asset } from '../src/shared/entities'
 import { runQuery } from '../src/main/gallery/query'
 import { byteRange } from '../src/main/phone/server'
+import { videoSpan } from '../src/main/core/byte-range'
 
 const T = Date.UTC(2026, 10, 21)
 const img = (id: string, over: Partial<Asset> = {}): Asset => ({
@@ -59,5 +60,29 @@ describe('byte ranges for videos', () => {
     // Several ranges, or another unit: the whole file.
     expect(byteRange('bytes=0-1,5-6', 100)).toBeNull()
     expect(byteRange('items=0-1', 100)).toBeNull()
+  })
+})
+
+describe('a video’s span (the PC’s studio-asset:// and the phone; review 4)', () => {
+  it('from the size only: which bytes to stream, the status and the headers', () => {
+    const size = 200 * 1024 * 1024
+    expect(videoSpan('bytes=0-1', size)).toEqual({
+      status: 206,
+      start: 0,
+      end: 1,
+      headers: {
+        'Accept-Ranges': 'bytes',
+        'Content-Length': '2',
+        'Content-Range': `bytes 0-1/${size}`
+      }
+    })
+    expect(videoSpan('', 10)).toEqual({
+      status: 200,
+      start: 0,
+      end: 9,
+      headers: { 'Accept-Ranges': 'bytes', 'Content-Length': '10' }
+    })
+    expect(videoSpan('bytes=10-', 10)).toBe('bad')
+    expect(videoSpan('', 0)).toMatchObject({ status: 200, headers: { 'Content-Length': '0' } })
   })
 })

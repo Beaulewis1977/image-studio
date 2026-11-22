@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { checkRecipe } from '../src/shared/recipe'
-import { buildArgs, type InputFile } from '../src/main/media/recipe-args'
+import { buildArgs, sniffInput, type InputFile } from '../src/main/media/recipe-args'
 import { encodePng } from '../src/main/fixtures/png'
 import { encodeGif, sampleGif } from '../src/main/fixtures/gif'
 import { animInfo } from '../src/main/media/anim-info'
@@ -27,7 +27,10 @@ afterAll(async () => {
   await removeTemp(dir)
 })
 
-function stills(n: number): InputFile[] {
+/** An input as the app gives it, before its demuxer is read from its bytes. */
+type Input = Omit<InputFile, 'demuxer'>
+
+function stills(n: number): Input[] {
   return Array.from({ length: n }, (_, i) => {
     const p = join(dir, `still-${i}.png`)
     writeFileSync(
@@ -38,14 +41,15 @@ function stills(n: number): InputFile[] {
   })
 }
 
-function run(
-  recipe: unknown,
-  inputs: InputFile[],
-  name: string
-): { out: string; expectedMs: number } {
+function run(recipe: unknown, inputs: Input[], name: string): { out: string; expectedMs: number } {
   const r = checkRecipe(recipe)
   const out = join(dir, name)
-  const b = buildArgs(r, { inputs, outPath: out })
+  // Each input read as what its bytes are (as the app does), with the real ffmpeg.
+  const withDemuxer: InputFile[] = inputs.map((f) => ({
+    ...f,
+    demuxer: sniffInput(readFileSync(f.path))!.demuxer
+  }))
+  const b = buildArgs(r, { inputs: withDemuxer, outPath: out })
   execFileSync(
     FF,
     b.args.filter((a) => a !== '-progress' && a !== 'pipe:1')

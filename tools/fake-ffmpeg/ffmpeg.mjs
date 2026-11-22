@@ -52,6 +52,19 @@ for (let i = 0; i < args.length; i++) {
   const wl = args.lastIndexOf('-protocol_whitelist', i)
   if (wl < 0 || args[wl + 1] !== 'file,pipe' || args.slice(wl, i).includes('-i'))
     fail(3, `fake ffmpeg: input ${p} has no -protocol_whitelist file,pipe`)
+  // Each input's demuxer is forced (from its bytes), never probed.
+  const DEMUXERS = [
+    'gif',
+    'apng',
+    'png_pipe',
+    'jpeg_pipe',
+    'webp_anim',
+    'webp_pipe',
+    'mov',
+    'matroska'
+  ]
+  if (args[i - 2] !== '-f' || !DEMUXERS.includes(args[i - 1]))
+    fail(3, `fake ffmpeg: input ${p} has no -f with an allowed demuxer`)
   if (!isAbsolute(p) || /^[a-z]+:\/\//i.test(p))
     fail(3, `fake ffmpeg: input ${p} isn't a local file`)
   if (!existsSync(p)) fail(1, `${p}: No such file or directory`)
