@@ -5,9 +5,11 @@
 import { dialog, type BrowserWindow } from 'electron'
 import { handle } from './ipc-guard'
 import type { FfmpegTool } from './media/ffmpeg-tool'
+import type { ConvertService } from './media/convert'
 
 export interface MediaIpcDeps {
   ffmpeg: FfmpegTool
+  convert: ConvertService
   window(): BrowserWindow | undefined
   fixtures: boolean
 }
@@ -33,4 +35,10 @@ export function registerMediaIpc(d: MediaIpcDeps): void {
   })
   // The window asks first ("Remove the app's ffmpeg?").
   handle('ffmpeg:remove', () => d.ffmpeg.remove())
+  // Conversions: a recipe (checked in the main process), never a command line.
+  handle('convert:start', (_e, recipe: unknown) => d.convert.start(recipe))
+  handle('convert:cancel', (_e, id: unknown) => {
+    if (typeof id === 'string' && id.length <= 80) d.convert.cancel(id)
+  })
+  handle('convert:list', () => d.convert.list())
 }

@@ -622,6 +622,10 @@ export const phoneApi: StudioApi = {
   ffmpegUseOwn: onPc('ffmpeg'),
   ffmpegRemove: onPc('ffmpeg'),
   onFfmpegChanged: () => () => undefined,
+  convertStart: onPc('Converting'),
+  convertCancel: onPc('Converting'),
+  convertJobs: async () => [],
+  onConvertChanged: () => () => undefined,
 
   onModelsChanged: (cb) =>
     subscribe('models', () => {

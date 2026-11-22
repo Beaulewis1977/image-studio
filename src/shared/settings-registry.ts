@@ -583,6 +583,15 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['ffmpeg', 'convert', 'mp4', 'webm', 'webp', 'download', 'license', 'lgpl']
   },
   {
+    id: 'video.convert',
+    section: 'video',
+    label: 'Conversion defaults',
+    description:
+      'What Convert… and Make animation… start with: format, frames per second, width, loop or repeat, WebP quality, frame length. Conversions run on this PC and are free.',
+    keys: ['animation'],
+    keywords: ['convert', 'gif', 'webp', 'mp4', 'webm', 'vp9', 'av1', 'loop', 'fps', 'frames']
+  },
+  {
     id: 'video.gif',
     section: 'video',
     label: 'Animated GIF defaults',

@@ -42,6 +42,8 @@ export interface ThumbDeps {
   dataDir: string
   /** The image's file, checked to be inside the app's folders (ImageStore.fileOf). */
   fileOf: (id: string) => Promise<{ path: string; mime: string } | null>
+  /** A video's poster (its first frame, a PNG the app made when converting), or null. */
+  posterOf?: (id: string) => Promise<string | null>
   asset: (id: string) => Asset | undefined
   assets: () => readonly Asset[]
   render: ThumbRenderer
@@ -165,9 +167,12 @@ export class ThumbnailService {
       this.stats.served++
       return out
     }
-    if (!DECODABLE.has(a.format.toLowerCase())) return null
-    const bytes = await this.d.readFile(f.path)
-    const webp = await this.d.render(bytes, f.mime, size)
+    // A video: its poster frame (thumbnails are always still images).
+    const poster = a.media === 'video' ? await this.d.posterOf?.(id) : null
+    if (a.media === 'video' && !poster) return null
+    if (!poster && !DECODABLE.has(a.format.toLowerCase())) return null
+    const bytes = await this.d.readFile(poster ?? f.path)
+    const webp = await this.d.render(bytes, poster ? 'image/png' : f.mime, size)
     if (!webp.byteLength) throw new Error('The worker made an empty thumbnail')
     await assertRealInside(out, [this.dir])
     await mkdir(dirname(out), { recursive: true })

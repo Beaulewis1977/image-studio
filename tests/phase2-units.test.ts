@@ -342,11 +342,11 @@ describe('settings upgrade (v1 → v2)', () => {
   })
   it('version 3 → 4 (Phase 6): keeps every choice, adds the phone companion off, and keeps a backup', async () => {
     const path = join(dir, 'settings.json')
-    const { phone: _phone, ...rest } = structuredClone(DEFAULT_SETTINGS)
+    const { phone: _phone, animation: _animation, ...rest } = structuredClone(DEFAULT_SETTINGS)
     const v3 = { ...rest, schemaVersion: 3, theme: 'dark' }
     await writeFile(path, JSON.stringify(v3))
     const v = await new SettingsService(path, [dir]).load()
-    expect(v.schemaVersion).toBe(4)
+    expect(v.schemaVersion).toBe(SETTINGS_VERSION)
     expect(v.theme).toBe('dark')
     expect(v.phone).toEqual({
       enabled: false,
@@ -357,6 +357,37 @@ describe('settings upgrade (v1 → v2)', () => {
       push: false
     })
     expect(JSON.parse(await readFile(join(dir, 'settings.v3-backup.json'), 'utf8'))).toEqual(v3)
+  })
+  it('version 4 → 5 (Phase 7): keeps every choice (GIF frames too), adds conversion defaults, keeps a backup', async () => {
+    const path = join(dir, 'settings.json')
+    const { animation: _animation, ...rest } = structuredClone(DEFAULT_SETTINGS)
+    const v4 = {
+      ...rest,
+      schemaVersion: 4,
+      theme: 'dark',
+      generation: {
+        ...rest.generation,
+        format: 'gif',
+        extras: { ...rest.generation.extras, frameCount: 4, frameDuration: 120 }
+      }
+    }
+    await writeFile(path, JSON.stringify(v4))
+    const v = await new SettingsService(path, [dir]).load()
+    expect(v.schemaVersion).toBe(5)
+    expect(v.theme).toBe('dark')
+    expect(v.generation.format).toBe('gif')
+    expect(v.generation.extras).toMatchObject({ frameCount: 4, frameDuration: 120 })
+    expect(v.animation).toEqual({
+      format: 'webp',
+      fps: 0,
+      width: 0,
+      plays: 0,
+      repeat: 1,
+      webpQuality: 80,
+      webpLossless: false,
+      frameMs: 200
+    })
+    expect(JSON.parse(await readFile(join(dir, 'settings.v4-backup.json'), 'utf8'))).toEqual(v4)
   })
   it('never overwrites an earlier backup', async () => {
     const path = join(dir, 'settings.json')

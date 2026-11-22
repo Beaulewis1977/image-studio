@@ -63,6 +63,7 @@ import {
 } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FfmpegRow } from '@/components/settings/FfmpegSettings'
+import { ConvertControls } from '@/components/media/ConvertControls'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
 import { PresetList } from '@/components/PresetList'
@@ -931,6 +932,30 @@ export function SettingsView() {
               </Row>
             </SettingItem>
             <FfmpegRow />
+            <SettingItem id="video.convert">
+              <Row
+                stack
+                label="Conversion defaults"
+                hint="What Convert… and Make animation… start with. They run on this PC with ffmpeg and are free."
+              >
+                <div className="space-y-1" data-convert-defaults>
+                  <ConvertControls
+                    value={settings.animation}
+                    onChange={(p) => void save({ animation: { ...settings.animation, ...p } })}
+                    frames
+                    row={(label, control, hint) => (
+                      <div key={label} className="flex items-center justify-between gap-4 py-0.5">
+                        <div className="min-w-0">
+                          <div className="text-[13px]">{label}</div>
+                          {hint && <div className="text-2xs text-muted-foreground">{hint}</div>}
+                        </div>
+                        {control}
+                      </div>
+                    )}
+                  />
+                </div>
+              </Row>
+            </SettingItem>
             <SettingItem id="video.gif">
               <Row
                 stack

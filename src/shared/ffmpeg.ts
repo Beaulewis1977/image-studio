@@ -7,6 +7,8 @@ export interface FfmpegEncoders {
   h264: boolean
   vp9: boolean
   av1: boolean
+  /** Which AV1 encoder it has (SVT-AV1 preferred). */
+  av1Encoder?: 'libsvtav1' | 'libaom-av1'
 }
 
 export interface FfmpegStatus {

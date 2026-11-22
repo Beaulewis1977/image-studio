@@ -109,7 +109,14 @@ describe('the ffmpeg download', () => {
     const s = await t.install()
     expect(s).toMatchObject({ state: 'ready', source: 'download', license: 'LGPL-3.0' })
     expect(s.version).toMatch(/^n9\.0\.2-39-g7adfbe40dc/)
-    expect(s.encoders).toEqual({ gif: true, webp: true, h264: true, vp9: true, av1: true })
+    expect(s.encoders).toEqual({
+      gif: true,
+      webp: true,
+      h264: true,
+      vp9: true,
+      av1: true,
+      av1Encoder: 'libsvtav1'
+    })
     // The network was open only while it ran, and never carried a key.
     expect(allowed).toHaveLength(0)
     expect(hits).toEqual(['GET /dl/ffmpeg.zip auth=', 'GET /signed?sig=abc auth='])

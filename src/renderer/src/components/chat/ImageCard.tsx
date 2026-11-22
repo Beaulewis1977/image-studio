@@ -14,6 +14,7 @@ import {
   Copy,
   Download,
   Eraser,
+  Film,
   FolderOpen,
   GitBranch,
   Highlighter,
@@ -59,6 +60,7 @@ import { Viewer } from '../edit/Viewer'
 import { onPhone } from '@/lib/platform'
 import { imageUrl } from '@/lib/image-url'
 import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
+import { ConvertDialog } from '../media/ConvertDialog'
 import { isMoving, usePlayback } from '@/lib/playback'
 
 function Action({
@@ -107,6 +109,7 @@ export function ImageCard({
   const partial = useChats((s) => s.partials[`${messageId}:${item.key}`])
   const [asset, setAsset] = useState<Asset | null>(null)
   const playback = usePlayback()
+  const [converting, setConverting] = useState(false)
   const [open, setOpen] = useState(false)
   const [showRevised, setShowRevised] = useState(false)
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
@@ -285,6 +288,11 @@ export function ImageCard({
                 <DropdownMenuSeparator />
               </>
             )}
+            {!phone && isMoving(asset) && (
+              <DropdownMenuItem onSelect={() => setConverting(true)} data-card-convert>
+                <Film /> Convert… (on this PC, free)
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => setLineage(true)}>
               <GitBranch /> Versions (lineage)
             </DropdownMenuItem>
@@ -385,6 +393,9 @@ export function ImageCard({
       )}
       {/* A new viewer each time it opens: zoom and pan start fresh. */}
       {asset && open && <Viewer asset={asset} open={open} onOpenChange={setOpen} />}
+      {converting && item.assetId && (
+        <ConvertDialog ids={[item.assetId]} open onOpenChange={setConverting} />
+      )}
       {asset && action && sessionId && (
         <ImageActionDialog
           sessionId={sessionId}

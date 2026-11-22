@@ -45,6 +45,7 @@ import type { BudgetLine, CreditState, Range } from './billing'
 import type { CreditSettings } from './types'
 import type { ActivityEntry, PairingInfo, PhoneSettings, PhoneStatus } from './phone'
 import type { FfmpegStatus } from './ffmpeg'
+import type { ConvertJob, Recipe } from './recipe'
 import type {
   AppInfo,
   AppSettings,
@@ -443,6 +444,11 @@ export interface StudioApi {
   /** The app's download is deleted (its own folder only); your own is only forgotten. */
   ffmpegRemove(): Promise<FfmpegStatus>
   onFfmpegChanged(cb: () => void): () => void
+  /** Convert on this PC (free): a checked recipe, never a command line. */
+  convertStart(recipe: Recipe): Promise<ConvertJob>
+  convertCancel(id: string): Promise<void>
+  convertJobs(): Promise<ConvertJob[]>
+  onConvertChanged(cb: (job: ConvertJob) => void): () => void
 
   /** The models state changed (a refresh started or ended, or a key changed). */
   onModelsChanged(

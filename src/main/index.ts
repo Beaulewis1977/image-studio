@@ -82,6 +82,7 @@ import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { FfmpegTool } from './media/ffmpeg-tool'
+import { ConvertService } from './media/convert'
 
 // Windows looks for a program in the current folder before PATH; this
 // documented opt-out turns that off for this process and any it starts.
@@ -352,6 +353,9 @@ async function main(): Promise<void> {
       : {})
   })
   await ffmpeg.load()
+  const convert = new ConvertService({ dataDir, db, images, ffmpeg })
+  // What a crash left half-done (the app's own convert-tmp only).
+  await convert.sweep().catch(() => 0)
   const gallery = new GalleryService({ db })
   const fileOps = new FileOps({
     dataDir,
@@ -369,6 +373,7 @@ async function main(): Promise<void> {
   const thumbs = new ThumbnailService({
     dataDir,
     fileOf: (id) => images.fileOf(id),
+    posterOf: (id) => convert.posterOf(id),
     asset: (id) => db.assets.get(id),
     assets: () => db.assets.list(),
     render: thumbWorker.render,
@@ -605,7 +610,7 @@ async function main(): Promise<void> {
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
   policy = withPush(policy ?? { bases: [apiBase], grants })
-  registerMediaIpc({ ffmpeg, window: () => mainWindow, fixtures: FIXTURES })
+  registerMediaIpc({ ffmpeg, convert, window: () => mainWindow, fixtures: FIXTURES })
   registerPhoneIpc({
     phone,
     window: () => mainWindow,
@@ -619,6 +624,7 @@ async function main(): Promise<void> {
     w.webContents.send(channel, toRenderer(value))
   }
   ffmpeg.onChange(() => send('ffmpeg:changed', null))
+  convert.onChange((j) => send('convert:changed', j))
   gallery.onChange(() => {
     send('gallery:changed', null)
     phone.notify('gallery')

@@ -22,7 +22,14 @@ export const ORIGIN_LABEL: Record<Origin, string> = {
 }
 
 /** Lineage kinds that make an image an edit (a regeneration or "from references" is a new image). */
-const EDIT_KINDS = new Set<LineageKind>(['edit', 'mask', 'markup', 'variation', 'background'])
+const EDIT_KINDS = new Set<LineageKind>([
+  'edit',
+  'mask',
+  'markup',
+  'variation',
+  'background',
+  'convert'
+])
 
 export function originOf(a: Asset): Origin {
   const s = assetSource(a)

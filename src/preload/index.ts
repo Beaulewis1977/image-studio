@@ -187,6 +187,10 @@ const api: StudioApi = {
       () => cb(),
       () => true
     ),
+  convertStart: (recipe) => invoke('convert:start', recipe),
+  convertCancel: (id) => invoke('convert:cancel', id),
+  convertJobs: () => invoke('convert:list'),
+  onConvertChanged: (cb) => subscribe('convert:changed', cb),
   onNavigate: (cb) =>
     subscribe<'back' | 'forward'>('app:navigate', cb, (d) => d === 'back' || d === 'forward')
 }

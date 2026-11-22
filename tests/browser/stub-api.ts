@@ -24,6 +24,7 @@ import {
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
 import type { FfmpegStatus } from '../../src/shared/ffmpeg'
+import { OUTPUTS, type ConvertJob } from '../../src/shared/recipe'
 import { FFMPEG_PIN } from '../../src/shared/ffmpeg-pin'
 import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
 import { lineageTree } from '../../src/main/edits/lineage'
@@ -260,6 +261,7 @@ function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
 }
 
 export function installStubApi(opts: StubOptions = {}): StubState {
+  const convertListeners = new Set<(j: ConvertJob) => void>()
   const ffmpeg = {
     status:
       opts.ffmpeg === 'ready'
@@ -1188,6 +1190,29 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       ffmpeg.status = { state: 'none', pinned: ffmpeg.status.pinned }
       ffmpeg.emit()
       return ffmpeg.status
+    },
+    convertStart: async (recipe) => {
+      log('convertStart', recipe)
+      const job: ConvertJob = {
+        id: `cv-${state.calls.length}`,
+        state: 'running',
+        progress: 0.4,
+        label: OUTPUTS[recipe.output.format].label,
+        inputs: recipe.inputs,
+        startedAt: Date.now()
+      }
+      for (const l of convertListeners) l(job)
+      setTimeout(() => {
+        for (const l of convertListeners)
+          l({ ...job, state: 'done', progress: 1, assetId: 'anim-2' })
+      }, 200)
+      return job
+    },
+    convertCancel: async (id) => log('convertCancel', id),
+    convertJobs: async () => [],
+    onConvertChanged: (cb) => {
+      convertListeners.add(cb)
+      return () => convertListeners.delete(cb)
     },
     onFfmpegChanged: (cb) => {
       ffmpeg.listeners.add(cb)

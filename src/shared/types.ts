@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload script and the renderer.
 // Pure types and constants: no Node, no DOM, no React.
 
+import { DEFAULT_ANIMATION, type AnimationSettings } from './recipe'
 import type { ModelRef, OptionValue } from './providers/types'
 import { DEFAULT_EDIT_SETTINGS, type EditSettings } from './edits'
 import {
@@ -201,13 +202,13 @@ export interface WindowBounds {
   maximized?: boolean
 }
 
-export const SETTINGS_VERSION = 4
+export const SETTINGS_VERSION = 5
 
 export interface AppSettings {
   /**
    * 2 since Phase 2 (models became provider + model), 3 since Phase 5 (budgets
-   * and credits), 4 since Phase 6 (the phone companion). A copy of the old
-   * file is kept at each upgrade.
+   * and credits), 4 since Phase 6 (the phone companion), 5 since Phase 7
+   * (conversion defaults). A copy of the old file is kept at each upgrade.
    */
   schemaVersion: number
   theme: ThemePref
@@ -228,6 +229,8 @@ export interface AppSettings {
   data: DataSettings
   /** Settings → Phone & remote (Phase 6). Off by default. */
   phone: PhoneSettings
+  /** Settings → Video & animation: conversion defaults (Phase 7). */
+  animation: AnimationSettings
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
   window?: WindowBounds
@@ -282,6 +285,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gallery: { ...DEFAULT_GALLERY_SETTINGS },
   data: { trashRetentionDays: 0 },
   phone: { ...DEFAULT_PHONE },
+  animation: { ...DEFAULT_ANIMATION },
   onboarded: false
 }
 

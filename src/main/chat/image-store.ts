@@ -82,16 +82,22 @@ export function imageSize(b: Uint8Array): { width: number; height: number } | un
 export interface NewImage {
   bytes: Uint8Array
   mime: string
-  sessionId: string
-  messageId: string
-  sessionTitle: string
+  /** The chat it came from (a conversion keeps its source's; may be none). */
+  sessionId: string | null
+  messageId: string | null
+  sessionTitle?: string
   projectName?: string
   /** The image's number in its message (1-based). */
   n: number
   prompt?: string
   revisedPrompt?: string
-  imageRef: ModelRef
+  /** The model that made it (absent: made on this PC, e.g. a conversion). */
+  imageRef?: ModelRef
   chatRef?: ModelRef
+  /** Its name (default: from the prompt). */
+  name?: string
+  /** Videos (conversions): one play, in ms. */
+  durationMs?: number
   options?: Record<string, unknown>
   cost?: Cost
   parentId?: string | null
@@ -146,7 +152,7 @@ export class ImageStore {
     const asset: Asset = {
       id,
       path: pending,
-      name: title.slice(0, 80) || 'image',
+      name: (img.name ?? title).slice(0, 80) || 'image',
       ...(size ? { width: size.width, height: size.height } : {}),
       ...animFields(img.bytes),
       bytes: img.bytes.byteLength,
@@ -156,8 +162,10 @@ export class ImageStore {
       mime: img.mime,
       ...(img.prompt ? { prompt: img.prompt } : {}),
       ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {}),
-      imageModel: img.imageRef.model,
-      imageRef: img.imageRef,
+      ...(img.imageRef ? { imageModel: img.imageRef.model, imageRef: img.imageRef } : {}),
+      ...(img.mime.startsWith('video/')
+        ? { media: 'video' as const, ...(img.durationMs ? { durationMs: img.durationMs } : {}) }
+        : {}),
       ...(img.chatRef ? { chatModel: img.chatRef.model, chatRef: img.chatRef } : {}),
       ...(img.options ? { options: img.options } : {}),
       ...(img.cost ? { cost: img.cost, costUsd: img.cost.usd } : {}),

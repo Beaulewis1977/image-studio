@@ -8,6 +8,7 @@
 
 import { spawn } from 'node:child_process'
 import { isAbsolute } from 'node:path'
+import type { FfmpegEncoders } from '@shared/ffmpeg'
 
 /** How to start it: the exe (or, for the fake in tests/fixtures, node + a script). */
 export interface FfmpegExe {
@@ -126,14 +127,7 @@ export interface FfmpegFacts {
   version: string
   /** From its configuration: LGPL unless built with --enable-gpl (GPL) or --enable-nonfree. */
   license: 'LGPL-3.0' | 'LGPL-2.1' | 'GPL-3.0' | 'GPL-2.0' | 'nonfree'
-  encoders: {
-    gif: boolean
-    webp: boolean
-    /** H.264 through Windows Media Foundation (MP4). */
-    h264: boolean
-    vp9: boolean
-    av1: boolean
-  }
+  encoders: FfmpegEncoders
 }
 
 export function parseFacts(version: string, encoders: string): FfmpegFacts | null {
@@ -160,7 +154,12 @@ export function parseFacts(version: string, encoders: string): FfmpegFacts | nul
       webp: has('libwebp_anim') || has('libwebp'),
       h264: has('h264_mf'),
       vp9: has('libvpx-vp9'),
-      av1: has('libsvtav1') || has('libaom-av1')
+      av1: has('libsvtav1') || has('libaom-av1'),
+      ...(has('libsvtav1')
+        ? { av1Encoder: 'libsvtav1' as const }
+        : has('libaom-av1')
+          ? { av1Encoder: 'libaom-av1' as const }
+          : {})
     }
   }
 }
