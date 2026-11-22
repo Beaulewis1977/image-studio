@@ -458,6 +458,90 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
     expect(job.cancelPending).toBeUndefined()
   })
 
+  it('an owed image written the older way (stopped, cancelled, unsaved) is migrated: kept however old, and saved at the next start', async () => {
+    h = await chatHarness('ds-owed-legacy', {}, { timing: FAST })
+    h.key.value = 'sk-fake-slow_usage-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'Draw a red kite over the sea, please')
+    const save = h.images.save.bind(h.images)
+    h.images.save = () => Promise.reject(new Error('disk full'))
+    await h.chat.stop(sid)
+    await h.idle(sid)
+    h.images.save = save
+    const job = roundOf(h, asstId)!
+    expect(job.imagesOwed).toBe(true)
+    const jobsPath = h.jobs.path
+    await h.restart({
+      before: async () => {
+        // As the earlier build wrote it: `unsaved` (no `imagesOwed`), 8 days old.
+        const old = Date.now() - 8 * 86_400_000
+        const text = (await readFile(jobsPath, 'utf8'))
+          .trim()
+          .split('\n')
+          .map((l) => {
+            const r = JSON.parse(l) as { t: string; j: JobRecord }
+            if (r.j.id !== job.id) return l
+            const { imagesOwed: _new, ...rest } = r.j
+            return JSON.stringify({
+              t: 'job',
+              j: { ...rest, unsaved: true, createdAt: old, updatedAt: old }
+            })
+          })
+          .join('\n')
+        await writeFile(jobsPath, text + '\n')
+      }
+    })
+    // Migrated on load (and kept, though over a week old).
+    expect(h.jobs.get(job.id)).toMatchObject({ imagesOwed: true, state: 'cancelled' })
+    expect(await readFile(jobsPath, 'utf8')).toContain('"imagesOwed":true')
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
+      expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
+    })
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined())
+    expect((await h.messages(sid)).find((x) => x.id === asstId)!.status).toBe('stopped')
+    expect(calls(h, POSTS)).toBe(1)
+  })
+
+  it('only that older shape is migrated (other unsaved jobs are left as they are)', async () => {
+    dir = await makeTemp('ds-owed-legacy-only')
+    const path = join(dir, 'jobs.ndjson')
+    const t = Date.now()
+    const base = {
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat' as const,
+      provider: 'openai',
+      model: 'x',
+      handle: { provider: 'openai', op: 'chat' as const, id: 'resp_1' },
+      createdAt: t,
+      updatedAt: t
+    }
+    const rows: JobRecord[] = [
+      { ...base, id: 'legacy', state: 'cancelled', stopRequested: t, unsaved: true },
+      // A fetch that failed for good (not the stop path's).
+      { ...base, id: 'failed', state: 'failed', stopRequested: t, unsaved: true },
+      // A settled job kept open to fetch its results (not stopped).
+      { ...base, id: 'open', state: 'running', unsaved: true },
+      // Already resolved.
+      {
+        ...base,
+        id: 'resolved',
+        state: 'cancelled',
+        stopRequested: t,
+        unsaved: true,
+        resolvedAt: t
+      }
+    ]
+    await writeFile(path, rows.map((j) => JSON.stringify({ t: 'job', j })).join('\n') + '\n')
+    const j = new JobJournal(path, () => [dir!])
+    await j.load()
+    expect(j.get('legacy')?.imagesOwed).toBe(true)
+    expect(j.get('failed')?.imagesOwed).toBeUndefined()
+    expect(j.get('open')?.imagesOwed).toBeUndefined()
+    expect(j.get('resolved')?.imagesOwed).toBeUndefined()
+  })
+
   it('a finished image that can’t be saved after a Stop is kept owed and saved at a later start', async () => {
     h = await chatHarness('ds-stop-image-later', {}, { timing: FAST })
     h.key.value = 'sk-fake-slow_usage-chattestchat2'

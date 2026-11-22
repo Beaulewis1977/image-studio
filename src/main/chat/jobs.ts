@@ -142,6 +142,18 @@ export function stillOwed(j: JobRecord): boolean {
   return !!j.cancelPending || !!j.imagesOwed
 }
 
+/**
+ * A stopped job closed by the stop path (cancelled) with finished images that
+ * weren't saved, as builds f70e369–4b16be9 wrote it: `unsaved` with
+ * `stopRequested`, before `imagesOwed` existed. (A settled job kept open, or a
+ * fetch that failed for good, is another `unsaved`: not this.)
+ */
+function owesImagesTheOldWay(j: JobRecord): boolean {
+  return (
+    j.state === 'cancelled' && !!j.stopRequested && !!j.unsaved && !j.imagesOwed && !j.resolvedAt
+  )
+}
+
 /** After this long a job still being checked can be marked resolved in Billing. */
 export const RESOLVE_AFTER_MS = 7 * 86_400_000
 const CURSOR_SAVE_MS = 2_000
@@ -178,6 +190,12 @@ export class JobJournal {
     for (const j of this.jobs.values())
       if (j.state === 'submitting') {
         const u = { ...j, state: 'unknown' as const, updatedAt: this.now() }
+        this.jobs.set(j.id, u)
+        changed.push(u)
+      } else if (owesImagesTheOldWay(j)) {
+        // Written by an earlier build: owed images were `unsaved` on a stopped,
+        // closed job. Now `imagesOwed` (kept, and saved at this start).
+        const u: JobRecord = { ...j, imagesOwed: true }
         this.jobs.set(j.id, u)
         changed.push(u)
       }
