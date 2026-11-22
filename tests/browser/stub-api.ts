@@ -123,6 +123,8 @@ export interface StubState {
   failSettings: boolean
   /** What the next "Attach images" dialog picks (file names; see stubAttach). */
   nextAttach: string[]
+  /** While set, estimateImageAction waits here until the test lets it through. */
+  estimateHold: (() => void)[] | null
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
 }
@@ -234,6 +236,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const state: StubState = {
     calls: [],
     nextAttach: [],
+    estimateHold: null,
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
       ...(opts.renameBusy ? { renameBusy: true } : {}),
@@ -1040,10 +1043,14 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         count: 2
       }
     },
-    estimateImageAction: async () => ({
-      cost: { lines: [], usd: 0.02, unknown: false, estimated: true },
-      models: 'Direct'
-    }),
+    estimateImageAction: async () => {
+      const hold = state.estimateHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      return {
+        cost: { lines: [], usd: 0.02, unknown: false, estimated: true },
+        models: 'Direct'
+      }
+    },
     runImageAction: async (sid, base, action, o) => {
       log('runImageAction', sid, action, o ?? {})
       return api.send(sid, {
