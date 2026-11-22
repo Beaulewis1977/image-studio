@@ -59,6 +59,8 @@ import type { SpendLedger } from './spend'
 export interface ToolRunnerHost {
   /** Throws (as a quit) once the app is closing: nothing new is sent then. */
   quitIfClosing(live: Live): void
+  /** The app is closing. */
+  isClosing(): boolean
   tools: ToolRegistry
   registry: ProviderRegistry
   jobs: JobJournal
@@ -304,6 +306,14 @@ export class ToolRunner {
         await h.jobs.end(job.id, 'cancelled')
         toolJob = undefined
         h.spend.release(reserveKey)
+      }
+      // Closing began while it was written down: nothing ran. Closed, and the
+      // reply stops as a quit.
+      if (h.isClosing()) {
+        await h.jobs.end(job.id, 'cancelled')
+        toolJob = undefined
+        h.spend.release(reserveKey)
+        h.quitIfClosing(live)
       }
       const runCtx: RunCtx = {
         ...ctx,

@@ -8,7 +8,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '../src/shared/chat'
-import { chatHarness, type ChatHarness } from './chat-harness'
+import { chatHarness, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
 import { FAKE_TOOL, fakeTool } from './fake-tool'
 
 let h: ChatHarness | undefined
@@ -210,5 +210,136 @@ describe('closing: the third review', () => {
     await h.chat.close()
     expect(Date.now() - t).toBeLessThan(3_000)
     h.jobs.flush = flush
+  })
+})
+
+describe('closing: the fourth review', () => {
+  it('the journal says a provider id is on disk only once its write is done', async () => {
+    h = await chatHarness('close-handle-disk')
+    const job = await h.jobs.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    const j = h.jobs as unknown as { write: (r: unknown, sync: boolean) => Promise<void> }
+    const write = j.write.bind(h.jobs)
+    let release!: () => void
+    j.write = async (r, sync) => {
+      await new Promise<void>((ok) => (release = ok))
+      return write(r, sync)
+    }
+    const attached = h.jobs.attach(job.id, { provider: 'openai', op: 'chat', id: 'resp_1' })
+    let onDisk = false
+    void h.jobs.whenHandleOnDisk(job.id).then(() => (onDisk = true))
+    await pause(50)
+    expect(h.jobs.get(job.id)?.handle).toBeTruthy() // in memory already
+    expect(h.jobs.handleOnDisk(job.id)).toBe(false)
+    expect(onDisk).toBe(false)
+    release()
+    await attached
+    await pause(10)
+    expect(h.jobs.handleOnDisk(job.id)).toBe(true)
+    expect(onDisk).toBe(true)
+    j.write = write
+  })
+
+  it('a stop mark that can’t be written isn’t kept in memory either (it’s written again)', async () => {
+    h = await chatHarness('close-stop-mark')
+    const job = await h.jobs.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    const j = h.jobs as unknown as { write: (r: unknown, sync: boolean) => Promise<void> }
+    const write = j.write.bind(h.jobs)
+    j.write = () => Promise.reject(new Error('disk full'))
+    await expect(h.jobs.stopRequested(job.id)).rejects.toThrow(/disk full/)
+    expect(h.jobs.get(job.id)?.stopRequested).toBeFalsy()
+    j.write = write
+    await h.jobs.stopRequested(job.id)
+    expect(h.jobs.get(job.id)?.stopRequested).toBe(true)
+  })
+
+  it('closing waits for a background reply’s id to be written, then lets it go', async () => {
+    h = await chatHarness('close-late-id', {}, { closeWaitMs: 4_000 })
+    const attach = h.jobs.attach.bind(h.jobs)
+    h.jobs.attach = async (id, handle) => {
+      await pause(1_200)
+      return attach(id, handle)
+    }
+    h.key.value = 'sk-fake-slow_stream-closeclose0005'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Tell me about kites'))
+    const turns = (h.chat as unknown as { turns: Map<{ quitting?: boolean }, Promise<void>> }).turns
+    await vi.waitFor(() => {
+      if (!turns.size) throw new Error('not yet')
+    })
+    await pause(200)
+    const t = Date.now()
+    await h.chat.close()
+    expect(Date.now() - t).toBeLessThan(4_000)
+    expect([...turns.keys()].every((l) => l.quitting)).toBe(true)
+    // Its provider id is on disk: the next start can pick it up.
+    const asstId = reply(await h.messages(s.id))!.id
+    const job = h.jobs.all().find((x) => x.messageId === asstId && x.op === 'chat')!
+    expect(h.jobs.handleOnDisk(job.id)).toBe(true)
+  })
+
+  for (const mode of ['chat', 'direct'] as const)
+    it(`closing while a ${mode} request is being written down: nothing is sent, the entry is closed`, async () => {
+      h = await chatHarness(`close-begin-${mode}`)
+      const begin = h.jobs.begin.bind(h.jobs)
+      let closing: Promise<void> | undefined
+      h.jobs.begin = async (j) => {
+        const r = await begin(j)
+        closing ??= h!.chat.close()
+        return r
+      }
+      const s = h.chat.createSession()
+      await h.chat.send(
+        s.id,
+        h.draft('Draw a red fox', mode === 'direct' ? { mode, imageModel: OPENAI_IMAGE } : {})
+      )
+      await vi.waitFor(() => {
+        if (!closing) throw new Error('not yet')
+      })
+      await closing
+      await pause(300)
+      expect(h.fake.responses.bodies).toEqual([])
+      expect(h.jobs.open()).toEqual([])
+    })
+
+  it('a stopped job whose cancel fails at the next start stays open (stopped), and is closed at the one after', async () => {
+    h = await chatHarness('close-cancel-retry', {}, { closeWaitMs: 300 })
+    h.key.value = 'sk-fake-slow_stream-closeclose0006'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Tell me about kites'))
+    await streaming(h, s.id)
+    const asstId = reply(await h.messages(s.id))!.id
+    h.openai.chat.cancel = () => new Promise(() => undefined)
+    await h.chat.stop(s.id)
+    await h.chat.close()
+    // Next start: the provider refuses the cancel and says it's still running.
+    await h.restart()
+    h.openai.chat.cancel = () => Promise.reject(new Error('503'))
+    h.openai.chat.ended = async () => ({ running: true, image: false, usage: null })
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      if (reply(await h!.messages(s.id))?.status !== 'stopped') throw new Error('not yet')
+    })
+    const open = h.jobs.open().filter((j) => j.messageId === asstId)
+    expect(open).toHaveLength(1)
+    expect(open[0]).toMatchObject({ stopRequested: true })
+    // The start after: the cancel works; closed, never resumed.
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      if (h!.jobs.open().some((j) => j.messageId === asstId)) throw new Error('not yet')
+    })
+    expect(reply(await h.messages(s.id))?.status).toBe('stopped')
   })
 })

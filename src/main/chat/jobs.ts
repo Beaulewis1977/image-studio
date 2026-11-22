@@ -219,7 +219,31 @@ export class JobJournal {
     if (!j) return
     const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
     this.jobs.set(id, u)
-    await this.write(u, true)
+    this.handleWrites.add(id)
+    try {
+      await this.write(u, true)
+    } finally {
+      this.handleWrites.delete(id)
+    }
+    for (const fn of this.handleWaiters.get(id) ?? []) fn()
+    this.handleWaiters.delete(id)
+  }
+
+  /** Jobs whose provider id is being written (in memory, not yet on disk). */
+  private handleWrites = new Set<string>()
+  private handleWaiters = new Map<string, (() => void)[]>()
+
+  /** Its provider id is on disk (the next start can find it by that id). */
+  handleOnDisk(id: string): boolean {
+    return !!this.jobs.get(id)?.handle && !this.handleWrites.has(id)
+  }
+
+  /** Resolves once its provider id is on disk (never, if it never gets one). */
+  whenHandleOnDisk(id: string): Promise<void> {
+    if (this.handleOnDisk(id)) return Promise.resolve()
+    return new Promise((r) =>
+      this.handleWaiters.set(id, [...(this.handleWaiters.get(id) ?? []), r])
+    )
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */
@@ -259,7 +283,15 @@ export class JobJournal {
     if (!j || j.stopRequested) return
     const u: JobRecord = { ...j, stopRequested: true, updatedAt: this.now() }
     this.jobs.set(id, u)
-    await this.write(u, true)
+    try {
+      await this.write(u, true)
+    } catch (err) {
+      // Not on disk: not marked in memory either, so it's written again (close).
+      const now = this.jobs.get(id)
+      if (now === u) this.jobs.set(id, j)
+      else if (now) this.jobs.set(id, { ...now, stopRequested: undefined })
+      throw err
+    }
   }
 
   /** A newer resume position (saved every few seconds, not on each event). */
