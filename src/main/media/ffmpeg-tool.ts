@@ -339,30 +339,57 @@ export class FfmpegTool {
       await res.body.cancel().catch(() => undefined)
       throw new FfmpegError('The file isn’t the expected size.')
     }
-    const hash = createHash('sha256')
-    const out = createWriteStream(to, { flags: 'wx' })
-    let size = 0
-    try {
-      const reader = res.body.getReader()
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        size += value.byteLength
-        if (size > this.pin.bytes) {
-          await reader.cancel().catch(() => undefined)
-          throw new FfmpegError('The file is larger than expected.')
-        }
-        hash.update(value)
-        if (!out.write(value)) await new Promise((r) => out.once('drain', r))
-        onBytes(size)
-      }
-    } finally {
-      await new Promise<void>((r) => out.end(r))
-    }
+    const { size, sha256 } = await saveDownload(res.body, to, this.pin.bytes, onBytes)
     if (size !== this.pin.bytes) throw new FfmpegError('The file is smaller than expected.')
-    if (hash.digest('hex') !== this.pin.sha256)
+    if (sha256 !== this.pin.sha256)
       throw new FfmpegError('The file’s SHA-256 doesn’t match the pinned build.')
   }
+}
+
+/**
+ * Write a download to a NEW file, hashing it as it comes and stopping at
+ * `maxBytes`. A write error (disk full, no permission) fails the download
+ * instead of becoming an unhandled error in the app.
+ */
+export async function saveDownload(
+  body: ReadableStream<Uint8Array>,
+  to: string,
+  maxBytes: number,
+  onBytes: (n: number) => void = () => undefined
+): Promise<{ size: number; sha256: string }> {
+  const hash = createHash('sha256')
+  const out = createWriteStream(to, { flags: 'wx' })
+  let failed: Error | null = null
+  const broke = new Promise<never>((_, reject) =>
+    out.once('error', (e: Error) => {
+      failed = e
+      reject(e)
+    })
+  )
+  broke.catch(() => undefined)
+  const saving = (): FfmpegError =>
+    new FfmpegError(`The download couldn’t be saved: ${failed?.message ?? 'write error'}.`)
+  const reader = body.getReader()
+  let size = 0
+  try {
+    for (;;) {
+      if (failed) throw saving()
+      const { done, value } = await Promise.race([reader.read(), broke])
+      if (done) break
+      size += value.byteLength
+      if (size > maxBytes) throw new FfmpegError('The file is larger than expected.')
+      hash.update(value)
+      if (!out.write(value)) await Promise.race([new Promise((r) => out.once('drain', r)), broke])
+      onBytes(size)
+    }
+    await Promise.race([new Promise<void>((r) => out.end(r)), broke])
+  } catch (err) {
+    await reader.cancel().catch(() => undefined)
+    out.destroy()
+    throw failed ? saving() : err
+  }
+  if (failed) throw saving()
+  return { size, sha256: hash.digest('hex') }
 }
 
 function isLoopback(u: URL): boolean {

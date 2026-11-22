@@ -36,17 +36,30 @@ export interface RunResult {
 }
 
 const MAX_OUTPUT = 1024 * 1024
+export const MAX_ARGS = 2000
 
 export class UnsafeArgsError extends Error {}
 
 /** Every argument is a plain string the app built: no NUL, not huge. */
 export function assertSafeArgs(args: readonly string[]): void {
-  if (args.length > 400) throw new UnsafeArgsError('Too many ffmpeg arguments.')
+  // Well above the largest recipe (60 stills, see tests): a cap, not a budget.
+  if (args.length > MAX_ARGS) throw new UnsafeArgsError('Too many ffmpeg arguments.')
+  let total = 0
   for (const a of args) {
-    if (typeof a !== 'string' || a.length > 8192 || a.includes('\0'))
+    if (typeof a !== 'string' || a.includes('\0'))
       throw new UnsafeArgsError('An ffmpeg argument isn’t allowed.')
+    // Each argument quoted, with a space between (how Windows passes them).
+    total += a.length + 3
   }
+  // Windows' limit for a whole command line (32,767 characters), with room for the exe's path.
+  if (total > MAX_COMMAND_LINE)
+    throw new UnsafeArgsError(
+      'This conversion is too long for Windows to start (too many frames, or very long file paths). Use fewer frames.'
+    )
 }
+
+/** What the argument list may add up to (Windows: 32,767 characters, less the exe's path). */
+export const MAX_COMMAND_LINE = 32_000
 
 /** The environment ffmpeg gets: only what Windows needs, plus the exe's own. */
 function smallEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {

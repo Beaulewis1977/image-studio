@@ -991,10 +991,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           mime: 'image/gif',
           width: 1024,
           height: 1024,
-          animated: true,
-          frames: 9,
-          durationMs: 1800,
-          plays: 0,
+          ...(id === 'anim-9'
+            ? { format: 'mp4', mime: 'video/mp4', media: 'video' as const, durationMs: 1800 }
+            : { animated: true, frames: 9, durationMs: 1800, plays: 0 }),
           prompt: 'a kite looping',
           createdAt: Date.now() - 1000
         }
@@ -1077,6 +1076,28 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     lineage: async (id) => {
       if (state.gallery.images.some((x) => x.id === id))
         return lineageTree(state.gallery.images, id)
+      // An animation and its MP4 conversion (Phase 7).
+      if (id === 'anim-1' || id === 'anim-9')
+        return {
+          root: {
+            assetId: 'anim-1',
+            name: 'A kite looping',
+            source: 'generated' as const,
+            createdAt: Date.now() - 2000,
+            children: [
+              {
+                assetId: 'anim-9',
+                name: 'A kite looping (MP4 (H.264))',
+                kind: 'convert' as const,
+                source: 'generated' as const,
+                createdAt: Date.now() - 1000,
+                children: []
+              }
+            ]
+          },
+          path: id === 'anim-1' ? ['anim-1'] : ['anim-1', 'anim-9'],
+          count: 2
+        }
       if (!/^gen-[12]$/.test(id)) return null
       const t = Date.now()
       return {

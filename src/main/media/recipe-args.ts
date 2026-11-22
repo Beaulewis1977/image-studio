@@ -100,44 +100,55 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     throw new Error('The inputs don’t match the recipe.')
   const args = [...BASE]
   const chain: string[] = []
+  const fpsStep = r.steps.find((s) => s.op === 'fps')
+  /** Output frame rate for GIF / WebP made from stills (`-r`). */
+  let outRate: string | null = null
   let graph: string
   let expectedMs: number
   if (ctx.inputs.length === 1) {
     const f = ctx.inputs[0]
     args.push(...INPUT, '-i', f.path)
     const trim = r.steps.find((s) => s.op === 'trim')
-    const one = trim ? trim.endMs - trim.startMs : (f.durationMs ?? 1000)
-    expectedMs = one
-    chain.push(...stepFilters(r.steps, video))
+    expectedMs = trim ? trim.endMs - trim.startMs : (f.durationMs ?? 1000)
     graph = '[0:v]'
+    // trim, fps, scale; a video gets a fixed rate before it's repeated.
+    chain.push(...stepFilters(r.steps, video))
+    if (video && !fpsStep) chain.push('fps=30')
   } else {
-    // Frames from stills: each shown frameMs, all at the first one's size
-    // (letterboxed), joined in order.
+    // Frames from stills: one frame from each (all at the first one's size,
+    // letterboxed), joined in order, then timed exactly: frame N at
+    // N × frameMs (checked with a real ffmpeg: concat alone mistimes them and
+    // a frame-rate change drops some).
     const frameMs = r.frameMs ?? 200
     const first = ctx.inputs[0]
     const scale = r.steps.find((s) => s.op === 'scale')
     const w = even(scale ? scale.width : first.width)
     const h = even(scale ? (first.height * scale.width) / first.width : first.height)
+    const rate = `1000/${frameMs}`
     const parts: string[] = []
     ctx.inputs.forEach((f, i) => {
-      args.push(...INPUT, '-loop', '1', '-t', sec(frameMs), '-i', f.path)
+      args.push(...INPUT, '-framerate', rate, '-i', f.path)
       parts.push(
-        `[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,fps=1000/${frameMs},format=rgba[f${i}]`
+        `[${i}:v]trim=end_frame=1,scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba[f${i}]`
       )
     })
-    graph = `${parts.join(';')};${ctx.inputs.map((_, i) => `[f${i}]`).join('')}concat=n=${ctx.inputs.length}:v=1:a=0[c];[c]`
     expectedMs = frameMs * ctx.inputs.length
-    chain.push(
-      ...stepFilters(
-        r.steps.filter((s) => s.op === 'fps'),
-        video
+    graph = `${parts.join(';')};${ctx.inputs.map((_, i) => `[f${i}]`).join('')}concat=n=${ctx.inputs.length}:v=1:a=0[c];[c]`
+    chain.push('settb=1/1000', `setpts=N*${frameMs}`)
+    const fps = fpsStep?.fps ?? (video ? 30 : null)
+    if (fps)
+      // The last frame kept for its full length, then cut at the exact end.
+      chain.push(
+        `tpad=stop_mode=clone:stop_duration=${sec(frameMs)}`,
+        `fps=${fps}`,
+        `trim=end=${sec(expectedMs)}`
       )
-    )
+    if (!video) outRate = fps ? String(fps) : rate
   }
   if (video) {
-    // A video repeats the clip in the file (it can't loop by itself).
-    if (r.output.plays > 1) chain.unshift(`loop=loop=${r.output.plays - 1}:size=32767:start=0`)
-    if (!r.steps.some((s) => s.op === 'fps')) chain.push('fps=30')
+    // A video repeats the clip in the file (it can't loop by itself): after
+    // the trim and the fixed frame rate, so the trimmed clip repeats.
+    if (r.output.plays > 1) chain.push(`loop=loop=${r.output.plays - 1}:size=32767:start=0`)
     chain.push('scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p')
     expectedMs *= r.output.plays
   }
@@ -145,7 +156,16 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
   if (r.output.format === 'gif')
     graph += `${body},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3[out]`
   else graph += `${body}[out]`
-  args.push('-filter_complex', graph, '-map', '[out]', ...outputArgs(r, ctx), '-n', ctx.outPath)
+  args.push(
+    '-filter_complex',
+    graph,
+    '-map',
+    '[out]',
+    ...(outRate ? ['-r', outRate] : []),
+    ...outputArgs(r, ctx),
+    '-n',
+    ctx.outPath
+  )
   return { args, expectedMs }
 }
 

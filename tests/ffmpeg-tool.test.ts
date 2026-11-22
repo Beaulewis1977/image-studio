@@ -290,3 +290,25 @@ describe('the phone', () => {
     }
   })
 })
+
+describe('saving the download', () => {
+  it('a write error (no folder, a folder in the way) fails the install, never the app', async () => {
+    const body = () => new Response(new Uint8Array(64 * 1024)).body!
+    const { saveDownload } = await import('../src/main/media/ffmpeg-tool')
+    await expect(saveDownload(body(), join(dir, 'missing', 'x.zip'), 1e6)).rejects.toThrow(
+      /couldn’t be saved/
+    )
+    await mkdir(join(dir, 'taken.zip'))
+    await expect(saveDownload(body(), join(dir, 'taken.zip'), 1e6)).rejects.toThrow(
+      /couldn’t be saved/
+    )
+    // Never over an existing file.
+    await writeFile(join(dir, 'there.zip'), 'old')
+    await expect(saveDownload(body(), join(dir, 'there.zip'), 1e6)).rejects.toThrow(
+      /couldn’t be saved/
+    )
+    // And it still works otherwise.
+    const ok = await saveDownload(body(), join(dir, 'ok.zip'), 1e6)
+    expect(ok.size).toBe(64 * 1024)
+  })
+})

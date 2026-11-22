@@ -93,6 +93,38 @@ describe('sanitizeSvg', () => {
     )
   })
 
+  it('CSS escapes, comments and references can’t sneak a load past it (review of PR #14)', () => {
+    // Each of these loads e.example in a browser if it survives.
+    const sheets = [
+      '@\\69mport url(https://e.example/x.css);',
+      '\\@import "https://e.example/x.css";',
+      '@im\\port "https://e.example/x.css";',
+      '.a{background:u\\rl(https://e.example/p.png)}',
+      '.a{background:\\75 rl(https://e.example/p.png)}',
+      '@im/**/port "https://e.example/x.css";',
+      '.a{background:url/**/(https://e.example/p.png)}',
+      '.a{background-image:image-set("https://e.example/p.png" 1x)}',
+      '.a{background-image:-webkit-image-set("https://e.example/p.png" 1x)}',
+      '@font-face{font-family:x;src:url(https://e.example/f.woff)}',
+      '.a{background:&#117;rl(https://e.example/p.png)}'
+    ]
+    for (const css of sheets) {
+      const out = clean(`<svg><style>${css}</style><rect style="${css.replace(/"/g, "'")}"/></svg>`)
+      expect(out, css).not.toMatch(/e\.example/)
+    }
+    // Escaped CDATA in a style element too.
+    expect(
+      clean('<svg><style><![CDATA[ @\\69mport url(https://e.example/x.css); ]]></style></svg>')
+    ).not.toMatch(/e\.example|import/)
+    // A presentation attribute is CSS: no escapes there either.
+    for (const v of ['\\75rl(https://e.example/p.svg#x)', 'u\\rl(https://e.example/p.svg#x)'])
+      expect(clean(`<svg><rect fill="${v}" filter="${v}" mask="${v}"/></svg>`), v).toBe(
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+      )
+    // Ordinary CSS still comes through.
+    expect(clean('<svg><style>.a{fill:#123}/* note */</style></svg>')).toContain('.a{fill:#123}')
+  })
+
   it('bytes: an XML declaration and UTF-8', () => {
     const r = safeSvgBytes(new TextEncoder().encode('<svg><text>é</text></svg>'))!
     expect(new TextDecoder().decode(r.bytes)).toBe(

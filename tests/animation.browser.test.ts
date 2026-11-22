@@ -73,6 +73,12 @@ describe('playing animations', () => {
       await expect
         .poll(() => viewer.getByRole('button', { name: 'Pause animation' }).count())
         .toBe(1)
+      // Its MP4 conversion, picked in the versions: a video with its own controls.
+      await viewer.locator('[data-lineage-node="anim-9"]').click()
+      await expect.poll(() => viewer.locator('video[data-anim]').count()).toBe(1)
+      expect(await viewer.getByRole('button', { name: /(Pause|Play) animation/ }).count()).toBe(1)
+      await viewer.locator('[data-lineage-node="anim-1"]').click()
+      await expect.poll(() => viewer.locator('img[data-anim]').count()).toBe(1)
       await page.keyboard.press('Escape')
       // Reduce motion turned on: it stops.
       await page.emulateMedia({ reducedMotion: 'reduce' })

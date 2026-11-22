@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkRecipe, RecipeError } from '../src/shared/recipe'
 import { buildArgs, looksLike } from '../src/main/media/recipe-args'
+import { assertSafeArgs, MAX_ARGS, MAX_COMMAND_LINE } from '../src/main/media/ffmpeg-run'
 import { ConvertService, CONVERT_TMP } from '../src/main/media/convert'
 import { FfmpegTool } from '../src/main/media/ffmpeg-tool'
 import type { Asset } from '../src/shared/entities'
@@ -142,7 +143,7 @@ describe('the argument list', () => {
     const b = buildArgs(r, { inputs: [one], outPath: 'C:\\o\\out.mp4' })
     const graph = b.args[b.args.indexOf('-filter_complex') + 1]
     expect(graph).toBe(
-      '[0:v]loop=loop=2:size=32767:start=0,fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[out]'
+      '[0:v]fps=30,loop=loop=2:size=32767:start=0,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[out]'
     )
     expect(b.args).toEqual(
       expect.arrayContaining(['-c:v', 'h264_mf', '-movflags', '+faststart', '-an'])
@@ -188,25 +189,48 @@ describe('the argument list', () => {
     const b = buildArgs(r, { inputs: ins, outPath: 'C:\\o\\out.webp' })
     for (const f of ins) {
       const at = b.args.indexOf(f.path)
-      expect(b.args.slice(at - 7, at)).toEqual([
+      expect(b.args.slice(at - 5, at)).toEqual([
         '-protocol_whitelist',
         'file,pipe',
-        '-loop',
-        '1',
-        '-t',
-        '0.250',
+        '-framerate',
+        '1000/250',
         '-i'
       ])
     }
     const graph = b.args[b.args.indexOf('-filter_complex') + 1]
     expect(graph).toContain('scale=1000:600:force_original_aspect_ratio=decrease')
-    expect(graph).toContain('[f0][f1][f2]concat=n=3:v=1:a=0')
+    expect(graph).toContain('[f0][f1][f2]concat=n=3:v=1:a=0[c];[c]settb=1/1000,setpts=N*250[out]')
+    expect(b.args).toEqual(expect.arrayContaining(['-r', '1000/250']))
     expect(graph).not.toMatch(/C:\\/)
     expect(b.args).toEqual(
       expect.arrayContaining(['-c:v', 'libwebp_anim', '-loop', '0', '-q:v', '80'])
     )
     expect(b.expectedMs).toBe(750)
     expect(b.args.slice(-2)).toEqual(['-n', 'C:\\o\\out.webp'])
+  })
+
+  it('the largest recipe (60 stills, every option) fits the runner’s argument cap', () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `still-${i}`)
+    const ins = ids.map((_, i) => ({
+      path: `C:\\Users\\someone\\Pictures\\Image Studio\\a long folder name\\frame ${i}.png`,
+      width: 1024,
+      height: 1024
+    }))
+    for (const format of ['gif', 'webp', 'mp4', 'webm-vp9', 'webm-av1'] as const) {
+      const r = checkRecipe({
+        inputs: ids,
+        frameMs: 100,
+        steps: [
+          { op: 'fps', fps: 24 },
+          { op: 'scale', width: 512 }
+        ],
+        output: { format, plays: format === 'gif' || format === 'webp' ? 0 : 10, quality: 90 }
+      })
+      const b = buildArgs(r, { inputs: ins, outPath: 'C:\\o\\out.x' })
+      expect(() => assertSafeArgs(b.args)).not.toThrow()
+      expect(b.args.length).toBeLessThan(MAX_ARGS / 2)
+      expect(b.args.reduce((n, a) => n + a.length + 3, 0)).toBeLessThan(MAX_COMMAND_LINE)
+    }
   })
 
   it('what ffmpeg made is checked by its bytes', () => {

@@ -125,8 +125,16 @@ function squash(s: string): string {
 
 /** CSS that only points inside the file (url(#id)), with no @import or expressions. */
 export function safeCss(css: string): { css: string; changed: boolean } {
+  // CSS escapes (\40 import, u\rl(…)) are decoded by browsers after any check
+  // a pattern can make, so CSS with a backslash (or a character reference) is
+  // dropped whole: OpenAI's SVGs don't use any. Comments go first.
+  if (css.includes('\\') || /&#|&[a-z]+;/i.test(css)) return { css: '', changed: true }
   let changed = false
-  let out = css.replace(/@import[^;]*;?/gi, () => {
+  let out = css.replace(/\/\*[\s\S]*?(\*\/|$)/g, () => {
+    changed = true
+    return ''
+  })
+  out = out.replace(/@import[^;]*;?/gi, () => {
     changed = true
     return ''
   })
@@ -137,7 +145,13 @@ export function safeCss(css: string): { css: string; changed: boolean } {
   })
   // Anything still able to reach out (a url( that didn't parse, an expression, a behaviour).
   const flat = squash(out).replace(/url\((['"]?)#[\w.:-]+\1\)/g, '')
-  if (/url\(|expression\(|javascript:|behavior:|-moz-binding|@import/.test(flat)) {
+  // Anything else that can load from outside: image-set() and src() take plain
+  // strings; @font-face, @namespace.
+  if (
+    /url\(|image-set\(|src\(|expression\(|javascript:|behavior:|-moz-binding|@import|@font-face|@namespace/.test(
+      flat
+    )
+  ) {
     changed = true
     return { css: '', changed }
   }
@@ -154,6 +168,9 @@ function safeAttr(
   if (!ATTR_NAME.test(name)) return null
   if (n.startsWith('on')) return null
   if (n.includes(':') && !NAMESPACED_OK.has(n)) return null
+  // Presentation attributes (fill, filter, mask…) are read as CSS, where a
+  // backslash is an escape the checks below can't see through.
+  if (value.includes('\\')) return null
   const v = squash(value)
   if (n === 'href' || n === 'xlink:href')
     return /^#[\w.:-]+$/.test(value.trim()) ? value.trim() : null

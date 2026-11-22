@@ -31,7 +31,17 @@ export function Viewer({
   // Its versions, when it has any: pick one to see it here.
   const [tree, setTree] = useState<Tree | null>(null)
   const [shown, setShown] = useState(first.id)
-  const playback = usePlayback()
+  // The version picked in the tree: its own record (a related GIF or video
+  // plays with its own controls).
+  const [picked, setPicked] = useState<Asset | null>(null)
+  useEffect(() => {
+    if (shown === first.id) return
+    let live = true
+    void api.getAsset(shown).then((a) => live && setPicked(a))
+    return () => {
+      live = false
+    }
+  }, [shown, first.id])
   useEffect(() => {
     let live = true
     void api.lineage(first.id).then((t) => live && setTree(t && t.count > 1 ? t : null))
@@ -39,7 +49,12 @@ export function Viewer({
       live = false
     }
   }, [first.id])
-  const asset = { ...first, id: shown }
+  const current: Asset =
+    shown === first.id
+      ? first
+      : picked?.id === shown
+        ? picked
+        : { ...first, id: shown, animated: false, media: 'image' }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[90vh] w-[90vw] max-w-none p-0" aria-describedby={undefined}>
@@ -85,33 +100,13 @@ export function Viewer({
             setPan({ x: 0, y: 0 })
           }}
         >
-          {shown === first.id && isMoving(first) ? (
-            <AnimatedMedia
-              playback={playback}
-              src={assetUrl(asset.id)}
-              still={imageUrl(asset.id, 'thumb-512')}
-              video={first.media === 'video'}
-              alt={first.prompt ?? first.name}
-              draggable={false}
-              className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
-              style={{
-                transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
-              }}
-            />
-          ) : (
-            <img
-              src={assetUrl(asset.id)}
-              alt={first.prompt ?? first.name}
-              draggable={false}
-              className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
-              style={{
-                transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
-              }}
-            />
-          )}
-          {shown === first.id && isMoving(first) && (
-            <PlayToggle playback={playback} className="top-3 bottom-auto left-3" />
-          )}
+          <ViewerMedia
+            key={current.id}
+            asset={current}
+            style={{
+              transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
+            }}
+          />
           <div className="absolute right-3 bottom-3 flex gap-1 rounded-lg border border-border bg-popover p-1 shadow">
             <Button
               size="icon-xs"
@@ -147,5 +142,36 @@ export function Viewer({
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** The picture: an animation or video plays (with its own Pause / Play); a still is an image. */
+function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSProperties }) {
+  const playback = usePlayback()
+  const className = 'absolute top-1/2 left-1/2 max-h-full max-w-full select-none'
+  if (!isMoving(asset))
+    return (
+      <img
+        src={assetUrl(asset.id)}
+        alt={asset.prompt ?? asset.name}
+        draggable={false}
+        className={className}
+        style={style}
+      />
+    )
+  return (
+    <>
+      <AnimatedMedia
+        playback={playback}
+        src={assetUrl(asset.id)}
+        still={imageUrl(asset.id, 'thumb-512')}
+        video={asset.media === 'video'}
+        alt={asset.prompt ?? asset.name}
+        draggable={false}
+        className={className}
+        style={style}
+      />
+      <PlayToggle playback={playback} className="top-3 bottom-auto left-3" />
+    </>
   )
 }
