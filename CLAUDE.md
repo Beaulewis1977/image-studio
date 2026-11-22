@@ -41,6 +41,14 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - One feature per branch, a PR into `main`, and the agent never merges or pushes to `main`.
    - GitHub Actions and checks are allowed (approved 2026-11-17). `.github/workflows/ci.yml` runs the checks on every PR into `main`; keep them passing and up to date.
    - Releases are built locally with `npm run dist` and published with `gh release create`.
+   - **PR review and CI policy** (also in [AGENTS.md](AGENTS.md)): use the fewest runs needed without weakening verification.
+     1. Check the PR's latest commit SHA, its existing CI results, and which checks the target branch actually requires. If you can't verify what's required, say so; don't guess.
+     2. For review-only work, read the diff and existing check logs. Don't trigger CI just to review. If fixing code, batch related fixes locally, run the smallest relevant tests or checks, and push once when authorized. Follow any broader testing the repo explicitly requires.
+     3. After pushing, let automatic CI run. Don't manually start a duplicate run or rerun a passing or in-progress check. Don't count a pass on an older commit as evidence for the new one.
+     4. If a required check fails, read the logs first. Fix code failures instead of retrying them. For a clear transient failure, retry only the affected required job (and any dependents GitHub runs automatically), at most once, if authorized. If a required check never starts or only a full rerun is possible, report the blocker before triggering anything.
+     5. Don't trigger optional workflows or change CI, branch protection, or billing settings without my approval. Flag optional failures if they matter to the change, but don't rerun them by default.
+
+     Report the commit SHA, what you tested locally, and which required checks passed, failed, or are still pending. Don't report green until verified.
 7. **Use the latest stable versions** of dependencies (check with `npm view <pkg> version`, no betas), pinned exactly.
 8. **Never invent API details.** Check each provider's current API docs and models list (OpenAI's, and Google's Gemini API docs) for:
    - endpoints, parameters, model names, limits and retirement dates;
