@@ -135,13 +135,12 @@ describe('the ffmpeg download', () => {
 
   it('Stop while it’s unpacked and checked: nothing is installed (review 4)', async () => {
     const { pin } = await fakeGithub(zipOf())
-    let t: FfmpegTool | undefined
-    t = new FfmpegTool({
+    const t: FfmpegTool = new FfmpegTool({
       dataDir: dir,
       pin,
       // Stop clicked while the new ffmpeg is being checked ("Checking…").
       runAs: (p) => {
-        t!.cancel()
+        t.cancel()
         return fakeExe({})(p)
       },
       allowDownload: () => () => undefined
