@@ -201,8 +201,9 @@ export function LineageDialog({
             tree ? `${tree.count} image${tree.count === 1 ? '' : 's'} in this family.` : undefined
           }
         />
-        <div className="grid grid-cols-[260px_1fr] gap-4 px-5 pt-2 pb-5">
-          <div className="max-h-[60vh] overflow-y-auto">
+        {/* A narrow screen (the phone): the tree above the picture. */}
+        <div className="grid grid-cols-1 gap-4 px-5 pt-2 pb-5 sm:grid-cols-[260px_1fr]">
+          <div className="max-h-[25vh] overflow-y-auto sm:max-h-[60vh]">
             {error ? (
               <p className="text-2xs text-destructive">{error}</p>
             ) : tree === undefined ? (

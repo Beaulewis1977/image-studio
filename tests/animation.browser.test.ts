@@ -105,6 +105,33 @@ describe('playing animations', () => {
   })
 })
 
+describe('the viewer on a phone-sized screen', () => {
+  it('puts the versions above the picture, which gets the whole width', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await withGif(page)
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const card = page.locator('[data-image-card="done"]').first()
+      await card.waitFor()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await card.locator('button[aria-label="Open full size"]').first().dispatchEvent('click')
+      const viewer = page.getByRole('dialog')
+      const versions = viewer.locator('[data-viewer-versions]')
+      await versions.waitFor()
+      const v = (await versions.boundingBox())!
+      const picture = (await viewer.locator('[data-viewer-stage]').boundingBox())!
+      // The picture fills the width under the versions (it was a ~110 px strip beside them).
+      expect(picture.width).toBeGreaterThan(330)
+      expect(picture.y).toBeGreaterThanOrEqual(v.y + v.height - 1)
+      expect(picture.height).toBeGreaterThan(400)
+      await page.keyboard.press('Escape')
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
 describe('conversions in the chat', () => {
   it('show under their image with the card menu; Versions saves a copy and shows it in the gallery', async ({
     skip

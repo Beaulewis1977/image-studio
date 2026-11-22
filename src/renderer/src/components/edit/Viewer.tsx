@@ -57,11 +57,15 @@ export function Viewer({
         : { ...first, id: shown, animated: false, media: 'image' }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[90vh] w-[90vw] max-w-none p-0" aria-describedby={undefined}>
+      {/* A narrow screen (the phone): the versions are a short strip above the picture. */}
+      <DialogContent
+        className="flex h-[90vh] w-[96vw] max-w-none flex-col p-0 sm:w-[90vw] sm:flex-row"
+        aria-describedby={undefined}
+      >
         <D.Title className="sr-only">{first.name}</D.Title>
         {tree && (
           <aside
-            className="w-[240px] shrink-0 overflow-y-auto border-r border-border p-2"
+            className="max-h-[28%] w-full shrink-0 overflow-y-auto border-b border-border p-2 sm:max-h-none sm:w-[240px] sm:border-r sm:border-b-0"
             aria-label="Versions"
             data-viewer-versions
           >
@@ -80,7 +84,8 @@ export function Viewer({
           </aside>
         )}
         <div
-          className="checkerboard relative h-full min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
+          data-viewer-stage
+          className="checkerboard relative min-h-0 min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
           onWheel={(e) =>
             setZoom((z) => Math.min(8, Math.max(0.25, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))))
           }
