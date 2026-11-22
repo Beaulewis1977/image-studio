@@ -150,9 +150,20 @@ export function checkRecipe(raw: unknown): Recipe {
     else throw new RecipeError(`“${st.op}” isn’t an operation the app has.`)
   }
   const recipe: Recipe = { inputs: [...inputs] as string[], steps, output }
+  const fpsStep = steps.find((s) => s.op === 'fps')
+  // GIF can't show frames shorter than 20 ms (browsers show them at 100 ms).
+  if (format === 'gif' && fpsStep && fpsStep.fps > 50)
+    throw new RecipeError('A GIF can’t show more than 50 frames per second.')
   if (inputs.length > 1) {
     if (inputs.length < LIMITS.frames.min) throw new RecipeError('Pick at least two frames.')
     recipe.frameMs = num(r.frameMs ?? 200, 'Frame length', LIMITS.frameMs.min, LIMITS.frameMs.max)
+    // Every still must last at least one frame of the output, or it's lost
+    // (videos are made at 30 fps unless you pick a rate).
+    const fps = fpsStep?.fps ?? (spec.media === 'video' ? 30 : null)
+    if (fps && recipe.frameMs < Math.ceil(1000 / fps))
+      throw new RecipeError(
+        `At ${fps} frames per second each frame must last at least ${Math.ceil(1000 / fps)} ms: make the frames longer, or pick a higher frame rate.`
+      )
     if (seen.has('trim'))
       throw new RecipeError('Trim isn’t for frames: leave the frames out instead.')
   }

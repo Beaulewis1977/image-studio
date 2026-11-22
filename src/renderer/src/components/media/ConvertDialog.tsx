@@ -7,7 +7,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ArrowDown, ArrowUp, Film, Loader2, X } from 'lucide-react'
 import type { Asset } from '@shared/entities'
-import { DEFAULT_ANIMATION, type AnimationSettings, type ConvertJob } from '@shared/recipe'
+import {
+  checkRecipe,
+  DEFAULT_ANIMATION,
+  RecipeError,
+  type AnimationSettings,
+  type ConvertJob
+} from '@shared/recipe'
 import { api, errorMessage } from '@/lib/api'
 import { formatProblem, recipeOf } from '@/lib/convert'
 import { useFfmpeg } from '@/lib/ffmpeg'
@@ -110,11 +116,20 @@ function ConvertForm({
   )
 
   const byId = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets])
+  // The same check the main process makes (e.g. frames too short for the rate).
+  const recipeProblem = ((): string | null => {
+    try {
+      checkRecipe(recipeOf(frames ? order : [one.id], opts, trim))
+      return null
+    } catch (e) {
+      return e instanceof RecipeError ? e.message : errorMessage(e)
+    }
+  })()
   const problem = !ffmpeg
     ? 'Checking ffmpeg…'
     : ffmpeg.state !== 'ready'
       ? 'Set up ffmpeg first: Settings → Video & animation → ffmpeg.'
-      : formatProblem(opts.format, ffmpeg.encoders)
+      : (formatProblem(opts.format, ffmpeg.encoders) ?? recipeProblem)
   const running = job?.state === 'running'
   const start = async (): Promise<void> => {
     try {

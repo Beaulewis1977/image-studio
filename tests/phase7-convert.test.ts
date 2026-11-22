@@ -60,6 +60,32 @@ describe('recipes are checked', () => {
     for (const b of bad) expect(() => checkRecipe(b), JSON.stringify(b)).toThrow(RecipeError)
   })
 
+  it('frames must each last at least one frame of the output (second review of PR #14)', () => {
+    const frames = (frameMs: number, format: string, fps?: number) => ({
+      inputs: ['a', 'b', 'c'],
+      frameMs,
+      steps: fps ? [{ op: 'fps', fps }] : [],
+      output: { format, plays: format === 'gif' || format === 'webp' ? 0 : 1 }
+    })
+    expect(() => checkRecipe(frames(20, 'gif', 10))).toThrow(/at least 100 ms/)
+    expect(() => checkRecipe(frames(99, 'webp', 10))).toThrow(/at least 100 ms/)
+    expect(() => checkRecipe(frames(100, 'gif', 10))).not.toThrow()
+    // Videos are made at 30 fps unless a rate is picked.
+    expect(() => checkRecipe(frames(20, 'mp4'))).toThrow(/At 30 frames per second.*at least 34 ms/)
+    expect(() => checkRecipe(frames(34, 'mp4'))).not.toThrow()
+    expect(() => checkRecipe(frames(20, 'mp4', 50))).not.toThrow()
+    // Without a rate, GIF and WebP use the frame length itself.
+    expect(() => checkRecipe(frames(20, 'gif'))).not.toThrow()
+    // GIF can't show more than 50 frames a second.
+    expect(() =>
+      checkRecipe({
+        inputs: ['a'],
+        steps: [{ op: 'fps', fps: 60 }],
+        output: { format: 'gif', plays: 0 }
+      })
+    ).toThrow(/more than 50 frames per second/)
+  })
+
   it('anything else in it is dropped (there is no way to pass ffmpeg arguments)', () => {
     const r = checkRecipe({
       ...ok,
@@ -189,13 +215,7 @@ describe('the argument list', () => {
     const b = buildArgs(r, { inputs: ins, outPath: 'C:\\o\\out.webp' })
     for (const f of ins) {
       const at = b.args.indexOf(f.path)
-      expect(b.args.slice(at - 5, at)).toEqual([
-        '-protocol_whitelist',
-        'file,pipe',
-        '-framerate',
-        '1000/250',
-        '-i'
-      ])
+      expect(b.args.slice(at - 3, at)).toEqual(['-protocol_whitelist', 'file,pipe', '-i'])
     }
     const graph = b.args[b.args.indexOf('-filter_complex') + 1]
     expect(graph).toContain('scale=1000:600:force_original_aspect_ratio=decrease')

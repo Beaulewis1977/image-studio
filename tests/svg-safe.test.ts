@@ -3,7 +3,7 @@
 // DOCTYPE/entities. What OpenAI makes (static vector art) comes through.
 
 import { describe, expect, it } from 'vitest'
-import { safeCss, safeSvgBytes, sanitizeSvg } from '../src/main/media/svg-safe'
+import { safeCss, safeSvgBytes, sanitizeSvg, xmlDecode } from '../src/main/media/svg-safe'
 
 const clean = (s: string): string => sanitizeSvg(s)!.svg
 
@@ -123,6 +123,37 @@ describe('sanitizeSvg', () => {
       )
     // Ordinary CSS still comes through.
     expect(clean('<svg><style>.a{fill:#123}/* note */</style></svg>')).toContain('.a{fill:#123}')
+  })
+
+  it('attributes are checked as the browser decodes them (second review of PR #14)', () => {
+    const encoded = [
+      // A presentation attribute: XML references hide a CSS escape or a url(.
+      '<rect fill="&#92;75rl(https://e.example/p.svg#x)"/>',
+      '<rect fill="&#x5c;75rl(https://e.example/p.svg#x)"/>',
+      '<rect filter="u&#114;l(https://e.example/f.svg#x)"/>',
+      '<rect mask="&#117;&#114;&#108;(https://e.example/m.svg#x)"/>',
+      '<rect style="background:&#92;75rl(https://e.example/p.png)"/>',
+      '<rect style="background:u&#114;l(https://e.example/p.png)"/>',
+      // An animation's target or value, encoded.
+      '<set attributeName="&#104;ref" to="https://e.example/x.svg#y"/>',
+      '<set attributeName="xlink&#58;href" to="https://e.example/x.svg#y"/>',
+      '<animate attributeName="fill" to="&#92;75rl(https://e.example/p.svg#x)"/>',
+      '<animate attributeName="fill" values="u&#114;l(https://e.example/p.svg#x)"/>',
+      '<use href="&#104;ttps://e.example/s.svg#x"/>',
+      // A reference XML doesn't know: the attribute is dropped.
+      '<rect fill="&colon;url(https://e.example/p.svg#x)"/>'
+    ]
+    for (const el of encoded) {
+      const out = clean(`<svg>${el}</svg>`)
+      expect(out, el).not.toMatch(/e\.example|href="h|url\(h/i)
+    }
+    // A safe value written encoded comes through decoded (and re-escaped).
+    expect(clean('<svg><use href="&#35;ok"/><rect fill="&#35;f00" x="1&amp;"/></svg>')).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg"><use href="#ok"/><rect fill="#f00" x="1&amp;"/></svg>'
+    )
+    expect(xmlDecode('a&amp;b&#65;&#x42;')).toBe('a&bAB')
+    expect(xmlDecode('a & b')).toBeNull()
+    expect(xmlDecode('&nbsp;')).toBeNull()
   })
 
   it('bytes: an XML declaration and UTF-8', () => {

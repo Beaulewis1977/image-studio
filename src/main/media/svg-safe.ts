@@ -97,8 +97,50 @@ function escapeText(s: string): string {
     .replace(/</g, '&lt;')
 }
 
+/** A decoded attribute value written back: every special character escaped (nothing kept as is). */
 function escapeAttr(s: string): string {
-  return escapeText(s).replace(/"/g, '&quot;').replace(/>/g, '&gt;')
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+const XML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'"
+}
+
+/**
+ * An attribute's value as a browser's XML parser reads it (character
+ * references and the five predefined entities decoded), or null when it has
+ * any other reference (not valid without a DOCTYPE: dropped). Every check
+ * runs on this decoded value, so "&#92;75rl(…)" is seen as "\75rl(…)".
+ */
+export function xmlDecode(raw: string): string | null {
+  let bad = false
+  const out = raw.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z][\w.-]*);|&/g, (m, ref?: string) => {
+    if (!ref) {
+      bad = true
+      return m
+    }
+    if (ref[0] === '#') {
+      const n = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : Number(ref.slice(1))
+      if (!Number.isFinite(n) || n <= 0 || n > 0x10ffff) {
+        bad = true
+        return m
+      }
+      return String.fromCodePoint(n)
+    }
+    const e = XML_ENTITIES[ref]
+    if (e === undefined) bad = true
+    return e ?? m
+  })
+  // XML turns tabs and line breaks in attribute values into spaces.
+  return bad ? null : out.replace(/[\t\n\r]/g, ' ')
 }
 
 /** A character reference's text, so "&#106;avascript:" is caught too. */
@@ -301,7 +343,13 @@ export function sanitizeSvg(input: string | Uint8Array): SafeSvg | null {
     let a: RegExpExecArray | null
     while ((a = re.exec(m[2]))) {
       if (a[6]) continue // a bare attribute name: not valid XML, dropped
-      attrs.set(a[1], a[3] ?? a[4] ?? a[5] ?? '')
+      // Checked as the browser will read it (decoded); one it can't read is dropped.
+      const decoded = xmlDecode(a[3] ?? a[4] ?? a[5] ?? '')
+      if (decoded === null) {
+        removed.add(`${a[1]}="…"`)
+        continue
+      }
+      attrs.set(a[1], decoded)
     }
     const kept: string[] = []
     for (const [k, v] of attrs) {

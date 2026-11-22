@@ -127,7 +127,9 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     const rate = `1000/${frameMs}`
     const parts: string[] = []
     ctx.inputs.forEach((f, i) => {
-      args.push(...INPUT, '-framerate', rate, '-i', f.path)
+      // No demuxer options: a still may be a PNG, a JPEG, a WebP or a
+      // one-frame GIF (whose demuxer has no -framerate); timing is set below.
+      args.push(...INPUT, '-i', f.path)
       parts.push(
         `[${i}:v]trim=end_frame=1,scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba[f${i}]`
       )

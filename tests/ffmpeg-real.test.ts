@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { checkRecipe } from '../src/shared/recipe'
 import { buildArgs, type InputFile } from '../src/main/media/recipe-args'
 import { encodePng } from '../src/main/fixtures/png'
-import { sampleGif } from '../src/main/fixtures/gif'
+import { encodeGif, sampleGif } from '../src/main/fixtures/gif'
 import { animInfo } from '../src/main/media/anim-info'
 import { makeTemp, removeTemp } from './helpers'
 
@@ -143,6 +143,29 @@ describe.skipIf(!has)('with a real ffmpeg (STUDIO_FFMPEG)', () => {
       'same.gif'
     )
     expect(animInfo(readFileSync(gif.out))).toMatchObject({ frames: 15, durationMs: 3000 })
+  })
+
+  it('a one-frame GIF among the stills (its demuxer has no -framerate)', () => {
+    const [png] = stills(1)
+    const gif = join(dir, 'one-frame.gif')
+    writeFileSync(
+      gif,
+      encodeGif({
+        width: 8,
+        height: 8,
+        frames: 1,
+        delayMs: 0,
+        loop: null,
+        palette: [[0, 0, 0]],
+        pixel: () => 0
+      })
+    )
+    const a = run(
+      { inputs: ['a', 'b'], frameMs: 200, steps: [], output: { format: 'gif', plays: 0 } },
+      [png, { path: gif, width: 8, height: 8 }],
+      'mixed.gif'
+    )
+    expect(animInfo(readFileSync(a.out))).toMatchObject({ frames: 2, durationMs: 400 })
   })
 
   it('60 stills (the most a recipe allows) run', () => {

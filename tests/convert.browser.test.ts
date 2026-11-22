@@ -118,6 +118,14 @@ describe('Convert…', () => {
       await expect.poll(() => dialog.locator('[data-frame]').count()).toBe(2)
       expect(await dialog.textContent()).toMatch(/2 images become the frames, in this order/)
       await dialog.getByRole('button', { name: 'Move frame 1 later' }).click()
+      // Too short for the rate: said, and it can't start.
+      await dialog.getByRole('spinbutton', { name: 'Frame length (ms)' }).fill('20')
+      await dialog.getByRole('combobox', { name: 'Frames per second' }).click()
+      await page.getByRole('option', { name: '10 fps' }).click()
+      await expect
+        .poll(() => dialog.locator('[data-convert-problem]').textContent())
+        .toMatch(/At 10 frames per second each frame must last at least 100 ms/)
+      expect(await dialog.locator('[data-convert-run]').isDisabled()).toBe(true)
       await dialog.getByRole('spinbutton', { name: 'Frame length (ms)' }).fill('300')
       await dialog.locator('[data-convert-run]').click()
       await expect.poll(async () => (await calls(page, 'convertStart')).length).toBe(1)
