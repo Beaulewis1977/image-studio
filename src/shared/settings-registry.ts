@@ -585,7 +585,7 @@ export const SETTINGS: SettingDef[] = [
   {
     id: 'video.convert',
     section: 'video',
-    label: 'Conversion defaults',
+    label: 'Conversion defaults (Convert… only)',
     description:
       'What Convert… and Make animation… start with: format, frames per second, width, loop or repeat, WebP quality, frame length. Conversions run on this PC and are free.',
     keys: ['animation'],

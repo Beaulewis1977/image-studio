@@ -9,11 +9,16 @@
 import { readFile } from 'node:fs/promises'
 import { protocol } from 'electron'
 import { ASSET_SCHEME } from '../core/net-guard'
+import { byteRange } from '../core/byte-range'
 
 /** Before the app is ready: the scheme is standard and secure (so <img> can load it). */
 export function registerAssetScheme(): void {
   protocol.registerSchemesAsPrivileged([
-    { scheme: ASSET_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }
+    // stream: videos (MP4 / WebM conversions) play from it (Chromium needs it, and byte ranges).
+    {
+      scheme: ASSET_SCHEME,
+      privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+    }
   ])
 }
 
@@ -50,6 +55,29 @@ export function handleAssetProtocol(
     if (!f) return new Response('Not found', { status: 404 })
     try {
       const bytes = await readFile(f.path)
+      // Videos: one byte range when asked (the player seeks with them).
+      if (f.mime.startsWith('video/')) {
+        const range = byteRange(req.headers.get('range') ?? '', bytes.length)
+        if (range === 'bad')
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${bytes.length}` }
+          })
+        return new Response(range ? bytes.subarray(range.start, range.end + 1) : bytes, {
+          status: range ? 206 : 200,
+          headers: {
+            'Content-Type': f.mime,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(range ? range.end - range.start + 1 : bytes.length),
+            ...(range
+              ? { 'Content-Range': `bytes ${range.start}-${range.end}/${bytes.length}` }
+              : {}),
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'private, max-age=3600'
+          }
+        })
+      }
       return new Response(bytes, {
         status: 200,
         headers: {

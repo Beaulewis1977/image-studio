@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { formatRelative, formatUsd } from '@shared/format'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
-import type { Draft } from '@shared/chat'
+import { optionsPatch, type Draft } from '@shared/chat'
 import type { ReactNode } from 'react'
 import { api, errorMessage } from '@/lib/api'
 import { openSession, reloadLists, useApp } from '@/lib/store'
@@ -257,6 +257,11 @@ function Start() {
   const send = async (draft: Draft): Promise<void> => {
     const s = await api.createSession(null)
     try {
+      // What you picked on Home stays the new chat's own choice (its next
+      // messages use it too: before, they went back to the defaults).
+      const base = await api.sendDefaults(null)
+      const patch = optionsPatch(base, draft)
+      if (Object.keys(patch).length) await api.setSessionOptions(s.id, patch)
       await api.send(s.id, draft)
     } finally {
       await reloadLists()

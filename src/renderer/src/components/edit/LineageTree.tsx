@@ -11,6 +11,7 @@ import type { Asset } from '@shared/entities'
 import { LINEAGE_LABEL, type LineageNode, type LineageTree as Tree } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
+import { imageUrl } from '@/lib/image-url'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent, DialogHeader } from '../ui/dialog'
 
@@ -123,7 +124,12 @@ export function LineageTree({
                 onPath.has(n.assetId) ? 'border-primary' : 'border-border'
               )}
             >
-              <img src={assetUrl(n.assetId)} alt="" className="size-full object-cover" />
+              {/* The thumbnail: a still for every version (a video's poster frame). */}
+              <img
+                src={imageUrl(n.assetId, 'thumb-256')}
+                alt=""
+                className="size-full object-cover"
+              />
             </span>
             <span className="min-w-0">
               <span className="flex items-center gap-1 text-[12.5px] font-medium">

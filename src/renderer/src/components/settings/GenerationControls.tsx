@@ -401,7 +401,19 @@ export function ExtraControl({
           className="w-32 accent-[var(--primary)]"
           aria-label={spec.label}
         />
-        <span className="w-9 text-right tabular-nums">{String(v)}</span>
+        <input
+          type="number"
+          min={spec.min}
+          max={spec.max}
+          step={spec.step ?? 1}
+          value={Number(v)}
+          onChange={(e) => {
+            const n = Number(e.target.value)
+            if (Number.isFinite(n)) onChange(Math.min(spec.max, Math.max(spec.min, n)))
+          }}
+          aria-label={`${spec.label}, number`}
+          className="w-16 rounded-md border border-border bg-background px-1.5 py-0.5 text-right tabular-nums text-foreground"
+        />
       </label>
     )
   return (

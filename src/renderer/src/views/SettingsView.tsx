@@ -935,8 +935,8 @@ export function SettingsView() {
             <SettingItem id="video.convert">
               <Row
                 stack
-                label="Conversion defaults"
-                hint="What Convert… and Make animation… start with. They run on this PC with ffmpeg and are free."
+                label="Conversion defaults (Convert… only)"
+                hint="What Convert… and Make animation… start with: converting images you already have, on this PC with ffmpeg, free. This isn’t the format new images are made in (that’s the composer’s Options, or Generation defaults)."
               >
                 <div className="space-y-1" data-convert-defaults>
                   <ConvertControls
@@ -994,6 +994,30 @@ export function SettingsView() {
                         </div>
                       ))}
                     <GifNote values={{ ...gen, format: 'gif' }} caps={imageCaps} />
+                    <div
+                      className="flex items-center justify-between gap-3 rounded-md bg-secondary px-2.5 py-1.5 text-2xs"
+                      data-gif-default-format
+                    >
+                      {gen.format === 'gif' ? (
+                        <span>New images are made as GIFs by default.</span>
+                      ) : (
+                        <>
+                          <span>
+                            New images are made as {optionLabel(gen.format)} by default: these apply
+                            only when Format is GIF (in the composer’s Options, or here).
+                          </span>
+                          {imageCaps.formats.includes('gif') && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => updateGen({ format: 'gif' })}
+                            >
+                              Make GIF the default
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
                     {imageCaps.refusedFormats?.gif && (
                       <p className="text-2xs text-warning" data-gif-refused>
                         {imageCaps.refusedFormats.gif}.

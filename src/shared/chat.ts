@@ -366,3 +366,32 @@ export function mergeOverrides(
   }
   return out
 }
+
+/** The send options that differ from the defaults (what a new chat keeps as its own). */
+export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatch {
+  const out: SendOptionsPatch = {}
+  for (const k of [
+    'mode',
+    'chatModel',
+    'imageModel',
+    'videoModel',
+    'reasoningEffort',
+    'stream'
+  ] as const)
+    if (JSON.stringify(d[k]) !== JSON.stringify(base[k])) (out as Record<string, unknown>)[k] = d[k]
+  const image: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(d.image))
+    if (
+      k !== 'extras' &&
+      JSON.stringify(v) !== JSON.stringify((base.image as unknown as Record<string, unknown>)[k])
+    )
+      image[k] = v
+  const extras = Object.fromEntries(
+    Object.entries(d.image.extras ?? {}).filter(
+      ([k, v]) => JSON.stringify(v) !== JSON.stringify(base.image.extras?.[k])
+    )
+  )
+  if (Object.keys(extras).length) image.extras = extras
+  if (Object.keys(image).length) out.image = image as SendOptionsPatch['image']
+  return out
+}
