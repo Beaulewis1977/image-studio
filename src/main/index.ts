@@ -686,6 +686,8 @@ async function main(): Promise<void> {
     if (quitting) return
     e.preventDefault()
     quitting = true
+    // Nothing new is sent from this moment (before the phone or anything else closes).
+    chat.beginClose()
     // At most QUIT_LIMIT_MS (quit.ts); file writes under way finish first.
     void quitApp({
       hide: () => {

@@ -3,7 +3,7 @@
 // (Phase 4), so the Trash and the gallery's rename, Locate… and import share
 // one implementation.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, lstat, open, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
@@ -135,6 +135,42 @@ async function copyMoveNow(
   }
   await mark?.({ state: 'copied', ...id })
   await unlink(from)
+}
+
+/**
+ * Write a new file, never over one, and never seen half-written: the bytes go
+ * to a hidden-in-plain-sight `<name>.<random>.part` next to it first (every
+ * byte, synced), then the file appears under its name in one step (a hard
+ * link, which refuses an existing name), and the part file goes. Cut short
+ * at any moment (a forced quit), the name is either missing or complete; at
+ * worst a `.part` file is left. Where links aren't possible (FAT/exFAT, some
+ * network shares) it's written straight under its name, exclusively.
+ * An existing name rejects with EEXIST (nothing touched).
+ */
+export function writeNewFile(path: string, data: Uint8Array): Promise<void> {
+  return guardWrite(async () => {
+    const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    const write = async (to: string): Promise<void> => {
+      const fh = await open(to, 'wx')
+      try {
+        await writeFully(fh, buf, buf.length, 0)
+        await fh.sync()
+      } finally {
+        await fh.close()
+      }
+    }
+    const part = `${path}.${randomBytes(4).toString('hex')}.part`
+    await write(part)
+    try {
+      await link(part, path)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? ''
+      if (code === 'EEXIST' || !NO_LINKS.has(code)) throw err
+      await write(path)
+    } finally {
+      await unlink(part).catch(() => undefined)
+    }
+  })
 }
 
 /**

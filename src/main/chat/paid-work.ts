@@ -71,9 +71,16 @@ export class PaidWork {
     /** A chat round that was stopped: how far it got (else what the journal has, from a quit). */
     progress?: RoundProgress,
     /** An image may have started in it (written down even when the time it stopped can't be told). */
-    imageStarted?: boolean
+    imageStarted?: boolean,
+    /**
+     * You stopped it and no cancel was confirmed: it may still be running (and
+     * be charged) whatever was held, so it's "may have been charged" and every
+     * start cancels it again and reads it back.
+     */
+    cancelPending?: boolean
   ): Promise<void> {
-    const maybe = hold > 0 && !(err instanceof ProviderError && err.charged === 'no')
+    const maybe =
+      (hold > 0 || !!cancelPending) && !(err instanceof ProviderError && err.charged === 'no')
     if (!maybe) return this.d.jobs.end(job.id, state)
     // A round that ended early holds only what it can have cost; anything else, its whole hold.
     const p = progress ?? job.progress
@@ -83,7 +90,8 @@ export class PaidWork {
       maybeCharged: true,
       hold: held,
       ...(p ? { progress: p } : {}),
-      ...(imageStarted || p?.image ? { imageStarted: true } : {})
+      ...(imageStarted || p?.image ? { imageStarted: true } : {}),
+      ...(cancelPending ? { cancelPending: true } : {})
     })
   }
 

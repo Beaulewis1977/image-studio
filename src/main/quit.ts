@@ -1,16 +1,28 @@
 // Quitting the app: the window hides at once, the services close (the phone,
 // chat, the stores' last saves), and the app exits. It never hangs: after
 // QUIT_LIMIT_MS the rest is skipped. Either way, no new file writes start once
-// it's leaving, and those under way finish first (write-guard.ts): a settings
-// or library write is finished or skipped, never half-written.
+// it's leaving, and those under way get WRITE_WAIT_MS to finish
+// (write-guard.ts).
+//
+// Writes during the steps are the shutdown's own saves (the window is hidden,
+// the phone is stopped first and chat sends nothing new), so they're allowed.
+// The guarded writes are also safe to cut at almost any moment: JSON stores
+// and settings are written to a temp file and renamed; new files (sidecars,
+// exports) appear under their name only when complete (writeNewFile); journal
+// rows are appended (a torn last row is skipped when read); a library move is
+// a hard link. The exception is a drive without hard links (FAT/exFAT, some
+// network shares): there a new file or a move is copied straight under its
+// name, so one cut mid-copy (only if the disk stalls past WRITE_WAIT_MS) can
+// leave a partial copy. The original is always kept, and moves the Trash and
+// the gallery journal are put right at the next start.
 
 /** The whole quit, at most (then the app exits anyway). */
 export const QUIT_LIMIT_MS = 10_000
 /**
- * How long a file write already under way may still take before the app exits
+ * How long file writes already under way may still take before the app exits
  * (only a disk that has stopped answering takes this long).
  */
-export const WRITE_WAIT_MS = 30_000
+export const WRITE_WAIT_MS = 5_000
 
 export interface QuitSteps {
   /** Hide the windows (quitting can take a few seconds). */

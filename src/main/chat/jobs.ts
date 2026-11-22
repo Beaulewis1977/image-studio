@@ -107,6 +107,13 @@ export interface JobRecord {
    * next start cancels it again while its provider says it's still running.
    */
   stopRequested?: number
+  /**
+   * You stopped it and no cancel has been confirmed yet (it may still be
+   * running there): every start cancels it again and reads it back until its
+   * provider says it has ended. Kept in the journal until then (never dropped
+   * as old).
+   */
+  cancelPending?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -124,6 +131,8 @@ export class JobJournal {
   private idOnDisk = new Set<string>()
   private idWaiters = new Map<string, Set<(onDisk: boolean) => void>>()
   private stopWrites = new Map<string, Promise<boolean>>()
+  /** Jobs whose stop mark is on disk (its write finished), not just in memory. */
+  private stopOnDisk = new Set<string>()
 
   constructor(
     readonly path: string,
@@ -148,13 +157,18 @@ export class JobJournal {
         changed.push(u)
       }
     // Rewrite compactly without old finished jobs.
+    // (A stopped job whose cancel isn't confirmed stays, however old.)
     const keep = [...this.jobs.values()].filter(
       (j) =>
         !['done', 'failed', 'cancelled'].includes(j.state) ||
+        j.cancelPending ||
         this.now() - j.updatedAt < KEEP_FINISHED_MS
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
-    for (const j of this.jobs.values()) if (j.handle) this.idOnDisk.add(j.id)
+    for (const j of this.jobs.values()) {
+      if (j.handle) this.idOnDisk.add(j.id)
+      if (j.stopRequested) this.stopOnDisk.add(j.id)
+    }
     if (changed.length || keep.length !== rows.length)
       await this.serial(() =>
         writeNdjson(
@@ -236,6 +250,30 @@ export class JobJournal {
   }
 
   /**
+   * Its provider id arrived but writing it failed: written again (synced).
+   * True once it's on disk.
+   */
+  async persistHandle(id: string): Promise<boolean> {
+    if (this.idOnDisk.has(id)) return true
+    const j = this.jobs.get(id)
+    if (!j?.handle) return false
+    try {
+      await this.write(j, true)
+    } catch {
+      return false
+    }
+    if (this.jobs.get(id)?.handle?.id !== j.handle.id) return false
+    this.idOnDisk.add(id)
+    this.wakeIdWaiters(id, true)
+    return true
+  }
+
+  /** Its stop mark is on disk (written, not just set in memory). */
+  stopMarkOnDisk(id: string): boolean {
+    return this.stopOnDisk.has(id)
+  }
+
+  /**
    * Wait until its provider id is on disk: true then; false when it ends
    * without one, or after `ms`.
    */
@@ -273,13 +311,16 @@ export class JobJournal {
     if (!j) return Promise.resolve(false)
     const pending = this.stopWrites.get(id)
     if (pending) return pending
-    if (j.stopRequested) return Promise.resolve(true)
-    const at = this.now()
+    if (this.stopOnDisk.has(id)) return Promise.resolve(true)
+    const at = j.stopRequested ?? this.now()
     // In memory first, so every row written after this one keeps it.
     const u: JobRecord = { ...j, stopRequested: at, updatedAt: at }
     this.jobs.set(id, u)
     const p = this.write(u, true).then(
-      () => true,
+      () => {
+        this.stopOnDisk.add(id)
+        return true
+      },
       (err: unknown) => {
         log.warn(`Couldn’t write down a stop: ${(err as Error).message}`)
         const now = this.jobs.get(id)
@@ -344,6 +385,20 @@ export class JobJournal {
       }, CURSOR_SAVE_MS)
   }
 
+  /** Whether a stopped job's cancel is still to be confirmed (synced). */
+  async setCancelPending(id: string, pending: boolean): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j || !!j.cancelPending === pending) return
+    const { cancelPending: _was, ...rest } = j
+    const u: JobRecord = {
+      ...rest,
+      ...(pending ? { cancelPending: true } : {}),
+      updatedAt: this.now()
+    }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
   /** It ended (synced). */
   async end(
     id: string,
@@ -353,6 +408,7 @@ export class JobJournal {
       hold?: number
       progress?: RoundProgress
       imageStarted?: boolean
+      cancelPending?: boolean
     } = {}
   ): Promise<void> {
     const j = this.jobs.get(id)
@@ -365,6 +421,7 @@ export class JobJournal {
       ...(o.hold !== undefined ? { hold: o.hold } : {}),
       ...(o.progress ? { progress: o.progress } : {}),
       ...(o.imageStarted ? { imageStarted: true } : {}),
+      ...(o.cancelPending ? { cancelPending: true } : {}),
       updatedAt: this.now()
     }
     this.jobs.set(id, u)

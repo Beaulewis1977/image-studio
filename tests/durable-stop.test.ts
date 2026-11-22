@@ -195,8 +195,10 @@ describe('M2 and Stop before the id: a reply you stop is never picked up again',
     })
     expect(roundOf(h, asstId)!.state).toBe('running')
     await h.chat.recover()
+    // Counted, then its hold let go (in that order).
     await vi.waitFor(() => {
       expect(roundOf(h!, asstId)!.settle?.cost.usd).toBeGreaterThan(0)
+      expect(h!.spend.today().reserved).toBe(0)
     })
     const a = (await h.messages(sid)).find((m) => m.id === asstId)!
     expect(a.status).toBe('stopped')
@@ -234,6 +236,120 @@ describe('M2 and Stop before the id: a reply you stop is never picked up again',
   })
 })
 
+describe('stop marks and ids on disk, not just in memory', () => {
+  it('a Stop whose mark failed to write: quitting writes it again before the app closes', async () => {
+    h = await chatHarness('ds-mark-quit', CAP, {
+      timing: { ...FAST, cancelRetryMs: [0, 400, 400] }
+    })
+    h.key.value = 'sk-fake-cancel_down-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    await waitText(h, sid, asstId)
+    const job = roundOf(h, asstId)!
+    // Its first two writes fail (Stop tries twice).
+    const mark = h.jobs.markStop.bind(h.jobs)
+    let fails = 2
+    h.jobs.markStop = (id) => (fails-- > 0 ? Promise.resolve(false) : mark(id))
+    const stopping = h.chat.stop(sid)
+    await vi.waitFor(() => expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1))
+    expect(h.jobs.stopMarkOnDisk(job.id)).toBe(false)
+    // Quit while it's still stopping (its cancel is being retried).
+    const jobsPath = h.jobs.path
+    await h.restart({ kill: true })
+    await stopping
+    const onDisk = await readFile(jobsPath, 'utf8')
+    expect(onDisk).toContain('"stopRequested"')
+    expect(h.jobs.get(job.id)?.stopRequested).toBeGreaterThan(0)
+    await h.chat.recover()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(
+      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
+    ).toHaveLength(0)
+  })
+
+  it('a stop mark whose write is still under way doesn’t count as on disk', async () => {
+    dir = await makeTemp('ds-mark-pending')
+    const j = new JobJournal(join(dir, 'jobs.ndjson'), () => [dir!])
+    await j.load()
+    const rec = await j.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    const p = j.markStop(rec.id)
+    expect(j.get(rec.id)?.stopRequested).toBeGreaterThan(0)
+    expect(j.stopMarkOnDisk(rec.id)).toBe(false)
+    // Asked again while it's being written: the same write, not "already done".
+    expect(j.markStop(rec.id)).toBe(p)
+    expect(await p).toBe(true)
+    expect(j.stopMarkOnDisk(rec.id)).toBe(true)
+  })
+
+  it('an id whose write failed is written again when the app quits', async () => {
+    dir = await makeTemp('ds-id-again')
+    const roots = { v: [dir] as string[] }
+    const path = join(dir, 'jobs.ndjson')
+    const j = new JobJournal(path, () => roots.v)
+    await j.load()
+    const rec = await j.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    roots.v = []
+    await expect(
+      j.attach(rec.id, { provider: 'openai', op: 'chat', id: 'resp_9' })
+    ).rejects.toThrow()
+    roots.v = [dir]
+    expect(await j.persistHandle(rec.id)).toBe(true)
+    const again = new JobJournal(path, () => roots.v)
+    await again.load()
+    expect(again.get(rec.id)?.handle?.id).toBe('resp_9')
+  })
+
+  it('a settled request you stopped isn’t picked up again to fetch results it couldn’t save', async () => {
+    h = await chatHarness('ds-settled-stop', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-slow_usage-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    await waitText(h, sid, asstId)
+    const jobsPath = h.jobs.path
+    const msgPath = messagesPath(h.dataDir, sid)
+    await h.chat.stop(sid)
+    const atStop = { jobs: await readFile(jobsPath, 'utf8'), msgs: await readFile(msgPath, 'utf8') }
+    await h.idle(sid)
+    const job = roundOf(h, asstId)!
+    // As if it had completed (settled, with results that couldn't be saved) after the mark.
+    const rows = atStop.jobs
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { t: string; j: JobRecord })
+    const last = [...rows].reverse().find((r) => r.j.id === job.id)!.j
+    const settled = {
+      ...last,
+      settle: { cost: { lines: [], usd: 0.01, unknown: false }, final: false, at: last.createdAt },
+      unsaved: true
+    }
+    await h.restart({
+      kill: true,
+      before: async () => {
+        await writeFile(jobsPath, atStop.jobs + JSON.stringify({ t: 'job', j: settled }) + '\n')
+        await writeFile(msgPath, atStop.msgs)
+      }
+    })
+    await h.chat.recover()
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    expect(
+      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
+    ).toHaveLength(0)
+    const a = (await h.messages(sid)).find((m) => m.id === asstId)!
+    expect(a.status).toBe('stopped')
+    expect(a.costJobs).toContain(job.id)
+  })
+})
+
 describe('M3: a Stop whose cancel fails', () => {
   it('is tried again; if it never gets through, a notice, its whole hold, and the next start cancels it and counts its cost', async () => {
     h = await chatHarness('ds-cancel-down', CAP, { timing: FAST })
@@ -250,6 +366,7 @@ describe('M3: a Stop whose cancel fails', () => {
     const job = roundOf(h, asstId)!
     expect(job.maybeCharged).toBe(true)
     expect(job.stopRequested).toBeGreaterThan(0)
+    expect(job.cancelPending).toBe(true)
     const full =
       job.holdParts!.fixed + job.holdParts!.perToken * job.holdParts!.tokens + job.holdParts!.image
     expect(job.hold).toBeCloseTo(full, 9)
@@ -270,6 +387,60 @@ describe('M3: a Stop whose cancel fails', () => {
     })
     expect(calls(h, CANCELS)).toBe(4)
     expect(calls(h, POSTS)).toBe(posts)
+    // Confirmed ended: no more tries at later starts.
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined())
+    await h.restart()
+    await h.chat.recover()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(calls(h, CANCELS)).toBe(4)
+  })
+
+  it('a stopped job whose cancel isn’t confirmed is "may have been charged" even with nothing held, and is never dropped as old', async () => {
+    dir = await makeTemp('ds-pending-keep')
+    const t = { now: Date.now() }
+    const path = join(dir, 'jobs.ndjson')
+    const j = new JobJournal(
+      path,
+      () => [dir!],
+      () => t.now
+    )
+    await j.load()
+    const rec = await j.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    await j.attach(rec.id, { provider: 'openai', op: 'chat', id: 'resp_1' })
+    const other = await j.begin({
+      sessionId: 's',
+      messageId: 'm2',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    await j.end(other.id, 'cancelled')
+    // Nothing held (an unknown price, say), cancel not confirmed.
+    const { PaidWork } = await import('../src/main/chat/paid-work')
+    const { SpendLedger } = await import('../src/main/chat/spend')
+    const spend = new SpendLedger(SpendLedger.pathIn(dir), () => [dir!])
+    const paid = new PaidWork(
+      { settings: () => ({}) as never, spend, jobs: j, db: {} as never },
+      { patch: () => undefined, saveSession: () => undefined, now: () => t.now }
+    )
+    await paid.endPaid(j.get(rec.id)!, 'cancelled', 0, undefined, undefined, false, true)
+    expect(j.get(rec.id)).toMatchObject({ maybeCharged: true, cancelPending: true })
+    // Eight days later: the other finished job goes, this one stays.
+    t.now += 8 * 86_400_000
+    const later = new JobJournal(
+      path,
+      () => [dir!],
+      () => t.now
+    )
+    await later.load()
+    expect(later.get(other.id)).toBeUndefined()
+    expect(later.get(rec.id)).toMatchObject({ cancelPending: true, handle: { id: 'resp_1' } })
   })
 })
 
@@ -286,6 +457,16 @@ describe('M4: nothing is sent while the app is quitting', () => {
       return r
     }
   }
+
+  it('from the moment quitting starts (before the phone or anything else closes), nothing new is sent', async () => {
+    h = await chatHarness('ds-begin-close', CAP)
+    h.chat.beginClose()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('hello there'))
+    await new Promise((r) => setTimeout(r, 200))
+    expect(calls(h, POSTS)).toBe(0)
+    expect(h.jobs.all()).toHaveLength(0)
+  })
 
   it('a chat round written down as the app starts quitting isn’t sent', async () => {
     h = await chatHarness('ds-quit-chat', CAP)
@@ -383,6 +564,33 @@ describe('M5: quitting has a time limit and never cuts a file write in half', ()
     // The write under way finished whole; the one after it was skipped.
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ theme: 'dark', n: 2 })
     expect((await readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('journal rows are guarded too: one under way is waited for, one after the cutoff is refused', async () => {
+    dir = await makeTemp('ds-append-guard')
+    const { appendNdjson } = await import('../src/main/core/ndjson')
+    const path = join(dir, 'rows.ndjson')
+    const a = appendNdjson(path, [{ n: 1 }], [dir], true)
+    expect(writesInFlight()).toBe(1)
+    const closed = closeWrites(5_000)
+    await a
+    expect(await closed).toBe(true)
+    await expect(appendNdjson(path, [{ n: 2 }], [dir], true)).rejects.toBeInstanceOf(
+      WritesClosedError
+    )
+    expect(await readFile(path, 'utf8')).toBe('{"n":1}\n')
+  })
+
+  it('a new file (sidecar, export) appears under its name only when complete, and never over one', async () => {
+    dir = await makeTemp('ds-new-file')
+    const { writeNewFile } = await import('../src/main/core/file-moves')
+    const path = join(dir, 'export.png')
+    await writeNewFile(path, Buffer.from('whole file'))
+    expect(await readFile(path, 'utf8')).toBe('whole file')
+    await expect(writeNewFile(path, Buffer.from('other'))).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(await readFile(path, 'utf8')).toBe('whole file')
+    // No part file left behind.
+    expect(await readdir(dir)).toEqual(['export.png'])
   })
 
   it('a write that never finishes (a disk that stopped answering) can’t hold the exit forever', async () => {

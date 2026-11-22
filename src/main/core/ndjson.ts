@@ -8,6 +8,7 @@ import { mkdir, open, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { writeFileAtomic } from './json-store'
 import { assertRealInside } from './safe-paths'
+import { guardWrite } from './write-guard'
 
 export async function readNdjson<T>(
   path: string
@@ -47,13 +48,24 @@ export async function writeNdjson(
  * first new row, so it's ended first: only the torn line is lost. `sync`:
  * the rows are on disk (fsync) before this resolves.
  */
-export async function appendNdjson(
+export function appendNdjson(
   path: string,
   rows: unknown[],
   roots: readonly string[],
   sync = false
 ): Promise<number> {
-  if (!rows.length) return 0
+  if (!rows.length) return Promise.resolve(0)
+  // Never cut short by a forced quit (a torn row is skipped when read, but the
+  // row would be lost): finished, or not started.
+  return guardWrite(() => appendNow(path, rows, roots, sync))
+}
+
+async function appendNow(
+  path: string,
+  rows: unknown[],
+  roots: readonly string[],
+  sync: boolean
+): Promise<number> {
   await assertRealInside(path, roots)
   await mkdir(dirname(path), { recursive: true })
   const fh = await open(path, 'a+')

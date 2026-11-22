@@ -6,14 +6,13 @@
 // with only the fields you chose. The preview is built by the same code as
 // the files, so what it shows is exactly what's written.
 
-import { open, readFile, readdir, mkdir } from 'node:fs/promises'
+import { readFile, readdir, mkdir } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import type { ExportItemPreview, ExportOptions, ExportPreview, ExportResult } from '@shared/gallery'
 export type { ExportOptions, ExportResult }
 import { uniqueName, safeSegment } from '@shared/naming'
-import { writeFully } from '../core/file-moves'
-import { guardWrite } from '../core/write-guard'
+import { writeNewFile } from '../core/file-moves'
 import { log } from '../core/logger'
 import { inspectImage } from '../edits/inspect'
 import { removeLocation } from '../edits/location'
@@ -126,17 +125,8 @@ export async function previewExport(
 
 /** Write a new file, never over one (exclusive create; every byte; synced). */
 function writeNew(path: string, data: Uint8Array): Promise<void> {
-  // Never cut short by a forced quit: written whole, or not started.
-  return guardWrite(async () => {
-    const fh = await open(path, 'wx')
-    try {
-      const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-      await writeFully(fh, buf, buf.length, 0)
-      await fh.sync()
-    } finally {
-      await fh.close()
-    }
-  })
+  // Never seen half-written, even if a forced quit cuts it short.
+  return writeNewFile(path, data)
 }
 
 /** Copy the images into `folder` (made if needed). Originals are only read. */
