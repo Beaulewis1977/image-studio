@@ -210,7 +210,7 @@ describe('Gallery', () => {
     try {
       await page.keyboard.press('Control+,')
       await page.getByRole('switch', { name: 'Show uploaded images in All' }).click()
-      await page.locator('[data-main-sidebar], [data-settings-sidebar]').first().waitFor()
+      await page.locator('[data-settings-sidebar]').waitFor()
       await page.keyboard.press('Alt+ArrowLeft')
       await page
         .locator('[data-main-sidebar]')
