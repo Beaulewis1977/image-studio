@@ -144,6 +144,24 @@ export interface ChatServiceDeps {
   maxToolRounds?: number
   /** For tests: what the phone may OK (default: Settings → Phone & remote's Confirm on PC). */
   phonePolicy?: () => PhonePolicy
+  /** For tests: shorter waits for stopping and quitting. */
+  timing?: Partial<StopTiming>
+}
+
+/** How long stopping and quitting wait (ms). */
+export interface StopTiming {
+  /** A Stop waits this long for a background reply's provider id, so it can be cancelled by it. */
+  stopIdWaitMs: number
+  /** Quitting waits this long for replies' ids to be written and Stops to finish. */
+  closeWaitMs: number
+  /** A cancel that fails is tried again after these waits. */
+  cancelRetryMs: readonly number[]
+}
+
+export const STOP_TIMING: StopTiming = {
+  stopIdWaitMs: 5_000,
+  closeWaitMs: 5_000,
+  cancelRetryMs: [0, 1_000, 3_000]
 }
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
@@ -162,6 +180,7 @@ export class ChatService {
     for (const l of this.sessionListeners) l()
   }, 100)
   private readonly now: () => number
+  private readonly timing: StopTiming
   private readonly loader: ImageLoader
   /** Where money is held, charged and released (paid-work.ts). */
   private readonly paid: PaidWork
@@ -171,6 +190,7 @@ export class ChatService {
   private readonly runner: ToolRunner
 
   constructor(private readonly d: ChatServiceDeps) {
+    this.timing = { ...STOP_TIMING, ...d.timing }
     // A job's hold goes when it's settled or ends (its cost is known, or it's over).
     d.jobs.onClose((id) => d.spend.release(holdKey(id)))
     this.now = d.now ?? Date.now
@@ -211,6 +231,7 @@ export class ChatService {
       settings: () => d.settings(),
       from: (origin) => this.from(origin),
       capOn: () => this.capOn(),
+      closing: () => this.closing,
       addItem: (sid, rt, id, item) => this.addItem(sid, rt, id, item),
       patchItem: (sid, rt, id, key, fn, sync) => this.patchItem(sid, rt, id, key, fn, sync),
       setActivity: (sid, a) => this.setActivity(sid, a),
@@ -599,10 +620,7 @@ export class ChatService {
   async stopAll(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
     if (!rt) return
-    if (rt.live) {
-      rt.live.stopping = 'stop'
-      rt.live.abort.abort()
-    }
+    if (rt.live) await this.halt(sid, rt, rt.live, 'stop')
     for (const w of rt.waiters.values()) w(false)
     rt.waiters.clear()
     await rt.log.close()
@@ -661,7 +679,7 @@ export class ChatService {
     if (m.role !== 'assistant') return false
     return this.d.jobs
       .forMessage(m.id)
-      .some((j) => j.state === 'running' && !!j.handle && this.canResume(j))
+      .some((j) => j.state === 'running' && !!j.handle && !j.stopRequested && this.canResume(j))
   }
 
   /** Its provider can pick this request up again by its id. */
@@ -1248,11 +1266,32 @@ export class ChatService {
   async stop(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
     if (!rt?.live) return
-    rt.live.stopping = 'stop'
     // The queue waits after a Stop (you may not want the next one either).
     rt.paused = rt.log.list().some((m) => m.status === 'queued')
-    rt.live.abort.abort()
+    await this.halt(sid, rt, rt.live, 'stop')
+  }
+
+  /**
+   * Stop a reply: shown as "Stopping…" at once. One in the provider's
+   * background is written down as stopped first (so it's never picked up
+   * again after a restart); one whose provider id hasn't arrived yet waits for
+   * it (up to this.timing.stopIdWaitMs), so it can be cancelled by it. Then it stops.
+   */
+  private async halt(sid: string, rt: Runtime, live: Live, why: 'stop' | 'now'): Promise<void> {
+    const first = !live.stopping
+    live.stopping = why
     for (const w of rt.waiters.values()) w(false)
+    if (!first) return
+    this.patch(sid, rt, live.assistantId, (m) =>
+      m.status === 'sending' || m.status === 'streaming' ? { ...m, stopping: true } : m
+    )
+    const r = live.round
+    if (r?.background) {
+      await this.d.jobs.markStop(r.jobId)
+      if (!this.d.jobs.handleOnDisk(r.jobId))
+        await this.d.jobs.whenHandleOnDisk(r.jobId, this.timing.stopIdWaitMs)
+    }
+    live.abort.abort()
   }
 
   /** Stop the reply under way and send this queued message next. */
@@ -1277,11 +1316,8 @@ export class ChatService {
     })
     this.touch(sid, id)
     rt.paused = false
-    if (rt.live) {
-      rt.live.stopping = 'now'
-      rt.live.abort.abort()
-      for (const w of rt.waiters.values()) w(false)
-    } else void this.pump(sid)
+    if (rt.live) await this.halt(sid, rt, rt.live, 'now')
+    else void this.pump(sid)
   }
 
   /**
@@ -1421,6 +1457,8 @@ export class ChatService {
       .filter(
         (j) =>
           j.handle &&
+          // One you stopped is never picked up again (Retry sends a new request).
+          !j.stopRequested &&
           (!a.costJobs?.includes(j.id) || j.unsaved) &&
           (j.state === 'running' || j.state === 'unknown' || j.state === 'failed')
       )
@@ -1513,7 +1551,9 @@ export class ChatService {
     this.touch(sid, user.id, asst.id)
     this.setActivity(sid, 'busy')
     await rt.log.flush().catch(() => undefined)
-    void this.runTurn(sid, rt, user, asst.id, live)
+    live.done = this.runTurn(sid, rt, user, asst.id, live).catch((err: unknown) =>
+      log.warn(`Reply ended with an error: ${(err as Error)?.message ?? String(err)}`)
+    )
   }
 
   /** A "Send now" message is waiting to go in at the next step. */
@@ -1716,7 +1756,8 @@ export class ChatService {
         cost: m.cost ?? result!.cost,
         charged: undefined,
         jobId: undefined,
-        error: undefined
+        error: undefined,
+        stopping: undefined
       }))
       this.setActivity(sid, 'finished')
     } catch (err) {
@@ -1734,7 +1775,7 @@ export class ChatService {
       const info = pe?.info ?? toErrorInfo(err, 'The reply failed')
       if (stopped) {
         // Stop it at the provider too, where it can be (a background reply).
-        if (live.handle && !live.cancelled && live.provider?.chat?.cancel)
+        if (live.handle && !live.cancelled && !live.cancelTried && live.provider?.chat?.cancel)
           await live.provider.chat.cancel(live.handle).catch(() => undefined)
       } else log.warn(`Reply failed (${info.kind}): ${info.title}`)
       // The chat model refused the reasoning effort: this chat's choice moves to
@@ -1749,6 +1790,7 @@ export class ChatService {
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
         status: stopped ? 'stopped' : 'failed',
+        stopping: undefined,
         ...(stopped ? {} : { error: info }),
         // "Not charged" only when nothing in this reply was: earlier requests were paid.
         charged: pe?.charged === 'no' && !m.costJobs?.length ? 'no' : 'maybe',
@@ -2155,6 +2197,9 @@ export class ChatService {
         }
         if (capped) break
       }
+      // The app started quitting while a new request was written down:
+      // nothing is sent (a reply picked up again is never closed here).
+      if (!(round === 0 && resume)) await this.quitIfClosing(live, job.id, asstId)
       live.current = { jobId: job.id, hold: job.hold ?? roundHold }
       this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
       const ctx = this.chatContext(sid, rt, asstId, live, job.id, {
@@ -2211,6 +2256,16 @@ export class ChatService {
           )
         // What OpenAI says it really cost, when it says: that counts, and the rest goes.
         if (ended.usage) await this.chargeLate(this.d.jobs.get(job.id) ?? job, ended.usage, rt)
+        // Its cancel never got through: it may finish there (and be charged).
+        // It's written down as stopped, so the next start cancels it again.
+        if (ended.unconfirmed) {
+          if (!this.d.jobs.get(job.id)?.stopRequested)
+            await this.d.jobs.markStop(job.id).catch(() => false)
+          this.patch(sid, rt, asstId, (m) => ({
+            ...m,
+            notices: [...(m.notices ?? []).filter((n) => n !== CANCEL_FAILED), CANCEL_FAILED]
+          }))
+        }
         throw err
       } finally {
         live.round = undefined
@@ -2598,6 +2653,8 @@ export class ChatService {
       await this.d.jobs.end(job.id, 'cancelled')
       this.d.spend.release(asstId)
     }
+    // The app started quitting while it was written down: nothing is sent.
+    await this.quitIfClosing(live, job.id, asstId)
     live.current = { jobId: job.id, hold: directCost.usd }
     this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
     for (let i = 0; i < opts.count; i++)
@@ -2736,6 +2793,11 @@ export class ChatService {
         await this.d.jobs.end(job.id, 'done')
         continue
       }
+      // You stopped it before the app closed: never picked up again.
+      if (job.stopRequested) {
+        await this.closeStopped(job)
+        continue
+      }
       // A tool call that isn't a provider request can't be picked up again (a
       // plug-in may have reported an id for it, but nothing can check it):
       // closed, never run again.
@@ -2755,6 +2817,33 @@ export class ChatService {
             log.warn(`Couldn’t resume job ${job.id}: ${(err as Error).message}`)
           )
       })()
+  }
+
+  /**
+   * A job you stopped that was still open when the app closed (its cancel or
+   * read-back hadn't finished): closed as "may have been charged" with its
+   * whole hold, its reply shown as stopped, and then (with an id) cancelled
+   * again if it's still running and its real cost read back.
+   */
+  private async closeStopped(job: JobRecord): Promise<void> {
+    await this.paid.endPaid(
+      job,
+      'cancelled',
+      job.hold ?? 0,
+      undefined,
+      undefined,
+      // The provider's own image tool may have made one (it can't be told).
+      job.chatMode === 'native'
+    )
+    const rt = await this.open(job.sessionId)
+    this.patch(job.sessionId, rt, job.messageId, (m) =>
+      m.status === 'sending' || m.status === 'streaming' || m.status === 'interrupted'
+        ? { ...m, status: 'stopped', charged: 'maybe', stopping: undefined, jobId: undefined }
+        : m
+    )
+    await rt.log.flush().catch(() => undefined)
+    const closed = this.d.jobs.get(job.id)
+    if (closed?.maybeCharged && closed.handle) void this.askLate(closed)
   }
 
   private async resumeJob(job: JobRecord): Promise<void> {
@@ -2792,7 +2881,8 @@ export class ChatService {
       }
       rt.live = live
       this.setActivity(sid, 'busy')
-      await this.runTurn(sid, rt, user, a.id, live, job)
+      live.done = this.runTurn(sid, rt, user, a.id, live, job)
+      await live.done
       return
     }
     // An image or video job (Direct mode or an app tool): check it and download its result.
@@ -2952,6 +3042,19 @@ export class ChatService {
   private closing = false
 
   /**
+   * Right after a paid request is written down, before it's sent: if the app
+   * started quitting meanwhile, it's closed as cancelled (nothing was sent),
+   * what was held for it goes, and the reply ends as a quit.
+   */
+  private async quitIfClosing(live: Live, jobId: string, holdKey: string): Promise<void> {
+    if (!this.closing) return
+    await this.d.jobs.end(jobId, 'cancelled').catch(() => undefined)
+    this.d.spend.release(holdKey)
+    live.quitting = true
+    throw new Error('The app is quitting: nothing was sent.')
+  }
+
+  /**
    * On quit: replies under way stay as they are on disk (resumed or marked
    * interrupted at the next start). A chat round streaming outside the
    * provider's background stops with the app (its connection closes): it's
@@ -2960,17 +3063,42 @@ export class ChatService {
    */
   async close(): Promise<void> {
     this.closing = true
-    const quits: Promise<void>[] = []
+    const quits: Promise<unknown>[] = []
+    const waits: Promise<unknown>[] = []
     for (const rt of this.rts.values()) {
       const live = rt.live
-      const r = live?.round
-      if (!live || !r || r.background) continue
+      if (!live) continue
+      const r = live.round
+      if (live.stopping) {
+        // A Stop under way finishes (its cancel and read-back) within the time
+        // left; its stop mark is written again if that failed before.
+        if (r?.background && !this.d.jobs.get(r.jobId)?.stopRequested)
+          quits.push(this.d.jobs.markStop(r.jobId))
+        if (live.done) waits.push(live.done)
+        continue
+      }
+      if (!r) continue
+      if (r.background) {
+        // It carries on in the provider's background, and the next start picks
+        // it up by its id: once that's on disk (it may be on its way).
+        live.quitting = true
+        if (!this.d.jobs.handleOnDisk(r.jobId))
+          waits.push(this.d.jobs.whenHandleOnDisk(r.jobId, this.timing.closeWaitMs))
+        continue
+      }
       live.quitting = true
       live.abort.abort()
       const p = { endedAt: this.now(), outBytes: r.outBytes, image: r.image }
       quits.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
     }
     await Promise.all(quits)
+    // One limit for all of them.
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      Promise.all(waits),
+      new Promise((res) => (timer = setTimeout(res, this.timing.closeWaitMs)))
+    ])
+    clearTimeout(timer)
     await this.flush()
   }
 
@@ -2989,7 +3117,13 @@ export class ChatService {
     live: Live,
     job: JobRecord,
     model: string
-  ): Promise<{ progress?: RoundProgress; usage?: UsageLine[]; imageStarted?: boolean }> {
+  ): Promise<{
+    progress?: RoundProgress
+    usage?: UsageLine[]
+    imageStarted?: boolean
+    /** It had an id, but no cancel was acknowledged: it may still be running there. */
+    unconfirmed?: boolean
+  }> {
     const r = live.round
     if (!r) return {}
     // When it stopped can't be told: its whole hold stays, but an image it may
@@ -2999,11 +3133,20 @@ export class ChatService {
       return { progress: { endedAt: this.now(), outBytes: r.outBytes, image: r.image } }
     const handle = this.d.jobs.get(job.id)?.handle
     if (!handle || !provider.chat?.cancel) return uncertain
-    try {
-      await provider.chat.cancel(handle)
-    } catch {
-      return uncertain
+    live.cancelTried = true
+    // Tried again a little later when it fails (a dropped connection, a busy server).
+    let ok = false
+    for (const wait of this.timing.cancelRetryMs) {
+      if (wait) await new Promise((res) => setTimeout(res, wait))
+      try {
+        await provider.chat.cancel(handle)
+        ok = true
+        break
+      } catch {
+        // Next try.
+      }
     }
+    if (!ok) return { ...uncertain, unconfirmed: true }
     live.cancelled = true
     const endedAt = this.now()
     // Not read back: an image it may have made (it had the image tool) stays held.
@@ -3027,7 +3170,13 @@ export class ChatService {
     const p = this.d.registry.get(job.provider)
     if (!p?.chat?.ended || !job.handle) return
     try {
-      const e = await p.chat.ended(job.handle, job.model)
+      let e = await p.chat.ended(job.handle, job.model)
+      // You stopped it, but its cancel never got through: cancelled now (and
+      // tried again at the next start if this fails too).
+      if (e?.running && job.stopRequested && p.chat.cancel) {
+        await p.chat.cancel(job.handle)
+        e = await p.chat.ended(job.handle, job.model)
+      }
       if (e && !e.running && e.usage) await this.chargeLate(job, e.usage)
     } catch (err) {
       log.warn(`Couldn’t ask what job ${job.id} cost: ${(err as Error).message}`)
@@ -3059,6 +3208,18 @@ export class ChatService {
     })
   }
 
+  /**
+   * For tests: the process ends here (after close()). Replies still running
+   * stop without writing anything more, as when the app's process is gone.
+   */
+  killForTests(): void {
+    for (const rt of this.rts.values())
+      if (rt.live) {
+        rt.live.quitting = true
+        rt.live.abort.abort()
+      }
+  }
+
   /** For tests: whether a session's reply is under way. */
   isBusy(sid: string): boolean {
     return !!this.rts.get(sid)?.live
@@ -3073,6 +3234,9 @@ export class ChatService {
       .map((m) => ({ id: m.id, confirm: m.confirm! }))
   }
 }
+
+const CANCEL_FAILED =
+  'Stop didn’t reach OpenAI: this reply may finish there and be charged. Its real cost is read at the next start.'
 
 const RESUMED =
   'The app closed while this reply was under way; it was picked up again (not sent twice).'

@@ -66,6 +66,8 @@ export interface ToolRunnerHost {
   /** The gate's input for where the message came from (nothing for the PC). */
   from(origin: RequestOrigin | undefined): Pick<GateInput, 'origin' | 'phone'>
   capOn(): boolean
+  /** The app is quitting (nothing new is run). */
+  closing(): boolean
   addItem(sid: string, rt: Runtime, id: string, item: ReplyImage | ReplyTool): void
   patchItem(
     sid: string,
@@ -300,6 +302,14 @@ export class ToolRunner {
         await h.jobs.end(job.id, 'cancelled')
         toolJob = undefined
         h.spend.release(reserveKey)
+      }
+      // The app started quitting while it was written down: nothing is run,
+      // and the reply ends as a quit.
+      if (h.closing()) {
+        await h.jobs.end(job.id, 'cancelled').catch(() => undefined)
+        toolJob = undefined
+        live.quitting = true
+        throw new Error('The app is quitting: nothing was run.')
       }
       const runCtx: RunCtx = {
         ...ctx,

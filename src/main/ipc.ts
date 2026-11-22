@@ -44,6 +44,7 @@ import type { SettingsService } from './services/settings'
 import type { TrashService } from './services/trash'
 import type { SpendLedger } from './chat/spend'
 import { billingSummary } from './billing-summary'
+import { guardWrite } from './core/write-guard'
 
 /** The OpenAI account's parts (Settings → OpenAI account), behind plain functions. */
 export interface AccountDeps {
@@ -515,8 +516,8 @@ export function registerIpc(d: IpcDeps): void {
     if (ext.toLowerCase() === 'svg') {
       const safe = safeSvgBytes(new Uint8Array(await readFile(a.path)))
       if (!safe) throw new Error('That SVG couldn’t be read.')
-      await writeFile(r.filePath, safe.bytes)
-    } else await copyFile(a.path, r.filePath)
+      await guardWrite(() => writeFile(r.filePath!, safe.bytes))
+    } else await guardWrite(() => copyFile(a.path, r.filePath!))
     log.info('Saved a copy of an image')
     return r.filePath
   })

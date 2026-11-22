@@ -101,6 +101,12 @@ export interface JobRecord {
    * its cost only with the image in it.
    */
   imageStarted?: boolean
+  /**
+   * You pressed Stop on it (when): written (synced) before it's stopped, so it's
+   * never picked up again after a restart. If its cancel wasn't confirmed, the
+   * next start cancels it again while its provider says it's still running.
+   */
+  stopRequested?: number
   createdAt: number
   updatedAt: number
 }
@@ -114,6 +120,10 @@ export class JobJournal {
   private cursorTimer: NodeJS.Timeout | undefined
   private dirtyCursors = new Set<string>()
   private closeListeners = new Set<(id: string) => void>()
+  /** Jobs whose provider id is on disk (its write finished), not just in memory. */
+  private idOnDisk = new Set<string>()
+  private idWaiters = new Map<string, Set<(onDisk: boolean) => void>>()
+  private stopWrites = new Map<string, Promise<boolean>>()
 
   constructor(
     readonly path: string,
@@ -144,6 +154,7 @@ export class JobJournal {
         this.now() - j.updatedAt < KEEP_FINISHED_MS
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
+    for (const j of this.jobs.values()) if (j.handle) this.idOnDisk.add(j.id)
     if (changed.length || keep.length !== rows.length)
       await this.serial(() =>
         writeNdjson(
@@ -214,6 +225,74 @@ export class JobJournal {
     const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
     this.jobs.set(id, u)
     await this.write(u, true)
+    // Only now is the id on disk (a failed write leaves it in memory only).
+    this.idOnDisk.add(id)
+    this.wakeIdWaiters(id, true)
+  }
+
+  /** Its provider id is on disk (written, not just received). */
+  handleOnDisk(id: string): boolean {
+    return this.idOnDisk.has(id)
+  }
+
+  /**
+   * Wait until its provider id is on disk: true then; false when it ends
+   * without one, or after `ms`.
+   */
+  whenHandleOnDisk(id: string, ms: number): Promise<boolean> {
+    if (this.idOnDisk.has(id)) return Promise.resolve(true)
+    const j = this.jobs.get(id)
+    if (!j || (j.state !== 'submitting' && j.state !== 'running')) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const set = this.idWaiters.get(id) ?? new Set()
+      this.idWaiters.set(id, set)
+      const done = (v: boolean): void => {
+        clearTimeout(timer)
+        set.delete(done)
+        resolve(v)
+      }
+      const timer = setTimeout(() => done(false), ms)
+      set.add(done)
+    })
+  }
+
+  private wakeIdWaiters(id: string, onDisk: boolean): void {
+    const set = this.idWaiters.get(id)
+    if (!set) return
+    this.idWaiters.delete(id)
+    for (const f of [...set]) f(onDisk)
+  }
+
+  /**
+   * You pressed Stop on it: written down (synced) first, so it's never picked
+   * up again after a restart. True once it's on disk; false if the write
+   * failed (then it isn't kept in memory either, and can be written again).
+   */
+  markStop(id: string): Promise<boolean> {
+    const j = this.jobs.get(id)
+    if (!j) return Promise.resolve(false)
+    const pending = this.stopWrites.get(id)
+    if (pending) return pending
+    if (j.stopRequested) return Promise.resolve(true)
+    const at = this.now()
+    // In memory first, so every row written after this one keeps it.
+    const u: JobRecord = { ...j, stopRequested: at, updatedAt: at }
+    this.jobs.set(id, u)
+    const p = this.write(u, true).then(
+      () => true,
+      (err: unknown) => {
+        log.warn(`Couldn’t write down a stop: ${(err as Error).message}`)
+        const now = this.jobs.get(id)
+        if (now?.stopRequested === at) {
+          const { stopRequested: _gone, ...rest } = now
+          this.jobs.set(id, rest)
+        }
+        return false
+      }
+    )
+    this.stopWrites.set(id, p)
+    void p.finally(() => this.stopWrites.delete(id))
+    return p
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */
@@ -291,6 +370,7 @@ export class JobJournal {
     this.jobs.set(id, u)
     this.dirtyCursors.delete(id)
     this.closed(id)
+    this.wakeIdWaiters(id, this.idOnDisk.has(id))
     await this.write(u, true)
   }
 

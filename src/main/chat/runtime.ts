@@ -33,8 +33,12 @@ export interface Live {
   }
   /** It was cancelled at the provider already (not again). */
   cancelled?: boolean
+  /** Its round's cancel was tried (and retried) already: not again on the way out. */
+  cancelTried?: boolean
   /** The app is quitting: the reply stays as it is on disk (picked up at the next start). */
   quitting?: boolean
+  /** The turn running it (resolves when it has ended, however it ends). */
+  done?: Promise<void>
 }
 
 export interface Runtime {
@@ -53,7 +57,14 @@ export interface Runtime {
 
 /** A reply's end: saved with its last request. */
 export function finished(m: Message): Message {
-  return { ...m, status: 'done', charged: undefined, jobId: undefined, error: undefined }
+  return {
+    ...m,
+    status: 'done',
+    charged: undefined,
+    jobId: undefined,
+    error: undefined,
+    stopping: undefined
+  }
 }
 
 /** Record your OK for `key`: what the card showed (its items). */

@@ -99,9 +99,11 @@ export class SessionLog {
     const now = Date.now()
     for (const m of l.messages.values()) {
       if ((m.status === 'sending' || m.status === 'streaming') && !resumable(m)) {
+        // One you'd pressed Stop on is stopped (never picked up again).
+        const { stopping, ...rest } = m
         l.messages.set(m.id, {
-          ...m,
-          status: 'interrupted',
+          ...rest,
+          status: stopping ? 'stopped' : 'interrupted',
           updatedAt: now,
           charged: m.role === 'assistant' ? 'maybe' : m.charged,
           items: m.items?.map((i) =>

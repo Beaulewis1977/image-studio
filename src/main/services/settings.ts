@@ -9,6 +9,7 @@
 
 import { constants } from 'node:fs'
 import { copyFile, readFile } from 'node:fs/promises'
+import { guardWrite } from '../core/write-guard'
 import { dirname, join } from 'node:path'
 import {
   applySettingsPatch,
@@ -62,7 +63,7 @@ export class SettingsService {
       const target = join(dir, `settings.v${from}-backup${i === 1 ? '' : ` (${i})`}.json`)
       try {
         await assertRealInside(target, this.roots)
-        await copyFile(this.path, target, constants.COPYFILE_EXCL)
+        await guardWrite(() => copyFile(this.path, target, constants.COPYFILE_EXCL))
         this.pendingBackup = null
         this.backupPath = target
         log.info(`Settings upgraded from version ${from}; the old file was copied to ${target}`)

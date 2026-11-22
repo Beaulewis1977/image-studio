@@ -3,6 +3,31 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 0.7.1 (not released yet)
+
+### Fixed: stopping and quitting
+
+- **A reply you stop is never picked up again.** Stop now shows
+  "Stopping…" at once. A reply running in OpenAI's background is written
+  down as stopped before it's stopped, so quitting right after Stop can't
+  resume it at the next start: it shows Stopped, and its real cost is read
+  back. Retry never resumes it either (it sends a new request, after asking).
+- **Stop in a reply's first second.** If the reply's id hasn't arrived yet,
+  Stop waits for it (up to 5 s), so it can be cancelled by it.
+- **A cancel that fails is tried again**, twice more right away. If it still
+  doesn't get through, the reply says so ("Stop didn't reach OpenAI…"),
+  its whole hold stays, and every start cancels it again until OpenAI says
+  it has ended, then counts its real cost once.
+- **Quitting just after OpenAI accepts a reply** no longer loses it: the app
+  waits (up to 5 s) until the reply's id is saved, so the next start picks
+  it up (never sent twice).
+- **Nothing is sent while the app is quitting.** A request written down at
+  that moment is closed as cancelled, with nothing held for it.
+- **Quitting never hangs.** The window hides at once, and the app closes
+  within 10 s even if something is stuck. A settings, library, sidecar or
+  export write that's already under way is finished first; one that hasn't
+  started is skipped. Never half-written.
+
 ## 0.7.0: Animated images (Phase 7a)
 
 ### Added

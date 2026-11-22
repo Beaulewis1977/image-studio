@@ -1,0 +1,397 @@
+// Durable stop and shutdown: a reply you stop is never picked up again after a
+// restart, a background reply's id is on disk before the app lets it go, a
+// cancel that fails is tried again (now and at the next start), nothing is
+// sent once the app is quitting, and quitting never hangs or cuts a file write
+// in half. Only the fake servers: no real API is called.
+
+import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { JobJournal, type JobRecord } from '../src/main/chat/jobs'
+import { messagesPath } from '../src/main/chat/session-log'
+import { JsonStore } from '../src/main/core/json-store'
+import {
+  closeWrites,
+  guardWrite,
+  reopenWritesForTests,
+  WritesClosedError,
+  writesInFlight
+} from '../src/main/core/write-guard'
+import { quitApp } from '../src/main/quit'
+import {
+  chatHarness,
+  FAKECO_CHAT,
+  OPENAI_IMAGE,
+  type ChatHarness,
+  type HarnessSettings
+} from './chat-harness'
+import { makeTemp, removeTemp } from './helpers'
+
+let h: ChatHarness | undefined
+let dir: string | undefined
+afterEach(async () => {
+  reopenWritesForTests()
+  vi.useRealTimers()
+  await h?.close()
+  h = undefined
+  if (dir) await removeTemp(dir)
+  dir = undefined
+})
+
+const CAP: HarnessSettings = { spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } } }
+const FAST = { stopIdWaitMs: 2_000, closeWaitMs: 2_000, cancelRetryMs: [0, 10, 10] }
+
+const roundOf = (x: ChatHarness, asstId: string): JobRecord | undefined =>
+  x.jobs.forMessage(asstId).find((j) => j.op === 'chat')
+
+const calls = (x: ChatHarness, re: RegExp, method = 'POST'): number =>
+  x.fake.calls.filter((c) => c.method === method && re.test(c.path)).length
+
+const POSTS = /^\/v1\/responses$/
+const CANCELS = /^\/v1\/responses\/resp_\w+\/cancel$/
+
+/** Send; wait for the reply's first request to reach the fake server. */
+async function sendAndWaitPost(
+  x: ChatHarness,
+  text: string
+): Promise<{ sid: string; asstId: string }> {
+  const s = x.chat.createSession()
+  const user = await x.chat.send(s.id, x.draft(text))
+  let asstId = ''
+  await vi.waitFor(
+    async () => {
+      const a = (await x.messages(s.id)).find((m) => m.replyTo === user.id)
+      if (!a || calls(x, POSTS) < 1) throw new Error('not yet')
+      asstId = a.id
+    },
+    { timeout: 10_000, interval: 5 }
+  )
+  return { sid: s.id, asstId }
+}
+
+async function waitText(x: ChatHarness, sid: string, asstId: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const a = (await x.messages(sid)).find((m) => m.id === asstId)
+      if (!a?.text) throw new Error('no text yet')
+    },
+    { timeout: 10_000, interval: 5 }
+  )
+}
+
+describe('M1: quitting while a background reply’s id is on its way', () => {
+  it('waits for the id to be written, so the next start picks the reply up (sent once)', async () => {
+    h = await chatHarness('ds-late-id', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-slow_id-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    expect(roundOf(h, asstId)?.handle).toBeUndefined()
+    // Quit now: close() waits for the id (it comes after 400 ms), then the process ends.
+    await h.restart({ kill: true })
+    const job = roundOf(h, asstId)!
+    expect(job.state).toBe('running')
+    expect(job.handle?.id).toMatch(/^resp_/)
+    await h.chat.recover()
+    await vi.waitFor(
+      async () => {
+        const m = (await h!.messages(sid)).find((x) => x.id === asstId)
+        if (m?.status !== 'done') throw new Error('not done yet')
+      },
+      { timeout: 10_000, interval: 20 }
+    )
+    const a = (await h.idle(sid)).find((m) => m.id === asstId)!
+    expect(a.status).toBe('done')
+    expect(a.text).toBeTruthy()
+    // Picked up by its id: never sent again, and counted once.
+    expect(calls(h, POSTS)).toBe(1)
+    expect(a.costJobs?.filter((j) => j === job.id)).toHaveLength(1)
+  })
+
+  it('an id that doesn’t come within the wait: closed as "may have been charged", never sent again', async () => {
+    h = await chatHarness('ds-stuck-id', CAP, { timing: { ...FAST, closeWaitMs: 300 } })
+    h.key.value = 'sk-fake-stuck_id-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    const t0 = Date.now()
+    await h.restart({ kill: true })
+    expect(Date.now() - t0).toBeLessThan(2_500)
+    await h.chat.recover()
+    const job = roundOf(h, asstId)!
+    expect(job.state).toBe('failed')
+    expect(job.maybeCharged).toBe(true)
+    const a = (await h.messages(sid)).find((m) => m.id === asstId)!
+    expect(a.status).toBe('interrupted')
+    expect(a.charged).toBe('maybe')
+    expect(calls(h, POSTS)).toBe(1)
+  })
+
+  it('an id counts as on disk only once its write has finished', async () => {
+    dir = await makeTemp('ds-id-disk')
+    const roots = { v: [dir] as string[] }
+    const j = new JobJournal(join(dir, 'jobs.ndjson'), () => roots.v)
+    await j.load()
+    const rec = await j.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    // The write fails (outside the allowed folders): in memory only, not on disk.
+    roots.v = []
+    await expect(
+      j.attach(rec.id, { provider: 'openai', op: 'chat', id: 'resp_1' })
+    ).rejects.toThrow()
+    expect(j.get(rec.id)?.handle).toBeDefined()
+    expect(j.handleOnDisk(rec.id)).toBe(false)
+    expect(await j.whenHandleOnDisk(rec.id, 20)).toBe(false)
+    roots.v = [dir]
+    const wait = j.whenHandleOnDisk(rec.id, 2_000)
+    await j.attach(rec.id, { provider: 'openai', op: 'chat', id: 'resp_1' })
+    expect(await wait).toBe(true)
+    expect(j.handleOnDisk(rec.id)).toBe(true)
+  })
+})
+
+describe('M2 and Stop before the id: a reply you stop is never picked up again', () => {
+  it('shows "Stopping…" at once, waits for a late id, then cancels by it', async () => {
+    h = await chatHarness('ds-stop-early', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-slow_id-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    const stopping = h.chat.stop(sid)
+    await vi.waitFor(async () => {
+      const a = (await h!.messages(sid)).find((m) => m.id === asstId)!
+      expect(a.stopping).toBe(true)
+    })
+    await stopping
+    const msgs = await h.idle(sid)
+    const a = msgs.find((m) => m.id === asstId)!
+    expect(a.status).toBe('stopped')
+    expect(a.stopping).toBeUndefined()
+    const job = roundOf(h, asstId)!
+    expect(job.handle?.id).toMatch(/^resp_/)
+    expect(job.stopRequested).toBeGreaterThan(0)
+    expect(calls(h, CANCELS)).toBe(1)
+  })
+
+  it('Stop then quit before its cancel finished: the next start doesn’t resume it, cancels it and reads its cost back', async () => {
+    h = await chatHarness('ds-stop-quit', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-slow_usage-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    await waitText(h, sid, asstId)
+    const jobsPath = h.jobs.path
+    const msgPath = messagesPath(h.dataDir, sid)
+    // The files as they are the moment Stop has written its mark (before its
+    // cancel and read-back): what a quit right then leaves on disk.
+    await h.chat.stop(sid)
+    const atStop = { jobs: await readFile(jobsPath, 'utf8'), msgs: await readFile(msgPath, 'utf8') }
+    expect(atStop.jobs).toContain('"stopRequested"')
+    await h.idle(sid)
+    const cancelsBefore = calls(h, CANCELS)
+    await h.restart({
+      kill: true,
+      before: async () => {
+        await writeFile(jobsPath, atStop.jobs)
+        await writeFile(msgPath, atStop.msgs)
+      }
+    })
+    expect(roundOf(h, asstId)!.state).toBe('running')
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      expect(roundOf(h!, asstId)!.settle?.cost.usd).toBeGreaterThan(0)
+    })
+    const a = (await h.messages(sid)).find((m) => m.id === asstId)!
+    expect(a.status).toBe('stopped')
+    // Never resumed (no stream read again), never sent again.
+    expect(
+      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
+    ).toHaveLength(0)
+    expect(calls(h, POSTS)).toBe(1)
+    // The read-back counted its real cost once, and nothing stays held.
+    expect(h.spend.today().spent).toBeCloseTo(roundOf(h, asstId)!.settle!.cost.usd, 9)
+    expect(h.spend.today().reserved).toBe(0)
+    expect(calls(h, CANCELS)).toBeGreaterThanOrEqual(cancelsBefore)
+  })
+
+  it('a stop mark that fails to write isn’t kept, and quitting writes it again', async () => {
+    dir = await makeTemp('ds-mark-fail')
+    const roots = { v: [dir] as string[] }
+    const j = new JobJournal(join(dir, 'jobs.ndjson'), () => roots.v)
+    await j.load()
+    const rec = await j.begin({
+      sessionId: 's',
+      messageId: 'm',
+      op: 'chat',
+      provider: 'openai',
+      model: 'x'
+    })
+    roots.v = []
+    expect(await j.markStop(rec.id)).toBe(false)
+    expect(j.get(rec.id)?.stopRequested).toBeUndefined()
+    roots.v = [dir]
+    expect(await j.markStop(rec.id)).toBe(true)
+    const again = new JobJournal(join(dir, 'jobs.ndjson'), () => roots.v)
+    await again.load()
+    expect(again.get(rec.id)?.stopRequested).toBeGreaterThan(0)
+  })
+})
+
+describe('M3: a Stop whose cancel fails', () => {
+  it('is tried again; if it never gets through, a notice, its whole hold, and the next start cancels it and counts its cost', async () => {
+    h = await chatHarness('ds-cancel-down', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-cancel_down-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    await waitText(h, sid, asstId)
+    await h.chat.stop(sid)
+    const msgs = await h.idle(sid)
+    const a = msgs.find((m) => m.id === asstId)!
+    expect(a.status).toBe('stopped')
+    expect(a.notices?.some((n) => /Stop didn.t reach OpenAI/.test(n))).toBe(true)
+    // Three tries now, all refused.
+    expect(calls(h, CANCELS)).toBe(3)
+    const job = roundOf(h, asstId)!
+    expect(job.maybeCharged).toBe(true)
+    expect(job.stopRequested).toBeGreaterThan(0)
+    const full =
+      job.holdParts!.fixed + job.holdParts!.perToken * job.holdParts!.tokens + job.holdParts!.image
+    expect(job.hold).toBeCloseTo(full, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(full, 9)
+    // Retry never picks the stopped one up again (a new request, after your OK).
+    await h.chat.retry(sid, asstId).catch(() => undefined)
+    expect(
+      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
+    ).toHaveLength(0)
+    await h.idle(sid)
+    // The next start: still running there, so it's cancelled (the 4th try
+    // works) and its real cost read back and counted once.
+    const posts = calls(h, POSTS)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
+    })
+    expect(calls(h, CANCELS)).toBe(4)
+    expect(calls(h, POSTS)).toBe(posts)
+  })
+})
+
+describe('M4: nothing is sent while the app is quitting', () => {
+  /** close() starts right after the next journal entry matching `which` is written. */
+  function quitAfterBegin(
+    x: ChatHarness,
+    which: (j: Parameters<JobJournal['begin']>[0]) => boolean
+  ): void {
+    const begin = x.jobs.begin.bind(x.jobs)
+    x.jobs.begin = async (j) => {
+      const r = await begin(j)
+      if (which(j)) void x.chat.close()
+      return r
+    }
+  }
+
+  it('a chat round written down as the app starts quitting isn’t sent', async () => {
+    h = await chatHarness('ds-quit-chat', CAP)
+    quitAfterBegin(h, (j) => j.op === 'chat')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('hello there'))
+    await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(calls(h, POSTS)).toBe(0)
+    expect(h.spend.today().reserved).toBe(0)
+  })
+
+  it('a Direct request written down as the app starts quitting isn’t sent', async () => {
+    h = await chatHarness('ds-quit-direct', CAP)
+    quitAfterBegin(h, (j) => j.op === 'image')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('A boat', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(calls(h, /^\/v1\/images\//)).toBe(0)
+    expect(h.spend.today().reserved).toBe(0)
+  })
+
+  it('an app tool call written down as the app starts quitting isn’t run', async () => {
+    h = await chatHarness('ds-quit-tool', CAP)
+    quitAfterBegin(h, (j) => j.op === 'image' && !!j.key)
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a sailboat', { chatModel: FAKECO_CHAT, imageModel: OPENAI_IMAGE })
+    )
+    await vi.waitFor(() =>
+      expect(h!.jobs.all().some((j) => j.op === 'image' && j.state === 'cancelled')).toBe(true)
+    )
+    await new Promise((r) => setTimeout(r, 100))
+    expect(calls(h, /^\/v1\/images\//)).toBe(0)
+    expect(h.fakeco.chats).toHaveLength(1)
+    expect(h.spend.today().reserved).toBe(0)
+  })
+})
+
+describe('M5: quitting has a time limit and never cuts a file write in half', () => {
+  const steps = (o: { run: () => Promise<void>; order: string[] }) => ({
+    hide: () => o.order.push('hide'),
+    run: o.run,
+    closeWrites: (ms: number) => closeWrites(ms),
+    warn: (m: string) => o.order.push(`warn: ${m}`),
+    exit: (forced: boolean) => o.order.push(forced ? 'exit forced' : 'exit')
+  })
+
+  it('a step that never finishes: the app exits after the limit', async () => {
+    vi.useFakeTimers()
+    const order: string[] = []
+    const done = quitApp(steps({ run: () => new Promise(() => undefined), order }), 10_000)
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(order).toEqual(['hide'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await done).toBe('forced')
+    expect(order.at(-1)).toBe('exit forced')
+  })
+
+  it('the window hides first; a quick quit exits normally', async () => {
+    const order: string[] = []
+    expect(await quitApp(steps({ run: async () => undefined, order }), 10_000)).toBe('clean')
+    expect(order).toEqual(['hide', 'exit'])
+  })
+
+  it('a settings write under way at the limit finishes before the app exits; one after it is skipped', async () => {
+    dir = await makeTemp('ds-write-guard')
+    const path = join(dir, 'settings.json')
+    const store = new JsonStore(path, [dir], () => ({ theme: 'light', n: 0 }))
+    await store.load()
+    store.set({ theme: 'dark', n: 1 })
+    await store.flush()
+    // A write that's slow to finish (a stand-in for a big file): under way at the limit.
+    let release!: () => void
+    const slow = guardWrite(async () => {
+      await new Promise<void>((r) => (release = r))
+      await writeFile(path, JSON.stringify({ theme: 'dark', n: 2 }))
+    })
+    const order: string[] = []
+    const quit = quitApp(steps({ run: () => new Promise(() => undefined), order }), 20, 5_000)
+    await new Promise((r) => setTimeout(r, 60))
+    // Past the limit, but the write under way holds the exit.
+    expect(order).toContain('hide')
+    expect(order.some((o) => o.startsWith('exit'))).toBe(false)
+    expect(writesInFlight()).toBe(1)
+    // A new write now is refused before it touches anything (no temp file either).
+    store.set({ theme: 'light', n: 3 })
+    await expect(store.flush()).rejects.toBeInstanceOf(WritesClosedError)
+    release()
+    await slow
+    expect(await quit).toBe('forced')
+    expect(order.at(-1)).toBe('exit forced')
+    // The write under way finished whole; the one after it was skipped.
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ theme: 'dark', n: 2 })
+    expect((await readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('a write that never finishes (a disk that stopped answering) can’t hold the exit forever', async () => {
+    let release!: () => void
+    void guardWrite(() => new Promise<void>((r) => (release = r)))
+    const order: string[] = []
+    expect(await quitApp(steps({ run: async () => undefined, order }), 10_000, 30)).toBe('clean')
+    expect(order.some((o) => /still under way/.test(o))).toBe(true)
+    expect(order.at(-1)).toBe('exit')
+    release()
+  })
+})

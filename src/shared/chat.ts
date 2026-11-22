@@ -194,6 +194,8 @@ export interface Message {
   error?: ErrorInfo
   /** A reply that stopped early may still have been charged. */
   charged?: 'no' | 'maybe'
+  /** You pressed Stop and it's still stopping (shown as "Stopping…" until it ends). */
+  stopping?: boolean
   /** Things you should know ("2.6 isn't available in chat yet; used 2.5"). */
   notices?: string[]
   /** The background job (journal) for this reply, while it runs. */

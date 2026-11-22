@@ -28,6 +28,7 @@ import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
 import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../core/file-moves'
+import { guardWrite } from '../core/write-guard'
 import { animFields } from '../media/anim-info'
 import { isSvgMime, safeSvgBytes } from '../media/svg-safe'
 
@@ -285,14 +286,17 @@ export class ImageStore {
     const path = a.path.replace(/\.[^.\\/]+$/, '') + '.json'
     await assertRealInside(path, [this.d.libraryDir()])
     const meta = buildMeta(a, SAVED_FIELDS)
-    const fh = await open(path, 'wx').catch(() => null)
-    if (!fh) return
-    try {
-      const buf = Buffer.from(sidecarText(meta), 'utf8')
-      await writeFully(fh, buf, buf.length, 0)
-    } finally {
-      await fh.close()
-    }
+    // Never cut short by a forced quit.
+    await guardWrite(async () => {
+      const fh = await open(path, 'wx').catch(() => null)
+      if (!fh) return
+      try {
+        const buf = Buffer.from(sidecarText(meta), 'utf8')
+        await writeFully(fh, buf, buf.length, 0)
+      } finally {
+        await fh.close()
+      }
+    })
   }
 
   /** Move every waiting image into the library (at start, and every minute while some wait). */

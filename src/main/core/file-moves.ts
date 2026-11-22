@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, lstat, open, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
+import { guardWrite } from './write-guard'
 
 /**
  * A copy-based move's progress (drives without hard links), by destination:
@@ -42,7 +43,16 @@ const NO_LINKS = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', '
  * (copyMove, then the original is removed). Interrupted in between, both
  * names exist; recovery tells that case apart (sameFile) and keeps the file.
  */
-export async function moveNoOverwrite(
+export function moveNoOverwrite(
+  from: string,
+  to: string,
+  mark?: (m: CopyMark | null) => Promise<void>
+): Promise<void> {
+  // Never cut short by a forced quit: finished, or not started.
+  return guardWrite(() => moveNow(from, to, mark))
+}
+
+async function moveNow(
   from: string,
   to: string,
   mark?: (m: CopyMark | null) => Promise<void>
@@ -53,7 +63,7 @@ export async function moveNoOverwrite(
     const code = (err as NodeJS.ErrnoException).code ?? ''
     if (code === 'EEXIST') throw new WontOverwriteError(to)
     if (!NO_LINKS.has(code)) throw err
-    await copyMove(from, to, mark)
+    await copyMoveNow(from, to, mark)
     return
   }
   await unlink(from)
@@ -70,7 +80,15 @@ export async function moveNoOverwrite(
  *     synced, and the copy's size must match the source's;
  *  3. `copied`; only then is the source removed.
  */
-export async function copyMove(
+export function copyMove(
+  from: string,
+  to: string,
+  mark?: (m: CopyMark | null) => Promise<void>
+): Promise<void> {
+  return guardWrite(() => copyMoveNow(from, to, mark))
+}
+
+async function copyMoveNow(
   from: string,
   to: string,
   mark?: (m: CopyMark | null) => Promise<void>

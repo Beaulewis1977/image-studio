@@ -29,6 +29,10 @@
 //  slow_job_usage as slow_job, and a cancelled response still reports its usage
 //  slow_job      a background response stays in progress for a few checks
 //  fail_stream   the stream sends response.failed (server_error)
+//  slow_id       as slow_stream, but the response's id (response.created) comes after 400 ms
+//  stuck_id      as slow_stream, but the response's id comes after 3 s
+//  cancel_down   as slow_stream, but its first 3 cancels fail (500); read back it's in
+//                progress once, and a cancelled response reports its usage
 //  short_images  an Images stream ends normally after the first image (of several asked for)
 //  cut_images    an Images stream sends the first image, then an error event
 //  effort_refuse a reasoning effort other than low / medium / high gets a 400 (param reasoning.effort)
@@ -52,6 +56,8 @@ export interface StoredResponse {
   usageOnCancel?: 'all' | 'chat'
   /** Cancelling fails, and reading it back gives the chat's usage only (slow_lost_image). */
   lostImage?: boolean
+  /** Cancels that fail (500) before one works (cancel_down). */
+  cancelFails?: number
 }
 
 export interface ResponsesState {
@@ -357,9 +363,15 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     id,
     events,
     final,
-    pendingChecks: scenario === 'slow_job' || scenario === 'slow_job_usage' ? 3 : 0,
+    pendingChecks:
+      scenario === 'slow_job' || scenario === 'slow_job_usage'
+        ? 3
+        : scenario === 'cancel_down'
+          ? 1
+          : 0,
     cancelled: false,
-    ...(scenario === 'slow_usage' || scenario === 'slow_job_usage'
+    ...(scenario === 'cancel_down' ? { cancelFails: 3 } : {}),
+    ...(scenario === 'slow_usage' || scenario === 'slow_job_usage' || scenario === 'cancel_down'
       ? { usageOnCancel: 'all' as const }
       : scenario === 'slow_drop_image' || scenario === 'slow_lost_image'
         ? { usageOnCancel: 'chat' as const }
@@ -394,10 +406,12 @@ async function writeEvents(
   res: ServerResponse,
   events: Json[],
   dropAfter?: number,
-  delayMs = 2
+  delayMs = 2,
+  firstDelayMs = 0
 ): Promise<void> {
   // A keep-alive first (the app must skip it).
   res.write(`event: keepalive\ndata: {"type":"keepalive","sequence_number":-1}\n\n`)
+  if (firstDelayMs) await new Promise((r) => setTimeout(r, firstDelayMs))
   let n = 0
   for (const e of events) {
     if (dropAfter !== undefined && n >= dropAfter) {
@@ -501,9 +515,18 @@ export async function handleResponses(
         res,
         r.events,
         scenario === 'drop_mid' ? 6 : undefined,
-        ['slow_stream', 'slow_usage', 'slow_drop_image', 'slow_lost_image'].includes(scenario)
+        [
+          'slow_stream',
+          'slow_usage',
+          'slow_drop_image',
+          'slow_lost_image',
+          'slow_id',
+          'stuck_id',
+          'cancel_down'
+        ].includes(scenario)
           ? 60
-          : 2
+          : 2,
+        scenario === 'slow_id' ? 400 : scenario === 'stuck_id' ? 3_000 : 0
       )
     } else json(res, 200, r.final)
     return true
@@ -517,7 +540,8 @@ export async function handleResponses(
   }
   if (m[2]) {
     if (req.method !== 'POST') return false
-    if (r.lostImage) {
+    if (r.lostImage || (r.cancelFails ?? 0) > 0) {
+      if (r.cancelFails) r.cancelFails--
       json(res, 500, apiErr('The server had an error.', 'server_error', null))
       return true
     }

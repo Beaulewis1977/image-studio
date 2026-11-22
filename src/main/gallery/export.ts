@@ -13,6 +13,7 @@ import type { ExportItemPreview, ExportOptions, ExportPreview, ExportResult } fr
 export type { ExportOptions, ExportResult }
 import { uniqueName, safeSegment } from '@shared/naming'
 import { writeFully } from '../core/file-moves'
+import { guardWrite } from '../core/write-guard'
 import { log } from '../core/logger'
 import { inspectImage } from '../edits/inspect'
 import { removeLocation } from '../edits/location'
@@ -124,15 +125,18 @@ export async function previewExport(
 }
 
 /** Write a new file, never over one (exclusive create; every byte; synced). */
-async function writeNew(path: string, data: Uint8Array): Promise<void> {
-  const fh = await open(path, 'wx')
-  try {
-    const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-    await writeFully(fh, buf, buf.length, 0)
-    await fh.sync()
-  } finally {
-    await fh.close()
-  }
+function writeNew(path: string, data: Uint8Array): Promise<void> {
+  // Never cut short by a forced quit: written whole, or not started.
+  return guardWrite(async () => {
+    const fh = await open(path, 'wx')
+    try {
+      const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+      await writeFully(fh, buf, buf.length, 0)
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+  })
 }
 
 /** Copy the images into `folder` (made if needed). Originals are only read. */
