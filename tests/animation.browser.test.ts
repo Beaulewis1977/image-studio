@@ -55,7 +55,8 @@ describe('playing animations', () => {
       await page.emulateMedia({ reducedMotion: 'no-preference' })
       await withGif(page)
       await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
-      const card = page.locator('[data-image-card="done"]')
+      // The GIF's own card (its MP4 conversion has one under it).
+      const card = page.locator('[data-image-card="done"]').first()
       await expect.poll(() => card.locator('[data-anim]').getAttribute('data-anim')).toBe('playing')
       expect(await card.locator('img').getAttribute('src')).toBe('studio-asset://anim-1')
       await card.getByRole('button', { name: 'Pause animation' }).click()
@@ -94,9 +95,64 @@ describe('playing animations', () => {
     try {
       await withGif(page)
       await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
-      const card = page.locator('[data-image-card="done"]')
+      // The GIF's own card (its MP4 conversion has one under it).
+      const card = page.locator('[data-image-card="done"]').first()
       await expect.poll(() => card.locator('[data-anim]').getAttribute('data-anim')).toBe('paused')
       expect(await card.getByRole('button', { name: 'Play animation' }).count()).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
+describe('conversions in the chat', () => {
+  it('show under their image with the card menu; Versions saves a copy and shows it in the gallery', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await withGif(page)
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const under = page.locator('[data-image-family] [data-conversions]')
+      await expect.poll(() => under.locator('[data-image-card="done"]').count()).toBe(1)
+      const mp4 = under.locator('[data-image-card="done"]')
+      await expect
+        .poll(() => mp4.locator('[data-image-made]').textContent())
+        .toBe('Converted to MP4 (H.264) on this PC (free)')
+      expect(await mp4.locator('video').count()).toBe(1)
+      // A video can't go to an image model, or onto the clipboard as a picture.
+      await mp4.hover()
+      expect(await mp4.getByRole('button', { name: 'Edit' }).count()).toBe(0)
+      expect(await mp4.getByRole('button', { name: 'Copy image' }).count()).toBe(0)
+      await mp4.getByRole('button', { name: 'More actions' }).click()
+      const menu = page.locator('[data-image-menu]')
+      await expect.poll(() => menu.count()).toBe(1)
+      for (const name of [/Save a copy/, /Show in gallery/, /Versions/, /Rename/, /Convert…/])
+        expect(await menu.getByRole('menuitem', { name }).count()).toBe(1)
+      for (const name of [/Mask edit/, /Variations/, /Regenerate/, /Use as reference/])
+        expect(await menu.getByRole('menuitem', { name }).count()).toBe(0)
+      // Versions: the picked version can be saved, and found in the gallery.
+      await menu.getByRole('menuitem', { name: /Versions/ }).click()
+      const dialog = page.locator('[data-lineage-dialog]')
+      await expect.poll(() => dialog.locator('video').count()).toBe(1)
+      const actions = dialog.locator('[data-lineage-actions]')
+      await actions.getByRole('button', { name: 'Save a copy…' }).click()
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: { name: string }[] } }).stub.calls.filter(
+                (c) => c.name === 'saveImageCopy'
+              ).length
+          )
+        )
+        .toBe(1)
+      await dialog.locator('[data-lineage-node="anim-1"]').click()
+      await expect.poll(() => dialog.locator('video').count()).toBe(0)
+      await actions.getByRole('button', { name: 'Show in gallery' }).click()
+      await expect.poll(() => dialog.count()).toBe(0)
+      await expect.poll(() => page.locator('[data-gallery-grid]').count()).toBe(1)
     } finally {
       await closePage(page)
     }

@@ -69,6 +69,18 @@ describe('Gallery', () => {
         /file missing/
       )
       expect(await page.locator('#gallery-cell-img-7').textContent()).toMatch(/File missing/)
+      // Every tile with a file asks for its thumbnail (StrictMode once left them
+      // with no src at all). This browser can't load studio-asset://, so a tile
+      // that asked shows "No preview"; one that never asked stays a blank <img>.
+      await expect
+        .poll(() =>
+          page.locator('#gallery-cell-img-1').evaluate((el) => {
+            const img = el.querySelector('img')
+            if (img) return img.getAttribute('src') ?? 'no src'
+            return el.textContent?.includes('No preview') ? 'asked' : 'nothing'
+          })
+        )
+        .toBe('asked')
       await expect
         .poll(() => page.locator('[data-gallery-announce]').textContent())
         .toBe('7 images')

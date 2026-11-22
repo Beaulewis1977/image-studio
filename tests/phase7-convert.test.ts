@@ -323,7 +323,7 @@ describe('converting (fake ffmpeg)', () => {
       animated: true,
       parentId: gif.id,
       lineage: { kind: 'convert', parentId: gif.id, inputIds: [gif.id] },
-      name: 'a kite looping (Animated WebP)'
+      name: 'a kite looping (WebP)'
     })
     expect(a.imageRef).toBeUndefined()
     expect(a.cost).toBeUndefined()

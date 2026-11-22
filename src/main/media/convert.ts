@@ -215,7 +215,7 @@ export class ConvertService {
         sessionId: first.sessionId ?? null,
         messageId: first.messageId ?? null,
         n: 1,
-        name: `${first.name} (${spec.label})`,
+        name: convertedName(first.name, recipe.output.format),
         ...(first.prompt ? { prompt: first.prompt } : {}),
         parentId: first.id,
         lineage: { kind: 'convert', parentId: first.id, inputIds: recipe.inputs },
@@ -234,6 +234,28 @@ export class ConvertService {
       await rm(work, { recursive: true, force: true }).catch(() => undefined)
     }
   }
+}
+
+/**
+ * A conversion's name: the source's (shortened) and a short tag, e.g.
+ * "A red paper kite bobbing gently (MP4)". Short enough that the default
+ * file name pattern ({date}_{title}_{n}, 60 characters) keeps the tag: a
+ * label with its own brackets once came out as "… (MP4 (H.26.mp4".
+ */
+export function convertedName(source: string, format: Recipe['output']['format']): string {
+  const tag = CONVERTED_TAG[format]
+  const base = source.trim().replace(/\s+/g, ' ')
+  const cut =
+    base.length > 32 ? base.slice(0, 32).replace(/\s+\S*$/, '') || base.slice(0, 32) : base
+  return `${cut || 'image'} (${tag})`
+}
+
+const CONVERTED_TAG: Record<Recipe['output']['format'], string> = {
+  gif: 'GIF',
+  webp: 'WebP',
+  mp4: 'MP4',
+  'webm-vp9': 'WebM VP9',
+  'webm-av1': 'WebM AV1'
 }
 
 function lastLine(s: string): string {

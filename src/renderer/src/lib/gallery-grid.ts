@@ -92,6 +92,8 @@ export function clickSelect(
     else next.add(id)
     return { selected: next, anchor: id }
   }
+  // A plain click on the only selected image deselects it (as Ctrl+click would).
+  if (s.selected.size === 1 && s.selected.has(id)) return { selected: new Set(), anchor: id }
   return { selected: new Set([id]), anchor: id }
 }
 

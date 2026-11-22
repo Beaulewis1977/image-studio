@@ -137,17 +137,18 @@ describe('style presets', () => {
     const page = await openApp(h)
     try {
       await side(page).getByText('Cozy reading nook').click()
-      await expect
-        .poll(async () => (await calls(page, 'sendDefaults')).filter((c) => c[0] === 's-3').length)
-        .toBe(1)
+      const reads = async (): Promise<number> =>
+        (await calls(page, 'sendDefaults')).filter((c) => c[0] === 's-3').length
+      // Once in the app; StrictMode (as in npm run dev) runs the effect twice.
+      await expect.poll(reads).toBeGreaterThan(0)
+      await page.waitForTimeout(200)
+      const before = await reads()
       await page.locator('[data-project-chip]').click()
       await page
         .locator('[data-project-chooser]')
         .getByRole('button', { name: /Brand kit/ })
         .click()
-      await expect
-        .poll(async () => (await calls(page, 'sendDefaults')).filter((c) => c[0] === 's-3').length)
-        .toBe(2)
+      await expect.poll(reads).toBeGreaterThan(before)
     } finally {
       await closePage(page)
     }

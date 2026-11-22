@@ -14,7 +14,11 @@ import { App } from '/src/renderer/src/App.tsx'
 import '/src/renderer/src/styles.css'
 const opts = JSON.parse(new URLSearchParams(location.search).get('opts') || '{}')
 installStubApi(opts)
-createRoot(document.getElementById('root')).render(React.createElement(App))
+// StrictMode, as in src/renderer/src/main.tsx: it mounts effects and refs twice,
+// which once left every gallery tile without its picture in npm run dev.
+createRoot(document.getElementById('root')).render(
+  React.createElement(React.StrictMode, null, React.createElement(App))
+)
 `
 
 export interface Harness {

@@ -60,8 +60,11 @@ describe('Convert…', () => {
     try {
       await withGif(page)
       await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
-      const card = page.locator('[data-image-card="done"]')
+      // The GIF's own card (its MP4 conversion has one under it).
+      const card = page.locator('[data-image-card="done"]').first()
       await expect.poll(() => card.count()).toBe(1)
+      const under = page.locator('[data-image-family] [data-conversions] [data-image-card="done"]')
+      await expect.poll(() => under.count()).toBe(1)
       await card.hover()
       await card.getByRole('button', { name: 'More actions' }).click()
       await page.getByRole('menuitem', { name: /Convert…/ }).click()
@@ -77,6 +80,12 @@ describe('Convert…', () => {
       const [recipe] = (await calls(page, 'convertStart'))[0].args as [Record<string, unknown>]
       expect(recipe).toEqual({ inputs: ['anim-1'], steps: [], output: { format: 'gif', plays: 0 } })
       await expect.poll(() => page.getByText('Saved as a new image').count()).toBeGreaterThan(0)
+      // The new GIF shows in the chat, under the image it came from.
+      await expect.poll(() => under.count()).toBe(2)
+      expect(await under.nth(1).locator('[data-image-made]').textContent()).toBe(
+        'Converted to GIF on this PC (free)'
+      )
+      expect(await page.locator('[data-conversion-running]').count()).toBe(0)
     } finally {
       await closePage(page)
     }
@@ -88,7 +97,8 @@ describe('Convert…', () => {
     try {
       await withGif(page)
       await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
-      const card = page.locator('[data-image-card="done"]')
+      // The GIF's own card (its MP4 conversion has one under it).
+      const card = page.locator('[data-image-card="done"]').first()
       await card.hover()
       await card.getByRole('button', { name: 'More actions' }).click()
       await page.getByRole('menuitem', { name: /Convert…/ }).click()

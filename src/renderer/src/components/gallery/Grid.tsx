@@ -226,6 +226,11 @@ export function Grid(props: GridProps) {
     // Clicking a tile focuses the grid (not the tile: it's the grid that takes keys).
     scrollRef.current?.focus({ preventScroll: true })
     props.onFocus(id)
+    // The second click of a double-click (which opens the image) leaves it selected.
+    if (e.detail > 1 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      props.onSelection({ selected: new Set([id]), anchor: id })
+      return
+    }
     props.onSelection(
       clickSelect(selection, ids, id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey })
     )
@@ -273,14 +278,24 @@ function Pill({ children, title }: { children: React.ReactNode; title?: string }
   )
 }
 
-/** A ref that takes the picture off an <img> when it's unmounted (see Thumb). */
-function dropSrcOnUnmount(el: HTMLImageElement | null): (() => void) | undefined {
-  if (!el) return undefined
-  return () => el.removeAttribute('src')
+/**
+ * The <img>'s picture, set when it's mounted and taken off when it's
+ * unmounted (see Thumb). The ref sets it itself, not React's `src` prop:
+ * React 19's StrictMode (`npm run dev`) mounts every ref twice, and a `src`
+ * prop taken off by the first unmount was never put back (every tile broken).
+ */
+function srcWhileMounted(src: string): (el: HTMLImageElement | null) => (() => void) | void {
+  return (el) => {
+    if (!el) return
+    if (el.getAttribute('src') !== src) el.setAttribute('src', src)
+    return () => el.removeAttribute('src')
+  }
 }
 
 function Thumb({ card, px, fit }: { card: GalleryCard; px: number; fit: boolean }) {
   const [failed, setFailed] = useState(false)
+  const src = thumbSrc(card, px)
+  const ref = useMemo(() => srcWhileMounted(src), [src])
   if (card.file !== 'ok' || failed)
     return (
       <div className="flex size-full flex-col items-center justify-center gap-1 text-muted-foreground">
@@ -304,8 +319,7 @@ function Thumb({ card, px, fit }: { card: GalleryCard; px: number; fit: boolean 
   // kept ~74,000 detached nodes (and their pictures) until the window closed.
   return (
     <img
-      ref={dropSrcOnUnmount}
-      src={thumbSrc(card, px)}
+      ref={ref}
       alt=""
       draggable={false}
       decoding="async"

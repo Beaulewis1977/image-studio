@@ -24,7 +24,7 @@ import {
 import { FAKE_MODELS } from '../../tools/fake-openai/models'
 import type { StubOptions } from './types'
 import type { FfmpegStatus } from '../../src/shared/ffmpeg'
-import { OUTPUTS, type ConvertJob } from '../../src/shared/recipe'
+import { OUTPUTS, type ConvertJob, type OutputFormat } from '../../src/shared/recipe'
 import { FFMPEG_PIN } from '../../src/shared/ffmpeg-pin'
 import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
 import { lineageTree } from '../../src/main/edits/lineage'
@@ -262,6 +262,11 @@ function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
 
 export function installStubApi(opts: StubOptions = {}): StubState {
   const convertListeners = new Set<(j: ConvertJob) => void>()
+  // Conversions of the tests' animation (anim-1): its MP4 (anim-9), and any
+  // a test makes with Convert… (anim-10, anim-11…).
+  const conversions = new Map<string, { format: OutputFormat; createdAt: number }>([
+    ['anim-9', { format: 'mp4', createdAt: Date.now() - 1000 }]
+  ])
   const ffmpeg = {
     status:
       opts.ffmpeg === 'ready'
@@ -991,8 +996,17 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           mime: 'image/gif',
           width: 1024,
           height: 1024,
-          ...(id === 'anim-9'
-            ? { format: 'mp4', mime: 'video/mp4', media: 'video' as const, durationMs: 1800 }
+          ...(conversions.has(id)
+            ? {
+                format: OUTPUTS[conversions.get(id)!.format].ext,
+                mime: OUTPUTS[conversions.get(id)!.format].mime,
+                ...(OUTPUTS[conversions.get(id)!.format].media === 'video'
+                  ? { media: 'video' as const }
+                  : { animated: true, frames: 9 }),
+                durationMs: 1800,
+                lineage: { kind: 'convert' as const, parentId: 'anim-1', inputIds: ['anim-1'] },
+                options: { convert: { output: { format: conversions.get(id)!.format } } }
+              }
             : { animated: true, frames: 9, durationMs: 1800, plays: 0 }),
           prompt: 'a kite looping',
           createdAt: Date.now() - 1000
@@ -1077,26 +1091,24 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (state.gallery.images.some((x) => x.id === id))
         return lineageTree(state.gallery.images, id)
       // An animation and its MP4 conversion (Phase 7).
-      if (id === 'anim-1' || id === 'anim-9')
+      if (id === 'anim-1' || conversions.has(id))
         return {
           root: {
             assetId: 'anim-1',
             name: 'A kite looping',
             source: 'generated' as const,
             createdAt: Date.now() - 2000,
-            children: [
-              {
-                assetId: 'anim-9',
-                name: 'A kite looping (MP4 (H.264))',
-                kind: 'convert' as const,
-                source: 'generated' as const,
-                createdAt: Date.now() - 1000,
-                children: []
-              }
-            ]
+            children: [...conversions].map(([cid, c]) => ({
+              assetId: cid,
+              name: `A kite looping (${OUTPUTS[c.format].ext.toUpperCase()})`,
+              kind: 'convert' as const,
+              source: 'generated' as const,
+              createdAt: c.createdAt,
+              children: []
+            }))
           },
-          path: id === 'anim-1' ? ['anim-1'] : ['anim-1', 'anim-9'],
-          count: 2
+          path: id === 'anim-1' ? ['anim-1'] : ['anim-1', id],
+          count: 1 + conversions.size
         }
       if (!/^gen-[12]$/.test(id)) return null
       const t = Date.now()
@@ -1139,7 +1151,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     copyImage: async (id) => log('copyImage', id),
     showImageInFolder: async (id) => log('showImageInFolder', id),
-    saveImageCopy: async () => null,
+    saveImageCopy: async (id) => {
+      log('saveImageCopy', id)
+      return null
+    },
     listTrash: async () => state.trash,
     restoreFromTrash: async (ids, only) => {
       log('restoreFromTrash', ids, ...(only ? [only] : []))
@@ -1224,8 +1239,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       }
       for (const l of convertListeners) l(job)
       setTimeout(() => {
-        for (const l of convertListeners)
-          l({ ...job, state: 'done', progress: 1, assetId: 'anim-2' })
+        const assetId = `anim-${9 + conversions.size}`
+        if (recipe.inputs[0] === 'anim-1')
+          conversions.set(assetId, { format: recipe.output.format, createdAt: Date.now() })
+        for (const l of convertListeners) l({ ...job, state: 'done', progress: 1, assetId })
       }, 200)
       return job
     },

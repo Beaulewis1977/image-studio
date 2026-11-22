@@ -121,6 +121,23 @@ export interface LineageTree {
   count: number
 }
 
+/**
+ * The conversions made from one image (Phase 7: Convert…), oldest first:
+ * the chat shows them under it. Only its direct ones; a conversion's own
+ * conversions show under that conversion.
+ */
+export function conversionIds(tree: LineageTree | null | undefined, id: string): string[] {
+  if (!tree) return []
+  const find = (n: LineageNode): LineageNode | undefined =>
+    n.assetId === id ? n : n.children.map(find).find(Boolean)
+  const node = find(tree.root)
+  if (!node) return []
+  return node.children
+    .filter((c) => c.kind === 'convert')
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .map((c) => c.assetId)
+}
+
 /** Settings → Generation defaults → Edits & references. */
 export interface EditSettings {
   /** Send a copy without location data when an attached image has it (on by default). */
