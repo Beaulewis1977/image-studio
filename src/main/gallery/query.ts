@@ -115,7 +115,8 @@ const B = {
   missing: 1 << 13,
   media: 1 << 14,
   addons: 1 << 15,
-  search: 1 << 16
+  search: 1 << 16,
+  animated: 1 << 17
 } as const
 
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
@@ -167,7 +168,8 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
     addons: {},
     favorites: 0,
     hasEdits: 0,
-    missing: 0
+    missing: 0,
+    animated: 0
   }
   const bump = (k: FacetKey, v: string): void => {
     facets[k][v] = (facets[k][v] ?? 0) + 1
@@ -209,6 +211,8 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
     if (f.hasEdits && !parents.has(a.id)) fail |= B.hasEdits
     if (f.missing && state === 'ok') fail |= B.missing
     if (media && !media.has(e.media)) fail |= B.media
+    const moving = !!a.animated || e.media === 'video'
+    if (f.animated && !moving) fail |= B.animated
     if (addons && !(e.addon && addons.has(e.addon))) fail |= B.addons
     if (
       terms.length &&
@@ -234,6 +238,7 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
     if (only(B.favorites) && a.favorite) facets.favorites++
     if (only(B.hasEdits) && parents.has(a.id)) facets.hasEdits++
     if (only(B.missing) && state !== 'ok') facets.missing++
+    if (only(B.animated) && moving) facets.animated++
   }
 
   const sort = q.sort ?? 'newest'

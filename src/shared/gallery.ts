@@ -101,6 +101,8 @@ export interface GalleryFilters {
   sizes?: string[]
   /** Images that have later versions (edits, variations…). */
   hasEdits?: boolean
+  /** Only animations: animated GIF, WebP or PNG, and videos (Phase 7). */
+  animated?: boolean
   /** Only files that are missing or on a drive that isn't connected. */
   missing?: boolean
   media?: ('image' | 'video')[]
@@ -160,6 +162,7 @@ export type Facets = Record<FacetKey, Record<string, number>> & {
   favorites: number
   hasEdits: number
   missing: number
+  animated: number
 }
 
 export interface GalleryResult {

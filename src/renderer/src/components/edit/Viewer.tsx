@@ -9,6 +9,9 @@ import type { Asset } from '@shared/entities'
 import type { LineageTree as Tree } from '@shared/edits'
 import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
+import { imageUrl } from '@/lib/image-url'
+import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
+import { isMoving, usePlayback } from '@/lib/playback'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent } from '../ui/dialog'
 import { LineageTree } from './LineageTree'
@@ -28,6 +31,7 @@ export function Viewer({
   // Its versions, when it has any: pick one to see it here.
   const [tree, setTree] = useState<Tree | null>(null)
   const [shown, setShown] = useState(first.id)
+  const playback = usePlayback()
   useEffect(() => {
     let live = true
     void api.lineage(first.id).then((t) => live && setTree(t && t.count > 1 ? t : null))
@@ -81,15 +85,33 @@ export function Viewer({
             setPan({ x: 0, y: 0 })
           }}
         >
-          <img
-            src={assetUrl(asset.id)}
-            alt={first.prompt ?? first.name}
-            draggable={false}
-            className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
-            style={{
-              transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
-            }}
-          />
+          {shown === first.id && isMoving(first) ? (
+            <AnimatedMedia
+              playback={playback}
+              src={assetUrl(asset.id)}
+              still={imageUrl(asset.id, 'thumb-512')}
+              video={first.media === 'video'}
+              alt={first.prompt ?? first.name}
+              draggable={false}
+              className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
+              style={{
+                transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
+              }}
+            />
+          ) : (
+            <img
+              src={assetUrl(asset.id)}
+              alt={first.prompt ?? first.name}
+              draggable={false}
+              className="absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
+              style={{
+                transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
+              }}
+            />
+          )}
+          {shown === first.id && isMoving(first) && (
+            <PlayToggle playback={playback} className="top-3 bottom-auto left-3" />
+          )}
           <div className="absolute right-3 bottom-3 flex gap-1 rounded-lg border border-border bg-popover p-1 shadow">
             <Button
               size="icon-xs"

@@ -99,6 +99,31 @@ function csp(host: string): string {
   ].join('; ')
 }
 
+/**
+ * One `Range: bytes=a-b` (or `a-`, `-n`) within `size`: null when there's
+ * none (send it all), 'bad' when it can't be met (416).
+ */
+export function byteRange(
+  header: string,
+  size: number
+): { start: number; end: number } | null | 'bad' {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!m || (!m[1] && !m[2])) return null
+  let start: number
+  let end: number
+  if (!m[1]) {
+    const n = Number(m[2])
+    if (n === 0) return 'bad'
+    start = Math.max(0, size - n)
+    end = size - 1
+  } else {
+    start = Number(m[1])
+    end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1
+  }
+  if (!Number.isSafeInteger(start) || start >= size || end < start) return 'bad'
+  return { start, end }
+}
+
 export class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -571,6 +596,25 @@ export class PhoneServer {
     const img = await this.deps.image(m[1], kind)
     if (!img) throw new HttpError(404, 'That image isn’t there any more.')
     this.stillPaired(d)
+    // Videos (MP4, WebM conversions): byte ranges, which phone browsers
+    // (Safari) need to play them. Only one range; anything else gets it all.
+    if (kind === 'full' && img.type.startsWith('video/')) {
+      const range = byteRange(String(req.headers.range ?? ''), img.body.length)
+      if (range === 'bad') {
+        res.writeHead(416, { ...SECURITY_HEADERS, 'Content-Range': `bytes */${img.body.length}` })
+        res.end()
+        return
+      }
+      const part = range ? img.body.subarray(range.start, range.end + 1) : img.body
+      this.reply(req, res, range ? 206 : 200, part, img.type, {
+        'Cache-Control': 'private, max-age=3600',
+        'Accept-Ranges': 'bytes',
+        ...(range
+          ? { 'Content-Range': `bytes ${range.start}-${range.end}/${img.body.length}` }
+          : {})
+      })
+      return
+    }
     this.reply(req, res, 200, img.body, img.type, {
       'Cache-Control': kind === 'download' ? 'no-store' : 'private, max-age=3600',
       ...(kind === 'download'

@@ -8,6 +8,7 @@ import {
   Calendar,
   ChevronDown,
   Cpu,
+  Film,
   FolderKanban,
   GitBranch,
   ImageOff,
@@ -508,6 +509,15 @@ export function FilterBar({
         count={result.facets.hasEdits}
         onChange={(on) => set({ hasEdits: on })}
       />
+      {(result.facets.animated > 0 || filters.animated) && (
+        <Toggle
+          icon={<Film />}
+          label="Animated"
+          on={!!filters.animated}
+          count={result.facets.animated}
+          onChange={(on) => set({ animated: on })}
+        />
+      )}
       {(result.facets.missing > 0 || filters.missing) && (
         <Toggle
           icon={<ImageOff />}

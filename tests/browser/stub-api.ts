@@ -942,6 +942,23 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     getAsset: async (id) => {
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
+      // Animated GIFs in the tests' chats (Phase 7).
+      if (/^anim-\d+$/.test(id))
+        return {
+          id,
+          path: `C:\\Users\\alex\\Pictures\\Image Studio\\${id}.gif`,
+          name: 'A kite looping',
+          format: 'gif',
+          mime: 'image/gif',
+          width: 1024,
+          height: 1024,
+          animated: true,
+          frames: 9,
+          durationMs: 1800,
+          plays: 0,
+          prompt: 'a kite looping',
+          createdAt: Date.now() - 1000
+        }
       // Generated images in the tests' chats: gen-1 → gen-2 (an edit).
       if (!/^gen-\d+$/.test(id)) return null
       return {

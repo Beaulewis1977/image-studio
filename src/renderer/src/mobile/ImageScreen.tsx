@@ -21,6 +21,8 @@ import { imageUrl } from '@/lib/image-url'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { openSession } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { AnimatedMedia, PlayToggle } from '@/components/media/AnimatedMedia'
+import { isMoving, usePlayback } from '@/lib/playback'
 import { RenameImageDialog } from '@/components/gallery/FileDialogs'
 import { TagEditor } from '@/components/gallery/Labels'
 import { Button } from '@/components/ui/button'
@@ -37,6 +39,7 @@ export function ImageScreen({
   const catalog = useCatalog()
   const [d, setD] = useState<ImageDetail | null>(null)
   const [renaming, setRenaming] = useState(false)
+  const playback = usePlayback()
   const load = useCallback(() => {
     void api
       .imageDetail(id)
@@ -76,12 +79,26 @@ export function ImageScreen({
         )}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="checkerboard flex items-center justify-center">
-          <img
-            src={imageUrl(id)}
-            alt={prompt || 'Image'}
-            className="max-h-[60dvh] w-full object-contain"
-          />
+        <div className="checkerboard relative flex items-center justify-center">
+          {isMoving(a) ? (
+            <>
+              <AnimatedMedia
+                playback={playback}
+                src={imageUrl(id)}
+                still={imageUrl(id, 'thumb-512')}
+                video={a?.media === 'video'}
+                alt={prompt || 'Image'}
+                className="max-h-[60dvh] w-full object-contain"
+              />
+              <PlayToggle playback={playback} className="size-9" />
+            </>
+          ) : (
+            <img
+              src={imageUrl(id)}
+              alt={prompt || 'Image'}
+              className="max-h-[60dvh] w-full object-contain"
+            />
+          )}
         </div>
         {a && (
           <div className="space-y-4 p-4">

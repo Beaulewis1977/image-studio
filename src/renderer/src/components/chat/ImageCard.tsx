@@ -57,6 +57,9 @@ import { revealImage } from '@/lib/gallery'
 import { useApp } from '@/lib/store'
 import { Viewer } from '../edit/Viewer'
 import { onPhone } from '@/lib/platform'
+import { imageUrl } from '@/lib/image-url'
+import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
+import { isMoving, usePlayback } from '@/lib/playback'
 
 function Action({
   label,
@@ -103,6 +106,7 @@ export function ImageCard({
   const phone = onPhone()
   const partial = useChats((s) => s.partials[`${messageId}:${item.key}`])
   const [asset, setAsset] = useState<Asset | null>(null)
+  const playback = usePlayback()
   const [open, setOpen] = useState(false)
   const [showRevised, setShowRevised] = useState(false)
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
@@ -216,13 +220,26 @@ export function ImageCard({
           e.dataTransfer.effectAllowed = 'copy'
         }}
       >
-        <img
-          src={assetUrl(item.assetId)}
-          alt={prompt || 'Generated image'}
-          loading="lazy"
-          className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
-        />
+        {isMoving(asset) ? (
+          <AnimatedMedia
+            playback={playback}
+            src={assetUrl(item.assetId)}
+            still={imageUrl(item.assetId, 'thumb-512')}
+            video={asset?.media === 'video'}
+            alt={prompt || 'Generated image'}
+            loading="lazy"
+            className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
+          />
+        ) : (
+          <img
+            src={assetUrl(item.assetId)}
+            alt={prompt || 'Generated image'}
+            loading="lazy"
+            className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
+          />
+        )}
       </button>
+      {isMoving(asset) && <PlayToggle playback={playback} />}
       <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
         <Action label="Open full size" icon={<Maximize2 />} onClick={() => setOpen(true)} />
         {sessionId && <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />}
