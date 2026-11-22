@@ -337,12 +337,42 @@ export function DetailPanel({
           )}
           {a.pending && <Fact label="Saved">Waiting for the library folder</Fact>}
           <Fact label="Location">
-            <span
-              className="font-mono text-[11px] break-all text-muted-foreground"
-              data-detail-path
-            >
-              {a.path}
-            </span>
+            {/* On the PC the path opens its folder in Explorer, with the file selected. */}
+            {onPhone() || d.file !== 'ok' ? (
+              <span
+                className="font-mono text-[11px] break-all text-muted-foreground"
+                data-detail-path
+              >
+                {a.path}
+              </span>
+            ) : (
+              <span className="flex items-start gap-1">
+                <button
+                  type="button"
+                  title="Show in folder"
+                  onClick={() =>
+                    void api
+                      .showImageInFolder(a.id)
+                      .catch((e: unknown) =>
+                        toast.error('Couldn’t open the folder', { description: errorMessage(e) })
+                      )
+                  }
+                  className="min-w-0 text-left font-mono text-[11px] break-all text-primary underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                  data-detail-path
+                >
+                  {a.path}
+                </button>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Copy location"
+                  className="-mt-0.5 shrink-0"
+                  onClick={() => copy(a.path, 'Location')}
+                >
+                  <Copy />
+                </Button>
+              </span>
+            )}
           </Fact>
         </dl>
 

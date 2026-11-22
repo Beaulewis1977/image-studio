@@ -260,6 +260,13 @@ describe('Gallery: the detail panel, collections and the palette', () => {
       expect(await panel.locator('[data-detail-path]').textContent()).toMatch(
         /^C:\\Users\\alex\\Pictures\\Image Studio\\/
       )
+      // The location opens its folder (the file selected), and can be copied.
+      await panel.locator('[data-detail-path]').click()
+      await expect
+        .poll(async () => (await calls(page)).filter((c) => c.name === 'showImageInFolder'))
+        .toEqual([{ name: 'showImageInFolder', args: ['img-2'] }])
+      await panel.getByRole('button', { name: 'Copy location' }).click()
+      await expect.poll(() => page.getByText('Location copied').count()).toBeGreaterThan(0)
       // Its versions: the original and this edit.
       expect(await panel.locator('[data-detail-versions] [role="treeitem"]').count()).toBe(2)
       await page.locator('[data-gallery-grid]').focus()
