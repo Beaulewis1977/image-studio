@@ -119,6 +119,19 @@ describe('the viewer on a phone-sized screen', () => {
       const viewer = page.getByRole('dialog')
       const versions = viewer.locator('[data-viewer-versions]')
       await versions.waitFor()
+      // Measured once the dialog has finished opening: its zoom-in animation
+      // scales everything at first (a measurement mid-animation once failed).
+      await viewer.evaluate((el) =>
+        Promise.all(
+          (
+            el as unknown as {
+              getAnimations(o: { subtree: boolean }): { finished: Promise<unknown> }[]
+            }
+          )
+            .getAnimations({ subtree: true })
+            .map((a) => a.finished)
+        )
+      )
       const v = (await versions.boundingBox())!
       const picture = (await viewer.locator('[data-viewer-stage]').boundingBox())!
       // The picture fills the width under the versions (it was a ~110 px strip beside them).

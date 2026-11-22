@@ -6,6 +6,15 @@
 # with gh release create; nothing here builds or publishes one.
 #
 # Actions are pinned to exact commits (their release tag in the comment).
+#
+# A pull request that changes only documentation (Markdown files at the top
+# level, and Markdown or images under docs/: .md .png .jpg .jpeg .gif .webp;
+# any other file, code under docs/ included, runs the checks) skips the checks: the "Changes" job decides,
+# and "Checks (Windows)" is skipped by its condition, so it still reports (a
+# skipped job counts as passing if it's ever made a required check; skipping
+# the whole workflow would leave it waiting forever). It fails closed: pushes
+# to main, manual runs, an empty or unreadable diff, a file name git quotes,
+# or the "Changes" job failing all run every check.
 
 name: CI
 
@@ -24,8 +33,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.files.outputs.docs_only }}
+    steps:
+      - name: Check out (history, to compare with the base)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Every file the pull request changes, renames as two paths (where it
+      # came from counts too). Only "true" when there is at least one file and
+      # every one is a top-level .md, or a .md or image under docs/.
+      - name: Only documentation changed?
+        id: files
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docs_only=false
+          if [ "$EVENT" = "pull_request" ]; then
+            files="$(git diff --name-only --no-renames "$BASE...$HEAD")"
+            printf 'Changed files:\n%s\n' "$files"
+            if [ -n "$files" ]; then
+              # grep -v lists the files that aren't documentation. Its status
+              # decides: 1 = none (documentation only), 0 = some; anything
+              # else (or printf failing) is an error, and every check runs.
+              set +e
+              printf '%s\n' "$files" | grep -Ev '^([^/"]+\.md|docs/[^"]+\.(md|png|jpe?g|gif|webp))$' > /dev/null
+              codes=("${PIPESTATUS[@]}")
+              set -e
+              echo "printf: ${codes[0]}, grep: ${codes[1]}"
+              if [ "${codes[0]}" -eq 0 ] && [ "${codes[1]}" -eq 1 ]; then
+                docs_only=true
+              fi
+            fi
+          fi
+          echo "Documentation only: $docs_only"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   checks:
     name: Checks (Windows)
+    needs: changes
+    # Skipped only when "Changes" said documentation only; run if it failed.
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

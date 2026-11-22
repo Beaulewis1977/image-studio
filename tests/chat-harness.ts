@@ -260,11 +260,34 @@ export async function chatHarness(
     ...p
   })
   h.close = async () => {
+    // Every reply still under way when a test ends is stopped and waited for
+    // until it has really finished (the service's own live replies, not the
+    // window's activity: one waiting for your OK on a tool counts too), so
+    // nothing writes after this folder is removed (a late write once left a
+    // studio-test-* folder behind: CI run 45061006140). One that hasn't
+    // finished 20 s after its stop fails the test (its folder is kept for a
+    // look) instead of being left running.
+    const rts = (h.chat as unknown as { rts: Map<string, { live?: unknown }> }).rts
+    const live = (): string[] => [...rts].filter(([, rt]) => rt.live).map(([sid]) => sid)
+    const until = Date.now() + 20_000
+    let stuck: string[] = []
+    while (live().length) {
+      if (Date.now() > until) {
+        stuck = live()
+        break
+      }
+      for (const sid of live()) await h.chat.stop(sid).catch(() => undefined)
+      await new Promise((r) => setTimeout(r, 50))
+    }
     await h.chat.close().catch(() => undefined)
     h.images.stop()
     await h.db.flush().catch(() => undefined)
     await fake.close()
     await fakeco.close()
+    if (stuck.length)
+      throw new Error(
+        `A reply was still running 20 s after it was stopped (chats ${stuck.join(', ')}); its folder ${dir} was kept`
+      )
     await removeTemp(dir)
   }
   return h
