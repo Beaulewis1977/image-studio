@@ -379,6 +379,106 @@ describe('stop marks and ids on disk, not just in memory', () => {
   })
 })
 
+describe('review 2: an end is confirmed only by a read-back that says so', () => {
+  it('a cancel that worked but whose read-back still says running: cancel pending (no notice), confirmed and counted at the next start', async () => {
+    h = await chatHarness('ds-cancel-lag', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-cancel_lag-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    await waitText(h, sid, asstId)
+    await h.chat.stop(sid)
+    const a = (await h.idle(sid)).find((m) => m.id === asstId)!
+    expect(a.status).toBe('stopped')
+    // The cancel got through, so no "didn't reach OpenAI" notice.
+    expect(a.notices?.some((n) => /Stop didn.t reach OpenAI/.test(n)) ?? false).toBe(false)
+    const job = roundOf(h, asstId)!
+    expect(job.cancelPending).toBe(true)
+    expect(job.maybeCharged).toBe(true)
+    // Not found there at the next start (it can't say): still pending, never cleared.
+    const stored = h.fake.responses.stored.get(job.handle!.id)!
+    h.fake.responses.stored.delete(job.handle!.id)
+    const readsOf = (): number =>
+      h!.fake.calls.filter((c) => c.method === 'GET' && c.path.includes(job.handle!.id)).length
+    const before = readsOf()
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => expect(readsOf()).toBeGreaterThan(before))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(h.jobs.get(job.id)?.cancelPending).toBe(true)
+    // Back, and ended: counted once, and no more tries.
+    h.fake.responses.stored.set(job.handle!.id, stored)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => {
+      expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined()
+      expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
+    })
+    expect(h.spend.today().spent).toBeCloseTo(h.jobs.get(job.id)!.settle!.cost.usd, 9)
+  })
+
+  it('an image the reply’s own tool finished before Stop reached it is saved (paid for); the reply stays Stopped', async () => {
+    // No daily cap: OpenAI chat uses its own image tool.
+    h = await chatHarness('ds-stop-image', {}, { timing: FAST })
+    h.key.value = 'sk-fake-slow_usage-chattestchat2'
+    // Stopped at once, before the stream got to its image.
+    const { sid, asstId } = await sendAndWaitPost(h, 'Draw a red kite over the sea, please')
+    await h.chat.stop(sid)
+    const a = (await h.idle(sid)).find((m) => m.id === asstId)!
+    expect(a.status).toBe('stopped')
+    const img = (a.items ?? []).find((i) => i.type === 'image')
+    expect(img).toMatchObject({ status: 'done' })
+    expect(h.db.assets.get((img as { assetId: string }).assetId)).toBeDefined()
+    // Read back, never continued or sent again; nothing owed.
+    expect(calls(h, POSTS)).toBe(1)
+    const job = roundOf(h, asstId)!
+    expect(job.unsaved).toBeUndefined()
+    expect(job.cancelPending).toBeUndefined()
+  })
+
+  it('a finished image that can’t be saved after a Stop is kept owed and saved at a later start', async () => {
+    h = await chatHarness('ds-stop-image-later', {}, { timing: FAST })
+    h.key.value = 'sk-fake-slow_usage-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'Draw a red kite over the sea, please')
+    // Saving fails this time.
+    const save = h.images.save.bind(h.images)
+    h.images.save = () => Promise.reject(new Error('disk full'))
+    await h.chat.stop(sid)
+    await h.idle(sid)
+    h.images.save = save
+    const job = roundOf(h, asstId)!
+    expect(job.unsaved).toBe(true)
+    expect(job.stopRequested).toBeGreaterThan(0)
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(async () => {
+      const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
+      expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
+    })
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.unsaved).toBeUndefined())
+    const m = (await h.messages(sid)).find((x) => x.id === asstId)!
+    expect(m.status).toBe('stopped')
+    expect(calls(h, POSTS)).toBe(1)
+  })
+
+  it('quitting during a Stop writes an id that’s only in memory again', async () => {
+    h = await chatHarness('ds-stop-id-again', CAP, {
+      timing: { ...FAST, cancelRetryMs: [0, 300, 300] }
+    })
+    h.key.value = 'sk-fake-cancel_down-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    await waitText(h, sid, asstId)
+    const job = roundOf(h, asstId)!
+    // As if its id's write had failed: in memory, not on disk.
+    const onDisk = h.jobs.handleOnDisk.bind(h.jobs)
+    h.jobs.handleOnDisk = (id) => (id === job.id ? false : onDisk(id))
+    const persist = vi.spyOn(h.jobs, 'persistHandle')
+    void h.chat.stop(sid)
+    await vi.waitFor(() => expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1))
+    await h.restart({ kill: true })
+    expect(persist).toHaveBeenCalledWith(job.id)
+    expect(h.jobs.get(job.id)?.handle?.id).toBe(job.handle!.id)
+  })
+})
+
 describe('M3: a Stop whose cancel fails', () => {
   it('is tried again; if it never gets through, a notice, its whole hold, and the next start cancels it and counts its cost', async () => {
     h = await chatHarness('ds-cancel-down', CAP, { timing: FAST })

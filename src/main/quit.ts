@@ -10,11 +10,13 @@
 // and settings are written to a temp file and renamed; new files (sidecars,
 // exports) appear under their name only when complete (writeNewFile); journal
 // rows are appended (a torn last row is skipped when read); a library move is
-// a hard link. The exception is a drive without hard links (FAT/exFAT, some
-// network shares): there a new file or a move is copied straight under its
-// name, so one cut mid-copy (only if the disk stalls past WRITE_WAIT_MS) can
-// leave a partial copy. The original is always kept, and moves the Trash and
-// the gallery journal are put right at the next start.
+// a hard link. On a drive without hard links (FAT/exFAT, some network
+// shares) a new file's name is claimed with an empty file first and the
+// complete file renamed over it (cut in between: an empty file, never a
+// partial one), and a library move is a copy straight under its new name, so
+// one cut mid-copy (only if the disk stalls past WRITE_WAIT_MS) can leave a
+// partial copy there. The original is always kept, and moves the Trash and the
+// gallery journal are put right at the next start.
 
 /** The whole quit, at most (then the app exits anyway). */
 export const QUIT_LIMIT_MS = 10_000

@@ -119,6 +119,15 @@ export interface JobRecord {
 }
 
 const KEEP_FINISHED_MS = 7 * 86_400_000
+
+/**
+ * A finished job that's still owed something: a stopped one whose cancel
+ * isn't confirmed, or whose finished images weren't saved yet. Looked at
+ * again at every start, and never dropped from the journal as old.
+ */
+export function stillOwed(j: JobRecord): boolean {
+  return !!j.cancelPending || (!!j.stopRequested && !!j.unsaved)
+}
 const CURSOR_SAVE_MS = 2_000
 
 export class JobJournal {
@@ -161,7 +170,7 @@ export class JobJournal {
     const keep = [...this.jobs.values()].filter(
       (j) =>
         !['done', 'failed', 'cancelled'].includes(j.state) ||
-        j.cancelPending ||
+        stillOwed(j) ||
         this.now() - j.updatedAt < KEEP_FINISHED_MS
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
@@ -386,15 +395,35 @@ export class JobJournal {
   }
 
   /** Whether a stopped job's cancel is still to be confirmed (synced). */
-  async setCancelPending(id: string, pending: boolean): Promise<void> {
+  setCancelPending(id: string, pending: boolean): Promise<void> {
+    return this.setFlags(id, { cancelPending: pending })
+  }
+
+  /**
+   * Whether a stopped job's finished images are still to be saved (synced).
+   * Unlike markUnsaved, it doesn't keep the job open: it stays stopped.
+   */
+  setUnsaved(id: string, unsaved: boolean): Promise<void> {
+    return this.setFlags(id, { unsaved })
+  }
+
+  private async setFlags(
+    id: string,
+    f: { cancelPending?: boolean; unsaved?: boolean }
+  ): Promise<void> {
     const j = this.jobs.get(id)
-    if (!j || !!j.cancelPending === pending) return
-    const { cancelPending: _was, ...rest } = j
-    const u: JobRecord = {
-      ...rest,
-      ...(pending ? { cancelPending: true } : {}),
-      updatedAt: this.now()
+    if (!j) return
+    const next: JobRecord = { ...j }
+    let changed = false
+    for (const k of ['cancelPending', 'unsaved'] as const) {
+      const v = f[k]
+      if (v === undefined || !!j[k] === v) continue
+      changed = true
+      if (v) next[k] = true
+      else delete next[k]
     }
+    if (!changed) return
+    const u: JobRecord = { ...next, updatedAt: this.now() }
     this.jobs.set(id, u)
     await this.write(u, true)
   }

@@ -34,6 +34,7 @@ import { parseSse } from '../../net/sse'
 import {
   ProviderError,
   type ChatContext,
+  type ChatEvent,
   type ChatOutcome,
   type ChatRequest,
   type ChatState,
@@ -834,7 +835,25 @@ export async function endedChat(
   // Any image call (one cancelled part-way, or with only a partial image, too)
   // may have cost something: usage without the image tool's isn't the whole cost.
   if (usage && calls.length && !usage.some((l) => l.category === 'image')) usage = null
-  return { running: false, usage, image: calls.length > 0 }
+  // The images it finished (a completed call has its result), as the stream sends them.
+  const images: Extract<ChatEvent, { type: 'image-done' }>[] = []
+  for (const c of calls) {
+    if (typeof c.id !== 'string' || typeof c.result !== 'string' || !c.result) continue
+    if (c.status === 'failed') continue
+    images.push({
+      type: 'image-done',
+      key: c.id,
+      image: decodeImage(c.result, typeof c.output_format === 'string' ? c.output_format : 'png'),
+      model: { provider: OPENAI_ID, model: imageModel ?? 'unknown' },
+      ...(typeof c.revised_prompt === 'string' ? { revisedPrompt: c.revised_prompt } : {}),
+      ...(typeof c.size === 'string' ? { size: c.size } : {}),
+      ...(typeof c.quality === 'string' ? { quality: c.quality } : {}),
+      ...(typeof c.background === 'string' ? { background: c.background } : {}),
+      ...(c.action === 'edit' || c.action === 'generate' ? { action: c.action } : {}),
+      nativeId: c.id
+    })
+  }
+  return { running: false, usage, image: calls.length > 0, ...(images.length ? { images } : {}) }
 }
 
 /** POST /responses/{id}/cancel (background responses only; cancelling twice is fine). */

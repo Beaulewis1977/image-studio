@@ -33,6 +33,8 @@
 //  stuck_id      as slow_stream, but the response's id comes after 3 s
 //  cancel_down   as slow_stream, but its first 3 cancels fail (500); read back it's in
 //                progress once, and a cancelled response reports its usage
+//  cancel_lag    as slow_usage, but after a cancel that works, reading it back still
+//                says in progress once (the cancel hasn't taken yet)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
 //  cut_images    an Images stream sends the first image, then an error event
 //  effort_refuse a reasoning effort other than low / medium / high gets a 400 (param reasoning.effort)
@@ -58,6 +60,8 @@ export interface StoredResponse {
   lostImage?: boolean
   /** Cancels that fail (500) before one works (cancel_down). */
   cancelFails?: number
+  /** Read-backs after a cancel that still say in progress (cancel_lag). */
+  lagAfterCancel?: number
 }
 
 export interface ResponsesState {
@@ -371,7 +375,11 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
           : 0,
     cancelled: false,
     ...(scenario === 'cancel_down' ? { cancelFails: 3 } : {}),
-    ...(scenario === 'slow_usage' || scenario === 'slow_job_usage' || scenario === 'cancel_down'
+    ...(scenario === 'cancel_lag' ? { lagAfterCancel: 1 } : {}),
+    ...(scenario === 'slow_usage' ||
+    scenario === 'slow_job_usage' ||
+    scenario === 'cancel_down' ||
+    scenario === 'cancel_lag'
       ? { usageOnCancel: 'all' as const }
       : scenario === 'slow_drop_image' || scenario === 'slow_lost_image'
         ? { usageOnCancel: 'chat' as const }
@@ -522,7 +530,8 @@ export async function handleResponses(
           'slow_lost_image',
           'slow_id',
           'stuck_id',
-          'cancel_down'
+          'cancel_down',
+          'cancel_lag'
         ].includes(scenario)
           ? 60
           : 2,
@@ -550,6 +559,11 @@ export async function handleResponses(
     return true
   }
   if (req.method !== 'GET') return false
+  if (r.cancelled && (r.lagAfterCancel ?? 0) > 0) {
+    r.lagAfterCancel!--
+    json(res, 200, { ...r.final, status: 'in_progress', output: [], usage: null })
+    return true
+  }
   if (r.cancelled || (r.lostImage && url.searchParams.get('stream') !== 'true')) {
     json(res, 200, cancelledBody(r))
     return true

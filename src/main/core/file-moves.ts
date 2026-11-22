@@ -5,7 +5,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { link, lstat, open, stat, unlink, type FileHandle } from 'node:fs/promises'
+import { link, lstat, open, rename, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 import { guardWrite } from './write-guard'
 
@@ -143,34 +143,64 @@ async function copyMoveNow(
  * byte, synced), then the file appears under its name in one step (a hard
  * link, which refuses an existing name), and the part file goes. Cut short
  * at any moment (a forced quit), the name is either missing or complete; at
- * worst a `.part` file is left. Where links aren't possible (FAT/exFAT, some
- * network shares) it's written straight under its name, exclusively.
- * An existing name rejects with EEXIST (nothing touched).
+ * worst a `.part` file is left.
+ *
+ * Where links aren't possible (FAT/exFAT, some network shares) the name is
+ * claimed first with an empty file made exclusively (so nothing else's file is
+ * ever replaced), then the complete part file is renamed over that empty
+ * claim in one step. There, cut short in between, an empty file can be left
+ * under the name: never a partial one. An existing name rejects with EEXIST
+ * (nothing touched).
  */
 export function writeNewFile(path: string, data: Uint8Array): Promise<void> {
   return guardWrite(async () => {
     const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-    const write = async (to: string): Promise<void> => {
-      const fh = await open(to, 'wx')
-      try {
-        await writeFully(fh, buf, buf.length, 0)
-        await fh.sync()
-      } finally {
-        await fh.close()
-      }
-    }
     const part = `${path}.${randomBytes(4).toString('hex')}.part`
-    await write(part)
+    const fh = await open(part, 'wx')
+    try {
+      await writeFully(fh, buf, buf.length, 0)
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
     try {
       await link(part, path)
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code ?? ''
       if (code === 'EEXIST' || !NO_LINKS.has(code)) throw err
-      await write(path)
+      await claimThenReplace(part, path)
     } finally {
       await unlink(part).catch(() => undefined)
     }
   })
+}
+
+/**
+ * No hard links here: claim `path` with an empty file of the app's own
+ * (exclusive create: EEXIST if the name is taken), then rename the complete
+ * `part` over it. The claim is checked to still be the app's empty file just
+ * before; if anything fails, the claim is removed only while it's still that.
+ */
+async function claimThenReplace(part: string, path: string): Promise<void> {
+  const claim = await open(path, 'wx')
+  let id: { dev: bigint; ino: bigint }
+  try {
+    const st = await claim.stat({ bigint: true })
+    id = { dev: st.dev, ino: st.ino }
+  } finally {
+    await claim.close()
+  }
+  const stillOurs = async (): Promise<boolean> => {
+    const st = await lstat(path, { bigint: true }).catch(() => null)
+    return !!st && st.dev === id.dev && st.ino === id.ino && st.size === 0n
+  }
+  try {
+    if (!(await stillOurs())) throw new WontOverwriteError(path)
+    await rename(part, path)
+  } catch (err) {
+    if (await stillOurs()) await unlink(path).catch(() => undefined)
+    throw err
+  }
 }
 
 /**

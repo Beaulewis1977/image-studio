@@ -58,7 +58,8 @@ export const SCENARIOS = [
   'svg_no_selection',
   'slow_id',
   'stuck_id',
-  'cancel_down'
+  'cancel_down',
+  'cancel_lag'
 ] as const
 export type Scenario = (typeof SCENARIOS)[number]
 
