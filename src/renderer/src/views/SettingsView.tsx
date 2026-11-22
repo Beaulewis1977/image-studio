@@ -77,7 +77,9 @@ import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings
 import {
   BackgroundControl,
   CountControl,
+  ExtraControl,
   ExtrasControls,
+  GifNote,
   FormatControl,
   PartialsControl,
   QualityControl,
@@ -920,12 +922,63 @@ export function SettingsView() {
               <Row
                 stack
                 label="Video generation"
-                hint="OpenAI shut down the Sora 2 models and the Videos API on September 24, 2026, with no replacement, so the app can’t generate video."
+                hint="OpenAI shut down the Sora 2 models and the Videos API on September 24, 2026, with no replacement, so the app can’t generate video with OpenAI."
               >
                 <LaterNote>
-                  Phase 7: animated GIFs from the image models, and converting frames to GIF,
-                  animated WebP or MP4 locally with ffmpeg.
+                  Video with Google Veo arrives with the Gemini provider (Phase 9).
                 </LaterNote>
+              </Row>
+            </SettingItem>
+            <SettingItem id="video.gif">
+              <Row
+                stack
+                label="Animated GIF defaults"
+                hint="GPT-Image 2.6 Sunburst and Flare make animated GIFs (Images API; it may need preview access on your OpenAI account). Pick GIF as the file format in the composer or under Generation defaults."
+              >
+                {imageCaps.extras.some((x) => x.id === 'frameCount') ? (
+                  <div className="space-y-2" data-gif-defaults>
+                    {imageCaps.extras
+                      .filter((x) => x.id === 'frameCount' || x.id === 'frameDuration')
+                      .map((spec) => (
+                        <div
+                          key={spec.id}
+                          className="flex items-center justify-between gap-4"
+                          data-extra={spec.id}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13px]">{spec.label}</div>
+                            {spec.help && (
+                              <div className="text-2xs text-muted-foreground">{spec.help}</div>
+                            )}
+                          </div>
+                          {spec.unavailable ? (
+                            <span className="text-2xs text-muted-foreground">
+                              Unavailable: {spec.unavailable}
+                            </span>
+                          ) : (
+                            <ExtraControl
+                              spec={spec}
+                              value={gen.extras[spec.id]}
+                              onChange={(v) =>
+                                updateGen({ extras: { ...gen.extras, [spec.id]: v } })
+                              }
+                            />
+                          )}
+                        </div>
+                      ))}
+                    <GifNote values={{ ...gen, format: 'gif' }} caps={imageCaps} />
+                    {imageCaps.refusedFormats?.gif && (
+                      <p className="text-2xs text-warning" data-gif-refused>
+                        {imageCaps.refusedFormats.gif}.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-2xs text-muted-foreground" data-gif-defaults-none>
+                    {imageLabel} doesn’t make animated GIFs. Choose GPT-Image 2.6 Sunburst or Flare
+                    as the default image model to set GIF defaults here.
+                  </p>
+                )}
               </Row>
             </SettingItem>
           </SettingsSection>

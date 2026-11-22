@@ -128,7 +128,6 @@ export const SECTIONS: SectionDef[] = [
     description:
       'Animated images: GIF output from the image models, and local conversion with ffmpeg.',
     icon: 'film',
-    later: 'Phase 7',
     keywords: ['gif', 'animation', 'ffmpeg', 'sora', 'mp4', 'webp']
   },
   {
@@ -572,8 +571,16 @@ export const SETTINGS: SettingDef[] = [
     section: 'video',
     label: 'Video generation',
     description:
-      'OpenAI shut down the Sora video API on September 24, 2026, with no replacement, so the app can’t generate video. Animated GIFs from the image models and ffmpeg conversion arrive in Phase 7.',
-    keywords: ['sora', 'video', 'gif', 'animation', 'mp4']
+      'OpenAI shut down the Sora video API on September 24, 2026, with no replacement, so the app can’t generate video with OpenAI. Video with Google Veo arrives in Phase 9.',
+    keywords: ['sora', 'video', 'veo', 'mp4']
+  },
+  {
+    id: 'video.gif',
+    section: 'video',
+    label: 'Animated GIF defaults',
+    description:
+      'Frames and frame length for GIFs from GPT-Image 2.6 Sunburst and Flare (it may need preview access).',
+    keywords: ['gif', 'animation', 'frames', 'frame length', 'animated']
   },
 
   // Library & files

@@ -850,6 +850,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         mode: draft.mode,
         reasoningEffort: draft.reasoningEffort,
         chatModel: draft.chatModel,
+        image: draft.image,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.preset ? { preset: draft.preset } : {})
       })

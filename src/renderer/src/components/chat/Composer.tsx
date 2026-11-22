@@ -24,7 +24,7 @@ import {
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { withPreset, type SendOptionsPatch } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
-import { coerceEffort, coerceImageOptions } from '@shared/options'
+import { coerceEffort, coerceImageOptions, optionLabel } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import type { AttachResult } from '@shared/api'
@@ -68,6 +68,7 @@ import {
   CountControl,
   ExtrasControls,
   FormatControl,
+  GifNote,
   PartialsControl,
   QualityControl,
   SizeControl
@@ -582,6 +583,9 @@ export function Composer({
         max={imageCaps.maxInputImages}
         canMask={imageCaps.mask}
         canMarkup={!!imageCaps.markup}
+        {...(imageCaps.noMaskFormats?.includes(opts.image.format)
+          ? { layerBlock: `not with ${optionLabel(opts.image.format)} output` }
+          : {})}
         actions={trayActions}
       />
       {painting && (
@@ -810,6 +814,7 @@ export function Composer({
                 </OptionRow>
               )}
             />
+            <GifNote values={opts.image} caps={imageCaps} />
           </PopoverContent>
         </Popover>
         <div className="ml-auto flex items-center gap-2">
