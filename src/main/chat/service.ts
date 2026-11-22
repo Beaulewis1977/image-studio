@@ -886,7 +886,13 @@ export class ChatService {
       cost = chatLines
         ? costOf(chatLines, this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
-      if (imageInfo?.image && (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)) {
+      // No image when the format picked is refused for now (e.g. GIF): the
+      // app's tool won't make one, so it isn't counted against the cap either.
+      if (
+        imageInfo?.image &&
+        !refusedFormat(send.image, imageInfo.image, imageInfo.label) &&
+        (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
+      ) {
         includesImage = true
         cost = addCosts(
           cost,

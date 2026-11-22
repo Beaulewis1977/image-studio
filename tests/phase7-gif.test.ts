@@ -388,6 +388,24 @@ describe('making GIFs (fake OpenAI)', () => {
     expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
 
     // Chat with GIF still picked: a text question is answered (fourth review)…
+    // Its estimate (what the cap and the gate see) has no image in it: the
+    // app's tool won't make one (fifth review: a $0.02 cap once held it).
+    const est = await h.chat.estimate(
+      s.id,
+      h.draft('What is two plus two?', { imageModel: FLARE, image: gifImage(h) })
+    )
+    expect(est.includesImage).toBeUndefined()
+    expect(est.cost.lines.every((l) => l.category === 'chat')).toBe(true)
+    // A model that wasn't refused still counts its image.
+    const sunburst = await h.chat.estimate(
+      s.id,
+      h.draft('What is two plus two?', {
+        imageModel: { provider: 'openai', model: 'gpt-image-2.6-sunburst' },
+        image: gifImage(h)
+      })
+    )
+    expect(sunburst.includesImage).toBe(true)
+    expect(sunburst.cost.usd).toBeGreaterThan(est.cost.usd)
     await h.chat.send(
       s.id,
       h.draft('What is two plus two?', { imageModel: FLARE, image: gifImage(h) })
