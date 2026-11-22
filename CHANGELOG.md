@@ -42,6 +42,16 @@ CLAUDE.md (each phase is one pull request).
   Windows "N" editions, install the Media Feature Pack (WebM still works).
 - **SVG author** (GPT-Image 2.6 with SVG): the model that writes the SVG, for
   accounts with OpenAI's "SVG model selection".
+- **Conversions show in the chat** under the image they came from (made from
+  the chat or the gallery), each with the usual card and menu, and a
+  progress card with Stop while one is being made.
+- **Versions:** Save a copy…, Show in gallery and Show in folder for the
+  picked version; a video version plays there.
+- **Gallery details:** the Location path opens its folder (the file
+  selected), with a button to copy it.
+- **Gallery:** clicking the only selected image again deselects it.
+- **Number boxes** beside the Frames, Frame length and Compression sliders,
+  and clearer GIF settings ("Make GIF the default" when it isn't).
 
 ### Fixed
 
@@ -54,6 +64,16 @@ CLAUDE.md (each phase is one pull request).
   counted. They are now, at its own rates; with the Default author its price
   isn't known, so the app asks first, and with the daily cap on an SVG isn't
   sent (its author has no documented limit).
+- **Options picked on Home before a chat existed** (e.g. Direct, a format)
+  applied only to the first message; the new chat now keeps them.
+- **The Settings menu was blank** until you scrolled the page.
+- **Phone:** the composer's Options panel ran off the screen; the full-size
+  viewer squeezed the picture beside its versions (they're now above it);
+  Show in gallery went back to Chats instead of the Gallery tab.
+- **Older SVGs** (saved before 0.7.0) went to the phone uncleaned, and were
+  saved there as `.svg+xml`.
+- **Video seeking** read the whole file each time; only the bytes asked for
+  are read now (PC and phone).
 
 ### Changed
 
