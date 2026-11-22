@@ -144,7 +144,16 @@ export interface ChatServiceDeps {
   maxToolRounds?: number
   /** For tests: what the phone may OK (default: Settings → Phone & remote's Confirm on PC). */
   phonePolicy?: () => PhonePolicy
+  /** How long close() waits for stopped replies to finish writing (default CLOSE_WAIT_MS). */
+  closeWaitMs?: number
 }
+
+/**
+ * How long closing waits for replies being stopped (by you, or by the quit)
+ * to finish writing down how far they got: after that it goes on as before
+ * (what's on disk is resumed or marked interrupted at the next start).
+ */
+export const CLOSE_WAIT_MS = 5_000
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
 
@@ -1513,7 +1522,22 @@ export class ChatService {
     this.touch(sid, user.id, asst.id)
     this.setActivity(sid, 'busy')
     await rt.log.flush().catch(() => undefined)
-    void this.runTurn(sid, rt, user, asst.id, live)
+    void this.trackTurn(live, this.runTurn(sid, rt, user, asst.id, live))
+  }
+
+  /** Replies running now, by their Live: close() waits for the ones being stopped. */
+  private turns = new Map<Live, Promise<void>>()
+
+  private trackTurn(live: Live, p: Promise<unknown>): Promise<void> {
+    const done = p.then(
+      () => undefined,
+      () => undefined
+    )
+    this.turns.set(live, done)
+    void done.then(() => {
+      if (this.turns.get(live) === done) this.turns.delete(live)
+    })
+    return p as Promise<void>
   }
 
   /** A "Send now" message is waiting to go in at the next step. */
@@ -2792,7 +2816,7 @@ export class ChatService {
       }
       rt.live = live
       this.setActivity(sid, 'busy')
-      await this.runTurn(sid, rt, user, a.id, live, job)
+      await this.trackTurn(live, this.runTurn(sid, rt, user, a.id, live, job))
       return
     }
     // An image or video job (Direct mode or an app tool): check it and download its result.
@@ -2956,7 +2980,9 @@ export class ChatService {
    * interrupted at the next start). A chat round streaming outside the
    * provider's background stops with the app (its connection closes): it's
    * closed now, and how far it got is written down first, so the next start
-   * holds only what it can have cost.
+   * holds only what it can have cost. One in the provider's background goes
+   * on there (it's never cancelled here): only its stream is let go now, as
+   * the app ending would, and the next start picks it up from the journal.
    */
   async close(): Promise<void> {
     this.closing = true
@@ -2964,13 +2990,35 @@ export class ChatService {
     for (const rt of this.rts.values()) {
       const live = rt.live
       const r = live?.round
-      if (!live || !r || r.background) continue
+      // One you stopped finishes its stop (written down as stopped, cancelled at
+      // the provider): it's waited for below, never turned into a quit.
+      if (!live || !r || live.stopping) continue
+      // Quitting: nothing more is written for it, and it's never cancelled at
+      // the provider (only a Stop does that); its stream is let go.
       live.quitting = true
       live.abort.abort()
+      if (r.background) continue
       const p = { endedAt: this.now(), outBytes: r.outBytes, image: r.image }
       quits.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
     }
     await Promise.all(quits)
+    // Replies being stopped (by you, or just now by the quit) finish writing
+    // down how far they got first, within CLOSE_WAIT_MS: closing never waits
+    // longer, and never starts anything (`closing` keeps the queue still, so
+    // nothing is sent or retried). A reply in the provider's background only
+    // lets its stream go (above), so it ends at once; one waiting on something
+    // else (a confirmation, a Direct request) isn't touched or waited for.
+    const winding = [...this.turns]
+      .filter(([live]) => live.quitting || live.stopping)
+      .map(([, p]) => p)
+    if (winding.length) {
+      let timer: NodeJS.Timeout | undefined
+      const limit = new Promise<void>((r) => {
+        timer = setTimeout(r, this.d.closeWaitMs ?? CLOSE_WAIT_MS)
+      })
+      await Promise.race([Promise.all(winding), limit])
+      clearTimeout(timer)
+    }
     await this.flush()
   }
 

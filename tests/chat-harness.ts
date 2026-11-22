@@ -46,6 +46,8 @@ export interface HarnessExtras {
   maxToolRounds?: number
   /** Settings → Phone & remote (Phase 6). */
   phonePolicy?: () => PhonePolicy
+  /** How long close() waits for stopped replies (ChatServiceDeps.closeWaitMs). */
+  closeWaitMs?: number
 }
 
 export interface ChatHarness {
