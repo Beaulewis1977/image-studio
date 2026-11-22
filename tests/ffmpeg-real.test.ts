@@ -145,6 +145,47 @@ describe.skipIf(!has)('with a real ffmpeg (STUDIO_FFMPEG)', () => {
     expect(animInfo(readFileSync(gif.out))).toMatchObject({ frames: 15, durationMs: 3000 })
   })
 
+  it('the shortest frames (20 ms, the minimum) keep their timing with Keep (review 3 of PR #14)', () => {
+    const three = stills(3)
+    const g = run(
+      { inputs: ['a', 'b', 'c'], frameMs: 20, steps: [], output: { format: 'gif', plays: 0 } },
+      three,
+      'f20.gif'
+    )
+    expect(animInfo(readFileSync(g.out))).toMatchObject({
+      frames: 3,
+      durationMs: 60,
+      delaysMs: [20, 20, 20]
+    })
+    const w = run(
+      { inputs: ['a', 'b', 'c'], frameMs: 20, steps: [], output: { format: 'webp', plays: 0 } },
+      three,
+      'f20.webp'
+    )
+    expect(animInfo(readFileSync(w.out))).toMatchObject({ frames: 3, durationMs: 60 })
+    // And odd lengths: 70 ms and 330 ms.
+    for (const ms of [70, 330]) {
+      const x = run(
+        { inputs: ['a', 'b', 'c'], frameMs: ms, steps: [], output: { format: 'gif', plays: 0 } },
+        three,
+        `f${ms}.gif`
+      )
+      expect(animInfo(readFileSync(x.out)), `${ms} ms`).toMatchObject({
+        frames: 3,
+        durationMs: 3 * ms
+      })
+      const y = run(
+        { inputs: ['a', 'b', 'c'], frameMs: ms, steps: [], output: { format: 'webp', plays: 0 } },
+        three,
+        `f${ms}.webp`
+      )
+      expect(animInfo(readFileSync(y.out)), `${ms} ms webp`).toMatchObject({
+        frames: 3,
+        durationMs: 3 * ms
+      })
+    }
+  })
+
   it('a one-frame GIF among the stills (its demuxer has no -framerate)', () => {
     const [png] = stills(1)
     const gif = join(dir, 'one-frame.gif')

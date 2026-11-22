@@ -137,15 +137,17 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     expectedMs = frameMs * ctx.inputs.length
     graph = `${parts.join(';')};${ctx.inputs.map((_, i) => `[f${i}]`).join('')}concat=n=${ctx.inputs.length}:v=1:a=0[c];[c]`
     chain.push('settb=1/1000', `setpts=N*${frameMs}`)
-    const fps = fpsStep?.fps ?? (video ? 30 : null)
-    if (fps)
-      // The last frame kept for its full length, then cut at the exact end.
-      chain.push(
-        `tpad=stop_mode=clone:stop_duration=${sec(frameMs)}`,
-        `fps=${fps}`,
-        `trim=end=${sec(expectedMs)}`
-      )
-    if (!video) outRate = fps ? String(fps) : rate
+    // Always to a fixed rate (the picked one; videos 30; else one frame per
+    // still), with the last frame kept its full length and the stream cut at
+    // the exact end: the output's own rate conversion otherwise adds or drops
+    // a frame (20 ms frames once came out as 4 frames / 80 ms).
+    const fps = fpsStep ? String(fpsStep.fps) : video ? '30' : rate
+    chain.push(
+      `tpad=stop_mode=clone:stop_duration=${sec(frameMs)}`,
+      `fps=${fps}`,
+      `trim=end=${sec(expectedMs)}`
+    )
+    if (!video) outRate = fps
   }
   if (video) {
     // A video repeats the clip in the file (it can't loop by itself): after

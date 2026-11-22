@@ -219,7 +219,9 @@ describe('the argument list', () => {
     }
     const graph = b.args[b.args.indexOf('-filter_complex') + 1]
     expect(graph).toContain('scale=1000:600:force_original_aspect_ratio=decrease')
-    expect(graph).toContain('[f0][f1][f2]concat=n=3:v=1:a=0[c];[c]settb=1/1000,setpts=N*250[out]')
+    expect(graph).toContain(
+      '[f0][f1][f2]concat=n=3:v=1:a=0[c];[c]settb=1/1000,setpts=N*250,tpad=stop_mode=clone:stop_duration=0.250,fps=1000/250,trim=end=0.750[out]'
+    )
     expect(b.args).toEqual(expect.arrayContaining(['-r', '1000/250']))
     expect(graph).not.toMatch(/C:\\/)
     expect(b.args).toEqual(
