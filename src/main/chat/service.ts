@@ -71,6 +71,7 @@ import {
   ProviderError,
   type ChatContext,
   type ChatEvent,
+  type EndedChat,
   type ChatOutcome,
   type ChatRequest,
   type ContextImage,
@@ -3247,8 +3248,20 @@ export class ChatService {
     const handle = this.d.jobs.get(job.id)?.handle
     if (!handle || !provider.chat?.cancel) return uncertain
     live.cancelTried = true
-    // Tried again a little later when it fails (a dropped connection, a busy server).
+    /** Read back by its id: null when it can't tell (or reading failed). */
+    const readBack = async (): Promise<EndedChat | null> => {
+      try {
+        return (await provider.chat?.ended?.(handle, model)) ?? null
+      } catch {
+        return null
+      }
+    }
+    // A cancel that fails may be one for a reply that has already ended there
+    // (OpenAI answers 400 for a finished response): it's read back first, and
+    // the cancel is tried again (a little later) only while it's still running
+    // or the read-back can't tell.
     let ok = false
+    let endedThere: Extract<EndedChat, { running: false }> | undefined
     for (const wait of this.timing.cancelRetryMs) {
       if (wait) await new Promise((res) => setTimeout(res, wait))
       try {
@@ -3256,9 +3269,22 @@ export class ChatService {
         ok = true
         break
       } catch {
-        // Next try.
+        const e = await readBack()
+        if (e && !e.running) {
+          endedThere = e
+          break
+        }
       }
     }
+    if (endedThere)
+      // It ended on its own (not by this Stop): settled from what it reports.
+      // No time it stopped is known, so its hold isn't cut down (only its real
+      // usage, when reported, settles it).
+      return {
+        imageStarted: r.image || endedThere.image,
+        ...(endedThere.usage ? { usage: endedThere.usage } : {}),
+        ...(endedThere.images?.length ? { images: endedThere.images } : {})
+      }
     if (!ok) return { ...uncertain, unconfirmed: true, cancelFailed: true }
     live.cancelled = true
     const endedAt = this.now()

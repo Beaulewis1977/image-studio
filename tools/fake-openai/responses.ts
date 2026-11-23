@@ -32,9 +32,13 @@
 //  slow_id       as slow_stream, but the response's id (response.created) comes after 400 ms
 //  stuck_id      as slow_stream, but the response's id comes after 3 s
 //  cancel_down   as slow_stream, but its first 3 cancels fail (500); read back it's in
-//                progress once, and a cancelled response reports its usage
+//                progress 4 times (still running while its cancels fail), and a
+//                cancelled response reports its usage
 //  cancel_lag    as slow_usage, but after a cancel that works, reading it back still
 //                says in progress once (the cancel hasn't taken yet)
+//  cancel_done   as slow_stream, but it has already finished at the server: a cancel
+//                gets 400 (a finished response can't be cancelled), and reading it
+//                back gives the completed response with its usage
 //  short_images  an Images stream ends normally after the first image (of several asked for)
 //  cut_images    an Images stream sends the first image, then an error event
 //  effort_refuse a reasoning effort other than low / medium / high gets a 400 (param reasoning.effort)
@@ -62,6 +66,8 @@ export interface StoredResponse {
   cancelFails?: number
   /** Read-backs after a cancel that still say in progress (cancel_lag). */
   lagAfterCancel?: number
+  /** It has finished at the server: a cancel gets 400 (cancel_done). */
+  finishedAlready?: boolean
 }
 
 export interface ResponsesState {
@@ -371,11 +377,12 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
       scenario === 'slow_job' || scenario === 'slow_job_usage'
         ? 3
         : scenario === 'cancel_down'
-          ? 1
+          ? 4
           : 0,
     cancelled: false,
     ...(scenario === 'cancel_down' ? { cancelFails: 3 } : {}),
     ...(scenario === 'cancel_lag' ? { lagAfterCancel: 1 } : {}),
+    ...(scenario === 'cancel_done' ? { finishedAlready: true } : {}),
     ...(scenario === 'slow_usage' ||
     scenario === 'slow_job_usage' ||
     scenario === 'cancel_down' ||
@@ -531,7 +538,8 @@ export async function handleResponses(
           'slow_id',
           'stuck_id',
           'cancel_down',
-          'cancel_lag'
+          'cancel_lag',
+          'cancel_done'
         ].includes(scenario)
           ? 60
           : 2,
@@ -549,6 +557,18 @@ export async function handleResponses(
   }
   if (m[2]) {
     if (req.method !== 'POST') return false
+    if (r.finishedAlready) {
+      json(
+        res,
+        400,
+        apiErr(
+          'This response has already finished and can’t be cancelled.',
+          'invalid_request_error',
+          null
+        )
+      )
+      return true
+    }
     if (r.lostImage || (r.cancelFails ?? 0) > 0) {
       if (r.cancelFails) r.cancelFails--
       json(res, 500, apiErr('The server had an error.', 'server_error', null))

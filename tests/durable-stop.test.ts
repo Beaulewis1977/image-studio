@@ -754,6 +754,37 @@ describe('a job still being checked: held only on its day, and "Mark as resolved
 })
 
 describe('M3: a Stop whose cancel fails', () => {
+  it('a cancel refused because the reply has already finished there (400): read back, settled normally; no retries, no cancel pending, no note', async () => {
+    h = await chatHarness('ds-cancel-done', CAP, { timing: FAST })
+    h.key.value = 'sk-fake-cancel_done-chattestchat2'
+    const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
+    await waitText(h, sid, asstId)
+    await h.chat.stop(sid)
+    const a = (await h.idle(sid)).find((m) => m.id === asstId)!
+    expect(a.status).toBe('stopped')
+    expect(a.notices?.some((n) => /Stop didn.t reach OpenAI/.test(n)) ?? false).toBe(false)
+    // One cancel (refused), then the read-back: no more tries.
+    expect(calls(h, CANCELS)).toBe(1)
+    const job = roundOf(h, asstId)!
+    expect(job.cancelPending).toBeUndefined()
+    // Its real cost from the read-back, counted once, and nothing left held.
+    await vi.waitFor(() => {
+      expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
+      expect(h!.spend.today().reserved).toBe(0)
+    })
+    expect(h.spend.today().spent).toBeCloseTo(h.jobs.get(job.id)!.settle!.cost.usd, 9)
+    expect(a.costJobs?.filter((x) => x === job.id)).toHaveLength(1)
+    // Nothing more at the next start: not checked or cancelled again, nothing sent.
+    const reads = calls(h, /^\/v1\/responses\/resp_\w+$/, 'GET')
+    await h.restart()
+    await h.chat.recover()
+    await new Promise((r) => setTimeout(r, 200))
+    expect(calls(h, CANCELS)).toBe(1)
+    expect(calls(h, /^\/v1\/responses\/resp_\w+$/, 'GET')).toBe(reads)
+    expect(calls(h, POSTS)).toBe(1)
+    expect(h.chat.pendingChecks()).toEqual([])
+  })
+
   it('is tried again; if it never gets through, a notice, its whole hold, and the next start cancels it and counts its cost', async () => {
     h = await chatHarness('ds-cancel-down', CAP, { timing: FAST })
     h.key.value = 'sk-fake-cancel_down-chattestchat2'
