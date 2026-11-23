@@ -4,12 +4,20 @@
 // planOf promised. ffprobe: STUDIO_FFPROBE, or the one next to ffmpeg.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { checkRecipe } from '../src/shared/recipe'
-import { buildArgs, sniffInput, type InputFile } from '../src/main/media/recipe-args'
+import {
+  buildArgs,
+  FRAME_PATTERN,
+  looksLike,
+  sniffInput,
+  type InputFile
+} from '../src/main/media/recipe-args'
+import { encodePng } from '../src/main/fixtures/png'
 import { sampleGif } from '../src/main/fixtures/gif'
+import { animInfo } from '../src/main/media/anim-info'
 import { makeTemp, removeTemp } from './helpers'
 
 const FF = process.env.STUDIO_FFMPEG ?? ''
@@ -27,9 +35,12 @@ afterAll(async () => {
 type Input = Omit<InputFile, 'demuxer'>
 
 let n = 0
-function run(recipe: unknown, inputs: Input[], ext: string) {
+function run(recipe: unknown, inputs: Input[], ext: string, pattern = false) {
   const r = checkRecipe(recipe)
-  const out = join(dir, `out-${++n}.${ext}`)
+  const out = pattern
+    ? join(dir, `frames-${++n}`, `${FRAME_PATTERN}.${ext}`)
+    : join(dir, `out-${++n}.${ext}`)
+  if (pattern) mkdirSync(join(dir, `frames-${n}`))
   const withDemuxer: InputFile[] = inputs.map((f) => ({
     ...f,
     demuxer: sniffInput(readFileSync(f.path))!.demuxer
@@ -158,5 +169,116 @@ describe.skipIf(!has)('the toolkit with a real ffmpeg (STUDIO_FFMPEG)', () => {
       'gif'
     )
     expect(probe(out)).toMatchObject({ width: plan.width, height: plan.height })
+  })
+
+  const wide = (): Input => {
+    const p = join(dir, 'wide.png')
+    if (!existsSync(p))
+      writeFileSync(
+        p,
+        encodePng(160, 90, (x) => [x, 128, 255 - x, 255])
+      )
+    return { path: p, width: 160, height: 90, moving: false }
+  }
+
+  it('stills: every still format, from a still and from a frame of an animation', () => {
+    for (const format of ['png', 'jpeg', 'webp-still', 'avif'] as const) {
+      const ext = format === 'webp-still' ? 'webp' : format === 'jpeg' ? 'jpg' : format
+      const a = run(
+        {
+          inputs: ['a'],
+          steps: [
+            { op: 'crop', aspect: '1:1' },
+            { op: 'rotate', deg: 90 },
+            { op: 'look', saturation: 0.5, contrast: 1.2 }
+          ],
+          output: { format, plays: 1 }
+        },
+        [wide()],
+        ext
+      )
+      expect(looksLike(format, readFileSync(a.out)), format).toBe(true)
+      expect(probe(a.out), format).toMatchObject({ width: 90, height: 90 })
+      const b = run(
+        {
+          inputs: ['a'],
+          steps: [{ op: 'scale', width: 48 }],
+          output: { format, plays: 1, pick: { mode: 'at', atMs: 1000 } }
+        },
+        [gif()],
+        ext
+      )
+      expect(looksLike(format, readFileSync(b.out)), `${format} from a frame`).toBe(true)
+      expect(probe(b.out)).toMatchObject({ width: 48, height: 48 })
+    }
+  })
+
+  it('APNG: an animation, its frames and loop', () => {
+    const a = run(
+      {
+        inputs: ['a'],
+        steps: [{ op: 'fps', fps: 10 }],
+        output: { format: 'apng', plays: 3, compression: 6 }
+      },
+      [gif()],
+      'png'
+    )
+    expect(looksLike('apng', readFileSync(a.out))).toBe(true)
+    expect(animInfo(readFileSync(a.out))).toMatchObject({ frames: 24, durationMs: 2400 })
+  })
+
+  it('extract frames and a contact sheet', () => {
+    const f = run(
+      {
+        inputs: ['a'],
+        steps: [],
+        output: { format: 'jpeg', plays: 1, pick: { mode: 'frames', count: 6 } }
+      },
+      [gif()],
+      'jpg',
+      true
+    )
+    const got = readdirSync(join(f.out, '..')).sort()
+    expect(got).toEqual([
+      'frame_001.jpg',
+      'frame_002.jpg',
+      'frame_003.jpg',
+      'frame_004.jpg',
+      'frame_005.jpg',
+      'frame_006.jpg'
+    ])
+    expect(f.plan.files).toBe(6)
+    const s = run(
+      {
+        inputs: ['a'],
+        steps: [],
+        output: { format: 'png', plays: 1, pick: { mode: 'sheet', cols: 4, rows: 3 } }
+      },
+      [gif()],
+      'png'
+    )
+    expect(probe(s.out)).toMatchObject({ width: s.plan.width, height: s.plan.height })
+    expect(s.plan).toMatchObject({ width: 256, height: 192 })
+  })
+
+  it('GIF colours and dithering, WebP compression', () => {
+    for (const dither of ['none', 'floyd_steinberg', 'sierra2_4a', 'bayer']) {
+      const a = run(
+        { inputs: ['a'], steps: [], output: { format: 'gif', plays: 0, colors: 16, dither } },
+        [gif()],
+        'gif'
+      )
+      expect(animInfo(readFileSync(a.out))?.frames, dither).toBe(24)
+    }
+    const w = run(
+      {
+        inputs: ['a'],
+        steps: [],
+        output: { format: 'webp', plays: 0, compression: 0, quality: 50 }
+      },
+      [gif()],
+      'webp'
+    )
+    expect(animInfo(readFileSync(w.out))).toMatchObject({ frames: 24 })
   })
 })

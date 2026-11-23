@@ -83,6 +83,21 @@ if (!args.includes('-n')) fail(3, 'fake ffmpeg: -n (never overwrite) missing')
 const output = args[args.length - 1]
 if (!isAbsolute(output)) fail(3, 'fake ffmpeg: output must be a full path')
 if (existsSync(output)) fail(1, `File '${output}' already exists. Exiting.`)
+// Extracted frames: a numbered pattern, -frames:v of them.
+const pattern = output.includes('%03d')
+const count = pattern ? Number(args[args.indexOf('-frames:v') + 1]) : 1
+const codec = args.includes('-c:v') ? args[args.indexOf('-c:v') + 1] : ''
+// FAKE_FFMPEG_PAD=n: about n bytes more, less with fewer GIF colours or a lower quality (fit-under tests).
+const graph = args.includes('-filter_complex') ? args[args.indexOf('-filter_complex') + 1] : ''
+const colors = Number(/max_colors=(\d+)/.exec(graph)?.[1] ?? 256)
+const q = args.includes('-q:v') ? Number(args[args.indexOf('-q:v') + 1]) : 100
+const width = Number(/scale=(\d+):/.exec(graph)?.[1] ?? 1024)
+const pad = Math.round(
+  Number(process.env.FAKE_FFMPEG_PAD ?? 0) *
+    (colors / 256) *
+    (codec === 'mjpeg' ? 1 : q / 100) *
+    (width / 1024) ** 2
+)
 if (mode === 'fail') fail(1, 'Error while filtering: Invalid argument')
 
 const total = Number(process.env.FAKE_FFMPEG_MS ?? 1800)
@@ -95,13 +110,48 @@ const tick = () => {
     `frame=${n}\nout_time_us=${Math.round((total * 1000 * n) / steps)}\nprogress=${n < steps ? 'continue' : 'end'}\n`
   )
   if (n < steps) return setTimeout(tick, delay)
-  writeFileSync(output, sample(extname(output).toLowerCase()), { flag: 'wx' })
+  const bytes = Buffer.concat([sample(extname(output).toLowerCase()), Buffer.alloc(pad)])
+  if (pattern)
+    for (let i = 1; i <= count; i++)
+      writeFileSync(output.replace('%03d', String(i).padStart(3, '0')), bytes, { flag: 'wx' })
+  else writeFileSync(output, bytes, { flag: 'wx' })
   process.exit(0)
 }
 setTimeout(tick, delay)
 
 /** A tiny file of that type (enough for the app's own checks). */
 function sample(ext) {
+  if (ext === '.png') {
+    const sig = Buffer.from('89504e470d0a1a0a', 'hex')
+    const chunk = (type, data) => {
+      const h = Buffer.alloc(8)
+      h.writeUInt32BE(data.length, 0)
+      h.write(type, 4, 'latin1')
+      return Buffer.concat([h, data, Buffer.alloc(4)])
+    }
+    const ihdr = Buffer.from('0000000100000001080600000000', 'hex').subarray(0, 13)
+    const actl = Buffer.from('0000000200000000', 'hex')
+    return Buffer.concat([
+      sig,
+      chunk('IHDR', ihdr),
+      ...(codec === 'apng' ? [chunk('acTL', actl)] : []),
+      chunk('IDAT', Buffer.from('789c6300010000050001', 'hex')),
+      chunk('IEND', Buffer.alloc(0))
+    ])
+  }
+  if (ext === '.jpg') return Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex')
+  if (ext === '.avif')
+    return Buffer.from('0000001c667479706176696600000000617669666d6966316d696166', 'hex')
+  if (ext === '.webp' && codec === 'libwebp') {
+    const body = Buffer.concat([
+      Buffer.from('WEBPVP8 ', 'latin1'),
+      Buffer.from([4, 0, 0, 0, 0, 0, 0, 0])
+    ])
+    const riff = Buffer.alloc(8)
+    riff.write('RIFF', 0, 'latin1')
+    riff.writeUInt32LE(body.length, 4)
+    return Buffer.concat([riff, body])
+  }
   if (ext === '.gif') {
     // Two 1×1 frames, 100 ms each, looping forever.
     return Buffer.from(

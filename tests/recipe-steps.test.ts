@@ -147,3 +147,159 @@ describe('size, shape, timing and look (golden)', () => {
     ).toThrow(/doesn’t move/)
   })
 })
+
+describe('outputs (golden)', () => {
+  const still: InputFile = {
+    path: 'C:\\lib\\s.png',
+    demuxer: 'png_pipe',
+    width: 1000,
+    height: 500,
+    moving: false
+  }
+  const tailOf = (args: string[]) => args.slice(args.indexOf('[out]') + 1)
+
+  it('stills: one file (image2, -update 1), JPEG quality, WebP, AVIF in 4:2:0', () => {
+    const png = build(
+      { inputs: ['a'], steps: [], output: { format: 'png', plays: 1, compression: 6 } },
+      [still],
+      'png'
+    )
+    expect(graphOf(png.args)).toBe('[0:v]null[out]')
+    expect(tailOf(png.args)).toEqual([
+      '-c:v',
+      'png',
+      '-compression_level',
+      '9',
+      '-frames:v',
+      '1',
+      '-update',
+      '1',
+      '-f',
+      'image2',
+      '-n',
+      `${OUT}.png`
+    ])
+    const jpg = build(
+      { inputs: ['a'], steps: [], output: { format: 'jpeg', plays: 1, quality: 100 } },
+      [still],
+      'jpg'
+    )
+    expect(tailOf(jpg.args).slice(0, 4)).toEqual(['-c:v', 'mjpeg', '-q:v', '2'])
+    const webp = build(
+      { inputs: ['a'], steps: [], output: { format: 'webp-still', plays: 1, lossless: true } },
+      [still],
+      'webp'
+    )
+    expect(tailOf(webp.args).slice(0, 6)).toEqual([
+      '-c:v',
+      'libwebp',
+      '-lossless',
+      '1',
+      '-q:v',
+      '80'
+    ])
+    const avif = build(
+      { inputs: ['a'], steps: [], output: { format: 'avif', plays: 1 } },
+      [still],
+      'avif'
+    )
+    expect(graphOf(avif.args)).toBe('[0:v]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[out]')
+    expect(tailOf(avif.args)).toEqual([
+      '-c:v',
+      'libsvtav1',
+      '-crf',
+      '30',
+      '-preset',
+      '8',
+      '-frames:v',
+      '1',
+      '-f',
+      'avif',
+      '-n',
+      `${OUT}.avif`
+    ])
+  })
+
+  it('a frame, extracted frames and a contact sheet from an animation', () => {
+    const at = build({
+      inputs: ['a'],
+      steps: [],
+      output: { format: 'png', plays: 1, pick: { mode: 'at', atMs: 1500 } }
+    })
+    expect(graphOf(at.args)).toBe('[0:v]trim=start=1.500,setpts=PTS-STARTPTS[out]')
+    const frames = buildArgs(
+      checkRecipe({
+        inputs: ['a'],
+        steps: [],
+        output: { format: 'jpeg', plays: 1, pick: { mode: 'frames', count: 8 } }
+      }),
+      { inputs: [clip], outPath: 'C:\\data\\convert-tmp\\job\\frame_%03d.jpg' }
+    )
+    expect(graphOf(frames.args)).toBe('[0:v]fps=8000/2000[out]')
+    expect(frames.args.slice(-6)).toEqual([
+      '-frames:v',
+      '8',
+      '-f',
+      'image2',
+      '-n',
+      'C:\\data\\convert-tmp\\job\\frame_%03d.jpg'
+    ])
+    expect(frames.plan.files).toBe(8)
+    const sheet = build({
+      inputs: ['a'],
+      steps: [],
+      output: { format: 'png', plays: 1, pick: { mode: 'sheet', cols: 8, rows: 4 } }
+    })
+    expect(graphOf(sheet.args)).toBe('[0:v]fps=32000/2000,scale=512:-1:flags=lanczos,tile=8x4[out]')
+    expect(sheet.plan).toMatchObject({ width: 4096, height: 1536 })
+  })
+
+  it('GIF colours and dithering; APNG plays; WebP compression; video quality', () => {
+    const gif = build({
+      inputs: ['a'],
+      steps: [],
+      output: { format: 'gif', plays: 0, colors: 32, dither: 'sierra2_4a' }
+    })
+    expect(graphOf(gif.args)).toBe(
+      '[0:v]null,split[a][b];[a]palettegen=stats_mode=diff:max_colors=32[p];[b][p]paletteuse=dither=sierra2_4a[out]'
+    )
+    const apng = build(
+      { inputs: ['a'], steps: [], output: { format: 'apng', plays: 2 } },
+      [clip],
+      'png'
+    )
+    expect(tailOf(apng.args)).toEqual([
+      '-c:v',
+      'apng',
+      '-plays',
+      '2',
+      '-f',
+      'apng',
+      '-n',
+      `${OUT}.png`
+    ])
+    const webp = build(
+      { inputs: ['a'], steps: [], output: { format: 'webp', plays: 0, compression: 4 } },
+      [clip],
+      'webp'
+    )
+    expect(tailOf(webp.args)).toContain('-compression_level')
+    const mp4 = build(
+      {
+        inputs: ['a'],
+        steps: [{ op: 'scale', width: 640 }],
+        output: { format: 'mp4', plays: 1, quality: 50 }
+      },
+      [clip],
+      'mp4'
+    )
+    // 0.11 bits per pixel per frame at 640 × 480, 30 fps.
+    expect(tailOf(mp4.args).slice(0, 4)).toEqual(['-c:v', 'h264_mf', '-b:v', '1013760'])
+    const vp9 = build(
+      { inputs: ['a'], steps: [], output: { format: 'webm-vp9', plays: 1, quality: 100 } },
+      [clip],
+      'webm'
+    )
+    expect(tailOf(vp9.args).slice(0, 6)).toEqual(['-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '13'])
+  })
+})

@@ -562,6 +562,9 @@ export function checkRecipe(raw: unknown): Recipe {
     output.maxMb = num(out.maxMb, 'Fit under', LIMITS.maxMb.min, LIMITS.maxMb.max, false)
   const pick = spec.still ? checkPick(out.pick) : undefined
   if (pick) output.pick = pick
+  // The AVIF muxer writes one picture per file.
+  if (format === 'avif' && pick?.mode === 'frames')
+    throw new RecipeError('Extract frames as PNG, JPEG or WebP.')
 
   const steps: RecipeStep[] = []
   const seen = new Set<string>()

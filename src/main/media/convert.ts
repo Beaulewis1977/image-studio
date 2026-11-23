@@ -16,7 +16,15 @@ import { lstat, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:
 import { join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import { canEncode } from '@shared/ffmpeg'
-import { checkRecipe, OUTPUTS, RecipeError, type ConvertJob, type Recipe } from '@shared/recipe'
+import {
+  checkRecipe,
+  kindOf,
+  OUTPUTS,
+  RecipeError,
+  type ConvertJob,
+  type Recipe
+} from '@shared/recipe'
+import { nextTry, planOf, type PlanInput } from '@shared/recipe-plan'
 import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { UnsafeWriteError } from '../core/safe-paths'
@@ -26,6 +34,7 @@ import type { FfmpegTool } from './ffmpeg-tool'
 import { runFfmpeg } from './ffmpeg-run'
 import {
   buildArgs,
+  FRAME_PATTERN,
   looksLike,
   posterArgs,
   sniffInput,
@@ -138,11 +147,7 @@ export class ConvertService {
     const sources = recipe.inputs.map((id) => this.d.db.assets.get(id))
     if (sources.some((a) => !a)) throw new RecipeError('One of those images isn’t there any more.')
     const list = sources as Asset[]
-    if (list.length === 1) {
-      const a = list[0]
-      if (!a.animated && a.media !== 'video')
-        throw new RecipeError('That image doesn’t move: pick an animation, or two or more stills.')
-    } else {
+    if (kindOf(recipe) === 'frames') {
       // Frames are stills: only an animation's first frame would be used.
       const moving = list.find((a) => a.media === 'video' || a.animated)
       if (moving)
@@ -150,6 +155,9 @@ export class ConvertService {
           `Frames must be still images: “${moving.name}” moves (only its first frame would be used). Convert it on its own, or leave it out.`
         )
     }
+    // What it makes, from the records: refuses what can't be made (an
+    // animation step on a still, a clip too long to reverse…).
+    planOf(recipe, list.map(planInput))
     const spec = OUTPUTS[recipe.output.format]
     const status = this.d.ffmpeg.status()
     if (status.state !== 'ready')
@@ -172,10 +180,11 @@ export class ConvertService {
     this.jobs.set(job.id, { job, stop })
     this.emit(job)
     void this.run(job, recipe, list, stop.signal).then(
-      (asset) => {
+      (assets) => {
         job.state = 'done'
         job.progress = 1
-        job.assetId = asset.id
+        job.assetId = assets[0].id
+        if (assets.length > 1) job.assetIds = assets.map((a) => a.id)
         this.emit(job)
       },
       (err: unknown) => {
@@ -204,8 +213,9 @@ export class ConvertService {
     recipe: Recipe,
     sources: Asset[],
     signal: AbortSignal
-  ): Promise<Asset> {
+  ): Promise<Asset[]> {
     const spec = OUTPUTS[recipe.output.format]
+    const kind = kindOf(recipe)
     // Only in the app's own convert-tmp (never through a link or junction).
     const work = join((await this.ownTmp(true))!, job.id)
     await mkdir(work)
@@ -228,50 +238,74 @@ export class ConvertService {
         // A GIF's frames may lie past the bytes read: its record (from the
         // whole file when it was saved) counts too.
         const moving = sniffed.moving || (sniffed.demuxer === 'gif' && !!a.animated)
-        if (sources.length > 1 && moving)
+        if (kind === 'frames' && moving)
           throw new Error(`Frames must be still images: “${a.name}” moves.`)
-        if (sources.length === 1 && !moving)
+        if (kind === 'convert' && !moving && !spec.still)
           throw new Error(`“${a.name}” doesn’t move: pick an animation, or two or more stills.`)
+        const p = planInput(a)
         inputs.push({
           path: f.path,
           demuxer: sniffed.demuxer,
-          width: a.width ?? 1024,
-          height: a.height ?? 1024,
-          ...(a.durationMs ? { durationMs: a.durationMs } : {})
+          width: p.width,
+          height: p.height,
+          moving,
+          ...(p.durationMs ? { durationMs: p.durationMs } : {}),
+          ...(p.fps ? { fps: p.fps } : {})
         })
       }
-      const out = join(work, `out.${spec.ext}`)
-      const built = buildArgs(recipe, {
-        inputs,
-        outPath: out,
-        ...(this.d.ffmpeg.status().encoders?.av1Encoder
-          ? { av1Encoder: this.d.ffmpeg.status().encoders!.av1Encoder }
-          : {})
-      })
-      const r = await runFfmpeg(exe, built.args, {
-        cwd: work,
-        timeoutMs: this.d.timeoutMs ?? 5 * 60_000,
-        signal,
-        onProgress: (ms) => {
-          job.progress = Math.min(0.99, built.expectedMs > 0 ? ms / built.expectedMs : 0)
-          this.emit(job)
-        }
-      })
-      if (r.cancelled) throw new Error('Stopped.')
-      if (r.timedOut) throw new Error('ffmpeg took too long, so it was stopped. Nothing was kept.')
-      if (r.code !== 0)
-        throw new Error(`ffmpeg couldn’t convert it: ${lastLine(r.stderr) || `exit ${r.code}`}.`)
-      const st = await stat(out).catch(() => null)
-      if (!st?.isFile() || st.size === 0) throw new Error('ffmpeg didn’t make a file.')
-      if (st.size > MAX_OUTPUT) throw new Error('The result is too large to keep (over 500 MB).')
-      const bytes = new Uint8Array(await readFile(out))
-      if (!looksLike(recipe.output.format, bytes))
-        throw new Error(`What ffmpeg made isn’t a ${spec.label} file, so it wasn’t kept.`)
+      const planIns: PlanInput[] = inputs.map((f) => ({
+        width: f.width,
+        height: f.height,
+        moving: !!f.moving,
+        ...(f.durationMs ? { durationMs: f.durationMs } : {}),
+        ...(f.fps ? { fps: f.fps } : {})
+      }))
+      const av1 = this.d.ffmpeg.status().encoders?.av1Encoder
+      // "Fit under N MB": a few tries, each a recipe of its own (less
+      // quality, fewer colours, then smaller).
+      const tries = recipe.output.maxMb ? FIT_TRIES : 1
+      let r = recipe
+      let made: { bytes: Uint8Array[]; built: ReturnType<typeof buildArgs>; out: string }
+      for (let t = 1; ; t++) {
+        const dir = join(work, `try-${t}`)
+        await mkdir(dir)
+        const many = planOf(r, planIns).files > 1
+        const out = join(dir, `${many ? FRAME_PATTERN : 'out'}.${spec.ext}`)
+        const built = buildArgs(r, { inputs, outPath: out, ...(av1 ? { av1Encoder: av1 } : {}) })
+        const res = await runFfmpeg(exe, built.args, {
+          cwd: work,
+          timeoutMs: this.d.timeoutMs ?? 5 * 60_000,
+          signal,
+          onProgress: (ms) => {
+            const part = built.expectedMs > 0 ? Math.min(1, ms / built.expectedMs) : 0
+            job.progress = Math.min(0.99, (t - 1 + part) / tries)
+            this.emit(job)
+          }
+        })
+        if (res.cancelled) throw new Error('Stopped.')
+        if (res.timedOut)
+          throw new Error('ffmpeg took too long, so it was stopped. Nothing was kept.')
+        if (res.code !== 0)
+          throw new Error(
+            `ffmpeg couldn’t convert it: ${lastLine(res.stderr) || `exit ${res.code}`}.`
+          )
+        const bytes = await readOutputs(out, built.plan.files, recipe.output.format, spec.label)
+        made = { bytes, built, out }
+        const total = bytes.reduce((n, b) => n + b.byteLength, 0)
+        const target = (r.output.maxMb ?? 0) * 1024 * 1024
+        if (!target || total <= target) break
+        const next = t < tries ? nextTry(r, built.plan, total) : null
+        if (!next)
+          throw new Error(
+            `It didn’t fit under ${r.output.maxMb} MB (the smallest try was ${(total / 1024 / 1024).toFixed(1)} MB), so nothing was kept: try a smaller size, a lower quality or fewer colours.`
+          )
+        r = next
+      }
       // A video's first frame, for its thumbnail.
       let poster: Uint8Array | null = null
       if (spec.media === 'video') {
         const png = join(work, 'poster.png')
-        const p = await runFfmpeg(exe, posterArgs(out, png, recipe.output.format), {
+        const p = await runFfmpeg(exe, posterArgs(made.out, png, recipe.output.format), {
           cwd: work,
           timeoutMs: 60_000,
           signal
@@ -280,31 +314,86 @@ export class ConvertService {
       }
       if (signal.aborted) throw new Error('Stopped.')
       const first = sources[0]
-      const asset = await this.d.images.save({
-        bytes,
-        mime: spec.mime,
-        sessionId: first.sessionId ?? null,
-        messageId: first.messageId ?? null,
-        n: 1,
-        name: convertedName(first.name, recipe.output.format),
-        ...(first.prompt ? { prompt: first.prompt } : {}),
-        parentId: first.id,
-        lineage: { kind: 'convert', parentId: first.id, inputIds: recipe.inputs },
-        options: { convert: recipe },
-        ...(spec.media === 'video' ? { durationMs: built.expectedMs } : {})
-      })
+      const assets: Asset[] = []
+      for (const [i, bytes] of made.bytes.entries()) {
+        const asset = await this.d.images.save({
+          bytes,
+          mime: spec.mime,
+          sessionId: first.sessionId ?? null,
+          messageId: first.messageId ?? null,
+          n: i + 1,
+          name: convertedName(first.name, recipe.output.format, made.bytes.length > 1 ? i + 1 : 0),
+          ...(first.prompt ? { prompt: first.prompt } : {}),
+          parentId: first.id,
+          lineage: { kind: 'convert', parentId: first.id, inputIds: recipe.inputs },
+          // The recipe that made it (after a fit-under try: the one that fitted).
+          options: { convert: r },
+          ...(spec.media === 'video' ? { durationMs: made.built.expectedMs } : {})
+        })
+        assets.push(asset)
+      }
       if (poster?.byteLength) {
-        const to = join(this.d.dataDir, POSTERS_DIR, `${asset.id}.png`)
+        const to = join(this.d.dataDir, POSTERS_DIR, `${assets[0].id}.png`)
         await mkdir(join(this.d.dataDir, POSTERS_DIR), { recursive: true })
         await writeFileAtomic(to, poster, [this.d.dataDir]).catch(() => undefined)
       }
       log.info(`Converted ${recipe.inputs.length} image(s) to ${spec.label}`)
-      return asset
+      return assets
     } finally {
       // Only this job's own working folder.
       await rm(work, { recursive: true, force: true }).catch(() => undefined)
     }
   }
+}
+
+/** "Fit under N MB": at most this many runs. */
+export const FIT_TRIES = 3
+
+/** An asset as the plan sees it (its record). */
+export function planInput(a: Asset): PlanInput {
+  const moving = a.media === 'video' || !!a.animated
+  return {
+    width: a.width ?? 1024,
+    height: a.height ?? 1024,
+    moving,
+    ...(moving && a.durationMs ? { durationMs: a.durationMs } : {}),
+    ...(moving && a.frames && a.durationMs
+      ? { fps: Math.round((a.frames * 1000 * 10) / a.durationMs) / 10 }
+      : {})
+  }
+}
+
+/**
+ * What ffmpeg made: one file, or extracted frames (frame_001… in order),
+ * each checked by its bytes and size before anything is kept.
+ */
+async function readOutputs(
+  out: string,
+  files: number,
+  format: Recipe['output']['format'],
+  label: string
+): Promise<Uint8Array[]> {
+  const paths =
+    files > 1
+      ? Array.from({ length: files }, (_, i) => out.replace('%03d', String(i + 1).padStart(3, '0')))
+      : [out]
+  const all: Uint8Array[] = []
+  let total = 0
+  for (const p of paths) {
+    const st = await stat(p).catch(() => null)
+    if (!st?.isFile() || st.size === 0) {
+      // Extracted frames: a short clip can give fewer than asked.
+      if (files > 1 && all.length) break
+      throw new Error('ffmpeg didn’t make a file.')
+    }
+    total += st.size
+    if (total > MAX_OUTPUT) throw new Error('The result is too large to keep (over 500 MB).')
+    const bytes = new Uint8Array(await readFile(p))
+    if (!looksLike(format, bytes))
+      throw new Error(`What ffmpeg made isn’t a ${label} file, so it wasn’t kept.`)
+    all.push(bytes)
+  }
+  return all
 }
 
 /**
@@ -313,8 +402,13 @@ export class ConvertService {
  * file name pattern ({date}_{title}_{n}, 60 characters) keeps the tag: a
  * label with its own brackets once came out as "… (MP4 (H.26.mp4".
  */
-export function convertedName(source: string, format: Recipe['output']['format']): string {
-  const tag = CONVERTED_TAG[format]
+export function convertedName(
+  source: string,
+  format: Recipe['output']['format'],
+  /** Extracted frames: which one (1, 2…). */
+  n = 0
+): string {
+  const tag = n ? `${CONVERTED_TAG[format]} ${n}` : CONVERTED_TAG[format]
   const base = source.trim().replace(/\s+/g, ' ')
   const cut =
     base.length > 32 ? base.slice(0, 32).replace(/\s+\S*$/, '') || base.slice(0, 32) : base

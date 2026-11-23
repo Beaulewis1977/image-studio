@@ -8,7 +8,7 @@
 // ffmpeg runs there), never part of the graph.
 
 import { kindOf, OUTPUTS, setFps, type Recipe, type RecipeStep, type StepOp } from '@shared/recipe'
-import { mp4Bitrate, planOf, STEP_ORDER, type Plan } from '@shared/recipe-plan'
+import { mp4Bitrate, planOf, sheetCell, STEP_ORDER, type Plan } from '@shared/recipe-plan'
 
 /** What the app knows about each input (from its asset record and its bytes). */
 export interface InputFile {
@@ -295,10 +295,71 @@ function outputArgs(r: Recipe, ctx: BuildContext, plan: Plan): string[] {
         ? ['-c:v', 'libaom-av1', '-crf', crf, '-b:v', '0', '-cpu-used', '6', '-an']
         : ['-c:v', 'libsvtav1', '-crf', crf, '-preset', '8', '-an']
     }
-    default:
-      throw new Error(`${OUTPUTS[o.format].label} isn’t built yet.`)
+    case 'apng':
+      return ['-c:v', 'apng', ...pngLevel(o.compression), '-plays', String(o.plays), '-f', 'apng']
+    case 'png':
+      return ['-c:v', 'png', ...pngLevel(o.compression), ...stills(plan)]
+    case 'jpeg':
+      // ffmpeg's JPEG quality: 2 (best) – 31.
+      return [
+        '-c:v',
+        'mjpeg',
+        '-q:v',
+        String(Math.min(31, Math.max(2, Math.round(31 - (o.quality ?? 85) * 0.29)))),
+        ...stills(plan)
+      ]
+    case 'webp-still':
+      return [
+        '-c:v',
+        'libwebp',
+        '-lossless',
+        o.lossless ? '1' : '0',
+        '-q:v',
+        String(o.quality ?? 80),
+        ...(o.compression !== undefined ? ['-compression_level', String(o.compression)] : []),
+        ...stills(plan)
+      ]
+    case 'avif': {
+      const crf = String(Math.round(63 - ((o.quality ?? 60) * 55) / 100))
+      return [
+        ...(ctx.av1Encoder === 'libaom-av1'
+          ? [
+              '-c:v',
+              'libaom-av1',
+              '-still-picture',
+              '1',
+              '-crf',
+              crf,
+              '-b:v',
+              '0',
+              '-cpu-used',
+              '6'
+            ]
+          : ['-c:v', 'libsvtav1', '-crf', crf, '-preset', '8']),
+        '-frames:v',
+        '1',
+        '-f',
+        'avif'
+      ]
+    }
   }
 }
+
+/** PNG's zlib level (0–9) from the recipe's compression (0–6). */
+const pngLevel = (c: number | undefined): string[] =>
+  c === undefined ? [] : ['-compression_level', String(Math.round(c * 1.5))]
+
+/** Still files: one (always that file), or extracted frames (a numbered pattern). */
+const stills = (plan: Plan): string[] => [
+  '-frames:v',
+  String(plan.files),
+  ...(plan.files === 1 ? ['-update', '1'] : []),
+  '-f',
+  'image2'
+]
+
+/** The name pattern for extracted frames (in the job's own folder). */
+export const FRAME_PATTERN = 'frame_%03d'
 
 export function buildArgs(r: Recipe, ctx: BuildContext): Built {
   const spec = OUTPUTS[r.output.format]
@@ -328,7 +389,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     // The steps; a video gets a fixed rate before it's repeated.
     addSteps(r.steps, { g, video, plan })
     if (video && !fpsStep) g.add('fps=30')
-  } else {
+  } else if (kind === 'frames') {
     // Frames from stills: one frame from each (all at the first one's size,
     // letterboxed), joined in order, then timed exactly: frame N at
     // N × frameMs (checked with a real ffmpeg: concat alone mistimes them and
@@ -368,7 +429,22 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     if (!video) outRate = fps
     // The other steps (size and rate are set above).
     addSteps(r.steps, { g, video, plan }, ['scale', 'fps', 'interpolate'])
+  } else throw new Error('That kind of conversion isn’t built yet.')
+  // A still from something that moves: which frame(s).
+  const pick = spec.still && plan.frame.durationMs > 0 ? r.output.pick : undefined
+  if (pick?.mode === 'at' && pick.atMs > 0)
+    g.add(`trim=start=${sec(pick.atMs)}`, 'setpts=PTS-STARTPTS')
+  if (pick?.mode === 'frames') g.add(`fps=${pick.count * 1000}/${plan.frame.durationMs}`)
+  if (pick?.mode === 'sheet') {
+    const cells = pick.cols * pick.rows
+    g.add(
+      `fps=${cells * 1000}/${plan.frame.durationMs}`,
+      `scale=${sheetCell(plan.frame.width, pick.cols)}:-1:flags=lanczos`,
+      `tile=${pick.cols}x${pick.rows}`
+    )
   }
+  // AVIF: 4:2:0, so even sizes.
+  if (r.output.format === 'avif') g.add('scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p')
   if (video) {
     // A video repeats the clip in the file (it can't loop by itself): after
     // the trim and the fixed frame rate, so the trimmed clip repeats.
@@ -376,9 +452,11 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     g.add('scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p')
   }
   const body = g.chain.length ? g.chain.join(',') : 'null'
+  const o = r.output
+  const dither = o.dither ?? 'bayer'
   const tail =
-    r.output.format === 'gif'
-      ? `${body},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3[out]`
+    o.format === 'gif'
+      ? `${body},split[a][b];[a]palettegen=stats_mode=diff${o.colors ? `:max_colors=${o.colors}` : ''}[p];[b][p]paletteuse=dither=${dither}${dither === 'bayer' ? ':bayer_scale=3' : ''}[out]`
       : `${body}[out]`
   const graph = [...g.parts, `${g.cur}${tail}`].join(';')
   args.push(

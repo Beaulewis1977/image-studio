@@ -41,6 +41,7 @@ export function extFor(mime: string): string {
   if (m.includes('gif')) return 'gif'
   if (m.includes('mp4')) return 'mp4'
   if (m.includes('webm')) return 'webm'
+  if (m.includes('avif')) return 'avif'
   return 'png'
 }
 
@@ -75,6 +76,17 @@ export function imageSize(b: Uint8Array): { width: number; height: number } | un
         return { width: u.readUInt16BE(i + 7), height: u.readUInt16BE(i + 5) }
       i += 2 + len
     }
+  }
+  // AVIF (Phase 7b): the first image's spatial extents box ("ispe": version
+  // and flags, then width and height).
+  if (
+    u.length > 12 &&
+    u.toString('ascii', 4, 8) === 'ftyp' &&
+    /avi[fs]/.test(u.toString('ascii', 8, 40))
+  ) {
+    const at = u.subarray(0, 64 * 1024).indexOf('ispe', 0, 'ascii')
+    if (at > 0 && at + 16 <= u.length)
+      return { width: u.readUInt32BE(at + 8), height: u.readUInt32BE(at + 12) }
   }
   return undefined
 }
