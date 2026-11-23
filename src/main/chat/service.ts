@@ -2210,6 +2210,11 @@ export class ChatService {
         'no'
       )
     const animateSource = 'svg' in source ? source.svg : ''
+    // Picked up after a restart with its source gone: later steps aren't chained to
+    // the provider's stored history (it still holds the SVG, billed again but not in
+    // this app's bound); the whole chat goes from the app's own copy instead, so its
+    // bound is what's really sent (review 3 of PR #20).
+    const unchained = 'problem' in source
     const mode = turn.imagePath
     let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
@@ -2243,7 +2248,7 @@ export class ChatService {
       tools,
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
       ...(native ? { nativeImage: { model: send.imageModel.model, options: opts } } : {}),
-      ...(rt.log.chatState ? { state: rt.log.chatState } : {}),
+      ...(rt.log.chatState && !unchained ? { state: rt.log.chatState } : {}),
       resumable: settings.advanced.resumableChats
     }
     if (mode === 'none' && imageInfo?.image)
@@ -2557,7 +2562,7 @@ export class ChatService {
           },
           ...results
         ],
-        ...(outcome.state ? { state: outcome.state } : {})
+        ...(outcome.state && !unchained ? { state: outcome.state } : {})
       }
       if (round === maxRounds - 1)
         this.patch(sid, rt, asstId, (m) => ({

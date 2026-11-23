@@ -198,7 +198,7 @@ describe('filters and previews (pure)', () => {
     const s = checkRecipe({
       kind: 'svg',
       inputs: ['s'],
-      svg: { width: 2000, durationMs: 9000, fps: 30 },
+      svg: { width: 1000, durationMs: 9000, fps: 30 },
       steps: [],
       output: { format: 'gif', plays: 0 }
     })

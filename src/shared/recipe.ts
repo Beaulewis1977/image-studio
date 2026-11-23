@@ -301,6 +301,11 @@ export const LIMITS = {
   svgWidth: { min: 16, max: 8192 },
   svgDurationMs: { min: 100, max: 60_000 },
   svgFrames: 600,
+  /**
+   * All of an animated SVG's frames together (each is written as a PNG before
+   * it's encoded): at most this many pixels, about 1.2 GB of frames at worst.
+   */
+  svgFramePixels: 300_000_000,
   plays: { min: 0, max: 100 },
   repeat: { min: 1, max: 10 },
   quality: { min: 0, max: 100 },

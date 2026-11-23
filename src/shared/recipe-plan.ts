@@ -167,6 +167,12 @@ export function planOf(r: Recipe, ins: PlanInput[]): Plan {
     dur = s.durationMs
     fps = s.fps
     moving = dur > 0
+    // Every frame is written to disk before it's encoded (review 3 of PR #20).
+    const frames = moving ? Math.ceil((dur * fps) / 1000) : 1
+    if (moving && frames * w * h > LIMITS.svgFramePixels)
+      throw new RecipeError(
+        `That many frames at ${w} × ${h} is too much to draw: make it smaller, shorter or fewer frames per second.`
+      )
   }
   for (const op of STEP_ORDER) {
     const s = r.steps.find((x) => x.op === op)

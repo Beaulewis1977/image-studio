@@ -384,3 +384,21 @@ describe('planOf', () => {
     expect(nextTry(ll, p, 4e6)!.output).toMatchObject({ lossless: false, quality: 80 })
   })
 })
+
+describe('an animated SVG’s frames together (review 3 of PR #20)', () => {
+  it('at most 300 million pixels in all (each frame goes to disk before encoding)', () => {
+    const svg = (width: number, durationMs: number, fps: number) =>
+      checkRecipe({
+        kind: 'svg',
+        inputs: ['s'],
+        svg: { width, durationMs, fps },
+        steps: [],
+        output: { format: 'webm-vp9', plays: 1 }
+      })
+    const square = [{ width: 100, height: 100, moving: false }]
+    // 600 frames at 1024 × 1024: 629 million pixels.
+    expect(() => planOf(svg(1024, 20_000, 30), square)).toThrow(/too much to draw/)
+    // 240 frames at 1024 × 1024: 252 million.
+    expect(() => planOf(svg(1024, 10_000, 24), square)).not.toThrow()
+  })
+})

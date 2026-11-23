@@ -42,6 +42,9 @@ export function stitch(
   return out
 }
 
+/** The frames one render may write to disk, at most (a backstop to the recipe's pixel budget). */
+export const MAX_SVG_FRAME_BYTES = 2 * 1024 * 1024 * 1024
+
 /** The pixel budget of one SVG render (a still at most this many pixels). */
 export const MAX_SVG_PIXELS = 40_000_000
 

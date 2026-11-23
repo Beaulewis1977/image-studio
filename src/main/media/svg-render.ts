@@ -15,7 +15,13 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, nativeImage, screen, session, type IpcMainEvent } from 'electron'
 import { log } from '../core/logger'
-import { stitch, svgFrameName, tilesFor, type SvgFrameRenderer } from './svg-tiles'
+import {
+  MAX_SVG_FRAME_BYTES,
+  stitch,
+  svgFrameName,
+  tilesFor,
+  type SvgFrameRenderer
+} from './svg-tiles'
 
 const STEP_TIMEOUT_MS = 20_000
 
@@ -142,6 +148,7 @@ export class SvgRenderWindow implements SvgFrameRenderer {
       const l = await loaded
       if (typeof l.error === 'string') throw new Error(l.error)
       const paths: string[] = []
+      let written = 0
       for (const [i, t] of timesMs.entries()) {
         const parts: { tile: (typeof tiles)[number]; pixels: Uint8Array; stride: number }[] = []
         let single: Electron.NativeImage | null = null
@@ -168,6 +175,10 @@ export class SvgRenderWindow implements SvgFrameRenderer {
           : nativeImage
               .createFromBitmap(Buffer.from(stitch(width, height, parts)), { width, height })
               .toPNG()
+        // Never more than this on disk, whatever the recipe allowed.
+        written += png.length
+        if (written > MAX_SVG_FRAME_BYTES)
+          throw new Error('The frames would take too much disk space: make it smaller or shorter.')
         const p = join(dir, svgFrameName(i + 1))
         await writeFile(p, png, { flag: 'wx' })
         paths.push(p)
