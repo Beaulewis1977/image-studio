@@ -901,6 +901,7 @@ export class ChatService {
     const opts = this.imageOptions(send, imageInfo, attachments.length > 0)
     let cost: Cost
     let includesImage = false
+    let animateProblem: string | undefined
     if (send.mode === 'direct')
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
@@ -911,9 +912,16 @@ export class ChatService {
         undefined,
         !!draft.animate
       )
+      // "Animate SVG": the SVG goes in the request as text, so it counts.
+      const source = draft.animate ? await this.animateSource(draft.animate.sourceId) : null
+      if (source && 'problem' in source) animateProblem = source.problem
       const lines = p?.estimate.chat?.(
         send.chatModel.model,
-        ctx.chars + draft.text.length + 2000 + this.extraToolChars(turn),
+        ctx.chars +
+          draft.text.length +
+          2000 +
+          this.extraToolChars(turn) +
+          (source && 'svg' in source ? source.svg.length : 0),
         ctx.images + attachments.length
       )
       const chatLines = lines && draft.animate ? animateWorst(lines) : lines
@@ -961,9 +969,20 @@ export class ChatService {
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
           : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
       ...(includesImage ? { includesImage: true } : {}),
-      ...(draft.animate && send.mode === 'chat' ? { animate: this.animateInfo(send) } : {}),
+      ...(draft.animate && send.mode === 'chat'
+        ? {
+            animate: {
+              ...this.animateInfo(send),
+              ...(animateProblem ? { problem: animateProblem } : {})
+            }
+          }
+        : {}),
       ...(plan ? { inputs: plan.inputs } : {}),
-      ...(plan && planBlocker(plan) ? { inputProblem: planBlocker(plan)! } : {}),
+      ...(plan && planBlocker(plan)
+        ? { inputProblem: planBlocker(plan)! }
+        : animateProblem && send.mode === 'chat'
+          ? { inputProblem: animateProblem }
+          : {}),
       ...(settings.spending.dailyCap.enabled
         ? { today: { usd: today.spent, capUsd: settings.spending.dailyCap.usd } }
         : {})
@@ -1795,13 +1814,24 @@ export class ChatService {
     return { worstUsd: mine, ...(offer ? { cheaper } : {}) }
   }
 
-  /** The SVG to animate, cleaned, as text for the chat model ('' when there's none or it's too large). */
-  private async animateSource(id: string | null): Promise<string> {
-    if (!id) return ''
+  /**
+   * The SVG to animate, cleaned, as text for the chat model ('' when it's from
+   * a description), or why it can't be sent: never dropped silently (the
+   * result would claim it as its parent; review of PR #20).
+   */
+  private async animateSource(id: string | null): Promise<{ svg: string } | { problem: string }> {
+    if (!id) return { svg: '' }
+    const name = this.d.db.assets.get(id)?.name
     const b = await this.d.images.bytesOf(id).catch(() => null)
-    if (!b || !/svg/i.test(b.mime)) return ''
-    const safe = sanitizeSvg(b.bytes)
-    return safe && Buffer.byteLength(safe.svg) <= 100 * 1024 ? safe.svg : ''
+    if (!b)
+      return { problem: 'The SVG to animate isn’t there any more (or its drive isn’t connected).' }
+    const safe = /svg/i.test(b.mime) ? sanitizeSvg(b.bytes) : null
+    if (!safe) return { problem: `“${name ?? 'That image'}” isn’t an SVG the app can read.` }
+    if (Buffer.byteLength(safe.svg) > ANIMATE_SOURCE_MAX)
+      return {
+        problem: `“${name ?? 'That SVG'}” is over ${ANIMATE_SOURCE_MAX / 1024} KB after cleaning, too large to send: pick a simpler one, or animate from a description.`
+      }
+    return { svg: safe.svg }
   }
 
   private capError(block: ConfirmNeed): ProviderError {
@@ -2163,7 +2193,13 @@ export class ChatService {
     // refuses that request with why (gifOut), never the built-in tool as a PNG.
     const turn = this.turnFor(send, !!forced, resume?.chatMode, !!user.animate)
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
-    const animateSource = user.animate ? await this.animateSource(user.animate.sourceId) : ''
+    const source = user.animate ? await this.animateSource(user.animate.sourceId) : { svg: '' }
+    if ('problem' in source)
+      throw new ProviderError(
+        appError('bad_request', 'The SVG can’t be animated', source.problem),
+        'no'
+      )
+    const animateSource = source.svg
     const mode = turn.imagePath
     let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
@@ -2291,7 +2327,13 @@ export class ChatService {
             asstId,
             estimate,
             this.capOn() ? this.roundBound(send, req) : null,
-            chatInfo?.chat?.maxOutputTokens
+            // "Animate SVG": the request can't use more, so no more is held (review of PR #20).
+            user.animate
+              ? Math.min(
+                  ANIMATE_OUTPUT_TOKENS,
+                  chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
+                )
+              : chatInfo?.chat?.maxOutputTokens
           )
           // "Animate SVG": at most its worst case (the estimate counted exactly that).
           const limit = user.animate
@@ -3569,6 +3611,9 @@ export function requestSize(req: ChatRequest): { chars: number; images: number }
   }
   return { chars, images }
 }
+
+/** The SVG to animate goes as text: at most this much (after cleaning). */
+const ANIMATE_SOURCE_MAX = 100 * 1024
 
 /** An "Animate SVG" reply cut at its limit. */
 const ANIMATE_CUT =

@@ -701,12 +701,15 @@ async function main(): Promise<void> {
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.hide()
       },
       run: async () => {
+        // Conversions are stopped at once (ffmpeg killed, their folders
+        // removed), alongside the phone's shutdown: removing the serve rule
+        // can take longer than the whole quit may (review of PR #20), and a
+        // forced exit must never leave ffmpeg running. Nothing half-made is
+        // kept, and convert-tmp is swept at the next start anyway.
+        const conversions = convert.close().catch(() => undefined)
         // Stop serving the phone first (and remove the app's own serve rule).
         await phone.shutdown().catch(() => undefined)
-        // Conversions running are stopped (ffmpeg killed, their folders
-        // removed); nothing half-made is kept, and convert-tmp is swept at the
-        // next start anyway.
-        await convert.close().catch(() => undefined)
+        await conversions
         await chat.close().catch(() => undefined)
         images.stop()
         thumbWorker.close()

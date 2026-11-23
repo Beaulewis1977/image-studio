@@ -597,6 +597,11 @@ export function Composer({
             {estimate?.animate?.worstUsd != null &&
               ` · up to $${estimate.animate.worstUsd.toFixed(2)} in text tokens with this chat model`}
           </span>
+          {estimate?.animate?.problem && (
+            <span className="basis-full text-warning" role="alert" data-animate-problem>
+              {estimate.animate.problem}
+            </span>
+          )}
           {estimate?.animate?.cheaper && (
             <Button
               size="xs"

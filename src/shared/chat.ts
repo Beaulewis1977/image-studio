@@ -301,6 +301,8 @@ export interface Estimate {
   animate?: {
     worstUsd: number | null
     cheaper?: { ref: ModelRef; label: string; worstUsd: number }
+    /** The SVG to animate can't be sent (gone, unreadable, too large): Send waits. */
+    problem?: string
   }
 }
 

@@ -266,3 +266,83 @@ describe('animate_svg', () => {
     )
   })
 })
+
+describe('"Animate SVG" review fixes (PR #20)', () => {
+  const save = (x: ChatHarness, svg: string) =>
+    x.images.save({
+      bytes: new TextEncoder().encode(svg),
+      mime: 'image/svg+xml',
+      sessionId: null,
+      messageId: null,
+      n: 1,
+      prompt: 'a source'
+    })
+  const posts = (x: ChatHarness) =>
+    x.fake.responses.bodies.filter((b) => b.path === '/v1/responses').length
+
+  it('the first estimate counts the source SVG’s text (it goes in the request)', async () => {
+    h = await chatHarness('7b-animate-source-cost')
+    const s = h.chat.createSession()
+    const big = await save(
+      h,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">${'<rect width="1" height="1"/>'.repeat(2000)}</svg>`
+    )
+    const input = (e: Awaited<ReturnType<ChatHarness['chat']['estimate']>>) =>
+      e.cost.lines.find((l) => l.unit === 'input_token')?.quantity ?? 0
+    const none = await h.chat.estimate(s.id, { ...h.draft('Animate'), animate: { sourceId: null } })
+    const withSvg = await h.chat.estimate(s.id, {
+      ...h.draft('Animate'),
+      animate: { sourceId: big.id }
+    })
+    // About 56,000 characters of SVG: well over 10,000 more input tokens.
+    expect(input(withSvg) - input(none)).toBeGreaterThan(10_000)
+    expect(withSvg.cost.usd).toBeGreaterThan(none.cost.usd)
+  })
+
+  it('a source that can’t go is refused with why (never dropped), and nothing is sent', async () => {
+    h = await chatHarness('7b-animate-source-refused')
+    const s = h.chat.createSession()
+    const huge = await save(
+      h,
+      `<svg xmlns="http://www.w3.org/2000/svg">${'<rect width="1" height="1"/>'.repeat(5000)}</svg>`
+    )
+    const gone = { sourceId: 'not-there-1' }
+    for (const [animate, why] of [
+      [gone, /isn’t there any more/],
+      [{ sourceId: huge.id }, /over 100 KB after cleaning/]
+    ] as const) {
+      const e = await h.chat.estimate(s.id, { ...h.draft('Animate'), animate })
+      expect(e.inputProblem).toMatch(why)
+      expect(e.animate?.problem).toMatch(why)
+    }
+    await h.chat.send(s.id, { ...h.draft('Animate it'), animate: gone })
+    const msgs = await h.idle(s.id)
+    const a = msgs.filter((m) => m.role === 'assistant').at(-1)!
+    expect(a.status).toBe('failed')
+    expect(a.error?.message).toMatch(/isn’t there any more/)
+    expect(posts(h)).toBe(0)
+  })
+
+  it('with the daily cap on, no more is held than the request may use', async () => {
+    h = await chatHarness(
+      '7b-animate-hold',
+      { spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 100 } } },
+      {
+        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool })
+      }
+    )
+    const s = h.chat.createSession()
+    const e = await h.chat.estimate(s.id, { ...h.draft('Animate'), animate: { sourceId: null } })
+    const out = e.cost.lines.find((l) => l.unit === 'output_token')!
+    const perToken = out.usd! / out.quantity
+    await h.chat.send(s.id, { ...h.draft('Animate a star'), animate: { sourceId: null } })
+    const msgs = await h.idle(s.id)
+    const a = msgs.filter((m) => m.role === 'assistant').at(-1)!
+    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'chat')!
+    // The model allows far more (272,000), but the request is limited to 100,000.
+    expect(job.hold).toBeGreaterThan(perToken * ANIMATE_OUTPUT_TOKENS * 0.99)
+    expect(job.hold).toBeLessThan(perToken * (ANIMATE_OUTPUT_TOKENS + 20_000))
+    const body = h.fake.responses.bodies.at(-1)!.body as Record<string, unknown>
+    expect(body.max_output_tokens).toBe(ANIMATE_OUTPUT_TOKENS)
+  })
+})
