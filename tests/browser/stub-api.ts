@@ -8,7 +8,14 @@
 import { billingFixture } from './stub-billing'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
-import type { Asset, Project, Session, StylePreset, TrashItem } from '../../src/shared/entities'
+import type {
+  Asset,
+  Project,
+  RecipePreset,
+  Session,
+  StylePreset,
+  TrashItem
+} from '../../src/shared/entities'
 import type { ImageFacts } from '../../src/shared/edits'
 import { pushRecent } from '../../src/shared/picker'
 import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers/types'
@@ -135,7 +142,19 @@ export interface StubState {
   endModelsRefresh: () => void
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
+  /** Saved conversions (Phase 7b). */
+  convertPresets: RecipePreset[]
+  /** While set, a conversion preview waits here until the test lets it through. */
+  previewHold: (() => void)[] | null
 }
+
+/** A 1 × 1 PNG: what a preview shows in the stub. */
+const ONE_PX_PNG = Uint8Array.from(
+  atob(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  ),
+  (c) => c.charCodeAt(0)
+)
 
 const NOW = Date.now()
 const H = 3_600_000
@@ -308,6 +327,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   ]
   const state: StubState = {
+    convertPresets: [],
+    previewHold: null,
     calls: [],
     nextAttach: [],
     estimateHold: null,
@@ -1289,9 +1310,35 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     convertJobs: async () => [],
     convertPreview: async (recipe, id) => {
       log('convertPreview', { recipe, id })
-      return { bytes: new Uint8Array(), mime: 'image/webp' }
+      if (state.previewHold) await new Promise<void>((r) => state.previewHold!.push(r))
+      return { bytes: ONE_PX_PNG, mime: 'image/png' }
     },
     convertCancelPreview: async (id) => log('convertCancelPreview', id),
+    convertPresets: async () => [...state.convertPresets],
+    saveConvertPreset: async (p) => {
+      log('saveConvertPreset', p)
+      const saved = {
+        id: p.id ?? `cp-${state.convertPresets.length + 1}`,
+        name: p.name,
+        recipe: p.recipe,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      }
+      state.convertPresets = [...state.convertPresets.filter((x) => x.id !== saved.id), saved]
+      return saved
+    },
+    trashConvertPreset: async (id) => {
+      log('trashConvertPreset', id)
+      const gone = state.convertPresets.find((x) => x.id === id)
+      state.convertPresets = state.convertPresets.filter((x) => x.id !== id)
+      return {
+        id: `t-${id}`,
+        entries: gone ? [{ kind: 'recipePreset' as const, record: gone }] : [],
+        files: [],
+        label: `Conversion preset “${gone?.name ?? id}”`,
+        trashedAt: Date.now()
+      }
+    },
     onConvertChanged: (cb) => {
       convertListeners.add(cb)
       return () => convertListeners.delete(cb)

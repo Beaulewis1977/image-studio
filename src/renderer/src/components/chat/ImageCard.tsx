@@ -61,7 +61,7 @@ import { onPhone } from '@/lib/platform'
 import { showInPhoneGallery } from '@/lib/phone-nav'
 import { imageUrl } from '@/lib/image-url'
 import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
-import { ConvertDialog } from '../media/ConvertDialog'
+import { ConvertPanel } from '../media/ConvertPanel'
 import { isMoving, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
 import { Conversions } from './Conversions'
@@ -340,7 +340,7 @@ function ImageCardInner({
                 <DropdownMenuSeparator />
               </>
             )}
-            {!phone && isMoving(asset) && (
+            {!phone && asset && (
               <DropdownMenuItem onSelect={() => setConverting(true)} data-card-convert>
                 <Film /> Convert… (on this PC, free)
               </DropdownMenuItem>
@@ -458,7 +458,7 @@ function ImageCardInner({
       {/* A new viewer each time it opens: zoom and pan start fresh. */}
       {asset && open && <Viewer asset={asset} open={open} onOpenChange={setOpen} />}
       {converting && item.assetId && (
-        <ConvertDialog ids={[item.assetId]} open onOpenChange={setConverting} />
+        <ConvertPanel ids={[item.assetId]} open onOpenChange={setConverting} />
       )}
       {asset && action && sessionId && (
         <ImageActionDialog

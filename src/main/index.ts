@@ -627,7 +627,7 @@ async function main(): Promise<void> {
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
   policy = withPush(policy ?? { bases: [apiBase], grants })
-  registerMediaIpc({ ffmpeg, convert, window: () => mainWindow, fixtures: FIXTURES })
+  registerMediaIpc({ ffmpeg, convert, trash, window: () => mainWindow, fixtures: FIXTURES })
   registerPhoneIpc({
     phone,
     window: () => mainWindow,

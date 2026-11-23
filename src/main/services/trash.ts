@@ -36,6 +36,7 @@ import type {
   DeleteResult,
   EntityKind,
   Project,
+  RecipePreset,
   StylePreset,
   Session,
   TrashEntry,
@@ -425,6 +426,8 @@ export class TrashService {
           db.collections.put(e.record as Collection)
         else if (e.kind === 'preset' && !db.presets.get(e.record.id))
           db.presets.put(e.record as StylePreset)
+        else if (e.kind === 'recipePreset' && !db.recipePresets.get(e.record.id))
+          db.recipePresets.put(e.record as RecipePreset)
         else if (e.kind === 'image') {
           const a = e.record as Asset
           const current = db.assets.get(a.id)
@@ -688,6 +691,11 @@ export class TrashService {
       if (!x) throw new Error('That preset no longer exists.')
       entries.push({ kind, record: x })
       label = `Preset “${x.name}”`
+    } else if (kind === 'recipePreset') {
+      const x = db.recipePresets.get(id)
+      if (!x) throw new Error('That conversion preset no longer exists.')
+      entries.push({ kind, record: x })
+      label = `Conversion preset “${x.name}”`
     } else if (kind === 'collection') {
       // Its record only: the images in it aren't touched (they keep its id, and it's back on restore).
       const c = db.collections.get(id)
@@ -743,6 +751,7 @@ export class TrashService {
     else if (e.kind === 'session') db.sessions.remove(e.record.id)
     else if (e.kind === 'collection') db.collections.remove(e.record.id)
     else if (e.kind === 'preset') db.presets.remove(e.record.id)
+    else if (e.kind === 'recipePreset') db.recipePresets.remove(e.record.id)
     else db.assets.remove(e.record.id)
   }
 
@@ -883,7 +892,8 @@ export class TrashService {
           db.presets.put(
             x.projectId && !db.projects.get(x.projectId) ? { ...x, projectId: null } : x
           )
-        } else {
+        } else if (e.kind === 'recipePreset') db.recipePresets.put(e.record as RecipePreset)
+        else {
           const a = e.record as Asset
           db.assets.put({ ...a, path: newPaths.get(a.path) ?? a.path })
         }

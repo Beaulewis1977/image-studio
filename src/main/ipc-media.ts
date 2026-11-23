@@ -6,10 +6,13 @@ import { dialog, type BrowserWindow } from 'electron'
 import { handle } from './ipc-guard'
 import type { FfmpegTool } from './media/ffmpeg-tool'
 import type { ConvertService } from './media/convert'
+import type { TrashService } from './services/trash'
 
 export interface MediaIpcDeps {
   ffmpeg: FfmpegTool
   convert: ConvertService
+  /** Deleting a conversion preset moves it to the Trash. */
+  trash: TrashService
   window(): BrowserWindow | undefined
   fixtures: boolean
 }
@@ -45,6 +48,14 @@ export function registerMediaIpc(d: MediaIpcDeps): void {
   handle('convert:preview', (_e, recipe: unknown, id: unknown) => {
     if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Not a preview id.')
     return d.convert.preview(recipe, id)
+  })
+  handle('convertPresets:list', () => d.convert.presets())
+  handle('convertPresets:save', (_e, v: unknown) =>
+    d.convert.savePreset((v ?? {}) as Record<string, unknown>)
+  )
+  handle('convertPresets:trash', (_e, id: unknown) => {
+    if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Not a preset id.')
+    return d.trash.trash('recipePreset', id)
   })
   handle('convert:cancelPreview', (_e, id: unknown) => {
     if (typeof id === 'string' && id.length <= 80) d.convert.cancelPreview(id)

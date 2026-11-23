@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
+  Film,
   FolderKanban,
   Image,
   Library,
@@ -29,7 +30,8 @@ const KIND_ICON: Record<EntityKind, React.ReactNode> = {
   session: <MessageSquare />,
   image: <Image />,
   collection: <Library />,
-  preset: <Palette />
+  preset: <Palette />,
+  recipePreset: <Film />
 }
 
 function details(item: TrashItem): string {

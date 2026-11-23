@@ -19,6 +19,23 @@ import {
   type RecipeStep,
   type StillPick
 } from './recipe'
+import type { Asset } from './entities'
+
+/** An asset as the plan sees it (its record). */
+export function planInputOf(
+  a: Pick<Asset, 'width' | 'height' | 'media' | 'animated' | 'durationMs' | 'frames'>
+): PlanInput {
+  const moving = a.media === 'video' || !!a.animated
+  return {
+    width: a.width ?? 1024,
+    height: a.height ?? 1024,
+    moving,
+    ...(moving && a.durationMs ? { durationMs: a.durationMs } : {}),
+    ...(moving && a.frames && a.durationMs
+      ? { fps: Math.round((a.frames * 1000 * 10) / a.durationMs) / 10 }
+      : {})
+  }
+}
 
 /** An input as the app knows it (from its asset record). */
 export interface PlanInput {

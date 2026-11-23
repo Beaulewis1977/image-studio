@@ -36,8 +36,7 @@ import { Input } from '@/components/ui/input'
 import { renameImage, trashImages, useGallery } from '@/lib/gallery'
 import { LineageTree } from '@/components/edit/LineageTree'
 import { TagEditor, CollectionPicker } from './Labels'
-import { ConvertDialog } from '../media/ConvertDialog'
-import { isMoving } from '@/lib/playback'
+import { ConvertPanel } from '../media/ConvertPanel'
 import { onPhone } from '@/lib/platform'
 
 export function DetailPanel({
@@ -202,7 +201,7 @@ export function DetailPanel({
           >
             <Maximize2 /> Full size
           </Button>
-          {isMoving(a) && !onPhone() && (
+          {!onPhone() && (
             <Button
               size="sm"
               variant="outline"
@@ -213,7 +212,7 @@ export function DetailPanel({
               <Film /> Convert…
             </Button>
           )}
-          {converting && <ConvertDialog ids={[a.id]} open onOpenChange={setConverting} />}
+          {converting && <ConvertPanel ids={[a.id]} open onOpenChange={setConverting} />}
           <Button size="sm" variant="outline" onClick={() => void startChatWith(a.id)}>
             <MessageSquarePlus /> Use in a new chat
           </Button>

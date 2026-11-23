@@ -25,7 +25,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Asset } from '@shared/entities'
+import type { Asset, RecipePreset } from '@shared/entities'
 import { canEncode, hasFilter } from '@shared/ffmpeg'
 import {
   checkRecipe,
@@ -37,7 +37,14 @@ import {
   type OutputSpec,
   type Recipe
 } from '@shared/recipe'
-import { filtersNeeded, nextTry, planOf, previewRecipe, type PlanInput } from '@shared/recipe-plan'
+import {
+  filtersNeeded,
+  nextTry,
+  planInputOf,
+  planOf,
+  previewRecipe,
+  type PlanInput
+} from '@shared/recipe-plan'
 import { isSvgMime, sanitizeSvg, svgSize } from './svg-safe'
 import { frameTimes, MAX_SVG_PIXELS, SVG_FRAME_PATTERN, type SvgFrameRenderer } from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
@@ -300,6 +307,49 @@ export class ConvertService {
 
   cancelPreview(id: string): void {
     this.previews.get(id)?.abort()
+  }
+
+  /** Saved conversions (global), by name. */
+  presets(): RecipePreset[] {
+    return [...this.d.db.recipePresets.list()].sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /**
+   * Save a conversion as a preset (no id: a new one): its recipe checked like
+   * any other, kept without its images and without a trim (that belongs to
+   * one clip). Deleting one moves it to the Trash (trash.ts).
+   */
+  savePreset(input: { id?: unknown; name?: unknown; recipe?: unknown }): RecipePreset {
+    const name = (typeof input.name === 'string' ? input.name : '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80)
+    if (!name) throw new RecipeError('A preset needs a name.')
+    const raw = (input.recipe ?? {}) as Record<string, unknown>
+    // Checked with stand-in images, as many as its kind needs.
+    const n =
+      raw.kind === 'join' || raw.kind === 'stack'
+        ? raw.layout === 'grid'
+          ? 3
+          : 2
+        : raw.frameMs !== undefined
+          ? 2
+          : 1
+    const checked = checkRecipe({ ...raw, inputs: Array.from({ length: n }, (_, i) => `p-${i}`) })
+    const { inputs: _inputs, ...recipe } = checked
+    recipe.steps = recipe.steps.filter((x) => x.op !== 'trim')
+    const old = typeof input.id === 'string' ? this.d.db.recipePresets.get(input.id) : undefined
+    if (input.id !== undefined && !old) throw new RecipeError('That preset no longer exists.')
+    const t = (this.d.now ?? Date.now)()
+    const p: RecipePreset = {
+      id: old?.id ?? randomUUID(),
+      name,
+      recipe,
+      createdAt: old?.createdAt ?? t,
+      updatedAt: t
+    }
+    this.d.db.recipePresets.put(p)
+    return p
   }
 
   /** A recipe checked against what it's made from, this ffmpeg and the app's state. */
@@ -630,18 +680,7 @@ function watermarkOf(r: Recipe): string | undefined {
 export const FIT_TRIES = 3
 
 /** An asset as the plan sees it (its record). */
-export function planInput(a: Asset): PlanInput {
-  const moving = a.media === 'video' || !!a.animated
-  return {
-    width: a.width ?? 1024,
-    height: a.height ?? 1024,
-    moving,
-    ...(moving && a.durationMs ? { durationMs: a.durationMs } : {}),
-    ...(moving && a.frames && a.durationMs
-      ? { fps: Math.round((a.frames * 1000 * 10) / a.durationMs) / 10 }
-      : {})
-  }
-}
+export const planInput = (a: Asset): PlanInput => planInputOf(a)
 
 /**
  * What ffmpeg made: one file, or extracted frames (frame_001… in order),

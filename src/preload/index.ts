@@ -194,6 +194,9 @@ const api: StudioApi = {
   convertJobs: () => invoke('convert:list'),
   convertPreview: (recipe, id) => invoke('convert:preview', recipe, id),
   convertCancelPreview: (id) => invoke('convert:cancelPreview', id),
+  convertPresets: () => invoke('convertPresets:list'),
+  saveConvertPreset: (p) => invoke('convertPresets:save', p),
+  trashConvertPreset: (id) => invoke('convertPresets:trash', id),
   onConvertChanged: (cb) => subscribe('convert:changed', cb),
   onNavigate: (cb) =>
     subscribe<'back' | 'forward'>('app:navigate', cb, (d) => d === 'back' || d === 'forward')
