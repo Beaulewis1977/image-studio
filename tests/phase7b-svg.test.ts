@@ -233,3 +233,39 @@ describe('SVG conversions (fake window, fake ffmpeg)', () => {
     await expect(c.convert.start({ ...base, inputs: [svg.id] })).rejects.toThrow(/isn’t available/)
   })
 })
+
+describe('the frames’ budget with the SVG’s real size (review 4 of PR #20)', () => {
+  it('a record with stale dimensions: refused before anything is drawn', async () => {
+    c = await convertHarness('7b-svg-stale-size')
+    // Really 4 times taller than wide…
+    const tall = await c.save(
+      new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 400"><circle r="5"><animate attributeName="r" values="5;9;5" dur="1s" repeatCount="indefinite"/></circle></svg>'
+      ),
+      'image/svg+xml',
+      'a tall one'
+    )
+    // …but its record says square (as an older or edited record could).
+    c.h.db.assets.put({ ...tall, width: 100, height: 100 })
+    const { r, calls } = fakeRenderer()
+    const convert = new ConvertService({
+      dataDir: c.h.dataDir,
+      db: c.h.db,
+      images: c.h.images,
+      ffmpeg: c.ffmpeg,
+      svg: r
+    })
+    // 200 frames at 1024 wide: about 210 million pixels if square (allowed), 840 million as it is.
+    const job = await convert.convert({
+      kind: 'svg',
+      inputs: [tall.id],
+      svg: { width: 1024, durationMs: 10_000, fps: 20 },
+      steps: [],
+      output: { format: 'webm-vp9', plays: 1 }
+    })
+    expect(job).toMatchObject({ state: 'failed' })
+    expect(job.error).toMatch(/1024 × 4096 is too much to draw/)
+    expect(calls).toHaveLength(0)
+    expect(await readdir(join(c.h.dataDir, CONVERT_TMP))).toEqual([])
+  })
+})

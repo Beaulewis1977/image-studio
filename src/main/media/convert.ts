@@ -31,6 +31,7 @@ import {
   checkRecipe,
   FONTS,
   kindOf,
+  LIMITS,
   OUTPUTS,
   RecipeError,
   type ConvertJob,
@@ -454,6 +455,12 @@ export class ConvertService {
         const W = s.width
         const H = Math.max(1, Math.round((W * own.height) / Math.max(1, own.width)))
         if (W * H > MAX_SVG_PIXELS) throw new Error(tooBig())
+        // The frames' budget again, with the SVG's real size (its record may have
+        // none, or an old one): checked before anything is drawn (review 4 of PR #20).
+        if (frameTimes(s.durationMs, s.fps).length * W * H > LIMITS.svgFramePixels && s.durationMs)
+          throw new Error(
+            `That many frames at ${W} × ${H} is too much to draw: make it smaller, shorter or fewer frames per second.`
+          )
         const dir = join(work, 'svg')
         await mkdir(dir)
         const paths = await this.d.svg!.frames(
