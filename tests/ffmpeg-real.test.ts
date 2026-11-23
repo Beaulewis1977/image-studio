@@ -17,7 +17,8 @@ import { makeTemp, removeTemp } from './helpers'
 
 const FF = process.env.STUDIO_FFMPEG ?? ''
 const has = !!FF && existsSync(FF)
-const PROBE = FF.replace(/ffmpeg\.exe$/i, 'ffprobe.exe')
+// The app keeps only ffmpeg.exe: STUDIO_FFPROBE can point at an ffprobe elsewhere.
+const PROBE = process.env.STUDIO_FFPROBE ?? FF.replace(/ffmpeg\.exe$/i, 'ffprobe.exe')
 let dir = ''
 
 beforeAll(async () => {

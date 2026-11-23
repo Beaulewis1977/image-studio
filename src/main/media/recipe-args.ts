@@ -2,10 +2,13 @@
 // Every argument is fixed here or a number from the checked recipe; file
 // paths are only ever the app's own (each input after its own
 // `-protocol_whitelist file,pipe` and `-i`, the output last after `-n`),
-// never inside the filter graph. Phase 7b adds operations by adding entries
-// to STEP_FILTERS / OUTPUT_ARGS.
+// never inside the filter graph. Phase 7b adds the toolkit's operations as
+// entries in STEP_FILTERS (in STEP_ORDER) and outputs as outputArgs cases;
+// a caption's text and font are files in the job's folder (relative names,
+// ffmpeg runs there), never part of the graph.
 
-import { OUTPUTS, type Recipe, type RecipeStep } from '@shared/recipe'
+import { kindOf, OUTPUTS, setFps, type Recipe, type RecipeStep, type StepOp } from '@shared/recipe'
+import { mp4Bitrate, planOf, STEP_ORDER, type Plan } from '@shared/recipe-plan'
 
 /** What the app knows about each input (from its asset record and its bytes). */
 export interface InputFile {
@@ -16,6 +19,9 @@ export interface InputFile {
   height: number
   /** Animations and videos: one play, in ms. */
   durationMs?: number
+  /** It moves (default: a single input does, frames don't). */
+  moving?: boolean
+  fps?: number
 }
 
 export interface BuildContext {
@@ -30,6 +36,7 @@ export interface Built {
   args: string[]
   /** How long the output is (for progress). */
   expectedMs: number
+  plan: Plan
 }
 
 /**
@@ -121,26 +128,114 @@ const INPUT = ['-protocol_whitelist', 'file,pipe']
 
 const sec = (ms: number): string => (ms / 1000).toFixed(3)
 const even = (n: number): number => Math.max(2, Math.round(n / 2) * 2)
+/** A number for a filter option (at most 3 decimals, no exponent). */
+const n3 = (n: number): string => String(Math.round(n * 1000) / 1000)
 
-/** One operation's filters (7a: trim, fps, scale). */
-const STEP_FILTERS: Partial<{
-  [K in RecipeStep['op']]: (s: Extract<RecipeStep, { op: K }>, video: boolean) => string[]
-}> = {
-  trim: (s) => [`trim=start=${sec(s.startMs)}:end=${sec(s.endMs)}`, 'setpts=PTS-STARTPTS'],
-  fps: (s) => [`fps=${s.fps}`],
-  // Height follows (even for video encoders); Lanczos for quality.
-  scale: (s, video) => [`scale=${video ? even(s.width) : s.width}:${video ? -2 : -1}:flags=lanczos`]
+/**
+ * The filter graph, built as one stream (`cur`) with filters added to it;
+ * a step that needs a second stream (boomerang, overlays) closes the chain
+ * into a label first. Labels are the app's own ([s1], [s2]…).
+ */
+class Graph {
+  readonly parts: string[] = []
+  chain: string[] = []
+  private n = 0
+  constructor(public cur: string) {}
+  label(): string {
+    return `[s${++this.n}]`
+  }
+  add(...f: string[]): void {
+    this.chain.push(...f)
+  }
+  /** Close the chain into a new label (now the stream). */
+  flush(): string {
+    if (!this.chain.length) return this.cur
+    const l = this.label()
+    this.parts.push(`${this.cur}${this.chain.join(',')}${l}`)
+    this.chain = []
+    this.cur = l
+    return l
+  }
 }
 
-function stepFilters(steps: RecipeStep[], video: boolean): string[] {
-  const order: RecipeStep['op'][] = ['trim', 'fps', 'scale']
-  const out: string[] = []
-  for (const op of order) {
-    const s = steps.find((x) => x.op === op)
-    const f = STEP_FILTERS[op] as ((x: RecipeStep, v: boolean) => string[]) | undefined
-    if (s && f) out.push(...f(s, video))
+/** What a step sees: the plan (sizes, lengths) and the output's kind. */
+interface StepCtx {
+  g: Graph
+  video: boolean
+  plan: Plan
+}
+
+/** One operation's filters, in STEP_ORDER. */
+const STEP_FILTERS: Partial<{
+  [K in RecipeStep['op']]: (s: Extract<RecipeStep, { op: K }>, c: StepCtx) => void
+}> = {
+  trim: (s, c) =>
+    c.g.add(`trim=start=${sec(s.startMs)}:end=${sec(s.endMs)}`, 'setpts=PTS-STARTPTS'),
+  speed: (s, c) => c.g.add(`setpts=PTS/${n3(s.factor)}`),
+  reverse: (_s, c) => c.g.add('reverse'),
+  boomerang: (_s, c) => {
+    const from = c.g.flush()
+    const [f, b, r, out] = [c.g.label(), c.g.label(), c.g.label(), c.g.label()]
+    c.g.parts.push(`${from}split${f}${b}`, `${b}reverse${r}`, `${f}${r}concat=n=2:v=1:a=0${out}`)
+    c.g.cur = out
+  },
+  fps: (s, c) => c.g.add(`fps=${s.fps}`),
+  interpolate: (s, c) =>
+    c.g.add(
+      s.mode === 'motion' ? `minterpolate=fps=${s.fps}:mi_mode=mci` : `framerate=fps=${s.fps}`
+    ),
+  // The largest centred part of that shape (ffmpeg works the size out).
+  crop: (s, c) => {
+    const [a, b] = s.aspect.split(':')
+    c.g.add(`crop=w='min(iw,ih*${a}/${b})':h='min(ih,iw*${b}/${a})'`)
+  },
+  rotate: (s, c) =>
+    c.g.add(
+      ...(s.deg === 90
+        ? ['transpose=clock']
+        : s.deg === 270
+          ? ['transpose=cclock']
+          : ['hflip', 'vflip'])
+    ),
+  flip: (s, c) => c.g.add(...(s.h ? ['hflip'] : []), ...(s.v ? ['vflip'] : [])),
+  // Height follows (even for video encoders); Lanczos for quality.
+  scale: (s, c) =>
+    c.g.add(`scale=${c.video ? even(s.width) : s.width}:${c.video ? -2 : -1}:flags=lanczos`),
+  letterbox: (s, c) => {
+    const [a, b] = s.aspect.split(':')
+    c.g.add(
+      'format=rgba',
+      `pad=w='max(iw,ceil(ih*${a}/${b}))':h='max(ih,ceil(iw*${b}/${a}))':x='(ow-iw)/2':y='(oh-ih)/2':color=0x${s.color.slice(1)}`
+    )
+  },
+  // The LGPL build has no eq (it's GPL-only): brightness and contrast are a
+  // lookup table per colour (alpha kept), saturation and grey are hue's.
+  look: (s, c) => {
+    if (s.brightness !== 0 || s.contrast !== 1) {
+      const e = `'clip((val-128)*${n3(s.contrast)}+128+${Math.round(s.brightness * 255)},0,255)'`
+      c.g.add(`lutrgb=r=${e}:g=${e}:b=${e}`)
+    }
+    if (s.grayscale || s.saturation !== 1) c.g.add(`hue=s=${s.grayscale ? 0 : n3(s.saturation)}`)
+    if (s.sharpen > 0) c.g.add(`unsharp=5:5:${n3(s.sharpen)}`)
+    if (s.blur > 0) c.g.add(`gblur=sigma=${n3(s.blur)}`)
+  },
+  fade: (s, c) => {
+    const d = c.plan.frame.durationMs
+    if (s.inMs) c.g.add(`fade=t=in:st=0:d=${sec(Math.min(s.inMs, d))}`)
+    if (s.outMs) {
+      const out = Math.min(s.outMs, d)
+      c.g.add(`fade=t=out:st=${sec(d - out)}:d=${sec(out)}`)
+    }
   }
-  return out
+}
+
+function addSteps(steps: RecipeStep[], c: StepCtx, skip: readonly StepOp[] = []): void {
+  for (const op of STEP_ORDER) {
+    if (skip.includes(op)) continue
+    const s = steps.find((x) => x.op === op)
+    const f = STEP_FILTERS[op] as ((x: RecipeStep, c: StepCtx) => void) | undefined
+    if (s && f) f(s, c)
+  }
 }
 
 /** GIF's loop field: 0 forever, -1 once, n: n more times. */
@@ -149,8 +244,8 @@ function gifLoop(plays: number): string {
   return plays === 1 ? '-1' : String(plays - 1)
 }
 
-/** The output's encoder arguments (7a: GIF, WebP, MP4, WebM VP9 / AV1). */
-function outputArgs(r: Recipe, ctx: BuildContext): string[] {
+/** The output's encoder arguments. */
+function outputArgs(r: Recipe, ctx: BuildContext, plan: Plan): string[] {
   const o = r.output
   switch (o.format) {
     case 'gif':
@@ -163,6 +258,7 @@ function outputArgs(r: Recipe, ctx: BuildContext): string[] {
         o.lossless ? '1' : '0',
         '-q:v',
         String(o.quality ?? 80),
+        ...(o.compression !== undefined ? ['-compression_level', String(o.compression)] : []),
         // WebP's loop count: 0 forever, else plays in all.
         '-loop',
         String(o.plays),
@@ -170,13 +266,35 @@ function outputArgs(r: Recipe, ctx: BuildContext): string[] {
       ]
     case 'mp4':
       // Windows' own H.264 encoder (Media Foundation): no GPL code.
-      return ['-c:v', 'h264_mf', '-b:v', '8M', '-movflags', '+faststart', '-an']
+      return [
+        '-c:v',
+        'h264_mf',
+        '-b:v',
+        o.quality === undefined
+          ? '8M'
+          : String(mp4Bitrate(o.quality, plan.width, plan.height, plan.fps)),
+        '-movflags',
+        '+faststart',
+        '-an'
+      ]
     case 'webm-vp9':
-      return ['-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '32', '-row-mt', '1', '-an']
-    case 'webm-av1':
+      return [
+        '-c:v',
+        'libvpx-vp9',
+        '-b:v',
+        '0',
+        '-crf',
+        o.quality === undefined ? '32' : String(Math.round(63 - (o.quality * 50) / 100)),
+        '-row-mt',
+        '1',
+        '-an'
+      ]
+    case 'webm-av1': {
+      const crf = o.quality === undefined ? '35' : String(Math.round(63 - (o.quality * 55) / 100))
       return ctx.av1Encoder === 'libaom-av1'
-        ? ['-c:v', 'libaom-av1', '-crf', '35', '-b:v', '0', '-cpu-used', '6', '-an']
-        : ['-c:v', 'libsvtav1', '-crf', '35', '-preset', '8', '-an']
+        ? ['-c:v', 'libaom-av1', '-crf', crf, '-b:v', '0', '-cpu-used', '6', '-an']
+        : ['-c:v', 'libsvtav1', '-crf', crf, '-preset', '8', '-an']
+    }
     default:
       throw new Error(`${OUTPUTS[o.format].label} isn’t built yet.`)
   }
@@ -185,24 +303,31 @@ function outputArgs(r: Recipe, ctx: BuildContext): string[] {
 export function buildArgs(r: Recipe, ctx: BuildContext): Built {
   const spec = OUTPUTS[r.output.format]
   const video = spec.media === 'video'
+  const kind = kindOf(r)
   if (!ctx.inputs.length || ctx.inputs.length !== r.inputs.length)
     throw new Error('The inputs don’t match the recipe.')
+  const plan = planOf(
+    r,
+    ctx.inputs.map((f) => ({
+      width: f.width,
+      height: f.height,
+      moving: f.moving ?? kind === 'convert',
+      ...(f.durationMs ? { durationMs: f.durationMs } : {}),
+      ...(f.fps ? { fps: f.fps } : {})
+    }))
+  )
   const args = [...BASE]
-  const chain: string[] = []
-  const fpsStep = r.steps.find((s) => s.op === 'fps')
+  const fpsStep = setFps(r.steps)
   /** Output frame rate for GIF / WebP made from stills (`-r`). */
   let outRate: string | null = null
-  let graph: string
-  let expectedMs: number
-  if (ctx.inputs.length === 1) {
+  let g: Graph
+  if (kind === 'convert') {
     const f = ctx.inputs[0]
     args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
-    const trim = r.steps.find((s) => s.op === 'trim')
-    expectedMs = trim ? trim.endMs - trim.startMs : (f.durationMs ?? 1000)
-    graph = '[0:v]'
-    // trim, fps, scale; a video gets a fixed rate before it's repeated.
-    chain.push(...stepFilters(r.steps, video))
-    if (video && !fpsStep) chain.push('fps=30')
+    g = new Graph('[0:v]')
+    // The steps; a video gets a fixed rate before it's repeated.
+    addSteps(r.steps, { g, video, plan })
+    if (video && !fpsStep) g.add('fps=30')
   } else {
     // Frames from stills: one frame from each (all at the first one's size,
     // letterboxed), joined in order, then timed exactly: frame N at
@@ -223,43 +348,50 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
         `[${i}:v]trim=end_frame=1,scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba[f${i}]`
       )
     })
-    expectedMs = frameMs * ctx.inputs.length
-    graph = `${parts.join(';')};${ctx.inputs.map((_, i) => `[f${i}]`).join('')}concat=n=${ctx.inputs.length}:v=1:a=0[c];[c]`
-    chain.push('settb=1/1000', `setpts=N*${frameMs}`)
+    const expectedMs = frameMs * ctx.inputs.length
+    parts.push(
+      `${ctx.inputs.map((_, i) => `[f${i}]`).join('')}concat=n=${ctx.inputs.length}:v=1:a=0[c]`
+    )
+    g = new Graph('[c]')
+    g.parts.push(...parts)
+    g.add('settb=1/1000', `setpts=N*${frameMs}`)
     // Always to a fixed rate (the picked one; videos 30; else one frame per
     // still), with the last frame kept its full length and the stream cut at
     // the exact end: the output's own rate conversion otherwise adds or drops
     // a frame (20 ms frames once came out as 4 frames / 80 ms).
-    const fps = fpsStep ? String(fpsStep.fps) : video ? '30' : rate
-    chain.push(
+    const fps = fpsStep ? String(fpsStep) : video ? '30' : rate
+    g.add(
       `tpad=stop_mode=clone:stop_duration=${sec(frameMs)}`,
       `fps=${fps}`,
       `trim=end=${sec(expectedMs)}`
     )
     if (!video) outRate = fps
+    // The other steps (size and rate are set above).
+    addSteps(r.steps, { g, video, plan }, ['scale', 'fps', 'interpolate'])
   }
   if (video) {
     // A video repeats the clip in the file (it can't loop by itself): after
     // the trim and the fixed frame rate, so the trimmed clip repeats.
-    if (r.output.plays > 1) chain.push(`loop=loop=${r.output.plays - 1}:size=32767:start=0`)
-    chain.push('scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p')
-    expectedMs *= r.output.plays
+    if (r.output.plays > 1) g.add(`loop=loop=${r.output.plays - 1}:size=32767:start=0`)
+    g.add('scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p')
   }
-  const body = chain.length ? chain.join(',') : 'null'
-  if (r.output.format === 'gif')
-    graph += `${body},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3[out]`
-  else graph += `${body}[out]`
+  const body = g.chain.length ? g.chain.join(',') : 'null'
+  const tail =
+    r.output.format === 'gif'
+      ? `${body},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3[out]`
+      : `${body}[out]`
+  const graph = [...g.parts, `${g.cur}${tail}`].join(';')
   args.push(
     '-filter_complex',
     graph,
     '-map',
     '[out]',
     ...(outRate ? ['-r', outRate] : []),
-    ...outputArgs(r, ctx),
+    ...outputArgs(r, ctx, plan),
     '-n',
     ctx.outPath
   )
-  return { args, expectedMs }
+  return { args, expectedMs: Math.max(1, plan.durationMs || plan.frame.durationMs || 1000), plan }
 }
 
 /** Does the file start like this format? (What ffmpeg wrote is checked before it's kept.) */
