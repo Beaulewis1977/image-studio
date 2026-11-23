@@ -746,6 +746,21 @@ describe('review fixes, round 4 (PR #6)', () => {
     expect(h!.spend.today().reserved).toBe(0)
   })
 
+  // A conversion stopped from its own card (real-data check of PR #20): the
+  // card said "Failed · Something went wrong: Stopped.".
+  it('a tool stopped by its own Stop says “Stopped”, not failed; the reply goes on', async () => {
+    await start('tools-stopped', { fail: 'stopped' })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
+    const a = reply(await h!.idle(s.id))
+    expect(a.status).toBe('done')
+    const card = tools(a)[0]
+    expect(card).toMatchObject({ status: 'cancelled', charged: 'no' })
+    expect(card.error).toBeUndefined()
+    expect(h!.jobs.forMessage(a.id).find((j) => j.op === 'tool')?.state).toBe('cancelled')
+    expect(toolOutput(posts(h!)[1])).toMatch(/^Stopped by the user: the note was stopped\./)
+  })
+
   it('a chat request that fails after reaching the provider keeps its hold for the day', async () => {
     h = await chatHarness('tools-chat-fail')
     h.key.value = 'sk-fake-fail_stream-chattestchattest01'

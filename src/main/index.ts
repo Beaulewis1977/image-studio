@@ -28,6 +28,7 @@ import { CostsService } from './providers/openai/costs'
 import { log, setLogDir } from './core/logger'
 import { closeWrites } from './core/write-guard'
 import { quitApp } from './quit'
+import { onSecondInstance, QuitGate, tieToMainWindow } from './app-windows'
 import { isDevServerUrl } from './core/app-url'
 import {
   checkApiBase,
@@ -130,6 +131,7 @@ const CHROME = {
 const RENDERER_INDEX = join(__dirname, '../renderer/index.html')
 
 let mainWindow: BrowserWindow | undefined
+const quitGate = new QuitGate()
 /** The API base for this run, set once at startup. */
 let apiBase: string | null = null
 /** What the main process may connect to (the guarded fetch reads it on every request). */
@@ -192,13 +194,8 @@ async function main(): Promise<void> {
     app.quit()
     return
   }
-  app.on('second-instance', () => {
-    const w = mainWindow
-    if (!w || w.isDestroyed()) return
-    if (w.isMinimized()) w.restore()
-    w.show()
-    w.focus()
-  })
+  // A second start shows this window; with none (it's closing), the quit goes on.
+  app.on('second-instance', () => void onSecondInstance(mainWindow, () => app.quit()))
 
   setLogDir(logsDir)
   // Every fetch in this process is checked against the providers' API bases
@@ -363,7 +360,14 @@ async function main(): Promise<void> {
   await ffmpeg.load()
   // SVGs are drawn by a hidden, sandboxed, offscreen window (Phase 7b).
   const svgRender = new SvgRenderWindow(join(__dirname, '../preload'))
-  const convert = new ConvertService({ dataDir, db, images, ffmpeg, svg: svgRender })
+  const convert = new ConvertService({
+    dataDir,
+    db,
+    images,
+    ffmpeg,
+    svg: svgRender,
+    caption: svgRender
+  })
   // What a crash left half-done (the app's own convert-tmp only).
   await convert.sweep().catch(() => 0)
   const gallery = new GalleryService({ db })
@@ -688,11 +692,10 @@ async function main(): Promise<void> {
     .catch((err: unknown) => log.warn(`Recovering jobs: ${(err as Error).message}`))
   void images.retryPending().catch(() => undefined)
 
-  let quitting = false
+  // The first quit request runs the steps below; others while they run (the
+  // last window closing, a second start) wait for them (app-windows.ts).
   app.on('before-quit', (e) => {
-    if (quitting) return
-    e.preventDefault()
-    quitting = true
+    if (!quitGate.beforeQuit(e)) return
     // Nothing new is sent from this moment (before the phone or anything else closes).
     chat.beginClose()
     // At most QUIT_LIMIT_MS (quit.ts); file writes under way finish first.
@@ -735,7 +738,11 @@ async function main(): Promise<void> {
         void Promise.race([
           log.flush().catch(() => undefined),
           new Promise((res) => setTimeout(res, 1_000))
-        ]).then(() => (forced ? app.exit(0) : app.quit()))
+        ]).then(() => {
+          quitGate.leave()
+          if (forced) app.exit(0)
+          else app.quit()
+        })
       }
     })
   })
@@ -772,8 +779,14 @@ async function main(): Promise<void> {
       }
     })
     mainWindow = win
-    // The hidden thumbnail window mustn't keep the app running once this one closes.
-    win.on('closed', () => thumbWorker.close())
+    // This window is the app: once it closes, the hidden thumbnail and SVG
+    // windows close too and the app quits (neither may keep it running).
+    tieToMainWindow(
+      win,
+      [thumbWorker, svgRender],
+      () => app.quit(),
+      (m) => log.warn(m)
+    )
     if (bounds?.maximized) win.maximize()
     win.once('ready-to-show', () => win.show())
     lockNavigation(win)

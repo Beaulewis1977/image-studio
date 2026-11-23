@@ -479,7 +479,8 @@ function PanelBody({
   const moving = !still
   const timingOk = moving && mode !== 'svg' && !(mode === 'convert' && !anyMoving)
   const fmt = OUTPUTS[opts.format]
-  const captionOk = hasFilter(ffmpeg?.filters, 'drawtext')
+  // A caption is a picture the app draws, laid over the frames by ffmpeg.
+  const captionOk = hasFilter(ffmpeg?.filters, 'overlay')
   const description =
     mode === 'frames'
       ? `${assets.length} images become the frames, in this order.`

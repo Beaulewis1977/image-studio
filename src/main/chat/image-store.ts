@@ -29,6 +29,7 @@ import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
 import { moveNoOverwrite, sameFile, WontOverwriteError, writeNewFile } from '../core/file-moves'
 import { animFields } from '../media/anim-info'
+import { videoRecord, type VideoInfo } from '../media/video-info'
 import { isSvgMime, safeSvgBytes, svgSize } from '../media/svg-safe'
 
 export const PENDING_DIR = 'pending'
@@ -117,6 +118,8 @@ export interface NewImage {
   name?: string
   /** Videos (conversions): one play, in ms. */
   durationMs?: number
+  /** Videos: their size, length, rate and frames, read with ffmpeg (the bytes can't say). */
+  video?: VideoInfo
   options?: Record<string, unknown>
   cost?: Cost
   parentId?: string | null
@@ -183,7 +186,11 @@ export class ImageStore {
       ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {}),
       ...(img.imageRef ? { imageModel: img.imageRef.model, imageRef: img.imageRef } : {}),
       ...(img.mime.startsWith('video/')
-        ? { media: 'video' as const, ...(img.durationMs ? { durationMs: img.durationMs } : {}) }
+        ? {
+            media: 'video' as const,
+            ...(img.durationMs ? { durationMs: img.durationMs } : {}),
+            ...(img.video ? videoRecord(img.video) : {})
+          }
         : {}),
       ...(img.chatRef ? { chatModel: img.chatRef.model, chatRef: img.chatRef } : {}),
       ...(img.options ? { options: img.options } : {}),

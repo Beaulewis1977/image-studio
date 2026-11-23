@@ -3,22 +3,14 @@
 // ever downloaded). Each output's size and length are compared with what
 // planOf promised. ffprobe: STUDIO_FFPROBE, or the one next to ffmpeg.
 
-import { execFileSync } from 'node:child_process'
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync
-} from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { captionText, checkRecipe, FONTS } from '../src/shared/recipe'
+import { captionText, checkRecipe } from '../src/shared/recipe'
 import {
   buildArgs,
-  CAPTION_FILE,
-  FONT_FILE,
+  captionJob,
   FRAME_PATTERN,
   looksLike,
   sniffInput,
@@ -28,6 +20,7 @@ import { encodePng } from '../src/main/fixtures/png'
 import { sampleGif } from '../src/main/fixtures/gif'
 import { animInfo } from '../src/main/media/anim-info'
 import { planOf, previewRecipe } from '../src/shared/recipe-plan'
+import { parseVideoInfo, videoInfoArgs } from '../src/main/media/video-info'
 import { makeTemp, removeTemp } from './helpers'
 
 const FF = process.env.STUDIO_FFMPEG ?? ''
@@ -64,7 +57,7 @@ function run(recipe: unknown, inputs: Input[], ext: string, pattern = false) {
   return { out, plan: b.plan }
 }
 
-function probe(p: string): { width: number; height: number; durationMs: number } {
+function probe(p: string): { width: number; height: number; durationMs: number; frames: number } {
   const j = JSON.parse(
     execFileSync(PROBE, [
       '-v',
@@ -78,11 +71,15 @@ function probe(p: string): { width: number; height: number; durationMs: number }
       'json',
       p
     ]).toString()
-  ) as { streams: { width: number; height: number }[]; format: { duration?: string } }
+  ) as {
+    streams: { width: number; height: number; nb_read_frames?: string }[]
+    format: { duration?: string }
+  }
   return {
     width: j.streams[0].width,
     height: j.streams[0].height,
-    durationMs: Math.round(Number(j.format.duration ?? 0) * 1000)
+    durationMs: Math.round(Number(j.format.duration ?? 0) * 1000),
+    frames: Number(j.streams[0].nb_read_frames ?? 0)
   }
 }
 
@@ -165,7 +162,7 @@ describe.skipIf(!has)('the toolkit with a real ffmpeg (STUDIO_FFMPEG)', () => {
     }
   })
 
-  it('motion smoothing runs (it is slow, so a short clip)', () => {
+  it('motion smoothing: size, length and frame count are the plan’s (a short clip: it is slow)', () => {
     const { out, plan } = run(
       {
         inputs: ['a'],
@@ -178,7 +175,56 @@ describe.skipIf(!has)('the toolkit with a real ffmpeg (STUDIO_FFMPEG)', () => {
       [gif()],
       'gif'
     )
-    expect(probe(out)).toMatchObject({ width: plan.width, height: plan.height })
+    expect(probe(out)).toEqual({
+      width: plan.width,
+      height: plan.height,
+      durationMs: plan.durationMs,
+      frames: plan.frames
+    })
+  })
+
+  it('a video’s facts read with ffmpeg (the app keeps no ffprobe) match ffprobe’s', () => {
+    for (const [format, ext, demuxer] of [
+      ['mp4', 'mp4', 'mov'],
+      ['webm-vp9', 'webm', 'matroska']
+    ] as const) {
+      const { out } = run({ inputs: ['a'], steps: [], output: { format, plays: 2 } }, [gif()], ext)
+      const r = spawnSync(FF, videoInfoArgs(out, demuxer), { encoding: 'utf8' })
+      expect(r.status).toBe(0)
+      const info = parseVideoInfo(r.stdout, r.stderr)!
+      const p = probe(out)
+      expect(info, format).toMatchObject({ width: p.width, height: p.height, frames: p.frames })
+      expect(Math.abs(info.durationMs - p.durationMs), format).toBeLessThanOrEqual(40)
+      expect(info.fps).toBe(30)
+    }
+  })
+
+  // GPT-Image GIFs have 2–16 frames of 200 ms: a 3-frame, 600 ms one came out
+  // 5 frames / 250 ms (motion) and 750 ms (blend) before the last frame was
+  // held (real-data check of PR #20).
+  it('smoothing a short GIF (2–16 frames) keeps its length, at the new rate', () => {
+    for (const frames of [2, 3, 9, 16]) {
+      const p = join(dir, `short-${frames}.gif`)
+      if (!existsSync(p)) writeFileSync(p, sampleGif(`short${frames}`, frames, 200, 48))
+      for (const mode of ['motion', 'blend'] as const) {
+        const { out, plan } = run(
+          {
+            inputs: ['a'],
+            steps: [{ op: 'interpolate', fps: 20, mode }],
+            output: { format: 'gif', plays: 0 }
+          },
+          [{ path: p, width: 48, height: 48, durationMs: frames * 200, fps: 5 }],
+          'gif'
+        )
+        expect(plan).toMatchObject({ durationMs: frames * 200, frames: frames * 4 })
+        expect(probe(out), `${frames} frames, ${mode}`).toEqual({
+          width: 48,
+          height: 48,
+          durationMs: frames * 200,
+          frames: frames * 4
+        })
+      }
+    }
   })
 
   const wide = (): Input => {
@@ -309,22 +355,40 @@ describe.skipIf(!has)('overlays and combining with a real ffmpeg', () => {
     return { path: p, width: w, height: h, moving: false }
   }
 
-  it('a caption with quotes, percent signs, colons, a line break and an emoji', () => {
-    const fonts = join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts')
-    copyFileSync(join(fonts, FONTS.segoe.file), join(dir, FONT_FILE))
-    const text = captionText('Sale: 50% off "today" it\'s %{pts} \\n [x];\nline two 👋')
-    writeFileSync(join(dir, CAPTION_FILE), text, 'utf8')
-    for (const box of [false, true]) {
-      const { out, plan } = run(
-        {
-          inputs: ['a'],
-          steps: [{ op: 'caption', text, position: 'bottom', box, sizePct: 12 }],
-          output: { format: 'gif', plays: 0 }
-        },
-        [clip('cap', 10)],
-        'gif'
+  // The app draws a caption itself (its window: wrapped, fitted, emoji
+  // included) and ffmpeg only lays the picture over every frame.
+  it('a caption picture laid over every frame, in each place, the clip’s length kept', () => {
+    const text = captionText('Sale: 50% off "today" it’s %{pts}\nline two 👋')
+    for (const [position, box] of [
+      ['bottom', false],
+      ['top-left', true],
+      ['center', true]
+    ] as const) {
+      const r = checkRecipe({
+        inputs: ['a'],
+        steps: [{ op: 'caption', text, position, box, sizePct: 12 }],
+        output: { format: 'gif', plays: 0 }
+      })
+      const a = clip('cap', 10)
+      const pic = png('caption-pic', 40, 12)
+      const out = join(dir, `cap-${position}.gif`)
+      const b = buildArgs(r, {
+        inputs: [{ ...a, demuxer: sniffInput(readFileSync(a.path))!.demuxer }],
+        outPath: out,
+        caption: { ...pic, demuxer: 'png_pipe' }
+      })
+      expect(captionJob(r.steps[0] as never, b.plan)).toMatchObject({ text, frameWidth: 64 })
+      execFileSync(
+        FF,
+        b.args.filter((x) => x !== '-progress' && x !== 'pipe:1'),
+        { cwd: dir, stdio: 'pipe' }
       )
-      expect(probe(out)).toMatchObject({ width: plan.width, height: plan.height })
+      expect(probe(out), position).toEqual({
+        width: b.plan.width,
+        height: b.plan.height,
+        durationMs: 1000,
+        frames: 10
+      })
     }
   })
 

@@ -155,14 +155,50 @@ describe('convert_media', () => {
     expect(ran.usage).toEqual([])
     expect((await ran.finish()).output).toMatch(/new MP4 \(H\.264\).*Free/)
     expect(c.h.db.assets.list()).toHaveLength(count + 1)
-    // A recipe the service refuses (a still with timing) fails the call, with why.
-    const bad = await t.check(
-      { image_ids: ['img_1'], what: 'convert', format: 'png', speed: 2 },
+    // A recipe that can't be made (a still with timing) fails the call at once, with why.
+    expect(
+      await t.check(
+        { image_ids: ['img_1'], what: 'convert', format: 'png', speed: 2 },
+        ctxOf(userWith([c.still1.id]))
+      )
+    ).toMatchObject({
+      ok: false,
+      status: 'failed',
+      tell: '“speed” is for animations, not a still.'
+    })
+    // One the allow-list passes but the service refuses (a still to MP4) fails when it runs.
+    const still = await t.check(
+      { image_ids: ['img_1'], what: 'convert', format: 'mp4' },
       ctxOf(userWith([c.still1.id]))
     )
     await expect(
-      t.run((bad as { args: unknown }).args, { ...ctx, onProgress: () => undefined } as never)
-    ).rejects.toThrow(/for animations/)
+      t.run((still as { args: unknown }).args, { ...ctx, onProgress: () => undefined } as never)
+    ).rejects.toThrow(/doesn’t move/)
+  })
+
+  it('a conversion stopped from its card ends the tool as stopped (a cancelled error), not failed', async () => {
+    let emit!: (j: object) => void
+    const convert = {
+      start: vi.fn(async () => ({ id: 'job-1', state: 'running', progress: 0 })),
+      cancel: vi.fn(),
+      onChange: (f: (j: object) => void) => {
+        emit = f
+        return () => undefined
+      }
+    }
+    const t = tool(CONVERT_MEDIA, READY, convert as never)
+    const ctx = ctxOf(userWith(['gif-1']))
+    const run = t.run({ inputs: ['gif-1'], steps: [], output: { format: 'mp4', plays: 1 } }, {
+      ...ctx,
+      onProgress: () => undefined
+    } as never)
+    await vi.waitFor(() => expect(convert.start).toHaveBeenCalled())
+    emit({ id: 'job-1', state: 'cancelled', progress: 0 })
+    await expect(run).rejects.toMatchObject({
+      name: 'ProviderError',
+      charged: 'no',
+      info: { kind: 'cancelled', title: 'Stopped' }
+    })
   })
 })
 

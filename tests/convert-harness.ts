@@ -7,6 +7,7 @@ import { ConvertService } from '../src/main/media/convert'
 import { FfmpegTool } from '../src/main/media/ffmpeg-tool'
 import { sampleGif } from '../src/main/fixtures/gif'
 import { encodePng } from '../src/main/fixtures/png'
+import type { CaptionJob, CaptionRenderer } from '../src/main/media/svg-tiles'
 import { chatHarness, type ChatHarness } from './chat-harness'
 
 export const FAKE_FFMPEG = join(process.cwd(), 'tools', 'fake-ffmpeg', 'ffmpeg.mjs')
@@ -20,6 +21,8 @@ export interface ConvertHarness {
   still2: Asset
   ffmpeg: FfmpegTool
   convert: ConvertService
+  /** Draws captions as the app's window would (a small white PNG); what it was asked to draw. */
+  captions: CaptionRenderer & { jobs: CaptionJob[] }
   save(bytes: Uint8Array, mime: string, title: string): Promise<Asset>
 }
 
@@ -57,12 +60,30 @@ export async function convertHarness(
       path: 'C:\\fake\\ffmpeg.exe'
     }
   })
+  const captions = fakeCaptions()
   const convert = new ConvertService({
     dataDir: h.dataDir,
     db: h.db,
     images: h.images,
     ffmpeg,
+    caption: captions,
     timeoutMs: 10_000
   })
-  return { h, gif, still1, still2, ffmpeg, convert, save }
+  return { h, gif, still1, still2, ffmpeg, convert, captions, save }
+}
+
+/** A caption renderer for tests: a white PNG at most 40 × 8 (within the frame). */
+export function fakeCaptions(): CaptionRenderer & { jobs: CaptionJob[] } {
+  const jobs: CaptionJob[] = []
+  return {
+    jobs,
+    caption: async (job) => {
+      jobs.push(job)
+      return encodePng(
+        Math.min(40, job.frameWidth - 2 * job.margin),
+        Math.min(8, job.frameHeight),
+        () => [255, 255, 255, 255]
+      )
+    }
+  }
 }

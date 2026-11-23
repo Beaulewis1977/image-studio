@@ -195,6 +195,8 @@ export interface Asset {
   animated?: boolean
   /** Animations: how many frames. */
   frames?: number
+  /** Videos: frames per second (read with ffmpeg when it was saved). */
+  fps?: number
   /** Animations: how many times it plays (0: forever). */
   plays?: number
   /** 1–5 stars (absent: not rated). */

@@ -108,7 +108,7 @@ describe('the service (fake ffmpeg)', () => {
   it('a build without a filter: the steps that need it are refused, with why', async () => {
     c = await convertHarness('7b-filters')
     const ffmpeg = {
-      status: () => ({ ...c!.ffmpeg.status(), filters: ['hue', 'overlay'] }),
+      status: () => ({ ...c!.ffmpeg.status(), filters: ['hue'] }),
       exe: () => c!.ffmpeg.exe()
     } as unknown as FfmpegTool
     const convert = new ConvertService({
@@ -119,7 +119,7 @@ describe('the service (fake ffmpeg)', () => {
     })
     await expect(
       convert.start({ ...gifTo(c.gif.id), steps: [{ op: 'caption', text: 'hi' }] })
-    ).rejects.toThrow(/no “drawtext” filter/)
+    ).rejects.toThrow(/no “overlay” filter/)
     await expect(
       convert.start({ ...gifTo(c.gif.id), steps: [{ op: 'look', grayscale: true }] })
     ).resolves.toMatchObject({ state: 'running' })
@@ -144,7 +144,6 @@ describe('filters and previews (pure)', () => {
     expect(filtersNeeded(r).sort()).toEqual(
       [
         'colorchannelmixer',
-        'drawtext',
         'gblur',
         'lutrgb',
         'minterpolate',
@@ -161,7 +160,7 @@ describe('filters and previews (pure)', () => {
       parseFilters(
         'Filters:\n ------\n TS drawtext          V->V       Draw text\n .S hstack            N->V       Stack\n .. abench            A->A       x\n TS hue               V->V       x\n'
       )
-    ).toEqual(['drawtext', 'hstack', 'hue'])
+    ).toEqual(['hstack', 'hue'])
   })
 
   it('a preview is small, short, slow and never "fit under"', () => {

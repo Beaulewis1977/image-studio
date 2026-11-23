@@ -25,10 +25,11 @@ CLAUDE.md (each phase is one pull request).
   - **Look:** brightness, contrast, saturation, black and white, sharpen,
     blur.
   - **Text & watermark:** a caption (up to 200 characters, 3 lines; Windows'
-    own fonts; size, colour, place, an optional band behind it) and a
-    watermark from your gallery (place, size, opacity). The caption's text
-    goes to ffmpeg in a file, never inside its command, and nothing in it is
-    run (`%{…}` stays as typed).
+    own fonts, emoji included; size, colour, place, an optional band behind
+    it), wrapped and made smaller until it fits inside the picture, and a
+    watermark from your gallery (place, size, opacity). The app draws the
+    caption itself and ffmpeg only lays it over the frames: its text never
+    reaches ffmpeg, and nothing in it is run (`%{…}` stays as typed).
   - **Optimize:** GIF colours and dithering, compression, and **fit under N
     MB** (up to 3 tries with less quality, colours or size; if it never fits,
     nothing is kept and it says the smallest it got).
@@ -51,8 +52,27 @@ CLAUDE.md (each phase is one pull request).
   composer shows that worst case and offers a cheaper chat model when it
   costs half or less.
 - **In the chat:** the chat model can convert images in the chat on your PC
-  (free; its card has Stop), and the results show under the image they came
-  from. The phone plays the results; conversions start on the PC.
+  (free; its card has Stop and lists every step it will do, and a stopped
+  one says "Stopped"), and the results show under the image they came from.
+  The phone plays the results; conversions start on the PC.
+- **The chat model knows what each image is:** animated or still, its
+  format, frames, length and size (it sees only one picture of an
+  animation).
+- **Videos keep their size, length and frame rate** (read with ffmpeg), so
+  estimates, contact sheets and joins use the real numbers; an older video
+  is read the first time it's converted.
+
+### Fixed in 0.7.1 (found by the real-data check)
+
+- **Closing the window always quits.** After an SVG had been drawn, the
+  hidden drawing window kept the app running with no window (the phone still
+  served, and starting the app again did nothing).
+- **Smoothing a short GIF** (2–16 frames) keeps its length: a 3-frame,
+  600 ms GIF came out 250 ms (motion) or 750 ms (blend).
+- **A GIF's estimate is never below what it costs:** each frame is counted
+  at 1.25× one image of its size (a 3-frame GIF at low 1024×640 used 1.18×;
+  the old estimate and the daily cap's bound were 18 % low), and the daily
+  cap's bound at 1.5×.
 
 ### Fixed: stopping and quitting
 

@@ -23,7 +23,8 @@ import type { Asset } from './entities'
 
 /** An asset as the plan sees it (its record). */
 export function planInputOf(
-  a: Pick<Asset, 'width' | 'height' | 'media' | 'animated' | 'durationMs' | 'frames'>
+  a: Pick<Asset, 'width' | 'height' | 'media' | 'animated' | 'durationMs' | 'frames'> &
+    Partial<Pick<Asset, 'fps'>>
 ): PlanInput {
   const moving = a.media === 'video' || !!a.animated
   return {
@@ -31,9 +32,12 @@ export function planInputOf(
     height: a.height ?? 1024,
     moving,
     ...(moving && a.durationMs ? { durationMs: a.durationMs } : {}),
-    ...(moving && a.frames && a.durationMs
-      ? { fps: Math.round((a.frames * 1000 * 10) / a.durationMs) / 10 }
-      : {})
+    // A video's own rate (read with ffmpeg); an animation's from its frames.
+    ...(moving && a.fps
+      ? { fps: a.fps }
+      : moving && a.frames && a.durationMs
+        ? { fps: Math.round((a.frames * 1000 * 10) / a.durationMs) / 10 }
+        : {})
   }
 }
 
@@ -356,11 +360,115 @@ export function describePlan(p: Plan, bytes: number): string {
   return parts.join(' · ')
 }
 
+const secs = (ms: number): string => `${Math.round(ms / 100) / 10} s`
+const signed = (n: number): string => `${n > 0 ? '+' : ''}${n.toFixed(2)}`
+
+/** One step in words ("rotate 90°"), or null when it changes nothing. */
+function stepWords(s: RecipeStep): string | null {
+  switch (s.op) {
+    case 'trim':
+      return `trim ${secs(s.startMs)}–${secs(s.endMs)}`
+    case 'speed':
+      return `speed ${s.factor}×`
+    case 'reverse':
+      return 'reverse'
+    case 'boomerang':
+      return 'boomerang'
+    case 'fps':
+      return `${s.fps} fps`
+    case 'interpolate':
+      return `smooth to ${s.fps} fps (${s.mode ?? 'blend'})`
+    case 'crop':
+      return `crop ${s.aspect}`
+    case 'rotate':
+      return `rotate ${s.deg}°`
+    case 'flip':
+      return s.h && s.v
+        ? 'flip both ways'
+        : s.h
+          ? 'flip left ↔ right'
+          : s.v
+            ? 'flip upside down'
+            : null
+    case 'scale':
+      return `width ${s.width} px`
+    case 'letterbox':
+      return `letterbox ${s.aspect}`
+    case 'look': {
+      const p: string[] = []
+      if (s.grayscale) p.push('black and white')
+      else if (s.saturation !== 1) p.push(`saturation ${s.saturation.toFixed(2)}`)
+      if (s.brightness !== 0) p.push(`brightness ${signed(s.brightness)}`)
+      if (s.contrast !== 1) p.push(`contrast ${s.contrast.toFixed(2)}`)
+      if (s.sharpen > 0) p.push(`sharpen ${s.sharpen}`)
+      if (s.blur > 0) p.push(`blur ${s.blur} px`)
+      return p.length ? p.join(' · ') : null
+    }
+    case 'caption':
+      return `caption “${s.text.length > 30 ? `${s.text.slice(0, 29)}…` : s.text}”`
+    case 'watermark':
+      return `watermark (${s.position.replace('-', ' ')})`
+    case 'fade':
+      return (
+        [s.inMs ? `fade in ${s.inMs} ms` : '', s.outMs ? `fade out ${s.outMs} ms` : '']
+          .filter(Boolean)
+          .join(' · ') || null
+      )
+  }
+}
+
+/**
+ * Everything a checked recipe does, in words, nothing left out: what it
+ * makes, then every step in the order it's done, then the output's settings
+ * ("MP4 (H.264) · rotate 90° · crop 9:16"). A chat's convert_media card
+ * shows it, so a step nobody asked for can't hide (real-data check of PR #20).
+ */
+export function describeRecipe(r: Recipe): string {
+  const o = r.output
+  const spec = OUTPUTS[o.format]
+  const kind = kindOf(r)
+  const parts: string[] = [spec.label]
+  if (kind === 'frames')
+    parts.push(
+      `${r.inputs.length} stills, ${r.frameMs ?? 200} ms each${r.crossfadeMs ? `, ${r.crossfadeMs} ms cross-fades` : ''}`
+    )
+  if (kind === 'join') parts.push(`${r.inputs.length} clips joined`)
+  if (kind === 'stack')
+    parts.push(
+      r.layout === 'grid'
+        ? `${r.inputs.length} in a grid`
+        : r.layout === 'column'
+          ? `${r.inputs.length} one above the other`
+          : `${r.inputs.length} side by side`
+    )
+  if (kind === 'svg' && r.svg)
+    parts.push(
+      `drawn ${r.svg.width} px wide${r.svg.durationMs ? `, ${secs(r.svg.durationMs)} at ${r.svg.fps} fps` : ''}`
+    )
+  for (const op of STEP_ORDER) {
+    const s = r.steps.find((x) => x.op === op)
+    const w = s ? stepWords(s) : null
+    if (w) parts.push(w)
+  }
+  if (o.pick?.mode === 'at') parts.push(`the frame at ${secs(o.pick.atMs)}`)
+  if (o.pick?.mode === 'frames') parts.push(`${o.pick.count} frames`)
+  if (o.pick?.mode === 'sheet') parts.push(`contact sheet ${o.pick.cols} × ${o.pick.rows}`)
+  if (spec.loops) parts.push(o.plays === 0 ? 'loops forever' : `plays ${o.plays}×`)
+  else if (spec.media === 'video' && o.plays > 1) parts.push(`repeats ${o.plays}×`)
+  if (o.colors) parts.push(`${o.colors} colours`)
+  if (o.dither) parts.push(`dither ${o.dither}`)
+  if (o.quality !== undefined && (spec.quality || spec.lossy)) parts.push(`quality ${o.quality}`)
+  if (o.lossless) parts.push('lossless')
+  if (o.maxMb) parts.push(`under ${o.maxMb} MB`)
+  return parts.join(' · ')
+}
+
 /** The ffmpeg filters a recipe needs beyond the basics (a build without one can't run it). */
 export function filtersNeeded(r: Recipe): string[] {
   const out = new Set<string>()
   for (const s of r.steps) {
-    if (s.op === 'caption') out.add('drawtext')
+    // A caption is a picture the app draws, laid over the frames.
+    if (s.op === 'caption') out.add('overlay')
     if (s.op === 'interpolate') out.add(s.mode === 'motion' ? 'minterpolate' : 'framerate')
     if (s.op === 'reverse' || s.op === 'boomerang') out.add('reverse')
     if (s.op === 'watermark') {

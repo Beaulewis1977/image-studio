@@ -76,6 +76,29 @@ export interface SvgFrameRenderer {
   close(): void
 }
 
+/** A caption to draw as a transparent PNG (caption-layout.ts fits it to the frame). */
+export interface CaptionJob {
+  text: string
+  /** A Windows font's family name, and its weight (400 or 700). */
+  family: string
+  weight: number
+  /** #rrggbb */
+  color: string
+  align: 'left' | 'center' | 'right'
+  box: boolean
+  /** The size asked for (px): made smaller if it doesn't fit. */
+  sizePx: number
+  frameWidth: number
+  frameHeight: number
+  /** Kept clear on every side (px). */
+  margin: number
+}
+
+/** Draws captions (the hidden window; a fake in tests). */
+export interface CaptionRenderer {
+  caption(job: CaptionJob, signal: AbortSignal): Promise<Uint8Array>
+}
+
 /** A rendered frame's file name (1-based). */
 export const svgFrameName = (i: number): string => `svg_${String(i).padStart(4, '0')}.png`
 /** The same as ffmpeg's image2 pattern. */

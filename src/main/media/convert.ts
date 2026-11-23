@@ -13,7 +13,6 @@
 
 import { randomUUID } from 'node:crypto'
 import {
-  copyFile,
   lstat,
   mkdir,
   open,
@@ -29,7 +28,6 @@ import type { Asset, RecipePreset } from '@shared/entities'
 import { canEncode, hasFilter } from '@shared/ffmpeg'
 import {
   checkRecipe,
-  FONTS,
   kindOf,
   LIMITS,
   OUTPUTS,
@@ -44,21 +42,29 @@ import {
   planInputOf,
   planOf,
   previewRecipe,
+  type Plan,
   type PlanInput
 } from '@shared/recipe-plan'
 import { isSvgMime, sanitizeSvg, svgSize } from './svg-safe'
-import { frameTimes, MAX_SVG_PIXELS, SVG_FRAME_PATTERN, type SvgFrameRenderer } from './svg-tiles'
+import {
+  frameTimes,
+  MAX_SVG_PIXELS,
+  SVG_FRAME_PATTERN,
+  type CaptionRenderer,
+  type SvgFrameRenderer
+} from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { UnsafeWriteError } from '../core/safe-paths'
-import type { ImageStore } from '../chat/image-store'
+import { imageSize, type ImageStore } from '../chat/image-store'
 import type { Database } from '../services/db'
 import type { FfmpegTool } from './ffmpeg-tool'
-import { runFfmpeg } from './ffmpeg-run'
+import { runFfmpeg, type FfmpegExe } from './ffmpeg-run'
+import { parseVideoInfo, videoInfoArgs, videoRecord, type VideoInfo } from './video-info'
 import {
   buildArgs,
-  CAPTION_FILE,
-  FONT_FILE,
+  CAPTION_IMAGE,
+  captionJob,
   FRAME_PATTERN,
   looksLike,
   posterArgs,
@@ -80,10 +86,10 @@ export interface ConvertDeps {
   ffmpeg: FfmpegTool
   /** Default 5 minutes. */
   timeoutMs?: number
-  /** Where caption fonts are read from (default: Windows' own Fonts folder). */
-  fontsDir?: string
   /** Draws SVGs (the hidden window); without it SVGs can't be converted. */
   svg?: SvgFrameRenderer
+  /** Draws captions (the same window); without it captions can't be made. */
+  caption?: CaptionRenderer
   now?: () => number
 }
 
@@ -230,6 +236,48 @@ export class ConvertService {
 
   cancel(id: string): void {
     this.jobs.get(id)?.stop.abort()
+  }
+
+  /** The caption step's picture for this plan, written in `dir` (none without a caption). */
+  private async captionInput(
+    r: Recipe,
+    plan: Plan,
+    dir: string,
+    signal: AbortSignal
+  ): Promise<InputFile | undefined> {
+    const step = r.steps.find((s) => s.op === 'caption')
+    if (step?.op !== 'caption') return undefined
+    if (!this.d.caption) throw new Error('Captions can’t be drawn right now.')
+    const job = captionJob(step, plan)
+    const png = await this.d.caption.caption(job, signal)
+    if (signal.aborted) throw new Error('Stopped.')
+    if (sniffInput(png)?.demuxer !== 'png_pipe') throw new Error('The caption couldn’t be drawn.')
+    const path = join(dir, CAPTION_IMAGE)
+    await writeFile(path, png, { flag: 'wx' })
+    const size = imageSize(png)
+    return {
+      path,
+      demuxer: 'png_pipe',
+      width: size?.width ?? job.frameWidth,
+      height: size?.height ?? 1,
+      moving: false
+    }
+  }
+
+  /** A video's size, length, rate and frames (null when ffmpeg can't say). */
+  private async videoInfo(
+    exe: FfmpegExe,
+    path: string,
+    demuxer: 'mov' | 'matroska',
+    cwd: string,
+    signal: AbortSignal
+  ): Promise<VideoInfo | null> {
+    const r = await runFfmpeg(exe, videoInfoArgs(path, demuxer), {
+      cwd,
+      timeoutMs: 60_000,
+      signal
+    }).catch(() => null)
+    return r && r.code === 0 ? parseVideoInfo(r.stdout, r.stderr) : null
   }
 
   /** A video's poster frame (its thumbnail), when the app made one. */
@@ -512,7 +560,23 @@ export class ConvertService {
           throw new Error(`Frames must be still images: “${a.name}” moves.`)
         if (kind === 'convert' && !moving && !spec.still)
           throw new Error(`“${a.name}” doesn’t move: pick an animation, or two or more stills.`)
-        const p = planInput(a)
+        // A video saved without its size or length (before 0.7.1): read with
+        // ffmpeg and kept in its record, so this plan and the next (and the
+        // window's estimates) use the real numbers, never 1024 × 1024.
+        let rec = a
+        if (
+          exe &&
+          (sniffed.demuxer === 'mov' || sniffed.demuxer === 'matroska') &&
+          (!a.width || !a.height || !a.durationMs)
+        ) {
+          const info = await this.videoInfo(exe, f.path, sniffed.demuxer, work, signal)
+          if (info) {
+            rec = { ...a, ...videoRecord(info) }
+            const now = this.d.db.assets.get(a.id)
+            if (now) this.d.db.assets.put({ ...now, ...videoRecord(info) })
+          }
+        }
+        const p = planInput(rec)
         inputs.push({
           path: f.path,
           demuxer: sniffed.demuxer,
@@ -546,17 +610,6 @@ export class ConvertService {
           height: a.height ?? 256
         }
       }
-      // A caption: its text and font as files in this job's own folder (ffmpeg
-      // runs there and reads them by name), never in its arguments.
-      const caption = recipe.steps.find((s) => s.op === 'caption')
-      if (caption?.op === 'caption') {
-        const dir = this.d.fontsDir ?? join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts')
-        const font = FONTS[caption.font]
-        await copyFile(join(dir, font.file), join(work, FONT_FILE)).catch(() => {
-          throw new Error(`The font “${font.label}” isn’t on this PC: pick another.`)
-        })
-        await writeFile(join(work, CAPTION_FILE), caption.text, { encoding: 'utf8', flag: 'wx' })
-      }
       const av1 = this.d.ffmpeg.status().encoders?.av1Encoder
       // "Fit under N MB": a few tries, each a recipe of its own (less
       // quality, fewer colours, then smaller).
@@ -569,13 +622,18 @@ export class ConvertService {
       for (let t = 1; !drawn; t++) {
         const dir = join(work, `try-${t}`)
         await mkdir(dir)
-        const many = planOf(r, planIns).files > 1
+        const plan = planOf(r, planIns)
+        const many = plan.files > 1
         const out = join(dir, `${many ? FRAME_PATTERN : 'out'}.${spec.ext}`)
+        // A caption: drawn by the app as a PNG for this try's frame size
+        // (wrapped and fitted, emoji included), in this job's own folder.
+        const caption = await this.captionInput(r, plan, dir, signal)
         const built = buildArgs(r, {
           inputs,
           outPath: out,
           ...(av1 ? { av1Encoder: av1 } : {}),
           ...(watermark ? { watermark } : {}),
+          ...(caption ? { caption } : {}),
           ...(opts.limitMs ? { limitMs: opts.limitMs } : {})
         })
         const res = await runFfmpeg(exe!, built.args, {
@@ -621,6 +679,17 @@ export class ConvertService {
         })
         if (p.code === 0) poster = new Uint8Array(await readFile(png).catch(() => Buffer.alloc(0)))
       }
+      // A video's size, length, rate and frames, read back from what was made.
+      const video =
+        spec.media === 'video' && exe && made.out
+          ? await this.videoInfo(
+              exe,
+              made.out,
+              recipe.output.format === 'mp4' ? 'mov' : 'matroska',
+              work,
+              signal
+            )
+          : null
       if (signal.aborted) throw new Error('Stopped.')
       const first = sources[0]
       const assets: Asset[] = []
@@ -641,7 +710,8 @@ export class ConvertService {
           },
           // The recipe that made it (after a fit-under try: the one that fitted).
           options: { convert: r },
-          ...(spec.media === 'video' ? { durationMs: made.expectedMs } : {})
+          ...(spec.media === 'video' ? { durationMs: made.expectedMs } : {}),
+          ...(video ? { video } : {})
         })
         assets.push(asset)
       }

@@ -5,7 +5,7 @@
 // convert-tmp.
 
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ConvertService, CONVERT_TMP, FIT_TRIES } from '../src/main/media/convert'
@@ -150,39 +150,49 @@ describe('AVIF sizes', () => {
 })
 
 describe('overlays and combining (fake ffmpeg)', () => {
-  const fonts = async (h: ConvertHarness['h']): Promise<string> => {
-    const dir = join(h.dataDir, '..', 'fonts')
-    await mkdir(dir, { recursive: true })
-    await writeFile(join(dir, 'segoeui.ttf'), 'not really a font')
-    return dir
-  }
-
-  it('a caption: written to the job folder for ffmpeg, then gone with it', async () => {
+  it('a caption: drawn by the app for the frame it goes on, laid over it; the text never reaches ffmpeg', async () => {
     c = await convertHarness('7b-caption')
+    const text = '50% off: %{pts} "now" 🎉'
+    const job = await c.convert.convert({
+      inputs: [c.gif.id],
+      steps: [
+        { op: 'scale', width: 24 },
+        { op: 'caption', text, font: 'segoe-bold', sizePct: 10, position: 'top-left', box: true }
+      ],
+      output: { format: 'gif', plays: 0 }
+    })
+    expect(job).toMatchObject({ state: 'done' })
+    // Drawn once, at the frame's size (after the scale step), inside its margin.
+    expect(c.captions.jobs).toEqual([
+      {
+        text,
+        family: 'Segoe UI',
+        weight: 700,
+        color: '#ffffff',
+        align: 'left',
+        box: true,
+        sizePx: 8,
+        frameWidth: 24,
+        frameHeight: 24,
+        margin: 2
+      }
+    ])
+    expect(await readdir(join(c.h.dataDir, CONVERT_TMP))).toEqual([])
+    // Without the drawing window: said, nothing kept.
     const convert = new ConvertService({
       dataDir: c.h.dataDir,
       db: c.h.db,
       images: c.h.images,
       ffmpeg: c.ffmpeg,
-      timeoutMs: 10_000,
-      fontsDir: await fonts(c.h)
+      timeoutMs: 10_000
     })
-    const job = await convert.convert({
-      inputs: [c.gif.id],
-      steps: [{ op: 'caption', text: '50% off: %{pts}', font: 'segoe' }],
-      output: { format: 'gif', plays: 0 }
-    })
-    expect(job).toMatchObject({ state: 'done' })
-    expect(await readdir(join(c.h.dataDir, CONVERT_TMP))).toEqual([])
-    // A font that isn't on this PC: said, nothing kept.
     const count = c.h.db.assets.list().length
-    const missing = await convert.convert({
+    const none = await convert.convert({
       inputs: [c.gif.id],
-      steps: [{ op: 'caption', text: 'hi', font: 'impact' }],
+      steps: [{ op: 'caption', text: 'hi' }],
       output: { format: 'gif', plays: 0 }
     })
-    expect(missing).toMatchObject({ state: 'failed' })
-    expect(missing.error).toMatch(/“Impact” isn’t on this PC/)
+    expect(none).toMatchObject({ state: 'failed', error: 'Captions can’t be drawn right now.' })
     expect(c.h.db.assets.list()).toHaveLength(count)
   })
 

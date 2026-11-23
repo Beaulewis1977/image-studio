@@ -49,7 +49,6 @@ if (args.includes('-encoders')) {
 
 if (args.includes('-filters')) {
   const names = [
-    'drawtext',
     'minterpolate',
     'framerate',
     'xfade',
@@ -68,7 +67,7 @@ if (args.includes('-filters')) {
     'fps'
   ]
   const list = names
-    .filter((n) => !(mode === 'no-drawtext' && n === 'drawtext'))
+    .filter((n) => !(mode === 'no-overlay' && n === 'overlay'))
     .map((n) => ` TS ${n.padEnd(17)} V->V       ${n}`)
   out(`Filters:\n  T.. = Timeline support\n ------\n${list.join('\n')}\n`)
   process.exit(0)
@@ -111,6 +110,25 @@ for (let i = 0; i < args.length; i++) {
   inputs.push(p)
 }
 if (!inputs.length) fail(1, 'fake ffmpeg: no input')
+// Reading a video's facts (`-c copy -f null -`, nothing written): what the
+// pinned ffmpeg prints about its input. Its tiny files have no real facts, so
+// FAKE_FFMPEG_VIDEO=WxH@fps/ms gives them (e.g. 512x288@30/3600); without
+// it, no video stream is reported (the app keeps its plan's numbers).
+if (args.at(-1) === '-' && args.at(-2) === 'null' && args.at(-3) === '-f') {
+  if (!args.includes('copy')) fail(3, 'fake ffmpeg: a video is read without decoding (-c copy)')
+  const v = /^(\d+)x(\d+)@(\d+)\/(\d+)$/.exec(process.env.FAKE_FFMPEG_VIDEO ?? '')
+  err(`Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '${inputs[0]}':\n`)
+  if (v) {
+    const [, vw, vh, fps, ms] = v.map(Number)
+    const sec = String(Math.floor(ms / 1000)).padStart(2, '0')
+    const cs = String(Math.round((ms % 1000) / 10)).padStart(2, '0')
+    err(
+      `  Duration: 00:00:${sec}.${cs}, start: 0.000000, bitrate: 100 kb/s\n  Stream #0:0[0x1](und): Video: h264 (Constrained Baseline) (avc1 / 0x31637661), yuv420p(progressive), ${vw}x${vh}, 100 kb/s, SAR 1:1 DAR 1:1, ${fps} fps, ${fps} tbr, 15360 tbn (default)\n`
+    )
+    out(`frame=${Math.round((ms * fps) / 1000)}\nout_time_us=${ms * 1000}\nprogress=end\n`)
+  }
+  process.exit(0)
+}
 if (!args.includes('-n')) fail(3, 'fake ffmpeg: -n (never overwrite) missing')
 const output = args[args.length - 1]
 if (!isAbsolute(output)) fail(3, 'fake ffmpeg: output must be a full path')
@@ -121,14 +139,9 @@ const count = pattern ? Number(args[args.indexOf('-frames:v') + 1]) : 1
 const codec = args.includes('-c:v') ? args[args.indexOf('-c:v') + 1] : ''
 // FAKE_FFMPEG_PAD=n: about n bytes more, less with fewer GIF colours or a lower quality (fit-under tests).
 const graph = args.includes('-filter_complex') ? args[args.indexOf('-filter_complex') + 1] : ''
-// A caption's text and font are files in the working folder, never in the graph.
-for (const m of graph.matchAll(/(?:textfile|fontfile)=([^:,;[\]]+)/g)) {
-  if (/[\\/]/.test(m[1])) fail(3, `fake ffmpeg: ${m[1]} must be a name in the working folder`)
-  if (!existsSync(m[1])) fail(1, `${m[1]}: No such file or directory`)
-}
-if (/drawtext=(?![^,;]*expansion=none)/.test(graph))
-  fail(3, 'fake ffmpeg: drawtext without expansion=none')
-if (/drawtext=[^,;]*:text=/.test(graph)) fail(3, 'fake ffmpeg: text inside the graph')
+// A caption is a picture the app drew (an input), never text for ffmpeg to draw.
+if (/drawtext|textfile|fontfile/.test(graph))
+  fail(3, 'fake ffmpeg: captions are drawn by the app, never by drawtext')
 const colors = Number(/max_colors=(\d+)/.exec(graph)?.[1] ?? 256)
 const q = args.includes('-q:v') ? Number(args[args.indexOf('-q:v') + 1]) : 100
 const width = Number(/scale=(\d+):/.exec(graph)?.[1] ?? 1024)

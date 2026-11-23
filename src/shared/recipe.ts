@@ -141,14 +141,17 @@ export const POSITIONS = [
 ] as const
 export type Position = (typeof POSITIONS)[number]
 
-/** Caption fonts: Windows' own (copied into the job's folder for ffmpeg). */
+/**
+ * Caption fonts: Windows' own, by name (the app draws captions in its
+ * drawing window; Windows' emoji font fills in emoji).
+ */
 export const FONTS = {
-  segoe: { label: 'Segoe UI', file: 'segoeui.ttf' },
-  'segoe-bold': { label: 'Segoe UI Bold', file: 'segoeuib.ttf' },
-  arial: { label: 'Arial', file: 'arial.ttf' },
-  georgia: { label: 'Georgia', file: 'georgia.ttf' },
-  consolas: { label: 'Consolas', file: 'consola.ttf' },
-  impact: { label: 'Impact', file: 'impact.ttf' }
+  segoe: { label: 'Segoe UI', family: 'Segoe UI', weight: 400 },
+  'segoe-bold': { label: 'Segoe UI Bold', family: 'Segoe UI', weight: 700 },
+  arial: { label: 'Arial', family: 'Arial', weight: 400 },
+  georgia: { label: 'Georgia', family: 'Georgia', weight: 400 },
+  consolas: { label: 'Consolas', family: 'Consolas', weight: 400 },
+  impact: { label: 'Impact', family: 'Impact', weight: 400 }
 } as const
 export type FontId = keyof typeof FONTS
 

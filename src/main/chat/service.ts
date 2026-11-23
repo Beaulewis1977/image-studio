@@ -85,7 +85,14 @@ import {
   type ResultRef
 } from '../providers/types'
 import type { Database } from '../services/db'
-import { buildContext, contextImage, contextSize, imageHandles, type ImageLoader } from './context'
+import {
+  buildContext,
+  contextImage,
+  contextSize,
+  imageFacts,
+  imageHandles,
+  type ImageLoader
+} from './context'
 import type { ImageStore } from './image-store'
 import {
   RESOLVE_AFTER_MS,
@@ -207,7 +214,11 @@ export class ChatService {
     this.now = d.now ?? Date.now
     this.loader = {
       bytesOf: (id) => d.images.bytesOf(id),
-      mimeOf: (id) => d.db.assets.get(id)?.mime
+      mimeOf: (id) => d.db.assets.get(id)?.mime,
+      factsOf: (id) => {
+        const a = d.db.assets.get(id)
+        return a ? imageFacts(a) : undefined
+      }
     }
     this.paid = new PaidWork(d, {
       patch: (sid, rt, id, fn, sync) => this.patch(sid, rt, id, fn, sync),

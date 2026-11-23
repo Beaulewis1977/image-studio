@@ -20,8 +20,11 @@ export interface FakeToolOptions {
   hold?: boolean
   /** What it returns to the chat model (default "Noted: …"). */
   output?: string
-  /** Fail when it runs: 'maybe' (it may have been charged) or 'no' (the provider said: not charged). */
-  fail?: 'maybe' | 'no'
+  /**
+   * Fail when it runs: 'maybe' (it may have been charged), 'no' (the provider
+   * said: not charged), or 'stopped' (its own Stop, like a conversion's card).
+   */
+  fail?: 'maybe' | 'no' | 'stopped'
   /** Report an id for its work (as a plug-in may), before it holds or finishes. */
   reportJob?: boolean
 }
@@ -78,6 +81,8 @@ export function fakeTool(o: FakeToolOptions = {}): FakeTool {
       if (o.fail === 'no')
         throw new ProviderError(appError('bad_request', 'Refused', 'Not accepted.'), 'no')
       if (o.fail === 'maybe') throw new Error('The connection dropped.')
+      if (o.fail === 'stopped')
+        throw new ProviderError(appError('cancelled', 'Stopped', 'the note was stopped.'), 'no')
       return { usage: [], finish: async () => ({ output: o.output ?? `Noted: ${text}` }) }
     }
   }

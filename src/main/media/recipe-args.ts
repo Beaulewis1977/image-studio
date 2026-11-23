@@ -8,6 +8,7 @@
 // ffmpeg runs there), never part of the graph.
 
 import {
+  FONTS,
   kindOf,
   OUTPUTS,
   setFps,
@@ -17,6 +18,7 @@ import {
   type StepOp
 } from '@shared/recipe'
 import { mp4Bitrate, planOf, sheetCell, STEP_ORDER, type Plan } from '@shared/recipe-plan'
+import type { CaptionJob } from './svg-tiles'
 
 /** What the app knows about each input (from its asset record and its bytes). */
 export interface InputFile {
@@ -40,16 +42,19 @@ export interface BuildContext {
   av1Encoder?: 'libsvtav1' | 'libaom-av1'
   /** The watermark step's image (a still of the app's own). */
   watermark?: InputFile
+  /** The caption step's picture: a PNG the app drew in the job's folder (captionJob). */
+  caption?: InputFile
   /** A preview: the output stops here (ms), so ffmpeg reads no more than it needs. */
   limitMs?: number
 }
 
 /**
- * A caption's text and font: files the app writes in the job's own folder
- * (ffmpeg runs there), named here; never the text itself in the graph.
+ * A caption: a transparent PNG the app draws (wrapped and fitted to the
+ * frame, emoji included) and writes in the job's own folder; ffmpeg only lays
+ * it over the frames. The text never reaches ffmpeg (real-data check of
+ * PR #20: drawtext ran long captions off the edges and drew emoji as boxes).
  */
-export const CAPTION_FILE = 'caption.txt'
-export const FONT_FILE = 'font.ttf'
+export const CAPTION_IMAGE = 'caption.png'
 
 export interface Built {
   args: string[]
@@ -193,11 +198,30 @@ interface StepCtx {
   plan: Plan
   /** The watermark's input index. */
   wm?: number
+  /** The caption picture's input index. */
+  cap?: number
 }
 
 /** A margin from the edges: 4 % of the shorter side. */
 const margin = (p: Plan): number =>
   Math.max(2, Math.round(0.04 * Math.min(p.frame.width, p.frame.height)))
+
+/** What the app draws for a caption step: fitted to the frame it goes on, inside its margin. */
+export function captionJob(s: Extract<RecipeStep, { op: 'caption' }>, plan: Plan): CaptionJob {
+  const font = FONTS[s.font] ?? FONTS.segoe
+  return {
+    text: s.text,
+    family: font.family,
+    weight: font.weight,
+    color: s.color,
+    align: s.position.endsWith('left') ? 'left' : s.position.endsWith('right') ? 'right' : 'center',
+    box: s.box,
+    sizePx: Math.max(8, Math.round((plan.frame.height * s.sizePct) / 100)),
+    frameWidth: plan.frame.width,
+    frameHeight: plan.frame.height,
+    margin: margin(plan)
+  }
+}
 
 /** x and y for a position (W/H: the picture; w/h: what's placed; m: margin). */
 function place(
@@ -232,9 +256,18 @@ const STEP_FILTERS: Partial<{
     c.g.cur = out
   },
   fps: (s, c) => c.g.add(`fps=${s.fps}`),
+  // The last frame is held for its own length first (clones, 1 s: minterpolate
+  // needs frames after the last one to finish it), then the in-between frames,
+  // one fixed rate (framerate's last frame keeps its source's length), and the
+  // stream cut at the planned end. Without the padding a 3-frame, 600 ms GIF
+  // came out 5 frames / 250 ms (motion) or 750 ms (blend) with the pinned
+  // ffmpeg (real-data check of PR #20); steps after this one keep the length.
   interpolate: (s, c) =>
     c.g.add(
-      s.mode === 'motion' ? `minterpolate=fps=${s.fps}:mi_mode=mci` : `framerate=fps=${s.fps}`
+      'tpad=stop_mode=clone:stop_duration=1',
+      s.mode === 'motion' ? `minterpolate=fps=${s.fps}:mi_mode=mci` : `framerate=fps=${s.fps}`,
+      `fps=${s.fps}`,
+      `trim=end=${sec(c.plan.frame.durationMs)}`
     ),
   // The largest centred part of that shape (ffmpeg works the size out).
   crop: (s, c) => {
@@ -271,34 +304,17 @@ const STEP_FILTERS: Partial<{
     if (s.sharpen > 0) c.g.add(`unsharp=5:5:${n3(s.sharpen)}`)
     if (s.blur > 0) c.g.add(`gblur=sigma=${n3(s.blur)}`)
   },
-  // The text and font are files in the job's folder; expansion=none: nothing
-  // in the text (%{...}) is run.
+  // The app's own picture of the caption (already its final size), placed
+  // inside the margin; it stays over every frame.
   caption: (s, c) => {
-    const px = Math.max(8, Math.round((c.plan.frame.height * s.sizePct) / 100))
-    const pad = Math.round(px * 0.35)
-    const { x, y } = place(s.position, margin(c.plan) + (s.box ? pad : 0), {
-      W: 'w',
-      H: 'h',
-      w: 'text_w',
-      h: 'text_h'
-    })
-    c.g.add(
-      [
-        `drawtext=fontfile=${FONT_FILE}`,
-        `textfile=${CAPTION_FILE}`,
-        'expansion=none',
-        `fontsize=${px}`,
-        `fontcolor=0x${s.color.slice(1)}`,
-        `line_spacing=${Math.round(px * 0.2)}`,
-        // Lines line up with the side they're placed on.
-        `text_align=${s.position.endsWith('left') ? 'L' : s.position.endsWith('right') ? 'R' : 'C'}`,
-        ...(s.box
-          ? ['box=1', 'boxcolor=black@0.55', `boxborderw=${pad}`]
-          : [`borderw=${Math.max(1, Math.round(px / 16))}`, 'bordercolor=black@0.6']),
-        `x=${x}`,
-        `y=${y}`
-      ].join(':')
-    )
+    if (c.cap === undefined) throw new Error('The caption’s picture is missing.')
+    const from = c.g.flush()
+    const pic = c.g.label()
+    const out = c.g.label()
+    c.g.parts.push(`[${c.cap}:v]format=rgba${pic}`)
+    const { x, y } = place(s.position, margin(c.plan), { W: 'W', H: 'H', w: 'w', h: 'h' })
+    c.g.parts.push(`${from}${pic}overlay=x=${x}:y=${y}:format=auto${out}`)
+    c.g.cur = out
   },
   watermark: (s, c) => {
     if (c.wm === undefined) throw new Error('The watermark’s image is missing.')
@@ -476,8 +492,14 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
   let outRate: string | null = null
   let g: Graph
   const parts: string[] = []
-  // The watermark is read last (after the recipe's own inputs).
-  const wm = ctx.watermark ? ctx.inputs.length : undefined
+  // The caption's picture, then the watermark, are read last (after the recipe's own inputs).
+  const hasCaption = r.steps.some((s) => s.op === 'caption')
+  if (hasCaption !== !!ctx.caption)
+    throw new Error(
+      hasCaption ? 'The caption’s picture is missing.' : 'A caption picture without a caption step.'
+    )
+  const cap = ctx.caption ? ctx.inputs.length : undefined
+  const wm = ctx.watermark ? ctx.inputs.length + (ctx.caption ? 1 : 0) : undefined
   if (kind === 'convert' || kind === 'svg') {
     const f = ctx.inputs[0]
     // An SVG's frames: the app's own numbered PNGs, at the rate they were drawn.
@@ -486,7 +508,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     else args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
     g = new Graph('[0:v]')
     // The steps; a video gets a fixed rate before it's repeated.
-    addSteps(r.steps, { g, video, plan, wm })
+    addSteps(r.steps, { g, video, plan, wm, cap })
     if (video && !fpsStep && kind === 'convert') g.add('fps=30')
   } else if (kind === 'frames' && r.crossfadeMs) {
     // A slideshow: each still held for its length, cross-faded into the next
@@ -511,7 +533,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     g = new Graph(`[x${ctx.inputs.length - 1}]`)
     g.parts.push(...parts)
     if (!video) outRate = fps
-    addSteps(r.steps, { g, video, plan, wm }, ['scale', 'fps', 'interpolate'])
+    addSteps(r.steps, { g, video, plan, wm, cap }, ['scale', 'fps', 'interpolate'])
   } else if (kind === 'join' || kind === 'stack') {
     // Each input to the first's size (join and grid: letterboxed; side by
     // side: the first's height or width), at one rate when they move; then
@@ -548,7 +570,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     g = new Graph('[c]')
     g.parts.push(...parts)
     if (moving && !video) outRate = fps
-    addSteps(r.steps, { g, video, plan, wm }, ['fps'])
+    addSteps(r.steps, { g, video, plan, wm, cap }, ['fps'])
   } else if (kind === 'frames') {
     // Frames from stills: one frame from each (all at the first one's size,
     // letterboxed), joined in order, then timed exactly: frame N at
@@ -587,7 +609,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     )
     if (!video) outRate = fps
     // The other steps (size and rate are set above).
-    addSteps(r.steps, { g, video, plan, wm }, ['scale', 'fps', 'interpolate'])
+    addSteps(r.steps, { g, video, plan, wm, cap }, ['scale', 'fps', 'interpolate'])
   } else throw new Error('That kind of conversion isn’t built yet.')
   // A still from something that moves: which frame(s).
   const pick = spec.still && plan.frame.durationMs > 0 ? r.output.pick : undefined
@@ -618,6 +640,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
       ? `${body},split[a][b];[a]palettegen=stats_mode=diff${o.colors ? `:max_colors=${o.colors}` : ''}[p];[b][p]paletteuse=dither=${dither}${dither === 'bayer' ? ':bayer_scale=3' : ''}[out]`
       : `${body}[out]`
   const graph = [...g.parts, `${g.cur}${tail}`].join(';')
+  if (ctx.caption) args.push(...INPUT, '-f', ctx.caption.demuxer, '-i', ctx.caption.path)
   if (ctx.watermark) {
     if (!r.steps.some((s) => s.op === 'watermark'))
       throw new Error('A watermark image without a watermark step.')

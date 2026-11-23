@@ -20,16 +20,20 @@ import {
   stitch,
   svgFrameName,
   tilesFor,
+  type CaptionJob,
+  type CaptionRenderer,
   type SvgFrameRenderer
 } from './svg-tiles'
 
 const STEP_TIMEOUT_MS = 20_000
 
-export class SvgRenderWindow implements SvgFrameRenderer {
+export class SvgRenderWindow implements SvgFrameRenderer, CaptionRenderer {
   private queue: Promise<unknown> = Promise.resolve()
   private win: BrowserWindow | undefined
   private ready: Promise<void> | undefined
   private sessionReady = false
+  /** Closed for good (the main window closed, or the app is quitting): never opened again. */
+  private closed = false
 
   constructor(private readonly preloadDir: string) {}
 
@@ -71,6 +75,8 @@ export class SvgRenderWindow implements SvgFrameRenderer {
   }
 
   private async open(): Promise<BrowserWindow> {
+    // A render still finishing as the app closes never brings the window back.
+    if (this.closed) throw new Error('The app is closing.')
     if (this.win && !this.win.isDestroyed() && this.ready) {
       await this.ready
       return this.win
@@ -194,14 +200,58 @@ export class SvgRenderWindow implements SvgFrameRenderer {
     }
   }
 
+  /**
+   * A caption as a transparent PNG, drawn by the window (canvas, Windows'
+   * fonts, emoji from Windows' emoji font), wrapped and made smaller to fit
+   * the frame (caption-layout.ts). One render at a time, like frames.
+   */
+  caption(job: CaptionJob, signal: AbortSignal): Promise<Uint8Array> {
+    const run = this.queue.then(() => this.drawCaption(job, signal))
+    this.queue = run.catch(() => undefined)
+    return run
+  }
+
+  private async drawCaption(job: CaptionJob, signal: AbortSignal): Promise<Uint8Array> {
+    if (signal.aborted) throw new Error('Stopped.')
+    const win = await this.open()
+    const stop = (): void => this.drop()
+    signal.addEventListener('abort', stop)
+    let ok = false
+    try {
+      const drawn = this.next(win, 'svg:captioned')
+      win.webContents.send('svg:caption', { id: 1, ...job })
+      const r = await drawn
+      if (typeof r.error === 'string') throw new Error(r.error)
+      const url = typeof r.png === 'string' ? r.png : ''
+      const prefix = 'data:image/png;base64,'
+      if (!url.startsWith(prefix)) throw new Error('The caption couldn’t be drawn.')
+      const png = new Uint8Array(Buffer.from(url.slice(prefix.length), 'base64'))
+      // A PNG of at most the frame's size, nothing else.
+      const size = nativeImage.createFromBuffer(Buffer.from(png)).getSize()
+      if (!size.width || size.width > job.frameWidth || size.height > job.frameHeight)
+        throw new Error('The caption couldn’t be drawn at that size.')
+      ok = true
+      return png
+    } catch (err) {
+      throw signal.aborted ? new Error('Stopped.') : err
+    } finally {
+      signal.removeEventListener('abort', stop)
+      if (!ok) this.drop()
+    }
+  }
+
   jpeg(png: Uint8Array, quality: number): Uint8Array {
     return new Uint8Array(
       nativeImage.createFromBuffer(Buffer.from(png)).toJPEG(Math.max(1, Math.min(100, quality)))
     )
   }
 
-  /** Quitting: the window closes (a render under way fails, and nothing is kept). */
+  /**
+   * The main window closed, or the app is quitting: the window closes for
+   * good (a render under way fails, and nothing is kept).
+   */
   close(): void {
+    this.closed = true
     if (this.win && !this.win.isDestroyed()) log.info('Closed the SVG window')
     this.drop()
   }

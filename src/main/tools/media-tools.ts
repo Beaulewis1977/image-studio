@@ -12,9 +12,19 @@
 //   as a new image, lineage "animate".
 
 import { ANIMATE_MAX_SVG_BYTES } from '@shared/chat'
-import { OUTPUTS, type OutputFormat, type RecipeStep } from '@shared/recipe'
+import {
+  checkRecipe,
+  OUTPUTS,
+  RecipeError,
+  type OutputFormat,
+  type Recipe,
+  type RecipeStep
+} from '@shared/recipe'
+import { describeRecipe } from '@shared/recipe-plan'
 import type { Cost } from '@shared/providers/types'
 import { canEncode } from '@shared/ffmpeg'
+import { appError } from '@shared/errors'
+import { ProviderError } from '../providers/types'
 import { imageHandles } from '../chat/context'
 import type { ConvertService } from '../media/convert'
 import type { FfmpegTool } from '../media/ffmpeg-tool'
@@ -123,7 +133,8 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
     card: { label: 'Convert on this PC', icon: 'wrench' },
     offered: () => d.ffmpeg().status().state === 'ready',
     description: () =>
-      'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, a caption, stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2).',
+      'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, a caption, stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2); each image’s line says whether it’s animated or still, its format, frames, length and size. ' +
+      'Apply only what the user asked for: set every other setting to null (no rotation, crop, flip, width, speed, caption or anything else they didn’t ask for). The user sees every step on the card. Call it once per result.',
     parameters: () =>
       strict({
         image_ids: {
@@ -181,18 +192,23 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
         ids.push(id)
       }
       if (!ids.length) return failed('Say which images (their handles, like img_1).')
-      const recipe = recipeFromArgs(a, ids)
-      const format = (recipe.output as { format?: unknown }).format
-      const fmt =
-        typeof format === 'string' && format in OUTPUTS
-          ? OUTPUTS[format as OutputFormat]
-          : undefined
-      if (fmt && !canEncode(status.encoders, fmt.needs))
+      // Checked here too (the service checks it again), so the card can list
+      // every step it will do and a recipe that can't be made says why at once.
+      let recipe: Recipe
+      try {
+        recipe = checkRecipe(recipeFromArgs(a, ids))
+      } catch (err) {
+        if (err instanceof RecipeError) return failed(err.message)
+        throw err
+      }
+      const fmt = OUTPUTS[recipe.output.format]
+      if (!canEncode(status.encoders, fmt.needs))
         return refused(`This ffmpeg can’t make ${fmt.label}.`)
       return {
         ok: true,
-        args: recipe,
-        card: { inputs: ids, summary: `${fmt?.label ?? 'Convert'} · free, on this PC` }
+        args: recipe as unknown as Record<string, unknown>,
+        // Everything it will do, nothing left out ("MP4 (H.264) · rotate 90° · crop 9:16").
+        card: { inputs: ids, summary: `${describeRecipe(recipe)} · free, on this PC` }
       }
     },
     estimate: () => ({ estimate: FREE }),
@@ -212,7 +228,13 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
         })
       })
       ctx.signal.removeEventListener('abort', stop)
-      if (done.state !== 'done') throw new Error(done.error ?? 'Stopped.')
+      // Stopped (its card's Stop, or the reply's): the card says "Stopped", not "Failed".
+      if (done.state === 'cancelled')
+        throw new ProviderError(
+          appError('cancelled', 'Stopped', 'the conversion was stopped, and nothing was kept.'),
+          'no'
+        )
+      if (done.state !== 'done') throw new Error(done.error ?? 'The conversion failed.')
       const n = done.assetIds?.length ?? 1
       return {
         usage: [],

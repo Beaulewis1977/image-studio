@@ -3,9 +3,11 @@
 // sanitized SVG (svg-safe.ts), shows it inline at the size asked for, under
 // a Content-Security-Policy with no scripts, and moves its animations
 // (SMIL and CSS) to each time asked for, so the main process can capture that
-// frame. It exposes nothing to any page.
+// frame. It also draws captions as transparent PNGs (canvas, Windows' fonts
+// and emoji). It exposes nothing to any page.
 
 import { ipcRenderer } from 'electron'
+import { layoutCaption } from '@shared/caption-layout'
 
 let el: SVGSVGElement | null = null
 
@@ -67,6 +69,72 @@ ipcRenderer.on('svg:seek', (_e, s: Seek) => {
   requestAnimationFrame(() =>
     requestAnimationFrame(() => ipcRenderer.send('svg:seeked', { id: s.id }))
   )
+})
+
+/** A caption to draw: the text, how it looks, and the frame it must fit in. */
+interface Caption {
+  id: number
+  text: string
+  family: string
+  weight: number
+  color: string
+  align: 'left' | 'center' | 'right'
+  box: boolean
+  sizePx: number
+  frameWidth: number
+  frameHeight: number
+  margin: number
+}
+
+// A caption as a transparent PNG (Phase 7b): wrapped and made smaller to fit
+// (caption-layout.ts), drawn on a canvas with Windows' fonts; emoji come from
+// Windows' emoji font. Nothing is added to the page; the text is only drawn.
+ipcRenderer.on('svg:caption', (_e, job: Caption) => {
+  try {
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('The caption couldn’t be drawn.')
+    const family = JSON.stringify(String(job.family).replace(/[^\w ]/g, ''))
+    const font = (px: number): string =>
+      `${job.weight === 700 ? 700 : 400} ${px}px ${family}, "Segoe UI Emoji", "Segoe UI Symbol", sans-serif`
+    const measure = (s: string, px: number): number => {
+      ctx.font = font(px)
+      return ctx.measureText(s).width
+    }
+    const L = layoutCaption(job.text, measure, job)
+    canvas.width = Math.max(1, Math.ceil(L.width))
+    canvas.height = Math.max(1, Math.ceil(L.height))
+    if (job.box) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+    }
+    ctx.font = font(L.px)
+    ctx.textBaseline = 'middle'
+    ctx.textAlign = job.align
+    const x =
+      job.align === 'left' ? L.pad : job.align === 'right' ? canvas.width - L.pad : canvas.width / 2
+    const color = /^#[0-9a-f]{6}$/i.test(job.color) ? job.color : '#ffffff'
+    L.lines.forEach((line, i) => {
+      const y = L.pad + L.lineHeight * (i + 0.5)
+      if (!job.box) {
+        // An outline, so the text reads on any picture.
+        ctx.lineJoin = 'round'
+        ctx.lineWidth = L.pad * 2
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)'
+        ctx.strokeText(line, x, y)
+      }
+      ctx.fillStyle = color
+      ctx.fillText(line, x, y)
+    })
+    ipcRenderer.send('svg:captioned', {
+      id: job.id,
+      png: canvas.toDataURL('image/png'),
+      px: L.px,
+      lines: L.lines.length
+    })
+  } catch (err) {
+    ipcRenderer.send('svg:captioned', { id: job.id, error: String((err as Error)?.message ?? err) })
+  }
 })
 
 ipcRenderer.send('svg:ready')

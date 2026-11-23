@@ -1,0 +1,112 @@
+// Videos keep their size, length, frame rate and frames, read with the app's
+// own ffmpeg (real-data check of PR #20: videos had no size, so plans took
+// them as 1024 × 1024 and a contact sheet of a 512 px clip came out 4096 px).
+
+import { afterEach, describe, expect, it } from 'vitest'
+import { checkRecipe } from '../src/shared/recipe'
+import { planInputOf, planOf } from '../src/shared/recipe-plan'
+import { parseVideoInfo, videoInfoArgs } from '../src/main/media/video-info'
+import { convertHarness, type ConvertHarness } from './convert-harness'
+
+let c: ConvertHarness | undefined
+afterEach(async () => {
+  await c?.h.close()
+  c = undefined
+})
+
+// What the pinned n9.0.2 LGPL build printed for two of the app's own videos (2026-11-23).
+const MP4_ERR = `Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'C:\\lib\\slideshow.mp4':
+  Duration: 00:00:03.30, start: 0.000000, bitrate: 3616 kb/s
+  Stream #0:0[0x1](und): Video: h264 (Constrained Baseline) (avc1 / 0x31637661), yuv420p(progressive), 1024x1024, 3613 kb/s, SAR 1:1 DAR 1:1, 30 fps, 30 tbr, 15360 tbn (default)
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+  Stream #0:0(und): Video: h264 (Constrained Baseline) (avc1 / 0x31637661), yuv420p(progressive), 1024x1024 [SAR 1:1 DAR 1:1], q=2-31, 3613 kb/s, 30 fps, 30 tbr, 15360 tbn (default)
+`
+const WEBM_ERR = `Input #0, matroska,webm, from 'C:\\lib\\kite.webm':
+  Duration: 00:00:02.95, start: 0.000000, bitrate: 897 kb/s
+  Stream #0:0: Video: av1 (libdav1d) (Main), yuv420p(tv, progressive), 2048x2048 [SAR 1:1 DAR 1:1], 60 fps, 60 tbr, 1k tbn
+`
+const progress = (frames: number, us: number) =>
+  `frame=${frames - 10}\nout_time_us=${us - 100000}\nprogress=continue\nframe=${frames}\nout_time_us=${us}\nprogress=end\n`
+
+const MP4 = new Uint8Array(
+  Buffer.from('00000018667479706973366d0000020069736f6d6d7034310000000866726565', 'hex')
+)
+
+describe('a video’s facts from ffmpeg’s own output', () => {
+  it('reads size, length, rate and frames (the codec tag 0x31637661 is not a size)', () => {
+    expect(parseVideoInfo(progress(99, 3_300_000), MP4_ERR)).toEqual({
+      width: 1024,
+      height: 1024,
+      durationMs: 3300,
+      fps: 30,
+      frames: 99
+    })
+    expect(parseVideoInfo(progress(177, 2_949_000), WEBM_ERR)).toEqual({
+      width: 2048,
+      height: 2048,
+      durationMs: 2950,
+      fps: 60,
+      frames: 177
+    })
+    expect(parseVideoInfo('', 'Input #0, mov, from x:\n')).toBeNull()
+  })
+
+  it('reads without decoding or writing anything, from the forced demuxer', () => {
+    const a = videoInfoArgs('C:\\lib\\a.mp4', 'mov')
+    expect(a.slice(-9)).toEqual([
+      '-i',
+      'C:\\lib\\a.mp4',
+      '-map',
+      '0:v:0',
+      '-c',
+      'copy',
+      '-f',
+      'null',
+      '-'
+    ])
+    expect(a).toContain('-nostdin')
+    expect(a.slice(a.indexOf('-protocol_whitelist'), a.indexOf('-protocol_whitelist') + 4)).toEqual(
+      ['-protocol_whitelist', 'file,pipe', '-f', 'mov']
+    )
+  })
+})
+
+describe('videos the app makes or converts keep their facts', () => {
+  it('a new MP4 is saved with its size, length, rate and frames', async () => {
+    c = await convertHarness('video-info-new', { FAKE_FFMPEG_VIDEO: '512x288@30/3600' })
+    const job = await c.convert.convert({
+      inputs: [c.gif.id],
+      steps: [],
+      output: { format: 'mp4', plays: 2 }
+    })
+    expect(job.state).toBe('done')
+    expect(c.h.db.assets.get(job.assetId!)).toMatchObject({
+      media: 'video',
+      width: 512,
+      height: 288,
+      durationMs: 3600,
+      fps: 30,
+      frames: 108
+    })
+  })
+
+  it('an older video with no size is read before it’s converted, and its record is filled in', async () => {
+    c = await convertHarness('video-info-old', { FAKE_FFMPEG_VIDEO: '512x512@30/3000' })
+    const old = await c.save(MP4, 'video/mp4', 'an older clip')
+    expect(old.width).toBeUndefined()
+    // Before: taken as 1024 × 1024, so a 4 × 3 sheet's cells were 1024 px (2× the clip).
+    const sheet = checkRecipe({
+      inputs: [old.id],
+      steps: [],
+      output: { format: 'png', plays: 1, pick: { mode: 'sheet', cols: 4, rows: 3 } }
+    })
+    expect(planOf(sheet, [planInputOf(old)]).width).toBe(4096)
+    const job = await c.convert.convert(sheet)
+    expect(job.state).toBe('done')
+    const now = c.h.db.assets.get(old.id)!
+    expect(now).toMatchObject({ width: 512, height: 512, durationMs: 3000, fps: 30, frames: 90 })
+    // Now: never bigger than the clip (4 cells of 512).
+    expect(planOf(sheet, [planInputOf(now)])).toMatchObject({ width: 2048, height: 1536 })
+  })
+})

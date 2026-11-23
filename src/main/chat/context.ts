@@ -11,6 +11,45 @@ import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 export interface ImageLoader {
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
   mimeOf(assetId: string): string | undefined
+  /** What the chat model is told about it (imageFacts), when its record is known. */
+  factsOf?(assetId: string): string | undefined
+}
+
+const FORMAT_LABEL: Record<string, string> = {
+  gif: 'GIF',
+  png: 'PNG',
+  jpg: 'JPEG',
+  jpeg: 'JPEG',
+  webp: 'WebP',
+  avif: 'AVIF',
+  svg: 'SVG',
+  mp4: 'MP4',
+  webm: 'WebM'
+}
+
+/**
+ * An image's facts for the chat model, from its record: animated or still
+ * (or a video), its format, frames, length, frame rate and size ("animated
+ * GIF, 3 frames, 0.6 s, 1024×640"). The model sees only one picture of an
+ * animation, so without this it took a 3-frame GIF for a still (real-data
+ * check of PR #20).
+ */
+export function imageFacts(
+  a: Pick<Asset, 'format' | 'width' | 'height'> &
+    Partial<Pick<Asset, 'media' | 'animated' | 'frames' | 'durationMs' | 'fps' | 'lineage'>>
+): string {
+  const fmt = FORMAT_LABEL[a.format.toLowerCase()] ?? a.format.toUpperCase()
+  const svgMoves = a.format.toLowerCase() === 'svg' && a.lineage?.kind === 'animate'
+  const parts: string[] = []
+  if (a.media === 'video') parts.push(`${fmt} video`)
+  else if (a.animated || svgMoves) parts.push(`animated ${fmt}`)
+  else parts.push(`still ${fmt}`)
+  if (a.media !== 'video' && a.animated && a.frames) parts.push(`${a.frames} frames`)
+  if ((a.media === 'video' || a.animated || svgMoves) && a.durationMs)
+    parts.push(`${Math.round(a.durationMs / 100) / 10} s`)
+  if (a.media === 'video' && a.fps) parts.push(`${Math.round(a.fps * 100) / 100} fps`)
+  if (a.width && a.height) parts.push(`${a.width}×${a.height}`)
+  return parts.join(', ')
 }
 
 /** Messages that are in the conversation (queued and waiting ones aren't yet). */
@@ -55,10 +94,12 @@ export function contextImage(
   prompt?: string,
   nativeId?: { provider: string; id: string }
 ): ContextImage {
+  const facts = loader.factsOf?.(assetId)
   return {
     assetId,
     handle,
     mime: loader.mimeOf(assetId) ?? 'image/png',
+    ...(facts ? { facts } : {}),
     load: async () => {
       const b = await loader.bytesOf(assetId)
       if (!b) throw new Error(`Image ${handle} isn’t available any more.`)
@@ -92,10 +133,12 @@ export function buildContext(
       // without location, a PNG copy…), never the original when there's a copy.
       const images: ContextImage[] = (m.attachments ?? []).map((a) => {
         const sendId = a.sendAssetId ?? a.assetId
+        const facts = loader.factsOf?.(a.assetId)
         return {
           assetId: a.assetId,
           handle: handles.get(a.assetId) ?? 'img',
           sendId,
+          ...(facts ? { facts } : {}),
           // From the asset records and their copy history, not only the saved marker.
           ...(sentWithoutLocation(a, get) ? { locationFree: true } : {}),
           // A copy meant to have no location that's been found to have some.

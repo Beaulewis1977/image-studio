@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { checkRecipe } from '../src/shared/recipe'
-import { buildArgs, type InputFile } from '../src/main/media/recipe-args'
+import { buildArgs, captionJob, type InputFile } from '../src/main/media/recipe-args'
 
 const clip: InputFile = {
   path: 'C:\\lib\\kite.gif',
@@ -13,6 +13,7 @@ const clip: InputFile = {
   durationMs: 2000
 }
 const OUT = 'C:\\data\\convert-tmp\\job\\out'
+const CAP = 'C:\\data\\convert-tmp\\job\\try-1\\caption.png'
 
 const graphOf = (args: string[]): string => args[args.indexOf('-filter_complex') + 1]
 
@@ -58,7 +59,7 @@ describe('size, shape, timing and look (golden)', () => {
         '[s1]split[s2][s3]',
         '[s3]reverse[s4]',
         '[s2][s4]concat=n=2:v=1:a=0[s5]',
-        "[s5]minterpolate=fps=24:mi_mode=mci,crop=w='min(iw,ih*4/5)':h='min(ih,iw*5/4)',hflip,vflip,hflip," +
+        "[s5]tpad=stop_mode=clone:stop_duration=1,minterpolate=fps=24:mi_mode=mci,fps=24,trim=end=2.400,crop=w='min(iw,ih*4/5)':h='min(ih,iw*5/4)',hflip,vflip,hflip," +
           'scale=480:-2:flags=lanczos,format=rgba,' +
           "pad=w='max(iw,ceil(ih*1/1))':h='max(ih,ceil(iw*1/1))':x='(ow-iw)/2':y='(oh-ih)/2':color=0x112233," +
           "lutrgb=r='clip((val-128)*1.2+128+26,0,255)':g='clip((val-128)*1.2+128+26,0,255)':b='clip((val-128)*1.2+128+26,0,255)'," +
@@ -83,7 +84,10 @@ describe('size, shape, timing and look (golden)', () => {
     expect(g([{ op: 'rotate', deg: 90 }])).toBe('[0:v]transpose=clock[out]')
     expect(g([{ op: 'rotate', deg: 270 }])).toBe('[0:v]transpose=cclock[out]')
     expect(g([{ op: 'flip', v: true }])).toBe('[0:v]vflip[out]')
-    expect(g([{ op: 'interpolate', fps: 30 }])).toBe('[0:v]framerate=fps=30[out]')
+    // Held, smoothed, one rate, cut at the planned end (2 s).
+    expect(g([{ op: 'interpolate', fps: 30 }])).toBe(
+      '[0:v]tpad=stop_mode=clone:stop_duration=1,framerate=fps=30,fps=30,trim=end=2.000[out]'
+    )
     expect(g([{ op: 'reverse' }, { op: 'speed', factor: 0.5 }])).toBe(
       '[0:v]setpts=PTS/0.5,reverse[out]'
     )
@@ -319,9 +323,9 @@ describe('overlays and combining (golden)', () => {
     height: 100
   }
 
-  it('a caption: its text and font are files in the job folder, nothing is expanded', () => {
-    const text = 'Sale: 50% off "today" %{pts} \\n [x];rm -rf'
-    const b = build({
+  it('a caption: the app’s own picture of it, laid over inside the margin; no text reaches ffmpeg', () => {
+    const text = 'Sale: 50% off "today" %{pts} \\n [x];rm -rf 🎉'
+    const r = checkRecipe({
       inputs: ['a'],
       steps: [
         {
@@ -332,25 +336,47 @@ describe('overlays and combining (golden)', () => {
           color: '#ff0000',
           position: 'top-right',
           box: true
-        }
+        },
+        { op: 'watermark', assetId: 'w' }
       ],
       output: { format: 'webp', plays: 0 }
     })
+    const cap: InputFile = { path: CAP, demuxer: 'png_pipe', width: 300, height: 60 }
+    const b = buildArgs(r, {
+      inputs: [clip],
+      outPath: `${OUT}.webp`,
+      caption: cap,
+      watermark: logo
+    })
+    // Its picture is read after the clip, the watermark after it.
+    expect(b.args.filter((_a, i) => b.args[i - 1] === '-i')).toEqual([clip.path, CAP, logo.path])
     expect(graphOf(b.args)).toBe(
-      '[0:v]drawtext=fontfile=font.ttf:textfile=caption.txt:expansion=none:fontsize=77:fontcolor=0xff0000:line_spacing=15:text_align=R:box=1:boxcolor=black@0.55:boxborderw=27:x=w-text_w-58:y=58[out]'
+      '[1:v]format=rgba[s1];[0:v][s1]overlay=x=W-w-31:y=31:format=auto[s2];' +
+        '[2:v]scale=205:-1:flags=lanczos,format=rgba[s3];[s2][s3]overlay=x=W-w-31:y=H-h-31:format=auto[s4];' +
+        '[s4]null[out]'
     )
-    // The text is nowhere in the arguments.
+    // No drawtext, and the text is nowhere in the arguments.
+    expect(b.args.join(' ')).not.toMatch(/drawtext|textfile|fontfile/)
     for (const a of b.args) {
       expect(a).not.toContain('Sale')
       expect(a).not.toContain('%{pts}')
     }
-    const plain = build({
-      inputs: ['a'],
-      steps: [{ op: 'caption', text: 'hi', position: 'center' }],
-      output: { format: 'webp', plays: 0 }
+    // What the app draws: the frame it goes on and its margin, the text as typed.
+    expect(captionJob(r.steps[0] as never, b.plan)).toEqual({
+      text,
+      family: 'Impact',
+      weight: 400,
+      color: '#ff0000',
+      align: 'right',
+      box: true,
+      sizePx: 77,
+      frameWidth: 1024,
+      frameHeight: 768,
+      margin: 31
     })
-    expect(graphOf(plain.args)).toBe(
-      '[0:v]drawtext=fontfile=font.ttf:textfile=caption.txt:expansion=none:fontsize=61:fontcolor=0xffffff:line_spacing=12:text_align=C:borderw=4:bordercolor=black@0.6:x=(w-text_w)/2:y=(h-text_h)/2[out]'
+    // A caption step needs its picture, and a picture needs its step.
+    expect(() => buildArgs(r, { inputs: [clip], outPath: `${OUT}.webp`, watermark: logo })).toThrow(
+      /caption’s picture is missing/
     )
   })
 

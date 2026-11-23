@@ -60,7 +60,6 @@ export interface FfmpegStatus {
 
 /** The filters the toolkit's steps use (Phase 7b), checked once with -filters. */
 export const TOOLKIT_FILTERS = [
-  'drawtext',
   'minterpolate',
   'framerate',
   'xfade',

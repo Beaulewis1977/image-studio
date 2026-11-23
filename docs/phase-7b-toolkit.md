@@ -26,11 +26,25 @@ Stop; no network.
   contrast are `lutrgb`, saturation and black and white `hue`. The build's
   filters are read once with `-filters`; a step whose filter is missing is
   refused with why (saved facts from 0.7.0 have no list: everything is tried).
-- **Captions** are `drawtext=fontfile=font.ttf:textfile=caption.txt:expansion=none`
-  with ffmpeg running in the job's folder: the app copies the Windows font
-  and writes the text there. No path and no text is ever in the graph.
+- **Captions** are drawn by the app, not ffmpeg: the SVG window's canvas
+  draws the text as a transparent PNG with Windows' fonts (emoji from Windows'
+  emoji font), wrapped and made smaller until it fits inside the frame's
+  margin (`src/shared/caption-layout.ts`), for each try's frame size. ffmpeg
+  only overlays that picture; the text never reaches it (drawtext ran long
+  captions off the edges and drew emoji as boxes; real-data check of PR #20).
+- **Smoothing** (`interpolate`) holds the last frame first (`tpad`), then sets
+  one rate (`fps`) and cuts at the planned length: on a 3-frame GIF,
+  minterpolate alone made 250 ms of a 600 ms clip.
+- **Videos' facts** (size, length, rate, frames) are read with the app's
+  ffmpeg (`-c copy -f null`, nothing decoded or written) when a video is made,
+  and for an older video record without them before it's converted
+  (`video-info.ts`): plans used to take videos as 1024 × 1024.
 - **Positions and sizes** for crop and letterbox are ffmpeg expressions (the
   record's size may be off); overlay and caption sizes use the plan's numbers.
+- **The main window is the app** (`app-windows.ts`): when it closes, the
+  hidden thumbnail and SVG windows close and the app quits (the SVG window
+  used to keep a windowless app running); a quit request while the quit steps
+  run waits for them.
 - **The SVG window** is one window kept between renders (a second window in
   the same session failed to load in Electron 45). Offscreen windows are
   clamped to the screen's work area, hence the tiles.
