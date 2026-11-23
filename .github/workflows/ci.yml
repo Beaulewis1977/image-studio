@@ -1,4 +1,4 @@
-# Checks every pull request into main, and main after a merge: types, lint,
+# Checks pull requests into main that are ready for review: types, lint,
 # formatting, the unit and browser tests, the build, and packaging (with the
 # asar check). On Windows, like the app (the Trash's safety tests use Windows
 # junctions). No secrets: the tests use the fake OpenAI server and never call
@@ -7,22 +7,30 @@
 #
 # Actions are pinned to exact commits (their release tag in the comment).
 #
+# To save runner minutes (the repo is private; Windows minutes are billed,
+# approved 2026-11-22):
+# - a draft pull request runs nothing: work in progress is checked locally
+#   (npm run check) before each push. Marking it "Ready for review" runs the
+#   checks, and so does every push after that;
+# - main isn't checked again after a merge (the pull request's run checked
+#   that code). A manual run (workflow_dispatch) checks any branch on demand.
+#
 # A pull request that changes only documentation (Markdown files at the top
 # level, and Markdown or images under docs/: .md .png .jpg .jpeg .gif .webp;
 # any other file, code under docs/ included, runs the checks) skips the checks: the "Changes" job decides,
 # and "Checks (Windows)" is skipped by its condition, so it still reports (a
 # skipped job counts as passing if it's ever made a required check; skipping
-# the whole workflow would leave it waiting forever). It fails closed: pushes
-# to main, manual runs, an empty or unreadable diff, a file name git quotes,
-# or the "Changes" job failing all run every check.
+# the whole workflow would leave it waiting forever). It fails closed: manual
+# runs, an empty or unreadable diff, a file name git quotes, or the "Changes"
+# job failing all run every check.
 
 name: CI
 
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+    # The default three, plus ready_for_review: a draft marked ready is checked.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -35,6 +43,8 @@ concurrency:
 jobs:
   changes:
     name: Changes
+    # Nothing runs for a draft (manual runs always run).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -83,8 +93,12 @@ jobs:
   checks:
     name: Checks (Windows)
     needs: changes
-    # Skipped only when "Changes" said documentation only; run if it failed.
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    # Skipped for a draft, and when "Changes" said documentation only; run if
+    # it failed.
+    if: >-
+      ${{ !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
