@@ -1323,6 +1323,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     convertCancel: async (id) => log('convertCancel', id),
     convertJobs: async () => [],
+    convertPrepare: async (ids) => {
+      log('convertPrepare', ids)
+      const list = await Promise.all(ids.map((id) => api.getAsset(id)))
+      return list.filter((a): a is NonNullable<typeof a> => !!a)
+    },
     convertPreview: async (recipe, id) => {
       log('convertPreview', { recipe, id })
       if (state.previewHold) await new Promise<void>((r) => state.previewHold!.push(r))

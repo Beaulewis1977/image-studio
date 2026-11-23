@@ -192,6 +192,7 @@ const api: StudioApi = {
   convertStart: (recipe) => invoke('convert:start', recipe),
   convertCancel: (id) => invoke('convert:cancel', id),
   convertJobs: () => invoke('convert:list'),
+  convertPrepare: (ids) => invoke('convert:prepare', ids),
   convertPreview: (recipe, id) => invoke('convert:preview', recipe, id),
   convertCancelPreview: (id) => invoke('convert:cancelPreview', id),
   convertPresets: () => invoke('convertPresets:list'),

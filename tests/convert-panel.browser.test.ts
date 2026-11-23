@@ -49,6 +49,9 @@ describe('Convert / Edit', () => {
     const page = await openApp(h, { ffmpeg: 'ready' })
     try {
       const panel = await panelForStill(page)
+      // Its images come through convertPrepare (an older video's size and
+      // length are read first, so the panel's checks use them).
+      expect((await calls(page, 'convertPrepare')).length).toBeGreaterThan(0)
       // Still formats, PNG first; no animation settings.
       const formats = panel.getByRole('radiogroup', { name: 'Output format' }).getByRole('radio')
       expect(await formats.allTextContents()).toEqual(['PNG', 'JPEG', 'WebP', 'AVIF'])

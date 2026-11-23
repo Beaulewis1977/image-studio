@@ -194,8 +194,12 @@ async function main(): Promise<void> {
     app.quit()
     return
   }
-  // A second start shows this window; with none (it's closing), the quit goes on.
-  app.on('second-instance', () => void onSecondInstance(mainWindow, () => app.quit()))
+  // A second start shows this window; while starting, it shows when ready;
+  // with it gone (the app is closing), the quit goes on.
+  app.on(
+    'second-instance',
+    () => void onSecondInstance(mainWindow, { quitting: quitGate.quitting, quit: () => app.quit() })
+  )
 
   setLogDir(logsDir)
   // Every fetch in this process is checked against the providers' API bases

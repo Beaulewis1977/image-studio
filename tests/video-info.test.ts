@@ -109,4 +109,31 @@ describe('videos the app makes or converts keep their facts', () => {
     // Now: never bigger than the clip (4 cells of 512).
     expect(planOf(sheet, [planInputOf(now)])).toMatchObject({ width: 2048, height: 1536 })
   })
+
+  // Review of PR #20: the plan was checked against the record before the video
+  // was read, so a 3 s clip with no recorded length (taken as 1 s) refused a
+  // trim from 2 s ("starts after the end") and was never read.
+  it('an older video is read before its plan is checked: a trim past 1 s is accepted', async () => {
+    c = await convertHarness('video-info-trim', { FAKE_FFMPEG_VIDEO: '512x512@30/3000' })
+    const trim = (id: string) => ({
+      inputs: [id],
+      steps: [{ op: 'trim', startMs: 2000, endMs: 2800 }],
+      output: { format: 'gif', plays: 0 }
+    })
+    const a = await c.save(MP4, 'video/mp4', 'an older clip')
+    expect(() => planOf(checkRecipe(trim(a.id)), [planInputOf(a)])).toThrow(/starts after the end/)
+    const job = await c.convert.convert(trim(a.id))
+    expect(job).toMatchObject({ state: 'done' })
+    expect(c.h.db.assets.get(a.id)).toMatchObject({ width: 512, height: 512, durationMs: 3000 })
+    // A preview reads it first too.
+    const b = await c.save(MP4, 'video/mp4', 'another older clip')
+    await expect(c.convert.preview(trim(b.id), 'p-1')).resolves.toMatchObject({
+      mime: 'image/gif'
+    })
+    // The panel gets its images with the real numbers (its checks use them).
+    const d = await c.save(MP4, 'video/mp4', 'a third older clip')
+    const [ready] = await c.convert.prepareAssets([d.id])
+    expect(ready).toMatchObject({ id: d.id, durationMs: 3000, width: 512, fps: 30 })
+    expect(() => planOf(checkRecipe(trim(d.id)), [planInputOf(ready)])).not.toThrow()
+  })
 })

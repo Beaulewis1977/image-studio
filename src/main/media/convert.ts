@@ -103,6 +103,8 @@ export interface Preview {
 
 export class ConvertService {
   private jobs = new Map<string, { job: ConvertJob; stop: AbortController }>()
+  /** Older videos being read (ensureVideoFacts), so two asks read once. */
+  private reading = new Map<string, Promise<void>>()
   private listeners = new Set<(j: ConvertJob) => void>()
   /** Previews: never shown as conversions, never saved. */
   private previews = new Map<string, AbortController>()
@@ -264,6 +266,55 @@ export class ConvertService {
     }
   }
 
+  /**
+   * Videos saved without their size or length (before 0.7.1) are read with
+   * ffmpeg and their records filled in, before anything is planned: the plan
+   * took such a video as 1 s and 1024 × 1024, so a trim past its first
+   * second was refused before the real length was ever read (review of
+   * PR #20). The panel asks for this when it opens (convertPrepare).
+   */
+  async ensureVideoFacts(ids: readonly string[]): Promise<void> {
+    const need = [...new Set(ids)].filter((id) => {
+      const a = this.d.db.assets.get(id)
+      return !!a && a.media === 'video' && !(a.width && a.height && a.durationMs)
+    })
+    if (!need.length || this.closing || this.d.ffmpeg.status().state !== 'ready') return
+    const exe = await this.d.ffmpeg.exe()
+    if (!exe) return
+    for (const id of need) {
+      let reading = this.reading.get(id)
+      if (!reading) {
+        reading = this.readVideoFacts(exe, id).finally(() => this.reading.delete(id))
+        this.reading.set(id, reading)
+      }
+      await reading
+    }
+  }
+
+  /** The panel's images, an older video's size and length read first (so its checks are right). */
+  async prepareAssets(ids: readonly string[]): Promise<Asset[]> {
+    await this.ensureVideoFacts(ids)
+    return ids.map((id) => this.d.db.assets.get(id)).filter((a): a is Asset => !!a)
+  }
+
+  private async readVideoFacts(exe: FfmpegExe, id: string): Promise<void> {
+    const a = this.d.db.assets.get(id)
+    const f = a ? await this.d.images.fileOf(id) : null
+    if (!f) return
+    const sniffed = await sniffFile(f.path).catch(() => null)
+    if (sniffed?.demuxer !== 'mov' && sniffed?.demuxer !== 'matroska') return
+    // ffmpeg writes nothing here (-f null): the data folder is only its working folder.
+    const info = await this.videoInfo(
+      exe,
+      f.path,
+      sniffed.demuxer,
+      this.d.dataDir,
+      new AbortController().signal
+    )
+    const now = info ? this.d.db.assets.get(id) : undefined
+    if (info && now) this.d.db.assets.put({ ...now, ...videoRecord(info) })
+  }
+
   /** A video's size, length, rate and frames (null when ffmpeg can't say). */
   private async videoInfo(
     exe: FfmpegExe,
@@ -291,6 +342,8 @@ export class ConvertService {
    * come as changes). A recipe that can't run is refused here, with why.
    */
   async start(raw: unknown): Promise<ConvertJob> {
+    // An older video's real size and length first: the plan checks against them.
+    await this.ensureVideoFacts(checkRecipe(raw).inputs)
     const { recipe, list, spec } = this.prepare(raw)
     const job: ConvertJob = {
       id: randomUUID(),
@@ -327,6 +380,7 @@ export class ConvertService {
    * show. `id`: the window's own, to stop it (cancelPreview).
    */
   async preview(raw: unknown, id: string): Promise<Preview> {
+    await this.ensureVideoFacts(checkRecipe(raw).inputs)
     const { recipe, list } = this.prepare(raw)
     const plan = planOf(recipe, list.map(planInput))
     const p = previewRecipe(recipe, plan)
@@ -560,23 +614,7 @@ export class ConvertService {
           throw new Error(`Frames must be still images: “${a.name}” moves.`)
         if (kind === 'convert' && !moving && !spec.still)
           throw new Error(`“${a.name}” doesn’t move: pick an animation, or two or more stills.`)
-        // A video saved without its size or length (before 0.7.1): read with
-        // ffmpeg and kept in its record, so this plan and the next (and the
-        // window's estimates) use the real numbers, never 1024 × 1024.
-        let rec = a
-        if (
-          exe &&
-          (sniffed.demuxer === 'mov' || sniffed.demuxer === 'matroska') &&
-          (!a.width || !a.height || !a.durationMs)
-        ) {
-          const info = await this.videoInfo(exe, f.path, sniffed.demuxer, work, signal)
-          if (info) {
-            rec = { ...a, ...videoRecord(info) }
-            const now = this.d.db.assets.get(a.id)
-            if (now) this.d.db.assets.put({ ...now, ...videoRecord(info) })
-          }
-        }
-        const p = planInput(rec)
+        const p = planInput(a)
         inputs.push({
           path: f.path,
           demuxer: sniffed.demuxer,

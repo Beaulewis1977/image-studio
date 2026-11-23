@@ -44,6 +44,16 @@ export function registerMediaIpc(d: MediaIpcDeps): void {
     if (typeof id === 'string' && id.length <= 80) d.convert.cancel(id)
   })
   handle('convert:list', () => d.convert.list())
+  // The panel's images, with an older video's size and length read first.
+  handle('convert:prepare', (_e, ids: unknown) => {
+    if (
+      !Array.isArray(ids) ||
+      ids.length > 60 ||
+      !ids.every((x) => typeof x === 'string' && /^[\w-]{1,80}$/.test(x))
+    )
+      throw new Error('Not a list of images.')
+    return d.convert.prepareAssets(ids as string[])
+  })
   // A quick, small version before the full render (never saved).
   handle('convert:preview', (_e, recipe: unknown, id: unknown) => {
     if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Not a preview id.')

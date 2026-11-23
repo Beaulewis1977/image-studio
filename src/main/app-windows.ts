@@ -43,19 +43,30 @@ export function tieToMainWindow(
 }
 
 /**
- * The app was started again: its window comes to the front. With no window
- * (it's closing), the quit goes on, so the new start isn't left waiting on a
- * windowless app.
+ * The app was started again: its window comes to the front. Still starting
+ * (no window yet): nothing to do, the window shows when it's ready (quitting
+ * then would end both starts with no window; review of PR #20). Its window
+ * gone: the app is closing (closing the window quits it), so the quit goes on
+ * and the new start isn't left waiting on a windowless app.
  */
-export function onSecondInstance(win: WindowLike | undefined, quit: () => void): 'shown' | 'quit' {
-  if (!win || win.isDestroyed()) {
-    quit()
+export function onSecondInstance(
+  win: WindowLike | undefined,
+  o: { quitting: boolean; quit: () => void }
+): 'shown' | 'starting' | 'quit' {
+  // Quitting (its window is hidden, not gone, while the quit steps run): never shown again.
+  if (o.quitting) {
+    o.quit()
     return 'quit'
   }
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
-  return 'shown'
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    return 'shown'
+  }
+  if (!win) return 'starting'
+  o.quit()
+  return 'quit'
 }
 
 /**

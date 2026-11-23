@@ -44,17 +44,30 @@ describe('the main window is the app', () => {
     expect(warn).toHaveBeenCalledWith('Closing a hidden window: already gone')
   })
 
-  it('a second start shows the window; with none left, the quit goes on', () => {
+  it('a second start shows the window; with it gone (closing), the quit goes on', () => {
     const win = fakeWindow()
     const quit = vi.fn()
-    expect(onSecondInstance(win, quit)).toBe('shown')
+    expect(onSecondInstance(win, { quitting: false, quit })).toBe('shown')
     expect(win.restore).toHaveBeenCalled()
     expect(win.show).toHaveBeenCalled()
     expect(win.focus).toHaveBeenCalled()
     expect(quit).not.toHaveBeenCalled()
-    expect(onSecondInstance(fakeWindow(true), quit)).toBe('quit')
-    expect(onSecondInstance(undefined, quit)).toBe('quit')
-    expect(quit).toHaveBeenCalledTimes(2)
+    expect(onSecondInstance(fakeWindow(true), { quitting: true, quit })).toBe('quit')
+    expect(onSecondInstance(fakeWindow(true), { quitting: false, quit })).toBe('quit')
+    expect(onSecondInstance(undefined, { quitting: true, quit })).toBe('quit')
+    expect(quit).toHaveBeenCalledTimes(3)
+    // Quitting: its window is only hidden; it's never brought back.
+    const hidden = fakeWindow()
+    expect(onSecondInstance(hidden, { quitting: true, quit })).toBe('quit')
+    expect(hidden.show).not.toHaveBeenCalled()
+  })
+
+  // Review of PR #20: the handler is set before the window is made; a second
+  // start then quit the first one, and both ended with no window.
+  it('a second start while the app is still starting (no window yet) never quits it', () => {
+    const quit = vi.fn()
+    expect(onSecondInstance(undefined, { quitting: false, quit })).toBe('starting')
+    expect(quit).not.toHaveBeenCalled()
   })
 
   it('quit requests while the quit steps run are held off until they let the app leave', () => {
@@ -103,7 +116,9 @@ describe('every hidden window is tied to the main window (src/main/index.ts)', (
 
   it('the main window’s close quits the app (not only the last window’s)', () => {
     expect(index).toMatch(/tieToMainWindow\(\s*win,[^)]*\(\) => app\.quit\(\)/)
-    expect(index).toMatch(/onSecondInstance\(mainWindow, \(\) => app\.quit\(\)\)/)
+    expect(index).toMatch(
+      /onSecondInstance\(mainWindow, \{ quitting: quitGate\.quitting, quit: \(\) => app\.quit\(\) \}\)/
+    )
     expect(index).toMatch(/quitGate\.beforeQuit\(e\)/)
   })
 })

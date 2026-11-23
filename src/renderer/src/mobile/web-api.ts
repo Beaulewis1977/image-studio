@@ -632,6 +632,7 @@ export const phoneApi: StudioApi = {
   convertStart: onPc('Converting'),
   convertCancel: onPc('Converting'),
   convertJobs: async () => [],
+  convertPrepare: onPc('Converting'),
   // The phone plays results; it never starts conversions (Phase 7b).
   convertPreview: onPc('Converting'),
   convertCancelPreview: async () => undefined,

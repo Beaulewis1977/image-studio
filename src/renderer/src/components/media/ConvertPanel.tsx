@@ -245,8 +245,9 @@ export function ConvertPanel({
   const [assets, setAssets] = useState<Asset[] | null>(null)
   useEffect(() => {
     let live = true
-    void Promise.all(ids.map((id) => api.getAsset(id))).then(
-      (list) => live && setAssets(list.filter((a): a is Asset => !!a)),
+    // An older video's size and length are read first, so the checks use them.
+    void api.convertPrepare(ids).then(
+      (list) => live && setAssets(list),
       () => live && setAssets([])
     )
     return () => {
