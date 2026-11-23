@@ -4,7 +4,7 @@
 // animated SVG (lineage "animate"), and that message's estimate counts the
 // worst case of output tokens, which is also sent as max_output_tokens.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '../src/shared/chat'
 import { ANIMATE_OUTPUT_TOKENS } from '../src/shared/chat'
 import {
@@ -21,6 +21,7 @@ import { convertHarness, type ConvertHarness } from './convert-harness'
 let h: ChatHarness | undefined
 let c: ConvertHarness | undefined
 afterEach(async () => {
+  vi.restoreAllMocks()
   await h?.close()
   await c?.h.close()
   h = undefined
@@ -344,5 +345,116 @@ describe('"Animate SVG" review fixes (PR #20)', () => {
     expect(job.hold).toBeLessThan(perToken * (ANIMATE_OUTPUT_TOKENS + 20_000))
     const body = h.fake.responses.bodies.at(-1)!.body as Record<string, unknown>
     expect(body.max_output_tokens).toBe(ANIMATE_OUTPUT_TOKENS)
+  })
+})
+
+describe('"Animate SVG" through the gate when it’s sent and retried (review 2 of PR #20)', () => {
+  const posts = (x: ChatHarness) =>
+    x.fake.responses.bodies.filter((b) => b.path === '/v1/responses').length
+  // Over an ordinary reply's estimate, under the animation's worst case.
+  const ASK = 0.5
+
+  it('a queued send asks first: the gate sees the worst case, not an ordinary reply', async () => {
+    h = await chatHarness('7b-animate-gate-send', { spending: { askAboveUsd: ASK } })
+    const s = h.chat.createSession()
+    const plain = await h.chat.estimate(s.id, h.draft('A star'))
+    const animate = await h.chat.estimate(s.id, {
+      ...h.draft('A star'),
+      animate: { sourceId: null }
+    })
+    expect(plain.cost.usd).toBeLessThan(ASK)
+    expect(animate.cost.usd).toBeGreaterThan(ASK)
+    await h.chat.send(s.id, { ...h.draft('Animate a star'), animate: { sourceId: null } })
+    const user = (await h.idle(s.id)).find((m) => m.role === 'user')!
+    expect(user.status).toBe('waiting')
+    expect(user.confirm?.estimateUsd).toBeGreaterThan(ASK)
+    expect(posts(h)).toBe(0)
+  })
+
+  it('a retry asks first too', async () => {
+    h = await chatHarness('7b-animate-gate-retry', { spending: { askAboveUsd: 100 } })
+    const s = h.chat.createSession()
+    // The first try fails before anything is sent (its source isn't there).
+    await h.chat.send(s.id, { ...h.draft('Animate it'), animate: { sourceId: 'svg-later' } })
+    const a = (await h.idle(s.id)).filter((m) => m.role === 'assistant').at(-1)!
+    expect(a.status).toBe('failed')
+    expect(posts(h)).toBe(0)
+    // The source is back; the limit is lower now: Retry waits for an OK.
+    const real = await h.images.save({
+      bytes: new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="2" height="2"/></svg>'
+      ),
+      mime: 'image/svg+xml',
+      sessionId: null,
+      messageId: null,
+      n: 1,
+      prompt: 'a square'
+    })
+    h.db.assets.put({ ...real, id: 'svg-later' })
+    h.settings.spending.askAboveUsd = ASK
+    await h.chat.retry(s.id, a.id)
+    const again = (await h.messages(s.id)).find((m) => m.id === a.id)!
+    expect(again.confirm?.estimateUsd).toBeGreaterThan(ASK)
+    expect(posts(h)).toBe(0)
+  })
+})
+
+describe('"Animate SVG" picked up after a restart (review 2 of PR #20)', () => {
+  it('a request already sent is read back and settled even if its source is gone now', async () => {
+    h = await chatHarness(
+      '7b-animate-resume',
+      { spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } } },
+      {
+        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool }),
+        timing: { stopIdWaitMs: 2_000, closeWaitMs: 2_000, cancelRetryMs: [0, 10, 10] }
+      }
+    )
+    // The fake answers slowly: the app quits while the request is under way.
+    h.key.value = 'sk-fake-slow_id-chattestchat2'
+    const s = h.chat.createSession()
+    const real = await h.images.save({
+      bytes: new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="2" height="2"/></svg>'
+      ),
+      mime: 'image/svg+xml',
+      sessionId: null,
+      messageId: null,
+      n: 1,
+      prompt: 'a square'
+    })
+    const posts = () => h!.fake.responses.bodies.filter((b) => b.path === '/v1/responses').length
+    await h.chat.send(s.id, {
+      ...h.draft('Animate it, tell me about it'),
+      animate: { sourceId: real.id }
+    })
+    let asstId = ''
+    await vi.waitFor(
+      async () => {
+        const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
+        if (!a || posts() < 1) throw new Error('not yet')
+        asstId = a.id
+      },
+      { timeout: 10_000, interval: 5 }
+    )
+    await h.restart({ kill: true })
+    const job = h.jobs.forMessage(asstId).find((j) => j.op === 'chat')!
+    expect(job.state).toBe('running')
+    expect(job.handle?.id).toMatch(/^resp_/)
+    // Its source is gone before the next start.
+    h.db.assets.remove(real.id)
+    await h.chat.recover()
+    await vi.waitFor(
+      async () => {
+        const m = (await h!.messages(s.id)).find((x) => x.id === asstId)
+        if (m?.status !== 'done' && m?.status !== 'failed') throw new Error('not yet')
+      },
+      { timeout: 10_000, interval: 20 }
+    )
+    const a = (await h.idle(s.id)).find((m) => m.id === asstId)!
+    // Read back and settled (its real cost counted once), not refused as "not charged".
+    expect(a.status).toBe('done')
+    expect(a.charged).toBeUndefined()
+    expect(a.costJobs?.filter((j) => j === job.id)).toHaveLength(1)
+    expect(posts()).toBe(1)
   })
 })

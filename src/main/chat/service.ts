@@ -1431,9 +1431,15 @@ export class ChatService {
       return
     }
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
+    // "Animate SVG" goes with it: its worst case and its source are what's gated.
     const est = await this.estimate(
       sid,
-      { ...next.send!, text: next.text, attachments: next.attachments },
+      {
+        ...next.send!,
+        text: next.text,
+        attachments: next.attachments,
+        ...(next.animate ? { animate: next.animate } : {})
+      },
       next.origin
     )
     // An OK covers the reasons it was shown: a new one (another chat filled a
@@ -1512,7 +1518,8 @@ export class ChatService {
     const est = await this.estimate(sid, {
       ...user.send,
       text: user.text,
-      attachments: user.attachments
+      attachments: user.attachments,
+      ...(user.animate ? { animate: user.animate } : {})
     })
     const need = gate({
       estimate: est.cost,
@@ -2193,13 +2200,16 @@ export class ChatService {
     // refuses that request with why (gifOut), never the built-in tool as a PNG.
     const turn = this.turnFor(send, !!forced, resume?.chatMode, !!user.animate)
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
+    // A new request is refused when its source can't go. One already sent (picked
+    // up after a restart) is never stopped by it: it's read back and settled, and
+    // a later step goes on without the source's text (review of PR #20).
     const source = user.animate ? await this.animateSource(user.animate.sourceId) : { svg: '' }
-    if ('problem' in source)
+    if ('problem' in source && !resume)
       throw new ProviderError(
         appError('bad_request', 'The SVG can’t be animated', source.problem),
         'no'
       )
-    const animateSource = source.svg
+    const animateSource = 'svg' in source ? source.svg : ''
     const mode = turn.imagePath
     let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
@@ -2221,7 +2231,7 @@ export class ChatService {
       forced
         ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
         : '',
-      user.animate ? animateGuidance(animateSource) : ''
+      user.animate ? animateGuidance(animateSource, 'problem' in source) : ''
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -3627,12 +3637,14 @@ function animateWorst(lines: UsageLine[]): UsageLine[] {
 }
 
 /** What the chat model is told for "Animate SVG" (and the SVG, when there is one). */
-function animateGuidance(svg: string): string {
+function animateGuidance(svg: string, sourceGone = false): string {
   return [
     `The user wants an animated SVG. Write it, then call ${ANIMATE_SVG} once with the whole SVG: an <svg> root with a viewBox, animated with CSS @keyframes in a <style> element or with SMIL (<animate>, <animateTransform>, <animateMotion>); a seamless loop unless asked otherwise; no scripts, event handlers, external links or embedded images (the app removes them); under 256 KB. Don't put the SVG in your reply text.`,
     svg
       ? `The SVG to animate (keep its look; add the motion):\n${svg}`
-      : 'There is no SVG to start from: draw one from the user’s description.'
+      : sourceGone
+        ? 'The SVG the user picked isn’t available any more: finish with what you have so far.'
+        : 'There is no SVG to start from: draw one from the user’s description.'
   ].join('\n\n')
 }
 
