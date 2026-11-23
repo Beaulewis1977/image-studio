@@ -116,6 +116,11 @@ if (!inputs.length) fail(1, 'fake ffmpeg: no input')
 // it, no video stream is reported (the app keeps its plan's numbers).
 if (args.at(-1) === '-' && args.at(-2) === 'null' && args.at(-3) === '-f') {
   if (!args.includes('copy')) fail(3, 'fake ffmpeg: a video is read without decoding (-c copy)')
+  // video-hang: the read never ends (a slow disk), so Stop and quitting must end it.
+  if (mode === 'video-hang') {
+    setInterval(() => undefined, 1000)
+    await new Promise(() => undefined)
+  }
   const v = /^(\d+)x(\d+)@(\d+)\/(\d+)$/.exec(process.env.FAKE_FFMPEG_VIDEO ?? '')
   err(`Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '${inputs[0]}':\n`)
   if (v) {

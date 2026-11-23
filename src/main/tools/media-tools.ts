@@ -215,10 +215,26 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
     journal: () => ({ op: 'tool', provider: 'app', model: 'ffmpeg' }),
     async run(recipe, ctx) {
       const convert = d.convert()
+      const stopped = (): ProviderError =>
+        new ProviderError(
+          appError('cancelled', 'Stopped', 'the conversion was stopped, and nothing was kept.'),
+          'no'
+        )
+      if (ctx.signal.aborted) throw stopped()
       // Checked again, fully, by the service (an unknown step, a still with timing…).
-      const job = await convert.start(recipe)
-      const stop = (): void => convert.cancel(job.id)
+      // Stop while it reads an older video first: it never starts (review 6 of PR #20).
+      let job
+      try {
+        job = await convert.start(recipe, { signal: ctx.signal })
+      } catch (err) {
+        if (ctx.signal.aborted) throw stopped()
+        throw err
+      }
+      const id = job.id
+      const stop = (): void => convert.cancel(id)
       ctx.signal.addEventListener('abort', stop, { once: true })
+      // Stopped just as it started: stopped now (the listener came too late to hear it).
+      if (ctx.signal.aborted) stop()
       const done = await new Promise<typeof job>((resolve) => {
         const off = convert.onChange((j) => {
           if (j.id !== job.id) return
@@ -229,11 +245,7 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
       })
       ctx.signal.removeEventListener('abort', stop)
       // Stopped (its card's Stop, or the reply's): the card says "Stopped", not "Failed".
-      if (done.state === 'cancelled')
-        throw new ProviderError(
-          appError('cancelled', 'Stopped', 'the conversion was stopped, and nothing was kept.'),
-          'no'
-        )
+      if (done.state === 'cancelled') throw stopped()
       if (done.state !== 'done') throw new Error(done.error ?? 'The conversion failed.')
       const n = done.assetIds?.length ?? 1
       return {

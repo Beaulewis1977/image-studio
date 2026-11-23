@@ -105,6 +105,8 @@ export class ConvertService {
   private jobs = new Map<string, { job: ConvertJob; stop: AbortController }>()
   /** Older videos being read (ensureVideoFacts), so two asks read once. */
   private reading = new Map<string, Promise<void>>()
+  /** Ends those reads when the app quits (close). */
+  private readStop = new AbortController()
   private listeners = new Set<(j: ConvertJob) => void>()
   /** Previews: never shown as conversions, never saved. */
   private previews = new Map<string, AbortController>()
@@ -168,6 +170,7 @@ export class ConvertService {
    */
   async close(ms = 2_000): Promise<void> {
     this.closing = true
+    this.readStop.abort()
     for (const { stop } of this.jobs.values()) stop.abort()
     for (const stop of this.previews.values()) stop.abort()
     let timer: NodeJS.Timeout | undefined
@@ -273,21 +276,26 @@ export class ConvertService {
    * second was refused before the real length was ever read (review of
    * PR #20). The panel asks for this when it opens (convertPrepare).
    */
-  async ensureVideoFacts(ids: readonly string[]): Promise<void> {
+  async ensureVideoFacts(ids: readonly string[], signal?: AbortSignal): Promise<void> {
     const need = [...new Set(ids)].filter((id) => {
       const a = this.d.db.assets.get(id)
       return !!a && a.media === 'video' && !(a.width && a.height && a.durationMs)
     })
-    if (!need.length || this.closing || this.d.ffmpeg.status().state !== 'ready') return
+    // Never once the app is closing, or the caller has stopped (review 6 of PR #20).
+    const stopped = (): boolean => this.closing || !!signal?.aborted
+    if (!need.length || stopped() || this.d.ffmpeg.status().state !== 'ready') return
     const exe = await this.d.ffmpeg.exe()
-    if (!exe) return
     for (const id of need) {
+      if (!exe || stopped()) return
       let reading = this.reading.get(id)
       if (!reading) {
-        reading = this.readVideoFacts(exe, id).finally(() => this.reading.delete(id))
+        // Tracked like a conversion (quitting waits for it) and ended by quitting
+        // (readStop kills its ffmpeg). Shared by every caller waiting on it.
+        reading = this.track(this.readVideoFacts(exe, id)).finally(() => this.reading.delete(id))
         this.reading.set(id, reading)
       }
-      await reading
+      // A caller's Stop ends its wait at once (the read ends on its own, or at quit).
+      await (signal ? Promise.race([reading, aborted(signal)]) : reading)
     }
   }
 
@@ -309,7 +317,7 @@ export class ConvertService {
       f.path,
       sniffed.demuxer,
       this.d.dataDir,
-      new AbortController().signal
+      this.readStop.signal
     )
     const now = info ? this.d.db.assets.get(id) : undefined
     if (info && now) this.d.db.assets.put({ ...now, ...videoRecord(info) })
@@ -341,9 +349,11 @@ export class ConvertService {
    * Check a recipe and start it; returns the job (its progress and result
    * come as changes). A recipe that can't run is refused here, with why.
    */
-  async start(raw: unknown): Promise<ConvertJob> {
+  async start(raw: unknown, o: { signal?: AbortSignal } = {}): Promise<ConvertJob> {
     // An older video's real size and length first: the plan checks against them.
-    await this.ensureVideoFacts(checkRecipe(raw).inputs)
+    // Stopped meanwhile (the signal): nothing starts (review 6 of PR #20).
+    await this.ensureVideoFacts(checkRecipe(raw).inputs, o.signal)
+    if (o.signal?.aborted) throw new RecipeError('Stopped.')
     const { recipe, list, spec } = this.prepare(raw)
     const job: ConvertJob = {
       id: randomUUID(),
@@ -380,30 +390,34 @@ export class ConvertService {
    * show. `id`: the window's own, to stop it (cancelPreview).
    */
   async preview(raw: unknown, id: string): Promise<Preview> {
-    await this.ensureVideoFacts(checkRecipe(raw).inputs)
-    const { recipe, list } = this.prepare(raw)
-    const plan = planOf(recipe, list.map(planInput))
-    const p = previewRecipe(recipe, plan)
-    const small = checkRecipe(p.recipe)
+    const inputs = checkRecipe(raw).inputs
+    // Its Stop (cancelPreview, or quitting) covers reading an older video first too.
     this.previews.get(id)?.abort()
     const stop = new AbortController()
     this.previews.set(id, stop)
-    const job: ConvertJob = {
-      id: randomUUID(),
-      state: 'running',
-      progress: 0,
-      label: 'Preview',
-      inputs: small.inputs,
-      startedAt: (this.d.now ?? Date.now)()
-    }
-    this.quiet.add(job.id)
+    let job: ConvertJob | undefined
     try {
+      await this.ensureVideoFacts(inputs, stop.signal)
+      if (stop.signal.aborted) throw new RecipeError('Stopped.')
+      const { recipe, list } = this.prepare(raw)
+      const plan = planOf(recipe, list.map(planInput))
+      const p = previewRecipe(recipe, plan)
+      const small = checkRecipe(p.recipe)
+      job = {
+        id: randomUUID(),
+        state: 'running',
+        progress: 0,
+        label: 'Preview',
+        inputs: small.inputs,
+        startedAt: (this.d.now ?? Date.now)()
+      }
+      this.quiet.add(job.id)
       const r = await this.track(
         this.run(job, small, list, stop.signal, { limitMs: p.limitMs, preview: true })
       )
       return { bytes: r.preview!, mime: OUTPUTS[small.output.format].mime }
     } finally {
-      this.quiet.delete(job.id)
+      if (job) this.quiet.delete(job.id)
       if (this.previews.get(id) === stop) this.previews.delete(id)
     }
   }
@@ -766,6 +780,14 @@ export class ConvertService {
       release()
     }
   }
+}
+
+/** Settles when the signal aborts (a wait that Stop ends). */
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve()
+    else signal.addEventListener('abort', () => resolve(), { once: true })
+  })
 }
 
 /** Formats without transparency: an SVG is drawn on white for them. */
