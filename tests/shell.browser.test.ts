@@ -150,7 +150,13 @@ describe('models refreshing at start', () => {
       await page.keyboard.press('Control+,')
       const button = page.locator('[data-test-connection]')
       await button.waitFor({ state: 'attached' })
+      // Under way (the stub holds it until the test ends it, so this can't race).
       expect(await button.isDisabled()).toBe(true)
+      await page.evaluate(() => {
+        ;(
+          globalThis as unknown as { stub: { endModelsRefresh: () => void } }
+        ).stub.endModelsRefresh()
+      })
       await expect.poll(() => button.isDisabled()).toBe(false)
     } finally {
       await closePage(page)

@@ -128,6 +128,11 @@ export interface StubState {
   nextAttach: string[]
   /** While set, estimateImageAction waits here until the test lets it through. */
   estimateHold: (() => void)[] | null
+  /**
+   * With startRefreshing: the models refresh at start stays under way until
+   * the test ends it here (no timer, so a check that it's under way can't race it).
+   */
+  endModelsRefresh: () => void
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
 }
@@ -306,6 +311,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     calls: [],
     nextAttach: [],
     estimateHold: null,
+    endModelsRefresh: () => undefined,
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
       ...(opts.renameBusy ? { renameBusy: true } : {}),
@@ -398,14 +404,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const modelListeners = new Set<
     (s: { models: ModelsState; connection: ConnectionResult | null }) => void
   >()
-  if (refreshing)
-    setTimeout(
-      () => {
-        refreshing = false
-        for (const l of modelListeners) l({ models: models(), connection })
-      },
-      opts.raceRefresh ? 100 : 2000
-    )
+  const endRefresh = (): void => {
+    if (!refreshing) return
+    refreshing = false
+    for (const l of modelListeners) l({ models: models(), connection })
+  }
+  // The race test's refresh ends by itself, quickly; startRefreshing's waits
+  // for the test (stub.endModelsRefresh).
+  if (opts.raceRefresh) setTimeout(endRefresh, 100)
+  state.endModelsRefresh = endRefresh
   let firstModelsCall = true
   const log = (name: string, ...args: unknown[]): void => {
     state.calls.push({ name, args })
