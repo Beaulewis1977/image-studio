@@ -69,13 +69,18 @@ for (let i = 0; i < args.length; i++) {
     'webp_anim',
     'webp_pipe',
     'mov',
-    'matroska'
+    'matroska',
+    'image2'
   ]
   if (args[i - 2] !== '-f' || !DEMUXERS.includes(args[i - 1]))
     fail(3, `fake ffmpeg: input ${p} has no -f with an allowed demuxer`)
   if (!isAbsolute(p) || /^[a-z]+:\/\//i.test(p))
     fail(3, `fake ffmpeg: input ${p} isn't a local file`)
-  if (!existsSync(p)) fail(1, `${p}: No such file or directory`)
+  // image2: the app's own numbered frames (the first must be there).
+  const first = args[i - 1] === 'image2' ? p.replace('%04d', '0001') : p
+  if (args[i - 1] === 'image2' && !/svg_%04d\.png$/.test(p))
+    fail(3, `fake ffmpeg: image2 only reads the app's own svg_%04d.png frames`)
+  if (!existsSync(first)) fail(1, `${p}: No such file or directory`)
   inputs.push(p)
 }
 if (!inputs.length) fail(1, 'fake ffmpeg: no input')

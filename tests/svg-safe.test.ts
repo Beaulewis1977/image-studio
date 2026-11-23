@@ -8,7 +8,9 @@ import {
   safeCss,
   safeSvgBytes,
   sanitizeSvg,
-  xmlDecode
+  xmlDecode,
+  svgAnimation,
+  svgSize
 } from '../src/main/media/svg-safe'
 
 const clean = (s: string): string => sanitizeSvg(s)!.svg
@@ -208,5 +210,54 @@ describe('forDownload (the phone: its view and Save to phone)', () => {
     expect(forDownload(new TextEncoder().encode('not an svg'), 'image/svg+xml')).toBeNull()
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
     expect(forDownload(png, 'image/png')).toBe(png)
+  })
+})
+
+describe('SVG size and animation (7b)', () => {
+  it('size: width and height, else the viewBox (and one of them with it)', () => {
+    expect(svgSize('<svg xmlns="http://www.w3.org/2000/svg" width="300px" height="150">')).toEqual({
+      width: 300,
+      height: 150
+    })
+    expect(svgSize("<svg viewBox='0 0 200 100'>")).toEqual({ width: 200, height: 100 })
+    expect(svgSize('<svg viewBox="0,0,200,100" width="400">')).toEqual({ width: 400, height: 200 })
+    expect(svgSize('<svg width="100%" height="100%" viewBox="0 0 64 32">')).toEqual({
+      width: 64,
+      height: 32
+    })
+    expect(svgSize('<svg>')).toBeNull()
+    expect(svgSize('<html>')).toBeNull()
+  })
+
+  it('animation: SMIL and CSS, and the longest one’s length', () => {
+    expect(
+      svgAnimation(
+        '<svg><circle><animate attributeName="r" dur="1.5s"/></circle><rect><animateTransform dur="800ms"/></rect></svg>'
+      )
+    ).toEqual({ animated: true, durationMs: 1500 })
+    expect(
+      svgAnimation(
+        '<svg><style>@keyframes s{to{opacity:0}} .a{animation: s 2.5s 1s infinite} .b{animation-duration:400ms}</style></svg>'
+      )
+    ).toEqual({ animated: true, durationMs: 2500 })
+    expect(svgAnimation('<svg><rect/></svg>')).toEqual({ animated: false, durationMs: null })
+    expect(svgAnimation('<svg><set attributeName="fill" to="red"/></svg>')).toEqual({
+      animated: true,
+      durationMs: null
+    })
+  })
+
+  it('an animated SVG keeps its animation through the sanitizer, and loses what it may not change', () => {
+    const out = clean(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>@keyframes spin{to{transform:rotate(360deg)}} g{animation:spin 2s linear infinite}</style><g><rect width="5" height="5"><animate attributeName="x" values="0;5;0" dur="2s" repeatCount="indefinite"/><animate attributeName="href" to="https://evil.example"/><set attributeName="onclick" to="alert(1)"/><animateTransform attributeName="transform" type="rotate" from="0" to="90" dur="1s" onbegin="alert(1)"/></rect></g></svg>'
+    )
+    expect(out).toContain('@keyframes spin')
+    expect(out).toContain(
+      '<animate attributeName="x" values="0;5;0" dur="2s" repeatCount="indefinite"'
+    )
+    expect(out).toContain('<animateTransform attributeName="transform" type="rotate"')
+    expect(out).not.toContain('evil.example')
+    expect(out).not.toMatch(/onclick|onbegin|alert/)
+    expect(svgAnimation(out)).toEqual({ animated: true, durationMs: 2000 })
   })
 })

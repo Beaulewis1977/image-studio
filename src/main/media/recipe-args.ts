@@ -63,7 +63,16 @@ export interface Built {
  * ffmpeg open other files).
  */
 export type Demuxer =
-  'gif' | 'apng' | 'png_pipe' | 'jpeg_pipe' | 'webp_anim' | 'webp_pipe' | 'mov' | 'matroska'
+  | 'gif'
+  | 'apng'
+  | 'png_pipe'
+  | 'jpeg_pipe'
+  | 'webp_anim'
+  | 'webp_pipe'
+  | 'mov'
+  | 'matroska'
+  /** An SVG's frames, rendered by the app into the job's folder (never from a file's bytes). */
+  | 'image2'
 
 /** An input's file read as what its bytes are. */
 export interface SniffedInput {
@@ -467,13 +476,16 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
   const parts: string[] = []
   // The watermark is read last (after the recipe's own inputs).
   const wm = ctx.watermark ? ctx.inputs.length : undefined
-  if (kind === 'convert') {
+  if (kind === 'convert' || kind === 'svg') {
     const f = ctx.inputs[0]
-    args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
+    // An SVG's frames: the app's own numbered PNGs, at the rate they were drawn.
+    if (f.demuxer === 'image2')
+      args.push(...INPUT, '-framerate', String(f.fps ?? 24), '-f', 'image2', '-i', f.path)
+    else args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
     g = new Graph('[0:v]')
     // The steps; a video gets a fixed rate before it's repeated.
     addSteps(r.steps, { g, video, plan, wm })
-    if (video && !fpsStep) g.add('fps=30')
+    if (video && !fpsStep && kind === 'convert') g.add('fps=30')
   } else if (kind === 'frames' && r.crossfadeMs) {
     // A slideshow: each still held for its length, cross-faded into the next
     // (at a fixed rate: xfade needs one).

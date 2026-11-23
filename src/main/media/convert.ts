@@ -37,6 +37,8 @@ import {
   type Recipe
 } from '@shared/recipe'
 import { nextTry, planOf, type PlanInput } from '@shared/recipe-plan'
+import { isSvgMime, sanitizeSvg, svgSize } from './svg-safe'
+import { frameTimes, MAX_SVG_PIXELS, SVG_FRAME_PATTERN, type SvgFrameRenderer } from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { UnsafeWriteError } from '../core/safe-paths'
@@ -71,6 +73,8 @@ export interface ConvertDeps {
   timeoutMs?: number
   /** Where caption fonts are read from (default: Windows' own Fonts folder). */
   fontsDir?: string
+  /** Draws SVGs (the hidden window); without it SVGs can't be converted. */
+  svg?: SvgFrameRenderer
   now?: () => number
 }
 
@@ -171,6 +175,10 @@ export class ConvertService {
           `Frames must be still images: “${moving.name}” moves (only its first frame would be used). Convert it on its own, or leave it out.`
         )
     }
+    if (kindOf(recipe) === 'svg') {
+      if (!isSvgMime(list[0].mime)) throw new RecipeError('Pick an SVG.')
+      if (!this.d.svg) throw new RecipeError('Drawing SVGs isn’t available here.')
+    }
     // A watermark is a still of the app's own.
     const mark = watermarkOf(recipe)
     if (mark) {
@@ -181,12 +189,15 @@ export class ConvertService {
     }
     // What it makes, from the records: refuses what can't be made (an
     // animation step on a still, a clip too long to reverse…).
-    planOf(recipe, list.map(planInput))
+    const plan = planOf(recipe, list.map(planInput))
+    if (kindOf(recipe) === 'svg' && plan.width * plan.height > MAX_SVG_PIXELS)
+      throw new RecipeError(tooBig())
     const spec = OUTPUTS[recipe.output.format]
     const status = this.d.ffmpeg.status()
-    if (status.state !== 'ready')
+    // An SVG to PNG or JPEG as it is needs no ffmpeg.
+    if (!svgDirect(recipe) && status.state !== 'ready')
       throw new RecipeError('Set up ffmpeg first (Settings → Video & animation).')
-    if (!canEncode(status.encoders, spec.needs))
+    if (!svgDirect(recipe) && !canEncode(status.encoders, spec.needs))
       throw new RecipeError(
         spec.needs === 'h264'
           ? 'MP4 needs Windows’ H.264 encoder (Media Foundation), which this PC doesn’t have. On Windows “N” editions, install Microsoft’s Media Feature Pack, or pick WebM.'
@@ -244,11 +255,60 @@ export class ConvertService {
     const work = join((await this.ownTmp(true))!, job.id)
     await mkdir(work)
     try {
-      const exe = await this.d.ffmpeg.exe()
-      if (!exe)
+      const direct = svgDirect(recipe)
+      const exe = direct ? null : await this.d.ffmpeg.exe()
+      if (!direct && !exe)
         throw new Error('ffmpeg isn’t set up, or doesn’t run (Settings → Video & animation).')
       const inputs: InputFile[] = []
-      for (const a of sources) {
+      /** SVG → PNG / JPEG as it is: the picture the window drew. */
+      let drawn: Uint8Array | null = null
+      if (kind === 'svg') {
+        const a = sources[0]
+        const file = await this.d.images.bytesOf(a.id)
+        if (!file)
+          throw new Error(`“${a.name}” isn’t in the app’s folders (or its drive isn’t connected).`)
+        // Drawn only from the cleaned SVG (whatever was saved before cleaning).
+        const safe = sanitizeSvg(file.bytes)
+        if (!safe) throw new Error(`“${a.name}” isn’t an SVG the app can read.`)
+        const own = svgSize(safe.svg) ?? { width: a.width ?? 1024, height: a.height ?? 1024 }
+        const s = recipe.svg!
+        const W = s.width
+        const H = Math.max(1, Math.round((W * own.height) / Math.max(1, own.width)))
+        if (W * H > MAX_SVG_PIXELS) throw new Error(tooBig())
+        const dir = join(work, 'svg')
+        await mkdir(dir)
+        const paths = await this.d.svg!.frames(
+          safe.svg,
+          W,
+          H,
+          frameTimes(s.durationMs, s.fps),
+          dir,
+          signal,
+          // Formats without transparency get a white background (else black).
+          OPAQUE.has(recipe.output.format) ? '#ffffff' : undefined
+        )
+        if (signal.aborted) throw new Error('Stopped.')
+        job.progress = direct ? 0.9 : 0.5
+        this.emit(job)
+        if (direct) {
+          const png = new Uint8Array(await readFile(paths[0]))
+          drawn =
+            recipe.output.format === 'jpeg'
+              ? this.d.svg!.jpeg(png, recipe.output.quality ?? 85)
+              : png
+          if (!looksLike(recipe.output.format, drawn))
+            throw new Error(`The drawn SVG isn’t a ${spec.label} file, so it wasn’t kept.`)
+        }
+        inputs.push({
+          path: s.durationMs ? join(dir, SVG_FRAME_PATTERN) : paths[0],
+          demuxer: s.durationMs ? 'image2' : 'png_pipe',
+          width: W,
+          height: H,
+          moving: s.durationMs > 0,
+          ...(s.durationMs ? { durationMs: s.durationMs, fps: s.fps } : {})
+        })
+      }
+      for (const a of kind === 'svg' ? [] : sources) {
         const f = await this.d.images.fileOf(a.id)
         if (!f)
           throw new Error(`“${a.name}” isn’t in the app’s folders (or its drive isn’t connected).`)
@@ -316,8 +376,11 @@ export class ConvertService {
       // quality, fewer colours, then smaller).
       const tries = recipe.output.maxMb ? FIT_TRIES : 1
       let r = recipe
-      let made: { bytes: Uint8Array[]; built: ReturnType<typeof buildArgs>; out: string }
-      for (let t = 1; ; t++) {
+      let made: { bytes: Uint8Array[]; expectedMs: number; out?: string } = {
+        bytes: drawn ? [drawn] : [],
+        expectedMs: 0
+      }
+      for (let t = 1; !drawn; t++) {
         const dir = join(work, `try-${t}`)
         await mkdir(dir)
         const many = planOf(r, planIns).files > 1
@@ -328,13 +391,15 @@ export class ConvertService {
           ...(av1 ? { av1Encoder: av1 } : {}),
           ...(watermark ? { watermark } : {})
         })
-        const res = await runFfmpeg(exe, built.args, {
+        const res = await runFfmpeg(exe!, built.args, {
           cwd: work,
           timeoutMs: this.d.timeoutMs ?? 5 * 60_000,
           signal,
           onProgress: (ms) => {
             const part = built.expectedMs > 0 ? Math.min(1, ms / built.expectedMs) : 0
-            job.progress = Math.min(0.99, (t - 1 + part) / tries)
+            const done = Math.min(0.99, (t - 1 + part) / tries)
+            // An SVG's frames were the first half.
+            job.progress = kind === 'svg' ? 0.5 + done / 2 : done
             this.emit(job)
           }
         })
@@ -346,7 +411,7 @@ export class ConvertService {
             `ffmpeg couldn’t convert it: ${lastLine(res.stderr) || `exit ${res.code}`}.`
           )
         const bytes = await readOutputs(out, built.plan.files, recipe.output.format, spec.label)
-        made = { bytes, built, out }
+        made = { bytes, expectedMs: built.expectedMs, out }
         const total = bytes.reduce((n, b) => n + b.byteLength, 0)
         const target = (r.output.maxMb ?? 0) * 1024 * 1024
         if (!target || total <= target) break
@@ -359,7 +424,7 @@ export class ConvertService {
       }
       // A video's first frame, for its thumbnail.
       let poster: Uint8Array | null = null
-      if (spec.media === 'video') {
+      if (spec.media === 'video' && exe && made.out) {
         const png = join(work, 'poster.png')
         const p = await runFfmpeg(exe, posterArgs(made.out, png, recipe.output.format), {
           cwd: work,
@@ -388,7 +453,7 @@ export class ConvertService {
           },
           // The recipe that made it (after a fit-under try: the one that fitted).
           options: { convert: r },
-          ...(spec.media === 'video' ? { durationMs: made.built.expectedMs } : {})
+          ...(spec.media === 'video' ? { durationMs: made.expectedMs } : {})
         })
         assets.push(asset)
       }
@@ -405,6 +470,23 @@ export class ConvertService {
     }
   }
 }
+
+/** Formats without transparency: an SVG is drawn on white for them. */
+const OPAQUE = new Set<string>(['jpeg', 'mp4', 'webm-vp9', 'webm-av1', 'avif'])
+
+/** An SVG to PNG or JPEG as it is: the window's picture, no ffmpeg. */
+export function svgDirect(r: Recipe): boolean {
+  return (
+    kindOf(r) === 'svg' &&
+    (r.output.format === 'png' || r.output.format === 'jpeg') &&
+    !r.steps.length &&
+    !r.output.maxMb &&
+    !r.svg?.durationMs
+  )
+}
+
+const tooBig = (): string =>
+  `That’s too large to draw (at most ${MAX_SVG_PIXELS / 1_000_000} megapixels): pick a smaller width.`
 
 /** The watermark step's image, if there is one. */
 function watermarkOf(r: Recipe): string | undefined {

@@ -85,6 +85,7 @@ import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
+import { SvgRenderWindow } from './media/svg-render'
 import { forDownload } from './media/svg-safe'
 
 // Windows looks for a program in the current folder before PATH; this
@@ -356,7 +357,9 @@ async function main(): Promise<void> {
       : {})
   })
   await ffmpeg.load()
-  const convert = new ConvertService({ dataDir, db, images, ffmpeg })
+  // SVGs are drawn by a hidden, sandboxed, offscreen window (Phase 7b).
+  const svgRender = new SvgRenderWindow(join(__dirname, '../preload'))
+  const convert = new ConvertService({ dataDir, db, images, ffmpeg, svg: svgRender })
   // What a crash left half-done (the app's own convert-tmp only).
   await convert.sweep().catch(() => 0)
   const gallery = new GalleryService({ db })
@@ -699,6 +702,7 @@ async function main(): Promise<void> {
         await chat.close().catch(() => undefined)
         images.stop()
         thumbWorker.close()
+        svgRender.close()
         await Promise.all([
           settings.flush(),
           secrets.flush(),

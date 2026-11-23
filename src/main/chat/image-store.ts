@@ -29,7 +29,7 @@ import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
 import { moveNoOverwrite, sameFile, WontOverwriteError, writeNewFile } from '../core/file-moves'
 import { animFields } from '../media/anim-info'
-import { isSvgMime, safeSvgBytes } from '../media/svg-safe'
+import { isSvgMime, safeSvgBytes, svgSize } from '../media/svg-safe'
 
 export const PENDING_DIR = 'pending'
 
@@ -77,6 +77,13 @@ export function imageSize(b: Uint8Array): { width: number; height: number } | un
       i += 2 + len
     }
   }
+  // SVG (Phase 7b): its own width and height, else its viewBox.
+  const head = u
+    .subarray(0, 8192)
+    .toString('utf8')
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+  if (head.startsWith('<') && /<svg\b/i.test(head)) return svgSize(head) ?? undefined
   // AVIF (Phase 7b): the first image's spatial extents box ("ispe": version
   // and flags, then width and height).
   if (

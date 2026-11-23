@@ -4,6 +4,6 @@
     "lib": ["ES2023", "DOM"],
     "composite": false
   },
-  "include": ["src/preload/thumbs.ts"],
+  "include": ["src/preload/thumbs.ts", "src/preload/svg-render.ts"],
   "exclude": []
 }

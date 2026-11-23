@@ -36,5 +36,10 @@
     "src/renderer/src/lib/image-url.ts",
     "src/renderer/src/lib/platform.ts"
   ],
-  "exclude": ["tests/browser/stub-api.ts", "tests/phone-web-api.test.ts", "src/preload/thumbs.ts"]
+  "exclude": [
+    "tests/browser/stub-api.ts",
+    "tests/phone-web-api.test.ts",
+    "src/preload/thumbs.ts",
+    "src/preload/svg-render.ts"
+  ]
 }
