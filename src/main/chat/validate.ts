@@ -54,7 +54,8 @@ const draft = sendOptions.extend({
   preset: z
     .object({ id, name: z.string().max(200) })
     .strict()
-    .optional()
+    .optional(),
+  animate: z.object({ sourceId: id.nullable() }).strict().optional()
 })
 
 export function checkDraft(v: unknown): Draft {

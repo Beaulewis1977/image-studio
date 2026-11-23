@@ -250,3 +250,37 @@ describe('Convert / Edit', () => {
     }
   })
 })
+
+describe('Animate SVG (composer)', () => {
+  it('the toggle sends the next message as "Animate SVG", with its worst case and a cheaper model', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await page.locator('[data-animate-toggle]').click()
+      const chip = page.locator('[data-animate-chip]')
+      await expect
+        .poll(() => chip.textContent())
+        .toMatch(/Animate SVG \(from your description\) · up to \$1\.60 in text tokens/)
+      await page.locator('[data-animate-cheaper]').click()
+      await page.getByRole('textbox', { name: 'Message' }).fill('A spinning star')
+      await page.keyboard.press('Control+Enter')
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const [, , o] = (await calls(page, 'send'))[0].args as [
+        string,
+        string,
+        Record<string, unknown>
+      ]
+      expect(o).toMatchObject({
+        animate: { sourceId: null },
+        chatModel: { provider: 'openai', model: 'gpt-6.2-astra' }
+      })
+      // For that message only.
+      await expect.poll(() => chip.count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

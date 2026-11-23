@@ -86,6 +86,7 @@ import { registerMediaIpc } from './ipc-media'
 import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
 import { SvgRenderWindow } from './media/svg-render'
+import { mediaTools } from './tools/media-tools'
 import { forDownload } from './media/svg-safe'
 
 // Windows looks for a program in the current folder before PATH; this
@@ -326,6 +327,9 @@ async function main(): Promise<void> {
   await costs.load()
   costs.start()
   const chat = new ChatService({
+    // The chat's media tools (Phase 7b): convert_media and animate_svg. The
+    // conversion service is made below; the tools only use it when called.
+    tools: mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),
     dataDir,
     roots,
     db,

@@ -18,9 +18,12 @@ import {
   Loader2,
   Paperclip,
   SlidersHorizontal,
+  Sparkles,
   Square,
-  TriangleAlert
+  TriangleAlert,
+  X
 } from 'lucide-react'
+import { useAnimateInbox, type AnimatePick } from '@/lib/animate'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { withPreset, type SendOptionsPatch } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
@@ -128,6 +131,9 @@ export function Composer({
   }
   const [opts, setOpts] = useState<SendOptions | null>(null)
   const [estimate, setEstimate] = useState<Estimate | null>(null)
+  /** "Animate SVG" for the next message (Phase 7b): the chat writes an animated SVG. */
+  const [animate, setAnimate] = useState<AnimatePick | null>(null)
+  useAnimateInbox(sessionId, setAnimate)
   const [sending, setSending] = useState(false)
   const [items, setItemsState] = useState<TrayItem[]>(() => trays.get(draftKey) ?? [])
   const itemsRef = useRef(items)
@@ -280,7 +286,8 @@ export function Composer({
         .estimate(sessionId, {
           ...opts,
           text: withPreset(text, preset) || ' ',
-          ...(items.length ? { attachments: toAttachments(items) } : {})
+          ...(items.length ? { attachments: toAttachments(items) } : {}),
+          ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {})
         })
         .then(
           (e) => setEstimate(e),
@@ -288,7 +295,7 @@ export function Composer({
         )
     }, 300)
     return () => window.clearTimeout(t)
-  }, [opts, text, sessionId, items, preset])
+  }, [opts, text, sessionId, items, preset, animate])
 
   if (!opts) return <div className="h-[120px]" />
 
@@ -410,6 +417,7 @@ export function Composer({
         text: withPreset(text, preset),
         ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
+        ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
       if (how === 'stop' && sessionId && busy) {
@@ -419,6 +427,7 @@ export function Composer({
       } else await onSend(draft)
       setText('')
       setItems(() => [])
+      setAnimate(null)
       dropPreset()
       // The next message gets the project's "always" images again.
       for (const k of [...prefilled]) if (k.startsWith(`${draftKey}|`)) prefilled.delete(k)
@@ -577,6 +586,38 @@ export function Composer({
           ))}
         </div>
       )}
+      {animate && opts.mode === 'chat' && (
+        <div
+          className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/50 px-2 py-1 text-2xs"
+          data-animate-chip
+        >
+          <Sparkles className="size-3.5 text-primary" />
+          <span>
+            Animate SVG{animate.name ? `: ${animate.name}` : ' (from your description)'}
+            {estimate?.animate?.worstUsd != null &&
+              ` · up to $${estimate.animate.worstUsd.toFixed(2)} in text tokens with this chat model`}
+          </span>
+          {estimate?.animate?.cheaper && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => change({ chatModel: estimate.animate!.cheaper!.ref })}
+              data-animate-cheaper
+            >
+              Use {estimate.animate.cheaper.label} (up to $
+              {estimate.animate.cheaper.worstUsd.toFixed(2)})
+            </Button>
+          )}
+          <button
+            type="button"
+            aria-label="Don’t animate"
+            className="ml-auto rounded p-0.5 text-muted-foreground hover:bg-secondary"
+            onClick={() => setAnimate(null)}
+          >
+            <X className="size-3" />
+          </button>
+        </div>
+      )}
       <AttachmentTray
         items={items}
         plans={estimate?.inputs}
@@ -669,6 +710,20 @@ export function Composer({
             <Paperclip />
           </Button>
         </Tooltip>
+        {opts.mode === 'chat' && (
+          <Tooltip content="Animate SVG: the chat writes an animated SVG (text tokens only; its worst case is in the estimate)">
+            <Button
+              size="icon-sm"
+              variant={animate ? 'secondary' : 'ghost'}
+              aria-label="Animate SVG"
+              aria-pressed={!!animate}
+              onClick={() => setAnimate((a) => (a ? null : { sourceId: null }))}
+              data-animate-toggle
+            >
+              <Sparkles />
+            </Button>
+          </Tooltip>
+        )}
         <Segmented
           ariaLabel="Mode"
           value={opts.mode}

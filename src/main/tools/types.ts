@@ -68,6 +68,8 @@ export interface TurnInfo {
   capTool: boolean
   /** … or only because the images are GIFs (the built-in tool doesn't document GIF). */
   gifTool?: boolean
+  /** A message sent as "Animate SVG" (animate_svg is offered). */
+  animate?: boolean
 }
 
 /** One call, as a plug-in sees it. */

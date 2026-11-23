@@ -939,6 +939,19 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         estimated: true
       },
       models: draft.mode === 'direct' ? 'Direct' : 'Chat · Create',
+      // "Animate SVG" (Phase 7b): its worst case, and a cheaper chat model.
+      ...(draft.animate
+        ? {
+            animate: {
+              worstUsd: 1.6,
+              cheaper: {
+                ref: { provider: 'openai', model: 'gpt-6.2-astra' },
+                label: 'GPT-6.2 Astra',
+                worstUsd: 0.4
+              }
+            }
+          }
+        : {}),
       ...(state.settings.spending.askAboveUsd < 0.05
         ? {
             confirm: {
@@ -956,10 +969,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         chatModel: draft.chatModel,
         image: draft.image,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
-        ...(draft.preset ? { preset: draft.preset } : {})
+        ...(draft.preset ? { preset: draft.preset } : {}),
+        ...(draft.animate ? { animate: draft.animate } : {})
       })
-      const { text, attachments, action: _x, ...send } = draft
+      const { text, attachments, action: _x, animate: _a, ...send } = draft
       void _x
+      void _a
       const order = Math.max(0, ...queued(sid).map((m) => m.queueOrder ?? 0)) + 1
       const m: Message = {
         id: `m-u${++n}`,

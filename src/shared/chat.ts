@@ -60,7 +60,22 @@ export interface Draft extends SendOptions {
    * reply ends. Never stops the reply.
    */
   steer?: boolean
+  /** "Animate SVG" (Phase 7b): the chat writes an animated SVG (from this SVG, or from the prompt). */
+  animate?: AnimateRequest
 }
+
+/** "Animate SVG": the SVG to animate (null: from the prompt alone). */
+export interface AnimateRequest {
+  sourceId: string | null
+}
+
+/**
+ * An animated SVG is at most 256 KB; the reply that writes it may use this
+ * many output tokens, counted at their worst case before it's sent (and sent
+ * as its max_output_tokens, so it can't go over).
+ */
+export const ANIMATE_MAX_SVG_BYTES = 256 * 1024
+export const ANIMATE_OUTPUT_TOKENS = 100_000
 
 /** Why a message waits for your OK. */
 export interface ConfirmNeed {
@@ -182,6 +197,8 @@ export interface Message {
   queueOrder?: number
   /** Queued with "Send now": added at the reply's next step (it goes before the rest of the queue). */
   steer?: boolean
+  /** Sent as "Animate SVG" (Phase 7b). */
+  animate?: AnimateRequest
   /** The estimate when it was (or will be) sent. */
   estimate?: Cost
   confirm?: ConfirmNeed
@@ -280,6 +297,11 @@ export interface Estimate {
   inputs?: InputPlan[]
   /** Why the attachments can't be sent as they are (too many, the model can't edit…). */
   inputProblem?: string
+  /** "Animate SVG": its worst case with this chat model, and a cheaper one when there's one. */
+  animate?: {
+    worstUsd: number | null
+    cheaper?: { ref: ModelRef; label: string; worstUsd: number }
+  }
 }
 
 /**
