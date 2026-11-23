@@ -47,6 +47,33 @@ if (args.includes('-encoders')) {
   process.exit(0)
 }
 
+if (args.includes('-filters')) {
+  const names = [
+    'drawtext',
+    'minterpolate',
+    'framerate',
+    'xfade',
+    'xstack',
+    'hstack',
+    'vstack',
+    'tile',
+    'reverse',
+    'lutrgb',
+    'hue',
+    'unsharp',
+    'gblur',
+    'overlay',
+    'colorchannelmixer',
+    'scale',
+    'fps'
+  ]
+  const list = names
+    .filter((n) => !(mode === 'no-drawtext' && n === 'drawtext'))
+    .map((n) => ` TS ${n.padEnd(17)} V->V       ${n}`)
+  out(`Filters:\n  T.. = Timeline support\n ------\n${list.join('\n')}\n`)
+  process.exit(0)
+}
+
 // A conversion: check it the way the app promises to build it.
 const fail = (code, msg) => {
   err(`${msg}\n`)

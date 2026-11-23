@@ -1287,6 +1287,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     convertCancel: async (id) => log('convertCancel', id),
     convertJobs: async () => [],
+    convertPreview: async (recipe, id) => {
+      log('convertPreview', { recipe, id })
+      return { bytes: new Uint8Array(), mime: 'image/webp' }
+    },
+    convertCancelPreview: async (id) => log('convertCancelPreview', id),
     onConvertChanged: (cb) => {
       convertListeners.add(cb)
       return () => convertListeners.delete(cb)

@@ -27,6 +27,7 @@ import {
 import { encodePng } from '../src/main/fixtures/png'
 import { sampleGif } from '../src/main/fixtures/gif'
 import { animInfo } from '../src/main/media/anim-info'
+import { planOf, previewRecipe } from '../src/shared/recipe-plan'
 import { makeTemp, removeTemp } from './helpers'
 
 const FF = process.env.STUDIO_FFMPEG ?? ''
@@ -429,5 +430,27 @@ describe.skipIf(!has)('overlays and combining with a real ffmpeg', () => {
     expect(Math.abs((animInfo(readFileSync(gif.out))?.durationMs ?? 0) - 800)).toBeLessThanOrEqual(
       40
     )
+  })
+})
+
+describe.skipIf(!has)('a preview with a real ffmpeg', () => {
+  it('stops at 3 s, small and slow', () => {
+    const p = join(dir, 'long.gif')
+    writeFileSync(p, sampleGif('long', 60, 100, 64))
+    const src = { path: p, width: 64, height: 64, durationMs: 6000, fps: 10 }
+    const r = checkRecipe({ inputs: ['a'], steps: [], output: { format: 'gif', plays: 0 } })
+    const pr = previewRecipe(r, planOf(r, [{ ...src, moving: true }]))
+    const out = join(dir, 'preview.gif')
+    const b = buildArgs(checkRecipe(pr.recipe), {
+      inputs: [{ ...src, demuxer: 'gif' }],
+      outPath: out,
+      limitMs: pr.limitMs
+    })
+    execFileSync(
+      FF,
+      b.args.filter((x) => x !== '-progress' && x !== 'pipe:1'),
+      { stdio: 'pipe' }
+    )
+    expect(animInfo(readFileSync(out))?.durationMs).toBe(3000)
   })
 })

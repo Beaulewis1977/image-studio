@@ -40,6 +40,8 @@ export interface BuildContext {
   av1Encoder?: 'libsvtav1' | 'libaom-av1'
   /** The watermark step's image (a still of the app's own). */
   watermark?: InputFile
+  /** A preview: the output stops here (ms), so ffmpeg reads no more than it needs. */
+  limitMs?: number
 }
 
 /**
@@ -628,6 +630,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     '[out]',
     ...(outRate ? ['-r', outRate] : []),
     ...outputArgs(r, ctx, plan),
+    ...(ctx.limitMs ? ['-t', sec(ctx.limitMs)] : []),
     '-n',
     ctx.outPath
   )

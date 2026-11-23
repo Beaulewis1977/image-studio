@@ -23,7 +23,7 @@ import type { FfmpegStatus } from '@shared/ffmpeg'
 import { JsonStore } from '../core/json-store'
 import { log } from '../core/logger'
 import { FFMPEG_PIN, type FfmpegPin } from '@shared/ffmpeg-pin'
-import { parseFacts, runFfmpeg, type FfmpegExe, type FfmpegFacts } from './ffmpeg-run'
+import { parseFacts, parseFilters, runFfmpeg, type FfmpegExe, type FfmpegFacts } from './ffmpeg-run'
 
 interface Saved {
   source?: 'download' | 'own'
@@ -34,6 +34,7 @@ interface Saved {
   version?: string
   license?: string
   encoders?: FfmpegFacts['encoders']
+  filters?: string[]
   checkedAt?: number
 }
 
@@ -134,6 +135,7 @@ export class FfmpegTool {
       ...(s.version ? { version: s.version } : {}),
       ...(s.license ? { license: s.license } : {}),
       ...(s.encoders ? { encoders: s.encoders } : {}),
+      ...(s.filters ? { filters: s.filters } : {}),
       ...(s.checkedAt ? { checkedAt: s.checkedAt } : {}),
       ...(this.problem ? { problem: this.problem } : {}),
       pinned
@@ -165,6 +167,7 @@ export class FfmpegTool {
         version: facts.version,
         license: facts.license,
         encoders: facts.encoders,
+        ...(facts.filters ? { filters: facts.filters } : {}),
         checkedAt: this.now()
       })
       await this.store.flush()
@@ -196,6 +199,10 @@ export class FfmpegTool {
     const e = await run(['-hide_banner', '-encoders'])
     const facts = parseFacts(v.stdout, e.stdout)
     if (!facts) throw new FfmpegError('it isn’t ffmpeg (its version line is missing).')
+    // The toolkit's filters (Phase 7b): a build without one hides that step.
+    // No answer: not known, so every step is tried.
+    const f = await run(['-hide_banner', '-filters']).catch(() => null)
+    if (f?.code === 0) facts.filters = parseFilters(f.stdout)
     return facts
   }
 
@@ -213,6 +220,7 @@ export class FfmpegTool {
       version: facts.version,
       license: facts.license,
       encoders: facts.encoders,
+      ...(facts.filters ? { filters: facts.filters } : {}),
       checkedAt: this.now()
     })
     await this.store.flush()
@@ -296,6 +304,7 @@ export class FfmpegTool {
         version: facts.version,
         license: facts.license,
         encoders: facts.encoders,
+        ...(facts.filters ? { filters: facts.filters } : {}),
         checkedAt: this.now()
       })
       await this.store.flush()

@@ -37,6 +37,8 @@ export interface FfmpegStatus {
   version?: string
   license?: string
   encoders?: FfmpegEncoders
+  /** Which of the toolkit's filters it has (left out: not checked yet, so tried). */
+  filters?: string[]
   /** What went wrong, in words (a failed install, a check that failed). */
   problem?: string
   checkedAt?: number
@@ -54,4 +56,28 @@ export interface FfmpegStatus {
     buildUrl: string
     licenseUrl: string
   }
+}
+
+/** The filters the toolkit's steps use (Phase 7b), checked once with -filters. */
+export const TOOLKIT_FILTERS = [
+  'drawtext',
+  'minterpolate',
+  'framerate',
+  'xfade',
+  'xstack',
+  'hstack',
+  'vstack',
+  'tile',
+  'reverse',
+  'lutrgb',
+  'hue',
+  'unsharp',
+  'gblur',
+  'overlay',
+  'colorchannelmixer'
+] as const
+
+/** Has this build that filter? (Not checked yet: tried.) */
+export function hasFilter(filters: string[] | undefined, name: string): boolean {
+  return !filters || filters.includes(name)
 }

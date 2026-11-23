@@ -6,6 +6,7 @@
 // says (a fresh folder of the app's own); every input also gets
 // `-protocol_whitelist file,pipe`, so it can't open a network address.
 
+import { TOOLKIT_FILTERS } from '@shared/ffmpeg'
 import { spawn } from 'node:child_process'
 import { isAbsolute } from 'node:path'
 import type { FfmpegEncoders } from '@shared/ffmpeg'
@@ -141,6 +142,8 @@ export interface FfmpegFacts {
   /** From its configuration: LGPL unless built with --enable-gpl (GPL) or --enable-nonfree. */
   license: 'LGPL-3.0' | 'LGPL-2.1' | 'GPL-3.0' | 'GPL-2.0' | 'nonfree'
   encoders: FfmpegEncoders
+  /** Which of the toolkit's filters it has (Phase 7b; left out when -filters didn't answer). */
+  filters?: string[]
 }
 
 export function parseFacts(version: string, encoders: string): FfmpegFacts | null {
@@ -179,4 +182,11 @@ export function parseFacts(version: string, encoders: string): FfmpegFacts | nul
           : {})
     }
   }
+}
+
+/** Which of the toolkit's filters a `-filters` list has (Phase 7b). */
+export function parseFilters(list: string): string[] {
+  const names = new Set<string>()
+  for (const m of list.matchAll(/^\s*[A-Z.]{2,3}\s+(\w+)\s+\S+->\S+/gm)) names.add(m[1])
+  return TOOLKIT_FILTERS.filter((f) => names.has(f))
 }

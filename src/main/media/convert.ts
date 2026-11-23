@@ -26,7 +26,7 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '@shared/entities'
-import { canEncode } from '@shared/ffmpeg'
+import { canEncode, hasFilter } from '@shared/ffmpeg'
 import {
   checkRecipe,
   FONTS,
@@ -34,9 +34,10 @@ import {
   OUTPUTS,
   RecipeError,
   type ConvertJob,
+  type OutputSpec,
   type Recipe
 } from '@shared/recipe'
-import { nextTry, planOf, type PlanInput } from '@shared/recipe-plan'
+import { filtersNeeded, nextTry, planOf, previewRecipe, type PlanInput } from '@shared/recipe-plan'
 import { isSvgMime, sanitizeSvg, svgSize } from './svg-safe'
 import { frameTimes, MAX_SVG_PIXELS, SVG_FRAME_PATTERN, type SvgFrameRenderer } from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
@@ -78,9 +79,24 @@ export interface ConvertDeps {
   now?: () => number
 }
 
+/** At most this many conversions (and previews) run at once; the rest wait. */
+export const MAX_RUNNING = 2
+
+export interface Preview {
+  bytes: Uint8Array
+  mime: string
+}
+
 export class ConvertService {
   private jobs = new Map<string, { job: ConvertJob; stop: AbortController }>()
   private listeners = new Set<(j: ConvertJob) => void>()
+  /** Previews: never shown as conversions, never saved. */
+  private previews = new Map<string, AbortController>()
+  private quiet = new Set<string>()
+  private running = 0
+  private waiting: (() => void)[] = []
+  private runs = new Set<Promise<unknown>>()
+  private closing = false
 
   constructor(private readonly d: ConvertDeps) {}
 
@@ -94,7 +110,63 @@ export class ConvertService {
   }
 
   private emit(j: ConvertJob): void {
+    if (this.quiet.has(j.id)) return
     for (const l of this.listeners) l({ ...j })
+  }
+
+  /** A place to run (at most MAX_RUNNING at once); the job waits, queued, until there is one. */
+  private async slot(job: ConvertJob, signal: AbortSignal): Promise<() => void> {
+    if (this.running >= MAX_RUNNING) {
+      job.queued = true
+      this.emit(job)
+      await new Promise<void>((resolve, reject) => {
+        const go = (): void => {
+          signal.removeEventListener('abort', stop)
+          resolve()
+        }
+        const stop = (): void => {
+          this.waiting = this.waiting.filter((w) => w !== go)
+          reject(new Error('Stopped.'))
+        }
+        this.waiting.push(go)
+        signal.addEventListener('abort', stop, { once: true })
+      })
+      delete job.queued
+      this.emit(job)
+    }
+    this.running++
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      this.running--
+      this.waiting.shift()?.()
+    }
+  }
+
+  /**
+   * Quitting: no new conversions; those running (and waiting) are stopped
+   * (ffmpeg is killed), and their working folders removed, within `ms`. A
+   * library save already under way finishes (the write guard); nothing
+   * half-made is ever kept.
+   */
+  async close(ms = 2_000): Promise<void> {
+    this.closing = true
+    for (const { stop } of this.jobs.values()) stop.abort()
+    for (const stop of this.previews.values()) stop.abort()
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      Promise.allSettled([...this.runs]),
+      new Promise((r) => (timer = setTimeout(r, ms)))
+    ])
+    clearTimeout(timer)
+  }
+
+  /** Track a run until it settles (quitting waits for it). */
+  private track<T>(p: Promise<T>): Promise<T> {
+    this.runs.add(p)
+    void p.finally(() => this.runs.delete(p)).catch(() => undefined)
+    return p
   }
 
   /**
@@ -163,6 +235,76 @@ export class ConvertService {
    * come as changes). A recipe that can't run is refused here, with why.
    */
   async start(raw: unknown): Promise<ConvertJob> {
+    const { recipe, list, spec } = this.prepare(raw)
+    const job: ConvertJob = {
+      id: randomUUID(),
+      state: 'running',
+      progress: 0,
+      label: spec.label,
+      inputs: recipe.inputs,
+      startedAt: (this.d.now ?? Date.now)()
+    }
+    const stop = new AbortController()
+    this.jobs.set(job.id, { job, stop })
+    this.emit(job)
+    void this.track(this.run(job, recipe, list, stop.signal)).then(
+      (r) => {
+        const assets = r.assets ?? []
+        job.state = 'done'
+        job.progress = 1
+        job.assetId = assets[0].id
+        if (assets.length > 1) job.assetIds = assets.map((a) => a.id)
+        this.emit(job)
+      },
+      (err: unknown) => {
+        job.state = stop.signal.aborted ? 'cancelled' : 'failed'
+        if (!stop.signal.aborted) job.error = (err as Error).message
+        this.emit(job)
+      }
+    )
+    return { ...job }
+  }
+
+  /**
+   * A quick, small version (previewRecipe: ≤ 320 px, the first 3 s, ≤ 12 fps),
+   * made like the real one but never saved: its bytes, for the window to
+   * show. `id`: the window's own, to stop it (cancelPreview).
+   */
+  async preview(raw: unknown, id: string): Promise<Preview> {
+    const { recipe, list } = this.prepare(raw)
+    const plan = planOf(recipe, list.map(planInput))
+    const p = previewRecipe(recipe, plan)
+    const small = checkRecipe(p.recipe)
+    this.previews.get(id)?.abort()
+    const stop = new AbortController()
+    this.previews.set(id, stop)
+    const job: ConvertJob = {
+      id: randomUUID(),
+      state: 'running',
+      progress: 0,
+      label: 'Preview',
+      inputs: small.inputs,
+      startedAt: (this.d.now ?? Date.now)()
+    }
+    this.quiet.add(job.id)
+    try {
+      const r = await this.track(
+        this.run(job, small, list, stop.signal, { limitMs: p.limitMs, preview: true })
+      )
+      return { bytes: r.preview!, mime: OUTPUTS[small.output.format].mime }
+    } finally {
+      this.quiet.delete(job.id)
+      if (this.previews.get(id) === stop) this.previews.delete(id)
+    }
+  }
+
+  cancelPreview(id: string): void {
+    this.previews.get(id)?.abort()
+  }
+
+  /** A recipe checked against what it's made from, this ffmpeg and the app's state. */
+  private prepare(raw: unknown): { recipe: Recipe; list: Asset[]; spec: OutputSpec } {
+    if (this.closing) throw new RecipeError('The app is closing.')
     const recipe = checkRecipe(raw)
     const sources = recipe.inputs.map((id) => this.d.db.assets.get(id))
     if (sources.some((a) => !a)) throw new RecipeError('One of those images isn’t there any more.')
@@ -203,32 +345,11 @@ export class ConvertService {
           ? 'MP4 needs Windows’ H.264 encoder (Media Foundation), which this PC doesn’t have. On Windows “N” editions, install Microsoft’s Media Feature Pack, or pick WebM.'
           : `This ffmpeg can’t make ${spec.label}.`
       )
-    const job: ConvertJob = {
-      id: randomUUID(),
-      state: 'running',
-      progress: 0,
-      label: spec.label,
-      inputs: recipe.inputs,
-      startedAt: (this.d.now ?? Date.now)()
-    }
-    const stop = new AbortController()
-    this.jobs.set(job.id, { job, stop })
-    this.emit(job)
-    void this.run(job, recipe, list, stop.signal).then(
-      (assets) => {
-        job.state = 'done'
-        job.progress = 1
-        job.assetId = assets[0].id
-        if (assets.length > 1) job.assetIds = assets.map((a) => a.id)
-        this.emit(job)
-      },
-      (err: unknown) => {
-        job.state = stop.signal.aborted ? 'cancelled' : 'failed'
-        if (!stop.signal.aborted) job.error = (err as Error).message
-        this.emit(job)
-      }
-    )
-    return { ...job }
+    // The filters it needs (a build without one can't run it).
+    const missing = filtersNeeded(recipe).find((f) => !hasFilter(status.filters, f))
+    if (missing && !svgDirect(recipe))
+      throw new RecipeError(`This ffmpeg can’t do that: it has no “${missing}” filter.`)
+    return { recipe, list, spec }
   }
 
   /** Run one and wait for it (tests, and later the chat's tool). */
@@ -247,12 +368,20 @@ export class ConvertService {
     job: ConvertJob,
     recipe: Recipe,
     sources: Asset[],
-    signal: AbortSignal
-  ): Promise<Asset[]> {
+    signal: AbortSignal,
+    opts: { limitMs?: number; preview?: boolean } = {}
+  ): Promise<{ assets?: Asset[]; preview?: Uint8Array }> {
     const spec = OUTPUTS[recipe.output.format]
     const kind = kindOf(recipe)
+    const release = await this.slot(job, signal)
     // Only in the app's own convert-tmp (never through a link or junction).
-    const work = join((await this.ownTmp(true))!, job.id)
+    const work = join(
+      (await this.ownTmp(true).catch((e: unknown) => {
+        release()
+        throw e
+      }))!,
+      job.id
+    )
     await mkdir(work)
     try {
       const direct = svgDirect(recipe)
@@ -389,7 +518,8 @@ export class ConvertService {
           inputs,
           outPath: out,
           ...(av1 ? { av1Encoder: av1 } : {}),
-          ...(watermark ? { watermark } : {})
+          ...(watermark ? { watermark } : {}),
+          ...(opts.limitMs ? { limitMs: opts.limitMs } : {})
         })
         const res = await runFfmpeg(exe!, built.args, {
           cwd: work,
@@ -422,6 +552,7 @@ export class ConvertService {
           )
         r = next
       }
+      if (opts.preview) return { preview: made.bytes[0] }
       // A video's first frame, for its thumbnail.
       let poster: Uint8Array | null = null
       if (spec.media === 'video' && exe && made.out) {
@@ -463,10 +594,11 @@ export class ConvertService {
         await writeFileAtomic(to, poster, [this.d.dataDir]).catch(() => undefined)
       }
       log.info(`Converted ${recipe.inputs.length} image(s) to ${spec.label}`)
-      return assets
+      return { assets }
     } finally {
       // Only this job's own working folder.
       await rm(work, { recursive: true, force: true }).catch(() => undefined)
+      release()
     }
   }
 }

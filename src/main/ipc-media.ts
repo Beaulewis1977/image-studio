@@ -41,4 +41,12 @@ export function registerMediaIpc(d: MediaIpcDeps): void {
     if (typeof id === 'string' && id.length <= 80) d.convert.cancel(id)
   })
   handle('convert:list', () => d.convert.list())
+  // A quick, small version before the full render (never saved).
+  handle('convert:preview', (_e, recipe: unknown, id: unknown) => {
+    if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Not a preview id.')
+    return d.convert.preview(recipe, id)
+  })
+  handle('convert:cancelPreview', (_e, id: unknown) => {
+    if (typeof id === 'string' && id.length <= 80) d.convert.cancelPreview(id)
+  })
 }

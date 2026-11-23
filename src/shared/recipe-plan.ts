@@ -16,7 +16,8 @@ import {
   type OutputFormat,
   type Recipe,
   type RecipeOutput,
-  type RecipeStep
+  type RecipeStep,
+  type StillPick
 } from './recipe'
 
 /** An input as the app knows it (from its asset record). */
@@ -330,4 +331,87 @@ export function describePlan(p: Plan, bytes: number): string {
   parts.push(`${p.width} × ${p.height}`)
   if (p.moving) parts.push(`${Math.round(p.fps * 10) / 10} fps`)
   return parts.join(' · ')
+}
+
+/** The ffmpeg filters a recipe needs beyond the basics (a build without one can't run it). */
+export function filtersNeeded(r: Recipe): string[] {
+  const out = new Set<string>()
+  for (const s of r.steps) {
+    if (s.op === 'caption') out.add('drawtext')
+    if (s.op === 'interpolate') out.add(s.mode === 'motion' ? 'minterpolate' : 'framerate')
+    if (s.op === 'reverse' || s.op === 'boomerang') out.add('reverse')
+    if (s.op === 'watermark') {
+      out.add('overlay')
+      if (s.opacity < 1) out.add('colorchannelmixer')
+    }
+    if (s.op === 'look') {
+      if (s.brightness !== 0 || s.contrast !== 1) out.add('lutrgb')
+      if (s.grayscale || s.saturation !== 1) out.add('hue')
+      if (s.sharpen > 0) out.add('unsharp')
+      if (s.blur > 0) out.add('gblur')
+    }
+  }
+  if (r.crossfadeMs) out.add('xfade')
+  if (r.kind === 'stack')
+    out.add(r.layout === 'column' ? 'vstack' : r.layout === 'grid' ? 'xstack' : 'hstack')
+  if (r.output.pick?.mode === 'sheet') out.add('tile')
+  return [...out]
+}
+
+/** A preview: at most this wide, this long and this many frames a second. */
+export const PREVIEW = { width: 320, ms: 3000, fps: 12 } as const
+
+/**
+ * The quick, small version of a recipe shown before the full render: at most
+ * 320 px wide, the first 3 s, 12 fps; the same format for images (so GIF
+ * colours and JPEG quality show), animated WebP for videos, extracted frames
+ * as one contact sheet; never "fit under". `limitMs`: cut the result there.
+ */
+export function previewRecipe(r: Recipe, plan: Plan): { recipe: Recipe; limitMs: number } {
+  const spec = OUTPUTS[r.output.format]
+  const o = r.output
+  const output: RecipeOutput =
+    spec.media === 'video'
+      ? { format: 'webp', plays: 0, quality: 70, lossless: false }
+      : { ...o, ...(o.pick?.mode === 'frames' ? { pick: sheetOf(o.pick.count) } : {}) }
+  delete output.maxMb
+  const steps: RecipeStep[] = r.steps.map((s) => {
+    if (s.op === 'fps') return { ...s, fps: Math.min(s.fps, PREVIEW.fps) }
+    if (s.op === 'interpolate') return { ...s, fps: Math.min(s.fps, PREVIEW.fps) }
+    return s
+  })
+  const scale = steps.findIndex((s) => s.op === 'scale')
+  const width = Math.min(
+    scale >= 0 ? (steps[scale] as { width: number }).width : plan.frame.width,
+    PREVIEW.width
+  )
+  if (r.kind !== 'svg') {
+    if (scale >= 0) steps[scale] = { op: 'scale', width }
+    else if (plan.frame.width > PREVIEW.width) steps.push({ op: 'scale', width })
+  }
+  const moving = plan.frame.durationMs > 0
+  if (moving && plan.fps > PREVIEW.fps && !setFps(steps) && r.kind !== 'svg')
+    steps.push({ op: 'fps', fps: PREVIEW.fps })
+  return {
+    recipe: {
+      ...r,
+      ...(r.svg
+        ? {
+            svg: {
+              width: Math.min(r.svg.width, PREVIEW.width),
+              durationMs: Math.min(r.svg.durationMs, PREVIEW.ms),
+              fps: Math.min(r.svg.fps, PREVIEW.fps)
+            }
+          }
+        : {}),
+      steps,
+      output
+    },
+    limitMs: moving && !spec.still ? PREVIEW.ms : 0
+  }
+}
+
+const sheetOf = (count: number): StillPick => {
+  const cols = Math.min(LIMITS.sheetCols.max, Math.ceil(Math.sqrt(count)))
+  return { mode: 'sheet', cols, rows: Math.min(LIMITS.sheetRows.max, Math.ceil(count / cols)) }
 }

@@ -699,6 +699,10 @@ async function main(): Promise<void> {
       run: async () => {
         // Stop serving the phone first (and remove the app's own serve rule).
         await phone.shutdown().catch(() => undefined)
+        // Conversions running are stopped (ffmpeg killed, their folders
+        // removed); nothing half-made is kept, and convert-tmp is swept at the
+        // next start anyway.
+        await convert.close().catch(() => undefined)
         await chat.close().catch(() => undefined)
         images.stop()
         thumbWorker.close()
