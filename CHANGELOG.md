@@ -5,6 +5,55 @@ CLAUDE.md (each phase is one pull request).
 
 ## 0.7.1 (not released yet)
 
+### Added: the ffmpeg toolkit and animated SVG (Phase 7b)
+
+- **Convert / Edit** replaces the Convert dialog, for any image (stills and
+  SVGs too): in an image's menu, the gallery's details and bulk bar, and the
+  full-size viewer. Free, on your PC with ffmpeg; the result is always a new
+  image (the original never changes).
+  - **What to make:** convert, extract stills from an animation (one frame,
+    several frames as separate images, or a contact sheet), an animation from
+    2–60 stills (now with cross-fades: a slideshow), join clips, side by side
+    / one above the other / a grid, and draw an SVG.
+  - **Formats:** GIF, animated WebP, APNG, MP4 (H.264), WebM (VP9 / AV1), and
+    still PNG, JPEG, WebP and AVIF.
+  - **Size & shape:** width, crop to 1:1, 9:16, 16:9 or 4:5, rotate, flip,
+    letterbox (bars in a colour you pick).
+  - **Timing:** trim, speed (0.25–4×), reverse, boomerang, smoothing to a
+    higher frame rate (blend or motion), fade in and out (to black).
+    Reverse and boomerang take clips up to 20 s.
+  - **Look:** brightness, contrast, saturation, black and white, sharpen,
+    blur.
+  - **Text & watermark:** a caption (up to 200 characters, 3 lines; Windows'
+    own fonts; size, colour, place, an optional band behind it) and a
+    watermark from your gallery (place, size, opacity). The caption's text
+    goes to ffmpeg in a file, never inside its command, and nothing in it is
+    run (`%{…}` stays as typed).
+  - **Optimize:** GIF colours and dithering, compression, and **fit under N
+    MB** (up to 3 tries with less quality, colours or size; if it never fits,
+    nothing is kept and it says the smallest it got).
+  - **A live estimate** of size, length, picture size and frame rate; a
+    **Preview** (small, first 3 s, never saved) makes the size estimate
+    real; **presets** save the settings (without the images or a trim) and
+    deleting one moves it to the Trash.
+  - At most two conversions run at once (the rest wait, said on the card).
+    Quitting stops running ones at once; nothing half-made is kept.
+- **SVG → PNG / JPEG at any size** (up to 40 megapixels), drawn sharp by a
+  hidden, sandboxed window (no scripts, no network), without ffmpeg. An
+  animated SVG records to GIF, WebP, MP4 or WebM.
+- **Animate SVG:** Animate… on an SVG (or the ✦ button in the composer, from
+  a description) sends the next message as "Animate SVG": the chat model
+  writes an animated SVG (CSS or SMIL), which is cleaned like every saved SVG
+  and saved as a new image (Versions: "Animated"). Its cost is the chat
+  model's text tokens only, but up to 256 KB of SVG can be a lot of them:
+  the estimate (and so the spending gate and the daily cap) counts the worst
+  case, 100,000 output tokens, and the request can't go past it. The
+  composer shows that worst case and offers a cheaper chat model when it
+  costs half or less.
+- **In the chat:** the chat model can convert images in the chat on your PC
+  (free; its card has Stop), and the results show under the image they came
+  from. The phone plays the results; conversions start on the PC.
+
 ### Fixed: stopping and quitting
 
 - **A reply you stop is never picked up again.** Stop now shows

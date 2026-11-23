@@ -2,7 +2,7 @@
 
 A Windows desktop app for generating and editing images with the OpenAI API, organized into projects and chat sessions, with a searchable gallery and an optional phone companion over Tailscale. Billed to your OpenAI API account (your monthly API credit), not your ChatGPT plan.
 
-> **Work in progress.** Phases 1–6 are in place: the app shell and settings, chat sessions with image generation, edits and references, the gallery (search, filters, collections, compare, rename, export, Locate… and import), projects, style presets, billing and budgets (your monthly API credit, budgets with warnings and a hard stop, OpenAI's Costs API with an optional Admin key), and the phone companion over Tailscale. Animated images come next. See [CLAUDE.md](CLAUDE.md) for the build spec and phases and [CHANGELOG.md](CHANGELOG.md) for what each release added.
+> **Work in progress.** Phases 1–7 are in place: the app shell and settings, chat sessions with image generation, edits and references, the gallery (search, filters, collections, compare, rename, export, Locate… and import), projects, style presets, billing and budgets (your monthly API credit, budgets with warnings and a hard stop, OpenAI's Costs API with an optional Admin key), the phone companion over Tailscale, and animated images: GIFs from GPT-Image 2.6, and a free ffmpeg toolkit on your PC (convert, edit, combine and extract animations and stills, captions and watermarks, animated SVG). Polish and 1.0 come next. See [CLAUDE.md](CLAUDE.md) for the build spec and phases and [CHANGELOG.md](CHANGELOG.md) for what each release added.
 
 ![Home](docs/screenshots/home.png)
 
