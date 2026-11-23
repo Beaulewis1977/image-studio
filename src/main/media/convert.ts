@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '@shared/entities'
+import { canEncode } from '@shared/ffmpeg'
 import { checkRecipe, OUTPUTS, RecipeError, type ConvertJob, type Recipe } from '@shared/recipe'
 import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
@@ -153,7 +154,7 @@ export class ConvertService {
     const status = this.d.ffmpeg.status()
     if (status.state !== 'ready')
       throw new RecipeError('Set up ffmpeg first (Settings → Video & animation).')
-    if (status.encoders && !status.encoders[spec.needs])
+    if (!canEncode(status.encoders, spec.needs))
       throw new RecipeError(
         spec.needs === 'h264'
           ? 'MP4 needs Windows’ H.264 encoder (Media Foundation), which this PC doesn’t have. On Windows “N” editions, install Microsoft’s Media Feature Pack, or pick WebM.'
@@ -325,7 +326,12 @@ const CONVERTED_TAG: Record<Recipe['output']['format'], string> = {
   webp: 'WebP',
   mp4: 'MP4',
   'webm-vp9': 'WebM VP9',
-  'webm-av1': 'WebM AV1'
+  'webm-av1': 'WebM AV1',
+  apng: 'APNG',
+  png: 'PNG',
+  jpeg: 'JPEG',
+  'webp-still': 'WebP',
+  avif: 'AVIF'
 }
 
 /**

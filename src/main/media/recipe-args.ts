@@ -123,9 +123,9 @@ const sec = (ms: number): string => (ms / 1000).toFixed(3)
 const even = (n: number): number => Math.max(2, Math.round(n / 2) * 2)
 
 /** One operation's filters (7a: trim, fps, scale). */
-const STEP_FILTERS: {
+const STEP_FILTERS: Partial<{
   [K in RecipeStep['op']]: (s: Extract<RecipeStep, { op: K }>, video: boolean) => string[]
-} = {
+}> = {
   trim: (s) => [`trim=start=${sec(s.startMs)}:end=${sec(s.endMs)}`, 'setpts=PTS-STARTPTS'],
   fps: (s) => [`fps=${s.fps}`],
   // Height follows (even for video encoders); Lanczos for quality.
@@ -137,7 +137,8 @@ function stepFilters(steps: RecipeStep[], video: boolean): string[] {
   const out: string[] = []
   for (const op of order) {
     const s = steps.find((x) => x.op === op)
-    if (s) out.push(...(STEP_FILTERS[op] as (x: RecipeStep, v: boolean) => string[])(s, video))
+    const f = STEP_FILTERS[op] as ((x: RecipeStep, v: boolean) => string[]) | undefined
+    if (s && f) out.push(...f(s, video))
   }
   return out
 }
@@ -176,6 +177,8 @@ function outputArgs(r: Recipe, ctx: BuildContext): string[] {
       return ctx.av1Encoder === 'libaom-av1'
         ? ['-c:v', 'libaom-av1', '-crf', '35', '-b:v', '0', '-cpu-used', '6', '-an']
         : ['-c:v', 'libsvtav1', '-crf', '35', '-preset', '8', '-an']
+    default:
+      throw new Error(`${OUTPUTS[o.format].label} isn’t built yet.`)
   }
 }
 
@@ -273,6 +276,16 @@ export function looksLike(format: Recipe['output']['format'], b: Uint8Array): bo
     case 'webm-vp9':
     case 'webm-av1':
       return b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3
+    case 'apng':
+      return sniffInput(b)?.demuxer === 'apng'
+    case 'png':
+      return sniffInput(b)?.demuxer === 'png_pipe'
+    case 'jpeg':
+      return b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
+    case 'webp-still':
+      return sniffInput(b)?.demuxer === 'webp_pipe'
+    case 'avif':
+      return s(4, 8) === 'ftyp' && /avi[fs]/.test(s(8, 40))
   }
 }
 

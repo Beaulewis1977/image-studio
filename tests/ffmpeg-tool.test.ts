@@ -115,6 +115,10 @@ describe('the ffmpeg download', () => {
       h264: true,
       vp9: true,
       av1: true,
+      apng: true,
+      png: true,
+      jpeg: true,
+      webpStill: true,
       av1Encoder: 'libsvtav1'
     })
     // The network was open only while it ran, and never carried a key.
@@ -280,7 +284,17 @@ describe('running ffmpeg', () => {
     expect(f).toEqual({
       version: 'n9.0.2',
       license: 'LGPL-3.0',
-      encoders: { gif: true, webp: true, h264: true, vp9: false, av1: false }
+      encoders: {
+        gif: true,
+        webp: true,
+        h264: true,
+        vp9: false,
+        av1: false,
+        apng: false,
+        png: false,
+        jpeg: false,
+        webpStill: false
+      }
     })
     expect(parseFacts('not ffmpeg', '')).toBeNull()
     expect(

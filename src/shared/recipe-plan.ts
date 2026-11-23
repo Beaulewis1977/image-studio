@@ -1,0 +1,330 @@
+// What a checked recipe will make (Phase 7b): its size, length, frame rate
+// and number of files, from what the app knows about its inputs (their
+// records). The window shows it as the live estimate, the main process uses
+// it for progress, fades and overlay sizes, and it refuses what can't be
+// made (an animation step on a still, a clip too long to reverse, a result
+// over ten minutes). Pure: no files, no ffmpeg.
+
+import {
+  kindOf,
+  LIMITS,
+  OUTPUTS,
+  RecipeError,
+  setFps,
+  TIMING_OPS,
+  type Aspect,
+  type OutputFormat,
+  type Recipe,
+  type RecipeOutput,
+  type RecipeStep
+} from './recipe'
+
+/** An input as the app knows it (from its asset record). */
+export interface PlanInput {
+  width: number
+  height: number
+  /** It moves (an animation or a video). */
+  moving: boolean
+  /** One play, in ms (moving only). */
+  durationMs?: number
+  /** Its frame rate, when known. */
+  fps?: number
+}
+
+export interface Plan {
+  width: number
+  height: number
+  /** The output file's length (a video with repeats: all of them); 0 for a still. */
+  durationMs: number
+  fps: number
+  /** Frames in the output (1 for a still). */
+  frames: number
+  moving: boolean
+  /** How many new images it makes (extracted frames: several). */
+  files: number
+  /** Before the output's picks and repeats: the picture each step sees last (for overlays). */
+  frame: { width: number; height: number; durationMs: number }
+}
+
+/** The step order the argument builder uses (and so the plan). */
+export const STEP_ORDER = [
+  'trim',
+  'speed',
+  'reverse',
+  'boomerang',
+  'fps',
+  'interpolate',
+  'crop',
+  'rotate',
+  'flip',
+  'scale',
+  'letterbox',
+  'look',
+  'caption',
+  'watermark',
+  'fade'
+] as const
+
+export const ratio = (a: Aspect): number => {
+  const [w, h] = a.split(':').map(Number)
+  return w / h
+}
+
+const even = (n: number): number => Math.max(2, Math.round(n / 2) * 2)
+
+/** A contact sheet's cell width (the whole sheet at most 4096 px wide). */
+export function sheetCell(width: number, cols: number): number {
+  return Math.max(16, Math.min(width, Math.floor(4096 / cols)))
+}
+
+/** Default rate for things made at a fixed rate: videos 30, else 20. */
+const baseFps = (format: OutputFormat): number => (OUTPUTS[format].media === 'video' ? 30 : 20)
+
+/** The plan, or a RecipeError saying why it can't be made. */
+export function planOf(r: Recipe, ins: PlanInput[]): Plan {
+  const spec = OUTPUTS[r.output.format]
+  const video = spec.media === 'video'
+  const kind = kindOf(r)
+  if (ins.length !== r.inputs.length) throw new RecipeError('The inputs don’t match the recipe.')
+  const stepFps = setFps(r.steps)
+  let w: number
+  let h: number
+  let dur: number
+  let fps: number
+  let moving: boolean
+  const first = ins[0]
+  if (kind === 'convert') {
+    moving = first.moving
+    if (!moving && !spec.still)
+      throw new RecipeError('That image doesn’t move: pick an animation, or two or more stills.')
+    const timing = r.steps.find((s) => TIMING_OPS.includes(s.op))
+    if (!moving && timing)
+      throw new RecipeError(`That image doesn’t move, so “${timing.op}” can’t be used on it.`)
+    w = first.width
+    h = first.height
+    dur = moving ? (first.durationMs ?? 1000) : 0
+    fps = moving ? (first.fps ?? (video ? 30 : 10)) : 0
+  } else if (kind === 'frames') {
+    if (ins.some((i) => i.moving)) throw new RecipeError('Frames must be still images.')
+    const frameMs = r.frameMs ?? 200
+    const cf = r.crossfadeMs ?? 0
+    w = first.width
+    h = first.height
+    dur = frameMs * ins.length - cf * (ins.length - 1)
+    fps = stepFps ?? (video || cf ? 30 : 1000 / frameMs)
+    moving = true
+  } else if (kind === 'join') {
+    if (ins.some((i) => !i.moving)) throw new RecipeError('Join takes animations or videos only.')
+    w = first.width
+    h = first.height
+    dur = ins.reduce((a, i) => a + (i.durationMs ?? 1000), 0)
+    fps = stepFps ?? baseFps(r.output.format)
+    moving = true
+  } else if (kind === 'stack') {
+    moving = first.moving
+    if (ins.some((i) => i.moving !== moving))
+      throw new RecipeError('Side by side takes all stills or all animations, not both.')
+    if (!moving && !spec.still) throw new RecipeError('Stills side by side make a still.')
+    if (moving && spec.still) throw new RecipeError('Animations side by side make an animation.')
+    if (r.layout === 'row') {
+      h = first.height
+      w = ins.reduce((a, i) => a + Math.round((i.width * h) / i.height), 0)
+    } else if (r.layout === 'column') {
+      w = first.width
+      h = ins.reduce((a, i) => a + Math.round((i.height * w) / i.width), 0)
+    } else {
+      w = first.width * 2
+      h = first.height * Math.ceil(ins.length / 2)
+    }
+    // It ends with the shortest.
+    dur = moving ? Math.min(...ins.map((i) => i.durationMs ?? 1000)) : 0
+    fps = moving ? (stepFps ?? baseFps(r.output.format)) : 0
+  } else {
+    const s = r.svg!
+    w = s.width
+    h = Math.max(1, Math.round((s.width * first.height) / Math.max(1, first.width)))
+    dur = s.durationMs
+    fps = s.fps
+    moving = dur > 0
+  }
+  for (const op of STEP_ORDER) {
+    const s = r.steps.find((x) => x.op === op)
+    if (!s) continue
+    switch (s.op) {
+      case 'trim':
+        if (s.startMs >= dur) throw new RecipeError('The trim starts after the end.')
+        dur = Math.min(s.endMs, dur) - s.startMs
+        break
+      case 'speed':
+        dur = dur / s.factor
+        break
+      case 'reverse':
+      case 'boomerang':
+        if (dur > LIMITS.reverseMs)
+          throw new RecipeError(
+            `${s.op === 'reverse' ? 'Reverse' : 'Boomerang'} takes at most ${LIMITS.reverseMs / 1000} s: trim it first.`
+          )
+        if (s.op === 'boomerang') dur *= 2
+        break
+      case 'fps':
+      case 'interpolate':
+        fps = s.fps
+        break
+      case 'crop': {
+        const a = ratio(s.aspect)
+        if (w / h > a) w = Math.floor(h * a)
+        else h = Math.floor(w / a)
+        break
+      }
+      case 'rotate':
+        if (s.deg !== 180) [w, h] = [h, w]
+        break
+      case 'scale':
+        h = Math.max(1, Math.round((h * s.width) / w))
+        w = s.width
+        break
+      case 'letterbox': {
+        const a = ratio(s.aspect)
+        if (w / h < a) w = Math.ceil(h * a)
+        else h = Math.ceil(w / a)
+        break
+      }
+      default:
+        break
+    }
+  }
+  if (video) {
+    w = even(w)
+    h = even(h)
+  }
+  const frame = { width: w, height: h, durationMs: Math.round(dur) }
+  let files = 1
+  if (spec.still && moving) {
+    const p = r.output.pick ?? { mode: 'at', atMs: 0 }
+    if (p.mode === 'at' && p.atMs > dur) throw new RecipeError('That frame is after the end.')
+    if (p.mode === 'frames') files = p.count
+    if (p.mode === 'sheet') {
+      const cell = sheetCell(w, p.cols)
+      h = Math.max(1, Math.round((h * cell) / w)) * p.rows
+      w = cell * p.cols
+    }
+  }
+  const outDur = spec.still ? 0 : dur * (video ? r.output.plays : 1)
+  if (outDur > LIMITS.durationMs)
+    throw new RecipeError(`The result would be over ${LIMITS.durationMs / 60_000} minutes long.`)
+  return {
+    width: w,
+    height: h,
+    durationMs: Math.round(outDur),
+    fps: spec.still ? 0 : fps,
+    frames: spec.still ? 1 : Math.max(1, Math.round((dur * fps) / 1000)),
+    moving: !spec.still,
+    files,
+    frame
+  }
+}
+
+/** Default quality when a video has none set (the 7a bitrates / CRFs are about this). */
+export const VIDEO_QUALITY = 62
+
+/** MP4's bitrate for a quality (bits per pixel per frame, 0.02–0.2), in bits/s. */
+export function mp4Bitrate(quality: number, w: number, h: number, fps: number): number {
+  const bpp = 0.02 + (0.18 * quality) / 100
+  return Math.round(Math.min(50e6, Math.max(200e3, bpp * w * h * Math.max(1, fps))))
+}
+
+/**
+ * About how many bytes it makes (a rough guide, shown as "about"; a preview
+ * gives a better one). Real sizes depend on the picture.
+ */
+export function estimateBytes(p: Plan, o: RecipeOutput): number {
+  const px = p.width * p.height
+  const q = (o.quality ?? 80) / 100
+  const all = px * p.frames
+  let b: number
+  switch (o.format) {
+    case 'gif':
+      b = all * 0.45 * Math.sqrt((o.colors ?? 256) / 256)
+      break
+    case 'webp':
+      b = all * (o.lossless ? 0.9 : 0.03 + 0.25 * q)
+      break
+    case 'apng':
+      b = all * 1.2
+      break
+    case 'mp4':
+      b =
+        o.quality === undefined
+          ? (8e6 / 8) * (p.durationMs / 1000)
+          : (mp4Bitrate(o.quality, p.width, p.height, p.fps) / 8) * (p.durationMs / 1000)
+      break
+    case 'webm-vp9':
+      b = all * (0.01 + 0.06 * ((o.quality ?? VIDEO_QUALITY) / 100))
+      break
+    case 'webm-av1':
+      b = all * (0.008 + 0.045 * ((o.quality ?? VIDEO_QUALITY) / 100))
+      break
+    case 'png':
+      b = px * 1.5
+      break
+    case 'jpeg':
+      b = px * (0.05 + 0.35 * q)
+      break
+    case 'webp-still':
+      b = px * (o.lossless ? 0.9 : 0.03 + 0.25 * q)
+      break
+    case 'avif':
+      b = px * (0.02 + 0.15 * q)
+      break
+  }
+  return Math.max(1000, Math.round(b * p.files))
+}
+
+/**
+ * "Fit under N MB": the next try after a result of `gotBytes`, or null when
+ * there's nothing left to lower. GIF: fewer colours (to 64), then smaller;
+ * lossy formats: lower quality (to 10), then smaller; PNG / APNG: smaller.
+ */
+export function nextTry(r: Recipe, plan: Plan, gotBytes: number): Recipe | null {
+  const target = (r.output.maxMb ?? 0) * 1024 * 1024
+  if (!target || gotBytes <= target) return null
+  const share = target / gotBytes
+  const o = { ...r.output }
+  const spec = OUTPUTS[o.format]
+  const shrink = (): Recipe | null => {
+    const scale = r.steps.find((s) => s.op === 'scale')
+    const cur = scale && scale.op === 'scale' ? scale.width : plan.frame.width
+    const width = Math.floor(cur * Math.min(0.9, Math.sqrt(share) * 0.95))
+    if (width < LIMITS.width.min || cur <= LIMITS.width.min) return null
+    const steps: RecipeStep[] = r.steps.filter((s) => s.op !== 'scale')
+    steps.push({ op: 'scale', width })
+    return { ...r, steps, output: o }
+  }
+  if (o.format === 'gif') {
+    const colors = o.colors ?? 256
+    if (colors > 64) return { ...r, output: { ...o, colors: Math.max(64, colors >> 1) } }
+    return shrink()
+  }
+  if (spec.quality && o.lossless) return { ...r, output: { ...o, lossless: false, quality: 80 } }
+  if (spec.quality || spec.lossy) {
+    const q = o.quality ?? (spec.lossy === 'optional' ? VIDEO_QUALITY : 80)
+    if (q > 10)
+      return {
+        ...r,
+        output: { ...o, quality: Math.max(10, Math.min(q - 5, Math.floor(q * share * 0.9))) }
+      }
+    return shrink()
+  }
+  return shrink()
+}
+
+/** Output size and length, in words ("≈ 2.4 MB · 3.2 s · 480 × 480 · 24 fps"). */
+export function describePlan(p: Plan, bytes: number): string {
+  const mb = bytes / (1024 * 1024)
+  const size = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+  const parts = [`≈ ${size}${p.files > 1 ? ` (${p.files} files)` : ''}`]
+  if (p.moving) parts.push(`${(p.durationMs / 1000).toFixed(p.durationMs < 10_000 ? 2 : 1)} s`)
+  parts.push(`${p.width} × ${p.height}`)
+  if (p.moving) parts.push(`${Math.round(p.fps * 10) / 10} fps`)
+  return parts.join(' · ')
+}

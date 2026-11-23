@@ -32,6 +32,9 @@ if (args.includes('-version')) {
 if (args.includes('-encoders')) {
   const list = [
     ' V....D gif                  GIF (Graphics Interchange Format)',
+    ' V....D apng                 APNG (Animated Portable Network Graphics) image',
+    ' VF...D png                  PNG (Portable Network Graphics) image',
+    ' VFS..D mjpeg                MJPEG (Motion JPEG)',
     ' V....D libwebp_anim         libwebp WebP image (codec webp)',
     ' V....D libwebp              libwebp WebP image (codec webp)',
     ' V....D libvpx-vp9           libvpx VP9 (codec vp9)',

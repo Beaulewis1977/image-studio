@@ -168,6 +168,10 @@ export function parseFacts(version: string, encoders: string): FfmpegFacts | nul
       h264: has('h264_mf'),
       vp9: has('libvpx-vp9'),
       av1: has('libsvtav1') || has('libaom-av1'),
+      apng: has('apng'),
+      png: has('png'),
+      jpeg: has('mjpeg'),
+      webpStill: has('libwebp'),
       ...(has('libsvtav1')
         ? { av1Encoder: 'libsvtav1' as const }
         : has('libaom-av1')

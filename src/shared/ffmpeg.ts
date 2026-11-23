@@ -9,6 +9,22 @@ export interface FfmpegEncoders {
   av1: boolean
   /** Which AV1 encoder it has (SVT-AV1 preferred). */
   av1Encoder?: 'libsvtav1' | 'libaom-av1'
+  /** Phase 7b (left out in facts saved by 0.7.0: not known, so tried). */
+  apng?: boolean
+  png?: boolean
+  /** JPEG stills (mjpeg). */
+  jpeg?: boolean
+  /** Still WebP (libwebp). */
+  webpStill?: boolean
+}
+
+/** Can this build make it? (A 7b encoder not in older saved facts: tried.) */
+export function canEncode(
+  enc: FfmpegEncoders | undefined,
+  need: keyof Omit<FfmpegEncoders, 'av1Encoder'>
+): boolean {
+  if (!enc) return true
+  return enc[need] ?? true
 }
 
 export interface FfmpegStatus {
