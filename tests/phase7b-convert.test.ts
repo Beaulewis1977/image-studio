@@ -5,10 +5,11 @@
 // convert-tmp.
 
 import { createHash } from 'node:crypto'
-import { readdir, readFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { CONVERT_TMP, FIT_TRIES } from '../src/main/media/convert'
+import { ConvertService, CONVERT_TMP, FIT_TRIES } from '../src/main/media/convert'
+import { sampleGif } from '../src/main/fixtures/gif'
 import { convertHarness, type ConvertHarness } from './convert-harness'
 
 let c: ConvertHarness | undefined
@@ -145,5 +146,119 @@ describe('AVIF sizes', () => {
       width: 640,
       height: 360
     })
+  })
+})
+
+describe('overlays and combining (fake ffmpeg)', () => {
+  const fonts = async (h: ConvertHarness['h']): Promise<string> => {
+    const dir = join(h.dataDir, '..', 'fonts')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'segoeui.ttf'), 'not really a font')
+    return dir
+  }
+
+  it('a caption: written to the job folder for ffmpeg, then gone with it', async () => {
+    c = await convertHarness('7b-caption')
+    const convert = new ConvertService({
+      dataDir: c.h.dataDir,
+      db: c.h.db,
+      images: c.h.images,
+      ffmpeg: c.ffmpeg,
+      timeoutMs: 10_000,
+      fontsDir: await fonts(c.h)
+    })
+    const job = await convert.convert({
+      inputs: [c.gif.id],
+      steps: [{ op: 'caption', text: '50% off: %{pts}', font: 'segoe' }],
+      output: { format: 'gif', plays: 0 }
+    })
+    expect(job).toMatchObject({ state: 'done' })
+    expect(await readdir(join(c.h.dataDir, CONVERT_TMP))).toEqual([])
+    // A font that isn't on this PC: said, nothing kept.
+    const count = c.h.db.assets.list().length
+    const missing = await convert.convert({
+      inputs: [c.gif.id],
+      steps: [{ op: 'caption', text: 'hi', font: 'impact' }],
+      output: { format: 'gif', plays: 0 }
+    })
+    expect(missing).toMatchObject({ state: 'failed' })
+    expect(missing.error).toMatch(/“Impact” isn’t on this PC/)
+    expect(c.h.db.assets.list()).toHaveLength(count)
+  })
+
+  it('a watermark: a still of the app’s own, in the lineage', async () => {
+    c = await convertHarness('7b-watermark')
+    const job = await c.convert.convert({
+      inputs: [c.gif.id],
+      steps: [{ op: 'watermark', assetId: c.still2.id, opacity: 0.8 }],
+      output: { format: 'webp', plays: 0 }
+    })
+    expect(job.state).toBe('done')
+    expect(c.h.db.assets.get(job.assetId!)!.lineage).toEqual({
+      kind: 'convert',
+      parentId: c.gif.id,
+      inputIds: [c.gif.id, c.still2.id]
+    })
+    await expect(
+      c.convert.start({
+        inputs: [c.still1.id],
+        steps: [{ op: 'watermark', assetId: c.gif.id }],
+        output: { format: 'png', plays: 1 }
+      })
+    ).rejects.toThrow(/must be a still/)
+    await expect(
+      c.convert.start({
+        inputs: [c.still1.id],
+        steps: [{ op: 'watermark', assetId: 'gone-1' }],
+        output: { format: 'png', plays: 1 }
+      })
+    ).rejects.toThrow(/isn’t there any more/)
+  })
+
+  it('join, side by side and a slideshow', async () => {
+    c = await convertHarness('7b-combine')
+    const gif2 = await c.save(sampleGif('two', 5, 100), 'image/gif', 'second clip')
+    const join2 = await c.convert.convert({
+      kind: 'join',
+      inputs: [c.gif.id, gif2.id],
+      steps: [],
+      output: { format: 'mp4', plays: 1 }
+    })
+    expect(c.h.db.assets.get(join2.assetId!)).toMatchObject({
+      media: 'video',
+      lineage: { kind: 'convert', inputIds: [c.gif.id, gif2.id] }
+    })
+    const grid = await c.convert.convert({
+      kind: 'stack',
+      layout: 'grid',
+      inputs: [c.still1.id, c.still2.id, c.still1.id],
+      steps: [],
+      output: { format: 'png', plays: 1 }
+    })
+    expect(grid.state).toBe('done')
+    const slides = await c.convert.convert({
+      inputs: [c.still1.id, c.still2.id],
+      frameMs: 1000,
+      crossfadeMs: 300,
+      steps: [],
+      output: { format: 'webm-vp9', plays: 1 }
+    })
+    expect(slides.state).toBe('done')
+    await expect(
+      c.convert.start({
+        kind: 'join',
+        inputs: [c.gif.id, c.still1.id],
+        steps: [],
+        output: { format: 'gif', plays: 0 }
+      })
+    ).rejects.toThrow(/animations or videos only/)
+    await expect(
+      c.convert.start({
+        kind: 'stack',
+        inputs: [c.gif.id, c.still1.id],
+        steps: [],
+        output: { format: 'gif', plays: 0 }
+      })
+    ).rejects.toThrow(/not both/)
   })
 })

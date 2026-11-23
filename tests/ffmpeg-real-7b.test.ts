@@ -4,12 +4,21 @@
 // planOf promised. ffprobe: STUDIO_FFPROBE, or the one next to ffmpeg.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { checkRecipe } from '../src/shared/recipe'
+import { captionText, checkRecipe, FONTS } from '../src/shared/recipe'
 import {
   buildArgs,
+  CAPTION_FILE,
+  FONT_FILE,
   FRAME_PATTERN,
   looksLike,
   sniffInput,
@@ -280,5 +289,145 @@ describe.skipIf(!has)('the toolkit with a real ffmpeg (STUDIO_FFMPEG)', () => {
       'webp'
     )
     expect(animInfo(readFileSync(w.out))).toMatchObject({ frames: 24 })
+  })
+})
+
+describe.skipIf(!has)('overlays and combining with a real ffmpeg', () => {
+  const clip = (name: string, frames: number): Input => {
+    const p = join(dir, `${name}.gif`)
+    if (!existsSync(p)) writeFileSync(p, sampleGif(name, frames, 100, 64))
+    return { path: p, width: 64, height: 64, durationMs: frames * 100 }
+  }
+  const png = (name: string, w: number, h: number): Input => {
+    const p = join(dir, `${name}.png`)
+    if (!existsSync(p))
+      writeFileSync(
+        p,
+        encodePng(w, h, (x, y) => [x * 3, y * 3, 128, 200])
+      )
+    return { path: p, width: w, height: h, moving: false }
+  }
+
+  it('a caption with quotes, percent signs, colons, a line break and an emoji', () => {
+    const fonts = join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts')
+    copyFileSync(join(fonts, FONTS.segoe.file), join(dir, FONT_FILE))
+    const text = captionText('Sale: 50% off "today" it\'s %{pts} \\n [x];\nline two 👋')
+    writeFileSync(join(dir, CAPTION_FILE), text, 'utf8')
+    for (const box of [false, true]) {
+      const { out, plan } = run(
+        {
+          inputs: ['a'],
+          steps: [{ op: 'caption', text, position: 'bottom', box, sizePct: 12 }],
+          output: { format: 'gif', plays: 0 }
+        },
+        [clip('cap', 10)],
+        'gif'
+      )
+      expect(probe(out)).toMatchObject({ width: plan.width, height: plan.height })
+    }
+  })
+
+  it('a watermark, faded, in each corner', () => {
+    for (const position of ['top-left', 'bottom-right', 'center'] as const) {
+      const r = checkRecipe({
+        inputs: ['a'],
+        steps: [{ op: 'watermark', assetId: 'logo', position, widthPct: 30, opacity: 0.6 }],
+        output: { format: 'gif', plays: 0 }
+      })
+      const a = clip('wm', 10)
+      const mark = png('logo', 40, 20)
+      const out = join(dir, `wm-${position}.gif`)
+      const b = buildArgs(r, {
+        inputs: [{ ...a, demuxer: sniffInput(readFileSync(a.path))!.demuxer }],
+        outPath: out,
+        watermark: { ...mark, demuxer: sniffInput(readFileSync(mark.path))!.demuxer }
+      })
+      execFileSync(
+        FF,
+        b.args.filter((x) => x !== '-progress' && x !== 'pipe:1'),
+        {
+          cwd: dir,
+          stdio: 'pipe'
+        }
+      )
+      expect(probe(out)).toMatchObject({ width: 64, height: 64 })
+      expect(animInfo(readFileSync(out))?.frames).toBe(10)
+    }
+  })
+
+  it('join: one after the other, to the first one’s size', () => {
+    const { out, plan } = run(
+      { kind: 'join', inputs: ['a', 'b'], steps: [], output: { format: 'webm-vp9', plays: 1 } },
+      [clip('j1', 10), clip('j2', 5)],
+      'webm'
+    )
+    const p = probe(out)
+    expect({ w: p.width, h: p.height }).toEqual({ w: plan.width, h: plan.height })
+    expect(Math.abs(p.durationMs - 1500)).toBeLessThanOrEqual(60)
+  })
+
+  it('side by side, one above the other, and a grid', () => {
+    const row = run(
+      { kind: 'stack', inputs: ['a', 'b'], steps: [], output: { format: 'gif', plays: 0 } },
+      [clip('s1', 10), clip('s2', 6)],
+      'gif'
+    )
+    expect(probe(row.out)).toMatchObject({ width: 128, height: 64 })
+    // It ends with the shortest.
+    expect(animInfo(readFileSync(row.out))?.durationMs).toBe(600)
+    const col = run(
+      {
+        kind: 'stack',
+        layout: 'column',
+        inputs: ['a', 'b'],
+        steps: [],
+        output: { format: 'png', plays: 1 }
+      },
+      [png('c1', 80, 40), png('c2', 40, 40)],
+      'png'
+    )
+    expect(probe(col.out)).toMatchObject({ width: col.plan.width, height: col.plan.height })
+    const grid = run(
+      {
+        kind: 'stack',
+        layout: 'grid',
+        inputs: ['a', 'b', 'c'],
+        steps: [],
+        output: { format: 'png', plays: 1 }
+      },
+      [png('g1', 60, 40), png('g2', 60, 40), png('g3', 30, 40)],
+      'png'
+    )
+    expect(probe(grid.out)).toMatchObject({ width: 120, height: 80 })
+  })
+
+  it('a slideshow with cross-fades: the length planOf says', () => {
+    const { out, plan } = run(
+      {
+        inputs: ['a', 'b', 'c'],
+        frameMs: 1000,
+        crossfadeMs: 400,
+        steps: [],
+        output: { format: 'webm-vp9', plays: 1 }
+      },
+      [png('p1', 64, 48), png('p2', 64, 48), png('p3', 64, 48)],
+      'webm'
+    )
+    expect(plan.durationMs).toBe(2200)
+    expect(Math.abs(probe(out).durationMs - 2200)).toBeLessThanOrEqual(60)
+    const gif = run(
+      {
+        inputs: ['a', 'b'],
+        frameMs: 500,
+        crossfadeMs: 200,
+        steps: [],
+        output: { format: 'gif', plays: 0 }
+      },
+      [png('p1', 64, 48), png('p2', 64, 48)],
+      'gif'
+    )
+    expect(Math.abs((animInfo(readFileSync(gif.out))?.durationMs ?? 0) - 800)).toBeLessThanOrEqual(
+      40
+    )
   })
 })

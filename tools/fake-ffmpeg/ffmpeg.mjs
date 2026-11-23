@@ -89,6 +89,14 @@ const count = pattern ? Number(args[args.indexOf('-frames:v') + 1]) : 1
 const codec = args.includes('-c:v') ? args[args.indexOf('-c:v') + 1] : ''
 // FAKE_FFMPEG_PAD=n: about n bytes more, less with fewer GIF colours or a lower quality (fit-under tests).
 const graph = args.includes('-filter_complex') ? args[args.indexOf('-filter_complex') + 1] : ''
+// A caption's text and font are files in the working folder, never in the graph.
+for (const m of graph.matchAll(/(?:textfile|fontfile)=([^:,;[\]]+)/g)) {
+  if (/[\\/]/.test(m[1])) fail(3, `fake ffmpeg: ${m[1]} must be a name in the working folder`)
+  if (!existsSync(m[1])) fail(1, `${m[1]}: No such file or directory`)
+}
+if (/drawtext=(?![^,;]*expansion=none)/.test(graph))
+  fail(3, 'fake ffmpeg: drawtext without expansion=none')
+if (/drawtext=[^,;]*:text=/.test(graph)) fail(3, 'fake ffmpeg: text inside the graph')
 const colors = Number(/max_colors=(\d+)/.exec(graph)?.[1] ?? 256)
 const q = args.includes('-q:v') ? Number(args[args.indexOf('-q:v') + 1]) : 100
 const width = Number(/scale=(\d+):/.exec(graph)?.[1] ?? 1024)

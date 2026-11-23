@@ -108,8 +108,11 @@ export function planOf(r: Recipe, ins: PlanInput[]): Plan {
     if (ins.some((i) => i.moving)) throw new RecipeError('Frames must be still images.')
     const frameMs = r.frameMs ?? 200
     const cf = r.crossfadeMs ?? 0
-    w = first.width
-    h = first.height
+    // The stills are sized first (each to the first's shape, at its width).
+    const scale = r.steps.find((s) => s.op === 'scale')
+    w = scale?.op === 'scale' ? scale.width : first.width
+    h =
+      scale?.op === 'scale' ? Math.round((first.height * scale.width) / first.width) : first.height
     dur = frameMs * ins.length - cf * (ins.length - 1)
     fps = stepFps ?? (video || cf ? 30 : 1000 / frameMs)
     moving = true
@@ -149,7 +152,7 @@ export function planOf(r: Recipe, ins: PlanInput[]): Plan {
   }
   for (const op of STEP_ORDER) {
     const s = r.steps.find((x) => x.op === op)
-    if (!s) continue
+    if (!s || (kind === 'frames' && op === 'scale')) continue
     switch (s.op) {
       case 'trim':
         if (s.startMs >= dur) throw new RecipeError('The trim starts after the end.')

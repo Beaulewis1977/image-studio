@@ -303,3 +303,176 @@ describe('outputs (golden)', () => {
     expect(tailOf(vp9.args).slice(0, 6)).toEqual(['-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '13'])
   })
 })
+
+describe('overlays and combining (golden)', () => {
+  const still: InputFile = {
+    path: 'C:\\lib\\s.png',
+    demuxer: 'png_pipe',
+    width: 1000,
+    height: 500,
+    moving: false
+  }
+  const logo: InputFile = {
+    path: 'C:\\lib\\logo.png',
+    demuxer: 'png_pipe',
+    width: 200,
+    height: 100
+  }
+
+  it('a caption: its text and font are files in the job folder, nothing is expanded', () => {
+    const text = 'Sale: 50% off "today" %{pts} \\n [x];rm -rf'
+    const b = build({
+      inputs: ['a'],
+      steps: [
+        {
+          op: 'caption',
+          text,
+          font: 'impact',
+          sizePct: 10,
+          color: '#ff0000',
+          position: 'top-right',
+          box: true
+        }
+      ],
+      output: { format: 'webp', plays: 0 }
+    })
+    expect(graphOf(b.args)).toBe(
+      '[0:v]drawtext=fontfile=font.ttf:textfile=caption.txt:expansion=none:fontsize=77:fontcolor=0xff0000:line_spacing=15:text_align=R:box=1:boxcolor=black@0.55:boxborderw=27:x=w-text_w-58:y=58[out]'
+    )
+    // The text is nowhere in the arguments.
+    for (const a of b.args) {
+      expect(a).not.toContain('Sale')
+      expect(a).not.toContain('%{pts}')
+    }
+    const plain = build({
+      inputs: ['a'],
+      steps: [{ op: 'caption', text: 'hi', position: 'center' }],
+      output: { format: 'webp', plays: 0 }
+    })
+    expect(graphOf(plain.args)).toBe(
+      '[0:v]drawtext=fontfile=font.ttf:textfile=caption.txt:expansion=none:fontsize=61:fontcolor=0xffffff:line_spacing=12:text_align=C:borderw=4:bordercolor=black@0.6:x=(w-text_w)/2:y=(h-text_h)/2[out]'
+    )
+  })
+
+  it('a watermark: its own input after the others, scaled, faded and placed', () => {
+    const b = buildArgs(
+      checkRecipe({
+        inputs: ['a'],
+        steps: [
+          { op: 'scale', width: 500 },
+          {
+            op: 'watermark',
+            assetId: 'logo-1',
+            position: 'bottom-left',
+            widthPct: 20,
+            opacity: 0.5
+          }
+        ],
+        output: { format: 'png', plays: 1 }
+      }),
+      { inputs: [still], outPath: `${OUT}.png`, watermark: logo }
+    )
+    expect(graphOf(b.args)).toBe(
+      [
+        '[0:v]scale=500:-1:flags=lanczos[s1]',
+        '[1:v]scale=100:-1:flags=lanczos,format=rgba,colorchannelmixer=aa=0.5[s2]',
+        '[s1][s2]overlay=x=10:y=H-h-10:format=auto[s3]',
+        '[s3]null[out]'
+      ].join(';')
+    )
+    const i = b.args.indexOf('C:\\lib\\logo.png')
+    expect(b.args.slice(i - 5, i + 1)).toEqual([
+      '-protocol_whitelist',
+      'file,pipe',
+      '-f',
+      'png_pipe',
+      '-i',
+      'C:\\lib\\logo.png'
+    ])
+    expect(b.args.indexOf('C:\\lib\\s.png')).toBeLessThan(i)
+    // No watermark image without the step, and no step without its image.
+    expect(() =>
+      buildArgs(checkRecipe({ inputs: ['a'], steps: [], output: { format: 'png', plays: 1 } }), {
+        inputs: [still],
+        outPath: `${OUT}.png`,
+        watermark: logo
+      })
+    ).toThrow(/without a watermark step/)
+    expect(() =>
+      build(
+        {
+          inputs: ['a'],
+          steps: [{ op: 'watermark', assetId: 'logo-1' }],
+          output: { format: 'png', plays: 1 }
+        },
+        [still],
+        'png'
+      )
+    ).toThrow(/missing/)
+  })
+
+  it('join, side by side, a grid, and a slideshow with cross-fades', () => {
+    const short: InputFile = {
+      ...clip,
+      path: 'C:\\lib\\b.webm',
+      demuxer: 'matroska',
+      durationMs: 500
+    }
+    const join = build(
+      { kind: 'join', inputs: ['a', 'b'], steps: [], output: { format: 'mp4', plays: 1 } },
+      [clip, short],
+      'mp4'
+    )
+    expect(graphOf(join.args)).toBe(
+      [
+        '[0:v]fps=30,scale=1024:768:force_original_aspect_ratio=decrease:flags=lanczos,pad=1024:768:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba[t0]',
+        '[1:v]fps=30,scale=1024:768:force_original_aspect_ratio=decrease:flags=lanczos,pad=1024:768:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba[t1]',
+        '[t0][t1]concat=n=2:v=1:a=0[c]',
+        '[c]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[out]'
+      ].join(';')
+    )
+    expect(join.expectedMs).toBe(2500)
+    const row = build(
+      { kind: 'stack', inputs: ['a', 'b'], steps: [], output: { format: 'gif', plays: 0 } },
+      [clip, short]
+    )
+    expect(graphOf(row.args)).toContain(
+      '[0:v]fps=20,scale=-2:768:flags=lanczos,setsar=1,format=rgba[t0]'
+    )
+    expect(graphOf(row.args)).toContain('[t0][t1]hstack=inputs=2:shortest=1[c]')
+    expect(row.args).toContain('-r')
+    const grid = build(
+      {
+        kind: 'stack',
+        layout: 'grid',
+        inputs: ['a', 'b', 'c'],
+        steps: [],
+        output: { format: 'png', plays: 1 }
+      },
+      [still, still, still],
+      'png'
+    )
+    expect(graphOf(grid.args)).toContain(
+      '[t0][t1][t2]xstack=inputs=3:layout=0_0|w0_0|0_h0:fill=black@0:shortest=1[c]'
+    )
+    // Stills have no frame rate.
+    expect(graphOf(grid.args)).not.toContain('fps=')
+    const slides = build(
+      {
+        inputs: ['a', 'b', 'c'],
+        frameMs: 1000,
+        crossfadeMs: 250,
+        steps: [],
+        output: { format: 'webm-vp9', plays: 1 }
+      },
+      [still, still, still],
+      'webm'
+    )
+    const g = graphOf(slides.args)
+    expect(g).toContain('loop=loop=-1:size=1,fps=30,trim=duration=1.000,setpts=PTS-STARTPTS[x0]')
+    expect(g).toContain('[x0][f1]xfade=transition=fade:duration=0.250:offset=0.750[x1]')
+    expect(g).toContain('[x1][f2]xfade=transition=fade:duration=0.250:offset=1.500[x2]')
+    expect(g).toContain('[x2]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[out]')
+    expect(slides.expectedMs).toBe(2500)
+  })
+})

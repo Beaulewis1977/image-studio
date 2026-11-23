@@ -12,12 +12,24 @@
 // is the app's own and is emptied at start. Your images are never changed.
 
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import { canEncode } from '@shared/ffmpeg'
 import {
   checkRecipe,
+  FONTS,
   kindOf,
   OUTPUTS,
   RecipeError,
@@ -34,6 +46,8 @@ import type { FfmpegTool } from './ffmpeg-tool'
 import { runFfmpeg } from './ffmpeg-run'
 import {
   buildArgs,
+  CAPTION_FILE,
+  FONT_FILE,
   FRAME_PATTERN,
   looksLike,
   posterArgs,
@@ -55,6 +69,8 @@ export interface ConvertDeps {
   ffmpeg: FfmpegTool
   /** Default 5 minutes. */
   timeoutMs?: number
+  /** Where caption fonts are read from (default: Windows' own Fonts folder). */
+  fontsDir?: string
   now?: () => number
 }
 
@@ -154,6 +170,14 @@ export class ConvertService {
         throw new RecipeError(
           `Frames must be still images: “${moving.name}” moves (only its first frame would be used). Convert it on its own, or leave it out.`
         )
+    }
+    // A watermark is a still of the app's own.
+    const mark = watermarkOf(recipe)
+    if (mark) {
+      const w = this.d.db.assets.get(mark)
+      if (!w) throw new RecipeError('The watermark’s image isn’t there any more.')
+      if (w.media === 'video' || w.animated)
+        throw new RecipeError('A watermark must be a still image.')
     }
     // What it makes, from the records: refuses what can't be made (an
     // animation step on a still, a clip too long to reverse…).
@@ -260,6 +284,33 @@ export class ConvertService {
         ...(f.durationMs ? { durationMs: f.durationMs } : {}),
         ...(f.fps ? { fps: f.fps } : {})
       }))
+      // The watermark (a still of the app's own, read as what its bytes are).
+      let watermark: InputFile | undefined
+      const mark = watermarkOf(recipe)
+      if (mark) {
+        const a = this.d.db.assets.get(mark)
+        const f = a ? await this.d.images.fileOf(a.id) : null
+        if (!a || !f) throw new Error('The watermark’s image isn’t in the app’s folders.')
+        const sniffed = await sniffFile(f.path)
+        if (!sniffed || sniffed.moving) throw new Error('A watermark must be a still image.')
+        watermark = {
+          path: f.path,
+          demuxer: sniffed.demuxer,
+          width: a.width ?? 256,
+          height: a.height ?? 256
+        }
+      }
+      // A caption: its text and font as files in this job's own folder (ffmpeg
+      // runs there and reads them by name), never in its arguments.
+      const caption = recipe.steps.find((s) => s.op === 'caption')
+      if (caption?.op === 'caption') {
+        const dir = this.d.fontsDir ?? join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts')
+        const font = FONTS[caption.font]
+        await copyFile(join(dir, font.file), join(work, FONT_FILE)).catch(() => {
+          throw new Error(`The font “${font.label}” isn’t on this PC: pick another.`)
+        })
+        await writeFile(join(work, CAPTION_FILE), caption.text, { encoding: 'utf8', flag: 'wx' })
+      }
       const av1 = this.d.ffmpeg.status().encoders?.av1Encoder
       // "Fit under N MB": a few tries, each a recipe of its own (less
       // quality, fewer colours, then smaller).
@@ -271,7 +322,12 @@ export class ConvertService {
         await mkdir(dir)
         const many = planOf(r, planIns).files > 1
         const out = join(dir, `${many ? FRAME_PATTERN : 'out'}.${spec.ext}`)
-        const built = buildArgs(r, { inputs, outPath: out, ...(av1 ? { av1Encoder: av1 } : {}) })
+        const built = buildArgs(r, {
+          inputs,
+          outPath: out,
+          ...(av1 ? { av1Encoder: av1 } : {}),
+          ...(watermark ? { watermark } : {})
+        })
         const res = await runFfmpeg(exe, built.args, {
           cwd: work,
           timeoutMs: this.d.timeoutMs ?? 5 * 60_000,
@@ -325,7 +381,11 @@ export class ConvertService {
           name: convertedName(first.name, recipe.output.format, made.bytes.length > 1 ? i + 1 : 0),
           ...(first.prompt ? { prompt: first.prompt } : {}),
           parentId: first.id,
-          lineage: { kind: 'convert', parentId: first.id, inputIds: recipe.inputs },
+          lineage: {
+            kind: 'convert',
+            parentId: first.id,
+            inputIds: [...recipe.inputs, ...(mark ? [mark] : [])]
+          },
           // The recipe that made it (after a fit-under try: the one that fitted).
           options: { convert: r },
           ...(spec.media === 'video' ? { durationMs: made.built.expectedMs } : {})
@@ -344,6 +404,12 @@ export class ConvertService {
       await rm(work, { recursive: true, force: true }).catch(() => undefined)
     }
   }
+}
+
+/** The watermark step's image, if there is one. */
+function watermarkOf(r: Recipe): string | undefined {
+  const s = r.steps.find((x) => x.op === 'watermark')
+  return s?.op === 'watermark' ? s.assetId : undefined
 }
 
 /** "Fit under N MB": at most this many runs. */

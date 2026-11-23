@@ -7,7 +7,15 @@
 // a caption's text and font are files in the job's folder (relative names,
 // ffmpeg runs there), never part of the graph.
 
-import { kindOf, OUTPUTS, setFps, type Recipe, type RecipeStep, type StepOp } from '@shared/recipe'
+import {
+  kindOf,
+  OUTPUTS,
+  setFps,
+  type Position,
+  type Recipe,
+  type RecipeStep,
+  type StepOp
+} from '@shared/recipe'
 import { mp4Bitrate, planOf, sheetCell, STEP_ORDER, type Plan } from '@shared/recipe-plan'
 
 /** What the app knows about each input (from its asset record and its bytes). */
@@ -19,7 +27,7 @@ export interface InputFile {
   height: number
   /** Animations and videos: one play, in ms. */
   durationMs?: number
-  /** It moves (default: a single input does, frames don't). */
+  /** It moves (default: yes, except frames). */
   moving?: boolean
   fps?: number
 }
@@ -30,7 +38,16 @@ export interface BuildContext {
   outPath: string
   /** Which AV1 encoder the build has. */
   av1Encoder?: 'libsvtav1' | 'libaom-av1'
+  /** The watermark step's image (a still of the app's own). */
+  watermark?: InputFile
 }
+
+/**
+ * A caption's text and font: files the app writes in the job's own folder
+ * (ffmpeg runs there), named here; never the text itself in the graph.
+ */
+export const CAPTION_FILE = 'caption.txt'
+export const FONT_FILE = 'font.ttf'
 
 export interface Built {
   args: string[]
@@ -163,6 +180,30 @@ interface StepCtx {
   g: Graph
   video: boolean
   plan: Plan
+  /** The watermark's input index. */
+  wm?: number
+}
+
+/** A margin from the edges: 4 % of the shorter side. */
+const margin = (p: Plan): number =>
+  Math.max(2, Math.round(0.04 * Math.min(p.frame.width, p.frame.height)))
+
+/** x and y for a position (W/H: the picture; w/h: what's placed; m: margin). */
+function place(
+  pos: Position,
+  m: number,
+  v: { W: string; H: string; w: string; h: string }
+): { x: string; y: string } {
+  const [row, col] = pos.includes('-')
+    ? (pos.split('-') as [string, string])
+    : pos === 'top' || pos === 'bottom'
+      ? [pos, 'center']
+      : pos === 'center'
+        ? ['center', 'center']
+        : ['center', pos]
+  const x = col === 'left' ? `${m}` : col === 'right' ? `${v.W}-${v.w}-${m}` : `(${v.W}-${v.w})/2`
+  const y = row === 'top' ? `${m}` : row === 'bottom' ? `${v.H}-${v.h}-${m}` : `(${v.H}-${v.h})/2`
+  return { x, y }
 }
 
 /** One operation's filters, in STEP_ORDER. */
@@ -218,6 +259,47 @@ const STEP_FILTERS: Partial<{
     if (s.grayscale || s.saturation !== 1) c.g.add(`hue=s=${s.grayscale ? 0 : n3(s.saturation)}`)
     if (s.sharpen > 0) c.g.add(`unsharp=5:5:${n3(s.sharpen)}`)
     if (s.blur > 0) c.g.add(`gblur=sigma=${n3(s.blur)}`)
+  },
+  // The text and font are files in the job's folder; expansion=none: nothing
+  // in the text (%{...}) is run.
+  caption: (s, c) => {
+    const px = Math.max(8, Math.round((c.plan.frame.height * s.sizePct) / 100))
+    const pad = Math.round(px * 0.35)
+    const { x, y } = place(s.position, margin(c.plan) + (s.box ? pad : 0), {
+      W: 'w',
+      H: 'h',
+      w: 'text_w',
+      h: 'text_h'
+    })
+    c.g.add(
+      [
+        `drawtext=fontfile=${FONT_FILE}`,
+        `textfile=${CAPTION_FILE}`,
+        'expansion=none',
+        `fontsize=${px}`,
+        `fontcolor=0x${s.color.slice(1)}`,
+        `line_spacing=${Math.round(px * 0.2)}`,
+        // Lines line up with the side they're placed on.
+        `text_align=${s.position.endsWith('left') ? 'L' : s.position.endsWith('right') ? 'R' : 'C'}`,
+        ...(s.box
+          ? ['box=1', 'boxcolor=black@0.55', `boxborderw=${pad}`]
+          : [`borderw=${Math.max(1, Math.round(px / 16))}`, 'bordercolor=black@0.6']),
+        `x=${x}`,
+        `y=${y}`
+      ].join(':')
+    )
+  },
+  watermark: (s, c) => {
+    if (c.wm === undefined) throw new Error('The watermark’s image is missing.')
+    const from = c.g.flush()
+    const mark = c.g.label()
+    const out = c.g.label()
+    const px = Math.max(2, Math.round((c.plan.frame.width * s.widthPct) / 100))
+    const alpha = s.opacity < 1 ? `,colorchannelmixer=aa=${n3(s.opacity)}` : ''
+    c.g.parts.push(`[${c.wm}:v]scale=${px}:-1:flags=lanczos,format=rgba${alpha}${mark}`)
+    const { x, y } = place(s.position, margin(c.plan), { W: 'W', H: 'H', w: 'w', h: 'h' })
+    c.g.parts.push(`${from}${mark}overlay=x=${x}:y=${y}:format=auto${out}`)
+    c.g.cur = out
   },
   fade: (s, c) => {
     const d = c.plan.frame.durationMs
@@ -372,7 +454,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     ctx.inputs.map((f) => ({
       width: f.width,
       height: f.height,
-      moving: f.moving ?? kind === 'convert',
+      moving: f.moving ?? kind !== 'frames',
       ...(f.durationMs ? { durationMs: f.durationMs } : {}),
       ...(f.fps ? { fps: f.fps } : {})
     }))
@@ -382,13 +464,77 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
   /** Output frame rate for GIF / WebP made from stills (`-r`). */
   let outRate: string | null = null
   let g: Graph
+  const parts: string[] = []
+  // The watermark is read last (after the recipe's own inputs).
+  const wm = ctx.watermark ? ctx.inputs.length : undefined
   if (kind === 'convert') {
     const f = ctx.inputs[0]
     args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
     g = new Graph('[0:v]')
     // The steps; a video gets a fixed rate before it's repeated.
-    addSteps(r.steps, { g, video, plan })
+    addSteps(r.steps, { g, video, plan, wm })
     if (video && !fpsStep) g.add('fps=30')
+  } else if (kind === 'frames' && r.crossfadeMs) {
+    // A slideshow: each still held for its length, cross-faded into the next
+    // (at a fixed rate: xfade needs one).
+    const frameMs = r.frameMs ?? 200
+    const cf = r.crossfadeMs
+    const first = ctx.inputs[0]
+    const scale = r.steps.find((s) => s.op === 'scale')
+    const w = even(scale ? scale.width : first.width)
+    const h = even(scale ? (first.height * scale.width) / first.width : first.height)
+    const fps = String(fpsStep ?? 30)
+    ctx.inputs.forEach((f, i) => {
+      args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
+      parts.push(
+        `[${i}:v]trim=end_frame=1,scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,format=rgba,loop=loop=-1:size=1,fps=${fps},trim=duration=${sec(frameMs)},setpts=PTS-STARTPTS[${i ? `f${i}` : 'x0'}]`
+      )
+    })
+    for (let i = 1; i < ctx.inputs.length; i++)
+      parts.push(
+        `[x${i - 1}][f${i}]xfade=transition=fade:duration=${sec(cf)}:offset=${sec(i * (frameMs - cf))}[x${i}]`
+      )
+    g = new Graph(`[x${ctx.inputs.length - 1}]`)
+    g.parts.push(...parts)
+    if (!video) outRate = fps
+    addSteps(r.steps, { g, video, plan, wm }, ['scale', 'fps', 'interpolate'])
+  } else if (kind === 'join' || kind === 'stack') {
+    // Each input to the first's size (join and grid: letterboxed; side by
+    // side: the first's height or width), at one rate when they move; then
+    // joined end to end, or stacked (ending with the shortest).
+    const first = ctx.inputs[0]
+    const moving = plan.frame.durationMs > 0
+    const fps = String(fpsStep ?? (video ? 30 : 20))
+    const W = even(first.width)
+    const H = even(first.height)
+    const layout = r.layout ?? 'row'
+    ctx.inputs.forEach((f, i) => {
+      args.push(...INPUT, '-f', f.demuxer, '-i', f.path)
+      const size =
+        kind === 'join' || layout === 'grid'
+          ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`
+          : layout === 'row'
+            ? `scale=-2:${H}:flags=lanczos`
+            : `scale=${W}:-2:flags=lanczos`
+      const rate = moving ? `fps=${fps},` : ''
+      parts.push(`[${i}:v]${rate}${size},setsar=1,format=rgba[t${i}]`)
+    })
+    const ins = ctx.inputs.map((_, i) => `[t${i}]`).join('')
+    const n = ctx.inputs.length
+    const grid = ['0_0', 'w0_0', '0_h0', 'w0_h0'].slice(0, n).join('|')
+    parts.push(
+      kind === 'join'
+        ? `${ins}concat=n=${n}:v=1:a=0[c]`
+        : layout === 'row'
+          ? `${ins}hstack=inputs=${n}:shortest=1[c]`
+          : layout === 'column'
+            ? `${ins}vstack=inputs=${n}:shortest=1[c]`
+            : `${ins}xstack=inputs=${n}:layout=${grid}:fill=black@0:shortest=1[c]`
+    )
+    g = new Graph('[c]')
+    g.parts.push(...parts)
+    if (moving && !video) outRate = fps
+    addSteps(r.steps, { g, video, plan, wm }, ['fps'])
   } else if (kind === 'frames') {
     // Frames from stills: one frame from each (all at the first one's size,
     // letterboxed), joined in order, then timed exactly: frame N at
@@ -400,7 +546,6 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     const w = even(scale ? scale.width : first.width)
     const h = even(scale ? (first.height * scale.width) / first.width : first.height)
     const rate = `1000/${frameMs}`
-    const parts: string[] = []
     ctx.inputs.forEach((f, i) => {
       // No demuxer options: a still may be a PNG, a JPEG, a WebP or a
       // one-frame GIF (whose demuxer has no -framerate); timing is set below.
@@ -428,7 +573,7 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     )
     if (!video) outRate = fps
     // The other steps (size and rate are set above).
-    addSteps(r.steps, { g, video, plan }, ['scale', 'fps', 'interpolate'])
+    addSteps(r.steps, { g, video, plan, wm }, ['scale', 'fps', 'interpolate'])
   } else throw new Error('That kind of conversion isn’t built yet.')
   // A still from something that moves: which frame(s).
   const pick = spec.still && plan.frame.durationMs > 0 ? r.output.pick : undefined
@@ -459,6 +604,11 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
       ? `${body},split[a][b];[a]palettegen=stats_mode=diff${o.colors ? `:max_colors=${o.colors}` : ''}[p];[b][p]paletteuse=dither=${dither}${dither === 'bayer' ? ':bayer_scale=3' : ''}[out]`
       : `${body}[out]`
   const graph = [...g.parts, `${g.cur}${tail}`].join(';')
+  if (ctx.watermark) {
+    if (!r.steps.some((s) => s.op === 'watermark'))
+      throw new Error('A watermark image without a watermark step.')
+    args.push(...INPUT, '-f', ctx.watermark.demuxer, '-i', ctx.watermark.path)
+  }
   args.push(
     '-filter_complex',
     graph,
