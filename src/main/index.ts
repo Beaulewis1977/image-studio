@@ -26,6 +26,8 @@ import { JobJournal } from './chat/jobs'
 import { SpendLedger } from './chat/spend'
 import { CostsService } from './providers/openai/costs'
 import { log, setLogDir } from './core/logger'
+import { closeWrites } from './core/write-guard'
+import { quitApp } from './quit'
 import { isDevServerUrl } from './core/app-url'
 import {
   checkApiBase,
@@ -684,28 +686,43 @@ async function main(): Promise<void> {
     if (quitting) return
     e.preventDefault()
     quitting = true
-    void (async () => {
-      // Stop serving the phone first (and remove the app's own serve rule).
-      await phone.shutdown().catch(() => undefined)
-      await chat.close().catch(() => undefined)
-      images.stop()
-      thumbWorker.close()
-      await Promise.all([
-        settings.flush(),
-        secrets.flush(),
-        models.flush(),
-        fallback.flush(),
-        efforts.flush(),
-        inputMemory.flush(),
-        optionMemory.flush(),
-        db.flush(),
-        trash.flush()
-      ]).catch(() => undefined)
-      await fake?.close().catch(() => undefined)
-      await fakeco?.close().catch(() => undefined)
-      await log.flush()
-      app.quit()
-    })()
+    // Nothing new is sent from this moment (before the phone or anything else closes).
+    chat.beginClose()
+    // At most QUIT_LIMIT_MS (quit.ts); file writes under way finish first.
+    void quitApp({
+      hide: () => {
+        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.hide()
+      },
+      run: async () => {
+        // Stop serving the phone first (and remove the app's own serve rule).
+        await phone.shutdown().catch(() => undefined)
+        await chat.close().catch(() => undefined)
+        images.stop()
+        thumbWorker.close()
+        await Promise.all([
+          settings.flush(),
+          secrets.flush(),
+          models.flush(),
+          fallback.flush(),
+          efforts.flush(),
+          inputMemory.flush(),
+          optionMemory.flush(),
+          db.flush(),
+          trash.flush()
+        ]).catch(() => undefined)
+        await fake?.close().catch(() => undefined)
+        await fakeco?.close().catch(() => undefined)
+      },
+      closeWrites,
+      warn: (m) => log.warn(m),
+      exit: (forced) => {
+        // The log's last lines, briefly (the disk may be what's stuck).
+        void Promise.race([
+          log.flush().catch(() => undefined),
+          new Promise((res) => setTimeout(res, 1_000))
+        ]).then(() => (forced ? app.exit(0) : app.quit()))
+      }
+    })
   })
 
   nativeTheme.themeSource = settings.value.theme

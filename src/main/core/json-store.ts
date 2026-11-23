@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { assertRealInside } from './safe-paths'
+import { guardWrite } from './write-guard'
 import { log } from './logger'
 
 /** Write `data` to `path` atomically. `roots`: the folders writes may go to. */
@@ -19,7 +20,16 @@ async function syncDir(dir: string): Promise<void> {
   await fh.close().catch(() => undefined)
 }
 
-export async function writeFileAtomic(
+export function writeFileAtomic(
+  path: string,
+  data: string | Uint8Array,
+  roots: readonly string[]
+): Promise<void> {
+  // Never cut short by a forced quit: finished, or not started (the old file stays).
+  return guardWrite(() => writeAtomicNow(path, data, roots))
+}
+
+async function writeAtomicNow(
   path: string,
   data: string | Uint8Array,
   roots: readonly string[]

@@ -3,10 +3,11 @@
 // (Phase 4), so the Trash and the gallery's rename, Locate… and import share
 // one implementation.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, lstat, open, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
+import { guardWrite } from './write-guard'
 
 /**
  * A copy-based move's progress (drives without hard links), by destination:
@@ -42,7 +43,16 @@ const NO_LINKS = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', '
  * (copyMove, then the original is removed). Interrupted in between, both
  * names exist; recovery tells that case apart (sameFile) and keeps the file.
  */
-export async function moveNoOverwrite(
+export function moveNoOverwrite(
+  from: string,
+  to: string,
+  mark?: (m: CopyMark | null) => Promise<void>
+): Promise<void> {
+  // Never cut short by a forced quit: finished, or not started.
+  return guardWrite(() => moveNow(from, to, mark))
+}
+
+async function moveNow(
   from: string,
   to: string,
   mark?: (m: CopyMark | null) => Promise<void>
@@ -53,7 +63,7 @@ export async function moveNoOverwrite(
     const code = (err as NodeJS.ErrnoException).code ?? ''
     if (code === 'EEXIST') throw new WontOverwriteError(to)
     if (!NO_LINKS.has(code)) throw err
-    await copyMove(from, to, mark)
+    await copyMoveNow(from, to, mark)
     return
   }
   await unlink(from)
@@ -70,7 +80,15 @@ export async function moveNoOverwrite(
  *     synced, and the copy's size must match the source's;
  *  3. `copied`; only then is the source removed.
  */
-export async function copyMove(
+export function copyMove(
+  from: string,
+  to: string,
+  mark?: (m: CopyMark | null) => Promise<void>
+): Promise<void> {
+  return guardWrite(() => copyMoveNow(from, to, mark))
+}
+
+async function copyMoveNow(
   from: string,
   to: string,
   mark?: (m: CopyMark | null) => Promise<void>
@@ -117,6 +135,69 @@ export async function copyMove(
   }
   await mark?.({ state: 'copied', ...id })
   await unlink(from)
+}
+
+/**
+ * Write a new file, never over one, and never seen half-written: the bytes go
+ * to a hidden-in-plain-sight `<name>.<random>.part` next to it first (every
+ * byte, synced), then the file appears under its name in one step (a hard
+ * link, which refuses an existing name), and the part file goes. Cut short
+ * at any moment (a forced quit), the name is either missing or complete; at
+ * worst a `.part` file is left.
+ *
+ * Where links aren't possible (FAT/exFAT, some network shares) there's no way
+ * (in Node) to put a finished file under a name without possibly replacing one
+ * another program made there in between, so the name is claimed with an
+ * exclusive create and the bytes are written into that file through its own
+ * handle: nothing is ever renamed over or deleted by name, so no other file is
+ * touched. There a failed write leaves the claimed file empty (truncated
+ * through its handle; the error names it), and a forced quit mid-write (only
+ * if the disk stalls past the quit's write wait) can leave it partial. An
+ * existing name rejects with EEXIST (nothing touched).
+ */
+export function writeNewFile(path: string, data: Uint8Array): Promise<void> {
+  return guardWrite(async () => {
+    const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    const part = `${path}.${randomBytes(4).toString('hex')}.part`
+    const fh = await open(part, 'wx')
+    try {
+      await writeFully(fh, buf, buf.length, 0)
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+    try {
+      await link(part, path)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? ''
+      if (code === 'EEXIST' || !NO_LINKS.has(code)) throw err
+      await writeIntoClaim(path, buf)
+    } finally {
+      await unlink(part).catch(() => undefined)
+    }
+  })
+}
+
+/**
+ * No hard links here: claim `path` (exclusive create: EEXIST if the name is
+ * taken) and write every byte into that file through its handle. On a failure
+ * it's emptied through the same handle (never deleted by name: by then the name
+ * could be someone else's), and the error says an empty file was left.
+ */
+async function writeIntoClaim(path: string, buf: Buffer): Promise<void> {
+  const fh = await open(path, 'wx')
+  try {
+    await writeFully(fh, buf, buf.length, 0)
+    await fh.sync()
+  } catch (err) {
+    await fh.truncate(0).catch(() => undefined)
+    throw new Error(
+      `${(err as Error).message} (an empty ${basename(path)} was left; it can be deleted)`,
+      { cause: err }
+    )
+  } finally {
+    await fh.close()
+  }
 }
 
 /**

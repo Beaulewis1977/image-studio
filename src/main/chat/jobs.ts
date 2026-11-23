@@ -101,11 +101,61 @@ export interface JobRecord {
    * its cost only with the image in it.
    */
   imageStarted?: boolean
+  /**
+   * You pressed Stop on it (when): written (synced) before it's stopped, so it's
+   * never picked up again after a restart. If its cancel wasn't confirmed, the
+   * next start cancels it again while its provider says it's still running.
+   */
+  stopRequested?: number
+  /**
+   * You stopped it and no cancel has been confirmed yet (it may still be
+   * running there): every start cancels it again and reads it back until its
+   * provider says it has ended. Kept in the journal until then (never dropped
+   * as old).
+   */
+  cancelPending?: boolean
+  /**
+   * You stopped it and its provider had finished images in it that aren't
+   * saved yet: written in the same row that closes it (so a quit right after
+   * can't lose them), then cleared once they're saved. Every start reads it
+   * back and saves them.
+   */
+  imagesOwed?: boolean
+  /**
+   * You marked it resolved in Billing (when): it's no longer checked at
+   * OpenAI, and its record is kept (never dropped as old).
+   */
+  resolvedAt?: number
   createdAt: number
   updatedAt: number
 }
 
 const KEEP_FINISHED_MS = 7 * 86_400_000
+
+/**
+ * A finished job that's still owed something: a stopped one whose cancel
+ * isn't confirmed, or whose finished images weren't saved yet. Looked at
+ * again at every start, and never dropped from the journal as old.
+ */
+export function stillOwed(j: JobRecord): boolean {
+  if (j.resolvedAt) return false
+  return !!j.cancelPending || !!j.imagesOwed
+}
+
+/**
+ * A stopped job closed by the stop path (cancelled) with finished images that
+ * weren't saved, as builds f70e369–4b16be9 wrote it: `unsaved` with
+ * `stopRequested`, before `imagesOwed` existed. (A settled job kept open, or a
+ * fetch that failed for good, is another `unsaved`: not this.)
+ */
+function owesImagesTheOldWay(j: JobRecord): boolean {
+  return (
+    j.state === 'cancelled' && !!j.stopRequested && !!j.unsaved && !j.imagesOwed && !j.resolvedAt
+  )
+}
+
+/** After this long a job still being checked can be marked resolved in Billing. */
+export const RESOLVE_AFTER_MS = 7 * 86_400_000
 const CURSOR_SAVE_MS = 2_000
 
 export class JobJournal {
@@ -114,6 +164,12 @@ export class JobJournal {
   private cursorTimer: NodeJS.Timeout | undefined
   private dirtyCursors = new Set<string>()
   private closeListeners = new Set<(id: string) => void>()
+  /** Jobs whose provider id is on disk (its write finished), not just in memory. */
+  private idOnDisk = new Set<string>()
+  private idWaiters = new Map<string, Set<(onDisk: boolean) => void>>()
+  private stopWrites = new Map<string, Promise<boolean>>()
+  /** Jobs whose stop mark is on disk (its write finished), not just in memory. */
+  private stopOnDisk = new Set<string>()
 
   constructor(
     readonly path: string,
@@ -136,14 +192,27 @@ export class JobJournal {
         const u = { ...j, state: 'unknown' as const, updatedAt: this.now() }
         this.jobs.set(j.id, u)
         changed.push(u)
+      } else if (owesImagesTheOldWay(j)) {
+        // Written by an earlier build: owed images were `unsaved` on a stopped,
+        // closed job. Now `imagesOwed` (kept, and saved at this start).
+        const u: JobRecord = { ...j, imagesOwed: true }
+        this.jobs.set(j.id, u)
+        changed.push(u)
       }
     // Rewrite compactly without old finished jobs.
+    // (A stopped job whose cancel isn't confirmed stays, however old.)
     const keep = [...this.jobs.values()].filter(
       (j) =>
         !['done', 'failed', 'cancelled'].includes(j.state) ||
+        stillOwed(j) ||
+        !!j.resolvedAt ||
         this.now() - j.updatedAt < KEEP_FINISHED_MS
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
+    for (const j of this.jobs.values()) {
+      if (j.handle) this.idOnDisk.add(j.id)
+      if (j.stopRequested) this.stopOnDisk.add(j.id)
+    }
     if (changed.length || keep.length !== rows.length)
       await this.serial(() =>
         writeNdjson(
@@ -213,7 +282,108 @@ export class JobJournal {
     if (!j) return
     const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
     this.jobs.set(id, u)
-    await this.write(u, true)
+    try {
+      await this.write(u, true)
+    } catch (err) {
+      // In memory only: whoever waits for it is told now (and can write it again).
+      this.wakeIdWaiters(id, false)
+      throw err
+    }
+    // Only now is the id on disk (a failed write leaves it in memory only).
+    this.idOnDisk.add(id)
+    this.wakeIdWaiters(id, true)
+  }
+
+  /** Its provider id is on disk (written, not just received). */
+  handleOnDisk(id: string): boolean {
+    return this.idOnDisk.has(id)
+  }
+
+  /**
+   * Its provider id arrived but writing it failed: written again (synced).
+   * True once it's on disk.
+   */
+  async persistHandle(id: string): Promise<boolean> {
+    if (this.idOnDisk.has(id)) return true
+    const j = this.jobs.get(id)
+    if (!j?.handle) return false
+    try {
+      await this.write(j, true)
+    } catch {
+      return false
+    }
+    if (this.jobs.get(id)?.handle?.id !== j.handle.id) return false
+    this.idOnDisk.add(id)
+    this.wakeIdWaiters(id, true)
+    return true
+  }
+
+  /** Its stop mark is on disk (written, not just set in memory). */
+  stopMarkOnDisk(id: string): boolean {
+    return this.stopOnDisk.has(id)
+  }
+
+  /**
+   * Wait until its provider id is on disk: true then; false when it ends
+   * without one, or after `ms`.
+   */
+  whenHandleOnDisk(id: string, ms: number): Promise<boolean> {
+    if (this.idOnDisk.has(id)) return Promise.resolve(true)
+    const j = this.jobs.get(id)
+    if (!j || (j.state !== 'submitting' && j.state !== 'running')) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const set = this.idWaiters.get(id) ?? new Set()
+      this.idWaiters.set(id, set)
+      const done = (v: boolean): void => {
+        clearTimeout(timer)
+        set.delete(done)
+        resolve(v)
+      }
+      const timer = setTimeout(() => done(false), ms)
+      set.add(done)
+    })
+  }
+
+  private wakeIdWaiters(id: string, onDisk: boolean): void {
+    const set = this.idWaiters.get(id)
+    if (!set) return
+    this.idWaiters.delete(id)
+    for (const f of [...set]) f(onDisk)
+  }
+
+  /**
+   * You pressed Stop on it: written down (synced) first, so it's never picked
+   * up again after a restart. True once it's on disk; false if the write
+   * failed (then it isn't kept in memory either, and can be written again).
+   */
+  markStop(id: string): Promise<boolean> {
+    const j = this.jobs.get(id)
+    if (!j) return Promise.resolve(false)
+    const pending = this.stopWrites.get(id)
+    if (pending) return pending
+    if (this.stopOnDisk.has(id)) return Promise.resolve(true)
+    const at = j.stopRequested ?? this.now()
+    // In memory first, so every row written after this one keeps it.
+    const u: JobRecord = { ...j, stopRequested: at, updatedAt: at }
+    this.jobs.set(id, u)
+    const p = this.write(u, true).then(
+      () => {
+        this.stopOnDisk.add(id)
+        return true
+      },
+      (err: unknown) => {
+        log.warn(`Couldn’t write down a stop: ${(err as Error).message}`)
+        const now = this.jobs.get(id)
+        if (now?.stopRequested === at) {
+          const { stopRequested: _gone, ...rest } = now
+          this.jobs.set(id, rest)
+        }
+        return false
+      }
+    )
+    this.stopWrites.set(id, p)
+    void p.finally(() => this.stopWrites.delete(id))
+    return p
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */
@@ -265,6 +435,54 @@ export class JobJournal {
       }, CURSOR_SAVE_MS)
   }
 
+  /** Whether a stopped job's cancel is still to be confirmed (synced). */
+  setCancelPending(id: string, pending: boolean): Promise<void> {
+    return this.setFlags(id, { cancelPending: pending })
+  }
+
+  /**
+   * Whether a stopped job's finished images are still to be saved (synced).
+   * Unlike markUnsaved, it doesn't keep the job open: it stays stopped.
+   */
+  setImagesOwed(id: string, owed: boolean): Promise<void> {
+    return this.setFlags(id, { imagesOwed: owed })
+  }
+
+  /**
+   * You marked it resolved (Billing): no more read-backs or cancels for it,
+   * and nothing more to fetch; the record stays (synced).
+   */
+  async resolve(id: string): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const { cancelPending: _c, imagesOwed: _o, ...rest } = j
+    const at = this.now()
+    const u: JobRecord = { ...rest, resolvedAt: at, updatedAt: at }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
+  private async setFlags(
+    id: string,
+    f: { cancelPending?: boolean; imagesOwed?: boolean }
+  ): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const next: JobRecord = { ...j }
+    let changed = false
+    for (const k of ['cancelPending', 'imagesOwed'] as const) {
+      const v = f[k]
+      if (v === undefined || !!j[k] === v) continue
+      changed = true
+      if (v) next[k] = true
+      else delete next[k]
+    }
+    if (!changed) return
+    const u: JobRecord = { ...next, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
+  }
+
   /** It ended (synced). */
   async end(
     id: string,
@@ -274,6 +492,8 @@ export class JobJournal {
       hold?: number
       progress?: RoundProgress
       imageStarted?: boolean
+      cancelPending?: boolean
+      imagesOwed?: boolean
     } = {}
   ): Promise<void> {
     const j = this.jobs.get(id)
@@ -286,11 +506,14 @@ export class JobJournal {
       ...(o.hold !== undefined ? { hold: o.hold } : {}),
       ...(o.progress ? { progress: o.progress } : {}),
       ...(o.imageStarted ? { imageStarted: true } : {}),
+      ...(o.cancelPending ? { cancelPending: true } : {}),
+      ...(o.imagesOwed ? { imagesOwed: true } : {}),
       updatedAt: this.now()
     }
     this.jobs.set(id, u)
     this.dirtyCursors.delete(id)
     this.closed(id)
+    this.wakeIdWaiters(id, this.idOnDisk.has(id))
     await this.write(u, true)
   }
 

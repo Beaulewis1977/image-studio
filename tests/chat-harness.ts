@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { vi } from 'vitest'
 import type { Draft, Message } from '../src/shared/chat'
 import { DEFAULT_PROVIDER_SPENDING, DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
-import { ChatService } from '../src/main/chat/service'
+import { ChatService, type StopTiming } from '../src/main/chat/service'
 import { ImageStore } from '../src/main/chat/image-store'
 import { JobJournal } from '../src/main/chat/jobs'
 import { SpendLedger } from '../src/main/chat/spend'
@@ -46,6 +46,8 @@ export interface HarnessExtras {
   maxToolRounds?: number
   /** Settings → Phone & remote (Phase 6). */
   phonePolicy?: () => PhonePolicy
+  /** Shorter waits for stopping and quitting. */
+  timing?: Partial<StopTiming>
 }
 
 export interface ChatHarness {
@@ -73,8 +75,12 @@ export interface ChatHarness {
   policy: NetPolicy
   /** Choose another library folder (as in Settings → Library & files). */
   setLibrary(dir: string): void
-  /** A fresh service over the same files (the app after a restart). */
-  restart(): Promise<void>
+  /**
+   * A fresh service over the same files (the app after a restart). `kill`:
+   * the old process ends after its close() (replies still running write
+   * nothing more); `before`: done to the files while the app is closed.
+   */
+  restart(o?: { kill?: boolean; before?: () => Promise<void> }): Promise<void>
   messages(sid: string): Promise<Message[]>
   /** Wait until the session's reply (and its queue) is done. */
   idle(sid: string, timeout?: number): Promise<Message[]>
@@ -217,10 +223,12 @@ export async function chatHarness(
     })
   }
   await build()
-  h.restart = async () => {
+  h.restart = async (o = {}) => {
     await h.chat.close()
+    if (o.kill) h.chat.killForTests()
     h.images.stop()
     await h.db.flush()
+    await o.before?.()
     await build()
   }
   h.setLibrary = (d) => {

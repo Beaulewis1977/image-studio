@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { RefreshCw, Settings as SettingsIcon, Wallet } from 'lucide-react'
-import type { BillingSummary } from '@shared/api'
+import type { BillingSummary, PendingCheck } from '@shared/api'
 import { formatRelative, formatUsd } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
 import { loadBillingAlert, openProject, openSession, useApp } from '@/lib/store'
@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 
 const usd = (n: number): string => formatUsd(n)
 
@@ -144,10 +145,93 @@ function MatchDialog({
   )
 }
 
+/**
+ * Replies you stopped that are still checked at OpenAI at every start (a
+ * cancel it never confirmed, or images it finished that aren't saved yet).
+ * After 7 days one can be marked resolved: no more checks, record kept.
+ */
+function PendingChecks({
+  items,
+  tz,
+  onDone
+}: {
+  items: PendingCheck[]
+  tz: string
+  onDone: () => void
+}) {
+  const [asking, setAsking] = useState<PendingCheck | null>(null)
+  if (!items.length) return null
+  return (
+    <Card title="Still being checked">
+      <p className="mb-2 text-[12.5px] text-muted-foreground">
+        Replies you stopped that OpenAI hasn’t confirmed as ended (or whose images aren’t saved
+        yet). They’re checked again at every start. What each held counts only on the day it was
+        sent.
+      </p>
+      <ul className="space-y-1.5 text-[13px]" data-pending-checks>
+        {items.map((c) => (
+          <li key={c.jobId} className="flex items-center gap-2" data-pending-check={c.jobId}>
+            <span className="w-14 shrink-0 text-muted-foreground">{dateIn(c.at, tz)}</span>
+            {c.gone ? (
+              <span className="truncate text-muted-foreground">{c.sessionTitle}</span>
+            ) : (
+              <button
+                type="button"
+                className="truncate hover:underline"
+                onClick={() => openSession(c.sessionId)}
+              >
+                {c.sessionTitle}
+              </button>
+            )}
+            <span className="shrink-0 text-2xs text-muted-foreground">
+              {c.why === 'cancel' ? 'Stop not confirmed' : 'Images not saved yet'}
+              {c.heldUsd > 0 ? ` · held ${usd(c.heldUsd)} on ${dateIn(c.at, tz)}` : ''}
+            </span>
+            <span className="ml-auto shrink-0">
+              {c.canResolve ? (
+                <Button size="xs" variant="outline" onClick={() => setAsking(c)}>
+                  Mark as resolved
+                </Button>
+              ) : (
+                <span className="text-2xs text-muted-foreground" data-pending-wait>
+                  Can be resolved after 7 days
+                </span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <ConfirmDialog
+        open={!!asking}
+        onOpenChange={(o) => !o && setAsking(null)}
+        title="Mark as resolved?"
+        description={
+          asking
+            ? `Image Studio stops checking this reply at OpenAI: no more read-backs or cancels${
+                asking.why === 'images' ? ', and its unsaved images aren’t fetched' : ''
+              }. Its record is kept, and what it held still counts only on ${dateIn(asking.at, tz)}. If OpenAI charged for it, that shows on your OpenAI bill.`
+            : undefined
+        }
+        confirmLabel="Mark as resolved"
+        onConfirm={async () => {
+          if (!asking) return
+          await api.resolvePendingCheck(asking.jobId).then(
+            () => toast.success('Marked as resolved'),
+            (e: unknown) =>
+              toast.error('Couldn’t mark it resolved', { description: errorMessage(e) })
+          )
+          onDone()
+        }}
+      />
+    </Card>
+  )
+}
+
 export function BillingView() {
   const set = useApp((s) => s.set)
   const keys = useApp((s) => s.keys)
   const [sum, setSum] = useState<BillingSummary | null>(null)
+  const [pending, setPending] = useState<PendingCheck[]>([])
   const [matching, setMatching] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const load = useCallback(() => {
@@ -159,6 +243,7 @@ export function BillingView() {
       },
       (e: unknown) => toast.error('Couldn’t load billing', { description: errorMessage(e) })
     )
+    void api.pendingChecks().then(setPending, () => undefined)
   }, [])
   const refresh = useCallback(() => {
     setRefreshing(true)
@@ -413,6 +498,8 @@ export function BillingView() {
               )}
             </Card>
           </div>
+
+          <PendingChecks items={pending} tz={tz} onDone={load} />
 
           <Card title="The last 12 months">
             <ul className="space-y-1 text-[12.5px]" data-months>

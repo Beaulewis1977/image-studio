@@ -487,6 +487,8 @@ export const phoneApi: StudioApi = {
   costsStatus: onPc('Billing'),
   refreshCosts: onPc('Billing'),
   matchBalance: onPc('Billing'),
+  pendingChecks: async () => [],
+  resolvePendingCheck: onPc('Billing'),
   listPresets: () => rpc('listPresets'),
   savePreset: onPc('Changing a style preset'),
   trashPreset: onPc('The Trash'),

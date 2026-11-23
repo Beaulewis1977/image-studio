@@ -71,8 +71,11 @@ describe('style presets', () => {
       const menu = page.locator('[data-style-menu]')
       await menu.getByRole('textbox', { name: 'Search presets' }).fill('photo')
       await expect.poll(() => menu.locator('[data-style-option]').count()).toBe(1)
-      await menu.getByRole('button', { name: /Save current as preset/ }).click()
+      // One click closes the menu and opens the editor (a busy CI runner took
+      // over 5 s to finish it once: run 45091016459). The editor must open.
+      await menu.getByRole('button', { name: /Save current as preset/ }).click({ timeout: 15_000 })
       const editor = page.locator('[data-preset-editor]')
+      await editor.waitFor({ state: 'visible', timeout: 15_000 })
       await editor.getByLabel('Preset name').fill('Pixel art')
       await editor.getByLabel('Preset text').fill('16-bit pixel art')
       await editor.getByRole('button', { name: 'Make preset' }).click()

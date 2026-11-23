@@ -120,3 +120,41 @@ describe('the Billing page', () => {
     }
   })
 })
+
+describe('Billing → Still being checked', () => {
+  it('lists replies still checked; only one over 7 days old can be marked resolved, after you confirm', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page)
+        .getByRole('button', { name: /^Billing/ })
+        .click()
+      const main = page.getByRole('main', { name: 'Billing' })
+      const list = main.locator('[data-pending-checks]')
+      await list.waitFor()
+      expect(await list.locator('li').count()).toBe(2)
+      const recent = main.locator('[data-pending-check="job-new"]')
+      expect(await recent.getByRole('button', { name: 'Mark as resolved' }).count()).toBe(0)
+      expect(await recent.locator('[data-pending-wait]').textContent()).toMatch(/after 7 days/)
+      const old = main.locator('[data-pending-check="job-old"]')
+      expect(await old.textContent()).toMatch(/Stop not confirmed/)
+      // Asks first: Cancel changes nothing.
+      await old.getByRole('button', { name: 'Mark as resolved' }).click()
+      const dialog = page.getByRole('alertdialog')
+      await dialog.waitFor()
+      expect(await dialog.textContent()).toMatch(/stops checking this reply.*record is kept/s)
+      await dialog.getByRole('button', { name: 'Cancel' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      expect(await calls(page, 'resolvePendingCheck')).toEqual([])
+      // Confirmed: resolved, and gone from the list.
+      await old.getByRole('button', { name: 'Mark as resolved' }).click()
+      await page.getByRole('alertdialog').locator('[data-confirm]').click()
+      await expect.poll(() => calls(page, 'resolvePendingCheck')).toEqual([['job-old']])
+      await expect.poll(() => list.locator('li').count()).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

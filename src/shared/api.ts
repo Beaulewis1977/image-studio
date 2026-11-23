@@ -149,6 +149,28 @@ export interface CostsStatus {
   refreshing: boolean
 }
 
+/**
+ * A reply you stopped that the app still checks at its provider at every
+ * start: its cancel isn't confirmed, or images it finished aren't saved yet
+ * (Billing → Still being checked).
+ */
+export interface PendingCheck {
+  jobId: string
+  sessionId: string
+  sessionTitle: string
+  /** The chat is gone (or in the Trash). */
+  gone?: boolean
+  provider: string
+  model: string
+  /** When it was sent. */
+  at: number
+  /** What it held, on the day it was sent only (USD). */
+  heldUsd: number
+  why: 'cancel' | 'images'
+  /** Old enough (7 days) to be marked resolved. */
+  canResolve: boolean
+}
+
 /** The Billing page's numbers (main process: src/main/billing-summary.ts). */
 export interface BillingSummary {
   now: number
@@ -248,6 +270,13 @@ export interface StudioApi {
    * from it until the credit renews (no Admin key needed). Turns the credit on.
    */
   matchBalance(usd: number): Promise<AppSettings>
+  /** Replies you stopped that are still checked at their provider at every start. */
+  pendingChecks(): Promise<PendingCheck[]>
+  /**
+   * Stop checking one (only after 7 days): no more read-backs or cancels;
+   * its record is kept. Asks first in the UI.
+   */
+  resolvePendingCheck(jobId: string): Promise<void>
   listPresets(): Promise<StylePreset[]>
   /** Make a preset (no id) or change one. */
   savePreset(p: PresetInput): Promise<StylePreset>

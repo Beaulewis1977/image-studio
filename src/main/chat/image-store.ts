@@ -13,7 +13,7 @@
 // and moves there later (retried every minute and at start).
 
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { Asset, AssetTool } from '@shared/entities'
@@ -27,7 +27,7 @@ import { buildMeta, SAVED_FIELDS, sidecarText, withPngText } from '../gallery/me
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
-import { moveNoOverwrite, sameFile, WontOverwriteError, writeFully } from '../core/file-moves'
+import { moveNoOverwrite, sameFile, WontOverwriteError, writeNewFile } from '../core/file-moves'
 import { animFields } from '../media/anim-info'
 import { isSvgMime, safeSvgBytes } from '../media/svg-safe'
 
@@ -285,14 +285,10 @@ export class ImageStore {
     const path = a.path.replace(/\.[^.\\/]+$/, '') + '.json'
     await assertRealInside(path, [this.d.libraryDir()])
     const meta = buildMeta(a, SAVED_FIELDS)
-    const fh = await open(path, 'wx').catch(() => null)
-    if (!fh) return
-    try {
-      const buf = Buffer.from(sidecarText(meta), 'utf8')
-      await writeFully(fh, buf, buf.length, 0)
-    } finally {
-      await fh.close()
-    }
+    // Never seen half-written, even if a forced quit cuts it short; never over a file.
+    await writeNewFile(path, Buffer.from(sidecarText(meta), 'utf8')).catch((err: unknown) => {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+    })
   }
 
   /** Move every waiting image into the library (at start, and every minute while some wait). */

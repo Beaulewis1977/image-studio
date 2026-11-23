@@ -6,7 +6,7 @@
 // read. No Electron, no disk, no network.
 
 import { billingFixture } from './stub-billing'
-import type { AttachResult, ModelsState, StudioApi } from '../../src/shared/api'
+import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
 import type { Asset, Project, Session, StylePreset, TrashItem } from '../../src/shared/entities'
 import type { ImageFacts } from '../../src/shared/edits'
@@ -128,6 +128,11 @@ export interface StubState {
   nextAttach: string[]
   /** While set, estimateImageAction waits here until the test lets it through. */
   estimateHold: (() => void)[] | null
+  /**
+   * With startRefreshing: the models refresh at start stays under way until
+   * the test ends it here (no timer, so a check that it's under way can't race it).
+   */
+  endModelsRefresh: () => void
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
 }
@@ -277,10 +282,36 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       for (const l of this.listeners) l()
     }
   }
+  // Billing → Still being checked: one old enough to resolve, one too recent.
+  const pendingChecks: PendingCheck[] = [
+    {
+      jobId: 'job-old',
+      sessionId: sessions[0]?.id ?? 's-1',
+      sessionTitle: 'Kite at dawn',
+      provider: 'openai',
+      model: 'gpt-6.2-sol',
+      at: NOW - 9 * 24 * H,
+      heldUsd: 0.42,
+      why: 'cancel',
+      canResolve: true
+    },
+    {
+      jobId: 'job-new',
+      sessionId: sessions[0]?.id ?? 's-1',
+      sessionTitle: 'Kite at dawn',
+      provider: 'openai',
+      model: 'gpt-6.2-sol',
+      at: NOW - 2 * 24 * H,
+      heldUsd: 0.1,
+      why: 'images',
+      canResolve: false
+    }
+  ]
   const state: StubState = {
     calls: [],
     nextAttach: [],
     estimateHold: null,
+    endModelsRefresh: () => undefined,
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
       ...(opts.renameBusy ? { renameBusy: true } : {}),
@@ -373,14 +404,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const modelListeners = new Set<
     (s: { models: ModelsState; connection: ConnectionResult | null }) => void
   >()
-  if (refreshing)
-    setTimeout(
-      () => {
-        refreshing = false
-        for (const l of modelListeners) l({ models: models(), connection })
-      },
-      opts.raceRefresh ? 100 : 2000
-    )
+  const endRefresh = (): void => {
+    if (!refreshing) return
+    refreshing = false
+    for (const l of modelListeners) l({ models: models(), connection })
+  }
+  // The race test's refresh ends by itself, quickly; startRefreshing's waits
+  // for the test (stub.endModelsRefresh).
+  if (opts.raceRefresh) setTimeout(endRefresh, 100)
+  state.endModelsRefresh = endRefresh
   let firstModelsCall = true
   const log = (name: string, ...args: unknown[]): void => {
     state.calls.push({ name, args })
@@ -745,6 +777,13 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     matchBalance: async (usd) => {
       log('matchBalance', usd)
       return state.settings
+    },
+    pendingChecks: async () => pendingChecks.map((c) => ({ ...c })),
+    resolvePendingCheck: async (jobId) => {
+      log('resolvePendingCheck', jobId)
+      const i = pendingChecks.findIndex((c) => c.jobId === jobId)
+      if (i < 0 || !pendingChecks[i].canResolve) throw new Error('Not resolvable')
+      pendingChecks.splice(i, 1)
     },
     listPresets: async () => presets.map((x) => ({ ...x })),
     savePreset: async (p) => {

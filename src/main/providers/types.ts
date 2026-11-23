@@ -331,6 +331,11 @@ export type EndedChat =
       usage: UsageLine[] | null
       /** The provider's own image tool started an image in it. */
       image: boolean
+      /**
+       * Images its own image tool finished (they're paid for), as the stream
+       * would have sent them: saved even when the reply was stopped first.
+       */
+      images?: Extract<ChatEvent, { type: 'image-done' }>[]
     }
 
 export interface ImageOps {

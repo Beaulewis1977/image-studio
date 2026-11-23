@@ -331,6 +331,18 @@ function Status({ m }: { m: Message }) {
         </div>
       </div>
     )
+  // You pressed Stop: shown at once, while it waits for the provider (its id, the cancel).
+  if (m.stopping && (m.status === 'sending' || m.status === 'streaming'))
+    return (
+      <div
+        className="mt-1 flex items-center gap-2 text-2xs text-muted-foreground"
+        data-status="stopping"
+        role="status"
+      >
+        <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
+        Stopping…
+      </div>
+    )
   if (m.status === 'stopped')
     return (
       <div
