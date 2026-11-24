@@ -421,6 +421,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     inputMemory,
     uploads
   })
+  // What open paid jobs can still cost is held before anything can be sent.
+  chat.holdOpen()
   // ffmpeg for conversions (Phase 7): the pinned download you agree to, or your
   // own ffmpeg.exe. Fixtures mode uses the fake one and never downloads.
   const ffmpeg = new FfmpegTool({

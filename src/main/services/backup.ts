@@ -770,6 +770,17 @@ export async function applyPendingImport(
   }
   // A last line cut short is ended, so the next one added stays its own line.
   if (movesText && !movesText.endsWith('\n')) await appendFile(movesPath, '\n')
+  // Each line is on the disk (synced) before its file moves: after a power
+  // cut, a moved file's new place is always known.
+  const noteMove = async (key: string, dest: string): Promise<void> => {
+    const h = await open(movesPath, 'a')
+    try {
+      await h.appendFile(JSON.stringify({ k: key, to: dest }) + '\n')
+      await h.sync()
+    } finally {
+      await h.close()
+    }
+  }
   const save = (): Promise<void> =>
     writeWhole(notePath, JSON.stringify({ ...note, done: [...done] }, null, 2))
   const step = async (name: 'aside' | 'in' | 'library'): Promise<void> => {
@@ -826,7 +837,7 @@ export async function applyPendingImport(
     const went = async (key: string, dest: string): Promise<void> => {
       moved.set(key, dest)
       if (!isJson(key)) imageWent.set(stemKey(key), noExt(dest))
-      await appendFile(movesPath, JSON.stringify({ k: key, to: dest }) + '\n')
+      await noteMove(key, dest)
     }
     for (const [k, dest] of moved) if (!isJson(k)) imageWent.set(stemKey(k), noExt(dest))
     // Inside the library for real: a subfolder that's a link (a junction) to
@@ -941,7 +952,9 @@ async function keepRows(current: string, restored: string, jobs: boolean): Promi
   if (jobs) {
     // One row per job: the one updated last, whichever side has it (the
     // journal reads a job's last row, so order alone could bring back an
-    // older state). A tie goes to this PC's.
+    // older state). A tie goes to the later row, with each journal's own
+    // order kept: every row of this PC's is looked at, after the backup's.
+    out = [...theirs, ...mine]
     const newest = new Map<string, { line: string; at: number }>()
     const other: string[] = []
     for (const line of out) {

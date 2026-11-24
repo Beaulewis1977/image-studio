@@ -206,6 +206,34 @@ export class PaidWork {
     )
   }
 
+  /**
+   * An open request whose chat or message is gone: what was held for it (the
+   * most it can cost) is counted as an estimate, once, on the day it was sent.
+   */
+  async chargeHeld(job: JobRecord): Promise<void> {
+    const usd = job.hold ?? 0
+    if (!(usd > 0)) return
+    const category = job.op === 'image' || job.op === 'video' ? job.op : 'chat'
+    const cost: Cost = {
+      lines: [
+        {
+          category,
+          model: { provider: job.provider, model: job.model },
+          unit: 'output_token',
+          quantity: 0,
+          estimated: true,
+          usd
+        }
+      ],
+      usd,
+      unknown: false,
+      estimated: true
+    }
+    await this.locked(`charge:${job.id}`, () =>
+      this.recordCost(job.sessionId, job.messageId, cost, job.id, job.createdAt)
+    )
+  }
+
   private async chargeOnce(
     sid: string,
     rt: Runtime,

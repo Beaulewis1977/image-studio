@@ -1257,15 +1257,25 @@ describe('fourth review of PR #24: a job whose chat or message isn’t in the re
     const submitted = fakecoJobs(h)
     const checks = h.fakeco.calls.length
     await h.restart()
+    // Held at once, before anything can be sent (the completed one's cost too).
+    h.chat.holdOpen()
+    expect(h.spend.today().reserved).toBeCloseTo(0.07 + 0.05, 9)
     await h.chat.recover()
-    // The completed one's cost counts (it had been written down, not yet counted).
-    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07, 9)
+    // The completed one's cost counts (it had been written down, not yet
+    // counted). The open one may still finish, and nothing can read its cost
+    // back: the most it can cost is in the record (the month counts it too).
+    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07 + 0.05, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
     expect(h.jobs.get('j-settled-gone')?.state).toBe('done')
-    // The open one is closed as "may have been charged": its hold counts on its day.
-    expect(h.jobs.get('j-open-gone')).toMatchObject({
-      state: 'failed',
-      maybeCharged: true,
-      hold: 0.05
+    expect(h.jobs.get('j-open-gone')?.state).toBe('failed')
+    const rows = (await readFile(SpendLedger.pathIn(h.dataDir), 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { jobId?: string; usd: number; estimated?: boolean })
+    expect(rows.find((r) => r.jobId === 'j-open-gone')).toMatchObject({
+      usd: 0.05,
+      estimated: true,
+      byProvider: { [real.provider]: 0.05 }
     })
     expect(h.jobs.open()).toEqual([])
     expect(fakecoJobs(h)).toBe(submitted)
@@ -1273,6 +1283,38 @@ describe('fourth review of PR #24: a job whose chat or message isn’t in the re
     // Counted once, at every later start too.
     await h.restart()
     await h.chat.recover()
-    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07, 9)
+    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07 + 0.05, 9)
+  })
+
+  it('a chat that can’t be read is never taken as "the message is gone": the job stays open', async () => {
+    h = await chatHarness('review-orphan-unreadable')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const real = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    const spent = h.spend.today().spent
+    const open: JobRecord = {
+      ...real,
+      id: 'j-open-unreadable',
+      state: 'running',
+      hold: 0.05,
+      settle: undefined
+    }
+    await h.restart()
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({ t: 'job', j: open }) + '\n'
+    )
+    // The chat's messages can't be read (a folder is in the file's place).
+    const path = messagesPath(h.dataDir, s.id)
+    await rename(path, `${path}.away`)
+    await mkdir(path)
+    await h.restart()
+    await h.chat.recover()
+    expect(h.jobs.get('j-open-unreadable')?.state).toBe('running')
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(0.05, 9)
+    await rm(path, { recursive: true })
+    await rename(`${path}.away`, path)
   })
 })

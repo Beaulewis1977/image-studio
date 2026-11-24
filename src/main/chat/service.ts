@@ -52,7 +52,13 @@ import {
 } from '@shared/gate'
 import { approve, approvedFor, forget } from './runtime'
 import { appliedExtras, coerceEffort, coerceImageOptions, refusedFormat } from '@shared/options'
-import { addCosts, costOf, familyOf, shareByProvider } from '@shared/pricing'
+import {
+  addCosts,
+  byProvider as costByProvider,
+  costOf,
+  familyOf,
+  shareByProvider
+} from '@shared/pricing'
 import {
   sameRef,
   ZERO_COST,
@@ -2994,12 +3000,7 @@ export class ChatService {
     const open = this.d.jobs.open().sort((a, b) => a.createdAt - b.createdAt)
     // What was held for requests that may still be running is held again, until
     // each is settled or over (the cap counts them as when they were sent).
-    for (const j of open)
-      if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold })
-    // Paid work that may have been charged (it was under way when the app
-    // closed, with no provider id to ask): what was held for it keeps counting
-    // against the day it was sent, at every start.
-    for (const j of this.d.jobs.all()) if (j.maybeCharged) this.paid.holdMaybe(j)
+    this.holdOpen()
     // A chat request that may have been charged, with an id its provider can be
     // asked about: what it really cost, when the provider reports it now (read
     // only; nothing is sent again). Then that counts, and its hold goes.
@@ -3016,8 +3017,14 @@ export class ChatService {
       // Its chat or its message isn't here (records restored from a backup
       // made before it, or the chat is gone): counted and closed, never
       // picked up or sent again.
-      if (await this.orphaned(job)) {
-        await this.closeOrphan(job)
+      try {
+        if (await this.orphaned(job)) {
+          await this.closeOrphan(job)
+          continue
+        }
+      } catch (err) {
+        // Left open (its hold stays): looked at again at the next start.
+        log.warn(`Job ${job.id} was left as it is: ${(err as Error).message}`)
         continue
       }
       if (job.settle) {
@@ -3054,20 +3061,47 @@ export class ChatService {
       })()
   }
 
-  /** A job whose chat, or whose message in that chat, isn't in the records. */
+  /**
+   * What the journal's open jobs can still cost is held, at once (nothing is
+   * awaited): called as soon as the service is made, before the window or the
+   * phone can send anything, and again by recover().
+   */
+  holdOpen(): void {
+    for (const j of this.d.jobs.open()) {
+      // May still be running: what was held for it is held again.
+      if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold })
+      // Completed but not counted yet: its cost is held until it is (the hold
+      // goes when the job closes).
+      else if (j.settle && !this.d.spend.hasCounted(j.id))
+        this.d.spend.reserve(holdKey(j.id), j.settle.cost.usd, costByProvider(j.settle.cost))
+    }
+    // Paid work that may have been charged (it was under way when the app
+    // closed, with no provider id to ask): what was held for it keeps counting
+    // against the day it was sent, at every start.
+    for (const j of this.d.jobs.all()) if (j.maybeCharged) this.paid.holdMaybe(j)
+  }
+
+  /**
+   * A job whose chat, or whose message in that chat, isn't in the records.
+   * A chat that can't be read is an error (tried again at the next start),
+   * never taken as "the message isn't there".
+   */
   private async orphaned(job: JobRecord): Promise<boolean> {
     if (!this.d.db.sessions.get(job.sessionId)) return true
     // Looked up without opening the chat (opening decides what's interrupted).
     const rt = this.rts.get(job.sessionId)
     if (rt) return !rt.log.get(job.messageId)
-    return !(await this.peek(job.sessionId)).some((m) => m.id === job.messageId)
+    const { rows, unreadable } = await readNdjson(messagesPath(this.d.dataDir, job.sessionId))
+    if (unreadable) throw new Error('its chat couldn’t be read')
+    return !foldRows(rows).messages.has(job.messageId)
   }
 
   /**
    * An open job with no chat or message to put it in. Completed: its cost is
-   * counted (once, by its id). Otherwise it may have been charged: what was
-   * held for it counts on the day it was sent, and it's closed. One you had
-   * stopped with an id keeps being cancelled and read back (Billing lists it).
+   * counted (once, by its id). Otherwise it may still finish and be charged,
+   * and with no message its real cost can't be read back later: the most it
+   * can cost (what was held for it) is written to the spending record as an
+   * estimate, so the day and the month both count it, and it's closed.
    */
   private async closeOrphan(job: JobRecord): Promise<void> {
     log.warn(`Job ${job.id} has no chat or message here; it was counted and closed`)
@@ -3076,16 +3110,8 @@ export class ChatService {
       await this.d.jobs.end(job.id, 'done')
       return
     }
-    const stopped = !!job.stopRequested
-    await this.paid.endPaid(
-      job,
-      stopped ? 'cancelled' : 'failed',
-      job.hold ?? 0,
-      undefined,
-      undefined,
-      stopped && job.chatMode === 'native',
-      stopped && !!job.handle
-    )
+    await this.paid.chargeHeld(job)
+    await this.d.jobs.end(job.id, job.stopRequested ? 'cancelled' : 'failed')
   }
 
   /**

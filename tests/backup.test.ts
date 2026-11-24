@@ -494,6 +494,26 @@ describe('importing a backup (on a copy of a data folder)', () => {
       )
     })
 
+    it('rows with the same time: each journal’s own order decides, so "done" isn’t undone', async () => {
+      const job = (state: string): string =>
+        JSON.stringify({ t: 'job', j: { id: 'j-1', state, updatedAt: 5 } })
+      // The backup's journal was compacted to the last row.
+      await writeFile(join(data, 'db', 'jobs.ndjson'), `${job('done')}\n`)
+      const zip = await backup('tie.zip', false)
+      // This PC's still has the earlier row before it, and another job (so there's something to add).
+      const other = JSON.stringify({ t: 'job', j: { id: 'j-2', state: 'running', updatedAt: 1 } })
+      await writeFile(
+        join(data, 'db', 'jobs.ndjson'),
+        `${job('running')}\n${job('done')}\n${other}\n`
+      )
+      await prepareImport({ zipPath: zip, dataDir: data })
+      await applyPendingImport(data, library, () => undefined)
+      const lines = (await readFile(join(data, 'db', 'jobs.ndjson'), 'utf8'))
+        .split('\n')
+        .filter(Boolean)
+      expect(lines.sort()).toEqual([job('done'), other].sort())
+    })
+
     it('a library subfolder that is a junction to somewhere else is never written through', async () => {
       const zip = await backup('j.zip')
       const here = join(dir, 'JunctionLibrary')
