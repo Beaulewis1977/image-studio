@@ -141,6 +141,64 @@ and more`,
     }
   })
 
+  it('the palette has the open chat’s own actions, Empty the Trash…, and the sidebar opens it to search chats (Phase 8, A8/A10)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      const calls = async (name: string): Promise<unknown[][]> =>
+        (
+          await page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } })
+                .stub.calls
+          )
+        )
+          .filter((c) => c.name === name)
+          .map((c) => c.args)
+      // Search chats, from the sidebar.
+      await page.locator('[data-main-sidebar]').getByText('Search chats').click()
+      await expect.poll(() => page.getByRole('dialog', { name: 'Command palette' }).count()).toBe(1)
+      await page.keyboard.press('Escape')
+      // The open chat's actions.
+      await page.locator('[data-main-sidebar]').getByText('Cozy reading nook').click()
+      await page.keyboard.press('Control+k')
+      const here = page.locator('[data-here-actions]')
+      await expect.poll(() => here.getByRole('option').count()).toBe(6)
+      for (const label of [
+        'Rename',
+        'Pin',
+        'Archive',
+        'Duplicate',
+        'Move to project',
+        'Move to Trash'
+      ])
+        expect(
+          await here.getByRole('option', { name: new RegExp(`^${label}`) }).count(),
+          label
+        ).toBe(1)
+      await here.getByRole('option', { name: /^Pin/ }).click()
+      await expect.poll(async () => (await calls('pinSession')).at(-1)).toEqual(['s-3', true])
+      // Rename: the chat's title becomes editable.
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('rename')
+      await here.getByRole('option', { name: /^Rename/ }).click()
+      await expect.poll(() => page.locator('main header input').count()).toBe(1)
+      await page.keyboard.press('Escape')
+      // Empty the Trash…: the Trash and its own confirmation (nothing deleted yet).
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('empty the trash')
+      await page.getByRole('option', { name: /Empty the Trash/ }).click()
+      await expect
+        .poll(() => page.getByRole('alertdialog').or(page.getByRole('dialog')).allTextContents())
+        .toEqual(expect.arrayContaining([expect.stringMatching(/Empty the Trash\?/)]))
+      expect(await calls('deleteForGood')).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Ctrl+B collapses the sidebar; its edge resizes it', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

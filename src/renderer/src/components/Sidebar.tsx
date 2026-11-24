@@ -20,6 +20,7 @@ import {
   Pin,
   Plus,
   Settings,
+  Search,
   SquarePen,
   Trash2,
   TriangleAlert,
@@ -533,6 +534,20 @@ export function Sidebar() {
               icon={<SquarePen />}
               label="New chat"
               onClick={() => set({ view: 'home' })}
+            />
+          </span>
+        </Tooltip>
+        <Tooltip
+          content="Search chats by title and what was said"
+          shortcut={`${MOD}+K`}
+          side="right"
+        >
+          <span className="block">
+            <Item
+              active={false}
+              icon={<Search />}
+              label="Search chats"
+              onClick={() => set({ paletteOpen: true })}
             />
           </span>
         </Tooltip>

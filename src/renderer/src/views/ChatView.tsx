@@ -20,7 +20,7 @@ import { api, errorMessage } from '@/lib/api'
 import { loadChat, queueOf, shownMessages, useChats } from '@/lib/chat'
 import { usd } from '@/lib/cost'
 import { moveToProject, renameSession, sessionActions } from '@/lib/row-actions'
-import { openProject, useApp } from '@/lib/store'
+import { openProject, useApp, useScreenRequest } from '@/lib/store'
 import { onPhone } from '@/lib/platform'
 import { DropdownActions } from '@/components/ActionMenu'
 import { ProjectIcon } from '@/components/brand'
@@ -127,6 +127,11 @@ export function ChatView() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
   const [renaming, setRenaming] = useState(false)
+  // "Rename this chat" from the command palette.
+  useScreenRequest(
+    (r) => r.kind === 'rename-chat' && r.id === id,
+    () => setRenaming(true)
+  )
 
   useEffect(() => {
     if (id && session)

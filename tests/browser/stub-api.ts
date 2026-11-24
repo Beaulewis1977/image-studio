@@ -868,6 +868,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return s
     },
     pinSession: async (id, pinned) => {
+      log('pinSession', id, pinned)
       const s = sessions.find((x) => x.id === id)!
       s.pinned = pinned
       return s
