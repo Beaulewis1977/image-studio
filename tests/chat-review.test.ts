@@ -929,9 +929,14 @@ describe('GPT-5.5 Pro: a failed first check', () => {
     const posts = responsePosts(h)
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
-    })
+    // The picked-up reply is checked in the background: a busy CI runner
+    // took longer than waitFor's default 1 s (run 45453771088).
+    await vi.waitFor(
+      async () => {
+        if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
+      },
+      { timeout: 10_000, interval: 50 }
+    )
     expect(responsePosts(h)).toBe(posts)
   })
 })
