@@ -272,13 +272,14 @@ export function ModelPicker({
         {trigger ?? (
           <button
             type="button"
-            aria-label={ariaLabel}
             data-model-picker={kinds.join('+')}
             className={cn(
               'inline-flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border-strong bg-background px-2.5 text-[13px] shadow-xs hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none',
               className
             )}
           >
+            {/* Its name: what it is, then what it shows (the visible text is part of it). */}
+            <span className="sr-only">{ariaLabel}: </span>
             <span className="min-w-0 truncate">{summary}</span>
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
           </button>

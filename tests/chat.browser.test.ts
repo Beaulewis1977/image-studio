@@ -115,7 +115,9 @@ describe('chat screen', () => {
       const chat = page.locator('[data-composer] [data-model-picker="chat"]')
       await chat.click()
       await page.locator('[data-model-option="openai:gpt-6-luna"]').click()
-      await expect.poll(() => chat.textContent()).toMatch(/^Chat: GPT-6 Luna · Default \(Medium\)/)
+      await expect
+        .poll(() => chat.textContent())
+        .toMatch(/^Chat model: Chat: GPT-6 Luna · Default \(Medium\)/)
       // Only GPT-6 Luna's own values, with friendly names.
       await chat.click()
       const row = page.getByRole('radiogroup', { name: 'Reasoning' })
@@ -129,7 +131,9 @@ describe('chat screen', () => {
         'Max'
       ])
       await row.getByRole('radio', { name: 'Extra high' }).click()
-      await expect.poll(() => chat.textContent()).toMatch(/^Chat: GPT-6 Luna · Extra high/)
+      await expect
+        .poll(() => chat.textContent())
+        .toMatch(/^Chat model: Chat: GPT-6 Luna · Extra high/)
       await page.keyboard.press('Escape')
       // One place only: not in the options popover.
       await page.getByRole('button', { name: 'Options' }).click()

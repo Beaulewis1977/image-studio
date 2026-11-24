@@ -455,6 +455,7 @@ function BillingDot({ why }: { why: string }) {
     <span
       className="flex size-4 items-center justify-center"
       title={why}
+      role="img"
       aria-label={why}
       data-billing-alert
     >
@@ -480,6 +481,7 @@ function ActivityDot({ id }: { id: string }) {
     <span
       className="flex size-4 shrink-0 items-center justify-center"
       title={ACTIVITY_LABEL[a]}
+      role="img"
       aria-label={ACTIVITY_LABEL[a]}
       data-activity={a}
     >

@@ -68,7 +68,8 @@ export async function startHarness(opts: {
       configureServer(vite) {
         vite.middlewares.use((req, res, next) => {
           if (req.url?.split('?')[0] !== '/') return next()
-          const html = `<!doctype html><html><head>${head}</head><body><div id="root"></div><script type="module" src="/@id/__x00__${virtualId}"></script></body></html>`
+          // Like the app's own pages: a language and a title (axe checks both).
+          const html = `<!doctype html><html lang="en"><head><title>Image Studio</title>${head}</head><body><div id="root"></div><script type="module" src="/@id/__x00__${virtualId}"></script></body></html>`
           void vite.transformIndexHtml(req.url, html).then((transformed) => {
             res.setHeader('Content-Type', 'text/html')
             res.end(transformed)

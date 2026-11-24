@@ -10,6 +10,7 @@
 
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { check } from './browser/axe'
 import type { Browser, BrowserContext, Page } from 'playwright'
 import { build } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -242,6 +243,23 @@ describe('the phone app', () => {
       await ctx.close()
     }
   }, 60_000)
+
+  it('no serious accessibility problems on the phone’s screens (Phase 8, axe)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const { ctx, page } = await paired()
+    try {
+      // Looks only (no new chat: the tests after this one share the PC's data).
+      const problems = [...(await check(page, 'Phone chats'))]
+      await page.getByRole('button', { name: 'Gallery', exact: true }).click()
+      await page.getByRole('heading', { name: 'Gallery' }).waitFor()
+      problems.push(...(await check(page, 'Phone gallery')))
+      expect(problems, problems.join('\n')).toEqual([])
+    } finally {
+      await ctx.close()
+    }
+  })
 
   it('the composer’s Options fit the phone’s screen (rows wrap, nothing runs off the side)', async ({
     skip

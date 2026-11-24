@@ -961,17 +961,13 @@ export function Composer({
               </DropdownMenu>
             </div>
           ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!canSend}
-              onClick={() => void send()}
-              aria-label="Send"
-            >
+            <Button size="sm" variant="primary" disabled={!canSend} onClick={() => void send()}>
               {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
               Send
               {!onPhone() && (
-                <Kbd className="border-white/30 bg-transparent text-white/80">{MOD}↵</Kbd>
+                <Kbd aria-hidden className="border-white/30 bg-transparent text-white/80">
+                  {MOD}↵
+                </Kbd>
               )}
             </Button>
           )}

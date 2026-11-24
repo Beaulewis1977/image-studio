@@ -44,6 +44,7 @@ function Row({ s }: { s: Session }) {
             'size-2 shrink-0 rounded-full',
             activity ? DOT[activity] : 'bg-transparent'
           )}
+          role="img"
           aria-label={activity ? DOT_LABEL[activity] : undefined}
         />
         <span className="min-w-0 flex-1">

@@ -220,7 +220,8 @@ function PaletteBody() {
       />
       <Command.List className="min-h-0 flex-1 overflow-y-auto p-1.5">
         <Command.Empty className="px-3 py-6 text-center text-[13px] text-muted-foreground">
-          Nothing found.
+          Nothing found. Try other words: chats are found by their title and by what was said,
+          images by their name, prompt and tags.
         </Command.Empty>
 
         {page === 'settings' ? (

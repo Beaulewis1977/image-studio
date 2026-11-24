@@ -125,6 +125,7 @@ export function tileLabel(c: GalleryCard, selected: boolean): string {
   if (c.width && c.height) parts.push(`${c.width}×${c.height}`)
   if (c.origin !== 'generated') parts.push(ORIGIN_LABEL[c.origin])
   if (c.media === 'video') parts.push('video')
+  else if (c.animated) parts.push('animated')
   if (c.favorite) parts.push('favorite')
   if (c.rating) parts.push(`${c.rating} ${c.rating === 1 ? 'star' : 'stars'}`)
   if (c.file === 'missing') parts.push('file missing')

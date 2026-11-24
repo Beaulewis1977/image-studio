@@ -18,7 +18,8 @@
   --background: #ffffff;
   --foreground: #17171c;
   --muted-foreground: #66666f;
-  --subtle-foreground: #9e9ea8;
+  /* At least 4.5:1 on the backgrounds it's used on (Phase 8, axe). */
+  --subtle-foreground: #6e6e77;
   --border: #e6e6ea;
   --border-strong: #d4d4da;
   --hover: rgb(23 23 28 / 0.045);
@@ -34,13 +35,15 @@
   --primary-hover: #4f4fc4;
   --primary-foreground: #ffffff;
   --accent-soft: rgb(91 91 214 / 0.1);
+  /* Text on accent-soft (badges): primary itself is under 4.5:1 there. */
+  --accent-text: #4b4bc4;
   --secondary: #f0f0f3;
   --secondary-hover: #e8e8ec;
 
   --destructive: #dc2626;
   --warning: #b45309;
   --warning-soft: rgb(217 119 6 / 0.1);
-  --success: #15803d;
+  --success: #15703a;
   --success-soft: rgb(21 128 61 / 0.09);
   --info: #2563eb;
   --kbd: #ffffff;
@@ -65,7 +68,7 @@
   --background: #19191d;
   --foreground: #ececf1;
   --muted-foreground: #9b9ba6;
-  --subtle-foreground: #6b6b76;
+  --subtle-foreground: #8a8a95;
   --border: #29292f;
   --border-strong: #3a3a42;
   --hover: rgb(255 255 255 / 0.045);
@@ -81,6 +84,7 @@
   --primary-hover: #7d7aea;
   --primary-foreground: #ffffff;
   --accent-soft: rgb(142 140 247 / 0.14);
+  --accent-text: #a7a5fa;
   --secondary: #25252b;
   --secondary-hover: #2d2d34;
 
@@ -129,6 +133,7 @@
   --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-text: var(--accent-text);
   --color-secondary: var(--secondary);
   --color-secondary-hover: var(--secondary-hover);
   --color-destructive: var(--destructive);

@@ -554,6 +554,7 @@ function Devices({ devices }: { devices: PhoneDevice[] }) {
                   'size-2 shrink-0 rounded-full',
                   d.connected ? 'bg-success' : 'bg-border-strong'
                 )}
+                role="img"
                 aria-label={d.connected ? 'Connected' : 'Not connected'}
               />
               <div className="min-w-0 flex-1">
