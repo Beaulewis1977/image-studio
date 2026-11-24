@@ -66,6 +66,17 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
 
 ---
 
+## PR and CI workflow
+
+- Keep a PR as a **draft** while working; CI doesn't run on drafts. Run `npm run check` locally before every push (`npm run check:fast`, which is typecheck, lint and unit tests without the browser tests, for quick checks while iterating).
+- Reviews and real-data checks happen while the PR is still a draft.
+- Mark it **Ready for review** once, at the end, when everything passes locally; that's the one CI run.
+- After it's ready, batch any further fixes into a single push.
+- Docs-only PRs skip the heavy CI jobs but still report success.
+- Never push to `main`; never merge; never delete files without asking.
+
+---
+
 ## Reuse from my Claude Session Dashboard (read-only reference)
 
 My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\claude-session-daschboard`** (note the spelling). Its repo is https://github.com/Beaulewis1977/claude-session-dashboard (MIT, same author).

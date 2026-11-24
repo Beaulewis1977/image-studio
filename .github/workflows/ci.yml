@@ -1,7 +1,6 @@
 # Checks pull requests into main that are ready for review: types, lint,
 # formatting, the unit and browser tests, the build, and packaging (with the
-# asar check). On Windows, like the app (the Trash's safety tests use Windows
-# junctions). No secrets: the tests use the fake OpenAI server and never call
+# asar check). No secrets: the tests use the fake OpenAI server and never call
 # the real API. Releases are still built locally (npm run dist) and published
 # with gh release create; nothing here builds or publishes one.
 #
@@ -15,14 +14,25 @@
 # - main isn't checked again after a merge (the pull request's run checked
 #   that code). A manual run (workflow_dispatch) checks any branch on demand.
 #
+# The jobs (split to be quicker and cheaper, ci/faster):
+# - "Linux": types, lint and formatting (the same on any system, and quick).
+# - "Windows (1/2)" and "Windows (2/2)", side by side: half of the unit tests
+#   and half of the browser tests each (vitest --shard); 2/2 also builds and
+#   packages the app. Every test still runs on Windows, like the app: most
+#   unit tests use the real file system (moves, renames, links, junctions,
+#   the Trash), and Linux passing wouldn't show they work on Windows (PR #23
+#   review).
+# - "CI result": the one status to require. It passes only when every job
+#   passed (or, for a documentation-only change, was skipped because of it).
+#
 # A pull request that changes only documentation (Markdown files at the top
 # level, and Markdown or images under docs/: .md .png .jpg .jpeg .gif .webp;
-# any other file, code under docs/ included, runs the checks) skips the checks: the "Changes" job decides,
-# and "Checks (Windows)" is skipped by its condition, so it still reports (a
-# skipped job counts as passing if it's ever made a required check; skipping
-# the whole workflow would leave it waiting forever). It fails closed: manual
-# runs, an empty or unreadable diff, a file name git quotes, or the "Changes"
-# job failing all run every check.
+# any other file, code under docs/ included, runs the checks) skips the checks:
+# the "Changes" job decides, the check jobs are skipped by their condition, and
+# "CI result" still reports success (skipping the whole workflow would leave a
+# required check waiting forever). It fails closed: manual runs, an empty or
+# unreadable diff, a file name git quotes, or the "Changes" job failing all run
+# every check (and a failed "Changes" fails "CI result").
 
 name: CI
 
@@ -90,8 +100,8 @@ jobs:
           echo "Documentation only: $docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
-  checks:
-    name: Checks (Windows)
+  linux:
+    name: Linux (types, lint, format)
     needs: changes
     # Skipped for a draft, and when "Changes" said documentation only; run if
     # it failed.
@@ -99,36 +109,25 @@ jobs:
       ${{ !cancelled() &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       needs.changes.outputs.docs_only != 'true' }}
-    runs-on: windows-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Nothing here runs Electron: no need for its download.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Node (the version in .nvmrc)
+      - name: Set up Node (the version in .nvmrc, npm's cache)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
 
-      # A clean install from the lockfile on a fresh machine: also proves there
-      # are no native modules to build (CLAUDE.md hard rule 5).
       - name: Install
         run: npm ci
-
-      - name: Cache the Playwright browser and Electron downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~\AppData\Local\ms-playwright
-            ~\AppData\Local\electron\Cache
-            ~\AppData\Local\electron-builder\Cache
-          key: downloads-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Playwright's Chromium (for the browser tests)
-        run: npx playwright install chromium
 
       - name: Typecheck
         run: npm run typecheck
@@ -139,15 +138,126 @@ jobs:
       - name: Formatting
         run: npm run format:check
 
-      - name: Unit tests
-        run: npm run test:unit
+  windows:
+    name: Windows (${{ matrix.shard }}/2)
+    needs: changes
+    # Same condition as "Linux".
+    if: >-
+      ${{ !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      # Both halves finish, so one run shows every failure.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node (the version in .nvmrc, npm's cache)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # The exact versions in package.json (pinned, hard rule 7) name the
+      # caches, so they're kept until one of these is upgraded.
+      - name: Versions of the downloads
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The ${...} below is JavaScript's, not the shell's.
+          # shellcheck disable=SC2016
+          node -e '
+            const d = require("./package.json").devDependencies
+            for (const [k, n] of [["playwright", "playwright"], ["electron", "electron"], ["builder", "electron-builder"]]) {
+              if (!/^\d+\.\d+\.\d+$/.test(d[n] ?? "")) throw new Error(`${n} is not pinned: ${d[n]}`)
+              console.log(`${k}=${d[n]}`)
+            }
+          ' >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      # Before the install: Electron's own install step downloads Electron
+      # into this cache, and electron-builder reads it when packaging.
+      - name: Cache the Electron downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: electron-${{ runner.os }}-${{ steps.versions.outputs.electron }}-${{ steps.versions.outputs.builder }}
+
+      - name: Cache the Playwright browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~\AppData\Local\ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.versions.outputs.playwright }}
+
+      # A clean install from the lockfile on a fresh Windows machine: also
+      # proves there are no native modules to build (CLAUDE.md hard rule 5).
+      - name: Install
+        run: npm ci
+
+      - name: Install Playwright's Chromium (for the browser tests)
+        run: npx playwright install chromium
+
+      - name: Unit tests (half ${{ matrix.shard }} of 2)
+        run: npm run test:unit -- --shard=${{ matrix.shard }}/2
 
       # CI is set, so a browser that can't start fails these instead of skipping them.
-      - name: Browser tests
-        run: npm run test:browser
+      - name: Browser tests (half ${{ matrix.shard }} of 2)
+        run: npm run test:browser -- --shard=${{ matrix.shard }}/2
 
       - name: Build
+        if: matrix.shard == 2
         run: npm run build
 
       - name: Package (unpacked, with the asar check)
+        if: matrix.shard == 2
         run: npx electron-builder --dir --publish never
+
+  result:
+    name: CI result
+    needs: [changes, linux, windows]
+    # Runs whatever happened above (a failure or cancel has to report), except
+    # for a draft, where nothing runs.
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed?
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          LINUX: ${{ needs.linux.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Changes: $CHANGES (documentation only: ${DOCS_ONLY:-?}), Linux: $LINUX, Windows: $WINDOWS"
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::The Changes job didn't pass ($CHANGES)."
+            exit 1
+          fi
+          if [ "$DOCS_ONLY" = "true" ]; then
+            # Documentation only: the checks are skipped by design. Anything
+            # else from them (they shouldn't have run) fails.
+            if [ "$LINUX" = "skipped" ] && [ "$WINDOWS" = "skipped" ]; then
+              echo "Documentation only: the checks were skipped."
+              exit 0
+            fi
+            echo "::error::Documentation only, but the checks didn't skip (Linux: $LINUX, Windows: $WINDOWS)."
+            exit 1
+          fi
+          if [ "$LINUX" = "success" ] && [ "$WINDOWS" = "success" ]; then
+            echo "Every check passed."
+            exit 0
+          fi
+          echo "::error::A check didn't pass (Linux: $LINUX, Windows: $WINDOWS)."
+          exit 1
