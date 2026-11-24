@@ -32,10 +32,15 @@ const CASES = [
   '<rect width="9" height="9" fill="url(https://e.example/h.svg#x)"/>',
   '<image href="https://e.example/i.png" width="9" height="9"/>',
   '<style>@\\69mport url(https://e.example/a.css);</style>',
-  '<style>.a{fill:u\\rl(https://e.example/b.svg#x)}</style><rect class="a" width="9" height="9"/>'
+  '<style>.a{fill:u\\rl(https://e.example/b.svg#x)}</style><rect class="a" width="9" height="9"/>',
+  // A whole SVG (Phase 8, S7): its svg: prefix is XLink's namespace, so
+  // svg:href would be a link an animation could set.
+  '<svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/1999/xlink" width="20" height="20"><g id="a"/><use svg:href="#a"><set attributeName="svg:href" to="https://e.example/n.svg#x" begin="0s"/></use></svg>'
 ]
 const wrap = (body: string): string =>
-  `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="20"><g id="a"/>${body}</svg>`
+  body.startsWith('<svg')
+    ? body
+    : `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="20"><g id="a"/>${body}</svg>`
 
 async function requests(svg: string, name: string): Promise<string[]> {
   const p = join(dir, `${name}.svg`)

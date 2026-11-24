@@ -191,6 +191,20 @@ describe('sanitizeSvg', () => {
     expect(xmlDecode('&nbsp;')).toBeNull()
   })
 
+  it('namespaces are only SVG’s and XLink’s, and no prefixed link can be animated (Phase 8, S7)', () => {
+    const out = clean(
+      '<svg xmlns="http://evil.example/ns" xmlns:svg="http://www.w3.org/1999/xlink" xmlns:xlink="http://e.example/x"><g id="a"/><use href="#a"><set attributeName="svg:href" to="https://e.example/n.svg#x"/><animate attributeName="fill" to="red"/></use></svg>'
+    )
+    expect(out).toContain('xmlns="http://www.w3.org/2000/svg"')
+    expect(out).toContain('xmlns:svg="http://www.w3.org/2000/svg"')
+    expect(out).toContain('xmlns:xlink="http://www.w3.org/1999/xlink"')
+    expect(out).not.toMatch(/evil|e\.example|svg:href/)
+    // A plain animation on the same element still comes through.
+    expect(out).toContain('<animate attributeName="fill" to="red"/>')
+    // An attribute named like an object property isn't mistaken for a namespace.
+    expect(clean('<svg><rect constructor="1" toString="2"/></svg>')).not.toMatch(/function/)
+  })
+
   it('bytes: an XML declaration and UTF-8', () => {
     const r = safeSvgBytes(new TextEncoder().encode('<svg><text>é</text></svg>'))!
     expect(new TextDecoder().decode(r.bytes)).toBe(
