@@ -1317,4 +1317,45 @@ describe('fourth review of PR #24: a job whose chat or message isn’t in the re
     await rm(path, { recursive: true })
     await rename(`${path}.away`, path)
   })
+
+  it('one you had stopped is still cancelled and read back at its provider, and its real cost counted', async () => {
+    h = await chatHarness('review-orphan-stopped')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Say hello'))
+    const a = reply(await h.idle(s.id))
+    const real = h.jobs.forMessage(a.id).find((j) => j.op === 'chat')!
+    expect(real.handle).toBeTruthy()
+    const spent = h.spend.today().spent
+    const now = Date.now()
+    const stopped: JobRecord = {
+      ...real,
+      id: 'j-stopped-gone',
+      sessionId: 's-not-restored',
+      // No image tool of the provider's own (an image it may have started would keep the hold).
+      chatMode: 'tools',
+      state: 'running',
+      stopRequested: now,
+      hold: 0.05,
+      settle: undefined,
+      createdAt: now,
+      updatedAt: now
+    }
+    await h.restart()
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({ t: 'job', j: stopped }) + '\n'
+    )
+    await h.restart()
+    await h.chat.recover()
+    // Closed (never open again), but not forgotten: asked about at its provider.
+    expect(h.jobs.open()).toEqual([])
+    await vi.waitFor(() => {
+      const j = h!.jobs.get('j-stopped-gone')
+      if (j?.cancelPending || !j?.settle) throw new Error('not yet')
+    })
+    // It had ended there: what it really cost is in the record (not just a hold for the day).
+    expect(h.jobs.get('j-stopped-gone')).toMatchObject({ state: 'cancelled' })
+    expect(h.spend.today().spent).toBeGreaterThan(spent)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
 })

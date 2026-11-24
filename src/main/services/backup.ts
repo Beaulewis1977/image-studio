@@ -759,7 +759,12 @@ export async function applyPendingImport(
   // Where each library file went: one line added per file (never the whole
   // list written again, which for a big library would be gigabytes).
   const movesPath = join(note.staging, MOVES)
-  const movesText = await readFile(movesPath, 'utf8').catch(() => '')
+  // Not there: nothing moved yet. There but unreadable: the import stops
+  // here (tried again at the next start), never going on without it.
+  const movesText = await readFile(movesPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return ''
+    throw err
+  })
   for (const line of movesText.split('\n')) {
     try {
       const m = JSON.parse(line) as { k?: unknown; to?: unknown }

@@ -15,6 +15,8 @@ export interface BackupDeps {
   libraryDir: () => string
   window: () => BrowserWindow | undefined
   fixtures: boolean
+  /** Why an import can't start now (paid work under way), or null. */
+  busy: () => string | null
   /** Restart the app (after an import is ready). */
   relaunch: () => void
 }
@@ -70,6 +72,10 @@ export function registerBackupIpc(d: BackupDeps): void {
   handle('backup:import', async (_e, token: unknown) => {
     const path = typeof token === 'string' ? chosen.get(token) : undefined
     if (!path) throw new Error('Pick the backup again.')
+    // Never while a paid request is under way: the backup's records wouldn't
+    // have its chat, and its result would have nowhere to go.
+    const busy = d.busy()
+    if (busy) throw new Error(busy)
     chosen.clear()
     const note = await prepareImport({
       zipPath: path,

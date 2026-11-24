@@ -3098,10 +3098,15 @@ export class ChatService {
 
   /**
    * An open job with no chat or message to put it in. Completed: its cost is
-   * counted (once, by its id). Otherwise it may still finish and be charged,
-   * and with no message its real cost can't be read back later: the most it
-   * can cost (what was held for it) is written to the spending record as an
-   * estimate, so the day and the month both count it, and it's closed.
+   * counted (once, by its id). Otherwise it's closed the way any job that
+   * can't be picked up is, and never sent again:
+   * - one you stopped: "may have been charged", and (with an id) cancelled
+   *   again and read back at every start until its provider says it has
+   *   ended (Billing lists it);
+   * - a chat request: "may have been charged" (its hold counts on the day it
+   *   was sent), and with an id its real cost is read back and counted;
+   * - an image or video job: nothing reads its cost back, so its listed price
+   *   (what was held) is written to the spending record as an estimate.
    */
   private async closeOrphan(job: JobRecord): Promise<void> {
     log.warn(`Job ${job.id} has no chat or message here; it was counted and closed`)
@@ -3110,8 +3115,25 @@ export class ChatService {
       await this.d.jobs.end(job.id, 'done')
       return
     }
-    await this.paid.chargeHeld(job)
-    await this.d.jobs.end(job.id, job.stopRequested ? 'cancelled' : 'failed')
+    const stopped = !!job.stopRequested
+    if (!stopped && (job.op === 'image' || job.op === 'video')) {
+      await this.paid.chargeHeld(job)
+      await this.d.jobs.end(job.id, 'failed')
+      return
+    }
+    await this.paid.endPaid(
+      job,
+      stopped ? 'cancelled' : 'failed',
+      job.hold ?? 0,
+      undefined,
+      undefined,
+      stopped && job.chatMode === 'native',
+      // Not confirmed ended: cancelled again (and read back) at every start until it is.
+      stopped && !!job.handle
+    )
+    const closed = this.d.jobs.get(job.id)
+    if (closed && (closed.maybeCharged || stillOwed(closed)) && closed.handle)
+      void this.askLate(closed)
   }
 
   /**
@@ -3544,9 +3566,12 @@ export class ChatService {
         await p.chat.cancel(job.handle)
         e = await p.chat.ended(job.handle, job.model)
       }
-      if (e && !e.running && e.usage) await this.chargeLate(job, e.usage)
+      // Its chat or message isn't in the records: its cost still counts
+      // (there's nowhere to save images).
+      const gone = await this.orphaned(job)
+      if (e && !e.running && e.usage) await this.chargeLate(job, e.usage, undefined, gone)
       // One you stopped: the images it finished are saved (paid for); it stays stopped.
-      if (e && !e.running && (job.imagesOwed || (job.stopRequested && e.images?.length)))
+      if (!gone && e && !e.running && (job.imagesOwed || (job.stopRequested && e.images?.length)))
         await this.saveStoppedImages(job.id, e.images ?? [])
       // Only a read-back that says it has ended stops the tries. Still running,
       // or it can't say (null: not found there): tried again at the next start.
@@ -3562,7 +3587,13 @@ export class ChatService {
    * sent) in the ledger and its reply, and what was held for it goes. A price
    * that isn't known, or a reply that's gone, leaves the hold as it is.
    */
-  private chargeLate(job: JobRecord, usage: UsageLine[], rt?: Runtime): Promise<void> {
+  private chargeLate(
+    job: JobRecord,
+    usage: UsageLine[],
+    rt?: Runtime,
+    /** Its chat or message isn't in the records: counted in the ledger alone. */
+    gone = false
+  ): Promise<void> {
     return this.paid.locked(`late:${job.id}`, async () => {
       const now = this.d.jobs.get(job.id)
       if (!now?.maybeCharged) return
@@ -3571,6 +3602,12 @@ export class ChatService {
         return
       const cost = costOf(usage, this.d.registry.prices())
       if (cost.unknown) return
+      if (gone) {
+        await this.paid.chargeGone(job, cost, job.createdAt)
+        await this.d.jobs.chargedLate(job.id, cost)
+        this.d.spend.release(maybeKey(job.id))
+        return
+      }
       const r = rt ?? (await this.open(job.sessionId, (m) => m.id === job.messageId))
       if (!r.log.get(job.messageId)) return
       await this.paid.charge(job.sessionId, r, job.messageId, job.id, cost, job.createdAt)
