@@ -90,8 +90,7 @@ export const SECTIONS: SectionDef[] = [
     id: 'presets',
     title: 'Style presets',
     description: 'Saved prompt snippets and option sets, global or per project.',
-    icon: 'palette',
-    later: 'Phase 5'
+    icon: 'palette'
   },
   {
     id: 'billing',
@@ -111,8 +110,7 @@ export const SECTIONS: SectionDef[] = [
     id: 'gallery',
     title: 'Gallery',
     description: 'The gallery’s default view and thumbnail size.',
-    icon: 'grid',
-    later: 'Phase 4'
+    icon: 'grid'
   },
   {
     id: 'phone',

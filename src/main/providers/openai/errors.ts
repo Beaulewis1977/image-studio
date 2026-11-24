@@ -10,6 +10,7 @@
 
 import type { ErrorInfo, ErrorKind } from '@shared/providers/types'
 import { parseRetryAfter, redactKeys } from '@shared/errors'
+import { chatCapabilities, imageCapabilities, SHUT_DOWN_MODELS } from './capabilities'
 
 export { parseRetryAfter, redactKeys }
 
@@ -27,6 +28,40 @@ interface ErrorBody {
     code?: unknown
     param?: unknown
     moderation_details?: { moderation_stage?: unknown; categories?: unknown }
+  }
+}
+
+/**
+ * A model_not_found answer for a model whose shutdown date (OpenAI's
+ * deprecations page, in the bundled capability map) has passed: said plainly
+ * as retired (the common `model_retired` kind), not as a key or access
+ * problem. The model id comes from the API's message ("The model `x` does
+ * not exist…").
+ */
+export function retiredModel(
+  message: string | undefined,
+  today = new Date().toISOString().slice(0, 10)
+): { model: string; label: string; date: string } | null {
+  const model = message?.match(/model [`'"]([\w.:-]+)[`'"]/)?.[1]
+  if (!model) return null
+  const image = imageCapabilities(model)
+  const chat = chatCapabilities(model)
+  const date = SHUT_DOWN_MODELS[model] ?? image?.shutdownDate ?? chat?.shutdownDate
+  if (!date || date > today) return null
+  return { model, label: image?.label ?? chat?.label ?? model, date }
+}
+
+function retiredInfo(r: { label: string; date: string }): {
+  kind: 'model_retired'
+  title: string
+  message: string
+  retryable: false
+} {
+  return {
+    kind: 'model_retired',
+    title: 'Model retired',
+    message: `${r.label} was shut down on ${r.date}. Pick another model.`,
+    retryable: false
   }
 }
 
@@ -160,6 +195,10 @@ export function classifyApiError(
       message: `The server had an error (${status}). Try again in a moment.`,
       retryable: true
     }
+  if (code === 'model_not_found') {
+    const retired = retiredModel(apiMessage)
+    if (retired) return { ...base, ...retiredInfo(retired) }
+  }
   if (code === 'model_not_found')
     return {
       ...base,
@@ -298,6 +337,10 @@ export function classifyResponseError(err: unknown): ApiErrorInfo {
       message: 'The request failed on OpenAI’s side. Try again in a moment.',
       retryable: true
     }
+  if (code === 'model_not_found') {
+    const retired = retiredModel(raw)
+    if (retired) return { code, ...retiredInfo(retired) }
+  }
   if (code === 'model_not_found')
     return {
       kind: 'not_found',

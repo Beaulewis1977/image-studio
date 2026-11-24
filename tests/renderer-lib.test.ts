@@ -1,4 +1,4 @@
-// The window's api (src/renderer/src/lib/api.ts) unpacks the gallery's
+// Small window helpers tested in Node. The api (lib/api.ts) unpacks the gallery's
 // answer on the page's side (Phase 8): packed across the preload's bridge.
 
 import { describe, expect, it } from 'vitest'
@@ -49,5 +49,25 @@ describe('the window unpacks the answer on its own side', () => {
     } finally {
       g.window = before
     }
+  })
+})
+
+describe('a project’s chats in the sidebar (Phase 8, A11)', () => {
+  it('pinned first, then by last activity', async () => {
+    const { projectChatOrder } = await import('../src/renderer/src/lib/sidebar-order')
+    const chat = (id: string, updatedAt: number, pinned?: boolean) =>
+      ({ id, updatedAt, pinned, title: id, projectId: 'p', createdAt: 0, messageCount: 1 }) as const
+    const list = [
+      chat('old', 1),
+      chat('new', 9),
+      chat('pinned-old', 2, true),
+      chat('pinned-new', 5, true)
+    ]
+    expect([...list].sort(projectChatOrder).map((c) => c.id)).toEqual([
+      'pinned-new',
+      'pinned-old',
+      'new',
+      'old'
+    ])
   })
 })

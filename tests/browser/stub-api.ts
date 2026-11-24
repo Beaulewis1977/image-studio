@@ -916,10 +916,20 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       state.trash.push(item)
       return item
     },
-    searchSessions: async (q) =>
-      sessions
-        .filter((s) => s.title.toLowerCase().includes(q.toLowerCase()))
-        .map((s) => ({ sessionId: s.id, title: s.title, snippet: null })),
+    searchSessions: async (q) => {
+      const ql = q.toLowerCase()
+      const titles = sessions
+        .filter((s) => s.title.toLowerCase().includes(ql))
+        .map((s) => ({ sessionId: s.id, title: s.title, snippet: null }))
+      // Words inside a message: a hit at that message (like the real search).
+      const inMessages = sessions.flatMap((s) => {
+        const m = msgs(s.id).find((x) => x.text.toLowerCase().includes(ql))
+        return m
+          ? [{ sessionId: s.id, title: s.title, snippet: m.text.slice(0, 60), messageId: m.id }]
+          : []
+      })
+      return [...titles, ...inMessages]
+    },
     openChat: async (sid) => ({
       sessionId: sid,
       messages: [...msgs(sid)],

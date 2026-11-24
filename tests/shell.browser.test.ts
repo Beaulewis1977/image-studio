@@ -102,6 +102,45 @@ describe('app shell', () => {
     }
   })
 
+  it('a palette hit in a message opens the chat at that message (Phase 8, A9)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      // A long chat: the message is far above what shows when it opens.
+      await page.evaluate(() => {
+        const st = (globalThis as unknown as { stub: { chats: Record<string, unknown[]> } }).stub
+        st.chats['s-2'] = Array.from({ length: 80 }, (_, i) => ({
+          id: `m-long-${i}`,
+          sessionId: 's-2',
+          role: i % 2 ? 'assistant' : 'user',
+          createdAt: i,
+          updatedAt: i,
+          status: 'done',
+          text:
+            i === 3
+              ? 'A zebra lighthouse at dawn'
+              : `Message ${i}
+
+with some text
+
+and more`,
+          ...(i % 2 ? { replyTo: `m-long-${i - 1}`, items: [] } : {})
+        }))
+      })
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('zebra lighthouse')
+      await page.locator('[data-message-hits] [role="option"]').first().click()
+      const target = page.locator('[data-message-id="m-long-3"]')
+      await target.waitFor({ timeout: 10_000 })
+      await expect.poll(() => target.getAttribute('data-highlight')).toBe('true')
+      expect(await target.isVisible()).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Ctrl+B collapses the sidebar; its edge resizes it', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

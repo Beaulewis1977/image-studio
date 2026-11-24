@@ -157,6 +157,10 @@ export function ChatView() {
 
   // Opened at a message (the gallery's "Open the chat"): scroll to it and mark it for a moment.
   const focusMessageId = useApp((s) => s.focusMessageId)
+  // The pending look for it: stopped only when the chat closes (clearing
+  // focusMessageId below re-runs the effect, which must not stop it).
+  const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(focusTimer.current), [id])
   useEffect(() => {
     if (!focusMessageId || !chat) return
     const i = messages.findIndex((m) => m.id === focusMessageId)
@@ -164,15 +168,26 @@ export function ChatView() {
     if (i < 0) return
     atBottom.current = false
     virtual.scrollToIndex(i, { align: 'center' })
-    const t = setTimeout(() => {
+    // Far up a long chat, the rows around it are measured only as they draw:
+    // look for it for up to a second, then center it and mark it.
+    let tries = 0
+    const mark = (): void => {
       const el = scrollRef.current?.querySelector<HTMLElement>(
         `[data-message-id="${CSS.escape(focusMessageId)}"]`
       )
-      if (!el) return
+      if (!el) {
+        if (++tries < 10) {
+          virtual.scrollToIndex(i, { align: 'center' })
+          focusTimer.current = setTimeout(mark, 100)
+        }
+        return
+      }
+      el.scrollIntoView({ block: 'center' })
       el.dataset.highlight = 'true'
       setTimeout(() => delete el.dataset.highlight, 1600)
-    }, 120)
-    return () => clearTimeout(t)
+    }
+    clearTimeout(focusTimer.current)
+    focusTimer.current = setTimeout(mark, 120)
   }, [focusMessageId, chat]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Follow new messages and streaming text while you're at the bottom.

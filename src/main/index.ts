@@ -61,6 +61,7 @@ import { defaultLibraryDir, ensureLibrary } from './services/library'
 import { SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
+import { startTrashRetention } from './services/trash-retention'
 import { registerGalleryIpc } from './gallery/ipc'
 import { GalleryService } from './gallery/service'
 import { FileOps, IMAGE_EXTS, removeAppCopies } from './gallery/files'
@@ -114,7 +115,9 @@ const FIXTURE_CHAT = FIXTURES ? fixtureChatCount(process.argv, process.env) : 0
 const layout = FIXTURES
   ? fixturesLayout(
       appRoot,
-      (FIXTURE_IMAGES || FIXTURE_CHAT) && !process.env.STUDIO_FIXTURES_DIR && !isPackagedRoot(appRoot)
+      (FIXTURE_IMAGES || FIXTURE_CHAT) &&
+        !process.env.STUDIO_FIXTURES_DIR &&
+        !isPackagedRoot(appRoot)
         ? { ...process.env, STUDIO_FIXTURES_DIR: join(appRoot, '.fixtures-perf') }
         : process.env,
       join(app.getPath('appData'), 'ImageStudio-Fixtures')
@@ -456,9 +459,13 @@ async function main(): Promise<void> {
   await ensureLibrary(libraryDir())
   // Older images learn which library folder they're in (before you can choose another).
   await images.rememberLibraryRoots().catch(() => undefined)
-  // Only when you turned on automatic emptying (off by default).
-  if (settings.value.data.trashRetentionDays > 0)
-    await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
+  // Only when you turned on automatic emptying (off by default): now, and
+  // every few hours while the app stays open.
+  const stopRetention = await startTrashRetention({
+    days: () => settings.value.data.trashRetentionDays,
+    purge: (days) => trash.purgeOlderThan(days),
+    warn: (m) => log.warn(m)
+  })
   handleAssetProtocol(
     (id) => images.fileOf(id),
     (id, size) => thumbs.get(id, size)
@@ -719,6 +726,7 @@ async function main(): Promise<void> {
     if (!quitGate.beforeQuit(e)) return
     // Nothing new is sent from this moment (before the phone or anything else closes).
     chat.beginClose()
+    stopRetention()
     // At most QUIT_LIMIT_MS (quit.ts); file writes under way finish first.
     void quitApp({
       hide: () => {

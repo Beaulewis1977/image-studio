@@ -328,7 +328,7 @@ function PaletteBody() {
                     value={`message ${search} ${h.sessionId}`}
                     icon={<MessageSquare />}
                     hint={h.snippet}
-                    onSelect={run(() => openSession(h.sessionId))}
+                    onSelect={run(() => openSession(h.sessionId, h.messageId))}
                   >
                     {h.title}
                   </Item>

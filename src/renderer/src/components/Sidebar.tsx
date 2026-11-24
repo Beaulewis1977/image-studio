@@ -38,6 +38,7 @@ import {
   sessionActions,
   sidebarProjects
 } from '@/lib/row-actions'
+import { projectChatOrder } from '@/lib/sidebar-order'
 import { openProject, openSession, useApp } from '@/lib/store'
 import { cn, MOD } from '@/lib/utils'
 import { ContextActions, DropdownActions, type MenuAction } from './ActionMenu'
@@ -506,7 +507,7 @@ export function Sidebar() {
   const { live, byProject, pinned, recent, archived } = useMemo(() => {
     const live = sessions.filter((s) => !s.archived)
     const byProject = new Map<string, Session[]>()
-    for (const s of live.filter((x) => x.projectId).sort(byActivity))
+    for (const s of live.filter((x) => x.projectId).sort(projectChatOrder))
       byProject.set(s.projectId!, [...(byProject.get(s.projectId!) ?? []), s])
     return {
       live,
