@@ -105,6 +105,8 @@ interface FileItem {
   name: string
   path: string
   size: number
+  /** When it was last written (the records only: to tell a change during a backup). */
+  mtime?: number
 }
 
 /**
@@ -133,8 +135,10 @@ async function walk(
       !SKIP_INSIDE.has(name) &&
       !/\.(partial|tmp)$/i.test(e.name) &&
       (!o.keep || (await o.keep(e.name, siblings, path)))
-    )
-      out.push({ name, path, size: (await stat(path)).size })
+    ) {
+      const st = await stat(path)
+      out.push({ name, path, size: st.size, mtime: st.mtimeMs })
+    }
   }
 }
 
@@ -169,7 +173,7 @@ export async function dataFiles(dataDir: string): Promise<FileItem[]> {
     const s = await statOrNull(path)
     if (!s) continue
     if (s.isDirectory()) await walk(path, `${item}/`, out)
-    else if (s.isFile()) out.push({ name: item, path, size: s.size })
+    else if (s.isFile()) out.push({ name: item, path, size: s.size, mtime: s.mtimeMs })
   }
   return out
 }
@@ -333,6 +337,18 @@ export async function createBackup(o: {
     zip.end()
     await settle()
     await out.sync()
+    // The records as they were when it started, or no backup: anything the
+    // app changes (an image imported, renamed or trashed, a chat edited)
+    // writes a record, so records and library files in a backup belong together.
+    const mark = (l: FileItem[]): string =>
+      l
+        .map((f) => `${f.name}|${f.size}|${f.mtime}`)
+        .sort()
+        .join('\n')
+    if (mark(await dataFiles(o.dataDir)) !== mark(data))
+      throw new BackupError(
+        'Something in the app changed while the backup was being made, so it wasn’t kept. Try again (and leave the app alone until it’s done).'
+      )
   } catch (err) {
     zip.terminate()
     await out.close().catch(() => undefined)

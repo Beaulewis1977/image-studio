@@ -731,7 +731,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     window: () => mainWindow,
     fixtures: FIXTURES,
     freeze: (why) => {
-      if (jobs.active().length) return false
+      // One at a time: a backup or an import already under way keeps its freeze.
+      if (jobs.frozen || jobs.active().length) return false
       jobs.frozen = why
       return true
     },

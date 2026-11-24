@@ -654,3 +654,23 @@ describe('importing a backup (on a copy of a data folder)', () => {
     })
   })
 })
+
+describe('eighth review of PR #24', () => {
+  it('a record that changes while the backup is being made: no backup is kept', async () => {
+    // A big enough upload that the change lands while it's being read.
+    await writeFile(join(data, 'uploads', 'big.png'), Buffer.alloc(8 * 1024 * 1024, 1))
+    const target = join(dir, 'moving.zip')
+    const made = createBackup({
+      dataDir: data,
+      libraryDir: library,
+      includeLibrary: true,
+      target,
+      appVersion: '1.0.0'
+    })
+    // As an image imported meanwhile would: its record is written.
+    await new Promise((r) => setTimeout(r, 5))
+    await writeFile(join(data, 'db', 'assets.json'), '{"schemaVersion":1,"items":[]}')
+    await expect(made).rejects.toThrow(/changed while the backup/)
+    expect((await readdir(dir)).filter((n) => n.startsWith('moving'))).toEqual([])
+  })
+})

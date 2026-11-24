@@ -1502,6 +1502,8 @@ export class ChatService {
     // late second Retry (after the first finished it) never sends anything.
     if (a.status !== 'failed' && a.status !== 'interrupted' && a.status !== 'stopped')
       throw new Error('That reply has finished: there’s nothing to retry.')
+    // Nothing is picked up (or sent) while a backup is being made or imported.
+    if (this.d.jobs.frozen) throw new Error(this.d.jobs.frozen)
     // A request that completed (its settlement is in the journal) but wasn't
     // finished off: it's finished from there, never sent again.
     const settled = this.d.jobs

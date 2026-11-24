@@ -45,7 +45,7 @@ export function registerBackupIpc(d: BackupDeps): void {
     // images in the backup belong together (no image arrives in between).
     if (!d.freeze('A backup is being made. Send again when it’s done.'))
       throw new Error(
-        'A paid request is still under way. Wait for it to finish (or stop it), then back up.'
+        'A paid request, a backup or an import is under way. Wait for it to finish, then try again.'
       )
     let made: Awaited<ReturnType<typeof createBackup>>
     try {
@@ -94,7 +94,7 @@ export function registerBackupIpc(d: BackupDeps): void {
     // submitted right now counts as under way).
     if (!d.freeze('A backup is being imported; the app is about to restart.'))
       throw new Error(
-        'A paid request is still under way. Wait for it to finish (or stop it), then import.'
+        'A paid request, a backup or an import is under way. Wait for it to finish, then try again.'
       )
     chosen.clear()
     const note = await prepareImport({
