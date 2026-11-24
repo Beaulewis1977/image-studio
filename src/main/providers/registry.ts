@@ -13,7 +13,12 @@ import type {
   ProviderId,
   ProviderSummary
 } from '@shared/providers/types'
-import type { PriceTables } from '@shared/pricing'
+import {
+  applyOverrides,
+  type PriceOverride,
+  type PriceTable,
+  type PriceTables
+} from '@shared/pricing'
 import type { NetPolicy, DownloadGrants } from '../core/net-guard'
 import type { Provider } from './types'
 
@@ -75,10 +80,26 @@ export class ProviderRegistry {
     return { providers, models }
   }
 
+  /** Your own prices per provider (Settings → Billing & budget), read on each use. */
+  private overrides: (id: ProviderId) => readonly PriceOverride[] | undefined = () => undefined
+
+  setPriceOverrides(fn: (id: ProviderId) => readonly PriceOverride[] | undefined): void {
+    this.overrides = fn
+  }
+
+  /** The prices every cost uses: each provider's bundled table with your prices in it. */
   prices(): PriceTables {
     const out: PriceTables = {}
-    for (const p of this.byId.values()) out[p.info.id] = p.prices()
+    for (const p of this.byId.values())
+      out[p.info.id] = applyOverrides(p.prices(), this.overrides(p.info.id))
     return out
+  }
+
+  /** The bundled tables as they came (Settings shows them beside your prices). */
+  bundledPrices(): PriceTable[] {
+    return this.all()
+      .filter((p) => !p.info.testOnly || p.hasKey())
+      .map((p) => p.prices())
   }
 
   /** Hosts of the providers' terms and privacy pages (for links that open in the browser). */

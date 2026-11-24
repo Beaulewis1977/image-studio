@@ -489,6 +489,8 @@ export const phoneApi: StudioApi = {
   refreshCosts: onPc('Billing'),
   matchBalance: onPc('Billing'),
   pendingChecks: async () => [],
+  // Prices are set on the PC only.
+  priceTables: async () => [],
   resolvePendingCheck: onPc('Billing'),
   listPresets: () => rpc('listPresets'),
   savePreset: onPc('Changing a style preset'),

@@ -50,6 +50,7 @@ const api: StudioApi = {
   reorderProjects: (ids) => invoke('projects:reorder', ids),
   trashProject: (id) => invoke('projects:trash', id),
   billingSummary: () => invoke('billing:summary'),
+  priceTables: () => invoke('billing:priceTables'),
   costsStatus: () => invoke('billing:costs'),
   refreshCosts: () => invoke('billing:refreshCosts'),
   matchBalance: (usd) => invoke('billing:matchBalance', usd),

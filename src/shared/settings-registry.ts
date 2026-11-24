@@ -467,6 +467,15 @@ export const SETTINGS: SettingDef[] = [
     keys: ['spending.timeZone']
   },
   {
+    id: 'billing.prices',
+    section: 'billing',
+    label: 'Price table',
+    description:
+      'The prices every estimate and cost uses: bundled with the app, dated, with their sources. Type your own price to use it instead (reset goes back to the bundled one).',
+    keywords: ['prices', 'price table', 'per token', 'override', 'my prices', 'rates', 'cost per'],
+    keys: ['spending.providers.openai.priceOverrides']
+  },
+  {
     id: 'billing.costs-project',
     section: 'billing',
     label: 'OpenAI project for Image Studio',

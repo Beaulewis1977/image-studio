@@ -2,6 +2,7 @@
 // exactly this object as `window.studio`. Keys never cross this boundary:
 // only their masked form does. Only the common provider types appear here.
 
+import type { PriceTable } from './pricing'
 import type {
   ChatChange,
   Draft,
@@ -273,6 +274,8 @@ export interface StudioApi {
    */
   matchBalance(usd: number): Promise<AppSettings>
   /** Replies you stopped that are still checked at their provider at every start. */
+  /** Each provider's bundled price table (Phase 8; your prices are in Settings). */
+  priceTables(): Promise<PriceTable[]>
   pendingChecks(): Promise<PendingCheck[]>
   /**
    * Stop checking one (only after 7 days): no more read-backs or cancels;

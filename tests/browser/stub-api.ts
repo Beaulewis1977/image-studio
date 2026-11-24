@@ -800,6 +800,24 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return state.settings
     },
     pendingChecks: async () => pendingChecks.map((c) => ({ ...c })),
+    priceTables: async () => [
+      {
+        provider: 'openai',
+        checked: '2026-11-18',
+        sources: ['https://developers.openai.com/api/docs/pricing'],
+        entries: [
+          {
+            model: 'gpt-6.2-sol',
+            unit: 'input_token',
+            usd: 2,
+            per: 1_000_000,
+            longContext: { aboveTokens: 272_000, usd: 4 }
+          },
+          { model: 'gpt-6.2-sol', unit: 'output_token', usd: 10, per: 1_000_000 },
+          { model: 'gpt-image-2.6-sunburst', unit: 'image_output_token', usd: 30, per: 1_000_000 }
+        ]
+      }
+    ],
     resolvePendingCheck: async (jobId) => {
       log('resolvePendingCheck', jobId)
       const i = pendingChecks.findIndex((c) => c.jobId === jobId)

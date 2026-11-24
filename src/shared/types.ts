@@ -3,6 +3,7 @@
 
 import { DEFAULT_ANIMATION, type AnimationSettings } from './recipe'
 import type { ModelRef, OptionValue } from './providers/types'
+import type { PriceOverride } from './pricing'
 import { DEFAULT_EDIT_SETTINGS, type EditSettings } from './edits'
 import {
   DEFAULT_EXPORT_FIELDS,
@@ -114,6 +115,11 @@ export interface ProviderSpending {
    * Image Studio's own spend from the Costs API. null: not set.
    */
   costsProjectId: string | null
+  /**
+   * Your own prices (Settings → Billing & budget → Price table), used
+   * instead of the bundled ones they name (Phase 8; none by default).
+   */
+  priceOverrides: PriceOverride[]
 }
 
 /** The spending gate (Phase 2) with monthly budgets and credits (Phase 5). */
@@ -147,7 +153,8 @@ export const DEFAULT_CREDIT: CreditSettings = {
 export const DEFAULT_PROVIDER_SPENDING: ProviderSpending = {
   budget: { enabled: false, usd: 100, hardStop: false },
   credit: DEFAULT_CREDIT,
-  costsProjectId: null
+  costsProjectId: null,
+  priceOverrides: []
 }
 
 /** A provider's spending settings (the defaults for one not set up yet). */

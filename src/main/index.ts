@@ -315,6 +315,8 @@ async function main(): Promise<void> {
     }
   }
   const registry = new ProviderRegistry(providers)
+  // Your own prices, from Settings → Billing & budget (read on each use).
+  registry.setPriceOverrides((id) => settings.value.spending.providers[id]?.priceOverrides)
 
   const db = new Database(dataDir, roots())
   await db.load()

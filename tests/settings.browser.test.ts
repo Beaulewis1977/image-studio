@@ -232,4 +232,50 @@ describe('Settings page', () => {
       await closePage(page)
     }
   })
+
+  it('the price table: your own price is saved, used and taken back (Phase 8, A2)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const table = page.locator('[data-price-table]')
+      await table.getByRole('textbox', { name: 'Find a model in the price table' }).fill('sol')
+      const input = table.getByRole('textbox', {
+        name: 'Your price: Input per 1M tokens',
+        exact: true
+      })
+      await input.fill('2.5')
+      await input.press('Enter')
+      const patches = async (): Promise<unknown[]> =>
+        (
+          await page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } })
+                .stub.calls
+          )
+        )
+          .filter((c) => c.name === 'updateSettings')
+          .map((c) => c.args[0])
+      await expect
+        .poll(async () => JSON.stringify((await patches()).at(-1)))
+        .toContain('"priceOverrides":[{"model":"gpt-6.2-sol","unit":"input_token","usd":2.5}]')
+      // The long-context price is its own row.
+      expect(
+        await table
+          .getByRole('textbox', { name: /Your price: Input per 1M tokens, over 272K input/ })
+          .count()
+      ).toBe(1)
+      // ↺ goes back to the bundled price.
+      await table
+        .getByRole('button', { name: 'Back to the bundled price: Input per 1M tokens' })
+        .click()
+      await expect
+        .poll(async () => JSON.stringify((await patches()).at(-1)))
+        .toContain('"priceOverrides":[]')
+    } finally {
+      await closePage(page)
+    }
+  })
 })

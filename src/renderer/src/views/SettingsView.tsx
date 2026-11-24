@@ -75,6 +75,7 @@ import {
   TimeZoneField,
   WarnAtField
 } from '@/components/settings/BillingSettings'
+import { PriceTableField } from '@/components/settings/PriceTableSettings'
 import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
 import {
   BackgroundControl,
@@ -792,6 +793,9 @@ export function SettingsView() {
                 spending={settings.spending}
                 save={updateSpending}
               />
+            </SettingItem>
+            <SettingItem id="billing.prices">
+              <PriceTableField spending={settings.spending} save={updateSpending} />
             </SettingItem>
             <SettingItem id="billing.costs-project">
               <CostsProjectField
