@@ -241,6 +241,9 @@ export function policyAllows(
 /**
  * A fetch that refuses every URL the policy doesn't allow. `getPolicy` is
  * read on each call (fixtures mode sets it once the fake servers have started).
+ * Redirects are never followed inside it (only the first URL is checked):
+ * the caller gets the redirect back (`manual`) or an error (`error`), and
+ * checks any next address itself.
  */
 export function guardFetch(inner: FetchFn, getPolicy: () => NetPolicy | string | null): FetchFn {
   return (input, init) => {
@@ -250,7 +253,7 @@ export function guardFetch(inner: FetchFn, getPolicy: () => NetPolicy | string |
       init?.method ??
       (typeof input === 'string' || input instanceof URL ? 'GET' : (input as Request).method)
     if (!policyAllows(url, getPolicy(), method)) return Promise.reject(new NetworkBlockedError(url))
-    return inner(input, init)
+    return inner(input, { ...init, redirect: init?.redirect === 'error' ? 'error' : 'manual' })
   }
 }
 

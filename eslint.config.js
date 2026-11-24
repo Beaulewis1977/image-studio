@@ -79,6 +79,31 @@ export default tseslint.config(
     }
   },
   {
+    // Hard rule 3: the main process reaches the network only through fetch,
+    // which the allow-list guards (src/main/core/net-guard.ts). Node's and
+    // Electron's other network modules would go around it. The phone
+    // companion's local server (127.0.0.1 only) is the one exception.
+    files: ['src/main/**/*.ts', 'src/preload/**/*.ts'],
+    ignores: ['src/main/phone/server.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'ImportDeclaration[source.value=/^(node:)?(http|https|http2|net|tls|dgram)$/], ImportExpression[source.value=/^(node:)?(http|https|http2|net|tls|dgram)$/]',
+          message:
+            'Network access goes through fetch only, so the allow-list sees it (CLAUDE.md hard rule 3).'
+        },
+        {
+          selector:
+            "ImportDeclaration[source.value='electron'] ImportSpecifier[imported.name='net']",
+          message:
+            'Electron’s net module goes around the allow-list: use fetch (CLAUDE.md hard rule 3).'
+        }
+      ]
+    }
+  },
+  {
     // shadcn-style primitives export their variant helpers next to the component.
     files: ['src/renderer/src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' }

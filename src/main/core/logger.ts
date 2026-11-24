@@ -3,6 +3,7 @@
 // log, even if an error message carries one.
 
 import { appendFile, mkdir, rename, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { redactKeys } from '@shared/errors'
 
@@ -16,7 +17,21 @@ const secrets = new Set<string>()
 export function redact(text: string): string {
   let out = text
   for (const s of secrets) if (s.length >= 8) out = out.split(s).join('[redacted]')
-  return redactKeys(out)
+  return hideHome(redactKeys(out))
+}
+
+/**
+ * Your home folder (it holds your Windows user name) shows as `~` in the
+ * log, with \ or / and in any case, so a log can be shared in a bug report.
+ */
+export function hideHome(text: string, home: string = homedir()): string {
+  const h = home.replace(/[\\/]+$/, '')
+  if (h.length < 4) return text
+  const pattern = h
+    .split(/[\\/]/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('[\\\\/]')
+  return text.replace(new RegExp(`${pattern}(?![^\\\\/\\s"'])`, 'gi'), '~')
 }
 
 /** A key the app holds: never written to the log, in any form. */
