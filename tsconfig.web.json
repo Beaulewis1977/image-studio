@@ -32,6 +32,7 @@
     "tests/browser/stub-billing.ts",
     "tests/browser/stub-phone.ts",
     "tests/phone-web-api.test.ts",
+    "tests/renderer-api.test.ts",
     "src/main/gallery/query.ts",
     "src/main/edits/lineage.ts",
     "tools/fake-openai/models.ts",
