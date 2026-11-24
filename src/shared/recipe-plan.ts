@@ -270,8 +270,9 @@ export function mp4Bitrate(quality: number, w: number, h: number, fps: number): 
  * About how many bytes it makes (shown as "about"; a Preview's real size
  * replaces it in the panel). Calibrated on the app's own results with the
  * pinned ffmpeg (real-data checks of PR #20, 2026-11-23), mostly AI
- * illustrations: MP4 (h264_mf) 0.02-0.12 bits a pixel a frame, VP9 about 0.04,
- * PNG 0.13-0.27 bytes a pixel (a photo grid 1.24), GIF 0.04-0.11 bytes a pixel
+ * illustrations: MP4 (h264_mf) 0.02-0.05 bits a pixel a frame (a photo
+ * slideshow 0.12), VP9 about 0.04, PNG 0.06-0.27 bytes a pixel (a photo grid
+ * 1.24: a Preview gives a better figure for photos), GIF 0.04-0.11 bytes a pixel
  * a frame, JPEG 0.03, AVIF 0.01. The old figures were up to 20x high.
  */
 export function estimateBytes(p: Plan, o: RecipeOutput): number {
@@ -293,7 +294,7 @@ export function estimateBytes(p: Plan, o: RecipeOutput): number {
       // Windows' encoder stays well under its target on simple pictures.
       b =
         o.quality === undefined
-          ? (all * 0.06) / 8
+          ? (all * 0.04) / 8
           : (mp4Bitrate(o.quality, p.width, p.height, p.fps) / 8) * (p.durationMs / 1000) * 0.5
       break
     case 'webm-vp9':
@@ -303,7 +304,7 @@ export function estimateBytes(p: Plan, o: RecipeOutput): number {
       b = all * 0.6 * (0.003 + 0.008 * ((o.quality ?? VIDEO_QUALITY) / 100))
       break
     case 'png':
-      b = px * 0.15
+      b = px * 0.1
       break
     case 'jpeg':
       b = px * (0.01 + 0.06 * q)

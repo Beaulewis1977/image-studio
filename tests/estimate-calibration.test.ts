@@ -40,6 +40,39 @@ const MEASURED: [string, object, PlanInput, number][] = [
     video(640, 640, 600, 30),
     343_300
   ],
+  // The second re-check (b1f0e09): GIF → MP4 at 1024 × 640 and rotated, and their sheets.
+  [
+    'GIF → MP4, 1024 × 640 (re-check 2)',
+    { inputs: ['a'], steps: [], output: { format: 'mp4', plays: 1 } },
+    gif(1024, 640, 3, 600),
+    30_956
+  ],
+  [
+    'GIF → MP4 rotated 90° (re-check 2)',
+    { inputs: ['a'], steps: [{ op: 'rotate', deg: 90 }], output: { format: 'mp4', plays: 1 } },
+    gif(1024, 640, 3, 600),
+    32_408
+  ],
+  [
+    'contact sheet 4 × 3 of a 1024 × 640 MP4 (re-check 2)',
+    {
+      inputs: ['a'],
+      steps: [],
+      output: { format: 'png', plays: 1, pick: { mode: 'sheet', cols: 4, rows: 3 } }
+    },
+    video(1024, 640, 600, 30),
+    454_174
+  ],
+  [
+    'contact sheet 4 × 3 of a 640 × 1024 MP4 (re-check 2)',
+    {
+      inputs: ['a'],
+      steps: [],
+      output: { format: 'png', plays: 1, pick: { mode: 'sheet', cols: 4, rows: 3 } }
+    },
+    video(640, 1024, 600, 30),
+    465_414
+  ],
   [
     'MP4 join, 1024 × 640, 4.2 s',
     { inputs: ['a'], steps: [], output: { format: 'mp4', plays: 1 } },
