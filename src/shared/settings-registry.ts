@@ -704,7 +704,8 @@ export const SETTINGS: SettingDef[] = [
     id: 'data.backup',
     section: 'data',
     label: 'Backup and import',
-    description: 'Arrives with a later phase.',
+    description:
+      'One .zip of your chats, projects, records and settings (never your keys), and bringing one back. Import keeps your current data as a dated copy.',
     keywords: ['backup', 'export', 'import', 'restore']
   },
 

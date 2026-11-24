@@ -491,6 +491,11 @@ export const phoneApi: StudioApi = {
   pendingChecks: async () => [],
   // Prices are set on the PC only.
   priceTables: async () => [],
+  // Backups are made and imported on the PC only.
+  backupSize: onPc('Backup'),
+  createBackup: onPc('Backup'),
+  chooseBackup: onPc('Import'),
+  importBackup: onPc('Import'),
   resolvePendingCheck: onPc('Billing'),
   listPresets: () => rpc('listPresets'),
   savePreset: onPc('Changing a style preset'),

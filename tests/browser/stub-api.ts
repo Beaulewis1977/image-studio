@@ -800,6 +800,36 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return state.settings
     },
     pendingChecks: async () => pendingChecks.map((c) => ({ ...c })),
+    backupSize: async () => ({
+      files: 42,
+      bytes: 3_400_000,
+      libraryFiles: 120,
+      libraryBytes: 250_000_000,
+      libraryTooBig: false
+    }),
+    createBackup: async (includeLibrary) => {
+      log('createBackup', includeLibrary)
+      return { name: 'Image Studio backup 2026-11-24.zip', files: 42, bytes: 3_400_000 }
+    },
+    chooseBackup: async () => {
+      log('chooseBackup')
+      return {
+        token: 't-1',
+        name: 'Image Studio backup 2026-11-20.zip',
+        manifest: {
+          appVersion: '1.0.0',
+          createdAt: NOW - 96 * H,
+          files: 40,
+          bytes: 3_000_000,
+          libraryFiles: 0,
+          libraryBytes: 0
+        }
+      }
+    },
+    importBackup: async (token) => {
+      log('importBackup', token)
+      return { keepAs: 'ImageStudio-before-import-2026-11-24' }
+    },
     priceTables: async () => [
       {
         provider: 'openai',

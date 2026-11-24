@@ -4,7 +4,7 @@
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
 import { readFile, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -61,6 +61,8 @@ import { defaultLibraryDir, ensureLibrary } from './services/library'
 import { SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
+import { applyPendingImport } from './services/backup'
+import { registerBackupIpc } from './ipc-backup'
 import { startTrashRetention } from './services/trash-retention'
 import { registerGalleryIpc } from './gallery/ipc'
 import { GalleryService } from './gallery/service'
@@ -206,6 +208,19 @@ function lockNavigation(win: BrowserWindow): void {
   })
 }
 
+/** The library folder in the settings file as it is now (before an import replaces it). */
+async function currentLibraryDir(dir: string): Promise<string> {
+  try {
+    const s = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')) as {
+      library?: { folder?: unknown }
+    }
+    if (typeof s.library?.folder === 'string') return s.library.folder
+  } catch {
+    // No settings yet: the default folder.
+  }
+  return defaultLibraryDir(app.getPath('pictures'))
+}
+
 async function main(): Promise<void> {
   if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? APP_ID : `${APP_ID}.dev`)
   if (!app.requestSingleInstanceLock()) {
@@ -249,6 +264,17 @@ async function main(): Promise<void> {
   // The ffmpeg download: only while an install you agreed to runs (never in fixtures mode).
   const toolDownloads = new ToolDownloads()
   policy = { bases: [apiBase], grants, ...(layout ? {} : { tools: toolDownloads }) }
+
+  // An import you confirmed last time (Settings → Data): finished now, before
+  // anything in the data folder is opened. The earlier data is kept beside it.
+  const imported = await applyPendingImport(
+    dataDir,
+    layout ? layout.libraryDir : await currentLibraryDir(dataDir),
+    (m) => log.info(m)
+  ).catch((err: unknown) => {
+    log.error(`Finishing an import: ${(err as Error).message}`)
+    return null
+  })
 
   const settings = new SettingsService(join(dataDir, 'settings.json'), [dataDir])
   await settings.load()
@@ -482,7 +508,8 @@ async function main(): Promise<void> {
     logsDir,
     encryptionAvailable: keyBox.available(),
     apiBase: apiBase ?? OPENAI_BASE,
-    fakeProviders: FAKE_PROVIDERS
+    fakeProviders: FAKE_PROVIDERS,
+    ...(imported ? { imported: { keptAs: basename(imported.keptAs) } } : {})
   })
 
   const dates = (): ProviderDates[] => [
@@ -666,6 +693,16 @@ async function main(): Promise<void> {
   })
   policy = withPush(policy ?? { bases: [apiBase], grants })
   registerMediaIpc({ ffmpeg, convert, trash, window: () => mainWindow, fixtures: FIXTURES })
+  registerBackupIpc({
+    dataDir,
+    libraryDir,
+    window: () => mainWindow,
+    fixtures: FIXTURES,
+    relaunch: () => {
+      app.relaunch()
+      app.quit()
+    }
+  })
   registerPhoneIpc({
     phone,
     window: () => mainWindow,

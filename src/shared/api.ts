@@ -220,6 +220,35 @@ export interface PresetInput {
   options?: StylePreset['options']
 }
 
+/** What a backup would hold (Settings → Data). */
+export interface BackupSizeInfo {
+  files: number
+  bytes: number
+  libraryFiles: number
+  libraryBytes: number
+  libraryTooBig: boolean
+}
+
+export interface BackupDone {
+  /** The file's name (where you saved it). */
+  name: string
+  files: number
+  bytes: number
+}
+
+export interface BackupChoice {
+  token: string
+  name: string
+  manifest: {
+    appVersion: string
+    createdAt: number
+    files: number
+    bytes: number
+    libraryFiles: number
+    libraryBytes: number
+  }
+}
+
 export interface StudioApi {
   getInfo(): Promise<AppInfo>
   getSettings(): Promise<AppSettings>
@@ -274,6 +303,14 @@ export interface StudioApi {
    */
   matchBalance(usd: number): Promise<AppSettings>
   /** Replies you stopped that are still checked at their provider at every start. */
+  // ─── Back up and import (Settings → Data, Phase 8; the PC only) ───
+  backupSize(): Promise<BackupSizeInfo>
+  /** Windows' Save dialog, then the backup (null: cancelled). */
+  createBackup(includeLibrary: boolean): Promise<BackupDone | null>
+  /** Windows' Open dialog; the backup's manifest to confirm (null: cancelled). */
+  chooseBackup(): Promise<BackupChoice | null>
+  /** Import the backup picked last (its token): the app restarts to finish. */
+  importBackup(token: string): Promise<{ keepAs: string }>
   /** Each provider's bundled price table (Phase 8; your prices are in Settings). */
   priceTables(): Promise<PriceTable[]>
   pendingChecks(): Promise<PendingCheck[]>

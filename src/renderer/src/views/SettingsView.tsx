@@ -75,6 +75,7 @@ import {
   TimeZoneField,
   WarnAtField
 } from '@/components/settings/BillingSettings'
+import { BackupFields } from '@/components/settings/BackupSettings'
 import { PriceTableField } from '@/components/settings/PriceTableSettings'
 import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
 import {
@@ -1059,10 +1060,7 @@ export function SettingsView() {
               </Row>
             </SettingItem>
             <SettingItem id="data.backup">
-              <Row
-                label="Backup and import"
-                hint="Export and import of your data arrive with a later phase."
-              />
+              <BackupFields />
             </SettingItem>
           </SettingsSection>
 

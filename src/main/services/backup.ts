@@ -1,0 +1,551 @@
+// Back up and import the app's data (Settings → Data, Phase 8).
+//
+// A backup is one .zip with a manifest.json: the app's records (an allow-list
+// below), and your library's images only if you ask for them. Never in it:
+// keys (secrets.json), phone pairings and the phone's push secret
+// (phone.json), logs, caches, thumbnails, Chromium's data, ffmpeg.
+//
+// Import never deletes anything. It unpacks the backup into a staging folder
+// beside the data folder, writes a note, and restarts the app. At the next
+// start, before anything is opened, the current records move into a dated
+// "…-before-import-…" folder beside the data folder, the backup's records
+// move in, and (if the backup has them) library images are written into the
+// current library folder, never over a file that's there (a different file
+// with the same name gets " (restored)"). Your key, phone pairings, caches
+// and ffmpeg stay as they are.
+//
+// fflate's streaming zip has no ZIP64, so a backup is kept under ~3.9 GB
+// (a bigger library: copy its folder yourself).
+
+import { createReadStream } from 'node:fs'
+import { mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { Unzip, UnzipInflate, UnzipPassThrough, Zip, ZipDeflate, ZipPassThrough } from 'fflate'
+import { isInside } from '../core/safe-paths'
+import { moveNoOverwrite, sameContent } from '../core/file-moves'
+
+/** What a backup holds from the data folder (top-level names). Anything else stays out. */
+export const BACKUP_ITEMS = [
+  'db',
+  'settings.json',
+  'trash.json',
+  'uploads',
+  'pending',
+  'posters',
+  'layers',
+  'input-tokens.json',
+  'openai-options.json',
+  'openai-efforts.json',
+  'openai-tool-models.json'
+] as const
+/** Inside those, never: caches that are made again. */
+const SKIP_INSIDE = new Set(['db/costs-cache.json'])
+/** Known names that are never backed up (kept for a test that every name is classified). */
+export const NEVER_BACKED_UP = [
+  'secrets.json',
+  'phone.json',
+  'chromium',
+  'logs',
+  'thumbs',
+  'tools',
+  'staging',
+  'convert-tmp',
+  'perf-sources',
+  'models-cache.json'
+] as const
+
+export const BACKUP_FORMAT = 1
+export const MANIFEST = 'manifest.json'
+export const LIBRARY_PREFIX = 'library/'
+/** The note the next start reads (in the data folder). */
+export const IMPORT_NOTE = 'import-pending.json'
+/** fflate writes no ZIP64: stay under 4 GiB with room for the headers. */
+export const MAX_BACKUP_BYTES = 3_900 * 1024 * 1024
+
+export interface BackupManifest {
+  app: 'Image Studio'
+  format: number
+  appVersion: string
+  createdAt: number
+  /** The library folder the images came from (to point restored records at the new place). */
+  libraryRoot: string | null
+  files: number
+  bytes: number
+  libraryFiles: number
+  libraryBytes: number
+}
+
+interface FileItem {
+  /** The path inside the zip (forward slashes). */
+  name: string
+  path: string
+  size: number
+}
+
+async function walk(dir: string, prefix: string, out: FileItem[]): Promise<void> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const e of entries) {
+    const path = join(dir, e.name)
+    const name = `${prefix}${e.name}`
+    if (e.isDirectory()) await walk(path, `${name}/`, out)
+    else if (e.isFile() && !SKIP_INSIDE.has(name) && !/\.(partial|tmp)$/i.test(e.name))
+      out.push({ name, path, size: (await stat(path)).size })
+  }
+}
+
+/** The data folder's files a backup holds. */
+export async function dataFiles(dataDir: string): Promise<FileItem[]> {
+  const out: FileItem[] = []
+  for (const item of BACKUP_ITEMS) {
+    const path = join(dataDir, item)
+    const s = await stat(path).catch(() => null)
+    if (!s) continue
+    if (s.isDirectory()) await walk(path, `${item}/`, out)
+    else if (s.isFile()) out.push({ name: item, path, size: s.size })
+  }
+  return out
+}
+
+/** The library folder's files (the Trash folder in it too). */
+export async function libraryFiles(libraryDir: string): Promise<FileItem[]> {
+  const out: FileItem[] = []
+  await walk(libraryDir, LIBRARY_PREFIX, out)
+  return out
+}
+
+export interface BackupSize {
+  files: number
+  bytes: number
+  libraryFiles: number
+  libraryBytes: number
+  /** With the library, over what one backup can hold. */
+  libraryTooBig: boolean
+}
+
+export async function backupSize(dataDir: string, libraryDir: string): Promise<BackupSize> {
+  const data = await dataFiles(dataDir)
+  const lib = await libraryFiles(libraryDir)
+  const sum = (l: FileItem[]): number => l.reduce((t, f) => t + f.size, 0)
+  return {
+    files: data.length,
+    bytes: sum(data),
+    libraryFiles: lib.length,
+    libraryBytes: sum(lib),
+    libraryTooBig: sum(data) + sum(lib) > MAX_BACKUP_BYTES
+  }
+}
+
+/** Already-compressed files are stored as they are; the records are compressed. */
+const STORED = /\.(png|jpe?g|webp|gif|avif|mp4|webm|apng|heic|zip)$/i
+
+/** A name for a new file that isn't taken (`x.zip`, `x (2).zip`…). */
+async function freeName(path: string): Promise<string> {
+  const dot = path.lastIndexOf('.')
+  const stem = dot > path.lastIndexOf(sep) ? path.slice(0, dot) : path
+  const ext = dot > path.lastIndexOf(sep) ? path.slice(dot) : ''
+  for (let n = 1; n < 1000; n++) {
+    const p = n === 1 ? path : `${stem} (${n})${ext}`
+    if (!(await stat(p).catch(() => null))) return p
+  }
+  throw new Error('No free name for the backup file')
+}
+
+/**
+ * Write a backup to `target` (a new file: if the name is taken, a number is
+ * added; written as .partial first, so a half-written backup never has the
+ * real name). Returns the file written.
+ */
+export async function createBackup(o: {
+  dataDir: string
+  libraryDir: string
+  includeLibrary: boolean
+  target: string
+  appVersion: string
+  now?: number
+  signal?: AbortSignal
+}): Promise<{ file: string; manifest: BackupManifest }> {
+  const data = await dataFiles(o.dataDir)
+  const lib = o.includeLibrary ? await libraryFiles(o.libraryDir) : []
+  const sum = (l: FileItem[]): number => l.reduce((t, f) => t + f.size, 0)
+  if (sum(data) + sum(lib) > MAX_BACKUP_BYTES)
+    throw new Error(
+      'That’s more than one backup file can hold (about 3.9 GB). Back up without the library, and copy the library folder yourself.'
+    )
+  const manifest: BackupManifest = {
+    app: 'Image Studio',
+    format: BACKUP_FORMAT,
+    appVersion: o.appVersion,
+    createdAt: o.now ?? Date.now(),
+    libraryRoot: o.includeLibrary ? o.libraryDir : null,
+    files: data.length,
+    bytes: sum(data),
+    libraryFiles: lib.length,
+    libraryBytes: sum(lib)
+  }
+  const file = await freeName(o.target)
+  const partial = `${file}.partial`
+  const out = await open(partial, 'wx')
+  let queue: Promise<unknown> = Promise.resolve()
+  let failed: Error | null = null
+  const zip = new Zip((err, chunk) => {
+    if (err) failed = err
+    else queue = queue.then(() => out.write(chunk))
+  })
+  const settle = async (): Promise<void> => {
+    await queue
+    if (failed) throw failed
+  }
+  try {
+    const add = async (name: string, read: () => AsyncIterable<Uint8Array>): Promise<void> => {
+      if (o.signal?.aborted) throw new Error('Stopped')
+      const entry = STORED.test(name)
+        ? new ZipPassThrough(name)
+        : new ZipDeflate(name, { level: 6 })
+      zip.add(entry)
+      let last: Uint8Array | null = null
+      for await (const chunk of read()) {
+        if (last) {
+          entry.push(last)
+          await settle()
+        }
+        last = chunk
+      }
+      entry.push(last ?? new Uint8Array(0), true)
+      await settle()
+    }
+    const enc = new TextEncoder()
+    await add(MANIFEST, async function* () {
+      yield enc.encode(JSON.stringify(manifest, null, 2))
+    })
+    for (const f of [...data, ...lib])
+      await add(f.name, () => createReadStream(f.path, { highWaterMark: 1 << 20 }))
+    zip.end()
+    await settle()
+    await out.sync()
+  } catch (err) {
+    zip.terminate()
+    await out.close().catch(() => undefined)
+    // Our own half-written file: never anyone else's.
+    const { unlink } = await import('node:fs/promises')
+    await unlink(partial).catch(() => undefined)
+    throw err
+  }
+  await out.close()
+  await rename(partial, file)
+  return { file, manifest }
+}
+
+// ─── Import ─────────────────────────────────────────────────────────────
+
+export class BackupError extends Error {}
+
+/** A safe path inside the zip: one of the backed-up items or the library, nothing else. */
+export function allowedEntry(name: string): boolean {
+  if (!name || name.length > 1000 || name.includes('\\') || name.includes('\0')) return false
+  if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return false
+  const parts = name.split('/')
+  if (parts.some((p) => p === '..' || p === '.' || p === '')) return false
+  if (name === MANIFEST) return true
+  if (name.startsWith(LIBRARY_PREFIX)) return parts.length > 1
+  const top = parts[0]
+  if (!(BACKUP_ITEMS as readonly string[]).includes(top)) return false
+  return !SKIP_INSIDE.has(name)
+}
+
+/**
+ * Unpack a backup into `staging` (a new folder). Every entry is checked
+ * (allowed name, inside the folder); a backup without a valid manifest is
+ * refused. Returns its manifest.
+ */
+export async function unpackBackup(
+  zipPath: string,
+  staging: string,
+  o: { manifestOnly?: boolean } = {}
+): Promise<BackupManifest> {
+  if (!o.manifestOnly) await mkdir(staging, { recursive: false })
+  let manifest: BackupManifest | null = null
+  let failed: Error | null = null
+  let queue: Promise<unknown> = Promise.resolve()
+  const enqueue = (fn: () => Promise<unknown>): void => {
+    queue = queue.then(fn).catch((e: unknown) => {
+      failed ??= e as Error
+    })
+  }
+  let total = 0
+  const unzip = new Unzip((file) => {
+    const name = file.name
+    if (name.endsWith('/')) return // a folder entry
+    if (!allowedEntry(name)) {
+      failed ??= new BackupError(
+        `This backup has a file the app doesn’t restore: ${name.slice(0, 80)}`
+      )
+      return
+    }
+    const isManifest = name === MANIFEST
+    if (o.manifestOnly && !isManifest) return
+    const target = resolve(staging, ...name.split('/'))
+    if (!isManifest && !isInside(target, staging)) {
+      failed ??= new BackupError('This backup has a file outside its own folders')
+      return
+    }
+    const chunks: Uint8Array[] = []
+    let handle: Awaited<ReturnType<typeof open>> | null = null
+    if (!isManifest)
+      enqueue(async () => {
+        await mkdir(dirname(target), { recursive: true })
+        handle = await open(target, 'wx')
+      })
+    file.ondata = (err, data, final) => {
+      if (err) {
+        failed ??= err
+        return
+      }
+      total += data.length
+      if (total > MAX_BACKUP_BYTES * 2) {
+        failed ??= new BackupError('This backup unpacks to more than the app expects')
+        return
+      }
+      if (isManifest) {
+        chunks.push(data)
+        if (final) {
+          try {
+            manifest = parseManifest(Buffer.concat(chunks).toString('utf8'))
+          } catch (e) {
+            failed ??= e as Error
+          }
+        }
+        return
+      }
+      enqueue(async () => {
+        if (data.length) await handle!.write(data)
+        if (final) await handle!.close()
+      })
+    }
+    file.start()
+  })
+  unzip.register(UnzipInflate)
+  unzip.register(UnzipPassThrough)
+  for await (const chunk of createReadStream(zipPath, { highWaterMark: 1 << 20 })) {
+    unzip.push(chunk as Uint8Array)
+    await queue
+    if (failed) break
+    if (o.manifestOnly && manifest) break
+  }
+  if (!failed && !o.manifestOnly) unzip.push(new Uint8Array(0), true)
+  await queue
+  if (failed) throw failed
+  if (!manifest) throw new BackupError('This isn’t an Image Studio backup (it has no manifest).')
+  return manifest
+}
+
+export function parseManifest(text: string): BackupManifest {
+  let m: Partial<BackupManifest>
+  try {
+    m = JSON.parse(text) as Partial<BackupManifest>
+  } catch {
+    throw new BackupError('This backup’s manifest can’t be read.')
+  }
+  if (m.app !== 'Image Studio') throw new BackupError('This isn’t an Image Studio backup.')
+  if (m.format !== BACKUP_FORMAT)
+    throw new BackupError('This backup was made by a newer version of the app. Update first.')
+  const num = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0
+  return {
+    app: 'Image Studio',
+    format: BACKUP_FORMAT,
+    appVersion: typeof m.appVersion === 'string' ? m.appVersion.slice(0, 40) : 'unknown',
+    createdAt: num(m.createdAt),
+    libraryRoot: typeof m.libraryRoot === 'string' ? m.libraryRoot : null,
+    files: num(m.files),
+    bytes: num(m.bytes),
+    libraryFiles: num(m.libraryFiles),
+    libraryBytes: num(m.libraryBytes)
+  }
+}
+
+export interface ImportNote {
+  staging: string
+  /** Where the current records go (a new folder beside the data folder). */
+  keepAs: string
+  manifest: BackupManifest
+  /** Steps finished (a start cut short goes on from the next one). */
+  done?: ('aside' | 'in' | 'library')[]
+}
+
+/** A file written whole or not at all (a temp name, then renamed over). */
+async function writeWhole(path: string, text: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.tmp`
+  await writeFile(tmp, text)
+  await rename(tmp, path)
+}
+
+/** A dated folder name beside the data folder that isn't taken. */
+export async function freeFolder(base: string): Promise<string> {
+  for (let n = 1; n < 1000; n++) {
+    const p = n === 1 ? base : `${base} (${n})`
+    if (!(await stat(p).catch(() => null))) return p
+  }
+  throw new Error('No free folder name')
+}
+
+/** Step 1 (the app running): unpack into staging and leave the note; the app then restarts. */
+export async function prepareImport(o: {
+  zipPath: string
+  dataDir: string
+  now?: number
+}): Promise<ImportNote> {
+  const stamp = new Date(o.now ?? Date.now()).toISOString().slice(0, 10)
+  const staging = await freeFolder(`${o.dataDir}-import-staging`)
+  let manifest: BackupManifest
+  try {
+    manifest = await unpackBackup(o.zipPath, staging)
+  } catch (err) {
+    await removeOwnFolder(staging)
+    throw err
+  }
+  const keepAs = await freeFolder(`${o.dataDir}-before-import-${stamp}`)
+  const note: ImportNote = { staging, keepAs, manifest }
+  await writeFile(join(o.dataDir, IMPORT_NOTE), JSON.stringify(note, null, 2), { flag: 'wx' })
+  return note
+}
+
+/** A folder the app made itself, removed (staging only: its own files, then the folder). */
+async function removeOwnFolder(dir: string): Promise<void> {
+  const { rm } = await import('node:fs/promises')
+  await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+}
+
+/**
+ * Step 2 (the next start, before anything is opened): the current records
+ * move into `keepAs`, the backup's move in, library images are written into
+ * the library folder (never over a file), and the restored records are
+ * pointed at them. Returns what it did, or null when there's no import.
+ */
+export async function applyPendingImport(
+  dataDir: string,
+  libraryDir: string,
+  log: (m: string) => void
+): Promise<{ keptAs: string; libraryRestored: number; libraryRenamed: number } | null> {
+  const notePath = join(dataDir, IMPORT_NOTE)
+  const raw = await readFile(notePath, 'utf8').catch(() => null)
+  if (raw === null) return null
+  const note = JSON.parse(raw) as ImportNote
+  // Only the app's own folders beside the data folder.
+  const parent = dirname(dataDir)
+  const ok = (p: string): boolean =>
+    dirname(p) === parent && basename(p).startsWith(`${basename(dataDir)}-`)
+  if (!ok(note.staging) || !ok(note.keepAs)) {
+    log('An import note pointed outside the app’s folders; it was ignored')
+    await rename(notePath, `${notePath}.ignored`).catch(() => undefined)
+    return null
+  }
+  const done = new Set(note.done ?? [])
+  const step = async (name: 'aside' | 'in' | 'library'): Promise<void> => {
+    done.add(name)
+    await writeWhole(notePath, JSON.stringify({ ...note, done: [...done] }, null, 2))
+  }
+  // 1. The current records move aside (nothing deleted).
+  if (!done.has('aside')) {
+    await mkdir(note.keepAs, { recursive: true })
+    for (const item of BACKUP_ITEMS) {
+      const from = join(dataDir, item)
+      const to = join(note.keepAs, item)
+      if ((await stat(from).catch(() => null)) && !(await stat(to).catch(() => null)))
+        await rename(from, to)
+    }
+    await step('aside')
+  }
+  // 2. The backup's records move in.
+  if (!done.has('in')) {
+    for (const item of BACKUP_ITEMS) {
+      const from = join(note.staging, item)
+      const to = join(dataDir, item)
+      if ((await stat(from).catch(() => null)) && !(await stat(to).catch(() => null)))
+        await rename(from, to)
+    }
+    await step('in')
+  }
+  // 3. Library images: into the current library folder, never over a file.
+  let libraryRestored = 0
+  let libraryRenamed = 0
+  const moved = new Map<string, string>()
+  const libStaging = join(note.staging, 'library')
+  if (!done.has('library') && (await stat(libStaging).catch(() => null))) {
+    const files: FileItem[] = []
+    await walk(libStaging, '', files)
+    for (const f of files) {
+      const rel = f.name.split('/')
+      let to = join(libraryDir, ...rel)
+      const there = await stat(to).catch(() => null)
+      if (there && there.size === f.size && (await sameContent(f.path, to))) {
+        moved.set(rel.join(sep), to) // the same file is already there
+        continue
+      }
+      if (there) {
+        const dot = to.lastIndexOf('.')
+        to = await freeName(
+          dot > to.lastIndexOf(sep)
+            ? `${to.slice(0, dot)} (restored)${to.slice(dot)}`
+            : `${to} (restored)`
+        )
+        libraryRenamed++
+      }
+      await mkdir(dirname(to), { recursive: true })
+      await moveNoOverwrite(f.path, to)
+      moved.set(rel.join(sep), to)
+      libraryRestored++
+    }
+    await step('library')
+  }
+  // 4. The restored records point at the restored images (and the current
+  //    library folder stays the one in Settings).
+  if (note.manifest.libraryRoot) {
+    const oldRoot = note.manifest.libraryRoot
+    const remap = (v: string): string => {
+      if (!isInside(v, oldRoot) && resolve(v).toLowerCase() !== resolve(oldRoot).toLowerCase())
+        return v
+      const rel = relative(oldRoot, v)
+      return moved.get(rel) ?? join(libraryDir, rel)
+    }
+    for (const f of [join('db', 'assets.json'), 'trash.json'])
+      await rewriteStrings(join(dataDir, f), remap)
+    await keepLibraryFolder(join(dataDir, 'settings.json'), libraryDir)
+  }
+  // 5. Done: the note goes with the earlier data, and the staging folder
+  //    (the app's own unpacked copy: only files already in the library are
+  //    left in it) is removed.
+  await rename(notePath, join(note.keepAs, IMPORT_NOTE))
+  await removeOwnFolder(note.staging)
+  log(
+    `Imported a backup from ${new Date(note.manifest.createdAt).toISOString()}; the earlier data is kept beside the data folder`
+  )
+  return { keptAs: note.keepAs, libraryRestored, libraryRenamed }
+}
+
+/** Every string value in a JSON file that is a path, passed through `remap`. */
+async function rewriteStrings(path: string, remap: (v: string) => string): Promise<void> {
+  const raw = await readFile(path, 'utf8').catch(() => null)
+  if (raw === null) return
+  const walkJson = (v: unknown): unknown => {
+    if (typeof v === 'string') return /^[A-Za-z]:[\\/]|^\\\\/.test(v) ? remap(v) : v
+    if (Array.isArray(v)) return v.map(walkJson)
+    if (v && typeof v === 'object')
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walkJson(x)]))
+    return v
+  }
+  await writeWhole(path, JSON.stringify(walkJson(JSON.parse(raw)), null, 2))
+}
+
+/** The restored settings keep the library folder this PC uses. */
+async function keepLibraryFolder(path: string, libraryDir: string): Promise<void> {
+  const raw = await readFile(path, 'utf8').catch(() => null)
+  if (raw === null) return
+  const s = JSON.parse(raw) as { library?: { folder?: string | null } }
+  if (s.library) s.library.folder = libraryDir
+  await writeWhole(path, JSON.stringify(s, null, 2))
+}
