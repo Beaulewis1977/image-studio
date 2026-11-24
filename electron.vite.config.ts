@@ -1,11 +1,26 @@
 // Adapted from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
+import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 const shared = resolve(import.meta.dirname, 'src/shared')
+
 const tools = resolve(import.meta.dirname, 'tools')
+
+/**
+ * The window's CSP lets the dev server's live reload connect (ws://) only in
+ * `npm run dev`; the built app's page allows no WebSocket at all.
+ */
+const DEV_CONNECT = "connect-src 'self' ws://localhost:* ws://127.0.0.1:*"
+function devCsp(): Plugin {
+  return {
+    name: 'image-studio-dev-csp',
+    apply: 'serve',
+    transformIndexHtml: (html) => html.replace("connect-src 'self'", DEV_CONNECT)
+  }
+}
 
 export default defineConfig({
   main: {
@@ -45,7 +60,7 @@ export default defineConfig({
         '@shared': shared
       }
     },
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), devCsp()],
     build: {
       // No <link rel="modulepreload"> tags: the window loads from disk (nothing
       // to gain), and the links would put this PC's install path in the page.

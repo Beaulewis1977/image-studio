@@ -32,6 +32,8 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+  # No cookies are kept, so this costs nothing; on for any that ever are.
+  enableCookieEncryption: true
 extraFiles:
   - from: THIRD_PARTY_NOTICES
     to: THIRD_PARTY_NOTICES.txt

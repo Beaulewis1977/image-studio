@@ -15,6 +15,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, nativeImage, screen, session, type IpcMainEvent } from 'electron'
 import { log } from '../core/logger'
+import { noSpellcheck } from '../core/spellcheck'
 import {
   MAX_SVG_FRAME_BYTES,
   stitch,
@@ -41,6 +42,7 @@ export class SvgRenderWindow implements SvgFrameRenderer, CaptionRenderer {
     const ses = session.fromPartition('svg-render', { cache: false })
     if (!this.sessionReady) {
       ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: d.url !== 'about:blank' }))
+      noSpellcheck(ses)
       ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
       ses.setPermissionCheckHandler(() => false)
       this.sessionReady = true

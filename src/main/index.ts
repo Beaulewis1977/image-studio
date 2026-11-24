@@ -26,6 +26,7 @@ import { JobJournal } from './chat/jobs'
 import { SpendLedger } from './chat/spend'
 import { CostsService } from './providers/openai/costs'
 import { log, setLogDir } from './core/logger'
+import { noSpellcheck } from './core/spellcheck'
 import { closeWrites } from './core/write-guard'
 import { quitApp } from './quit'
 import { onSecondInstance, QuitGate, tieToMainWindow } from './app-windows'
@@ -129,7 +130,8 @@ const CHROME = {
   light: { bg: '#f6f6f7', symbol: '#3f3f46' },
   dark: { bg: '#111113', symbol: '#d4d4d8' }
 }
-const RENDERER_INDEX = join(__dirname, '../renderer/index.html')
+const RENDERER_DIR = join(__dirname, '../renderer')
+const RENDERER_INDEX = join(RENDERER_DIR, 'index.html')
 /** The dev server (`npm run dev` only; never in the packaged app). */
 const DEV_URL = devServerUrl(app.isPackaged, process.env)
 
@@ -171,11 +173,11 @@ function lockSession(): void {
   const devUrl = DEV_URL
   const ses = session.defaultSession
   ses.webRequest.onBeforeRequest((details, cb) => {
-    const ok = rendererRequestAllowed(details.url, devUrl)
+    const ok = rendererRequestAllowed(details.url, devUrl, RENDERER_DIR)
     if (!ok) log.warn(`Blocked a window request to ${details.url.slice(0, 80)}`)
     cb({ cancel: !ok })
   })
-  ses.setSpellCheckerEnabled(false)
+  noSpellcheck(ses)
   ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(false))
   ses.setPermissionCheckHandler(() => false)
 }
