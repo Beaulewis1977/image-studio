@@ -31,6 +31,8 @@ import {
   PencilLine,
   RefreshCw,
   RotateCcw,
+  Star,
+  Tags,
   Trash2,
   Sparkles
 } from 'lucide-react'
@@ -41,6 +43,7 @@ import { useChats } from '@/lib/chat'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { formatCost } from '@/lib/cost'
 import { Button } from '../ui/button'
+import { cn } from '@/lib/utils'
 import { Tooltip } from '../ui/tooltip'
 import {
   DropdownMenu,
@@ -53,7 +56,7 @@ import { ASSET_DRAG, fromAsset, sendToComposer, assetUrl } from '@/lib/attachmen
 import type { ImageAction } from '@shared/chat'
 import { ImageActionDialog } from '../edit/ImageActionDialog'
 import { LineageDialog } from '../edit/LineageTree'
-import { AddToCollectionDialog } from '../gallery/Labels'
+import { AddToCollectionDialog, TagsDialog } from '../gallery/Labels'
 import { RenameImageDialog } from '../gallery/FileDialogs'
 import { revealImage } from '@/lib/gallery'
 import { useApp } from '@/lib/store'
@@ -158,6 +161,7 @@ function ImageCardInner({
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
   const [lineage, setLineage] = useState(false)
   const [collect, setCollect] = useState(false)
+  const [tagging, setTagging] = useState(false)
   const [renaming, setRenaming] = useState(false)
   /** The image's record isn't there (moved to the Trash from the gallery). */
   const [gone, setGone] = useState(false)
@@ -296,6 +300,31 @@ function ImageCardInner({
       <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
         <Action label="Open full size" icon={<Maximize2 />} onClick={() => setOpen(true)} />
         {sessionId && <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />}
+        {asset && (
+          <Tooltip content={asset.favorite ? 'Remove from favorites' : 'Add to favorites'}>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Favorite"
+              aria-pressed={!!asset.favorite}
+              data-card-favorite
+              className="bg-popover/80 backdrop-blur"
+              onClick={() => {
+                const favorite = !asset.favorite
+                setAsset({ ...asset, favorite })
+                api.updateImages([asset.id], { favorite }).then(
+                  () => undefined,
+                  (e: unknown) => {
+                    setAsset({ ...asset })
+                    toast.error('Couldn’t change the favorite', { description: errorMessage(e) })
+                  }
+                )
+              }}
+            >
+              <Star className={cn(asset.favorite && 'fill-current text-warning')} />
+            </Button>
+          </Tooltip>
+        )}
         {asset?.media !== 'video' && (
           <Action
             label="Copy image"
@@ -377,6 +406,9 @@ function ImageCardInner({
                 <Library /> Add to collection…
               </DropdownMenuItem>
             )}
+            <DropdownMenuItem onSelect={() => setTagging(true)} disabled={!asset} data-card-tags>
+              <Tags /> Tags…
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setRenaming(true)} disabled={!asset}>
               <PencilLine /> Rename…
             </DropdownMenuItem>
@@ -501,6 +533,14 @@ function ImageCardInner({
           assetId={item.assetId}
           open
           onOpenChange={(o) => !o && setCollect(false)}
+        />
+      )}
+      {tagging && (
+        <TagsDialog
+          assetId={item.assetId}
+          open
+          onOpenChange={(o) => !o && setTagging(false)}
+          onSaved={() => setReload((n) => n + 1)}
         />
       )}
     </figure>

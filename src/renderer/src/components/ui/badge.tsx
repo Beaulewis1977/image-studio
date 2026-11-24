@@ -12,7 +12,7 @@ const badgeVariants = cva(
         muted: 'h-5 border-transparent bg-secondary text-muted-foreground',
         warning: 'h-5 border-warning/25 bg-warning-soft text-warning',
         success: 'h-5 border-success/25 bg-success-soft text-success',
-        accent: 'h-5 border-primary/25 bg-accent-soft text-primary',
+        accent: 'h-5 border-primary/25 bg-accent-soft text-accent-text',
         destructive: 'h-5 border-destructive/25 bg-destructive/10 text-destructive'
       }
     },

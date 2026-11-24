@@ -102,6 +102,103 @@ describe('app shell', () => {
     }
   })
 
+  it('a palette hit in a message opens the chat at that message (Phase 8, A9)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      // A long chat: the message is far above what shows when it opens.
+      await page.evaluate(() => {
+        const st = (globalThis as unknown as { stub: { chats: Record<string, unknown[]> } }).stub
+        st.chats['s-2'] = Array.from({ length: 80 }, (_, i) => ({
+          id: `m-long-${i}`,
+          sessionId: 's-2',
+          role: i % 2 ? 'assistant' : 'user',
+          createdAt: i,
+          updatedAt: i,
+          status: 'done',
+          text:
+            i === 3
+              ? 'A zebra lighthouse at dawn'
+              : `Message ${i}
+
+with some text
+
+and more`,
+          ...(i % 2 ? { replyTo: `m-long-${i - 1}`, items: [] } : {})
+        }))
+      })
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('zebra lighthouse')
+      await page.locator('[data-message-hits] [role="option"]').first().click()
+      const target = page.locator('[data-message-id="m-long-3"]')
+      await target.waitFor({ timeout: 10_000 })
+      await expect.poll(() => target.getAttribute('data-highlight')).toBe('true')
+      expect(await target.isVisible()).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the palette has the open chat’s own actions, Empty the Trash…, and the sidebar opens it to search chats (Phase 8, A8/A10)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      const calls = async (name: string): Promise<unknown[][]> =>
+        (
+          await page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } })
+                .stub.calls
+          )
+        )
+          .filter((c) => c.name === name)
+          .map((c) => c.args)
+      // Search chats, from the sidebar.
+      await page.locator('[data-main-sidebar]').getByText('Search chats').click()
+      await expect.poll(() => page.getByRole('dialog', { name: 'Command palette' }).count()).toBe(1)
+      await page.keyboard.press('Escape')
+      // The open chat's actions.
+      await page.locator('[data-main-sidebar]').getByText('Cozy reading nook').click()
+      await page.keyboard.press('Control+k')
+      const here = page.locator('[data-here-actions]')
+      await expect.poll(() => here.getByRole('option').count()).toBe(6)
+      for (const label of [
+        'Rename',
+        'Pin',
+        'Archive',
+        'Duplicate',
+        'Move to project',
+        'Move to Trash'
+      ])
+        expect(
+          await here.getByRole('option', { name: new RegExp(`^${label}`) }).count(),
+          label
+        ).toBe(1)
+      await here.getByRole('option', { name: /^Pin/ }).click()
+      await expect.poll(async () => (await calls('pinSession')).at(-1)).toEqual(['s-3', true])
+      // Rename: the chat's title becomes editable.
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('rename')
+      await here.getByRole('option', { name: /^Rename/ }).click()
+      await expect.poll(() => page.locator('main header input').count()).toBe(1)
+      await page.keyboard.press('Escape')
+      // Empty the Trash…: the Trash and its own confirmation (nothing deleted yet).
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('empty the trash')
+      await page.getByRole('option', { name: /Empty the Trash/ }).click()
+      await expect
+        .poll(() => page.getByRole('alertdialog').or(page.getByRole('dialog')).allTextContents())
+        .toEqual(expect.arrayContaining([expect.stringMatching(/Empty the Trash\?/)]))
+      expect(await calls('deleteForGood')).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Ctrl+B collapses the sidebar; its edge resizes it', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

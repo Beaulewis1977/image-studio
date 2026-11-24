@@ -197,6 +197,46 @@ export class PaidWork {
     return this.locked(`charge:${jobId}`, () => this.chargeOnce(sid, rt, asstId, jobId, cost, at))
   }
 
+  /** A completed request whose chat or message is gone: its cost is counted (once, by its id). */
+  async chargeGone(job: JobRecord, known?: Cost, when?: number): Promise<void> {
+    const cost = known ?? job.settle?.cost
+    const at = known ? when : job.settle?.at
+    if (!cost) return
+    await this.locked(`charge:${job.id}`, () =>
+      this.recordCost(job.sessionId, job.messageId, cost, job.id, at)
+    )
+  }
+
+  /**
+   * An open image or video job whose chat or message is gone: its listed
+   * price (what was held for it) is counted as an estimate, once, on the day
+   * it was sent. Nothing is counted when its price isn't known (no hold).
+   */
+  async chargeHeld(job: JobRecord): Promise<void> {
+    const usd = job.hold ?? 0
+    if (!(usd > 0)) return
+    if (job.op !== 'image' && job.op !== 'video') return
+    const category = job.op
+    const cost: Cost = {
+      lines: [
+        {
+          category,
+          model: { provider: job.provider, model: job.model },
+          unit: 'output_token',
+          quantity: 0,
+          estimated: true,
+          usd
+        }
+      ],
+      usd,
+      unknown: false,
+      estimated: true
+    }
+    await this.locked(`charge:${job.id}`, () =>
+      this.recordCost(job.sessionId, job.messageId, cost, job.id, job.createdAt)
+    )
+  }
+
   private async chargeOnce(
     sid: string,
     rt: Runtime,

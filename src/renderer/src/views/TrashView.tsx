@@ -18,7 +18,7 @@ import {
 import type { DeletePreview, EntityKind, TrashItem } from '@shared/entities'
 import { formatBytes, formatRelative, plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
-import { reloadLists } from '@/lib/store'
+import { reloadLists, useScreenRequest } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -105,6 +105,12 @@ export function TrashView() {
       toast.error('Couldn’t prepare that', { description: errorMessage(e) })
     }
   }
+
+  // "Empty the Trash…" from the command palette: the same confirmation.
+  useScreenRequest(
+    (r) => r.kind === 'empty-trash',
+    () => void askDelete('all')
+  )
 
   const confirmDelete = async (): Promise<void> => {
     if (!preview) return

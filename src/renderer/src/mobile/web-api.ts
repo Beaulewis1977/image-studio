@@ -10,6 +10,7 @@
 
 import type { AttachResult, StudioApi } from '@shared/api'
 import type { ChatChange, PartialPreview } from '@shared/chat'
+import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 import type { PhoneEvent, PhoneMe } from '@shared/phone'
 import type { AppInfo } from '@shared/types'
 import { clearSwToken, saveSwToken } from './token'
@@ -488,6 +489,13 @@ export const phoneApi: StudioApi = {
   refreshCosts: onPc('Billing'),
   matchBalance: onPc('Billing'),
   pendingChecks: async () => [],
+  // Prices are set on the PC only.
+  priceTables: async () => [],
+  // Backups are made and imported on the PC only.
+  backupSize: onPc('Backup'),
+  createBackup: onPc('Backup'),
+  chooseBackup: onPc('Import'),
+  importBackup: onPc('Import'),
   resolvePendingCheck: onPc('Billing'),
   listPresets: () => rpc('listPresets'),
   savePreset: onPc('Changing a style preset'),
@@ -500,7 +508,7 @@ export const phoneApi: StudioApi = {
   pinSession: (id, on) => rpc('pinSession', id, on),
   archiveSession: (id, on) => rpc('archiveSession', id, on),
   moveSession: (id, projectId) => rpc('moveSession', id, projectId),
-  branchSession: (id, messageId) => rpc('branchSession', id, messageId),
+  branchSession: (id, messageId, before) => rpc('branchSession', id, messageId, before),
   setSessionOptions: (id, patch) => rpc('setSessionOptions', id, patch),
   trashSession: onPc('The Trash'),
   searchSessions: (q) => rpc('searchSessions', q),
@@ -563,7 +571,7 @@ export const phoneApi: StudioApi = {
     return saveToPhone(id, a?.name)
   },
 
-  queryGallery: (q) => rpc('queryGallery', q),
+  queryGallery: (q) => rpc<PackedGalleryResult>('queryGallery', q).then(unpackGalleryResult),
   searchImages: (q) => rpc('searchImages', q),
   imageDetail: (id) => rpc('imageDetail', id),
   updateImages: (ids, patch) => rpc('updateImages', ids, patch),

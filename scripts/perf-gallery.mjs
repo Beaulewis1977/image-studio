@@ -14,7 +14,7 @@
 // long-task observer and frame timing.
 
 /* global window, document, requestAnimationFrame, Image */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -59,7 +59,20 @@ try {
   r.query = await win.evaluate(async () => {
     const time = async (q) => {
       const s = performance.now()
-      const res = await window.studio.queryGallery(q)
+      // As the window does it (Phase 8): packed across the bridge, unpacked
+      // on the page (lib/api.ts); older builds only have queryGallery.
+      let res
+      if (window.studio.queryGalleryPacked) {
+        const p = await window.studio.queryGalleryPacked(q)
+        const keys = Object.keys(p.columns)
+        const cards = new Array(p.count)
+        for (let i = 0; i < p.count; i++) {
+          const c = {}
+          for (const k of keys) if (p.columns[k][i] != null) c[k] = p.columns[k][i]
+          cards[i] = c
+        }
+        res = { ...p, cards }
+      } else res = await window.studio.queryGallery(q)
       return {
         roundTripMs: Math.round(performance.now() - s),
         indexMs: res.tookMs,
@@ -97,8 +110,10 @@ try {
 
   // Thumbnails: 200 made from scratch (cold), then the same 200 from the cache.
   r.thumbnails = await win.evaluate(async () => {
-    const res = await window.studio.queryGallery({})
-    const ids = res.cards.slice(-200).map((c) => c.id)
+    const res = window.studio.queryGalleryPacked
+      ? await window.studio.queryGalleryPacked({})
+      : await window.studio.queryGallery({})
+    const ids = (res.columns?.id ?? res.cards.map((c) => c.id)).slice(-200)
     const load = (id) =>
       new Promise((done) => {
         const img = new Image()
@@ -191,6 +206,16 @@ try {
   // Memory again after 5 s idle (Chromium may let go of decoded images).
   await win.waitForTimeout(5000)
   r.windowRendererAfterIdleMb = await tabMb()
+  // The main process too (Phase 8): what it keeps for the library.
+  {
+    const m = await app.evaluate(() => process.memoryUsage())
+    r.mainProcessMb = {
+      rss: mb(m.rss / 1024),
+      heapUsed: mb(m.heapUsed / 1024),
+      external: mb(m.external / 1024),
+      arrayBuffers: mb(m.arrayBuffers / 1024)
+    }
+  }
   // Experiment: the decoded-image cache let go of (webFrame.clearCache), then 3 s.
   if (process.env.PERF_PRESSURE) {
     const cdp = await win.context().newCDPSession(win)
@@ -242,6 +267,37 @@ try {
     r.warmStartToGalleryThumbnailsMs = Date.now() - s0
   } finally {
     await again.close().catch(() => {})
+  }
+  // The thumbnail cache after two full scrolls (every tile seen once).
+  {
+    let bytes = 0
+    let files = 0
+    const walk = (d) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name)
+        if (e.isDirectory()) walk(p)
+        else {
+          bytes += statSync(p).size
+          files++
+        }
+      }
+    }
+    const found = []
+    const find = (d, depth) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue
+        const p = join(d, e.name)
+        if (e.name === 'thumbs') found.push(p)
+        else if (depth < 3) find(p, depth + 1)
+      }
+    }
+    find(dir, 0)
+    for (const f of found) walk(f)
+    r.thumbnailCache = {
+      files,
+      totalMb: Math.round(bytes / 104857.6) / 10,
+      averageKb: files ? Math.round(bytes / files / 102.4) / 10 : 0
+    }
   }
 } finally {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })

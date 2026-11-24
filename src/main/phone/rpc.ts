@@ -80,7 +80,7 @@ export const RPC: Readonly<Record<string, RpcMethod>> = Object.freeze({
   pinSession: write('sessions:pin', 2),
   archiveSession: write('sessions:archive', 2),
   moveSession: write('sessions:move', 2),
-  branchSession: write('sessions:branch', 2),
+  branchSession: write('sessions:branch', 3),
   setSessionOptions: write('sessions:options', 2),
   send: write('chat:send', 2),
   stop: write('chat:stop', 1),

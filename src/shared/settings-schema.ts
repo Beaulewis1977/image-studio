@@ -86,7 +86,34 @@ export const providerSpendingSchema = z.object({
   costsProjectId: z
     .string()
     .regex(/^proj_[A-Za-z0-9_-]{1,100}$/, 'An OpenAI project id starts with proj_')
-    .nullable()
+    .nullable(),
+  priceOverrides: z
+    .array(
+      z.object({
+        model: z.string().min(1).max(200),
+        unit: z.enum([
+          'input_token',
+          'cached_input_token',
+          'cache_write_token',
+          'cache_write_long_token',
+          'output_token',
+          'image_input_token',
+          'cached_image_input_token',
+          'image_output_token',
+          'image_text_input_token',
+          'cached_image_text_input_token',
+          'image',
+          'second',
+          'megapixel',
+          'credit'
+        ]),
+        long: z.boolean().optional(),
+        usd: z.number().finite().min(0).max(1_000_000)
+      })
+    )
+    .max(500)
+    // A settings file from before Phase 8 has none: an empty list (no upgrade needed).
+    .default([])
 })
 
 export const spendingSchema = z.object({
@@ -173,6 +200,7 @@ export const settingsSchema = z.object({
   schemaVersion: z.literal(SETTINGS_VERSION),
   theme: z.enum(['light', 'dark', 'system']),
   restoreLastView: z.boolean(),
+  openAtLogin: z.boolean(),
   language: z.literal('en'),
   generation: generationSchema,
   chat: chatSchema,

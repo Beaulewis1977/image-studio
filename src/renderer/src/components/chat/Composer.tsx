@@ -44,6 +44,7 @@ import {
   useComposerInbox,
   type TrayItem
 } from '@/lib/attachments'
+import { drafts, trays } from '@/lib/composer-drafts'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
 import { StylePicker } from './StylePicker'
@@ -87,13 +88,6 @@ function OptionRow({ label, children }: { label: string; children: React.ReactNo
   )
 }
 
-/**
- * Unsent text per chat ('' is Home), kept while the window is open: switching
- * chats unmounts the composer, and coming back brings your draft back.
- */
-const drafts = new Map<string, string>()
-/** Attached images per chat, kept the same way. */
-const trays = new Map<string, TrayItem[]>()
 /** A warning shown before? (Then no toast again; it stays in the estimate line.) */
 function seenWarning(key: string): boolean {
   try {
@@ -967,17 +961,13 @@ export function Composer({
               </DropdownMenu>
             </div>
           ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!canSend}
-              onClick={() => void send()}
-              aria-label="Send"
-            >
+            <Button size="sm" variant="primary" disabled={!canSend} onClick={() => void send()}>
               {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
               Send
               {!onPhone() && (
-                <Kbd className="border-white/30 bg-transparent text-white/80">{MOD}↵</Kbd>
+                <Kbd aria-hidden className="border-white/30 bg-transparent text-white/80">
+                  {MOD}↵
+                </Kbd>
               )}
             </Button>
           )}

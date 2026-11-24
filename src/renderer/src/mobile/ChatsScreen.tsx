@@ -44,7 +44,11 @@ function Row({ s }: { s: Session }) {
             'size-2 shrink-0 rounded-full',
             activity ? DOT[activity] : 'bg-transparent'
           )}
-          aria-label={activity ? DOT_LABEL[activity] : undefined}
+          // A dot that says something is an image with a name; the empty
+          // one (nothing going on) only keeps the rows lined up.
+          {...(activity && DOT_LABEL[activity]
+            ? { role: 'img', 'aria-label': DOT_LABEL[activity] }
+            : { 'aria-hidden': true })}
         />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[15px]">{s.title}</span>

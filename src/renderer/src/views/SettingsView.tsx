@@ -75,6 +75,8 @@ import {
   TimeZoneField,
   WarnAtField
 } from '@/components/settings/BillingSettings'
+import { BackupFields } from '@/components/settings/BackupSettings'
+import { PriceTableField } from '@/components/settings/PriceTableSettings'
 import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
 import {
   BackgroundControl,
@@ -368,6 +370,18 @@ export function SettingsView() {
                   checked={settings.restoreLastView}
                   onCheckedChange={(v) => void save({ restoreLastView: v })}
                   aria-label="Reopen where I left off"
+                />
+              </Row>
+            </SettingItem>
+            <SettingItem id="general.login">
+              <Row
+                label="Open when I sign in to Windows"
+                hint="Off by default. Windows starts the app for you when you sign in (the installed or portable app)."
+              >
+                <Switch
+                  checked={settings.openAtLogin}
+                  onCheckedChange={(v) => void save({ openAtLogin: v })}
+                  aria-label="Open when I sign in to Windows"
                 />
               </Row>
             </SettingItem>
@@ -793,6 +807,9 @@ export function SettingsView() {
                 save={updateSpending}
               />
             </SettingItem>
+            <SettingItem id="billing.prices">
+              <PriceTableField spending={settings.spending} save={updateSpending} />
+            </SettingItem>
             <SettingItem id="billing.costs-project">
               <CostsProjectField
                 key={settings.spending.providers.openai?.costsProjectId ?? ''}
@@ -1055,10 +1072,7 @@ export function SettingsView() {
               </Row>
             </SettingItem>
             <SettingItem id="data.backup">
-              <Row
-                label="Backup and import"
-                hint="Export and import of your data arrive with a later phase."
-              />
+              <BackupFields />
             </SettingItem>
           </SettingsSection>
 

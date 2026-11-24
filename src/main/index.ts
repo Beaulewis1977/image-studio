@@ -4,7 +4,7 @@
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
 import { readFile, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -61,6 +61,10 @@ import { defaultLibraryDir, ensureLibrary } from './services/library'
 import { SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
+import { applyPendingImport } from './services/backup'
+import { registerBackupIpc } from './ipc-backup'
+import { loginItem, managesLoginItem } from './login-item'
+import { startTrashRetention } from './services/trash-retention'
 import { registerGalleryIpc } from './gallery/ipc'
 import { GalleryService } from './gallery/service'
 import { FileOps, IMAGE_EXTS, removeAppCopies } from './gallery/files'
@@ -77,6 +81,7 @@ import {
   prepareFixtures
 } from './fixtures'
 import { fixtureImageCount } from './fixtures/perf'
+import { fixtureChatCount } from './fixtures/long-chat'
 import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
 import { JsonStore } from './core/json-store'
 import { emptyPhoneFile, parsePhoneFile, type PhoneFile } from './phone/devices'
@@ -108,10 +113,14 @@ const appRoot = app.getAppPath()
 // next to the real data folder, never inside it.
 // `--fixture-images=N`: a big fake library for measuring, in its own folder (.fixtures-perf).
 const FIXTURE_IMAGES = FIXTURES ? fixtureImageCount(process.argv, process.env) : 0
+// `--fixture-chat-messages=N`: one very long chat, for measuring.
+const FIXTURE_CHAT = FIXTURES ? fixtureChatCount(process.argv, process.env) : 0
 const layout = FIXTURES
   ? fixturesLayout(
       appRoot,
-      FIXTURE_IMAGES && !process.env.STUDIO_FIXTURES_DIR && !isPackagedRoot(appRoot)
+      (FIXTURE_IMAGES || FIXTURE_CHAT) &&
+        !process.env.STUDIO_FIXTURES_DIR &&
+        !isPackagedRoot(appRoot)
         ? { ...process.env, STUDIO_FIXTURES_DIR: join(appRoot, '.fixtures-perf') }
         : process.env,
       join(app.getPath('appData'), 'ImageStudio-Fixtures')
@@ -200,6 +209,19 @@ function lockNavigation(win: BrowserWindow): void {
   })
 }
 
+/** The library folder in the settings file as it is now (before an import replaces it). */
+async function currentLibraryDir(dir: string): Promise<string> {
+  try {
+    const s = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')) as {
+      library?: { folder?: unknown }
+    }
+    if (typeof s.library?.folder === 'string') return s.library.folder
+  } catch {
+    // No settings yet: the default folder.
+  }
+  return defaultLibraryDir(app.getPath('pictures'))
+}
+
 async function main(): Promise<void> {
   if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? APP_ID : `${APP_ID}.dev`)
   if (!app.requestSingleInstanceLock()) {
@@ -227,7 +249,8 @@ async function main(): Promise<void> {
   if (layout) {
     await prepareFixtures(layout, {
       empty: process.env.STUDIO_FIXTURES_EMPTY === '1',
-      images: FIXTURE_IMAGES
+      images: FIXTURE_IMAGES,
+      chatMessages: FIXTURE_CHAT
     })
     fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()) })
     apiBase = checkApiBase(fake.base, true)
@@ -243,8 +266,48 @@ async function main(): Promise<void> {
   const toolDownloads = new ToolDownloads()
   policy = { bases: [apiBase], grants, ...(layout ? {} : { tools: toolDownloads }) }
 
+  // An import you confirmed last time (Settings → Data): finished now, before
+  // anything in the data folder is opened. The earlier data is kept beside it.
+  // If it can't be finished, nothing is opened (no service may write into a
+  // half-swapped folder): the app says so and quits, and tries again next start.
+  let imported: Awaited<ReturnType<typeof applyPendingImport>> = null
+  try {
+    imported = await applyPendingImport(
+      dataDir,
+      layout ? layout.libraryDir : await currentLibraryDir(dataDir),
+      (m) => log.info(m)
+    )
+  } catch (err) {
+    log.error(`Finishing an import: ${(err as Error).message}`)
+    dialog.showErrorBox(
+      'Image Studio couldn’t finish importing a backup',
+      `${(err as Error).message}
+
+Nothing was deleted: your earlier data is in the “…-before-import-…” folder beside the app’s data folder. The app will try to finish the next time it starts.`
+    )
+    app.exit(1)
+    return
+  }
+
   const settings = new SettingsService(join(dataDir, 'settings.json'), [dataDir])
   await settings.load()
+  // Windows' startup list follows the setting (the installed or portable app only).
+  if (managesLoginItem(app.isPackaged, FIXTURES, process.platform)) {
+    const applyLogin = (open: boolean): void => {
+      try {
+        app.setLoginItemSettings(loginItem(open, process.execPath, process.env))
+      } catch (err) {
+        log.warn(`Opening at sign-in: ${(err as Error).message}`)
+      }
+    }
+    // Only when Windows and the setting disagree: never touched otherwise.
+    const want = settings.value.openAtLogin
+    const item = loginItem(want, process.execPath, process.env)
+    if (app.getLoginItemSettings({ path: item.path }).openAtLogin !== want) applyLogin(want)
+    settings.onChange((s, prev) => {
+      if (s.openAtLogin !== prev.openAtLogin) applyLogin(s.openAtLogin)
+    })
+  }
   const libraryDir = (): string =>
     layout
       ? layout.libraryDir
@@ -308,6 +371,8 @@ async function main(): Promise<void> {
     }
   }
   const registry = new ProviderRegistry(providers)
+  // Your own prices, from Settings → Billing & budget (read on each use).
+  registry.setPriceOverrides((id) => settings.value.spending.providers[id]?.priceOverrides)
 
   const db = new Database(dataDir, roots())
   await db.load()
@@ -356,6 +421,8 @@ async function main(): Promise<void> {
     inputMemory,
     uploads
   })
+  // What open paid jobs can still cost is held before anything can be sent.
+  chat.holdOpen()
   // ffmpeg for conversions (Phase 7): the pinned download you agree to, or your
   // own ffmpeg.exe. Fixtures mode uses the fake one and never downloads.
   const ffmpeg = new FfmpegTool({
@@ -452,9 +519,13 @@ async function main(): Promise<void> {
   await ensureLibrary(libraryDir())
   // Older images learn which library folder they're in (before you can choose another).
   await images.rememberLibraryRoots().catch(() => undefined)
-  // Only when you turned on automatic emptying (off by default).
-  if (settings.value.data.trashRetentionDays > 0)
-    await trash.purgeOlderThan(settings.value.data.trashRetentionDays).catch(() => undefined)
+  // Only when you turned on automatic emptying (off by default): now, and
+  // every few hours while the app stays open.
+  const stopRetention = await startTrashRetention({
+    days: () => settings.value.data.trashRetentionDays,
+    purge: (days) => trash.purgeOlderThan(days),
+    warn: (m) => log.warn(m)
+  })
   handleAssetProtocol(
     (id) => images.fileOf(id),
     (id, size) => thumbs.get(id, size)
@@ -469,7 +540,10 @@ async function main(): Promise<void> {
     logsDir,
     encryptionAvailable: keyBox.available(),
     apiBase: apiBase ?? OPENAI_BASE,
-    fakeProviders: FAKE_PROVIDERS
+    fakeProviders: FAKE_PROVIDERS,
+    ...(imported
+      ? { imported: { keptAs: basename(imported.keptAs), phoneTurnedOff: imported.phoneTurnedOff } }
+      : {})
   })
 
   const dates = (): ProviderDates[] => [
@@ -653,6 +727,25 @@ async function main(): Promise<void> {
   })
   policy = withPush(policy ?? { bases: [apiBase], grants })
   registerMediaIpc({ ffmpeg, convert, trash, window: () => mainWindow, fixtures: FIXTURES })
+  registerBackupIpc({
+    dataDir,
+    libraryDir,
+    window: () => mainWindow,
+    fixtures: FIXTURES,
+    freeze: (why) => {
+      // One at a time: a backup or an import already under way keeps its freeze.
+      if (jobs.frozen || jobs.active().length) return false
+      jobs.frozen = why
+      return true
+    },
+    unfreeze: () => {
+      jobs.frozen = null
+    },
+    relaunch: () => {
+      app.relaunch()
+      app.quit()
+    }
+  })
   registerPhoneIpc({
     phone,
     window: () => mainWindow,
@@ -715,6 +808,7 @@ async function main(): Promise<void> {
     if (!quitGate.beforeQuit(e)) return
     // Nothing new is sent from this moment (before the phone or anything else closes).
     chat.beginClose()
+    stopRetention()
     // At most QUIT_LIMIT_MS (quit.ts); file writes under way finish first.
     void quitApp({
       hide: () => {

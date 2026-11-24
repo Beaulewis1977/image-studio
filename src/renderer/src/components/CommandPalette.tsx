@@ -24,16 +24,19 @@ import {
   Sun,
   Trash2,
   Archive,
+  Palette,
   FolderPlus,
   Wallet
 } from 'lucide-react'
-import { createProject } from '@/lib/row-actions'
+import { createProject, projectActions, sessionActions } from '@/lib/row-actions'
+import type { MenuAction } from './ActionMenu'
 import { SECTIONS, SETTINGS, sectionDef, subsectionTitle } from '@shared/settings-registry'
 import type { ThemePref } from '@shared/types'
 import { api, errorMessage } from '@/lib/api'
 import { applySettingsPatch, openSettingsTarget } from '@/lib/settings-actions'
-import { openProject, openSession, refreshModels, useApp } from '@/lib/store'
+import { openProject, openSession, refreshModels, requestScreen, useApp } from '@/lib/store'
 import { MOD } from '@/lib/utils'
+import { onPhone } from '@/lib/platform'
 import { testConnection } from '@/lib/account'
 import { ProjectDot } from './brand'
 import { Shortcut } from './ui/kbd'
@@ -149,6 +152,32 @@ function PaletteBody() {
     requestAnimationFrame(() => inputRef.current?.focus())
   }
 
+  // The screen you're on: its own actions (rename, pin, archive, move…),
+  // the same as its ⋯ menu (Phase 8).
+  const view = useApp((s) => s.view)
+  const sessionId = useApp((s) => s.sessionId)
+  const projectId = useApp((s) => s.projectId)
+  const chat = view === 'session' ? sessions.find((s) => s.id === sessionId) : undefined
+  const project = view === 'project' ? projects.find((p) => p.id === projectId) : undefined
+  const here: { heading: string; name: string; actions: MenuAction[] } | null = chat
+    ? {
+        heading: 'This chat',
+        name: chat.title,
+        actions: sessionActions(
+          chat,
+          () => requestScreen({ kind: 'rename-chat', id: chat.id }),
+          false
+        )
+      }
+    : project
+      ? {
+          heading: 'This project',
+          name: project.name,
+          actions: projectActions(project, () =>
+            requestScreen({ kind: 'rename-project', id: project.id })
+          )
+        }
+      : null
   const run = (fn: () => void) => () => {
     set({ paletteOpen: false })
     // Let the dialog close before moving focus.
@@ -191,7 +220,8 @@ function PaletteBody() {
       />
       <Command.List className="min-h-0 flex-1 overflow-y-auto p-1.5">
         <Command.Empty className="px-3 py-6 text-center text-[13px] text-muted-foreground">
-          Nothing found.
+          Nothing found. Try other words: chats are found by their title and by what was said,
+          images by their name, prompt and tags.
         </Command.Empty>
 
         {page === 'settings' ? (
@@ -328,7 +358,7 @@ function PaletteBody() {
                     value={`message ${search} ${h.sessionId}`}
                     icon={<MessageSquare />}
                     hint={h.snippet}
-                    onSelect={run(() => openSession(h.sessionId))}
+                    onSelect={run(() => openSession(h.sessionId, h.messageId))}
                   >
                     {h.title}
                   </Item>
@@ -350,6 +380,24 @@ function PaletteBody() {
                     {s.title}
                   </Item>
                 ))}
+              </Command.Group>
+            )}
+
+            {here && (
+              <Command.Group heading={here.heading} className={groupClass} data-here-actions>
+                {here.actions
+                  .filter((a) => !a.disabled)
+                  .map((a) => (
+                    <Item
+                      key={a.key}
+                      value={`${here.heading} ${a.label} ${here.name}`}
+                      icon={a.icon}
+                      hint={here.name}
+                      onSelect={run(a.onSelect)}
+                    >
+                      {a.label}
+                    </Item>
+                  ))}
               </Command.Group>
             )}
 
@@ -385,6 +433,25 @@ function PaletteBody() {
               >
                 Show / hide the sidebar
               </Item>
+              <Item
+                value="style presets new preset"
+                icon={<Palette />}
+                onSelect={run(() => openSettingsTarget('presets'))}
+              >
+                Style presets (new, edit)
+              </Item>
+              {!onPhone() && (
+                <Item
+                  value="empty the trash delete for good"
+                  icon={<Trash2 />}
+                  onSelect={run(() => {
+                    set({ view: 'trash' })
+                    requestScreen({ kind: 'empty-trash' })
+                  })}
+                >
+                  Empty the Trash…
+                </Item>
+              )}
               <Item
                 value="keyboard shortcuts"
                 icon={<Keyboard />}

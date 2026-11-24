@@ -90,8 +90,7 @@ export const SECTIONS: SectionDef[] = [
     id: 'presets',
     title: 'Style presets',
     description: 'Saved prompt snippets and option sets, global or per project.',
-    icon: 'palette',
-    later: 'Phase 5'
+    icon: 'palette'
   },
   {
     id: 'billing',
@@ -111,8 +110,7 @@ export const SECTIONS: SectionDef[] = [
     id: 'gallery',
     title: 'Gallery',
     description: 'The gallery’s default view and thumbnail size.',
-    icon: 'grid',
-    later: 'Phase 4'
+    icon: 'grid'
   },
   {
     id: 'phone',
@@ -182,6 +180,14 @@ export const SETTINGS: SettingDef[] = [
     description: 'Start on the screen that was open when the app closed.',
     keywords: ['startup', 'start', 'last view', 'restore'],
     keys: ['restoreLastView']
+  },
+  {
+    id: 'general.login',
+    section: 'general',
+    label: 'Open when I sign in to Windows',
+    description: 'Off by default. Windows starts the app for you when you sign in.',
+    keywords: ['startup', 'start', 'login', 'sign in', 'boot', 'autostart', 'run at startup'],
+    keys: ['openAtLogin']
   },
   {
     id: 'general.language',
@@ -469,6 +475,15 @@ export const SETTINGS: SettingDef[] = [
     keys: ['spending.timeZone']
   },
   {
+    id: 'billing.prices',
+    section: 'billing',
+    label: 'Price table',
+    description:
+      'The prices every estimate and cost uses: bundled with the app, dated, with their sources. Type a higher price of your own to use it instead (never a lower one: the budgets never count less than the bundled price). Reset goes back to the bundled one.',
+    keywords: ['prices', 'price table', 'per token', 'override', 'my prices', 'rates', 'cost per'],
+    keys: ['spending.providers.openai.priceOverrides']
+  },
+  {
     id: 'billing.costs-project',
     section: 'billing',
     label: 'OpenAI project for Image Studio',
@@ -697,7 +712,8 @@ export const SETTINGS: SettingDef[] = [
     id: 'data.backup',
     section: 'data',
     label: 'Backup and import',
-    description: 'Arrives with a later phase.',
+    description:
+      'One .zip of your chats, projects, records and settings (never your keys), and bringing one back. Import keeps your current data as a dated copy.',
     keywords: ['backup', 'export', 'import', 'restore']
   },
 

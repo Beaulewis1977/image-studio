@@ -232,4 +232,86 @@ describe('Settings page', () => {
       await closePage(page)
     }
   })
+
+  it('the price table: your own price is saved, used and taken back (Phase 8, A2)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const table = page.locator('[data-price-table]')
+      await table.getByRole('textbox', { name: 'Find a model in the price table' }).fill('sol')
+      const input = table.getByRole('textbox', {
+        name: 'Your price: Input per 1M tokens',
+        exact: true
+      })
+      await input.fill('2.5')
+      await input.press('Enter')
+      const patches = async (): Promise<unknown[]> =>
+        (
+          await page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } })
+                .stub.calls
+          )
+        )
+          .filter((c) => c.name === 'updateSettings')
+          .map((c) => c.args[0])
+      await expect
+        .poll(async () => JSON.stringify((await patches()).at(-1)))
+        .toContain('"priceOverrides":[{"model":"gpt-6.2-sol","unit":"input_token","usd":2.5}]')
+      // The long-context price is its own row.
+      expect(
+        await table
+          .getByRole('textbox', { name: /Your price: Input per 1M tokens, over 272K input/ })
+          .count()
+      ).toBe(1)
+      // ↺ goes back to the bundled price.
+      await table
+        .getByRole('button', { name: 'Back to the bundled price: Input per 1M tokens' })
+        .click()
+      await expect
+        .poll(async () => JSON.stringify((await patches()).at(-1)))
+        .toContain('"priceOverrides":[]')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('backup and import: what’s in it, the library only when ticked, and import says what it keeps (Phase 8, A1)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const box = page.locator('[data-backup]')
+      await box.scrollIntoViewIfNeeded()
+      await expect.poll(() => box.textContent()).toMatch(/never in it/)
+      const calls = async (name: string): Promise<unknown[][]> =>
+        (
+          await page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } })
+                .stub.calls
+          )
+        )
+          .filter((c) => c.name === name)
+          .map((c) => c.args)
+      await box.getByRole('checkbox', { name: 'Include the library’s images' }).click()
+      await box.getByRole('button', { name: /Back up/ }).click()
+      await expect.poll(async () => (await calls('createBackup')).at(-1)).toEqual([true])
+      // Import: the confirmation lists what's kept, and nothing happens before OK.
+      await box.getByRole('button', { name: /Import a backup/ }).click()
+      const facts = page.locator('[data-import-facts]')
+      await expect.poll(() => facts.textContent()).toMatch(/kept as a dated copy/)
+      expect(await facts.textContent()).toMatch(/API key, phone pairings and ffmpeg stay/)
+      expect(await calls('importBackup')).toEqual([])
+      await page.getByRole('button', { name: 'Import and restart' }).click()
+      await expect.poll(async () => (await calls('importBackup')).at(-1)).toEqual(['t-1'])
+    } finally {
+      await closePage(page)
+    }
+  })
 })

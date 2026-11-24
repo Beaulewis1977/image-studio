@@ -17,7 +17,7 @@ import { api, errorMessage } from '@/lib/api'
 import { ASSET_DRAG, assetUrl } from '@/lib/attachments'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
 import { newChatIn, trashProject } from '@/lib/row-actions'
-import { openSession, reloadLists, useApp } from '@/lib/store'
+import { openSession, reloadLists, useApp, useScreenRequest } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { EmptyState } from '@/components/EmptyState'
 import { PresetList } from '@/components/PresetList'
@@ -351,6 +351,15 @@ export function ProjectView() {
   const id = useApp((s) => s.projectId)
   const project = useApp((s) => s.projects.find((p) => p.id === id))
   const sessions = useApp((s) => s.sessions)
+  // "Rename this project" from the command palette: its name field, selected.
+  useScreenRequest(
+    (r) => r.kind === 'rename-project' && r.id === id,
+    () => {
+      const el = document.querySelector<HTMLInputElement>('input[aria-label="Project name"]')
+      el?.focus()
+      el?.select()
+    }
+  )
   if (!project)
     return (
       <main className="h-full bg-background">

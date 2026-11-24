@@ -20,6 +20,7 @@ import {
   Pin,
   Plus,
   Settings,
+  Search,
   SquarePen,
   Trash2,
   TriangleAlert,
@@ -38,6 +39,7 @@ import {
   sessionActions,
   sidebarProjects
 } from '@/lib/row-actions'
+import { projectChatOrder } from '@/lib/sidebar-order'
 import { openProject, openSession, useApp } from '@/lib/store'
 import { cn, MOD } from '@/lib/utils'
 import { ContextActions, DropdownActions, type MenuAction } from './ActionMenu'
@@ -453,6 +455,7 @@ function BillingDot({ why }: { why: string }) {
     <span
       className="flex size-4 items-center justify-center"
       title={why}
+      role="img"
       aria-label={why}
       data-billing-alert
     >
@@ -478,6 +481,7 @@ function ActivityDot({ id }: { id: string }) {
     <span
       className="flex size-4 shrink-0 items-center justify-center"
       title={ACTIVITY_LABEL[a]}
+      role="img"
       aria-label={ACTIVITY_LABEL[a]}
       data-activity={a}
     >
@@ -506,7 +510,7 @@ export function Sidebar() {
   const { live, byProject, pinned, recent, archived } = useMemo(() => {
     const live = sessions.filter((s) => !s.archived)
     const byProject = new Map<string, Session[]>()
-    for (const s of live.filter((x) => x.projectId).sort(byActivity))
+    for (const s of live.filter((x) => x.projectId).sort(projectChatOrder))
       byProject.set(s.projectId!, [...(byProject.get(s.projectId!) ?? []), s])
     return {
       live,
@@ -532,6 +536,20 @@ export function Sidebar() {
               icon={<SquarePen />}
               label="New chat"
               onClick={() => set({ view: 'home' })}
+            />
+          </span>
+        </Tooltip>
+        <Tooltip
+          content="Search chats by title and what was said"
+          shortcut={`${MOD}+K`}
+          side="right"
+        >
+          <span className="block">
+            <Item
+              active={false}
+              icon={<Search />}
+              label="Search chats"
+              onClick={() => set({ paletteOpen: true })}
             />
           </span>
         </Tooltip>

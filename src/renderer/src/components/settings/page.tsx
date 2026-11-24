@@ -141,7 +141,7 @@ function ChangedMarker({ ctx, gutter }: { ctx: ItemContext; gutter?: boolean }) 
         side="top"
       >
         <span
-          className="rounded bg-accent-soft px-1 py-px text-2xs leading-none font-medium text-primary"
+          className="rounded bg-accent-soft px-1 py-px text-2xs leading-none font-medium text-accent-text"
           data-changed-marker
         >
           Changed

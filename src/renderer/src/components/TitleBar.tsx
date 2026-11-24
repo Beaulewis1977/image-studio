@@ -47,7 +47,7 @@ export function TitleBar() {
         <span className="text-[13px] font-semibold tracking-[-0.01em]">Image Studio</span>
         {info?.fixtures && (
           <Tooltip content="Sample data and a fake OpenAI server: nothing is real and nothing is charged.">
-            <span className="no-drag rounded bg-accent-soft px-1.5 py-px text-[10px] font-medium text-primary">
+            <span className="no-drag rounded bg-accent-soft px-1.5 py-px text-[10px] font-medium text-accent-text">
               fixtures
             </span>
           </Tooltip>

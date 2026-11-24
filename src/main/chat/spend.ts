@@ -283,6 +283,11 @@ export class SpendLedger {
    * Throws when it can't be written: it still counts (it was spent), and
    * the caller keeps the request open so it's written when it's settled again.
    */
+  /** This request's cost is in the record already. */
+  hasCounted(jobId: string): boolean {
+    return this.counted.has(jobId)
+  }
+
   async add(
     cost: Cost,
     by: Record<string, number>,

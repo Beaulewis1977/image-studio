@@ -393,6 +393,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       's-3': [
         {
           id: 'm-u1',
+          // An "Animate SVG" message (branching from it keeps that).
+          animate: { sourceId: null },
           sessionId: 's-3',
           role: 'user',
           createdAt: NOW - H,
@@ -800,6 +802,54 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return state.settings
     },
     pendingChecks: async () => pendingChecks.map((c) => ({ ...c })),
+    backupSize: async () => ({
+      files: 42,
+      bytes: 3_400_000,
+      libraryFiles: 120,
+      libraryBytes: 250_000_000,
+      libraryTooBig: false
+    }),
+    createBackup: async (includeLibrary) => {
+      log('createBackup', includeLibrary)
+      return { name: 'Image Studio backup 2026-11-24.zip', files: 42, bytes: 3_400_000 }
+    },
+    chooseBackup: async () => {
+      log('chooseBackup')
+      return {
+        token: 't-1',
+        name: 'Image Studio backup 2026-11-20.zip',
+        manifest: {
+          appVersion: '1.0.0',
+          createdAt: NOW - 96 * H,
+          files: 40,
+          bytes: 3_000_000,
+          libraryFiles: 0,
+          libraryBytes: 0
+        }
+      }
+    },
+    importBackup: async (token) => {
+      log('importBackup', token)
+      return { keepAs: 'ImageStudio-before-import-2026-11-24' }
+    },
+    priceTables: async () => [
+      {
+        provider: 'openai',
+        checked: '2026-11-18',
+        sources: ['https://developers.openai.com/api/docs/pricing'],
+        entries: [
+          {
+            model: 'gpt-6.2-sol',
+            unit: 'input_token',
+            usd: 2,
+            per: 1_000_000,
+            longContext: { aboveTokens: 272_000, usd: 4 }
+          },
+          { model: 'gpt-6.2-sol', unit: 'output_token', usd: 10, per: 1_000_000 },
+          { model: 'gpt-image-2.6-sunburst', unit: 'image_output_token', usd: 30, per: 1_000_000 }
+        ]
+      }
+    ],
     resolvePendingCheck: async (jobId) => {
       log('resolvePendingCheck', jobId)
       const i = pendingChecks.findIndex((c) => c.jobId === jobId)
@@ -868,6 +918,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return s
     },
     pinSession: async (id, pinned) => {
+      log('pinSession', id, pinned)
       const s = sessions.find((x) => x.id === id)!
       s.pinned = pinned
       return s
@@ -883,8 +934,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       s.projectId = projectId
       return s
     },
-    branchSession: async (id, messageId) => {
-      log('branchSession', id, messageId)
+    branchSession: async (id, messageId, before) => {
+      log('branchSession', id, messageId, before)
       const src = sessions.find((x) => x.id === id)!
       const s: Session = {
         ...src,
@@ -893,7 +944,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         titleEdited: true
       }
       sessions.push(s)
-      state.chats[s.id] = msgs(id).map((m) => ({ ...m, sessionId: s.id }))
+      const all = msgs(id)
+      const i = messageId ? all.findIndex((m) => m.id === messageId) : -1
+      const upto = i < 0 ? all : all.slice(0, before ? i : i + 1)
+      state.chats[s.id] = upto.map((m) => ({ ...m, sessionId: s.id }))
       return s
     },
     setSessionOptions: async (id, overrides) => {
@@ -916,10 +970,20 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       state.trash.push(item)
       return item
     },
-    searchSessions: async (q) =>
-      sessions
-        .filter((s) => s.title.toLowerCase().includes(q.toLowerCase()))
-        .map((s) => ({ sessionId: s.id, title: s.title, snippet: null })),
+    searchSessions: async (q) => {
+      const ql = q.toLowerCase()
+      const titles = sessions
+        .filter((s) => s.title.toLowerCase().includes(ql))
+        .map((s) => ({ sessionId: s.id, title: s.title, snippet: null }))
+      // Words inside a message: a hit at that message (like the real search).
+      const inMessages = sessions.flatMap((s) => {
+        const m = msgs(s.id).find((x) => x.text.toLowerCase().includes(ql))
+        return m
+          ? [{ sessionId: s.id, title: s.title, snippet: m.text.slice(0, 60), messageId: m.id }]
+          : []
+      })
+      return [...titles, ...inMessages]
+    },
     openChat: async (sid) => ({
       sessionId: sid,
       messages: [...msgs(sid)],

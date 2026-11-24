@@ -105,6 +105,12 @@ describe('thumbnail cache', () => {
     expect(await service().get('svg1', 256)).toBeNull()
     expect(renders).toHaveLength(0)
   })
+  it('an AVIF (a conversion can make one) gets a thumbnail like any image', async () => {
+    await addImage('a1', 'still.avif', 'avif')
+    expect(await service().get('a1', 256)).toMatch(/\.webp$/)
+    expect(renders).toHaveLength(1)
+  })
+
   it('one request at a time per image and size; newest requests first', async () => {
     for (const id of ['aa1', 'bb2', 'cc3']) await addImage(id, `${id}.png`)
     const order: string[] = []

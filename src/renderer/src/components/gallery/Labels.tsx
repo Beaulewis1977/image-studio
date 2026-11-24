@@ -236,6 +236,54 @@ export function AddToCollectionDialog({
   )
 }
 
+/** An image's tags, from its card in a chat (Phase 8): saved as you change them. */
+export function TagsDialog({
+  assetId,
+  open,
+  onOpenChange,
+  onSaved
+}: {
+  assetId: string
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  onSaved?: () => void
+}) {
+  const [tags, setTags] = useState<string[] | null>(null)
+  useEffect(() => {
+    // Shown only while open (mounted fresh each time), so it starts empty.
+    if (!open) return
+    api.getAsset(assetId).then(
+      (a) => setTags(a?.tags ?? []),
+      (e: unknown) => toast.error('Couldn’t load the tags', { description: errorMessage(e) })
+    )
+  }, [open, assetId])
+  const save = (next: string[]): void => {
+    const before = tags
+    setTags(next)
+    api.updateImages([assetId], { setTags: next }).then(
+      () => onSaved?.(),
+      (e: unknown) => {
+        setTags(before)
+        toast.error('Couldn’t save the tags', { description: errorMessage(e) })
+      }
+    )
+  }
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm" data-tags-dialog>
+        <DialogHeader title="Tags" description="Find this image by them in the gallery." />
+        <div className="px-4 pt-2 pb-4">
+          {tags ? (
+            <TagEditor tags={tags} onChange={save} />
+          ) : (
+            <p className="text-[13px] text-muted-foreground">Loading…</p>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 /** New, rename, reorder (and, with onTrash, move to the Trash) collections. */
 export function CollectionsDialog({
   open,

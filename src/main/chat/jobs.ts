@@ -252,6 +252,20 @@ export class JobJournal {
     return [...this.jobs.values()].filter((j) => j.state === 'running' || j.state === 'unknown')
   }
 
+  /** Jobs under way in any state, one being submitted right now included. */
+  active(): JobRecord[] {
+    return [...this.jobs.values()].filter(
+      (j) => j.state === 'submitting' || j.state === 'running' || j.state === 'unknown'
+    )
+  }
+
+  /**
+   * Why no new paid request may start now (a backup is being made or
+   * imported), or null. Every paid request is written down here first, so
+   * none can start while it's set.
+   */
+  frozen: string | null = null
+
   /** Every job in the journal (finished ones are kept for a week). */
   all(): JobRecord[] {
     return [...this.jobs.values()]
@@ -263,6 +277,7 @@ export class JobJournal {
 
   /** Write the job down (synced) before its request is sent. Rejects if it can't be saved: then nothing is sent. */
   async begin(j: Omit<JobRecord, 'id' | 'state' | 'createdAt' | 'updatedAt'>): Promise<JobRecord> {
+    if (this.frozen) throw new Error(this.frozen)
     const t = this.now()
     const rec: JobRecord = {
       ...j,

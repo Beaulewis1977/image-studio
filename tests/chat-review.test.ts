@@ -1223,3 +1223,181 @@ describe('an image model that bills text output under the cap', () => {
     expect(imagePosts(h)).toBe(0)
   })
 })
+
+describe('fourth review of PR #24: a job whose chat or message isn’t in the records', () => {
+  it('is counted and closed at the next start, never picked up or sent again', async () => {
+    h = await chatHarness('review-orphans')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const real = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    const spent = h.spend.today().spent
+    const now = Date.now()
+    const base = { ...real, state: 'running' as const, createdAt: now, updatedAt: now }
+    // As after importing an older backup: this PC's journal has jobs for a
+    // chat that isn't there, and for a message a restored chat doesn't have.
+    const settled: JobRecord = {
+      ...base,
+      id: 'j-settled-gone',
+      sessionId: 's-not-restored',
+      settle: { cost: { lines: [], usd: 0.07, unknown: false }, final: true, at: now }
+    }
+    const open: JobRecord = {
+      ...base,
+      id: 'j-open-gone',
+      messageId: 'm-not-restored',
+      hold: 0.05,
+      settle: undefined
+    }
+    await h.restart()
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      [settled, open].map((j) => JSON.stringify({ t: 'job', j })).join('\n') + '\n'
+    )
+    const submitted = fakecoJobs(h)
+    const checks = h.fakeco.calls.length
+    await h.restart()
+    // Held at once, before anything can be sent (the completed one's cost too).
+    h.chat.holdOpen()
+    expect(h.spend.today().reserved).toBeCloseTo(0.07 + 0.05, 9)
+    await h.chat.recover()
+    // The completed one's cost counts (it had been written down, not yet
+    // counted). The open one may still finish, and nothing can read its cost
+    // back: the most it can cost is in the record (the month counts it too).
+    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07 + 0.05, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+    expect(h.jobs.get('j-settled-gone')?.state).toBe('done')
+    expect(h.jobs.get('j-open-gone')?.state).toBe('failed')
+    const rows = (await readFile(SpendLedger.pathIn(h.dataDir), 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { jobId?: string; usd: number; estimated?: boolean })
+    expect(rows.find((r) => r.jobId === 'j-open-gone')).toMatchObject({
+      usd: 0.05,
+      estimated: true,
+      byProvider: { [real.provider]: 0.05 }
+    })
+    expect(h.jobs.open()).toEqual([])
+    expect(fakecoJobs(h)).toBe(submitted)
+    expect(h.fakeco.calls.length).toBe(checks)
+    // Counted once, at every later start too.
+    await h.restart()
+    await h.chat.recover()
+    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07 + 0.05, 9)
+  })
+
+  it('a chat that can’t be read is never taken as "the message is gone": the job stays open', async () => {
+    h = await chatHarness('review-orphan-unreadable')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const real = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    const spent = h.spend.today().spent
+    const open: JobRecord = {
+      ...real,
+      id: 'j-open-unreadable',
+      state: 'running',
+      hold: 0.05,
+      settle: undefined
+    }
+    await h.restart()
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({ t: 'job', j: open }) + '\n'
+    )
+    // The chat's messages can't be read (a folder is in the file's place).
+    const path = messagesPath(h.dataDir, s.id)
+    await rename(path, `${path}.away`)
+    await mkdir(path)
+    await h.restart()
+    await h.chat.recover()
+    expect(h.jobs.get('j-open-unreadable')?.state).toBe('running')
+    expect(h.spend.today().spent).toBeCloseTo(spent, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(0.05, 9)
+    await rm(path, { recursive: true })
+    await rename(`${path}.away`, path)
+  })
+
+  it('one you had stopped is still cancelled and read back at its provider, and its real cost counted', async () => {
+    h = await chatHarness('review-orphan-stopped')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Say hello'))
+    const a = reply(await h.idle(s.id))
+    const real = h.jobs.forMessage(a.id).find((j) => j.op === 'chat')!
+    expect(real.handle).toBeTruthy()
+    const spent = h.spend.today().spent
+    const now = Date.now()
+    const stopped: JobRecord = {
+      ...real,
+      id: 'j-stopped-gone',
+      sessionId: 's-not-restored',
+      // No image tool of the provider's own (an image it may have started would keep the hold).
+      chatMode: 'tools',
+      state: 'running',
+      stopRequested: now,
+      hold: 0.05,
+      settle: undefined,
+      createdAt: now,
+      updatedAt: now
+    }
+    await h.restart()
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({ t: 'job', j: stopped }) + '\n'
+    )
+    await h.restart()
+    await h.chat.recover()
+    // Closed (never open again), but not forgotten: asked about at its provider.
+    expect(h.jobs.open()).toEqual([])
+    await vi.waitFor(() => {
+      const j = h!.jobs.get('j-stopped-gone')
+      if (j?.cancelPending || !j?.settle) throw new Error('not yet')
+    })
+    // It had ended there: what it really cost is in the record (not just a hold for the day).
+    expect(h.jobs.get('j-stopped-gone')).toMatchObject({ state: 'cancelled' })
+    expect(h.spend.today().spent).toBeGreaterThan(spent)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+})
+
+describe('seventh review of PR #24: nothing paid starts while a backup is made or imported', () => {
+  it('a frozen journal refuses a new request before anything is sent, and a submitting job counts as under way', async () => {
+    h = await chatHarness('review-frozen')
+    const s = h.chat.createSession()
+    h.jobs.frozen = 'A backup is being imported; the app is about to restart.'
+    const posts = responsePosts(h)
+    await h.chat.send(s.id, h.draft('Say hello'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(responsePosts(h)).toBe(posts)
+    expect(h.jobs.active()).toEqual([])
+    h.jobs.frozen = null
+    const j = await h.jobs.begin({
+      sessionId: s.id,
+      messageId: a.id,
+      op: 'chat',
+      provider: 'openai',
+      model: 'gpt-6.2-sol'
+    })
+    expect(j.state).toBe('submitting')
+    expect(h.jobs.open()).toEqual([])
+    expect(h.jobs.active().map((x) => x.id)).toEqual([j.id])
+  })
+
+  it('Retry picks nothing up and sends nothing while a backup is being made or imported', async () => {
+    h = await chatHarness('review-frozen-retry')
+    const s = h.chat.createSession()
+    h.jobs.frozen = 'A backup is being made. Send again when it’s done.'
+    await h.chat.send(s.id, h.draft('Say hello'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    const posts = responsePosts(h)
+    await expect(h.chat.retry(s.id, a.id)).rejects.toThrow(/backup is being made/)
+    expect(responsePosts(h)).toBe(posts)
+    expect(reply(await h.messages(s.id)).status).toBe('failed')
+    // Once it's done, Retry is no longer refused.
+    h.jobs.frozen = null
+    await expect(h.chat.retry(s.id, a.id)).resolves.toBeUndefined()
+    await h.idle(s.id)
+  })
+})

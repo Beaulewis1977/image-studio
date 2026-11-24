@@ -67,6 +67,47 @@ export function priceUsd(line: UsageLine, table: PriceTable | undefined): number
 
 export type PriceTables = Record<ProviderId, PriceTable | undefined>
 
+/** A price you set yourself (Phase 8): this model's unit, in USD per the entry's `per`. */
+export interface PriceOverride {
+  model: string
+  unit: PriceUnit
+  /** The long-context price (over the entry's aboveTokens), not the normal one. */
+  long?: boolean
+  usd: number
+}
+
+/**
+ * The table with your prices put in: each one replaces the bundled price it
+ * names when it's higher (an override for a price the table doesn't have is
+ * left out; the table's date and sources stay, and `overridden` counts what
+ * changed). Never lower: estimates, the request gate, the daily cap and the
+ * budgets all count with these prices, and a mistyped $0 must not let real
+ * charges past them.
+ */
+export function applyOverrides(
+  table: PriceTable,
+  overrides: readonly PriceOverride[] | undefined
+): PriceTable & { overridden: number } {
+  if (!overrides?.length) return { ...table, overridden: 0 }
+  let overridden = 0
+  const entries = table.entries.map((e) => {
+    let out = e
+    for (const o of overrides) {
+      if (o.model !== e.model || o.unit !== e.unit || !Number.isFinite(o.usd) || o.usd < 0) continue
+      if (o.long) {
+        if (!out.longContext || o.usd <= out.longContext.usd) continue
+        out = { ...out, longContext: { ...out.longContext, usd: o.usd } }
+      } else {
+        if (out.usd === undefined || o.usd <= out.usd) continue
+        out = { ...out, usd: o.usd }
+      }
+      overridden++
+    }
+    return out
+  })
+  return { ...table, entries, overridden }
+}
+
 /** Usage lines → a cost, each provider's lines priced with its own table. */
 export function costOf(lines: UsageLine[], tables: PriceTables, estimated = false): Cost {
   const priced: CostLine[] = lines.map((l) => ({

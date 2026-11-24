@@ -255,28 +255,31 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
             : byNewest
   )
 
+  // Plain assignments, not `...(x ? {…} : {})`: no throwaway objects per
+  // card (20,000 cards made ~200,000 of them on every query).
   const cards = shown.map((a): GalleryCard => {
     const e = entryOf(a)
-    return {
+    const c: GalleryCard = {
       id: a.id,
       name: a.name,
-      ...(a.width ? { width: a.width } : {}),
-      ...(a.height ? { height: a.height } : {}),
       format: a.format,
       media: e.media,
-      ...(a.durationMs ? { durationMs: a.durationMs } : {}),
-      ...(a.animated ? { animated: true } : {}),
       favorite: !!a.favorite,
-      ...(a.rating ? { rating: a.rating } : {}),
       createdAt: a.createdAt,
-      ...(a.costUsd !== undefined ? { costUsd: a.costUsd } : {}),
       origin: e.origin,
-      ...(e.modelId ? { model: e.modelId } : {}),
-      ...(e.prompt ? { prompt: e.prompt } : {}),
       file: states.get(a.id) ?? 'ok',
-      ...(a.pending ? { pending: true } : {}),
       version: e.version
     }
+    if (a.width) c.width = a.width
+    if (a.height) c.height = a.height
+    if (a.durationMs) c.durationMs = a.durationMs
+    if (a.animated) c.animated = true
+    if (a.rating) c.rating = a.rating
+    if (a.costUsd !== undefined) c.costUsd = a.costUsd
+    if (e.modelId) c.model = e.modelId
+    if (e.prompt) c.prompt = e.prompt
+    if (a.pending) c.pending = true
+    return c
   })
 
   const labels: Record<string, string> = {}

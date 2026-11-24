@@ -2,6 +2,7 @@
 // exactly this object as `window.studio`. Keys never cross this boundary:
 // only their masked form does. Only the common provider types appear here.
 
+import type { PriceTable } from './pricing'
 import type {
   ChatChange,
   Draft,
@@ -30,6 +31,7 @@ import type {
   FileState,
   GalleryQuery,
   GalleryResult,
+  PackedGalleryResult,
   ImageHit,
   ExportOptions,
   ExportPreview,
@@ -218,6 +220,35 @@ export interface PresetInput {
   options?: StylePreset['options']
 }
 
+/** What a backup would hold (Settings → Data). */
+export interface BackupSizeInfo {
+  files: number
+  bytes: number
+  libraryFiles: number
+  libraryBytes: number
+  libraryTooBig: boolean
+}
+
+export interface BackupDone {
+  /** The file's name (where you saved it). */
+  name: string
+  files: number
+  bytes: number
+}
+
+export interface BackupChoice {
+  token: string
+  name: string
+  manifest: {
+    appVersion: string
+    createdAt: number
+    files: number
+    bytes: number
+    libraryFiles: number
+    libraryBytes: number
+  }
+}
+
 export interface StudioApi {
   getInfo(): Promise<AppInfo>
   getSettings(): Promise<AppSettings>
@@ -272,6 +303,16 @@ export interface StudioApi {
    */
   matchBalance(usd: number): Promise<AppSettings>
   /** Replies you stopped that are still checked at their provider at every start. */
+  // ─── Back up and import (Settings → Data, Phase 8; the PC only) ───
+  backupSize(): Promise<BackupSizeInfo>
+  /** Windows' Save dialog, then the backup (null: cancelled). */
+  createBackup(includeLibrary: boolean): Promise<BackupDone | null>
+  /** Windows' Open dialog; the backup's manifest to confirm (null: cancelled). */
+  chooseBackup(): Promise<BackupChoice | null>
+  /** Import the backup picked last (its token): the app restarts to finish. */
+  importBackup(token: string): Promise<{ keepAs: string }>
+  /** Each provider's bundled price table (Phase 8; your prices are in Settings). */
+  priceTables(): Promise<PriceTable[]>
   pendingChecks(): Promise<PendingCheck[]>
   /**
    * Stop checking one (only after 7 days): no more read-backs or cancels;
@@ -292,8 +333,12 @@ export interface StudioApi {
   pinSession(id: string, pinned: boolean): Promise<Session>
   archiveSession(id: string, archived: boolean): Promise<Session>
   moveSession(id: string, projectId: string | null): Promise<Session>
-  /** Copy a session: up to `messageId` (branch), or all of it (null: duplicate). */
-  branchSession(id: string, messageId: string | null): Promise<Session>
+  /**
+   * Copy a session: up to `messageId` (branch), or all of it (null:
+   * duplicate). `before`: only what came before that message (branching
+   * from your own message, whose text goes back in the composer).
+   */
+  branchSession(id: string, messageId: string | null, before?: boolean): Promise<Session>
   /** The session's own model and option choices. */
   /** Change a chat's own choices: `patch` is merged over them (only what changed is saved). */
   setSessionOptions(id: string, patch: SendOptionsPatch): Promise<Session>
@@ -371,6 +416,12 @@ export interface StudioApi {
   // ─── Gallery (Phase 4) ───
   /** Search and filter the gallery (from the records; no file is opened). */
   queryGallery(q: GalleryQuery): Promise<GalleryResult>
+  /**
+   * The same answer still packed in columns (the PC window's preload only):
+   * the page unpacks it itself, so 20,000 cards don't cross the context
+   * bridge as 20,000 objects (src/renderer/src/lib/api.ts).
+   */
+  queryGalleryPacked?(q: GalleryQuery): Promise<PackedGalleryResult>
   /** The command palette's image search. */
   searchImages(query: string): Promise<ImageHit[]>
   imageDetail(id: string): Promise<ImageDetail | null>

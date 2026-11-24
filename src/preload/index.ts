@@ -4,6 +4,7 @@
 
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { StudioApi } from '@shared/api'
+import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
   ipcRenderer.invoke(channel, ...args) as Promise<T>
@@ -49,6 +50,11 @@ const api: StudioApi = {
   reorderProjects: (ids) => invoke('projects:reorder', ids),
   trashProject: (id) => invoke('projects:trash', id),
   billingSummary: () => invoke('billing:summary'),
+  priceTables: () => invoke('billing:priceTables'),
+  backupSize: () => invoke('backup:size'),
+  createBackup: (includeLibrary) => invoke('backup:create', includeLibrary),
+  chooseBackup: () => invoke('backup:chooseImport'),
+  importBackup: (token) => invoke('backup:import', token),
   costsStatus: () => invoke('billing:costs'),
   refreshCosts: () => invoke('billing:refreshCosts'),
   matchBalance: (usd) => invoke('billing:matchBalance', usd),
@@ -65,7 +71,7 @@ const api: StudioApi = {
   pinSession: (id, pinned) => invoke('sessions:pin', id, pinned),
   archiveSession: (id, archived) => invoke('sessions:archive', id, archived),
   moveSession: (id, projectId) => invoke('sessions:move', id, projectId),
-  branchSession: (id, messageId) => invoke('sessions:branch', id, messageId),
+  branchSession: (id, messageId, before) => invoke('sessions:branch', id, messageId, before),
   setSessionOptions: (id, overrides) => invoke('sessions:options', id, overrides),
   trashSession: (id) => invoke('sessions:trash', id),
   searchSessions: (query) => invoke('sessions:search', query),
@@ -99,7 +105,8 @@ const api: StudioApi = {
   showImageInFolder: (id) => invoke('assets:show', id),
   saveImageCopy: (id) => invoke('assets:saveCopy', id),
 
-  queryGallery: (q) => invoke('gallery:query', q),
+  queryGallery: (q) => invoke<PackedGalleryResult>('gallery:query', q).then(unpackGalleryResult),
+  queryGalleryPacked: (q) => invoke('gallery:query', q),
   searchImages: (query) => invoke('gallery:search', query),
   imageDetail: (id) => invoke('gallery:detail', id),
   updateImages: (ids, patch) => invoke('gallery:update', ids, patch),

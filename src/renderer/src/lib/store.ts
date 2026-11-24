@@ -2,6 +2,8 @@
 // process (settings, keys, models, projects and chats). Every navigation is a
 // change here; lib/navigation.ts records them for Back / Forward.
 
+import { toast } from 'sonner'
+import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 import type { ModelsState } from '@shared/api'
 import type { Project, Session, StylePreset } from '@shared/entities'
@@ -40,6 +42,8 @@ export interface State {
   settingsSection: string | null
   /** A chat message to scroll to and highlight (cleared once there; the gallery's "Open the chat"). */
   focusMessageId: string | null
+  /** An action the command palette asked a screen for (it may not be shown yet). */
+  request: ScreenRequest | null
 
   sidebarOpen: boolean
   paletteOpen: boolean
@@ -66,6 +70,7 @@ export const useApp = create<State>((set) => ({
   projectId: null,
   settingsSection: null,
   focusMessageId: null,
+  request: null,
   sidebarOpen: true,
   paletteOpen: false,
   shortcutsOpen: false,
@@ -144,6 +149,25 @@ export async function loadAll(): Promise<void> {
     if (last) Object.assign(patch, last)
   }
   useApp.getState().set(patch)
+  // This start finished importing a backup: said once.
+  if (info.imported && !importSaid) {
+    importSaid = true
+    toast.success('Backup imported', {
+      description: importResultText(info.imported),
+      duration: 30_000
+    })
+  }
+}
+let importSaid = false
+
+/** What an import did, in a sentence or two (shown when the app starts again). */
+export function importResultText(r: { keptAs: string; phoneTurnedOff?: boolean }): string {
+  return (
+    `Your earlier data is kept as “${r.keptAs}” beside the data folder.` +
+    (r.phoneTurnedOff
+      ? ' Phone access was on in the backup and is off now: turn it on again in Settings → Phone & remote.'
+      : ' Phone access is off.')
+  )
 }
 
 /** Check what Billing should flag (after spending, and at start). */
@@ -198,4 +222,34 @@ export function openSession(id: string, messageId?: string | null): void {
 
 export function openProject(id: string): void {
   useApp.getState().set({ view: 'project', projectId: id })
+}
+
+// ─── Requests from the command palette to a screen (Phase 8) ────────────
+
+export type ScreenRequest =
+  | { kind: 'rename-chat'; id: string }
+  | { kind: 'rename-project'; id: string }
+  | { kind: 'empty-trash' }
+
+/** Ask a screen to do something; it does it when it's shown (now or once it opens). */
+export function requestScreen(r: ScreenRequest): void {
+  useApp.getState().set({ request: r })
+}
+
+/** On a screen: do `fn` when a matching request comes (or is already waiting). */
+export function useScreenRequest(match: (r: ScreenRequest) => boolean, fn: () => void): void {
+  const ref = useRef({ match, fn })
+  useEffect(() => {
+    ref.current = { match, fn }
+  })
+  useEffect(() => {
+    const check = (s: State): void => {
+      const r = s.request
+      if (!r || !ref.current.match(r)) return
+      useApp.getState().set({ request: null })
+      queueMicrotask(() => ref.current.fn())
+    }
+    check(useApp.getState())
+    return useApp.subscribe(check)
+  }, [])
 }

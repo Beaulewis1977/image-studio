@@ -123,6 +123,32 @@ describe('chat mode with the provider’s own image tool (OpenAI + OpenAI)', () 
     expect(JSON.stringify(input)).toContain('img_1')
   })
 
+  it('branches from any message: up to a reply, or only what came before your own message (Phase 8, A4)', async () => {
+    h = await chatHarness('chat-branch-before')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a lighthouse'))
+    await h.idle(s.id)
+    await h.chat.send(s.id, h.draft('Make the sky darker'))
+    const ms = await h.idle(s.id)
+    const second = ms.filter((m) => m.role === 'user')[1]
+    const fromReply = await h.chat.branchSession(s.id, reply(ms).id)
+    expect((await h.messages(fromReply.id)).map((m) => m.text)).toContain('Make the sky darker')
+    const before = await h.chat.branchSession(s.id, second.id, true)
+    const kept = await h.messages(before.id)
+    expect(kept.map((m) => m.role)).toEqual(['user', 'assistant'])
+    expect(kept.some((m) => m.text === 'Make the sky darker')).toBe(false)
+    expect(before).toMatchObject({
+      messageCount: 2,
+      branchedFrom: { sessionId: s.id, messageId: second.id }
+    })
+    // From the very first message: an empty chat (its text goes to the composer).
+    const first = ms.find((m) => m.role === 'user')!
+    const empty = await h.chat.branchSession(s.id, first.id, true)
+    expect(await h.messages(empty.id)).toEqual([])
+    // Nothing new was sent to the provider.
+    expect(responseBodies(h)).toHaveLength(2)
+  })
+
   it('with resumable replies off, nothing is kept at the provider and every turn sends the whole chat', async () => {
     h = await chatHarness('chat-store-off')
     h.settings.advanced = { resumableChats: false }

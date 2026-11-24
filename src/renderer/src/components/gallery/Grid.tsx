@@ -255,7 +255,8 @@ interface CellProps {
 
 function Badges({ card }: { card: GalleryCard }) {
   return (
-    <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex gap-1">
+    // Said in the tile's name instead (tileLabel): hidden from screen readers.
+    <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex gap-1" aria-hidden>
       {card.animated && (
         <Pill>{card.format === 'webp' ? 'WebP' : card.format === 'png' ? 'APNG' : 'GIF'}</Pill>
       )}
