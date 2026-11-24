@@ -412,4 +412,51 @@ describe('image card actions', () => {
       await closePage(page)
     }
   })
+
+  it('the image card favorites and tags; the viewer compares with the version it came from (Phase 8, A6/A7)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await withImage(page)
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const card = page.locator('[data-image-card="done"]')
+      await expect.poll(() => card.count()).toBe(1)
+      const calls = async (name: string): Promise<unknown[][]> =>
+        (
+          await page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } })
+                .stub.calls
+          )
+        )
+          .filter((c) => c.name === name)
+          .map((c) => c.args)
+      // Favorite: a toggle button on the card.
+      await card.hover()
+      const star = card.locator('[data-card-favorite]')
+      await star.click()
+      await expect.poll(() => star.getAttribute('aria-pressed')).toBe('true')
+      await expect
+        .poll(async () => (await calls('updateImages')).at(-1))
+        .toEqual([['gen-2'], { favorite: true }])
+      // Tags: from the card's menu.
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.locator('[data-card-tags]').click()
+      const dialog = page.locator('[data-tags-dialog]')
+      await dialog.locator('input').fill('poster')
+      await dialog.locator('input').press('Enter')
+      await expect
+        .poll(async () => (await calls('updateImages')).at(-1))
+        .toEqual([['gen-2'], { setTags: ['poster'] }])
+      await page.keyboard.press('Escape')
+      // Compare: the viewer opened on an edit compares it with its original.
+      await card.locator('button[aria-label="Open full size"]').first().dispatchEvent('click')
+      await page.locator('[data-viewer-compare]').click()
+      await expect.poll(() => page.locator('[data-compare-side] img').count()).toBe(2)
+    } finally {
+      await closePage(page)
+    }
+  })
 })

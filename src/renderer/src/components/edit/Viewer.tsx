@@ -3,7 +3,7 @@
 // double-click to fit, and the image's versions beside it when it has any.
 
 import { useEffect, useRef, useState } from 'react'
-import { Film, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { Columns2, Film, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Dialog as D } from 'radix-ui'
 import type { Asset } from '@shared/entities'
 import type { LineageTree as Tree } from '@shared/edits'
@@ -17,6 +17,7 @@ import { Dialog, DialogContent } from '../ui/dialog'
 import { LineageTree } from './LineageTree'
 import { ConvertPanel } from '../media/ConvertPanel'
 import { onPhone } from '@/lib/platform'
+import { CompareDialog } from '../gallery/Compare'
 
 export function Viewer({
   asset: first,
@@ -29,6 +30,7 @@ export function Viewer({
 }) {
   const [zoom, setZoom] = useState(1)
   const [converting, setConverting] = useState(false)
+  const [comparing, setComparing] = useState<string[] | null>(null)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const drag = useRef<{ x: number; y: number } | null>(null)
   // Its versions, when it has any: pick one to see it here.
@@ -52,6 +54,10 @@ export function Viewer({
       live = false
     }
   }, [first.id])
+  // Compare (Phase 8): the version shown with the one the viewer opened on,
+  // or (showing that one) with the version it came from.
+  const other =
+    shown !== first.id ? first.id : tree && tree.path.length > 1 ? tree.path.at(-2) : undefined
   const current: Asset =
     shown === first.id
       ? first
@@ -146,6 +152,23 @@ export function Viewer({
             >
               <RotateCcw />
             </Button>
+            {tree && (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Compare"
+                title={
+                  other
+                    ? 'Compare side by side'
+                    : 'Pick another version to compare it with this one'
+                }
+                disabled={!other}
+                onClick={() => other && setComparing([other, shown])}
+                data-viewer-compare
+              >
+                <Columns2 />
+              </Button>
+            )}
             {!onPhone() && (
               <Button
                 size="icon-xs"
@@ -160,6 +183,7 @@ export function Viewer({
             )}
           </div>
           {converting && <ConvertPanel ids={[current.id]} open onOpenChange={setConverting} />}
+          {comparing && <CompareDialog ids={comparing} onClose={() => setComparing(null)} />}
         </div>
       </DialogContent>
     </Dialog>
