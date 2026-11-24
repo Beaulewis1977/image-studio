@@ -154,6 +154,9 @@ export async function chatHarness(
     grants,
     policy
   } as ChatHarness
+  // The stores the app flushes when it quits (src/main/index.ts), besides the
+  // database: a restart waits for their debounced saves, as the app does.
+  let memories: { flush(): Promise<void> }[] = []
   const build = async (): Promise<void> => {
     const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
     await models.load()
@@ -194,6 +197,7 @@ export async function chatHarness(
       () => settings.spending
     )
     await spend.load()
+    memories = [models, fallback, efforts, optionMemory, inputMemory]
     const chat = new ChatService({
       dataDir,
       roots,
@@ -227,6 +231,8 @@ export async function chatHarness(
     await h.chat.close()
     if (o.kill) h.chat.killForTests()
     h.images.stop()
+    // A crash (kill) loses saves still waiting; a normal quit doesn't.
+    if (!o.kill) await Promise.all(memories.map((m) => m.flush()))
     await h.db.flush()
     await o.before?.()
     await build()

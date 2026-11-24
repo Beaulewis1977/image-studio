@@ -4,6 +4,15 @@ Instructions for AI coding agents working in this repo. The full build spec
 and the hard rules (files, keys, network, spending, git) are in
 [CLAUDE.md](CLAUDE.md); follow them too.
 
+## PR and CI workflow
+
+- Keep a PR as a **draft** while working; CI doesn't run on drafts. Run `npm run check` locally before every push (`npm run check:fast`, which is typecheck, lint and unit tests without the browser tests, for quick checks while iterating).
+- Reviews and real-data checks happen while the PR is still a draft.
+- Mark it **Ready for review** once, at the end, when everything passes locally; that's the one CI run.
+- After it's ready, batch any further fixes into a single push.
+- Docs-only PRs skip the heavy CI jobs but still report success.
+- Never push to `main`; never merge; never delete files without asking.
+
 ## PR review and CI policy
 
 Use the fewest runs needed without weakening verification.

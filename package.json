@@ -20,6 +20,7 @@
     "test:browser": "vitest run --project browser",
     "test:watch": "vitest",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run build",
+    "check:fast": "npm run typecheck && npm run lint && npm run test:unit",
     "screenshots": "npm run build && node scripts/screenshots.mjs",
     "perf:gallery": "npm run build && node scripts/perf-gallery.mjs",
     "icon": "node scripts/make-icon.mjs",

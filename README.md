@@ -19,12 +19,13 @@ npm run dev -- --fixtures   # sample data and a fake OpenAI server: nothing real
 | Command                | What it does                                                                                                   |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `npm run check`        | typecheck, lint, formatting, all tests, build                                                                  |
+| `npm run check:fast`   | typecheck, lint and unit tests (no browser tests): a quick check while working                                 |
 | `npm test`             | unit tests (Vitest) and browser tests (Playwright + Chromium)                                                  |
 | `npm run screenshots`  | builds, then captures `docs/screenshots/` in fixtures mode (fails if a real user name, path or key would show) |
 | `npm run dist`         | NSIS installer and portable exe in `release/<version>/`                                                        |
 | `npm run perf:gallery` | builds, then measures the gallery on 5,000 fake images in a temp folder (numbers only; `-- 20000` for more)    |
 
-Pull requests into `main` that are ready for review run the same checks on GitHub Actions, on Windows, plus packaging with the asar check: see [.github/workflows/ci.yml](.github/workflows/ci.yml). Drafts run nothing (run `npm run check` locally while working; marking the PR ready starts the checks), `main` isn't checked again after a merge, and a manual run checks any branch. This keeps billed runner minutes down. The checks use the fake OpenAI server only, so they need no secrets and never call a paid API.
+Pull requests into `main` that are ready for review run the same checks on GitHub Actions, plus packaging with the asar check: types, lint, formatting and most unit tests on Linux (quick), and the browser tests (in two halves side by side), the unit tests that need Windows, the build and packaging on Windows, with one "CI result" status for all of them. See [.github/workflows/ci.yml](.github/workflows/ci.yml). Drafts run nothing (run `npm run check` locally while working; marking the PR ready starts the checks), `main` isn't checked again after a merge, and a manual run checks any branch. This keeps billed runner minutes down. The checks use the fake OpenAI server only, so they need no secrets and never call a paid API.
 
 ## Phone companion
 
