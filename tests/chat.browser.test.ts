@@ -283,4 +283,40 @@ describe('chat screen', () => {
       await closePage(page)
     }
   })
+
+  it('branch from any message: your own one goes back in the box; an interrupted reply can be branched too (Phase 8, A4/A5)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Cozy reading nook').click()
+      const reply = page.locator('[data-message-id="m-a1"]')
+      const user = page.locator('[data-message-id="m-u1"]')
+      // Keyboard: the footer shows once one of its buttons has the focus.
+      const footer = user.getByRole('button', { name: 'Copy' }).locator('..')
+      await user.getByRole('button', { name: 'Copy' }).focus()
+      await expect.poll(() => footer.evaluate((e) => getComputedStyle(e).opacity)).toBe('1')
+      // The interrupted reply has Branch (it didn't before).
+      expect(await reply.getByRole('button', { name: 'Branch' }).count()).toBe(1)
+      await user.getByRole('button', { name: 'Branch' }).click()
+      await expect.poll(() => page.locator('main h1').textContent()).toMatch(/\(branch\)/)
+      const calls = await page.evaluate(
+        () =>
+          (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } }).stub
+            .calls
+      )
+      expect(calls.filter((c) => c.name === 'branchSession').at(-1)?.args).toEqual([
+        's-3',
+        'm-u1',
+        true
+      ])
+      await expect
+        .poll(() => page.getByRole('textbox', { name: 'Message' }).inputValue())
+        .toBe('A cozy reading nook by a rainy window')
+      expect(await page.locator('[data-message]').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
 })

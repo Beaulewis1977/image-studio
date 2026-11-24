@@ -297,8 +297,8 @@ export function registerIpc(d: IpcDeps): void {
   handle('sessions:move', (_e, id: unknown, projectId: unknown) =>
     d.chat.moveSession(checkId(id), optionalId(projectId, 'project'))
   )
-  handle('sessions:branch', (_e, id: unknown, messageId: unknown) =>
-    d.chat.branchSession(checkId(id), optionalId(messageId, 'message'))
+  handle('sessions:branch', (_e, id: unknown, messageId: unknown, before: unknown) =>
+    d.chat.branchSession(checkId(id), optionalId(messageId, 'message'), before === true)
   )
   handle('sessions:options', (_e, id: unknown, o: unknown) =>
     d.chat.setOverrides(checkId(id), checkOverrides(o))

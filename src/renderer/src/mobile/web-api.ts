@@ -501,7 +501,7 @@ export const phoneApi: StudioApi = {
   pinSession: (id, on) => rpc('pinSession', id, on),
   archiveSession: (id, on) => rpc('archiveSession', id, on),
   moveSession: (id, projectId) => rpc('moveSession', id, projectId),
-  branchSession: (id, messageId) => rpc('branchSession', id, messageId),
+  branchSession: (id, messageId, before) => rpc('branchSession', id, messageId, before),
   setSessionOptions: (id, patch) => rpc('setSessionOptions', id, patch),
   trashSession: onPc('The Trash'),
   searchSessions: (q) => rpc('searchSessions', q),

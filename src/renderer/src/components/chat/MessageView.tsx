@@ -18,6 +18,7 @@ import {
   Wrench
 } from 'lucide-react'
 import type { Message, ReplyImage, ReplyItem, ReplyTool, ToolIcon } from '@shared/chat'
+import type { Session } from '@shared/entities'
 import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
@@ -29,6 +30,7 @@ import { Button } from '../ui/button'
 import { Tooltip } from '../ui/tooltip'
 import { ImageCard } from './ImageCard'
 import { assetUrl } from '@/lib/attachments'
+import { startDraft } from '@/lib/composer-drafts'
 import { onlyOnPc } from '@/lib/platform'
 import { Markdown } from './Markdown'
 
@@ -358,6 +360,46 @@ function Status({ m }: { m: Message }) {
   return null
 }
 
+/**
+ * A message's footer (model, cost, Copy, Branch): shown on hover, and always
+ * when it has the keyboard's focus or the screen is touch (Phase 8).
+ */
+const FOOTER =
+  'opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100'
+
+/**
+ * A new chat from this message: everything up to it, or (`before`, your own
+ * message) everything before it, with your message back in the composer.
+ */
+function branchFrom(m: Message, before: boolean, set: (p: { sessions: Session[] }) => void): void {
+  api.branchSession(m.sessionId, m.id, before).then(
+    (s) => {
+      if (before) startDraft(s.id, m.text, m.attachments)
+      toast.success('Branched', { description: s.title })
+      void api.listSessions().then((sessions) => set({ sessions }))
+      openSession(s.id)
+    },
+    (e: unknown) => toast.error('Couldn’t branch', { description: errorMessage(e) })
+  )
+}
+
+function BranchButton({ tip, onClick }: { tip: string; onClick: () => void }) {
+  return (
+    <Tooltip content={tip}>
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 hover:text-foreground"
+        onClick={onClick}
+      >
+        <GitBranch className="size-3" /> Branch
+      </button>
+    </Tooltip>
+  )
+}
+
+/** Replies that are finished one way or another (not still being written or waiting). */
+const BRANCHABLE = new Set<Message['status']>(['done', 'stopped', 'interrupted', 'failed'])
+
 export const MessageView = memo(function MessageView({ m }: { m: Message }) {
   const catalog = useCatalog()
   const set = useApp((s) => s.set)
@@ -410,7 +452,9 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
           >
             {m.text}
           </div>
-          <div className="mt-1 flex justify-end gap-2 text-2xs text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100">
+          <div
+            className={cn('mt-1 flex justify-end gap-2 text-2xs text-subtle-foreground', FOOTER)}
+          >
             {m.send && (
               <span>
                 {m.send.mode === 'direct'
@@ -418,6 +462,21 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
                   : `${modelLabel(catalog, m.send.chatModel)} · `}
                 {modelLabel(catalog, m.send.imageModel)}
               </span>
+            )}
+            {m.text && (
+              <button
+                type="button"
+                className="hover:text-foreground"
+                onClick={() => run(api.copyText(m.text))}
+              >
+                Copy
+              </button>
+            )}
+            {m.status === 'done' && (
+              <BranchButton
+                tip="A new chat with everything before this message, and this message in the box to change"
+                onClick={() => branchFrom(m, true, set)}
+              />
             )}
           </div>
         </div>
@@ -436,7 +495,7 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
       ))}
       <Reply m={m} />
       <Status m={m} />
-      <div className="mt-1 flex items-center gap-2 text-2xs text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100">
+      <div className={cn('mt-1 flex items-center gap-2 text-2xs text-subtle-foreground', FOOTER)}>
         {m.cost && (
           <span title={costBreakdown(m.cost)} data-message-cost>
             {formatCost(m.cost)}
@@ -451,25 +510,11 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
             Copy
           </button>
         )}
-        {(m.status === 'done' || m.status === 'stopped') && (
-          <Tooltip content="A new chat with everything up to here">
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 hover:text-foreground"
-              onClick={() =>
-                api.branchSession(m.sessionId, m.id).then(
-                  (s) => {
-                    toast.success('Branched', { description: s.title })
-                    void api.listSessions().then((sessions) => set({ sessions }))
-                    openSession(s.id)
-                  },
-                  (e: unknown) => toast.error('Couldn’t branch', { description: errorMessage(e) })
-                )
-              }
-            >
-              <GitBranch className="size-3" /> Branch
-            </button>
-          </Tooltip>
+        {BRANCHABLE.has(m.status) && (
+          <BranchButton
+            tip="A new chat with everything up to here"
+            onClick={() => branchFrom(m, false, set)}
+          />
         )}
       </div>
     </div>

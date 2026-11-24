@@ -597,7 +597,7 @@ export class ChatService {
    * a duplicate). Images are shared (the same files); the provider's chain
    * isn't copied, so the copy rebuilds its context from its own messages.
    */
-  async branchSession(sid: string, messageId: string | null): Promise<Session> {
+  async branchSession(sid: string, messageId: string | null, before = false): Promise<Session> {
     const src = this.session(sid)
     const rt = await this.open(sid)
     const all = rt.log.list().filter((m) => m.status !== 'queued' && m.status !== 'waiting')
@@ -605,7 +605,7 @@ export class ChatService {
     if (messageId) {
       const i = all.findIndex((m) => m.id === messageId)
       if (i < 0) throw new Error('That message isn’t in this chat.')
-      upto = all.slice(0, i + 1)
+      upto = all.slice(0, before ? i : i + 1)
     }
     const t = this.now()
     const copy: Session = {

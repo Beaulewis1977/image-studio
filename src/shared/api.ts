@@ -293,8 +293,12 @@ export interface StudioApi {
   pinSession(id: string, pinned: boolean): Promise<Session>
   archiveSession(id: string, archived: boolean): Promise<Session>
   moveSession(id: string, projectId: string | null): Promise<Session>
-  /** Copy a session: up to `messageId` (branch), or all of it (null: duplicate). */
-  branchSession(id: string, messageId: string | null): Promise<Session>
+  /**
+   * Copy a session: up to `messageId` (branch), or all of it (null:
+   * duplicate). `before`: only what came before that message (branching
+   * from your own message, whose text goes back in the composer).
+   */
+  branchSession(id: string, messageId: string | null, before?: boolean): Promise<Session>
   /** The session's own model and option choices. */
   /** Change a chat's own choices: `patch` is merged over them (only what changed is saved). */
   setSessionOptions(id: string, patch: SendOptionsPatch): Promise<Session>

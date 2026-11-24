@@ -883,8 +883,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       s.projectId = projectId
       return s
     },
-    branchSession: async (id, messageId) => {
-      log('branchSession', id, messageId)
+    branchSession: async (id, messageId, before) => {
+      log('branchSession', id, messageId, before)
       const src = sessions.find((x) => x.id === id)!
       const s: Session = {
         ...src,
@@ -893,7 +893,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         titleEdited: true
       }
       sessions.push(s)
-      state.chats[s.id] = msgs(id).map((m) => ({ ...m, sessionId: s.id }))
+      const all = msgs(id)
+      const i = messageId ? all.findIndex((m) => m.id === messageId) : -1
+      const upto = i < 0 ? all : all.slice(0, before ? i : i + 1)
+      state.chats[s.id] = upto.map((m) => ({ ...m, sessionId: s.id }))
       return s
     },
     setSessionOptions: async (id, overrides) => {
