@@ -296,7 +296,16 @@ describe('chat screen', () => {
       // Keyboard: the footer shows once one of its buttons has the focus.
       const footer = user.getByRole('button', { name: 'Copy' }).locator('..')
       await user.getByRole('button', { name: 'Copy' }).focus()
-      await expect.poll(() => footer.evaluate((e) => getComputedStyle(e).opacity)).toBe('1')
+      await expect
+        .poll(() =>
+          footer.evaluate(
+            (e) =>
+              (
+                globalThis as unknown as { getComputedStyle(x: unknown): { opacity: string } }
+              ).getComputedStyle(e).opacity
+          )
+        )
+        .toBe('1')
       // The interrupted reply has Branch (it didn't before).
       expect(await reply.getByRole('button', { name: 'Branch' }).count()).toBe(1)
       await user.getByRole('button', { name: 'Branch' }).click()
