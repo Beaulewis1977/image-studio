@@ -15,13 +15,13 @@
 #   that code). A manual run (workflow_dispatch) checks any branch on demand.
 #
 # The jobs (split to be quicker and cheaper, ci/faster):
-# - "Linux": types, lint, formatting and the unit tests that don't need
-#   Windows (STUDIO_UNIT_SET=portable). Linux runs them in seconds.
-# - "Windows (1/2)" and "Windows (2/2)", side by side: half of the browser
-#   tests each (vitest --shard). 1/2 also runs the unit tests that need Windows
-#   (tests/windows-only.ts: junctions, Windows paths and names); 2/2 also
-#   builds and packages the app. The browser tests and the package stay on
-#   Windows, like the app.
+# - "Linux": types, lint and formatting (the same on any system, and quick).
+# - "Windows (1/2)" and "Windows (2/2)", side by side: half of the unit tests
+#   and half of the browser tests each (vitest --shard); 2/2 also builds and
+#   packages the app. Every test still runs on Windows, like the app: most
+#   unit tests use the real file system (moves, renames, links, junctions,
+#   the Trash), and Linux passing wouldn't show they work on Windows (PR #23
+#   review).
 # - "CI result": the one status to require. It passes only when every job
 #   passed (or, for a documentation-only change, was skipped because of it).
 #
@@ -101,7 +101,7 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
   linux:
-    name: Linux (types, lint, format, unit tests)
+    name: Linux (types, lint, format)
     needs: changes
     # Skipped for a draft, and when "Changes" said documentation only; run if
     # it failed.
@@ -112,7 +112,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # Nothing here starts Electron: no need for its download.
+      # Nothing here runs Electron: no need for its download.
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - name: Check out
@@ -137,11 +137,6 @@ jobs:
 
       - name: Formatting
         run: npm run format:check
-
-      - name: Unit tests (all but the Windows-only ones)
-        env:
-          STUDIO_UNIT_SET: portable
-        run: npm run test:unit
 
   windows:
     name: Windows (${{ matrix.shard }}/2)
@@ -212,11 +207,8 @@ jobs:
       - name: Install Playwright's Chromium (for the browser tests)
         run: npx playwright install chromium
 
-      - name: Unit tests that need Windows
-        if: matrix.shard == 1
-        env:
-          STUDIO_UNIT_SET: windows
-        run: npm run test:unit
+      - name: Unit tests (half ${{ matrix.shard }} of 2)
+        run: npm run test:unit -- --shard=${{ matrix.shard }}/2
 
       # CI is set, so a browser that can't start fails these instead of skipping them.
       - name: Browser tests (half ${{ matrix.shard }} of 2)

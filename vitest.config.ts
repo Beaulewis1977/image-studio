@@ -2,17 +2,8 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { BROWSER_TEMP } from './tests/browser-temp.ts'
-import { unitSet, WINDOWS_ONLY } from './tests/windows-only.ts'
 
 const BROWSER_TESTS = 'tests/**/*.browser.test.ts'
-
-// The Node tests run in two sets in CI (tests/windows-only.ts): STUDIO_UNIT_SET
-// "portable" on Linux, "windows" on Windows. Unset (local runs): all of them.
-const UNIT_SET = unitSet()
-if (UNIT_SET === 'windows' && process.platform !== 'win32')
-  throw new Error('STUDIO_UNIT_SET=windows runs the tests that need Windows: run it on Windows.')
-const UNIT_INCLUDE = UNIT_SET === 'windows' ? [...WINDOWS_ONLY] : ['tests/**/*.test.ts']
-const UNIT_EXCLUDE = UNIT_SET === 'portable' ? [BROWSER_TESTS, ...WINDOWS_ONLY] : [BROWSER_TESTS]
 
 export default defineConfig({
   resolve: {
@@ -32,8 +23,8 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'node',
-          include: UNIT_INCLUDE,
-          exclude: UNIT_EXCLUDE,
+          include: ['tests/**/*.test.ts'],
+          exclude: [BROWSER_TESTS],
           // Every studio-test-* folder a test makes in %TEMP% is removed (even
           // after a late store save), and the run fails if any is left behind.
           setupFiles: ['tests/temp-cleanup.ts'],
