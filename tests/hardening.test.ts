@@ -2,6 +2,7 @@
 // past its check, other network modules can't be imported in the main
 // process, and the log shows the home folder as ~.
 
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ESLint } from 'eslint'
 import { describe, expect, it } from 'vitest'
@@ -83,5 +84,14 @@ describe('the home folder in the log', () => {
     expect(hideHome('C:\\Users\\Someone2\\x', home)).toBe('C:\\Users\\Someone2\\x')
     expect(hideHome('D:\\Images\\x', home)).toBe('D:\\Images\\x')
     expect(hideHome('anything', 'C:\\')).toBe('anything')
+  })
+})
+
+describe('Chromium looks for no proxy', () => {
+  it('the main process turns proxy discovery (WPAD) off before the app is ready', () => {
+    const main = readFileSync(join(import.meta.dirname, '../src/main/index.ts'), 'utf8')
+    const at = main.indexOf("app.commandLine.appendSwitch('no-proxy-server')")
+    expect(at).toBeGreaterThan(0)
+    expect(at).toBeLessThan(main.indexOf('await app.whenReady()'))
   })
 })

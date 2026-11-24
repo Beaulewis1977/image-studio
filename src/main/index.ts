@@ -145,6 +145,12 @@ let policy: NetPolicy | null = null
 // The window's images come through studio-asset:// (registered before ready).
 registerAssetScheme()
 
+// Chromium's own network stack never fetches anything remote here (the window
+// loads only the app's files; API calls are the main process's fetch). Without
+// this, Windows' "Automatically detect settings" sends it looking for a proxy
+// (WPAD: DHCP and a DNS lookup of "wpad") at every start (rule 3).
+app.commandLine.appendSwitch('no-proxy-server')
+
 function resolvedTheme(): 'light' | 'dark' {
   return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
 }
