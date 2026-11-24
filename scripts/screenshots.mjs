@@ -201,6 +201,46 @@ const failures = []
     await win.waitForSelector('[data-image-card="done"] img')
     await win.waitForTimeout(900)
     await shot(win, 'chat')
+
+    // 1.0: the full-size viewer with its versions, Compare, the mask editor
+    // and the Convert panel, all from the last image card of this chat.
+    const card = win.locator('[data-image-card="done"]').last()
+    await card.locator('button[aria-label="Open full size"]').first().dispatchEvent('click')
+    await win.locator('[data-viewer-stage]').waitFor()
+    await win.waitForTimeout(900)
+    await shot(win, 'viewer')
+    if (await win.locator('[data-viewer-compare]:not([disabled])').count()) {
+      await win.locator('[data-viewer-compare]').click()
+      await win.locator('[data-compare-side] img').first().waitFor()
+      await win.waitForTimeout(900)
+      await shot(win, 'compare')
+      await win.keyboard.press('Escape')
+    }
+    await win.keyboard.press('Escape')
+    await win.waitForTimeout(300)
+    await card.getByRole('button', { name: 'More actions' }).click()
+    await win.getByRole('menuitem', { name: /Mask edit/ }).click()
+    const editor = win.locator('[data-mask-editor="mask"][data-ready="true"]')
+    await editor.waitFor()
+    await win.keyboard.press('r')
+    await win.keyboard.press('Enter')
+    await win.waitForTimeout(500)
+    await shot(win, 'mask-editor')
+    // A painted mask asks before it's thrown away.
+    await editor.getByRole('button', { name: 'Cancel' }).click()
+    await editor.getByRole('button', { name: 'Discard' }).click()
+    await editor.waitFor({ state: 'detached' })
+    await card.getByRole('button', { name: 'More actions' }).click()
+    await win
+      .getByRole('menuitem', { name: /Convert/ })
+      .first()
+      .click()
+    await win.locator('[data-convert-panel]').waitFor()
+    await win.waitForTimeout(900)
+    await shot(win, 'convert')
+    await win.keyboard.press('Escape')
+    await win.waitForTimeout(300)
+
     await win.locator('[data-composer] [data-model-picker="image+video"]').click()
     await win.waitForTimeout(400)
     await shot(win, 'model-picker', { keepMouse: true })

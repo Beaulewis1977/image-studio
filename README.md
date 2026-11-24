@@ -1,14 +1,204 @@
 # Image Studio
 
-A Windows desktop app for generating and editing images with the OpenAI API, organized into projects and chat sessions, with a searchable gallery and an optional phone companion over Tailscale. Billed to your OpenAI API account (your monthly API credit), not your ChatGPT plan.
+A Windows desktop app for making and editing images with your own OpenAI API key, organized like a chat app: projects that hold chats, every image saved to a searchable gallery, and an optional phone companion over Tailscale. It's billed to your OpenAI API account (your monthly API credit), not your ChatGPT plan.
 
-> **Work in progress.** Phases 1–7 are in place: the app shell and settings, chat sessions with image generation, edits and references, the gallery (search, filters, collections, compare, rename, export, Locate… and import), projects, style presets, billing and budgets (your monthly API credit, budgets with warnings and a hard stop, OpenAI's Costs API with an optional Admin key), the phone companion over Tailscale, and animated images: GIFs from GPT-Image 2.6, and a free ffmpeg toolkit on your PC (convert, edit, combine and extract animations and stills, captions and watermarks, animated SVG). Polish and 1.0 come next. See [CLAUDE.md](CLAUDE.md) for the build spec and phases and [CHANGELOG.md](CHANGELOG.md) for what each release added.
+![A chat with an image](docs/screenshots/chat.png)
 
-![Home](docs/screenshots/home.png)
+## Contents
 
-## Develop
+- [What it is](#what-it-is)
+- [Install](#install)
+- [First run and your API key](#first-run-and-your-api-key)
+- [Chat and Direct mode](#chat-and-direct-mode)
+- [Edits, masks and references](#edits-masks-and-references)
+- [Gallery and files](#gallery-and-files)
+- [Projects and style presets](#projects-and-style-presets)
+- [Costs, credit, budgets and the price table](#costs-credit-budgets-and-the-price-table)
+- [Backup and import](#backup-and-import)
+- [Phone companion](#phone-companion)
+- [ffmpeg, animation and SVG](#ffmpeg-animation-and-svg)
+- [Privacy and network](#privacy-and-network)
+- [Data folders and the Trash](#data-folders-and-the-trash)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Developing](#developing)
+- [License and notices](#license-and-notices)
 
-Requires Node 24 (see `.nvmrc`) on Windows 10/11.
+## What it is
+
+- **Chats that make images.** Talk to a chat model (GPT-6.2 Sol by default) that writes the prompt, makes the image with GPT-Image 2.6 Sunburst (or another image model you pick) and edits the right image when you say "make the sky darker". Or send your exact prompt with Direct mode.
+- **Everything is kept.** Each image is saved to your library folder with its prompt, model, options, cost and version history, and shows in the gallery.
+- **Spending you can see.** An estimate before each request, the real cost after it, your monthly API credit, budgets with warnings and a hard stop, and a daily cap.
+- **Free tools on your PC.** Convert and edit animations and stills with ffmpeg: GIF, WebP, APNG, MP4, WebM, captions, watermarks, crops, joins and more.
+- **Your phone too.** Chat and browse the gallery from your phone over your own Tailscale tailnet. Keys never leave the PC.
+
+OpenAI is the only provider in 1.0. Google Gemini (with Veo video) is planned for 1.1, more providers after that; see [CLAUDE.md](CLAUDE.md) for the plan and [CHANGELOG.md](CHANGELOG.md) for what each release added.
+
+## Install
+
+Windows 10 or 11. Download from [Releases](https://github.com/Beaulewis1977/image-studio/releases):
+
+- `ImageStudio-Setup-1.0.0.exe`: the installer (for your Windows user only, no admin needed), or
+- `ImageStudio-Portable-1.0.0.exe`: one file that runs without installing.
+
+**Check the download.** The release notes list each file's SHA-256. In PowerShell:
+
+```powershell
+Get-FileHash .\ImageStudio-Setup-1.0.0.exe -Algorithm SHA256
+```
+
+The result must match the release notes exactly. If it doesn't, don't run the file.
+
+**SmartScreen.** The app isn't code-signed, so Windows may show "Windows protected your PC". Click **More info**, check the publisher line says "Unknown publisher" and the file name is the one you downloaded, then click **Run anyway**.
+
+## First run and your API key
+
+The first start shows a three-step setup:
+
+1. Create an API key on [platform.openai.com](https://platform.openai.com/api-keys) (it uses your API billing, not ChatGPT).
+2. Paste it in. The app tests it and reads the models your account has.
+3. Start a chat.
+
+The key is encrypted with Windows (Electron `safeStorage`), shown masked and never logged. Change it in **Settings → OpenAI account**. An optional **Admin key** there lets the app read your real spend from OpenAI's Costs API (read-only).
+
+![First run](docs/screenshots/first-run.png)
+
+## Chat and Direct mode
+
+- **Chat mode** (the default): the chat model talks with you and decides when to make or edit an image. Replies stream, image previews show while they're made, and the prompt it actually used is one click away ("Prompt used").
+- **Direct mode**: your exact prompt goes to OpenAI's Images API, with no rewriting.
+- **Two pickers in the composer**: **Chat** (the chat model and its reasoning effort) and **Create** (the image model). Options (size, quality, count, format, background, GIF frames) come from what the model can do; defaults from the chat, then the project, then Settings.
+- **Keep working while it works.** Messages you send during a reply wait in a queue you can edit, or use **Stop and send now**. Several chats can work at once; the sidebar shows which.
+- **Nothing gets lost.** Replies are saved as they stream. If the app closes mid-reply, the reply is kept as "interrupted" with Retry; queued messages wait for you (never sent by themselves); paid background jobs are picked up after a restart and never paid twice.
+- **Branch** from any message to try something else without losing the original.
+
+![The Create picker](docs/screenshots/model-picker.png)
+
+## Edits, masks and references
+
+- Attach, paste or drag in reference images, or use any image from the chat or gallery.
+- **Edit** any image by asking, or **Mask edit**: paint the area that may change (brush, eraser, rectangle, ellipse, adjustable size, invert, undo).
+- **Variations**, transparent backgrounds, and markup (draw on the picture to show what you mean).
+- **Versions**: every edit records where it came from. The full-size viewer shows the versions as a tree; Compare puts a version beside the one it came from.
+
+|                                                  |                                                      |
+| ------------------------------------------------ | ---------------------------------------------------- |
+| ![Mask editor](docs/screenshots/mask-editor.png) | ![Viewer with versions](docs/screenshots/viewer.png) |
+
+![Compare](docs/screenshots/compare.png)
+
+## Gallery and files
+
+- A fast grid of every image (tested with 20,000), with a size slider, filters (project, chat, date, model, favorites, tags, size, edits, animated) and search across prompts, names and tags.
+- Favorites, ratings, tags and collections; **Compare** 2–4 images side by side or with a swipe divider.
+- **Bulk:** select many to tag, add to a collection, export, compare or move to the Trash.
+- **Files:** images are saved to your library folder (default `Pictures\Image Studio`) with a name pattern (default `{project}/{date}_{title}_{n}`). Renaming in the app renames the file. A name clash gets a number, never an overwrite.
+- **Export** makes copies, with optional metadata (a sidecar JSON or PNG text) and location data removed by default. **Locate…** and import bring in image files from elsewhere (as copies).
+
+|                                          |                                                             |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| ![Gallery](docs/screenshots/gallery.png) | ![An image's details](docs/screenshots/gallery-details.png) |
+
+## Projects and style presets
+
+- **Projects** group chats, with a color, icon, description, instructions (style, brand or character notes added to every request), default options and reference images. Drag chats between projects; pin, archive and reorder.
+- **Style presets** are saved prompt snippets with options ("Product photo", "Pixel art"), global or per project, picked from **Style** in the composer.
+
+|                                            |                                                      |
+| ------------------------------------------ | ---------------------------------------------------- |
+| ![A project](docs/screenshots/project.png) | ![Style presets](docs/screenshots/style-presets.png) |
+
+## Costs, credit, budgets and the price table
+
+- **Every request** shows an estimate before it's sent and its real cost after (from OpenAI's usage data), per image, message, chat, project, day and month. Chat tokens and images are counted separately.
+- **Monthly API credit:** enter your balance and renewal day in **Settings → Billing & budget**. The Billing page shows what's left, spend this period, burn rate and whether it lasts until renewal. With the optional Admin key it reads OpenAI's Costs API; **Match my balance** corrects it to what OpenAI's billing page says.
+- **Budgets:** monthly, per provider and overall, with warnings at 75% and 90% and an optional hard stop (pass it with "Send anyway" on the PC only). A per-request threshold asks before anything expensive, and a **daily cap** can't be passed at all.
+- **Price table** (Settings → Billing & budget): the bundled prices with their check date and sources. You can set your own price per row, but only a higher one counts, so estimates and limits never count less than the bundled price.
+
+![Billing](docs/screenshots/billing.png)
+
+## Backup and import
+
+**Settings → Data.**
+
+- **Back up** saves one `.zip`: chats, projects, settings, the Trash list and uploads, plus your library images if you tick them (up to about 3.9 GB). Never included: your keys, phone pairings, logs or caches.
+- **Import a backup** checks every file in it, then restarts. Your current records are moved to `ImageStudio-before-import-<date>` beside the data folder (nothing is deleted), the backup's records move in, and library images are added (an existing file is never replaced: a different one gets " (restored)"). Your key, phone pairings and ffmpeg stay as they are, and phone access starts off.
+
+## Phone companion
+
+Use Image Studio from your phone over your own [Tailscale](https://tailscale.com) tailnet: **Settings → Phone & remote** walks you through it (Tailscale on the PC and the phone, then a pairing QR code). Off by default.
+
+- **On the phone:** your chats and projects, streaming replies, the queue, the Chat and Create pickers, attached photos, edits, variations and mask editing by touch, the gallery with search and favorites, an image's details, tags, rename and Save to phone, and optional push alerts when something finishes.
+- **On the PC only:** keys, settings, budgets, the Trash, export, backup, conversions, and every OK the phone can't give (a budget's hard stop, anything billed to your card; everything while **Confirm on PC** is on, the default). The daily cap can't be passed from anywhere.
+- **How it's kept private:** the PC listens on 127.0.0.1 only and `tailscale serve` publishes it to your tailnet (never Funnel, never a router port). Each phone has its own token (only its hash is kept; revoke any time; forgotten after 30 days unused). The phone never gets a key, a file path or your data folder. Read-only mode lets phones look and download only.
+
+|                                                   |                                                   |                                                       |
+| ------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------------- |
+| ![Phone: chats](docs/screenshots/phone-chats.png) | ![Phone: a chat](docs/screenshots/phone-chat.png) | ![Phone: gallery](docs/screenshots/phone-gallery.png) |
+
+## ffmpeg, animation and SVG
+
+- **Animated GIFs** from GPT-Image 2.6 Sunburst and Flare: pick GIF as the format, then frames (2–16) and frame length. It may need OpenAI's GIF preview access on your account. Animations play with a Pause button, and start paused when Windows' animation effects are off.
+- **SVG** output from GPT-Image 2.6; every SVG is cleaned (no scripts, no links out) when it's saved and shown only as a picture. **Animate…** has the chat model write an animated SVG.
+- **Convert / Edit** (an image's menu, the gallery, the viewer): free, on your PC with ffmpeg; the result is always a new image.
+  - GIF, animated WebP, APNG, MP4 (H.264, Windows' own encoder), WebM (VP9 or AV1), and still PNG, JPEG, WebP and AVIF;
+  - resize, crop, rotate, flip, letterbox; trim, speed, reverse, boomerang, smoothing, fades; brightness, contrast, saturation, black and white, sharpen, blur;
+  - captions and watermarks; animations from 2–60 stills, slideshows, joins, grids; frames and contact sheets out of an animation;
+  - "fit under N MB", a quick Preview and presets.
+- **ffmpeg** is a one-time download you agree to in **Settings → Video & animation** (FFmpeg-Builds' pinned LGPL build from github.com, its size and SHA-256 checked before it's unpacked, never updated by itself), or point the app at your own `ffmpeg.exe`. It runs as a separate program with a fixed list of arguments (never a command line you or the AI wrote) and no network. On Windows "N" editions MP4 needs the Media Feature Pack (WebM still works).
+- No video models in 1.0: OpenAI shut down its video API in September 2026. Veo video comes with Gemini in 1.1.
+
+![Convert / Edit](docs/screenshots/convert.png)
+
+## Privacy and network
+
+The app connects only to these hosts, and every request is checked against an allow-list first:
+
+| Host                                                                                                       | When                                                                                                                         |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `api.openai.com`                                                                                           | Every OpenAI request (chat, images, models, the optional Costs API).                                                         |
+| The HTTPS address OpenAI returns for your own result                                                       | Downloading a generated result, if OpenAI serves it from storage; never with your key.                                       |
+| `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com`, `push.services.mozilla.com` | Only with phone push alerts on: an encrypted "something finished" alert (no prompt or image) to the address your phone gave. |
+| `github.com` and `release-assets.githubusercontent.com`                                                    | Only while the one-time ffmpeg download you agreed to runs.                                                                  |
+| `127.0.0.1` / your Tailscale tailnet                                                                       | Only with the phone companion on.                                                                                            |
+
+- No telemetry, no update checks, no other downloads. Redirects are never followed by themselves, and Chromium doesn't look for a proxy or download spelling dictionaries.
+- **Keys** are encrypted with Windows, never logged, never sent to the phone, and only ever sent to OpenAI. The Admin key is only used for one read-only request (`GET /v1/organization/costs`).
+- Your prompts and images go to OpenAI under its [API terms](https://openai.com/policies/) and nowhere else.
+- Tests and fixtures mode (`--fixtures`) use a local fake OpenAI server and never call the real API.
+
+## Data folders and the Trash
+
+| What                                                                  | Where                                                                                              |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| The app's records, settings, encrypted keys, uploads, logs and caches | `%APPDATA%\ImageStudio\`                                                                           |
+| Your images                                                           | the library folder, default `Pictures\Image Studio\` (change it in **Settings → Library & files**) |
+| ffmpeg, if downloaded                                                 | inside the app's data folder                                                                       |
+
+- **Deleting** a chat, project, image, collection or preset moves it to the **Trash**, where you can restore it.
+- **Emptying the Trash** or deleting for good always asks first, and shows what will go. The Trash is never emptied by itself unless you turn on "Empty the Trash automatically" in **Settings → Data**.
+- The app never deletes anything outside its own folders. Uninstalling leaves your data and library in place.
+
+## Keyboard shortcuts
+
+Press `?` in the app for the full sheet.
+
+| Keys                       | What                                                                  |
+| -------------------------- | --------------------------------------------------------------------- |
+| `Ctrl+K`                   | Command palette: jump to any chat, project or image, or run an action |
+| `Ctrl+N`                   | New chat                                                              |
+| `Ctrl+Enter`               | Send (queued while a reply works)                                     |
+| `Ctrl+,`                   | Settings                                                              |
+| `Ctrl+B`                   | Show / hide the sidebar                                               |
+| `Alt+←` / `Alt+→`          | Back / Forward (the mouse's side buttons too)                         |
+| `F2`                       | Rename what's focused (in the gallery, the file too)                  |
+| `C` / `F` / `E` / `Delete` | Gallery: compare, favorite, export, move to the Trash                 |
+| `B` `E` `R` `O` `[` `]`    | Mask editor: brush, eraser, rectangle, ellipse, smaller, bigger       |
+
+![Keyboard shortcuts](docs/screenshots/shortcuts.png)
+
+## Developing
+
+Requires Node 24 (see `.nvmrc`) on Windows 10/11. No native modules, so `npm install` needs no build tools.
 
 ```powershell
 npm install
@@ -23,39 +213,15 @@ npm run dev -- --fixtures   # sample data and a fake OpenAI server: nothing real
 | `npm test`             | unit tests (Vitest) and browser tests (Playwright + Chromium)                                                  |
 | `npm run screenshots`  | builds, then captures `docs/screenshots/` in fixtures mode (fails if a real user name, path or key would show) |
 | `npm run dist`         | NSIS installer and portable exe in `release/<version>/`                                                        |
-| `npm run perf:gallery` | builds, then measures the gallery on 5,000 fake images in a temp folder (numbers only; `-- 20000` for more)    |
+| `npm run perf:gallery` | builds, then measures the gallery on 5,000 fake images in a temp folder (`-- 20000` for more)                  |
+| `npm run perf:chat`    | builds, then measures a long fake chat in a temp folder (`-- 10000` for more)                                  |
 
-Pull requests into `main` that are ready for review run the same checks on GitHub Actions, plus packaging with the asar check: types, lint and formatting on Linux (quick), and every unit and browser test on Windows, in two halves side by side, plus the build and packaging, with one "CI result" status for all of them. See [.github/workflows/ci.yml](.github/workflows/ci.yml). Drafts run nothing (run `npm run check` locally while working; marking the PR ready starts the checks), `main` isn't checked again after a merge, and a manual run checks any branch. This keeps billed runner minutes down. The checks use the fake OpenAI server only, so they need no secrets and never call a paid API.
+Stack: Electron, TypeScript, electron-vite, React, Tailwind CSS with shadcn/ui (Radix), Vitest and Playwright, electron-builder. [CLAUDE.md](CLAUDE.md) is the build spec and its hard rules; [AGENTS.md](AGENTS.md) has the PR and CI workflow.
 
-## Phone companion
+Pull requests into `main` that are ready for review run the same checks on GitHub Actions: types, lint and formatting on Linux, and every unit and browser test on Windows in two halves side by side, plus the build and packaging with the asar check, with one "CI result" status for all of them (see [.github/workflows/ci.yml](.github/workflows/ci.yml)). Drafts run nothing, `main` isn't checked again after a merge, and a manual run checks any branch. The checks use the fake OpenAI server only, so they need no secrets and never call a paid API.
 
-Use Image Studio from your phone over your own [Tailscale](https://tailscale.com) tailnet: Settings → Phone & remote walks you through it (Tailscale on the PC and the phone, then a pairing QR code). Off by default.
+## License and notices
 
-- **On the phone:** your chats and projects, the chat with streaming replies, the queue (Send now, Queue, Stop and send now) and partial previews; the composer with the Chat and Create pickers and options; attach photos (iPhone's picker converts HEIC to JPEG); edits, variations and mask editing by touch (two fingers zoom and pan); the gallery with search and favorites; an image's details, tags, rename and Save to phone; optional push alerts.
-- **On the PC only:** keys, settings, budgets and billing, the Trash, export, import, folders, and every OK the phone can't give: a budget's hard stop ("Send anyway"), anything billed to your card, video and add-on approvals always; everything else too while **Confirm on PC** is on (the default). The phone shows "Confirm this on your PC". The daily cap can't be passed from anywhere.
-- **How it's kept private:** the PC listens on 127.0.0.1 only and `tailscale serve` publishes it to your tailnet (never Funnel, never a router port). Each phone has its own token (only its hash is kept; revoke any time; forgotten after 30 days unused), always in a header, never in an address. The phone never gets a key, a file path or your data folder; images come by id only. Read-only mode lets phones look and download only.
+Copyright © 2026 Beau Lewis. No open-source license has been chosen yet, so this repository has no `LICENSE` file.
 
-|                                                   |                                                   |                                                       |
-| ------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------------- |
-| ![Phone: chats](docs/screenshots/phone-chats.png) | ![Phone: a chat](docs/screenshots/phone-chat.png) | ![Phone: gallery](docs/screenshots/phone-gallery.png) |
-
-![Settings: Phone & remote](docs/screenshots/settings-phone.png)
-
-## Safety
-
-- The app only talks to `https://api.openai.com` (every request is checked against an allow-list); fixtures mode and tests only talk to a local fake server. With phone push alerts on, it also sends encrypted alerts to your phone's push service (Google, Apple or Mozilla), only at the address your phone gave.
-- API keys are encrypted with Windows (Electron `safeStorage`), shown masked, never logged.
-- The optional Admin key is only ever sent to one read-only request (OpenAI's Costs API, `GET /v1/organization/costs`), never to make images.
-- Spending: every request shows its estimate; monthly budgets warn at 75% and 90% and can be a hard stop ("Send anyway" on the PC only, never from the phone); the daily cap can't be confirmed past.
-- Deleting moves things to the Trash; deleting for good always asks first.
-- Your image files change only through what you click (rename, Move to Trash, Locate…). Export makes copies, never over a file, with location data removed by default.
-
-## Screenshots
-
-|                                                      |                                                                            |
-| ---------------------------------------------------- | -------------------------------------------------------------------------- |
-| ![First run](docs/screenshots/first-run.png)         | ![Settings: generation defaults](docs/screenshots/settings-generation.png) |
-| ![Model picker](docs/screenshots/model-picker.png)   | ![Trash](docs/screenshots/trash-light.png)                                 |
-| ![Gallery](docs/screenshots/gallery.png)             | ![Gallery: an image's details](docs/screenshots/gallery-details.png)       |
-| ![Billing](docs/screenshots/billing.png)             | ![A project](docs/screenshots/project.png)                                 |
-| ![Style presets](docs/screenshots/style-presets.png) | ![Settings: billing & budget](docs/screenshots/settings-billing.png)       |
+Parts are adapted from the author's [Claude Session Dashboard](https://github.com/Beaulewis1977/claude-session-dashboard) (MIT). Those parts and other third-party material are listed with their licenses in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). ffmpeg isn't bundled: it's downloaded only if you agree (LGPL v3 build, with its own license files) or you use your own.
