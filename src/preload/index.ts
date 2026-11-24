@@ -4,6 +4,7 @@
 
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { StudioApi } from '@shared/api'
+import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
   ipcRenderer.invoke(channel, ...args) as Promise<T>
@@ -99,7 +100,8 @@ const api: StudioApi = {
   showImageInFolder: (id) => invoke('assets:show', id),
   saveImageCopy: (id) => invoke('assets:saveCopy', id),
 
-  queryGallery: (q) => invoke('gallery:query', q),
+  queryGallery: (q) => invoke<PackedGalleryResult>('gallery:query', q).then(unpackGalleryResult),
+  queryGalleryPacked: (q) => invoke('gallery:query', q),
   searchImages: (query) => invoke('gallery:search', query),
   imageDetail: (id) => invoke('gallery:detail', id),
   updateImages: (ids, patch) => invoke('gallery:update', ids, patch),

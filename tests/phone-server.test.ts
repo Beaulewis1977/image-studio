@@ -10,6 +10,7 @@
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { unpackGalleryResult, type PackedGalleryResult } from '../src/shared/gallery'
 import WebSocket from 'ws'
 
 vi.mock('electron', () => ({
@@ -396,8 +397,11 @@ describe('the server', () => {
       expect(a.status, m).toBe(200)
       answers.push(a.body.toString('utf8'))
     }
-    const hits = (await rpc(token, 'queryGallery', {})).json() as { cards?: { id: string }[] }
-    const first = hits.cards?.[0]?.id
+    // The answer crosses in columns (Phase 8); the phone app unpacks it.
+    const hits = unpackGalleryResult(
+      (await rpc(token, 'queryGallery', {})).json() as PackedGalleryResult
+    )
+    const first = hits.cards[0]?.id
     expect(first).toBeTruthy()
     answers.push((await rpc(token, 'getAsset', first)).body.toString('utf8'))
     answers.push((await rpc(token, 'imageDetail', first)).body.toString('utf8'))

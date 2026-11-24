@@ -6,7 +6,7 @@ import type { GalleryFilters, GalleryQuery, GallerySort, Origin, Shape } from '@
 import { checkId } from '../chat/validate'
 import { handle } from '../ipc-guard'
 import type { TrashService } from '../services/trash'
-import { EXPORT_FIELDS } from '@shared/gallery'
+import { EXPORT_FIELDS, packGalleryResult } from '@shared/gallery'
 import type { MetadataExport } from '@shared/types'
 import { previewExport, runExport, type ExportDeps, type ExportOptions } from './export'
 import { FileOpError, type FileOps } from './files'
@@ -165,7 +165,8 @@ export function registerGalleryIpc(d: GalleryIpcDeps): void {
   handle('gallery:checkFile', (_e, id: unknown) => thumbs.check(checkId(id, 'image')))
   // The app's own cache in its data folder (the window asks you first).
   handle('thumbs:clear', () => thumbs.clear())
-  handle('gallery:query', (_e, q: unknown) => g.query(checkQuery(q)))
+  // Packed into columns to cross IPC (the preload and the phone unpack it).
+  handle('gallery:query', (_e, q: unknown) => packGalleryResult(g.query(checkQuery(q))))
   handle('gallery:search', (_e, q: unknown) => g.search(text(q, 'search', 500)))
   handle('gallery:detail', (_e, id: unknown) => g.detail(checkId(id, 'image')))
   handle('gallery:update', (_e, v: unknown, patch: unknown) => g.update(ids(v), checkPatch(patch)))

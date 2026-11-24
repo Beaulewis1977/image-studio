@@ -59,7 +59,20 @@ try {
   r.query = await win.evaluate(async () => {
     const time = async (q) => {
       const s = performance.now()
-      const res = await window.studio.queryGallery(q)
+      // As the window does it (Phase 8): packed across the bridge, unpacked
+      // on the page (lib/api.ts); older builds only have queryGallery.
+      let res
+      if (window.studio.queryGalleryPacked) {
+        const p = await window.studio.queryGalleryPacked(q)
+        const keys = Object.keys(p.columns)
+        const cards = new Array(p.count)
+        for (let i = 0; i < p.count; i++) {
+          const c = {}
+          for (const k of keys) if (p.columns[k][i] != null) c[k] = p.columns[k][i]
+          cards[i] = c
+        }
+        res = { ...p, cards }
+      } else res = await window.studio.queryGallery(q)
       return {
         roundTripMs: Math.round(performance.now() - s),
         indexMs: res.tookMs,
@@ -97,8 +110,10 @@ try {
 
   // Thumbnails: 200 made from scratch (cold), then the same 200 from the cache.
   r.thumbnails = await win.evaluate(async () => {
-    const res = await window.studio.queryGallery({})
-    const ids = res.cards.slice(-200).map((c) => c.id)
+    const res = window.studio.queryGalleryPacked
+      ? await window.studio.queryGalleryPacked({})
+      : await window.studio.queryGallery({})
+    const ids = (res.columns?.id ?? res.cards.map((c) => c.id)).slice(-200)
     const load = (id) =>
       new Promise((done) => {
         const img = new Image()

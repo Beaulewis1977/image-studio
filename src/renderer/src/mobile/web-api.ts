@@ -10,6 +10,7 @@
 
 import type { AttachResult, StudioApi } from '@shared/api'
 import type { ChatChange, PartialPreview } from '@shared/chat'
+import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 import type { PhoneEvent, PhoneMe } from '@shared/phone'
 import type { AppInfo } from '@shared/types'
 import { clearSwToken, saveSwToken } from './token'
@@ -563,7 +564,7 @@ export const phoneApi: StudioApi = {
     return saveToPhone(id, a?.name)
   },
 
-  queryGallery: (q) => rpc('queryGallery', q),
+  queryGallery: (q) => rpc<PackedGalleryResult>('queryGallery', q).then(unpackGalleryResult),
   searchImages: (q) => rpc('searchImages', q),
   imageDetail: (id) => rpc('imageDetail', id),
   updateImages: (ids, patch) => rpc('updateImages', ids, patch),

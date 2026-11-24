@@ -30,6 +30,7 @@ import type {
   FileState,
   GalleryQuery,
   GalleryResult,
+  PackedGalleryResult,
   ImageHit,
   ExportOptions,
   ExportPreview,
@@ -371,6 +372,12 @@ export interface StudioApi {
   // ─── Gallery (Phase 4) ───
   /** Search and filter the gallery (from the records; no file is opened). */
   queryGallery(q: GalleryQuery): Promise<GalleryResult>
+  /**
+   * The same answer still packed in columns (the PC window's preload only):
+   * the page unpacks it itself, so 20,000 cards don't cross the context
+   * bridge as 20,000 objects (src/renderer/src/lib/api.ts).
+   */
+  queryGalleryPacked?(q: GalleryQuery): Promise<PackedGalleryResult>
   /** The command palette's image search. */
   searchImages(query: string): Promise<ImageHit[]>
   imageDetail(id: string): Promise<ImageDetail | null>

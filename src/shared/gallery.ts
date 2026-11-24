@@ -369,3 +369,72 @@ export interface ExportResult {
   skipped: string[]
   folder: string
 }
+
+// ─── The gallery's answer as it crosses IPC (Phase 8) ─────────────────
+
+/**
+ * Every GalleryCard field, in one place: the packed answer has one array per
+ * field (a missing optional field is null there), so 20,000 cards cross IPC
+ * as a few arrays instead of 20,000 objects that each repeat every key. At
+ * 20,000 images that took the unfiltered "All" query from ~142 ms to a
+ * fraction of it (numbers in the Phase 8 PR).
+ */
+const CARD_KEYS = [
+  'id',
+  'name',
+  'width',
+  'height',
+  'format',
+  'media',
+  'durationMs',
+  'animated',
+  'favorite',
+  'rating',
+  'createdAt',
+  'costUsd',
+  'origin',
+  'model',
+  'prompt',
+  'file',
+  'pending',
+  'version'
+] as const satisfies readonly (keyof GalleryCard)[]
+
+// A field added to GalleryCard but not to CARD_KEYS fails to compile here.
+type MissingKey = Exclude<keyof GalleryCard, (typeof CARD_KEYS)[number]>
+const allKeys: [MissingKey] extends [never] ? true : MissingKey = true
+void allKeys
+
+export type PackedCards = { [K in keyof GalleryCard]-?: (GalleryCard[K] | null)[] }
+
+export interface PackedGalleryResult extends Omit<GalleryResult, 'cards'> {
+  count: number
+  columns: PackedCards
+}
+
+export function packGalleryResult(r: GalleryResult): PackedGalleryResult {
+  const { cards, ...rest } = r
+  const columns = {} as Record<string, unknown[]>
+  for (const k of CARD_KEYS) {
+    const col = new Array<unknown>(cards.length)
+    for (let i = 0; i < cards.length; i++) col[i] = cards[i][k] ?? null
+    columns[k] = col
+  }
+  return { ...rest, count: cards.length, columns: columns as PackedCards }
+}
+
+/** Back to the cards, exactly as they were (a null field is left out, as before). */
+export function unpackGalleryResult(p: PackedGalleryResult): GalleryResult {
+  const { count, columns, ...rest } = p
+  const cards = new Array<GalleryCard>(count)
+  const cols = columns as Record<string, unknown[]>
+  for (let i = 0; i < count; i++) {
+    const c: Record<string, unknown> = {}
+    for (const k of CARD_KEYS) {
+      const v = cols[k][i]
+      if (v !== null && v !== undefined) c[k] = v
+    }
+    cards[i] = c as unknown as GalleryCard
+  }
+  return { ...rest, cards }
+}
