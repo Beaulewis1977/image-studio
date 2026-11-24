@@ -72,8 +72,22 @@ const ELEMENTS = new Set([
   'set'
 ])
 
-/** Attributes (lower case) an animation may not change. */
-const UNANIMATABLE = /^(xlink:)?href$|^on|^style$/
+/**
+ * Attributes (lower case) an animation may not change: a link under any
+ * prefix (`svg:href` too), a handler or a style.
+ */
+const UNANIMATABLE = /(^|:)href$|^on|^style$/
+
+/**
+ * The only namespaces an SVG declares: SVG's and XLink's. Any other value is
+ * put back to the right one (an `xmlns:svg` aimed at XLink would turn
+ * `svg:href` into a link).
+ */
+const NAMESPACES: Record<string, string> = {
+  xmlns: 'http://www.w3.org/2000/svg',
+  'xmlns:svg': 'http://www.w3.org/2000/svg',
+  'xmlns:xlink': 'http://www.w3.org/1999/xlink'
+}
 
 const ATTR_NAME = /^[A-Za-z_][\w.-]*(:[A-Za-z_][\w.-]*)?$/
 const NAMESPACED_OK = new Set([
@@ -210,6 +224,7 @@ function safeAttr(
   if (!ATTR_NAME.test(name)) return null
   if (n.startsWith('on')) return null
   if (n.includes(':') && !NAMESPACED_OK.has(n)) return null
+  if (Object.hasOwn(NAMESPACES, n)) return NAMESPACES[n]
   // Presentation attributes (fill, filter, mask…) are read as CSS, where a
   // backslash is an escape the checks below can't see through.
   if (value.includes('\\')) return null

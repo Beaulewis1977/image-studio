@@ -10,6 +10,7 @@
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, session, type IpcMainEvent } from 'electron'
 import { log } from '../core/logger'
+import { noSpellcheck } from '../core/spellcheck'
 import type { ThumbRenderer } from './thumbs'
 
 const JOB_TIMEOUT_MS = 20_000
@@ -35,6 +36,7 @@ export class ThumbWorker {
     if (this.ready && this.win && !this.win.isDestroyed()) return this.ready
     const ses = session.fromPartition('thumb-worker', { cache: false })
     ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: d.url !== 'about:blank' }))
+    noSpellcheck(ses)
     ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
     ses.setPermissionCheckHandler(() => false)
     const win = new BrowserWindow({

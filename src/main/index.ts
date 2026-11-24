@@ -25,11 +25,13 @@ import { InputTokenMemory } from './edits/input-memory'
 import { JobJournal } from './chat/jobs'
 import { SpendLedger } from './chat/spend'
 import { CostsService } from './providers/openai/costs'
-import { log, setLogDir } from './core/logger'
+import { hideHome, log, setLogDir } from './core/logger'
+import { noSpellcheck } from './core/spellcheck'
 import { closeWrites } from './core/write-guard'
 import { quitApp } from './quit'
 import { onSecondInstance, QuitGate, tieToMainWindow } from './app-windows'
-import { isDevServerUrl } from './core/app-url'
+import { devServerUrl, isDevServerUrl } from './core/app-url'
+import { installAppMenu } from './app-menu'
 import {
   checkApiBase,
   DownloadGrants,
@@ -128,7 +130,10 @@ const CHROME = {
   light: { bg: '#f6f6f7', symbol: '#3f3f46' },
   dark: { bg: '#111113', symbol: '#d4d4d8' }
 }
-const RENDERER_INDEX = join(__dirname, '../renderer/index.html')
+const RENDERER_DIR = join(__dirname, '../renderer')
+const RENDERER_INDEX = join(RENDERER_DIR, 'index.html')
+/** The dev server (`npm run dev` only; never in the packaged app). */
+const DEV_URL = devServerUrl(app.isPackaged, process.env)
 
 let mainWindow: BrowserWindow | undefined
 const quitGate = new QuitGate()
@@ -139,6 +144,12 @@ let policy: NetPolicy | null = null
 
 // The window's images come through studio-asset:// (registered before ready).
 registerAssetScheme()
+
+// Chromium's own network stack never fetches anything remote here (the window
+// loads only the app's files; API calls are the main process's fetch). Without
+// this, Windows' "Automatically detect settings" sends it looking for a proxy
+// (WPAD: DHCP and a DNS lookup of "wpad") at every start (rule 3).
+app.commandLine.appendSwitch('no-proxy-server')
 
 function resolvedTheme(): 'light' | 'dark' {
   return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -165,14 +176,15 @@ function applyTheme(theme: ThemePref, resolved?: 'light' | 'dark'): void {
  * (its dictionaries would be downloaded).
  */
 function lockSession(): void {
-  const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devUrl = DEV_URL
   const ses = session.defaultSession
   ses.webRequest.onBeforeRequest((details, cb) => {
-    const ok = rendererRequestAllowed(details.url, devUrl)
-    if (!ok) log.warn(`Blocked a window request to ${details.url.slice(0, 80)}`)
+    const ok = rendererRequestAllowed(details.url, devUrl, RENDERER_DIR)
+    // Shortened after the home folder is hidden, so no part of it is left.
+    if (!ok) log.warn(`Blocked a window request to ${hideHome(details.url).slice(0, 80)}`)
     cb({ cancel: !ok })
   })
-  ses.setSpellCheckerEnabled(false)
+  noSpellcheck(ses)
   ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(false))
   ses.setPermissionCheckHandler(() => false)
 }
@@ -184,7 +196,7 @@ function lockNavigation(win: BrowserWindow): void {
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e, url) => {
-    if (!isDevServerUrl(url, process.env.ELECTRON_RENDERER_URL)) e.preventDefault()
+    if (!isDevServerUrl(url, DEV_URL)) e.preventDefault()
   })
 }
 
@@ -207,6 +219,7 @@ async function main(): Promise<void> {
   installFetchGuard(() => policy)
   await app.whenReady()
   lockSession()
+  installAppMenu(app.isPackaged)
   log.info(`Image Studio ${app.getVersion()} starting${FIXTURES ? ' (fixtures mode)' : ''}`)
 
   let fake: FakeOpenAI | undefined
@@ -478,7 +491,7 @@ async function main(): Promise<void> {
       }))
   ]
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devUrl = DEV_URL
   setAppPage(RENDERER_INDEX, devUrl)
   registerIpc({
     info,
@@ -779,7 +792,8 @@ async function main(): Promise<void> {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        spellcheck: false
+        spellcheck: false,
+        devTools: !app.isPackaged
       }
     })
     mainWindow = win

@@ -15,6 +15,15 @@ function parse(url: string): URL | undefined {
   }
 }
 
+/**
+ * The dev server's address (electron-vite sets it for `npm run dev`). Only
+ * outside the packaged app: an installed app always shows its own bundled
+ * files, whatever the environment says.
+ */
+export function devServerUrl(packaged: boolean, env: NodeJS.ProcessEnv): string | undefined {
+  return packaged ? undefined : env.ELECTRON_RENDERER_URL || undefined
+}
+
 /** Same scheme family (http/ws), host and port as the dev server. Never a prefix match. */
 export function isDevServerUrl(url: string, devUrl: string | undefined): boolean {
   const u = parse(url)

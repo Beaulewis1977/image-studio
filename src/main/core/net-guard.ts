@@ -24,6 +24,8 @@
 //     on github.com and of the signed address it redirects to on
 //     release-assets.githubusercontent.com; never a key (media/ffmpeg-tool.ts).
 
+import { resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { isDevServerUrl } from './app-url'
 
 export const OPENAI_ORIGIN = 'https://api.openai.com'
@@ -239,6 +241,9 @@ export function policyAllows(
 /**
  * A fetch that refuses every URL the policy doesn't allow. `getPolicy` is
  * read on each call (fixtures mode sets it once the fake servers have started).
+ * Redirects are never followed inside it (only the first URL is checked):
+ * the caller gets the redirect back (`manual`) or an error (`error`), and
+ * checks any next address itself.
  */
 export function guardFetch(inner: FetchFn, getPolicy: () => NetPolicy | string | null): FetchFn {
   return (input, init) => {
@@ -248,7 +253,7 @@ export function guardFetch(inner: FetchFn, getPolicy: () => NetPolicy | string |
       init?.method ??
       (typeof input === 'string' || input instanceof URL ? 'GET' : (input as Request).method)
     if (!policyAllows(url, getPolicy(), method)) return Promise.reject(new NetworkBlockedError(url))
-    return inner(input, init)
+    return inner(input, { ...init, redirect: init?.redirect === 'error' ? 'error' : 'manual' })
   }
 }
 
@@ -261,13 +266,37 @@ export function installFetchGuard(getPolicy: () => NetPolicy | string | null): v
   globalThis.fetch = guardFetch(globalThis.fetch.bind(globalThis), getPolicy)
 }
 
+/** A file: URL (no host) for a file inside `dir`, after resolving `..` (case-insensitive, Windows). */
+function insideFolder(url: string, dir: string): boolean {
+  let path: string
+  try {
+    const u = new URL(url)
+    if (u.host) return false
+    path = fileURLToPath(u)
+  } catch {
+    return false
+  }
+  const norm = (p: string): string => resolve(p).toLowerCase()
+  const root = norm(dir)
+  const file = norm(path)
+  return file.startsWith(root.endsWith(sep) ? root : root + sep)
+}
+
 /** The app's own protocol for images (studio-asset://<id>), served only for known assets. */
 export const ASSET_SCHEME = 'studio-asset'
 
-/** The window's own requests: only the app's files, data/blob URLs, devtools and the dev server. */
-export function rendererRequestAllowed(url: string, devUrl: string | undefined): boolean {
+/**
+ * The window's own requests: only the app's files (inside `rendererDir`, the
+ * built renderer folder: never another file on this PC), data/blob URLs,
+ * devtools and the dev server.
+ */
+export function rendererRequestAllowed(
+  url: string,
+  devUrl: string | undefined,
+  rendererDir: string
+): boolean {
   return (
-    url.startsWith('file:') ||
+    (url.startsWith('file:') && insideFolder(url, rendererDir)) ||
     url.startsWith(`${ASSET_SCHEME}:`) ||
     url.startsWith('devtools:') ||
     url.startsWith('data:') ||

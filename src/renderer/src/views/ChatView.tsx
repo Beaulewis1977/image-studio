@@ -144,6 +144,9 @@ export function ChatView() {
 
   const messages = chat ? shownMessages(chat.messages) : []
   const queue = chat ? queueOf(chat.messages) : []
+  // TanStack Virtual's hook can't be memoized by the React Compiler (it
+  // skips this component, which is what we want); the lint note is expected.
+  // eslint-disable-next-line react-hooks/incompatible-library
   const virtual = useVirtualizer({
     count: messages.length,
     getScrollElement: () => scrollRef.current,

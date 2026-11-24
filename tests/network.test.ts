@@ -1,6 +1,8 @@
 // The network allow-list (CLAUDE.md hard rule 3) and the OpenAI client,
 // against the local fake server only (rule 4: tests never call the real API).
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   checkApiBase,
@@ -11,6 +13,7 @@ import {
   outboundAllowed,
   rendererRequestAllowed
 } from '../src/main/core/net-guard'
+import { noSpellcheck, NO_DICTIONARIES_URL } from '../src/main/core/spellcheck'
 import { OpenAIClient, OpenAIError } from '../src/main/providers/openai/client'
 import { createFetcher } from '../src/main/net/http'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
@@ -50,12 +53,57 @@ describe('allow-list', () => {
     expect(called).toBe(1)
   })
   it('the window only loads the app itself', () => {
-    expect(rendererRequestAllowed('file:///C:/app/index.html', undefined)).toBe(true)
-    expect(rendererRequestAllowed('https://fonts.googleapis.com/x', undefined)).toBe(false)
+    const dir = 'C:/app/out/renderer'
+    expect(rendererRequestAllowed('file:///C:/app/out/renderer/index.html', undefined, dir)).toBe(
+      true
+    )
     expect(
-      rendererRequestAllowed('http://localhost:5173/src/main.tsx', 'http://localhost:5173')
+      rendererRequestAllowed('file:///c:/APP/out/renderer/assets/index-1.js', undefined, dir)
     ).toBe(true)
-    expect(rendererRequestAllowed('http://localhost:5174/', 'http://localhost:5173')).toBe(false)
+    expect(rendererRequestAllowed('https://fonts.googleapis.com/x', undefined, dir)).toBe(false)
+    expect(
+      rendererRequestAllowed('http://localhost:5173/src/main.tsx', 'http://localhost:5173', dir)
+    ).toBe(true)
+    expect(rendererRequestAllowed('http://localhost:5174/', 'http://localhost:5173', dir)).toBe(
+      false
+    )
+  })
+  it('the window reads no other file on this PC (Phase 8, S4)', () => {
+    const dir = 'C:/app/out/renderer'
+    for (const url of [
+      'file:///C:/Users/me/secrets.txt',
+      'file:///C:/app/out/renderer-evil/x.js',
+      'file:///C:/app/out/renderer/../main/index.js',
+      'file:///C:/app/out/renderer/%2e%2e/main/index.js',
+      'file:///C:/app/out/renderer',
+      'file://server/share/out/renderer/index.html',
+      'file:not-a-url'
+    ])
+      expect(rendererRequestAllowed(url, undefined, dir), url).toBe(false)
+  })
+  it('the built page allows no WebSocket; only the dev server adds its live reload', () => {
+    const root = join(import.meta.dirname, '..')
+    const html = readFileSync(join(root, 'src/renderer/index.html'), 'utf8')
+    expect(html).toMatch(/connect-src 'self';/)
+    expect(html).not.toMatch(/ws:/)
+    const config = readFileSync(join(root, 'electron.vite.config.ts'), 'utf8')
+    expect(config).toMatch(/apply: 'serve'/)
+  })
+  it('spellcheck is off and its dictionaries have nowhere to come from', () => {
+    const calls: string[] = []
+    noSpellcheck({
+      setSpellCheckerEnabled: (on: boolean) => void calls.push(`enabled:${on}`),
+      setSpellCheckerDictionaryDownloadURL: (u: string) => void calls.push(`url:${u}`)
+    })
+    expect(calls).toEqual(['enabled:false', `url:${NO_DICTIONARIES_URL}`])
+    expect(new URL(NO_DICTIONARIES_URL).hostname).toBe('127.0.0.1')
+    const root = join(import.meta.dirname, '..')
+    for (const f of [
+      'src/main/index.ts',
+      'src/main/gallery/thumb-worker.ts',
+      'src/main/media/svg-render.ts'
+    ])
+      expect(readFileSync(join(root, f), 'utf8'), f).toMatch(/noSpellcheck\(ses\)/)
   })
   it('only OpenAI’s pages open in the browser', () => {
     expect(externalAllowed('https://platform.openai.com/settings/organization/api-keys')).toBe(true)
