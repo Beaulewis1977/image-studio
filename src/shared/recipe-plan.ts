@@ -278,7 +278,13 @@ export function mp4Bitrate(quality: number, w: number, h: number, fps: number): 
 export function estimateBytes(p: Plan, o: RecipeOutput): number {
   const px = p.width * p.height
   const q = (o.quality ?? 80) / 100
-  const all = px * p.frames
+  // A video holds every repeat (p.durationMs is all of them; p.frames is one
+  // play); GIF, WebP and APNG loop by themselves, so their frames are stored once.
+  const frames =
+    OUTPUTS[o.format].media === 'video'
+      ? Math.max(p.frames, Math.round((p.durationMs * p.fps) / 1000))
+      : p.frames
+  const all = px * frames
   let b: number
   switch (o.format) {
     case 'gif':

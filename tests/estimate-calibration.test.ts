@@ -73,6 +73,21 @@ const MEASURED: [string, object, PlanInput, number][] = [
     video(640, 1024, 600, 30),
     465_414
   ],
+  // Repeated: the file holds every repeat (review of 9778cf1: one play was counted).
+  [
+    'GIF → MP4 576 × 1024, played twice (first real run)',
+    {
+      inputs: ['a'],
+      steps: [
+        // Crop comes before rotate: 1024 × 576, then 576 × 1024.
+        { op: 'crop', aspect: '16:9' },
+        { op: 'rotate', deg: 90 }
+      ],
+      output: { format: 'mp4', plays: 2 }
+    },
+    gif(1024, 640, 3, 600),
+    129_095
+  ],
   [
     'MP4 join, 1024 × 640, 4.2 s',
     { inputs: ['a'], steps: [], output: { format: 'mp4', plays: 1 } },
@@ -137,6 +152,18 @@ describe('size estimates, against real files', () => {
       expect(est / real, `${est} vs ${real}`).toBeLessThanOrEqual(2.2)
       expect(est / real, `${est} vs ${real}`).toBeGreaterThanOrEqual(0.45)
     })
+})
+
+describe('a repeated video’s estimate counts every repeat', () => {
+  it('MP4 and WebM: 10 plays ≈ 10 × one play; a looping GIF is stored once', () => {
+    const one = (format: string, plays: number) => {
+      const r = checkRecipe({ inputs: ['a'], steps: [], output: { format, plays } })
+      return estimateBytes(planOf(r, [gif(1024, 640, 3, 600)]), r.output) - 2048
+    }
+    for (const format of ['mp4', 'webm-vp9', 'webm-av1'])
+      expect(one(format, 10) / one(format, 1), format).toBeCloseTo(10, 1)
+    expect(one('gif', 5)).toBe(one('gif', 0))
+  })
 })
 
 describe('an animation → video is planned at the rate it’s made at', () => {
