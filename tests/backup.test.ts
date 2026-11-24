@@ -468,28 +468,30 @@ describe('importing a backup (on a copy of a data folder)', () => {
     it('an older backup never makes the daily cap forget what this PC spent since', async () => {
       const row = (id: string, usd: number): string =>
         JSON.stringify({ at: 1, day: '2026-11-24', usd, byProvider: { openai: usd }, jobId: id })
-      const job = (id: string, state: string): string =>
-        JSON.stringify({ t: 'job', j: { id, state } })
+      const job = (id: string, state: string, updatedAt = 1): string =>
+        JSON.stringify({ t: 'job', j: { id, state, updatedAt } })
       await writeFile(join(data, 'db', 'spend.ndjson'), `${row('j-1', 0.1)}\n`)
-      await writeFile(join(data, 'db', 'jobs.ndjson'), `${job('j-2', 'running')}\n`)
+      await writeFile(
+        join(data, 'db', 'jobs.ndjson'),
+        `${job('j-2', 'running')}\n${job('j-4', 'done', 9)}\n`
+      )
       const zip = await backup('old.zip', false)
       // Spent after the backup, and a paid job that finished and one still open.
       await writeFile(join(data, 'db', 'spend.ndjson'), `${row('j-1', 0.1)}\n${row('j-2', 0.4)}\n`)
       await writeFile(
         join(data, 'db', 'jobs.ndjson'),
-        `${job('j-2', 'running')}\n${job('j-2', 'done')}\n${job('j-3', 'running')}\n`
+        // j-4: this PC's row is older than the backup's (which was compacted to "done").
+        `${job('j-2', 'running')}\n${job('j-2', 'done', 2)}\n${job('j-3', 'running')}\n${job('j-4', 'running', 5)}\n`
       )
       await prepareImport({ zipPath: zip, dataDir: data })
       await applyPendingImport(data, library, () => undefined)
       const lines = async (f: string): Promise<string[]> =>
         (await readFile(join(data, 'db', f), 'utf8')).split('\n').filter(Boolean)
       expect(await lines('spend.ndjson')).toEqual([row('j-1', 0.1), row('j-2', 0.4)])
-      // The journal's last row for a job wins: this PC's newer state.
-      expect(await lines('jobs.ndjson')).toEqual([
-        job('j-2', 'running'),
-        job('j-2', 'done'),
-        job('j-3', 'running')
-      ])
+      // One row per job: the one updated last, whichever side had it.
+      expect((await lines('jobs.ndjson')).sort()).toEqual(
+        [job('j-2', 'done', 2), job('j-3', 'running'), job('j-4', 'done', 9)].sort()
+      )
     })
 
     it('a library subfolder that is a junction to somewhere else is never written through', async () => {
@@ -519,6 +521,36 @@ describe('importing a backup (on a copy of a data folder)', () => {
       const bad = join(dir, 'm-changed.zip')
       await writeFile(bad, bytes)
       await expect(prepareImport({ zipPath: bad, dataDir: data })).rejects.toThrow(
+        /incomplete or damaged/
+      )
+      expect(existsSync(join(data, IMPORT_NOTE))).toBe(false)
+    })
+
+    it('a contents list that names one file twice (and leaves one out) is refused', async () => {
+      const manifest = JSON.stringify({ app: 'Image Studio', format: 1, createdAt: 1 })
+      const entry = (name: string, v: string): { name: string; bytes: number; sha256: string } => ({
+        name,
+        bytes: Buffer.byteLength(v),
+        sha256: createHash('sha256').update(v).digest('hex')
+      })
+      const trash = '{"version":1,"items":[]}'
+      // Two files and the manifest, but the list has trash.json twice and no manifest.
+      const list = [
+        entry('trash.json', trash),
+        entry('trash.json', trash),
+        entry('uploads/a.png', 'A')
+      ]
+      const zip = join(dir, 'twice.zip')
+      await writeFile(
+        zip,
+        zipSync({
+          'manifest.json': [strToU8(manifest), { level: 0 }],
+          'trash.json': strToU8(trash),
+          'uploads/a.png': strToU8('A'),
+          'contents.json': [strToU8(JSON.stringify({ files: list })), { level: 0 }]
+        })
+      )
+      await expect(prepareImport({ zipPath: zip, dataDir: data })).rejects.toThrow(
         /incomplete or damaged/
       )
       expect(existsSync(join(data, IMPORT_NOTE))).toBe(false)
@@ -570,12 +602,15 @@ describe('importing a backup (on a copy of a data folder)', () => {
       const to = join(kit, 'fox (restored) (2).png')
       const { rename } = await import('node:fs/promises')
       await rename(join(note.staging, 'library', 'Brand kit', 'fox.png'), to)
+      // Its place was written as one line (and the next line was cut short).
       await writeFile(
-        join(data, IMPORT_NOTE),
-        JSON.stringify({ ...note, libraryMoves: { [join('Brand kit', 'fox.png')]: to } })
+        join(note.staging, 'library-moves.ndjson'),
+        `${JSON.stringify({ k: join('Brand kit', 'fox.png'), to })}\n{"k":"Brand`
       )
       await applyPendingImport(data, here, () => undefined)
       expect(await readFile(join(kit, 'fox (restored) (2).json'), 'utf8')).toContain('"fox"')
+      const assets = JSON.parse(await readFile(join(data, 'db', 'assets.json'), 'utf8'))
+      expect(assets.items[0].path).toBe(to)
       expect(existsSync(join(kit, 'fox.json'))).toBe(false)
       expect(await readFile(join(kit, 'fox (restored).json'), 'utf8')).toBe('{"mine":true}')
     })

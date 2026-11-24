@@ -197,6 +197,15 @@ export class PaidWork {
     return this.locked(`charge:${jobId}`, () => this.chargeOnce(sid, rt, asstId, jobId, cost, at))
   }
 
+  /** A completed request whose chat or message is gone: its cost is counted (once, by its id). */
+  async chargeGone(job: JobRecord): Promise<void> {
+    if (!job.settle) return
+    const { cost, at } = job.settle
+    await this.locked(`charge:${job.id}`, () =>
+      this.recordCost(job.sessionId, job.messageId, cost, job.id, at)
+    )
+  }
+
   private async chargeOnce(
     sid: string,
     rt: Runtime,

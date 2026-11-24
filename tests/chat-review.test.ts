@@ -1223,3 +1223,56 @@ describe('an image model that bills text output under the cap', () => {
     expect(imagePosts(h)).toBe(0)
   })
 })
+
+describe('fourth review of PR #24: a job whose chat or message isn’t in the records', () => {
+  it('is counted and closed at the next start, never picked up or sent again', async () => {
+    h = await chatHarness('review-orphans')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
+    const a = reply(await h.idle(s.id))
+    const real = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    const spent = h.spend.today().spent
+    const now = Date.now()
+    const base = { ...real, state: 'running' as const, createdAt: now, updatedAt: now }
+    // As after importing an older backup: this PC's journal has jobs for a
+    // chat that isn't there, and for a message a restored chat doesn't have.
+    const settled: JobRecord = {
+      ...base,
+      id: 'j-settled-gone',
+      sessionId: 's-not-restored',
+      settle: { cost: { lines: [], usd: 0.07, unknown: false }, final: true, at: now }
+    }
+    const open: JobRecord = {
+      ...base,
+      id: 'j-open-gone',
+      messageId: 'm-not-restored',
+      hold: 0.05,
+      settle: undefined
+    }
+    await h.restart()
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      [settled, open].map((j) => JSON.stringify({ t: 'job', j })).join('\n') + '\n'
+    )
+    const submitted = fakecoJobs(h)
+    const checks = h.fakeco.calls.length
+    await h.restart()
+    await h.chat.recover()
+    // The completed one's cost counts (it had been written down, not yet counted).
+    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07, 9)
+    expect(h.jobs.get('j-settled-gone')?.state).toBe('done')
+    // The open one is closed as "may have been charged": its hold counts on its day.
+    expect(h.jobs.get('j-open-gone')).toMatchObject({
+      state: 'failed',
+      maybeCharged: true,
+      hold: 0.05
+    })
+    expect(h.jobs.open()).toEqual([])
+    expect(fakecoJobs(h)).toBe(submitted)
+    expect(h.fakeco.calls.length).toBe(checks)
+    // Counted once, at every later start too.
+    await h.restart()
+    await h.chat.recover()
+    expect(h.spend.today().spent).toBeCloseTo(spent + 0.07, 9)
+  })
+})

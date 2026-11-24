@@ -1691,6 +1691,8 @@ export class ChatService {
     const rt = await this.open(sid, (m) => m.id === job.messageId)
     const a = rt.log.get(job.messageId)
     if (!a || !job.settle) {
+      // No message to show it on: its cost still counts.
+      if (job.settle) await this.paid.chargeGone(job)
       await this.d.jobs.end(job.id, 'done')
       return
     }
@@ -3011,7 +3013,13 @@ export class ChatService {
     for (const j of open) latest.set(j.messageId, j)
     const bySession = new Map<string, JobRecord[]>()
     for (const job of open) {
-      if (!this.d.db.sessions.get(job.sessionId)) continue
+      // Its chat or its message isn't here (records restored from a backup
+      // made before it, or the chat is gone): counted and closed, never
+      // picked up or sent again.
+      if (await this.orphaned(job)) {
+        await this.closeOrphan(job)
+        continue
+      }
       if (job.settle) {
         bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
         continue
@@ -3044,6 +3052,40 @@ export class ChatService {
             log.warn(`Couldn’t resume job ${job.id}: ${(err as Error).message}`)
           )
       })()
+  }
+
+  /** A job whose chat, or whose message in that chat, isn't in the records. */
+  private async orphaned(job: JobRecord): Promise<boolean> {
+    if (!this.d.db.sessions.get(job.sessionId)) return true
+    // Looked up without opening the chat (opening decides what's interrupted).
+    const rt = this.rts.get(job.sessionId)
+    if (rt) return !rt.log.get(job.messageId)
+    return !(await this.peek(job.sessionId)).some((m) => m.id === job.messageId)
+  }
+
+  /**
+   * An open job with no chat or message to put it in. Completed: its cost is
+   * counted (once, by its id). Otherwise it may have been charged: what was
+   * held for it counts on the day it was sent, and it's closed. One you had
+   * stopped with an id keeps being cancelled and read back (Billing lists it).
+   */
+  private async closeOrphan(job: JobRecord): Promise<void> {
+    log.warn(`Job ${job.id} has no chat or message here; it was counted and closed`)
+    if (job.settle) {
+      await this.paid.chargeGone(job)
+      await this.d.jobs.end(job.id, 'done')
+      return
+    }
+    const stopped = !!job.stopRequested
+    await this.paid.endPaid(
+      job,
+      stopped ? 'cancelled' : 'failed',
+      job.hold ?? 0,
+      undefined,
+      undefined,
+      stopped && job.chatMode === 'native',
+      stopped && !!job.handle
+    )
   }
 
   /**

@@ -19,7 +19,17 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, type Stats } from 'node:fs'
-import { lstat, mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { Unzip, UnzipInflate, UnzipPassThrough, Zip, ZipDeflate, ZipPassThrough } from 'fflate'
 import { assertRealInside, isInside, UnsafeWriteError } from '../core/safe-paths'
@@ -60,6 +70,8 @@ export const NEVER_BACKED_UP = [
 export const BACKUP_FORMAT = 1
 export const MANIFEST = 'manifest.json'
 export const LIBRARY_PREFIX = 'library/'
+/** Where library files went during an import (in the staging folder, one line each). */
+const MOVES = 'library-moves.ndjson'
 /** The note the next start reads (in the data folder). */
 export const IMPORT_NOTE = 'import-pending.json'
 /** fflate writes no ZIP64: stay under 4 GiB with room for the headers. */
@@ -376,9 +388,10 @@ export function allowedEntry(name: string): boolean {
 export async function unpackBackup(
   zipPath: string,
   staging: string,
-  o: { manifestOnly?: boolean } = {}
+  o: { manifestOnly?: boolean; made?: boolean } = {}
 ): Promise<BackupManifest> {
-  if (!o.manifestOnly) await mkdir(staging, { recursive: false })
+  // `made`: the caller created the (empty) folder itself.
+  if (!o.manifestOnly && !o.made) await mkdir(staging, { recursive: false })
   let manifest: BackupManifest | null = null
   let failed: Error | null = null
   let queue: Promise<unknown> = Promise.resolve()
@@ -520,6 +533,8 @@ export async function unpackBackup(
       new BackupError('This backup is incomplete or damaged, so nothing was changed.')
     if (finished !== started || !list || list.length !== got.size || !got.has(MANIFEST))
       throw incomplete()
+    // One to one: no name listed twice (which would let another go unchecked).
+    if (new Set(list.map((e) => e.name)).size !== list.length) throw incomplete()
     for (const e of list) {
       const g = got.get(e.name)
       if (!g || g.bytes !== e.bytes || g.sha256 !== e.sha256) throw incomplete()
@@ -622,9 +637,12 @@ export async function prepareImport(o: {
 }): Promise<ImportNote> {
   const stamp = new Date(o.now ?? Date.now()).toISOString().slice(0, 10)
   const staging = await freeFolder(`${o.dataDir}-import-staging`)
+  // Created here, new (it fails if anything took the name in the meantime):
+  // only a folder this call made is ever cleaned up.
+  await mkdir(staging, { recursive: false })
   let manifest: BackupManifest
   try {
-    manifest = await unpackBackup(o.zipPath, staging)
+    manifest = await unpackBackup(o.zipPath, staging, { made: true })
     await checkStaged(staging)
   } catch (err) {
     await removeOwnFolder(staging)
@@ -738,11 +756,22 @@ export async function applyPendingImport(
   }
   const done = new Set(note.done ?? [])
   const moved = new Map<string, string>(Object.entries(note.libraryMoves ?? {}))
+  // Where each library file went: one line added per file (never the whole
+  // list written again, which for a big library would be gigabytes).
+  const movesPath = join(note.staging, MOVES)
+  const movesText = await readFile(movesPath, 'utf8').catch(() => '')
+  for (const line of movesText.split('\n')) {
+    try {
+      const m = JSON.parse(line) as { k?: unknown; to?: unknown }
+      if (typeof m.k === 'string' && typeof m.to === 'string') moved.set(m.k, m.to)
+    } catch {
+      // empty, or a line cut short
+    }
+  }
+  // A last line cut short is ended, so the next one added stays its own line.
+  if (movesText && !movesText.endsWith('\n')) await appendFile(movesPath, '\n')
   const save = (): Promise<void> =>
-    writeWhole(
-      notePath,
-      JSON.stringify({ ...note, done: [...done], libraryMoves: Object.fromEntries(moved) }, null, 2)
-    )
+    writeWhole(notePath, JSON.stringify({ ...note, done: [...done] }, null, 2))
   const step = async (name: 'aside' | 'in' | 'library'): Promise<void> => {
     done.add(name)
     await save()
@@ -768,7 +797,12 @@ export async function applyPendingImport(
     }
     // What this PC spent, and its paid jobs still open, stay counted: an
     // older backup's records never make the daily cap or a budget forget them.
-    for (const f of KEPT_ROWS) await keepRows(join(note.keepAs, 'db', f), join(dataDir, 'db', f))
+    await keepRows(
+      join(note.keepAs, 'db', 'spend.ndjson'),
+      join(dataDir, 'db', 'spend.ndjson'),
+      false
+    )
+    await keepRows(join(note.keepAs, 'db', 'jobs.ndjson'), join(dataDir, 'db', 'jobs.ndjson'), true)
     await step('in')
   }
   // 3. Library images: into the current library folder, never over a file.
@@ -792,7 +826,7 @@ export async function applyPendingImport(
     const went = async (key: string, dest: string): Promise<void> => {
       moved.set(key, dest)
       if (!isJson(key)) imageWent.set(stemKey(key), noExt(dest))
-      await save()
+      await appendFile(movesPath, JSON.stringify({ k: key, to: dest }) + '\n')
     }
     for (const [k, dest] of moved) if (!isJson(k)) imageWent.set(stemKey(k), noExt(dest))
     // Inside the library for real: a subfolder that's a link (a junction) to
@@ -886,10 +920,9 @@ export async function applyPendingImport(
 /**
  * The spending record and the paid-jobs journal: this PC's rows are added to
  * the backup's (a row both have is there once). Spend is counted once per
- * request, and a job's last row wins, so this PC's newer state stays.
+ * request; the journal keeps each job's most recently updated row.
  */
-const KEPT_ROWS = ['spend.ndjson', 'jobs.ndjson'] as const
-async function keepRows(current: string, restored: string): Promise<void> {
+async function keepRows(current: string, restored: string, jobs: boolean): Promise<void> {
   const lines = async (p: string): Promise<string[]> => {
     try {
       return (await readFile(p, 'utf8')).split('\n').filter((l) => l.trim())
@@ -904,8 +937,32 @@ async function keepRows(current: string, restored: string): Promise<void> {
   const have = new Set(theirs)
   const add = mine.filter((l) => !have.has(l))
   if (!add.length) return
+  let out = [...theirs, ...add]
+  if (jobs) {
+    // One row per job: the one updated last, whichever side has it (the
+    // journal reads a job's last row, so order alone could bring back an
+    // older state). A tie goes to this PC's.
+    const newest = new Map<string, { line: string; at: number }>()
+    const other: string[] = []
+    for (const line of out) {
+      let j: { id?: unknown; updatedAt?: unknown } | undefined
+      try {
+        j = (JSON.parse(line) as { j?: { id?: unknown; updatedAt?: unknown } }).j
+      } catch {
+        continue // a torn line
+      }
+      if (typeof j?.id !== 'string') {
+        other.push(line)
+        continue
+      }
+      const at = typeof j.updatedAt === 'number' ? j.updatedAt : 0
+      const had = newest.get(j.id)
+      if (!had || at >= had.at) newest.set(j.id, { line, at })
+    }
+    out = [...other, ...[...newest.values()].map((v) => v.line)]
+  }
   await mkdir(dirname(restored), { recursive: true })
-  await writeWhole(restored, [...theirs, ...add].join('\n') + '\n')
+  await writeWhole(restored, out.join('\n') + '\n')
 }
 
 /** Every string value in a JSON file that is a path, passed through `remap`. */
