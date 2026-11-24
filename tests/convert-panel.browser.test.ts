@@ -59,7 +59,7 @@ describe('Convert / Edit', () => {
       expect(await panel.locator('[data-convert-group="timing"]').count()).toBe(0)
       await expect
         .poll(() => panel.locator('[data-convert-estimate]').textContent())
-        .toMatch(/≈ .* · 1024 × 1024$/)
+        .toMatch(/^about .* · 1024 × 1024$/)
       const shape = await group(panel, 'shape')
       await shape.getByRole('combobox', { name: 'Crop' }).click()
       await page.getByRole('option', { name: '16:9' }).click()

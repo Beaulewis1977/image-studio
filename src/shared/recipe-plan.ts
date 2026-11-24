@@ -125,7 +125,9 @@ export function planOf(r: Recipe, ins: PlanInput[]): Plan {
     w = first.width
     h = first.height
     dur = moving ? (first.durationMs ?? 1000) : 0
-    fps = moving ? (first.fps ?? (video ? 30 : 10)) : 0
+    // A video is always made at a fixed rate, 30 fps unless a step sets one
+    // (buildArgs adds fps=30): a 3-frame GIF becomes 18 frames, not 3.
+    fps = moving ? (video ? 30 : (first.fps ?? 10)) : 0
   } else if (kind === 'frames') {
     if (ins.some((i) => i.moving)) throw new RecipeError('Frames must be still images.')
     const frameMs = r.frameMs ?? 200
@@ -265,8 +267,12 @@ export function mp4Bitrate(quality: number, w: number, h: number, fps: number): 
 }
 
 /**
- * About how many bytes it makes (a rough guide, shown as "about"; a preview
- * gives a better one). Real sizes depend on the picture.
+ * About how many bytes it makes (shown as "about"; a Preview's real size
+ * replaces it in the panel). Calibrated on the app's own results with the
+ * pinned ffmpeg (real-data checks of PR #20, 2026-11-23), mostly AI
+ * illustrations: MP4 (h264_mf) 0.02-0.12 bits a pixel a frame, VP9 about 0.04,
+ * PNG 0.13-0.27 bytes a pixel (a photo grid 1.24), GIF 0.04-0.11 bytes a pixel
+ * a frame, JPEG 0.03, AVIF 0.01. The old figures were up to 20x high.
  */
 export function estimateBytes(p: Plan, o: RecipeOutput): number {
   const px = p.width * p.height
@@ -275,40 +281,42 @@ export function estimateBytes(p: Plan, o: RecipeOutput): number {
   let b: number
   switch (o.format) {
     case 'gif':
-      b = all * 0.45 * Math.sqrt((o.colors ?? 256) / 256)
+      b = all * 0.08 * Math.sqrt((o.colors ?? 256) / 256)
       break
     case 'webp':
-      b = all * (o.lossless ? 0.9 : 0.03 + 0.25 * q)
+      b = all * (o.lossless ? 0.3 : 0.01 + 0.08 * q)
       break
     case 'apng':
-      b = all * 1.2
+      b = all * 0.15
       break
     case 'mp4':
+      // Windows' encoder stays well under its target on simple pictures.
       b =
         o.quality === undefined
-          ? (8e6 / 8) * (p.durationMs / 1000)
-          : (mp4Bitrate(o.quality, p.width, p.height, p.fps) / 8) * (p.durationMs / 1000)
+          ? (all * 0.06) / 8
+          : (mp4Bitrate(o.quality, p.width, p.height, p.fps) / 8) * (p.durationMs / 1000) * 0.5
       break
     case 'webm-vp9':
-      b = all * (0.01 + 0.06 * ((o.quality ?? VIDEO_QUALITY) / 100))
+      b = all * (0.003 + 0.008 * ((o.quality ?? VIDEO_QUALITY) / 100))
       break
     case 'webm-av1':
-      b = all * (0.008 + 0.045 * ((o.quality ?? VIDEO_QUALITY) / 100))
+      b = all * 0.6 * (0.003 + 0.008 * ((o.quality ?? VIDEO_QUALITY) / 100))
       break
     case 'png':
-      b = px * 1.5
+      b = px * 0.15
       break
     case 'jpeg':
-      b = px * (0.05 + 0.35 * q)
+      b = px * (0.01 + 0.06 * q)
       break
     case 'webp-still':
-      b = px * (o.lossless ? 0.9 : 0.03 + 0.25 * q)
+      b = px * (o.lossless ? 0.3 : 0.01 + 0.06 * q)
       break
     case 'avif':
-      b = px * (0.02 + 0.15 * q)
+      b = px * (0.003 + 0.015 * q)
       break
   }
-  return Math.max(1000, Math.round(b * p.files))
+  // A file's own headers (a video's container, a PNG's chunks).
+  return Math.max(1000, Math.round(b * p.files + 2048 * p.files))
 }
 
 /**
@@ -349,11 +357,11 @@ export function nextTry(r: Recipe, plan: Plan, gotBytes: number): Recipe | null 
   return shrink()
 }
 
-/** Output size and length, in words ("≈ 2.4 MB · 3.2 s · 480 × 480 · 24 fps"). */
+/** Output size and length, in words ("about 2.4 MB · 3.2 s · 480 × 480 · 24 fps"). */
 export function describePlan(p: Plan, bytes: number): string {
   const mb = bytes / (1024 * 1024)
   const size = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
-  const parts = [`≈ ${size}${p.files > 1 ? ` (${p.files} files)` : ''}`]
+  const parts = [`about ${size}${p.files > 1 ? ` (${p.files} files)` : ''}`]
   if (p.moving) parts.push(`${(p.durationMs / 1000).toFixed(p.durationMs < 10_000 ? 2 : 1)} s`)
   parts.push(`${p.width} × ${p.height}`)
   if (p.moving) parts.push(`${Math.round(p.fps * 10) / 10} fps`)

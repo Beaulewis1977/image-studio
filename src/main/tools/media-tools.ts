@@ -37,9 +37,15 @@ export const ANIMATE_SVG = 'animate_svg'
 
 const FREE: Cost = { lines: [], usd: 0, unknown: false }
 
+/**
+ * A field the model may leave out (null). A list of values gets null too:
+ * without it, strict mode can't send null and the model must pick a value
+ * (it picked the first: rotate 90°, crop 1:1, flip; real-data re-check of PR #20).
+ */
 const nullable = (t: Record<string, unknown>): Record<string, unknown> => ({
   ...t,
-  type: [t.type as string, 'null']
+  type: [t.type as string, 'null'],
+  ...(Array.isArray(t.enum) ? { enum: [...(t.enum as unknown[]), null] } : {})
 })
 const strict = (props: Record<string, Record<string, unknown>>): Record<string, unknown> => ({
   type: 'object',

@@ -362,7 +362,7 @@ describe('planOf', () => {
     const r = checkRecipe({ ...gif, output: { format: 'gif', plays: 0, maxMb: 1 } })
     const p = planOf(r, [anim])
     expect(estimateBytes(p, r.output)).toBeGreaterThan(1_000_000)
-    expect(describePlan(p, 2.5 * 1024 * 1024)).toBe('≈ 2.5 MB · 2.00 s · 1024 × 768 · 10 fps')
+    expect(describePlan(p, 2.5 * 1024 * 1024)).toBe('about 2.5 MB · 2.00 s · 1024 × 768 · 10 fps')
     // GIF: 256 → 128 → 64 colours, then smaller.
     const t1 = nextTry(r, p, 4e6)!
     expect(t1.output.colors).toBe(128)

@@ -333,6 +333,46 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     ev('response.output_item.done', { output_index: outIndex, item })
     output.push(item)
   }
+  // convert_media (Phase 7b), when the message says "convert": the arguments a
+  // strict-mode model can send. Every setting the message doesn't name is null
+  // where the schema allows null, and otherwise the first value it lists
+  // (strict mode makes the model pick one: real-data re-check of PR #20).
+  if (fnNames.includes('convert_media') && !afterTool && /\bconvert\b/i.test(prompt)) {
+    const tool = ((body.tools as Json[] | undefined) ?? []).find((t) => t.name === 'convert_media')
+    const props = ((tool?.parameters as Json | undefined)?.properties ?? {}) as Record<string, Json>
+    const rotate = /\brotate\D{0,3}(90|180|270)/i.exec(prompt)?.[1]
+    const named: Json = {
+      image_ids: [target],
+      what: 'convert',
+      format: /\bmp4\b/i.test(prompt) ? 'mp4' : /\bwebm\b/i.test(prompt) ? 'webm-vp9' : 'gif',
+      ...(rotate ? { rotate: Number(rotate) } : {})
+    }
+    const args: Json = {}
+    for (const [k, s] of Object.entries(props)) {
+      if (k in named) {
+        args[k] = named[k]
+        continue
+      }
+      const types = Array.isArray(s.type) ? s.type : [s.type]
+      const list = Array.isArray(s.enum) ? (s.enum as unknown[]) : null
+      const nullOk = types.includes('null') && (!list || list.includes(null))
+      args[k] = nullOk ? null : list ? list[0] : types.includes('string') ? '' : 0
+    }
+    const item = {
+      type: 'function_call',
+      id: `fc_conv${seq}`,
+      call_id: `call_conv${seq}${Math.random().toString(36).slice(2, 6)}`,
+      name: 'convert_media',
+      arguments: JSON.stringify(args),
+      status: 'completed'
+    }
+    ev('response.output_item.added', {
+      output_index: outIndex,
+      item: { ...item, arguments: '', status: 'in_progress' }
+    })
+    ev('response.output_item.done', { output_index: outIndex, item })
+    output.push(item)
+  }
   const inputChars = JSON.stringify(body.input ?? '').length
   const final: Json = {
     ...base,
