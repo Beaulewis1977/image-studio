@@ -45,23 +45,47 @@ async function memory(app) {
   }
 }
 
-/** Send `text` in the open chat; ms until the new reply is done. */
+/**
+ * Send `text` in the open chat; ms until the new reply settles, and how it
+ * ended. A very long chat's context is over the fixtures' per-request limit,
+ * so the message waits for your OK (the spending check): given here, and
+ * the time it waited for it isn't counted.
+ */
 async function sendAndWait(win, text) {
   const before = await win.locator('[data-message="assistant"]').count()
   const box = win.getByRole('textbox', { name: 'Message' })
   await box.fill(text)
-  const s = Date.now()
+  const settled = ['done', 'failed', 'interrupted', 'stopped']
+  const next = () =>
+    win
+      .waitForFunction(
+        ({ n, settled }) => {
+          const ask = [...document.querySelectorAll('[data-queue] button')].some(
+            (b) => b.textContent?.trim() === 'Send'
+          )
+          if (ask) return 'ask'
+          const all = [...document.querySelectorAll('[data-message="assistant"]')]
+          const st = all.at(-1)?.getAttribute('data-status')
+          return all.length > n && settled.includes(st) ? st : false
+        },
+        { n: before, settled },
+        { timeout: 120_000 }
+      )
+      .then((h) => h.jsonValue())
+      .catch(() => 'timed out')
+  let s = Date.now()
   await box.press('Control+Enter')
-  await win.waitForFunction(
-    (n) => {
-      const all = [...document.querySelectorAll('[data-message="assistant"]')]
-      const last = all.at(-1)
-      return all.length > n && last?.getAttribute('data-status') === 'done'
-    },
-    before,
-    { timeout: 120_000 }
-  )
-  return Date.now() - s
+  let status = await next()
+  if (status === 'ask') {
+    r.askedFirst = true
+    await win
+      .locator('[data-queue] button', { hasText: /^Send$/ })
+      .first()
+      .click()
+    s = Date.now()
+    status = await next()
+  }
+  return { ms: Date.now() - s, status }
 }
 
 const t0 = Date.now()
