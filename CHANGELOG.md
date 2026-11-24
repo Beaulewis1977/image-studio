@@ -3,7 +3,7 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
-## 0.7.1 (not released yet)
+## 0.7.1
 
 ### Added: the ffmpeg toolkit and animated SVG (Phase 7b)
 
@@ -73,6 +73,12 @@ CLAUDE.md (each phase is one pull request).
   at 1.25× one image of its size (a 3-frame GIF at low 1024×640 used 1.18×;
   the old estimate and the daily cap's bound were 18 % low), and the daily
   cap's bound at 1.5×.
+- **The chat's conversions do only what you asked.** A conversion asked for
+  in the chat no longer comes out cropped, rotated or flipped on its own
+  (settings left out are really left out).
+- **Size estimates are closer to the real files** (within about 2× for the
+  formats measured, and a video's repeats are counted); they say "about",
+  and a Preview gives the real size.
 
 ### Fixed: stopping and quitting
 
