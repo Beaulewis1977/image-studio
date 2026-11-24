@@ -21,6 +21,7 @@ import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
 import type { KeyBox } from '../services/secrets'
 import { encodePng, sampleImage } from './png'
 import { perfLibrary } from './perf'
+import { longChat } from './long-chat'
 
 /** The key fixtures mode starts with (the fake server answers "ok" to it). */
 export const FIXTURES_KEY = 'sk-fake-ok-fixtures4b7Q2mZx9Lp'
@@ -323,7 +324,7 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
 /** Write the sample data where none exists yet. */
 export async function prepareFixtures(
   layout: FixturesLayout,
-  opts: { empty?: boolean; now?: number; images?: number } = {}
+  opts: { empty?: boolean; now?: number; images?: number; chatMessages?: number } = {}
 ): Promise<void> {
   await mkdir(layout.dataDir, { recursive: true })
   await mkdir(layout.libraryDir, { recursive: true })
@@ -337,6 +338,12 @@ export async function prepareFixtures(
     const big = await perfLibrary(layout.dataDir, layout.libraryDir, data.projects, opts.images, now)
     data.assets.push(...big.assets)
     data.sessions.push(...big.sessions)
+  }
+  // `--fixture-chat-messages=N`: one very long chat, made with the rest.
+  if (opts.chatMessages && !existsSync(join(db, 'sessions.json'))) {
+    const long = longChat(opts.chatMessages, now, ['a-1', 'a-2', 'a-4', 'a-5'])
+    data.sessions.push(long.session)
+    data.messages[long.session.id] = long.messages
   }
   const file = (items: unknown[]): string => JSON.stringify({ schemaVersion: 1, items }, null, 2)
   await writeNew(join(db, 'projects.json'), file(data.projects))

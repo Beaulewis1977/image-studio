@@ -77,6 +77,7 @@ import {
   prepareFixtures
 } from './fixtures'
 import { fixtureImageCount } from './fixtures/perf'
+import { fixtureChatCount } from './fixtures/long-chat'
 import { createFixturesDisplay, fixturesDisplayRules } from './fixtures/display'
 import { JsonStore } from './core/json-store'
 import { emptyPhoneFile, parsePhoneFile, type PhoneFile } from './phone/devices'
@@ -108,10 +109,12 @@ const appRoot = app.getAppPath()
 // next to the real data folder, never inside it.
 // `--fixture-images=N`: a big fake library for measuring, in its own folder (.fixtures-perf).
 const FIXTURE_IMAGES = FIXTURES ? fixtureImageCount(process.argv, process.env) : 0
+// `--fixture-chat-messages=N`: one very long chat, for measuring.
+const FIXTURE_CHAT = FIXTURES ? fixtureChatCount(process.argv, process.env) : 0
 const layout = FIXTURES
   ? fixturesLayout(
       appRoot,
-      FIXTURE_IMAGES && !process.env.STUDIO_FIXTURES_DIR && !isPackagedRoot(appRoot)
+      (FIXTURE_IMAGES || FIXTURE_CHAT) && !process.env.STUDIO_FIXTURES_DIR && !isPackagedRoot(appRoot)
         ? { ...process.env, STUDIO_FIXTURES_DIR: join(appRoot, '.fixtures-perf') }
         : process.env,
       join(app.getPath('appData'), 'ImageStudio-Fixtures')
@@ -227,7 +230,8 @@ async function main(): Promise<void> {
   if (layout) {
     await prepareFixtures(layout, {
       empty: process.env.STUDIO_FIXTURES_EMPTY === '1',
-      images: FIXTURE_IMAGES
+      images: FIXTURE_IMAGES,
+      chatMessages: FIXTURE_CHAT
     })
     fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()) })
     apiBase = checkApiBase(fake.base, true)

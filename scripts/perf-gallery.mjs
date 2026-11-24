@@ -14,7 +14,7 @@
 // long-task observer and frame timing.
 
 /* global window, document, requestAnimationFrame, Image */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -191,6 +191,16 @@ try {
   // Memory again after 5 s idle (Chromium may let go of decoded images).
   await win.waitForTimeout(5000)
   r.windowRendererAfterIdleMb = await tabMb()
+  // The main process too (Phase 8): what it keeps for the library.
+  {
+    const m = await app.evaluate(() => process.memoryUsage())
+    r.mainProcessMb = {
+      rss: mb(m.rss / 1024),
+      heapUsed: mb(m.heapUsed / 1024),
+      external: mb(m.external / 1024),
+      arrayBuffers: mb(m.arrayBuffers / 1024)
+    }
+  }
   // Experiment: the decoded-image cache let go of (webFrame.clearCache), then 3 s.
   if (process.env.PERF_PRESSURE) {
     const cdp = await win.context().newCDPSession(win)
@@ -242,6 +252,37 @@ try {
     r.warmStartToGalleryThumbnailsMs = Date.now() - s0
   } finally {
     await again.close().catch(() => {})
+  }
+  // The thumbnail cache after two full scrolls (every tile seen once).
+  {
+    let bytes = 0
+    let files = 0
+    const walk = (d) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name)
+        if (e.isDirectory()) walk(p)
+        else {
+          bytes += statSync(p).size
+          files++
+        }
+      }
+    }
+    const found = []
+    const find = (d, depth) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue
+        const p = join(d, e.name)
+        if (e.name === 'thumbs') found.push(p)
+        else if (depth < 3) find(p, depth + 1)
+      }
+    }
+    find(dir, 0)
+    for (const f of found) walk(f)
+    r.thumbnailCache = {
+      files,
+      totalMb: Math.round(bytes / 104857.6) / 10,
+      averageKb: files ? Math.round(bytes / files / 102.4) / 10 : 0
+    }
   }
 } finally {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })

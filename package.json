@@ -23,6 +23,7 @@
     "check:fast": "npm run typecheck && npm run lint && npm run test:unit",
     "screenshots": "npm run build && node scripts/screenshots.mjs",
     "perf:gallery": "npm run build && node scripts/perf-gallery.mjs",
+    "perf:chat": "npm run build && node scripts/perf-chat.mjs",
     "icon": "node scripts/make-icon.mjs",
     "dist": "npm run build && electron-builder --win nsis portable",
     "dist:dir": "npm run build && electron-builder --dir"
