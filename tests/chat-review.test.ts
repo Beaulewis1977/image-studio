@@ -1359,3 +1359,28 @@ describe('fourth review of PR #24: a job whose chat or message isn’t in the re
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })
+
+describe('seventh review of PR #24: nothing paid starts while a backup is made or imported', () => {
+  it('a frozen journal refuses a new request before anything is sent, and a submitting job counts as under way', async () => {
+    h = await chatHarness('review-frozen')
+    const s = h.chat.createSession()
+    h.jobs.frozen = 'A backup is being imported; the app is about to restart.'
+    const posts = responsePosts(h)
+    await h.chat.send(s.id, h.draft('Say hello'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(responsePosts(h)).toBe(posts)
+    expect(h.jobs.active()).toEqual([])
+    h.jobs.frozen = null
+    const j = await h.jobs.begin({
+      sessionId: s.id,
+      messageId: a.id,
+      op: 'chat',
+      provider: 'openai',
+      model: 'gpt-6.2-sol'
+    })
+    expect(j.state).toBe('submitting')
+    expect(h.jobs.open()).toEqual([])
+    expect(h.jobs.active().map((x) => x.id)).toEqual([j.id])
+  })
+})

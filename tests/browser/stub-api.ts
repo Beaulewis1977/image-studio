@@ -393,6 +393,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       's-3': [
         {
           id: 'm-u1',
+          // An "Animate SVG" message (branching from it keeps that).
+          animate: { sourceId: null },
           sessionId: 's-3',
           role: 'user',
           createdAt: NOW - H,

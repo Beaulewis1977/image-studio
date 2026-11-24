@@ -730,10 +730,14 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     libraryDir,
     window: () => mainWindow,
     fixtures: FIXTURES,
-    busy: () =>
-      jobs.open().length
-        ? 'A paid request is still under way. Wait for it to finish (or stop it), then import.'
-        : null,
+    freeze: (why) => {
+      if (jobs.active().length) return false
+      jobs.frozen = why
+      return true
+    },
+    unfreeze: () => {
+      jobs.frozen = null
+    },
     relaunch: () => {
       app.relaunch()
       app.quit()

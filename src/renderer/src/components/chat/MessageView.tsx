@@ -31,6 +31,7 @@ import { Tooltip } from '../ui/tooltip'
 import { ImageCard } from './ImageCard'
 import { assetUrl } from '@/lib/attachments'
 import { startDraft } from '@/lib/composer-drafts'
+import { animateInComposer } from '@/lib/animate'
 import { onlyOnPc } from '@/lib/platform'
 import { Markdown } from './Markdown'
 
@@ -374,7 +375,11 @@ const FOOTER =
 function branchFrom(m: Message, before: boolean, set: (p: { sessions: Session[] }) => void): void {
   api.branchSession(m.sessionId, m.id, before).then(
     (s) => {
-      if (before) startDraft(s.id, m.text, m.attachments)
+      if (before) {
+        startDraft(s.id, m.text, m.attachments)
+        // An "Animate SVG" message is one again in the new chat.
+        if (m.animate) animateInComposer(s.id, { sourceId: m.animate.sourceId })
+      }
       toast.success('Branched', { description: s.title })
       void api.listSessions().then((sessions) => set({ sessions }))
       openSession(s.id)

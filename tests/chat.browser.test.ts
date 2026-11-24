@@ -328,6 +328,8 @@ describe('chat screen', () => {
         .poll(() => page.getByRole('textbox', { name: 'Message' }).inputValue())
         .toBe('A cozy reading nook by a rainy window')
       expect(await page.locator('[data-message]').count()).toBe(0)
+      // It was an "Animate SVG" message: the new draft is one too.
+      await expect.poll(() => page.locator('[data-animate-chip]').count()).toBe(1)
     } finally {
       await closePage(page)
     }

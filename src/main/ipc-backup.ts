@@ -15,8 +15,12 @@ export interface BackupDeps {
   libraryDir: () => string
   window: () => BrowserWindow | undefined
   fixtures: boolean
-  /** Why an import can't start now (paid work under way), or null. */
-  busy: () => string | null
+  /**
+   * Stop new paid requests from starting (they're told `why`). False, and
+   * nothing is stopped, when one is under way already.
+   */
+  freeze: (why: string) => boolean
+  unfreeze: () => void
   /** Restart the app (after an import is ready). */
   relaunch: () => void
 }
@@ -37,13 +41,25 @@ export function registerBackupIpc(d: BackupDeps): void {
     }
     const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
     if (r.canceled || !r.filePath) return null
-    const { file, manifest } = await createBackup({
-      dataDir: d.dataDir,
-      libraryDir: d.libraryDir(),
-      includeLibrary: includeLibrary === true,
-      target: r.filePath,
-      appVersion: app.getVersion()
-    })
+    // Nothing paid runs while the files are read, so the records and the
+    // images in the backup belong together (no image arrives in between).
+    if (!d.freeze('A backup is being made. Send again when it’s done.'))
+      throw new Error(
+        'A paid request is still under way. Wait for it to finish (or stop it), then back up.'
+      )
+    let made: Awaited<ReturnType<typeof createBackup>>
+    try {
+      made = await createBackup({
+        dataDir: d.dataDir,
+        libraryDir: d.libraryDir(),
+        includeLibrary: includeLibrary === true,
+        target: r.filePath,
+        appVersion: app.getVersion()
+      })
+    } finally {
+      d.unfreeze()
+    }
+    const { file, manifest } = made
     log.info(`Backed up ${manifest.files + manifest.libraryFiles} files`)
     return {
       name: basename(file),
@@ -74,13 +90,20 @@ export function registerBackupIpc(d: BackupDeps): void {
     if (!path) throw new Error('Pick the backup again.')
     // Never while a paid request is under way: the backup's records wouldn't
     // have its chat, and its result would have nowhere to go.
-    const busy = d.busy()
-    if (busy) throw new Error(busy)
+    // From here until the app restarts, no paid request can start (one being
+    // submitted right now counts as under way).
+    if (!d.freeze('A backup is being imported; the app is about to restart.'))
+      throw new Error(
+        'A paid request is still under way. Wait for it to finish (or stop it), then import.'
+      )
     chosen.clear()
     const note = await prepareImport({
       zipPath: path,
       dataDir: d.dataDir,
       libraryDir: d.libraryDir()
+    }).catch((err: unknown) => {
+      d.unfreeze()
+      throw err
     })
     log.info(
       `A backup is ready to import; the current data will be kept as ${basename(note.keepAs)}`
