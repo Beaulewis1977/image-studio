@@ -13,7 +13,7 @@ import { toast } from 'sonner'
 import { Button } from '../ui/button'
 
 /** The image's conversions (ids, oldest first) and the ones being made now. */
-export function useConversions(assetId: string): { ids: string[]; running: ConvertJob[] } {
+function useConversions(assetId: string): { ids: string[]; running: ConvertJob[] } {
   const [ids, setIds] = useState<string[]>([])
   const [running, setRunning] = useState<ConvertJob[]>([])
   const [reload, setReload] = useState(0)

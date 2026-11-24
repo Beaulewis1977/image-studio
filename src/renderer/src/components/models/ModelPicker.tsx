@@ -210,10 +210,11 @@ export function ModelPicker({
       : k === 'image'
         ? (value.image ?? null)
         : (value.video ?? null)
+  const selected = current(tab)
   const result = useMemo(
-    () => pickerGroups(catalog, tab, current(tab), prefs, query),
-    [catalog, tab, value, prefs, query]
-  ) // eslint-disable-line react-hooks/exhaustive-deps
+    () => pickerGroups(catalog, tab, selected, prefs, query),
+    [catalog, tab, selected, prefs, query]
+  )
 
   const label = (k: ModelKind): string => {
     const r = current(k)

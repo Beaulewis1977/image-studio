@@ -1,57 +1,14 @@
-// Simple screens: a chat's summary (before its messages load) and Archived.
+// The Archived screen: archived chats and projects, out of the sidebar.
 
 import { useMemo } from 'react'
 import { Archive, ArchiveRestore, MessageSquare } from 'lucide-react'
-import { formatRelative, formatUsd, plural } from '@shared/format'
+import { formatRelative } from '@shared/format'
 import { archiveProject, sessionActions } from '@/lib/row-actions'
 import { openProject, openSession, useApp } from '@/lib/store'
 import { ContextActions } from '@/components/ActionMenu'
 import { ProjectDot } from '@/components/brand'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState, ScreenHeader } from '@/components/EmptyState'
-
-export function SessionView() {
-  const id = useApp((s) => s.sessionId)
-  const session = useApp((s) => s.sessions.find((x) => x.id === id))
-  const project = useApp((s) => s.projects.find((p) => p.id === session?.projectId))
-  if (!session)
-    return (
-      <main className="h-full bg-background">
-        <EmptyState icon={<MessageSquare />} title="This chat isn’t here any more">
-          It may have been moved to the Trash.
-        </EmptyState>
-      </main>
-    )
-  return (
-    <main aria-label="Chat" className="flex h-full flex-col bg-background">
-      <ScreenHeader
-        title={session.title}
-        subtitle={
-          <span className="flex items-center gap-2">
-            {project && (
-              <Badge variant="default">
-                <ProjectDot color={project.color} /> {project.name}
-              </Badge>
-            )}
-            <span>Last active {formatRelative(session.updatedAt)}</span>
-          </span>
-        }
-        actions={
-          session.costUsd !== undefined && (
-            <span className="text-xs text-muted-foreground" title="Cost so far for this chat">
-              {formatUsd(session.costUsd)}
-            </span>
-          )
-        }
-      />
-      <EmptyState icon={<MessageSquare />} title="Messages arrive in Phase 2">
-        This chat has {plural(session.messageCount, 'message')}. Chat sessions, streaming replies
-        and image cards are the next phase.
-      </EmptyState>
-    </main>
-  )
-}
 
 /** Archived chats and projects: out of the sidebar, never deleted. Right-click a chat for its menu. */
 export function ArchivedView() {

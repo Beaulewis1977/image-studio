@@ -64,7 +64,7 @@ import {
 import type { AppSettings } from '@shared/types'
 import type { PendingCheck } from '@shared/api'
 import { log } from '../core/logger'
-import { coalesce } from '../core/ndjson'
+import { coalesce, readNdjson } from '../core/ndjson'
 import type { DownloadGrants } from '../core/net-guard'
 import { downloadResult } from '../net/downloader'
 import type { ProviderRegistry } from '../providers/registry'
@@ -101,7 +101,7 @@ import {
   type JobRecord,
   type RoundProgress
 } from './jobs'
-import { messagesPath, SessionLog } from './session-log'
+import { foldRows, messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
 import type { InputTokenMemory } from '../edits/input-memory'
@@ -688,8 +688,6 @@ export class ChatService {
 
   /** A session's messages without keeping it open. */
   private async peek(sid: string): Promise<Message[]> {
-    const { readNdjson } = await import('../core/ndjson')
-    const { foldRows } = await import('./session-log')
     const { rows } = await readNdjson(messagesPath(this.d.dataDir, sid))
     return [...foldRows(rows).messages.values()]
   }
