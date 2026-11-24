@@ -71,7 +71,11 @@ export function registerBackupIpc(d: BackupDeps): void {
     const path = typeof token === 'string' ? chosen.get(token) : undefined
     if (!path) throw new Error('Pick the backup again.')
     chosen.clear()
-    const note = await prepareImport({ zipPath: path, dataDir: d.dataDir })
+    const note = await prepareImport({
+      zipPath: path,
+      dataDir: d.dataDir,
+      libraryDir: d.libraryDir()
+    })
     log.info(
       `A backup is ready to import; the current data will be kept as ${basename(note.keepAs)}`
     )

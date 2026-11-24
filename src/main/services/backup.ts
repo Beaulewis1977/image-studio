@@ -17,11 +17,13 @@
 // fflate's streaming zip has no ZIP64, so a backup is kept under ~3.9 GB
 // (a bigger library: copy its folder yourself).
 
-import { createReadStream } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, type Stats } from 'node:fs'
 import { mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { Unzip, UnzipInflate, UnzipPassThrough, Zip, ZipDeflate, ZipPassThrough } from 'fflate'
 import { isInside } from '../core/safe-paths'
+import { isOurSidecar } from '../core/sidecar'
 import { SETTINGS_VERSION } from '@shared/types'
 import { moveNoOverwrite, sameContent, WontOverwriteError } from '../core/file-moves'
 
@@ -62,6 +64,14 @@ export const LIBRARY_PREFIX = 'library/'
 export const IMPORT_NOTE = 'import-pending.json'
 /** fflate writes no ZIP64: stay under 4 GiB with room for the headers. */
 export const MAX_BACKUP_BYTES = 3_900 * 1024 * 1024
+/** The list of files with their sizes and SHA-256 (the backup's last entry). */
+export const CONTENTS = 'contents.json'
+export const MAX_CONTENTS_BYTES = 32 * 1024 * 1024
+interface ContentsEntry {
+  name: string
+  bytes: number
+  sha256: string
+}
 /** A manifest is a few hundred bytes; anything bigger isn't one. */
 export const MAX_MANIFEST_BYTES = 64 * 1024
 
@@ -96,7 +106,7 @@ async function walk(
   out: FileItem[],
   o: {
     skipDir?: (path: string) => boolean
-    keep?: (name: string, siblings: Set<string>) => boolean
+    keep?: (name: string, siblings: Set<string>, path: string) => boolean | Promise<boolean>
   } = {}
 ): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true })
@@ -110,21 +120,33 @@ async function walk(
       e.isFile() &&
       !SKIP_INSIDE.has(name) &&
       !/\.(partial|tmp)$/i.test(e.name) &&
-      (!o.keep || o.keep(e.name, siblings))
+      (!o.keep || (await o.keep(e.name, siblings, path)))
     )
       out.push({ name, path, size: (await stat(path)).size })
   }
 }
 
+/** A path's stat, or null only when it doesn't exist (any other error stops the backup). */
+async function statOrNull(p: string): Promise<Stats | null> {
+  try {
+    return await stat(p)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw err
+  }
+}
+
 /** What a library holds: images and videos, and the app's sidecar (`<stem>.json`) beside one. */
 const LIBRARY_MEDIA = /\.(png|jpe?g|webp|gif|avif|svg|apng|mp4|webm)$/i
-function libraryFile(name: string, siblings: Set<string>): boolean {
+async function libraryFile(name: string, siblings: Set<string>, path: string): Promise<boolean> {
   if (LIBRARY_MEDIA.test(name)) return true
   if (!/\.json$/i.test(name)) return false
   const stem = name.slice(0, -5).toLowerCase()
-  return [...siblings].some(
+  const beside = [...siblings].some(
     (s) => s !== name.toLowerCase() && s.startsWith(`${stem}.`) && LIBRARY_MEDIA.test(s)
   )
+  // Only a sidecar the app wrote (never someone's config.json beside a config.png).
+  return beside && (await isOurSidecar(path))
 }
 
 /** The data folder's files a backup holds. */
@@ -132,7 +154,7 @@ export async function dataFiles(dataDir: string): Promise<FileItem[]> {
   const out: FileItem[] = []
   for (const item of BACKUP_ITEMS) {
     const path = join(dataDir, item)
-    const s = await stat(path).catch(() => null)
+    const s = await statOrNull(path)
     if (!s) continue
     if (s.isDirectory()) await walk(path, `${item}/`, out)
     else if (s.isFile()) out.push({ name: item, path, size: s.size })
@@ -153,7 +175,7 @@ export async function libraryFiles(libraryDir: string, dataDir: string): Promise
     return r === data || r.startsWith(data + sep)
   }
   // No library folder yet: nothing to take.
-  if (inData(libraryDir) || !(await stat(libraryDir).catch(() => null))) return out
+  if (inData(libraryDir) || !(await statOrNull(libraryDir))) return out
   await walk(libraryDir, LIBRARY_PREFIX, out, { skipDir: inData, keep: libraryFile })
   return out
 }
@@ -241,14 +263,25 @@ export async function createBackup(o: {
     if (failed) throw failed
   }
   try {
-    const add = async (name: string, read: () => AsyncIterable<Uint8Array>): Promise<void> => {
+    /** What each file held as it went in (from the bytes written, not an earlier look). */
+    const contents: ContentsEntry[] = []
+    const add = async (
+      name: string,
+      read: () => AsyncIterable<Uint8Array>,
+      o2: { stored?: boolean; listed?: boolean } = {}
+    ): Promise<void> => {
       if (o.signal?.aborted) throw new Error('Stopped')
-      const entry = STORED.test(name)
-        ? new ZipPassThrough(name)
-        : new ZipDeflate(name, { level: 6 })
+      const entry =
+        o2.stored || STORED.test(name)
+          ? new ZipPassThrough(name)
+          : new ZipDeflate(name, { level: 6 })
       zip.add(entry)
+      const hash = createHash('sha256')
+      let bytes = 0
       let last: Uint8Array | null = null
       for await (const chunk of read()) {
+        hash.update(chunk)
+        bytes += chunk.length
         if (last) {
           entry.push(last)
           await settle()
@@ -257,13 +290,26 @@ export async function createBackup(o: {
       }
       entry.push(last ?? new Uint8Array(0), true)
       await settle()
+      if (o2.listed !== false) contents.push({ name, bytes, sha256: hash.digest('hex') })
     }
     const enc = new TextEncoder()
-    await add(MANIFEST, async function* () {
-      yield enc.encode(JSON.stringify(manifest, null, 2))
-    })
+    await add(
+      MANIFEST,
+      async function* () {
+        yield enc.encode(JSON.stringify(manifest, null, 2))
+      },
+      { stored: true, listed: false }
+    )
     for (const f of [...data, ...lib])
       await add(f.name, () => createReadStream(f.path, { highWaterMark: 1 << 20 }))
+    // Last: every file's size and SHA-256, checked one by one on import.
+    await add(
+      CONTENTS,
+      async function* () {
+        yield enc.encode(JSON.stringify({ files: contents }))
+      },
+      { stored: true, listed: false }
+    )
     zip.end()
     await settle()
     await out.sync()
@@ -301,7 +347,7 @@ export function allowedEntry(name: string): boolean {
   if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return false
   const parts = name.split('/')
   if (parts.some((p) => p === '..' || p === '.' || p === '')) return false
-  if (name === MANIFEST) return true
+  if (name === MANIFEST || name === CONTENTS) return true
   if (name.startsWith(LIBRARY_PREFIX)) return parts.length > 1
   const top = parts[0]
   if (!(BACKUP_ITEMS as readonly string[]).includes(top)) return false
@@ -331,7 +377,9 @@ export async function unpackBackup(
   /** Files started and finished (a truncated backup leaves some unfinished). */
   let started = 0
   let finished = 0
-  let restoredBytes = 0
+  /** What each unpacked file held (checked against contents.json at the end). */
+  const got = new Map<string, { bytes: number; sha256: string }>()
+  let listed: ContentsEntry[] | null = null
   const unzip = new Unzip((file) => {
     const name = file.name
     if (name.endsWith('/')) return // a folder entry
@@ -342,24 +390,37 @@ export async function unpackBackup(
       return
     }
     const isManifest = name === MANIFEST
+    const isContents = name === CONTENTS
+    // Read whole into memory: only these two small lists, never compressed
+    // (so they can't expand inside the decompressor).
+    const buffered = isManifest || isContents
     if (o.manifestOnly && !isManifest) return
+    if (buffered && file.compression !== 0) {
+      failed ??= new BackupError('This backup is incomplete or damaged, so nothing was changed.')
+      return
+    }
     const target = resolve(staging, ...name.split('/'))
-    if (!isManifest && !isInside(target, staging)) {
+    if (!buffered && !isInside(target, staging)) {
       failed ??= new BackupError('This backup has a file outside its own folders')
       return
     }
     // Sizes checked before anything is kept: a manifest is small, and no
     // file is bigger than a whole backup may be.
-    const limit = isManifest ? MAX_MANIFEST_BYTES : MAX_BACKUP_BYTES
+    const limit = isManifest
+      ? MAX_MANIFEST_BYTES
+      : isContents
+        ? MAX_CONTENTS_BYTES
+        : MAX_BACKUP_BYTES
     if (file.originalSize !== undefined && file.originalSize > limit) {
       failed ??= new BackupError('This backup has a file bigger than the app expects')
       return
     }
     let fileBytes = 0
-    if (!isManifest) started++
+    if (!buffered) started++
+    const hash = createHash('sha256')
     const chunks: Uint8Array[] = []
     let handle: Awaited<ReturnType<typeof open>> | null = null
-    if (!isManifest)
+    if (!buffered)
       enqueue(async () => {
         await mkdir(dirname(target), { recursive: true })
         handle = await open(target, 'wx')
@@ -375,15 +436,20 @@ export async function unpackBackup(
         failed ??= new BackupError('This backup unpacks to more than the app expects')
         return
       }
-      if (!isManifest && final) {
-        finished++
-        restoredBytes += fileBytes
+      if (!buffered) {
+        hash.update(data)
+        if (final) {
+          finished++
+          got.set(name, { bytes: fileBytes, sha256: hash.digest('hex') })
+        }
       }
-      if (isManifest) {
+      if (buffered) {
         chunks.push(data)
         if (final) {
           try {
-            manifest = parseManifest(Buffer.concat(chunks).toString('utf8'))
+            const text = Buffer.concat(chunks).toString('utf8')
+            if (isManifest) manifest = parseManifest(text)
+            else listed = parseContents(text)
           } catch (e) {
             failed ??= e as Error
           }
@@ -401,7 +467,7 @@ export async function unpackBackup(
   unzip.register(UnzipPassThrough)
   const damaged = (): BackupError =>
     new BackupError('This backup is incomplete or damaged, so nothing was changed.')
-  for await (const chunk of createReadStream(zipPath, { highWaterMark: 1 << 20 })) {
+  for await (const chunk of createReadStream(zipPath, { highWaterMark: 64 * 1024 })) {
     try {
       unzip.push(chunk as Uint8Array)
     } catch {
@@ -421,19 +487,37 @@ export async function unpackBackup(
   if (failed) throw failed
   if (!manifest) throw new BackupError('This isn’t an Image Studio backup (it has no manifest).')
   if (!o.manifestOnly) {
-    // Whole, or refused: every file finished, and exactly what the manifest
-    // says (a backup cut short would otherwise replace your records with less).
-    const m = manifest as BackupManifest
-    if (
-      finished !== started ||
-      finished !== m.files + m.libraryFiles ||
-      restoredBytes !== m.bytes + m.libraryBytes
-    )
-      throw new BackupError(
-        'This backup is incomplete (it was cut short or damaged), so nothing was changed.'
-      )
+    // Whole and unchanged, or refused: every file finished, and each one is
+    // exactly the size and SHA-256 the backup listed when it was made (a
+    // damaged or cut-short backup would otherwise replace your records).
+    const list = listed as ContentsEntry[] | null
+    const incomplete = (): BackupError =>
+      new BackupError('This backup is incomplete or damaged, so nothing was changed.')
+    if (finished !== started || !list || list.length !== got.size) throw incomplete()
+    for (const e of list) {
+      const g = got.get(e.name)
+      if (!g || g.bytes !== e.bytes || g.sha256 !== e.sha256) throw incomplete()
+    }
   }
   return manifest
+}
+
+export function parseContents(text: string): ContentsEntry[] {
+  let v: { files?: unknown }
+  try {
+    v = JSON.parse(text) as { files?: unknown }
+  } catch {
+    throw new BackupError('This backup is incomplete or damaged, so nothing was changed.')
+  }
+  if (!Array.isArray(v.files))
+    throw new BackupError('This backup is incomplete or damaged, so nothing was changed.')
+  return v.files.filter(
+    (f): f is ContentsEntry =>
+      !!f &&
+      typeof (f as ContentsEntry).name === 'string' &&
+      typeof (f as ContentsEntry).bytes === 'number' &&
+      /^[0-9a-f]{64}$/.test(String((f as ContentsEntry).sha256))
+  )
 }
 
 export function parseManifest(text: string): BackupManifest {
@@ -468,6 +552,8 @@ export interface ImportNote {
   manifest: BackupManifest
   /** Steps finished (a start cut short goes on from the next one). */
   done?: ('aside' | 'in' | 'library')[]
+  /** This PC's library folder, chosen before anything moved (a start cut short keeps it). */
+  libraryDir?: string
   /** Library images already moved (path in the backup → where it went), saved as each one goes. */
   libraryMoves?: Record<string, string>
 }
@@ -492,6 +578,8 @@ export async function freeFolder(base: string): Promise<string> {
 export async function prepareImport(o: {
   zipPath: string
   dataDir: string
+  /** This PC's library folder now (where any library images go). */
+  libraryDir?: string
   now?: number
 }): Promise<ImportNote> {
   const stamp = new Date(o.now ?? Date.now()).toISOString().slice(0, 10)
@@ -505,7 +593,12 @@ export async function prepareImport(o: {
     throw err
   }
   const keepAs = await freeFolder(`${o.dataDir}-before-import-${stamp}`)
-  const note: ImportNote = { staging, keepAs, manifest }
+  const note: ImportNote = {
+    staging,
+    keepAs,
+    manifest,
+    ...(o.libraryDir ? { libraryDir: o.libraryDir } : {})
+  }
   await writeFile(join(o.dataDir, IMPORT_NOTE), JSON.stringify(note, null, 2), { flag: 'wx' })
   return note
 }
@@ -556,13 +649,15 @@ async function removeOwnFolder(dir: string): Promise<void> {
  */
 export async function applyPendingImport(
   dataDir: string,
-  libraryDir: string,
+  fallbackLibraryDir: string,
   log: (m: string) => void
 ): Promise<{ keptAs: string; libraryRestored: number; libraryRenamed: number } | null> {
   const notePath = join(dataDir, IMPORT_NOTE)
   const raw = await readFile(notePath, 'utf8').catch(() => null)
   if (raw === null) return null
   const note = JSON.parse(raw) as ImportNote
+  // The library folder chosen when you confirmed (not the restored settings').
+  const libraryDir = note.libraryDir ?? fallbackLibraryDir
   // Only the app's own folders beside the data folder.
   const parent = dirname(dataDir)
   const ok = (p: string): boolean =>
@@ -611,17 +706,32 @@ export async function applyPendingImport(
   if (!done.has('library') && (await stat(libStaging).catch(() => null))) {
     const files: FileItem[] = []
     await walk(libStaging, '', files)
+    // Images first: a sidecar then follows its image's new name (never
+    // "fox (restored).png" with its sidecar left as fox.json by another image).
+    const isJson = (n: string): boolean => /\.json$/i.test(n)
+    files.sort((a, b) => Number(isJson(a.name)) - Number(isJson(b.name)))
+    const stemRenames = new Map<string, string>()
+    const stemKey = (p: string): string => join(dirname(p), basename(p, extname(p))).toLowerCase()
     for (const f of files) {
       const rel = f.name.split('/')
       // Noted before a start was cut short: still here means not moved yet,
       // so it goes to the place noted (unless something is there already).
       const noted = moved.get(rel.join(sep))
       if (noted) {
-        if (!(await stat(noted).catch(() => null))) {
-          await mkdir(dirname(noted), { recursive: true })
-          await moveNoOverwrite(f.path, noted)
-          libraryRestored++
+        const there = await stat(noted).catch(() => null)
+        // Moved whole before the cut (the staged copy is the app's own): done.
+        if (there && (await sameContent(f.path, noted))) continue
+        // A partial copy or someone else's file there: never used (and left
+        // as it is); the staged image goes to a new name, noted first.
+        let dest = noted
+        if (there) {
+          dest = await freeName(noted)
+          moved.set(rel.join(sep), dest)
+          await save()
         }
+        await mkdir(dirname(dest), { recursive: true })
+        await moveNoOverwrite(f.path, dest)
+        libraryRestored++
         continue
       }
       let to = join(libraryDir, ...rel)
@@ -631,7 +741,12 @@ export async function applyPendingImport(
         await save()
         continue
       }
-      if (there) {
+      const pair = isJson(to) ? stemRenames.get(stemKey(to)) : undefined
+      if (pair) {
+        // Its image took a new name: the sidecar takes the same one.
+        to = await freeName(`${pair}.json`)
+      } else if (there) {
+        const orig = to
         const dot = to.lastIndexOf('.')
         to = await freeName(
           dot > to.lastIndexOf(sep)
@@ -639,6 +754,8 @@ export async function applyPendingImport(
             : `${to} (restored)`
         )
         libraryRenamed++
+        if (!isJson(orig))
+          stemRenames.set(stemKey(orig), to.slice(0, to.length - extname(to).length))
       }
       await mkdir(dirname(to), { recursive: true })
       // Its new place is noted before the move: a start cut short in between

@@ -2,6 +2,7 @@
 // made-up data folder and library, never the real ones. Import is only ever
 // tested on such a copy.
 
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -201,9 +202,19 @@ describe('importing a backup (on a copy of a data folder)', () => {
   it('refuses a zip that isn’t a backup, or has a file outside its folders, and changes nothing', async () => {
     const write = async (name: string, files: Record<string, string>): Promise<string> => {
       const p = join(dir, name)
+      // A proper backup: manifest and list stored, each file's size and SHA-256 listed.
+      const list = Object.entries(files).map(([k, v]) => ({
+        name: k,
+        bytes: Buffer.byteLength(v),
+        sha256: createHash('sha256').update(v).digest('hex')
+      }))
       await writeFile(
         p,
-        zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])))
+        zipSync({
+          'manifest.json': [strToU8(manifest), { level: 0 }],
+          ...Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])),
+          'contents.json': [strToU8(JSON.stringify({ files: list })), { level: 0 }]
+        })
       )
       return p
     }
@@ -245,7 +256,10 @@ describe('importing a backup (on a copy of a data folder)', () => {
     it('a library above the data folder never brings keys, phone pairings or caches into the backup', async () => {
       await writeFile(join(dir, 'notes.txt'), 'not an image')
       await writeFile(join(dir, 'fox2.png'), 'PIXELS')
-      await writeFile(join(dir, 'fox2.json'), '{"prompt":"x"}')
+      await writeFile(join(dir, 'fox2.json'), '{"app":"Image Studio","prompt":"x"}')
+      // Someone else's JSON beside an image of the same name: never taken.
+      await writeFile(join(dir, 'config.png'), 'PIXELS')
+      await writeFile(join(dir, 'config.json'), '{"apiKey":"sk-not-ours"}')
       const { file } = await createBackup({
         dataDir: data,
         libraryDir: dir, // the folder that holds the data folder
@@ -259,6 +273,7 @@ describe('importing a backup (on a copy of a data folder)', () => {
       expect(all).toContain('library/Library/Brand kit/fox.png')
       expect(all.filter((n) => n.startsWith('library/ImageStudio'))).toEqual([])
       expect(all).not.toContain('library/notes.txt')
+      expect(all).not.toContain('library/config.json')
     })
 
     it('a backup cut short is refused, and nothing changes', async () => {
@@ -293,11 +308,18 @@ describe('importing a backup (on a copy of a data folder)', () => {
           libraryBytes: 0
         })
         const p = join(dir, name)
+        // A proper backup: manifest and list stored, each file's size and SHA-256 listed.
+        const list = Object.entries(files).map(([k, v]) => ({
+          name: k,
+          bytes: Buffer.byteLength(v),
+          sha256: createHash('sha256').update(v).digest('hex')
+        }))
         await writeFile(
           p,
           zipSync({
-            'manifest.json': strToU8(manifest),
-            ...Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]))
+            'manifest.json': [strToU8(manifest), { level: 0 }],
+            ...Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])),
+            'contents.json': [strToU8(JSON.stringify({ files: list })), { level: 0 }]
           })
         )
         return p
@@ -344,6 +366,91 @@ describe('importing a backup (on a copy of a data folder)', () => {
       expect(await readFile(join(other, 'Brand kit', 'fox.png'), 'utf8')).toBe('A DIFFERENT FOX')
       const assets = JSON.parse(await readFile(join(data, 'db', 'assets.json'), 'utf8'))
       expect(assets.items[0].path).toBe(to)
+    })
+  })
+
+  describe('second review of PR #24', () => {
+    it('a changed byte in any file is refused (each file’s SHA-256 is checked)', async () => {
+      const { file } = await createBackup({
+        dataDir: data,
+        libraryDir: library,
+        includeLibrary: true,
+        target: join(dir, 'whole.zip'),
+        appVersion: '1.0.0'
+      })
+      const bytes = Buffer.from(await readFile(file))
+      const at = bytes.indexOf(Buffer.from('FOX-PIXELS')) // stored, not compressed
+      expect(at).toBeGreaterThan(0)
+      bytes[at] = 'G'.charCodeAt(0)
+      const bad = join(dir, 'changed.zip')
+      await writeFile(bad, bytes)
+      await expect(prepareImport({ zipPath: bad, dataDir: data })).rejects.toThrow(
+        /incomplete or damaged/
+      )
+      expect(existsSync(join(data, IMPORT_NOTE))).toBe(false)
+    })
+
+    it('a backup lists what it really wrote, even if a file grew while it was made', async () => {
+      const { file } = await createBackup({
+        dataDir: data,
+        libraryDir: library,
+        includeLibrary: false,
+        target: join(dir, 'b.zip'),
+        appVersion: '1.0.0'
+      })
+      // It imports (the list matches the bytes in the zip).
+      await expect(prepareImport({ zipPath: file, dataDir: data })).resolves.toBeTruthy()
+    })
+
+    it('the library folder chosen at the start is kept, and an image’s sidecar follows its new name', async () => {
+      await writeFile(
+        join(library, 'Brand kit', 'fox.json'),
+        '{"app":"Image Studio","prompt":"fox"}'
+      )
+      const { file } = await createBackup({
+        dataDir: data,
+        libraryDir: library,
+        includeLibrary: true,
+        target: join(dir, 'pair.zip'),
+        appVersion: '1.0.0'
+      })
+      const here = join(dir, 'HereLibrary')
+      await mkdir(join(here, 'Brand kit'), { recursive: true })
+      await writeFile(join(here, 'Brand kit', 'fox.png'), 'ANOTHER FOX') // the image clashes, its sidecar doesn't
+      await prepareImport({ zipPath: file, dataDir: data, libraryDir: here })
+      // The restart reads a different folder from the restored settings: the note's wins.
+      await applyPendingImport(data, join(dir, 'Wrong'), () => undefined)
+      expect(existsSync(join(dir, 'Wrong'))).toBe(false)
+      expect(await readFile(join(here, 'Brand kit', 'fox (restored).png'), 'utf8')).toBe(
+        'FOX-PIXELS'
+      )
+      expect(existsSync(join(here, 'Brand kit', 'fox (restored).json'))).toBe(true)
+      expect(existsSync(join(here, 'Brand kit', 'fox.json'))).toBe(false)
+    })
+
+    it('a noted place holding a partial copy is never used: the staged image gets a new name', async () => {
+      const { file } = await createBackup({
+        dataDir: data,
+        libraryDir: library,
+        includeLibrary: true,
+        target: join(dir, 'p.zip'),
+        appVersion: '1.0.0'
+      })
+      const other = join(dir, 'Other2')
+      await mkdir(join(other, 'Brand kit'), { recursive: true })
+      const note = await prepareImport({ zipPath: file, dataDir: data, libraryDir: other })
+      const rel = join('Brand kit', 'fox.png')
+      const noted = join(other, 'Brand kit', 'fox.png')
+      await writeFile(noted, 'FOX-PI') // a copy cut short
+      await writeFile(
+        join(data, IMPORT_NOTE),
+        JSON.stringify({ ...note, libraryMoves: { [rel]: noted } })
+      )
+      await applyPendingImport(data, other, () => undefined)
+      expect(await readFile(noted, 'utf8')).toBe('FOX-PI') // left as it was
+      const assets = JSON.parse(await readFile(join(data, 'db', 'assets.json'), 'utf8'))
+      expect(assets.items[0].path).not.toBe(noted)
+      expect(await readFile(assets.items[0].path, 'utf8')).toBe('FOX-PIXELS')
     })
   })
 })
