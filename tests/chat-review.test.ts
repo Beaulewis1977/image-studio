@@ -1383,4 +1383,21 @@ describe('seventh review of PR #24: nothing paid starts while a backup is made o
     expect(h.jobs.open()).toEqual([])
     expect(h.jobs.active().map((x) => x.id)).toEqual([j.id])
   })
+
+  it('Retry picks nothing up and sends nothing while a backup is being made or imported', async () => {
+    h = await chatHarness('review-frozen-retry')
+    const s = h.chat.createSession()
+    h.jobs.frozen = 'A backup is being made. Send again when it’s done.'
+    await h.chat.send(s.id, h.draft('Say hello'))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    const posts = responsePosts(h)
+    await expect(h.chat.retry(s.id, a.id)).rejects.toThrow(/backup is being made/)
+    expect(responsePosts(h)).toBe(posts)
+    expect(reply(await h.messages(s.id)).status).toBe('failed')
+    // Once it's done, Retry is no longer refused.
+    h.jobs.frozen = null
+    await expect(h.chat.retry(s.id, a.id)).resolves.toBeUndefined()
+    await h.idle(s.id)
+  })
 })
