@@ -52,7 +52,16 @@ async function memory(app) {
  * the time it waited for it isn't counted.
  */
 async function sendAndWait(win, text) {
-  const before = await win.locator('[data-message="assistant"]').count()
+  // The last reply's id before sending (a long chat is virtualized: counting
+  // the replies on screen says nothing).
+  const lastReply = () =>
+    win.evaluate(
+      () =>
+        [...document.querySelectorAll('[data-message="assistant"]')]
+          .at(-1)
+          ?.getAttribute('data-message-id') ?? null
+    )
+  const before = await lastReply()
   const box = win.getByRole('textbox', { name: 'Message' })
   await box.fill(text)
   const settled = ['done', 'failed', 'interrupted', 'stopped']
@@ -64,9 +73,11 @@ async function sendAndWait(win, text) {
             (b) => b.textContent?.trim() === 'Send'
           )
           if (ask) return 'ask'
-          const all = [...document.querySelectorAll('[data-message="assistant"]')]
-          const st = all.at(-1)?.getAttribute('data-status')
-          return all.length > n && settled.includes(st) ? st : false
+          const last = [...document.querySelectorAll('[data-message="assistant"]')].at(-1)
+          const st = last?.getAttribute('data-status')
+          return last && last.getAttribute('data-message-id') !== n && settled.includes(st)
+            ? st
+            : false
         },
         { n: before, settled },
         { timeout: 120_000 }
