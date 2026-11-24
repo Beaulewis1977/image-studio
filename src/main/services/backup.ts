@@ -19,13 +19,13 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, type Stats } from 'node:fs'
-import { mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { Unzip, UnzipInflate, UnzipPassThrough, Zip, ZipDeflate, ZipPassThrough } from 'fflate'
-import { isInside } from '../core/safe-paths'
+import { assertRealInside, isInside, UnsafeWriteError } from '../core/safe-paths'
 import { isOurSidecar } from '../core/sidecar'
 import { SETTINGS_VERSION } from '@shared/types'
-import { moveNoOverwrite, sameContent, WontOverwriteError } from '../core/file-moves'
+import { moveNoOverwrite, sameContent, WontOverwriteError, writeFully } from '../core/file-moves'
 
 /** What a backup holds from the data folder (top-level names). Anything else stays out. */
 export const BACKUP_ITEMS = [
@@ -254,9 +254,15 @@ export async function createBackup(o: {
   const out = await open(partial, 'wx')
   let queue: Promise<unknown> = Promise.resolve()
   let failed: Error | null = null
+  let written = 0
   const zip = new Zip((err, chunk) => {
     if (err) failed = err
-    else queue = queue.then(() => out.write(chunk))
+    else {
+      const at = written
+      written += chunk.length
+      // Every byte, however many writes it takes (a write may take fewer than asked).
+      queue = queue.then(() => writeFully(out, Buffer.from(chunk), chunk.length, at))
+    }
   })
   const settle = async (): Promise<void> => {
     await queue
@@ -298,7 +304,9 @@ export async function createBackup(o: {
       async function* () {
         yield enc.encode(JSON.stringify(manifest, null, 2))
       },
-      { stored: true, listed: false }
+      // Listed like every file: a changed byte in it (its library folder,
+      // say) is caught on import too.
+      { stored: true }
     )
     for (const f of [...data, ...lib])
       await add(f.name, () => createReadStream(f.path, { highWaterMark: 1 << 20 }))
@@ -341,6 +349,9 @@ export async function createBackup(o: {
 
 export class BackupError extends Error {}
 
+/** Which of the backed-up items are single files (the rest are folders). */
+const isFileItem = (item: string): boolean => item.endsWith('.json')
+
 /** A safe path inside the zip: one of the backed-up items or the library, nothing else. */
 export function allowedEntry(name: string): boolean {
   if (!name || name.length > 1000 || name.includes('\\') || name.includes('\0')) return false
@@ -351,6 +362,9 @@ export function allowedEntry(name: string): boolean {
   if (name.startsWith(LIBRARY_PREFIX)) return parts.length > 1
   const top = parts[0]
   if (!(BACKUP_ITEMS as readonly string[]).includes(top)) return false
+  // A file is exactly its name; a folder has something in it (never
+  // "settings.json/x", a folder where the settings file belongs).
+  if (isFileItem(top) ? parts.length !== 1 : parts.length < 2) return false
   return !SKIP_INSIDE.has(name)
 }
 
@@ -416,6 +430,7 @@ export async function unpackBackup(
       return
     }
     let fileBytes = 0
+    let at = 0
     if (!buffered) started++
     const hash = createHash('sha256')
     const chunks: Uint8Array[] = []
@@ -447,17 +462,27 @@ export async function unpackBackup(
         chunks.push(data)
         if (final) {
           try {
-            const text = Buffer.concat(chunks).toString('utf8')
-            if (isManifest) manifest = parseManifest(text)
-            else listed = parseContents(text)
+            const whole = Buffer.concat(chunks)
+            const text = whole.toString('utf8')
+            if (isManifest) {
+              manifest = parseManifest(text)
+              got.set(name, {
+                bytes: whole.length,
+                sha256: createHash('sha256').update(whole).digest('hex')
+              })
+            } else listed = parseContents(text)
           } catch (e) {
             failed ??= e as Error
           }
         }
         return
       }
+      const pos = at
+      at += data.length
       enqueue(async () => {
-        if (data.length) await handle!.write(data)
+        // Every byte reaches the staged file (a write may take fewer than
+        // asked), so the size and SHA-256 checked below are the file's own.
+        if (data.length) await writeFully(handle!, Buffer.from(data), data.length, pos)
         if (final) await handle!.close()
       })
     }
@@ -493,7 +518,8 @@ export async function unpackBackup(
     const list = listed as ContentsEntry[] | null
     const incomplete = (): BackupError =>
       new BackupError('This backup is incomplete or damaged, so nothing was changed.')
-    if (finished !== started || !list || list.length !== got.size) throw incomplete()
+    if (finished !== started || !list || list.length !== got.size || !got.has(MANIFEST))
+      throw incomplete()
     for (const e of list) {
       const g = got.get(e.name)
       if (!g || g.bytes !== e.bytes || g.sha256 !== e.sha256) throw incomplete()
@@ -565,6 +591,18 @@ async function writeWhole(path: string, text: string): Promise<void> {
   await rename(tmp, path)
 }
 
+/** A free name for a restored file whose sidecar name (`<stem>.json`) is free too. */
+async function freePair(stem: string, ext: string): Promise<string> {
+  const taken = async (p: string): Promise<boolean> => !!(await stat(p).catch(() => null))
+  for (let n = 1; n < 1000; n++) {
+    const s = n === 1 ? stem : `${stem} (${n})`
+    if (await taken(s + ext)) continue
+    if (ext.toLowerCase() !== '.json' && (await taken(`${s}.json`))) continue
+    return s + ext
+  }
+  throw new Error('No free name for a restored file')
+}
+
 /** A dated folder name beside the data folder that isn't taken. */
 export async function freeFolder(base: string): Promise<string> {
   for (let n = 1; n < 1000; n++) {
@@ -609,15 +647,31 @@ export async function prepareImport(o: {
  * every JSON record file must read.
  */
 async function checkStaged(staging: string): Promise<void> {
+  const unreadable = (rel: string): BackupError =>
+    new BackupError(
+      `This backup’s ${rel.split(sep).join('/')} can’t be read, so nothing was changed.`
+    )
+  // Each item is what the app expects there: a file, or a folder (links never).
+  for (const item of BACKUP_ITEMS) {
+    const st = await lstat(join(staging, item)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null
+      throw unreadable(item)
+    })
+    if (st && !(isFileItem(item) ? st.isFile() : st.isDirectory())) throw unreadable(item)
+  }
+  // Not there: undefined. There but unreadable (or not JSON): refused.
   const read = async (rel: string): Promise<unknown> => {
-    const raw = await readFile(join(staging, rel), 'utf8').catch(() => null)
-    if (raw === null) return undefined
+    let raw: string
+    try {
+      raw = await readFile(join(staging, rel), 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw unreadable(rel)
+    }
     try {
       return JSON.parse(raw)
     } catch {
-      throw new BackupError(
-        `This backup’s ${rel.split(sep).join('/')} can’t be read, so nothing was changed.`
-      )
+      throw unreadable(rel)
     }
   }
   const settings = (await read('settings.json')) as { schemaVersion?: unknown } | undefined
@@ -630,8 +684,17 @@ async function checkStaged(staging: string): Promise<void> {
         'This backup was made by a newer version of the app (its settings are newer). Update first.'
       )
   }
-  const db = await readdir(join(staging, 'db')).catch(() => [] as string[])
-  for (const f of db) if (f.endsWith('.json')) await read(join('db', f))
+  const db = await readdir(join(staging, 'db'), { withFileTypes: true }).catch(
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return []
+      throw unreadable('db')
+    }
+  )
+  for (const e of db) {
+    const rel = join('db', e.name)
+    if (/[.](json|ndjson)$/i.test(e.name) && !e.isFile()) throw unreadable(rel)
+    if (e.name.endsWith('.json')) await read(rel)
+  }
   await read('trash.json')
 }
 
@@ -651,7 +714,13 @@ export async function applyPendingImport(
   dataDir: string,
   fallbackLibraryDir: string,
   log: (m: string) => void
-): Promise<{ keptAs: string; libraryRestored: number; libraryRenamed: number } | null> {
+): Promise<{
+  keptAs: string
+  libraryRestored: number
+  libraryRenamed: number
+  /** Left in staging: their place in the library is a link leading out of it. */
+  libraryLeft: number
+} | null> {
   const notePath = join(dataDir, IMPORT_NOTE)
   const raw = await readFile(notePath, 'utf8').catch(() => null)
   if (raw === null) return null
@@ -697,11 +766,15 @@ export async function applyPendingImport(
       if ((await stat(from).catch(() => null)) && !(await stat(to).catch(() => null)))
         await rename(from, to)
     }
+    // What this PC spent, and its paid jobs still open, stay counted: an
+    // older backup's records never make the daily cap or a budget forget them.
+    for (const f of KEPT_ROWS) await keepRows(join(note.keepAs, 'db', f), join(dataDir, 'db', f))
     await step('in')
   }
   // 3. Library images: into the current library folder, never over a file.
   let libraryRestored = 0
   let libraryRenamed = 0
+  let libraryLeft = 0
   const libStaging = join(note.staging, 'library')
   if (!done.has('library') && (await stat(libStaging).catch(() => null))) {
     const files: FileItem[] = []
@@ -710,14 +783,38 @@ export async function applyPendingImport(
     // "fox (restored).png" with its sidecar left as fox.json by another image).
     const isJson = (n: string): boolean => /\.json$/i.test(n)
     files.sort((a, b) => Number(isJson(a.name)) - Number(isJson(b.name)))
-    const stemRenames = new Map<string, string>()
-    const stemKey = (p: string): string => join(dirname(p), basename(p, extname(p))).toLowerCase()
+    const noExt = (p: string): string => p.slice(0, p.length - extname(p).length)
+    const stemKey = (p: string): string => noExt(p).toLowerCase()
+    // Where each image went, by its place in the backup without the
+    // extension. Built from the note, so a start cut short between an image
+    // and its sidecar still gives the sidecar its image's name.
+    const imageWent = new Map<string, string>()
+    const went = async (key: string, dest: string): Promise<void> => {
+      moved.set(key, dest)
+      if (!isJson(key)) imageWent.set(stemKey(key), noExt(dest))
+      await save()
+    }
+    for (const [k, dest] of moved) if (!isJson(k)) imageWent.set(stemKey(k), noExt(dest))
+    // Inside the library for real: a subfolder that's a link (a junction) to
+    // somewhere else is never written through. Such a file stays in staging.
+    const inLibrary = async (dest: string): Promise<boolean> => {
+      try {
+        await assertRealInside(dest, [libraryDir])
+        return true
+      } catch (err) {
+        if (!(err instanceof UnsafeWriteError)) throw err
+        libraryLeft++
+        return false
+      }
+    }
     for (const f of files) {
       const rel = f.name.split('/')
+      const key = rel.join(sep)
       // Noted before a start was cut short: still here means not moved yet,
       // so it goes to the place noted (unless something is there already).
-      const noted = moved.get(rel.join(sep))
+      const noted = moved.get(key)
       if (noted) {
+        if (!(await inLibrary(noted))) continue
         const there = await stat(noted).catch(() => null)
         // Moved whole before the cut (the staged copy is the app's own): done.
         if (there && (await sameContent(f.path, noted))) continue
@@ -725,43 +822,32 @@ export async function applyPendingImport(
         // as it is); the staged image goes to a new name, noted first.
         let dest = noted
         if (there) {
-          dest = await freeName(noted)
-          moved.set(rel.join(sep), dest)
-          await save()
+          dest = await freePair(noExt(noted), extname(noted))
+          await went(key, dest)
         }
         await mkdir(dirname(dest), { recursive: true })
         await moveNoOverwrite(f.path, dest)
         libraryRestored++
         continue
       }
-      let to = join(libraryDir, ...rel)
+      // A sidecar goes beside its image, under the name the image got.
+      const pair = isJson(key) ? imageWent.get(stemKey(key)) : undefined
+      let to = pair ? `${pair}.json` : join(libraryDir, ...rel)
+      if (!(await inLibrary(to))) continue
       const there = await stat(to).catch(() => null)
       if (there && there.size === f.size && (await sameContent(f.path, to))) {
-        moved.set(rel.join(sep), to) // the same file is already there
-        await save()
+        await went(key, to) // the same file is already there
         continue
       }
-      const pair = isJson(to) ? stemRenames.get(stemKey(to)) : undefined
-      if (pair) {
-        // Its image took a new name: the sidecar takes the same one.
-        to = await freeName(`${pair}.json`)
-      } else if (there) {
-        const orig = to
-        const dot = to.lastIndexOf('.')
-        to = await freeName(
-          dot > to.lastIndexOf(sep)
-            ? `${to.slice(0, dot)} (restored)${to.slice(dot)}`
-            : `${to} (restored)`
-        )
+      if (there) {
+        // A name free for the image and for its sidecar, so the two stay a pair.
+        to = await freePair(`${noExt(to)} (restored)`, extname(to))
         libraryRenamed++
-        if (!isJson(orig))
-          stemRenames.set(stemKey(orig), to.slice(0, to.length - extname(to).length))
       }
       await mkdir(dirname(to), { recursive: true })
       // Its new place is noted before the move: a start cut short in between
       // finds it at one place or the other, never with a lost "(restored)" name.
-      moved.set(rel.join(sep), to)
-      await save()
+      await went(key, to)
       await moveNoOverwrite(f.path, to)
       libraryRestored++
     }
@@ -786,11 +872,40 @@ export async function applyPendingImport(
   //    (the app's own unpacked copy: only files already in the library are
   //    left in it) is removed.
   await rename(notePath, join(note.keepAs, IMPORT_NOTE))
-  await removeOwnFolder(note.staging)
+  if (libraryLeft)
+    log(
+      `${libraryLeft} restored library file(s) would have gone through a link out of the library folder; they were left in ${basename(note.staging)} beside the data folder`
+    )
+  else await removeOwnFolder(note.staging)
   log(
     `Imported a backup from ${new Date(note.manifest.createdAt).toISOString()}; the earlier data is kept beside the data folder`
   )
-  return { keptAs: note.keepAs, libraryRestored, libraryRenamed }
+  return { keptAs: note.keepAs, libraryRestored, libraryRenamed, libraryLeft }
+}
+
+/**
+ * The spending record and the paid-jobs journal: this PC's rows are added to
+ * the backup's (a row both have is there once). Spend is counted once per
+ * request, and a job's last row wins, so this PC's newer state stays.
+ */
+const KEPT_ROWS = ['spend.ndjson', 'jobs.ndjson'] as const
+async function keepRows(current: string, restored: string): Promise<void> {
+  const lines = async (p: string): Promise<string[]> => {
+    try {
+      return (await readFile(p, 'utf8')).split('\n').filter((l) => l.trim())
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw err
+    }
+  }
+  const mine = await lines(current)
+  if (!mine.length) return
+  const theirs = await lines(restored)
+  const have = new Set(theirs)
+  const add = mine.filter((l) => !have.has(l))
+  if (!add.length) return
+  await mkdir(dirname(restored), { recursive: true })
+  await writeWhole(restored, [...theirs, ...add].join('\n') + '\n')
 }
 
 /** Every string value in a JSON file that is a path, passed through `remap`. */
