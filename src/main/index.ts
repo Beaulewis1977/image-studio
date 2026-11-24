@@ -63,6 +63,7 @@ import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
 import { applyPendingImport } from './services/backup'
 import { registerBackupIpc } from './ipc-backup'
+import { loginItem, managesLoginItem } from './login-item'
 import { startTrashRetention } from './services/trash-retention'
 import { registerGalleryIpc } from './gallery/ipc'
 import { GalleryService } from './gallery/service'
@@ -278,6 +279,23 @@ async function main(): Promise<void> {
 
   const settings = new SettingsService(join(dataDir, 'settings.json'), [dataDir])
   await settings.load()
+  // Windows' startup list follows the setting (the installed or portable app only).
+  if (managesLoginItem(app.isPackaged, FIXTURES, process.platform)) {
+    const applyLogin = (open: boolean): void => {
+      try {
+        app.setLoginItemSettings(loginItem(open, process.execPath, process.env))
+      } catch (err) {
+        log.warn(`Opening at sign-in: ${(err as Error).message}`)
+      }
+    }
+    // Only when Windows and the setting disagree: never touched otherwise.
+    const want = settings.value.openAtLogin
+    const item = loginItem(want, process.execPath, process.env)
+    if (app.getLoginItemSettings({ path: item.path }).openAtLogin !== want) applyLogin(want)
+    settings.onChange((s, prev) => {
+      if (s.openAtLogin !== prev.openAtLogin) applyLogin(s.openAtLogin)
+    })
+  }
   const libraryDir = (): string =>
     layout
       ? layout.libraryDir

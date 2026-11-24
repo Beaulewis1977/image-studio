@@ -373,6 +373,18 @@ export function SettingsView() {
                 />
               </Row>
             </SettingItem>
+            <SettingItem id="general.login">
+              <Row
+                label="Open when I sign in to Windows"
+                hint="Off by default. Windows starts the app for you when you sign in (the installed or portable app)."
+              >
+                <Switch
+                  checked={settings.openAtLogin}
+                  onCheckedChange={(v) => void save({ openAtLogin: v })}
+                  aria-label="Open when I sign in to Windows"
+                />
+              </Row>
+            </SettingItem>
             <SettingItem id="general.language">
               <Row label="Language" hint="More languages may come later.">
                 <span className="text-[13px] text-muted-foreground">English</span>

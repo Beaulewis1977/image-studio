@@ -182,6 +182,14 @@ export const SETTINGS: SettingDef[] = [
     keys: ['restoreLastView']
   },
   {
+    id: 'general.login',
+    section: 'general',
+    label: 'Open when I sign in to Windows',
+    description: 'Off by default. Windows starts the app for you when you sign in.',
+    keywords: ['startup', 'start', 'login', 'sign in', 'boot', 'autostart', 'run at startup'],
+    keys: ['openAtLogin']
+  },
+  {
     id: 'general.language',
     section: 'general',
     label: 'Language',

@@ -221,6 +221,8 @@ export interface AppSettings {
   theme: ThemePref
   /** Open the screen that was shown when the app closed. */
   restoreLastView: boolean
+  /** Open when you sign in to Windows (off by default; Phase 8). */
+  openAtLogin: boolean
   /** UI language. Only English for now. */
   language: 'en'
   generation: GenerationDefaults
@@ -252,6 +254,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   schemaVersion: SETTINGS_VERSION,
   theme: 'system',
   restoreLastView: true,
+  openAtLogin: false,
   language: 'en',
   generation: {
     imageModel: DEFAULT_IMAGE_MODEL,

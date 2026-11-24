@@ -200,6 +200,7 @@ export const settingsSchema = z.object({
   schemaVersion: z.literal(SETTINGS_VERSION),
   theme: z.enum(['light', 'dark', 'system']),
   restoreLastView: z.boolean(),
+  openAtLogin: z.boolean(),
   language: z.literal('en'),
   generation: generationSchema,
   chat: chatSchema,
