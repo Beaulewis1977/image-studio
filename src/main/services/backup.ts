@@ -67,6 +67,7 @@ export const NEVER_BACKED_UP = [
   'models-cache.json'
 ] as const
 
+const SETTINGS = 'settings.json'
 export const BACKUP_FORMAT = 1
 export const MANIFEST = 'manifest.json'
 export const LIBRARY_PREFIX = 'library/'
@@ -267,6 +268,14 @@ export async function createBackup(o: {
   }
   const file = await freeName(o.target)
   const partial = `${file}.partial`
+  // The settings as they are now, whole (read once: a write to them while
+  // the backup is made changes nothing in it).
+  const settingsItem = data.find((f) => f.name === SETTINGS)
+  const settings = settingsItem ? await readFile(settingsItem.path) : null
+  if (settingsItem && settings) {
+    manifest.bytes += settings.length - settingsItem.size
+    settingsItem.size = settings.length
+  }
   const out = await open(partial, 'wx')
   let queue: Promise<unknown> = Promise.resolve()
   let failed: Error | null = null
@@ -289,7 +298,7 @@ export async function createBackup(o: {
     const contents: ContentsEntry[] = []
     const add = async (
       name: string,
-      read: () => AsyncIterable<Uint8Array>,
+      read: () => AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
       o2: { stored?: boolean; listed?: boolean } = {}
     ): Promise<void> => {
       if (o.signal?.aborted) throw new Error('Stopped')
@@ -325,7 +334,11 @@ export async function createBackup(o: {
       { stored: true }
     )
     for (const f of [...data, ...lib])
-      await add(f.name, () => createReadStream(f.path, { highWaterMark: 1 << 20 }))
+      await add(f.name, () =>
+        f.name === SETTINGS && settings
+          ? [settings]
+          : createReadStream(f.path, { highWaterMark: 1 << 20 })
+      )
     // Last: every file's size and SHA-256, checked one by one on import.
     await add(
       CONTENTS,
@@ -340,8 +353,11 @@ export async function createBackup(o: {
     // The records as they were when it started, or no backup: anything the
     // app changes (an image imported, renamed or trashed, a chat edited)
     // writes a record, so records and library files in a backup belong together.
+    // (Not the settings: they were read once at the start, and the app
+    // writes them for small things like the window's place.)
     const mark = (l: FileItem[]): string =>
       l
+        .filter((f) => f.name !== SETTINGS)
         .map((f) => `${f.name}|${f.size}|${f.mtime}`)
         .sort()
         .join('\n')
@@ -611,6 +627,8 @@ export interface ImportNote {
   done?: ('aside' | 'in' | 'library')[]
   /** This PC's library folder, chosen before anything moved (a start cut short keeps it). */
   libraryDir?: string
+  /** The backup's settings had phone access on (it was turned off). */
+  phoneWasOn?: boolean
   /** Library images already moved (path in the backup → where it went), saved as each one goes. */
   libraryMoves?: Record<string, string>
 }
@@ -754,6 +772,8 @@ export async function applyPendingImport(
   libraryRenamed: number
   /** Left in staging: their place in the library is a link leading out of it. */
   libraryLeft: number
+  /** Phone access was on in the backup's settings, and is off now. */
+  phoneTurnedOff: boolean
 } | null> {
   const notePath = join(dataDir, IMPORT_NOTE)
   const raw = await readFile(notePath, 'utf8').catch(() => null)
@@ -829,6 +849,9 @@ export async function applyPendingImport(
     }
     // What this PC spent, and its paid jobs still open, stay counted: an
     // older backup's records never make the daily cap or a budget forget them.
+    // Phone access starts off after an import, whatever the backup's
+    // settings say (you turn it on again yourself, on this PC).
+    if (await phoneOff(join(dataDir, SETTINGS))) note.phoneWasOn = true
     await keepRows(
       join(note.keepAs, 'db', 'spend.ndjson'),
       join(dataDir, 'db', 'spend.ndjson'),
@@ -946,7 +969,13 @@ export async function applyPendingImport(
   log(
     `Imported a backup from ${new Date(note.manifest.createdAt).toISOString()}; the earlier data is kept beside the data folder`
   )
-  return { keptAs: note.keepAs, libraryRestored, libraryRenamed, libraryLeft }
+  return {
+    keptAs: note.keepAs,
+    libraryRestored,
+    libraryRenamed,
+    libraryLeft,
+    phoneTurnedOff: !!note.phoneWasOn
+  }
 }
 
 /**
@@ -1011,6 +1040,17 @@ async function rewriteStrings(path: string, remap: (v: string) => string): Promi
     return v
   }
   await writeWhole(path, JSON.stringify(walkJson(JSON.parse(raw)), null, 2))
+}
+
+/** The restored settings have phone access off. True when the backup's had it on. */
+async function phoneOff(path: string): Promise<boolean> {
+  const raw = await readFile(path, 'utf8').catch(() => null)
+  if (raw === null) return false
+  const s = JSON.parse(raw) as { phone?: { enabled?: boolean } }
+  if (!s.phone?.enabled) return false
+  s.phone.enabled = false
+  await writeWhole(path, JSON.stringify(s, null, 2))
+  return true
 }
 
 /** The restored settings keep the library folder this PC uses. */

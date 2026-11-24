@@ -130,6 +130,10 @@ export function BackupFields() {
             data folder. Nothing is deleted.
           </li>
           <li>Your API key, phone pairings and ffmpeg stay as they are.</li>
+          <li>
+            Phone access starts off afterwards, whatever the backup’s settings say. Turn it on again
+            in Settings → Phone &amp; remote.
+          </li>
           {m?.libraryFiles ? (
             <li>
               Its images go into your library folder. A file already there is never replaced: a

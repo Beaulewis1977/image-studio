@@ -2,6 +2,7 @@
 // process (settings, keys, models, projects and chats). Every navigation is a
 // change here; lib/navigation.ts records them for Back / Forward.
 
+import { toast } from 'sonner'
 import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 import type { ModelsState } from '@shared/api'
@@ -148,6 +149,25 @@ export async function loadAll(): Promise<void> {
     if (last) Object.assign(patch, last)
   }
   useApp.getState().set(patch)
+  // This start finished importing a backup: said once.
+  if (info.imported && !importSaid) {
+    importSaid = true
+    toast.success('Backup imported', {
+      description: importResultText(info.imported),
+      duration: 30_000
+    })
+  }
+}
+let importSaid = false
+
+/** What an import did, in a sentence or two (shown when the app starts again). */
+export function importResultText(r: { keptAs: string; phoneTurnedOff?: boolean }): string {
+  return (
+    `Your earlier data is kept as “${r.keptAs}” beside the data folder.` +
+    (r.phoneTurnedOff
+      ? ' Phone access was on in the backup and is off now: turn it on again in Settings → Phone & remote.'
+      : ' Phone access is off.')
+  )
 }
 
 /** Check what Billing should flag (after spending, and at start). */

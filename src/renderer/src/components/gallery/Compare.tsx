@@ -10,6 +10,7 @@ import type { Asset } from '@shared/entities'
 import { formatRelative } from '@shared/format'
 import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
+import { imageUrl } from '@/lib/image-url'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -79,18 +80,38 @@ export function CompareDialog({ ids, onClose }: { ids: string[]; onClose: () => 
       setPan({ x: 0, y: 0 })
     }
   }
+  const reduceMotion =
+    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const style = {
     transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
   }
-  const img = (a: Asset, extra?: string) => (
-    <img
-      src={assetUrl(a.id)}
-      alt={a.name}
-      draggable={false}
-      className={cn('absolute top-1/2 left-1/2 max-h-full max-w-full select-none', extra)}
-      style={style}
-    />
-  )
+  const img = (a: Asset, extra?: string) =>
+    a.media === 'video' ? (
+      // A video version (MP4, WebM): played, muted and looping, with its own
+      // controls. With "reduce motion" on it waits for Play.
+      <video
+        src={assetUrl(a.id)}
+        aria-label={a.name}
+        muted
+        loop
+        playsInline
+        controls
+        autoPlay={!reduceMotion}
+        preload="metadata"
+        poster={imageUrl(a.id, 'thumb-512')}
+        className={cn('absolute top-1/2 left-1/2 max-h-full max-w-full select-none', extra)}
+        style={style}
+        data-compare-video
+      />
+    ) : (
+      <img
+        src={assetUrl(a.id)}
+        alt={a.name}
+        draggable={false}
+        className={cn('absolute top-1/2 left-1/2 max-h-full max-w-full select-none', extra)}
+        style={style}
+      />
+    )
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>

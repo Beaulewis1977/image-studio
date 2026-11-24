@@ -29,7 +29,7 @@ export const THUMB_SIZES = [256, 512] as const
 export type ThumbSize = (typeof THUMB_SIZES)[number]
 
 /** Formats the worker can decode (Chromium's image decoders). */
-const DECODABLE = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'])
+const DECODABLE = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'])
 
 /** Makes a WebP thumbnail from an image's bytes (the worker window; a fake in tests). */
 export type ThumbRenderer = (

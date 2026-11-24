@@ -674,3 +674,50 @@ describe('eighth review of PR #24', () => {
     expect((await readdir(dir)).filter((n) => n.startsWith('moving'))).toEqual([])
   })
 })
+
+describe('after the real-data check of PR #24', () => {
+  const make = async (name: string, includeLibrary = false): Promise<string> =>
+    (
+      await createBackup({
+        dataDir: data,
+        libraryDir: library,
+        includeLibrary,
+        target: join(dir, name),
+        appVersion: '1.0.0'
+      })
+    ).file
+
+  it('phone access starts off after an import, whatever the backup’s settings say', async () => {
+    const withPhone = (enabled: boolean): string =>
+      JSON.stringify({ schemaVersion: 5, theme: 'dark', phone: { enabled, port: 47822 } })
+    await writeFile(join(data, 'settings.json'), withPhone(true))
+    const zip = await make('phone-on.zip')
+    await prepareImport({ zipPath: zip, dataDir: data })
+    const r = await applyPendingImport(data, library, () => undefined)
+    expect(r?.phoneTurnedOff).toBe(true)
+    const s = JSON.parse(await readFile(join(data, 'settings.json'), 'utf8'))
+    expect(s.phone).toEqual({ enabled: false, port: 47822 })
+    expect(s.theme).toBe('dark')
+    // A backup that had it off: nothing to say.
+    const off = await make('phone-off.zip')
+    await prepareImport({ zipPath: off, dataDir: data })
+    expect((await applyPendingImport(data, library, () => undefined))?.phoneTurnedOff).toBe(false)
+  })
+
+  it('the settings are read once at the start: a write to them while the backup is made doesn’t refuse it', async () => {
+    await writeFile(join(data, 'uploads', 'big.png'), Buffer.alloc(8 * 1024 * 1024, 1))
+    const before = await readFile(join(data, 'settings.json'), 'utf8')
+    const making = make('settings-moving.zip')
+    // As the window being moved would: the settings are written meanwhile.
+    await new Promise((r) => setTimeout(r, 5))
+    await writeFile(
+      join(data, 'settings.json'),
+      JSON.stringify({ schemaVersion: 5, theme: 'light' })
+    )
+    const zip = await making
+    // The backup holds them as they were at the start, whole.
+    const staging = join(dir, 'peek-settings')
+    await unpackBackup(zip, staging)
+    expect(await readFile(join(staging, 'settings.json'), 'utf8')).toBe(before)
+  })
+})

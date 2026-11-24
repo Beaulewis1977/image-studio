@@ -78,6 +78,30 @@ describe('playing animations', () => {
       await viewer.locator('[data-lineage-node="anim-9"]').click()
       await expect.poll(() => viewer.locator('video[data-anim]').count()).toBe(1)
       expect(await viewer.getByRole('button', { name: /(Pause|Play) animation/ }).count()).toBe(1)
+      // Compare with the version it came from: the MP4 is a playing video
+      // (not a broken picture), beside the GIF as an image.
+      await page.locator('[data-viewer-compare]').click()
+      const side = page.locator('[data-compare-side]')
+      await expect.poll(() => side.locator('video[data-compare-video]').count()).toBe(1)
+      expect(await side.locator('img').count()).toBe(1)
+      const video = side.locator('video')
+      expect(await video.getAttribute('src')).toBe('studio-asset://anim-9')
+      expect(
+        await video.evaluate(
+          (v) =>
+            (
+              v as unknown as {
+                autoplay: boolean
+                muted: boolean
+                loop: boolean
+                controls: boolean
+              }
+            ).autoplay
+        )
+      ).toBe(true)
+      expect(await video.getAttribute('controls')).not.toBeNull()
+      await page.keyboard.press('Escape')
+      await expect.poll(() => page.locator('[data-compare-side]').count()).toBe(0)
       await viewer.locator('[data-lineage-node="anim-1"]').click()
       await expect.poll(() => viewer.locator('img[data-anim]').count()).toBe(1)
       await page.keyboard.press('Escape')

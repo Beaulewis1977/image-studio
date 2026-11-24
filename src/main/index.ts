@@ -541,7 +541,9 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     encryptionAvailable: keyBox.available(),
     apiBase: apiBase ?? OPENAI_BASE,
     fakeProviders: FAKE_PROVIDERS,
-    ...(imported ? { imported: { keptAs: basename(imported.keptAs) } } : {})
+    ...(imported
+      ? { imported: { keptAs: basename(imported.keptAs), phoneTurnedOff: imported.phoneTurnedOff } }
+      : {})
   })
 
   const dates = (): ProviderDates[] => [

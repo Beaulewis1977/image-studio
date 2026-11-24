@@ -315,7 +315,7 @@ export interface AppInfo {
   /** The fake second provider is on (tests and `--fixtures --fake-providers` only). */
   fakeProviders: boolean
   /** This start finished importing a backup: the earlier data's folder (beside the data folder). */
-  imported?: { keptAs: string }
+  imported?: { keptAs: string; phoneTurnedOff?: boolean }
 }
 
 export type KeyKind = 'api' | 'admin'
