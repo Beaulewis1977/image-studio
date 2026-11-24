@@ -29,7 +29,8 @@ import { log, setLogDir } from './core/logger'
 import { closeWrites } from './core/write-guard'
 import { quitApp } from './quit'
 import { onSecondInstance, QuitGate, tieToMainWindow } from './app-windows'
-import { isDevServerUrl } from './core/app-url'
+import { devServerUrl, isDevServerUrl } from './core/app-url'
+import { installAppMenu } from './app-menu'
 import {
   checkApiBase,
   DownloadGrants,
@@ -129,6 +130,8 @@ const CHROME = {
   dark: { bg: '#111113', symbol: '#d4d4d8' }
 }
 const RENDERER_INDEX = join(__dirname, '../renderer/index.html')
+/** The dev server (`npm run dev` only; never in the packaged app). */
+const DEV_URL = devServerUrl(app.isPackaged, process.env)
 
 let mainWindow: BrowserWindow | undefined
 const quitGate = new QuitGate()
@@ -165,7 +168,7 @@ function applyTheme(theme: ThemePref, resolved?: 'light' | 'dark'): void {
  * (its dictionaries would be downloaded).
  */
 function lockSession(): void {
-  const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devUrl = DEV_URL
   const ses = session.defaultSession
   ses.webRequest.onBeforeRequest((details, cb) => {
     const ok = rendererRequestAllowed(details.url, devUrl)
@@ -184,7 +187,7 @@ function lockNavigation(win: BrowserWindow): void {
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e, url) => {
-    if (!isDevServerUrl(url, process.env.ELECTRON_RENDERER_URL)) e.preventDefault()
+    if (!isDevServerUrl(url, DEV_URL)) e.preventDefault()
   })
 }
 
@@ -207,6 +210,7 @@ async function main(): Promise<void> {
   installFetchGuard(() => policy)
   await app.whenReady()
   lockSession()
+  installAppMenu(app.isPackaged)
   log.info(`Image Studio ${app.getVersion()} starting${FIXTURES ? ' (fixtures mode)' : ''}`)
 
   let fake: FakeOpenAI | undefined
@@ -478,7 +482,7 @@ async function main(): Promise<void> {
       }))
   ]
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL
+  const devUrl = DEV_URL
   setAppPage(RENDERER_INDEX, devUrl)
   registerIpc({
     info,
@@ -779,7 +783,8 @@ async function main(): Promise<void> {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        spellcheck: false
+        spellcheck: false,
+        devTools: !app.isPackaged
       }
     })
     mainWindow = win
