@@ -51,6 +51,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
 
      Report the commit SHA, what you tested locally, and which required checks passed, failed, or are still pending. Don't report green until verified.
 7. **Use the latest stable versions** of dependencies (check with `npm view <pkg> version`, no betas), pinned exactly.
+   - Exception (approved 2026-11-23): **TypeScript stays on 6.0.x** while typescript-eslint supports only `<6.1.0` (TypeScript 7 is out). Re-check at each phase and move up when typescript-eslint does.
 8. **Never invent API details.** Check each provider's current API docs and models list (OpenAI's, and Google's Gemini API docs) for:
    - endpoints, parameters, model names, limits and retirement dates;
    - prices, and which products each credit covers.
