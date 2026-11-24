@@ -479,7 +479,7 @@ export const SETTINGS: SettingDef[] = [
     section: 'billing',
     label: 'Price table',
     description:
-      'The prices every estimate and cost uses: bundled with the app, dated, with their sources. Type your own price to use it instead (reset goes back to the bundled one).',
+      'The prices every estimate and cost uses: bundled with the app, dated, with their sources. Type a higher price of your own to use it instead (never a lower one: the budgets never count less than the bundled price). Reset goes back to the bundled one.',
     keywords: ['prices', 'price table', 'per token', 'override', 'my prices', 'rates', 'cost per'],
     keys: ['spending.providers.openai.priceOverrides']
   },

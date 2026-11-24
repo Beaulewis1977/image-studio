@@ -46,6 +46,16 @@ describe('your own prices', () => {
     })
   })
 
+  it('never lower than the bundled price: a $0 or lower one is ignored (review of PR #24)', () => {
+    const t = applyOverrides(table, [
+      { model: 'gpt-6.2-sol', unit: 'input_token', usd: 0 },
+      { model: 'gpt-6.2-sol', unit: 'output_token', usd: 9 },
+      { model: 'gpt-6.2-sol', unit: 'input_token', long: true, usd: 1 }
+    ])
+    expect(t.overridden).toBe(0)
+    expect(t.entries).toEqual(table.entries)
+  })
+
   it('cost math uses them', () => {
     const lines = [
       { model: sol, unit: 'input_token' as const, quantity: 1_000_000, category: 'chat' as const }

@@ -54,8 +54,11 @@ function PriceRow({
   const t = text.trim()
   const n = Number(t)
   const bad = !!t && (!Number.isFinite(n) || n < 0 || n > 1_000_000)
+  // Only a higher price is used: a lower one would let real charges past
+  // the daily cap and budgets.
+  const lower = !bad && !!t && n < bundled
   const commit = (): void => {
-    if (bad) return
+    if (bad || lower) return
     const next = t === '' || n === bundled ? undefined : n
     if (next !== mine) onSet(next)
     if (next === undefined) setText('')
@@ -77,9 +80,19 @@ function PriceRow({
           inputMode="decimal"
           placeholder={String(bundled)}
           aria-label={`Your price: ${label}`}
-          aria-invalid={bad}
+          aria-invalid={bad || lower}
+          title={
+            lower
+              ? 'Only a higher price can be set (the budgets never count less than the bundled price)'
+              : undefined
+          }
           className="h-7 w-[96px] text-right text-[12px] tabular-nums"
         />
+        {lower && (
+          <span className="sr-only" role="status">
+            Only a higher price can be set
+          </span>
+        )}
       </td>
       <td className="w-7 py-1">
         {mine !== undefined && (

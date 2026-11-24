@@ -22,7 +22,8 @@ import { mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { Unzip, UnzipInflate, UnzipPassThrough, Zip, ZipDeflate, ZipPassThrough } from 'fflate'
 import { isInside } from '../core/safe-paths'
-import { moveNoOverwrite, sameContent } from '../core/file-moves'
+import { SETTINGS_VERSION } from '@shared/types'
+import { moveNoOverwrite, sameContent, WontOverwriteError } from '../core/file-moves'
 
 /** What a backup holds from the data folder (top-level names). Anything else stays out. */
 export const BACKUP_ITEMS = [
@@ -61,6 +62,8 @@ export const LIBRARY_PREFIX = 'library/'
 export const IMPORT_NOTE = 'import-pending.json'
 /** fflate writes no ZIP64: stay under 4 GiB with room for the headers. */
 export const MAX_BACKUP_BYTES = 3_900 * 1024 * 1024
+/** A manifest is a few hundred bytes; anything bigger isn't one. */
+export const MAX_MANIFEST_BYTES = 64 * 1024
 
 export interface BackupManifest {
   app: 'Image Studio'
@@ -82,20 +85,46 @@ interface FileItem {
   size: number
 }
 
-async function walk(dir: string, prefix: string, out: FileItem[]): Promise<void> {
-  let entries
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return
-  }
+/**
+ * Every file under `dir`. A folder that can't be read stops the backup (a
+ * backup that left it out would look complete and lose it on import).
+ * `skipDir`: folders never entered; `keep`: which files to take.
+ */
+async function walk(
+  dir: string,
+  prefix: string,
+  out: FileItem[],
+  o: {
+    skipDir?: (path: string) => boolean
+    keep?: (name: string, siblings: Set<string>) => boolean
+  } = {}
+): Promise<void> {
+  const entries = await readdir(dir, { withFileTypes: true })
+  const siblings = new Set(entries.filter((e) => e.isFile()).map((e) => e.name.toLowerCase()))
   for (const e of entries) {
     const path = join(dir, e.name)
     const name = `${prefix}${e.name}`
-    if (e.isDirectory()) await walk(path, `${name}/`, out)
-    else if (e.isFile() && !SKIP_INSIDE.has(name) && !/\.(partial|tmp)$/i.test(e.name))
+    if (e.isDirectory()) {
+      if (!o.skipDir?.(path)) await walk(path, `${name}/`, out, o)
+    } else if (
+      e.isFile() &&
+      !SKIP_INSIDE.has(name) &&
+      !/\.(partial|tmp)$/i.test(e.name) &&
+      (!o.keep || o.keep(e.name, siblings))
+    )
       out.push({ name, path, size: (await stat(path)).size })
   }
+}
+
+/** What a library holds: images and videos, and the app's sidecar (`<stem>.json`) beside one. */
+const LIBRARY_MEDIA = /\.(png|jpe?g|webp|gif|avif|svg|apng|mp4|webm)$/i
+function libraryFile(name: string, siblings: Set<string>): boolean {
+  if (LIBRARY_MEDIA.test(name)) return true
+  if (!/\.json$/i.test(name)) return false
+  const stem = name.slice(0, -5).toLowerCase()
+  return [...siblings].some(
+    (s) => s !== name.toLowerCase() && s.startsWith(`${stem}.`) && LIBRARY_MEDIA.test(s)
+  )
 }
 
 /** The data folder's files a backup holds. */
@@ -111,10 +140,21 @@ export async function dataFiles(dataDir: string): Promise<FileItem[]> {
   return out
 }
 
-/** The library folder's files (the Trash folder in it too). */
-export async function libraryFiles(libraryDir: string): Promise<FileItem[]> {
+/**
+ * The library folder's images, videos and their sidecars (the Trash folder in
+ * it too). Never the app's data folder or anything in it, wherever the
+ * library is (a library chosen above the data folder would reach it).
+ */
+export async function libraryFiles(libraryDir: string, dataDir: string): Promise<FileItem[]> {
   const out: FileItem[] = []
-  await walk(libraryDir, LIBRARY_PREFIX, out)
+  const data = resolve(dataDir).toLowerCase()
+  const inData = (p: string): boolean => {
+    const r = resolve(p).toLowerCase()
+    return r === data || r.startsWith(data + sep)
+  }
+  // No library folder yet: nothing to take.
+  if (inData(libraryDir) || !(await stat(libraryDir).catch(() => null))) return out
+  await walk(libraryDir, LIBRARY_PREFIX, out, { skipDir: inData, keep: libraryFile })
   return out
 }
 
@@ -129,7 +169,7 @@ export interface BackupSize {
 
 export async function backupSize(dataDir: string, libraryDir: string): Promise<BackupSize> {
   const data = await dataFiles(dataDir)
-  const lib = await libraryFiles(libraryDir)
+  const lib = await libraryFiles(libraryDir, dataDir)
   const sum = (l: FileItem[]): number => l.reduce((t, f) => t + f.size, 0)
   return {
     files: data.length,
@@ -170,7 +210,7 @@ export async function createBackup(o: {
   signal?: AbortSignal
 }): Promise<{ file: string; manifest: BackupManifest }> {
   const data = await dataFiles(o.dataDir)
-  const lib = o.includeLibrary ? await libraryFiles(o.libraryDir) : []
+  const lib = o.includeLibrary ? await libraryFiles(o.libraryDir, o.dataDir) : []
   const sum = (l: FileItem[]): number => l.reduce((t, f) => t + f.size, 0)
   if (sum(data) + sum(lib) > MAX_BACKUP_BYTES)
     throw new Error(
@@ -236,8 +276,19 @@ export async function createBackup(o: {
     throw err
   }
   await out.close()
-  await rename(partial, file)
-  return { file, manifest }
+  // Published without ever replacing a file: one made under that name in the
+  // meantime keeps it, and the backup takes the next free name.
+  let published = file
+  for (let tries = 0; ; tries++) {
+    try {
+      await moveNoOverwrite(partial, published)
+      break
+    } catch (err) {
+      if (!(err instanceof WontOverwriteError) || tries > 20) throw err
+      published = await freeName(file)
+    }
+  }
+  return { file: published, manifest }
 }
 
 // ─── Import ─────────────────────────────────────────────────────────────
@@ -277,6 +328,10 @@ export async function unpackBackup(
     })
   }
   let total = 0
+  /** Files started and finished (a truncated backup leaves some unfinished). */
+  let started = 0
+  let finished = 0
+  let restoredBytes = 0
   const unzip = new Unzip((file) => {
     const name = file.name
     if (name.endsWith('/')) return // a folder entry
@@ -293,6 +348,15 @@ export async function unpackBackup(
       failed ??= new BackupError('This backup has a file outside its own folders')
       return
     }
+    // Sizes checked before anything is kept: a manifest is small, and no
+    // file is bigger than a whole backup may be.
+    const limit = isManifest ? MAX_MANIFEST_BYTES : MAX_BACKUP_BYTES
+    if (file.originalSize !== undefined && file.originalSize > limit) {
+      failed ??= new BackupError('This backup has a file bigger than the app expects')
+      return
+    }
+    let fileBytes = 0
+    if (!isManifest) started++
     const chunks: Uint8Array[] = []
     let handle: Awaited<ReturnType<typeof open>> | null = null
     if (!isManifest)
@@ -306,9 +370,14 @@ export async function unpackBackup(
         return
       }
       total += data.length
-      if (total > MAX_BACKUP_BYTES * 2) {
+      fileBytes += data.length
+      if (total > MAX_BACKUP_BYTES * 2 || fileBytes > limit) {
         failed ??= new BackupError('This backup unpacks to more than the app expects')
         return
+      }
+      if (!isManifest && final) {
+        finished++
+        restoredBytes += fileBytes
       }
       if (isManifest) {
         chunks.push(data)
@@ -330,16 +399,40 @@ export async function unpackBackup(
   })
   unzip.register(UnzipInflate)
   unzip.register(UnzipPassThrough)
+  const damaged = (): BackupError =>
+    new BackupError('This backup is incomplete or damaged, so nothing was changed.')
   for await (const chunk of createReadStream(zipPath, { highWaterMark: 1 << 20 })) {
-    unzip.push(chunk as Uint8Array)
+    try {
+      unzip.push(chunk as Uint8Array)
+    } catch {
+      failed ??= damaged()
+    }
     await queue
     if (failed) break
     if (o.manifestOnly && manifest) break
   }
-  if (!failed && !o.manifestOnly) unzip.push(new Uint8Array(0), true)
+  if (!failed && !o.manifestOnly)
+    try {
+      unzip.push(new Uint8Array(0), true)
+    } catch {
+      failed ??= damaged()
+    }
   await queue
   if (failed) throw failed
   if (!manifest) throw new BackupError('This isn’t an Image Studio backup (it has no manifest).')
+  if (!o.manifestOnly) {
+    // Whole, or refused: every file finished, and exactly what the manifest
+    // says (a backup cut short would otherwise replace your records with less).
+    const m = manifest as BackupManifest
+    if (
+      finished !== started ||
+      finished !== m.files + m.libraryFiles ||
+      restoredBytes !== m.bytes + m.libraryBytes
+    )
+      throw new BackupError(
+        'This backup is incomplete (it was cut short or damaged), so nothing was changed.'
+      )
+  }
   return manifest
 }
 
@@ -375,6 +468,8 @@ export interface ImportNote {
   manifest: BackupManifest
   /** Steps finished (a start cut short goes on from the next one). */
   done?: ('aside' | 'in' | 'library')[]
+  /** Library images already moved (path in the backup → where it went), saved as each one goes. */
+  libraryMoves?: Record<string, string>
 }
 
 /** A file written whole or not at all (a temp name, then renamed over). */
@@ -404,6 +499,7 @@ export async function prepareImport(o: {
   let manifest: BackupManifest
   try {
     manifest = await unpackBackup(o.zipPath, staging)
+    await checkStaged(staging)
   } catch (err) {
     await removeOwnFolder(staging)
     throw err
@@ -412,6 +508,38 @@ export async function prepareImport(o: {
   const note: ImportNote = { staging, keepAs, manifest }
   await writeFile(join(o.dataDir, IMPORT_NOTE), JSON.stringify(note, null, 2), { flag: 'wx' })
   return note
+}
+
+/**
+ * The backup's records, checked while they're still in staging (nothing of
+ * yours has moved yet): its settings must be a version this app knows, and
+ * every JSON record file must read.
+ */
+async function checkStaged(staging: string): Promise<void> {
+  const read = async (rel: string): Promise<unknown> => {
+    const raw = await readFile(join(staging, rel), 'utf8').catch(() => null)
+    if (raw === null) return undefined
+    try {
+      return JSON.parse(raw)
+    } catch {
+      throw new BackupError(
+        `This backup’s ${rel.split(sep).join('/')} can’t be read, so nothing was changed.`
+      )
+    }
+  }
+  const settings = (await read('settings.json')) as { schemaVersion?: unknown } | undefined
+  if (settings !== undefined) {
+    const v = settings && typeof settings === 'object' ? settings.schemaVersion : undefined
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1)
+      throw new BackupError('This backup’s settings can’t be read, so nothing was changed.')
+    if (v > SETTINGS_VERSION)
+      throw new BackupError(
+        'This backup was made by a newer version of the app (its settings are newer). Update first.'
+      )
+  }
+  const db = await readdir(join(staging, 'db')).catch(() => [] as string[])
+  for (const f of db) if (f.endsWith('.json')) await read(join('db', f))
+  await read('trash.json')
 }
 
 /** A folder the app made itself, removed (staging only: its own files, then the folder). */
@@ -445,9 +573,15 @@ export async function applyPendingImport(
     return null
   }
   const done = new Set(note.done ?? [])
+  const moved = new Map<string, string>(Object.entries(note.libraryMoves ?? {}))
+  const save = (): Promise<void> =>
+    writeWhole(
+      notePath,
+      JSON.stringify({ ...note, done: [...done], libraryMoves: Object.fromEntries(moved) }, null, 2)
+    )
   const step = async (name: 'aside' | 'in' | 'library'): Promise<void> => {
     done.add(name)
-    await writeWhole(notePath, JSON.stringify({ ...note, done: [...done] }, null, 2))
+    await save()
   }
   // 1. The current records move aside (nothing deleted).
   if (!done.has('aside')) {
@@ -473,17 +607,28 @@ export async function applyPendingImport(
   // 3. Library images: into the current library folder, never over a file.
   let libraryRestored = 0
   let libraryRenamed = 0
-  const moved = new Map<string, string>()
   const libStaging = join(note.staging, 'library')
   if (!done.has('library') && (await stat(libStaging).catch(() => null))) {
     const files: FileItem[] = []
     await walk(libStaging, '', files)
     for (const f of files) {
       const rel = f.name.split('/')
+      // Noted before a start was cut short: still here means not moved yet,
+      // so it goes to the place noted (unless something is there already).
+      const noted = moved.get(rel.join(sep))
+      if (noted) {
+        if (!(await stat(noted).catch(() => null))) {
+          await mkdir(dirname(noted), { recursive: true })
+          await moveNoOverwrite(f.path, noted)
+          libraryRestored++
+        }
+        continue
+      }
       let to = join(libraryDir, ...rel)
       const there = await stat(to).catch(() => null)
       if (there && there.size === f.size && (await sameContent(f.path, to))) {
         moved.set(rel.join(sep), to) // the same file is already there
+        await save()
         continue
       }
       if (there) {
@@ -496,11 +641,13 @@ export async function applyPendingImport(
         libraryRenamed++
       }
       await mkdir(dirname(to), { recursive: true })
-      await moveNoOverwrite(f.path, to)
+      // Its new place is noted before the move: a start cut short in between
+      // finds it at one place or the other, never with a lost "(restored)" name.
       moved.set(rel.join(sep), to)
+      await save()
+      await moveNoOverwrite(f.path, to)
       libraryRestored++
     }
-    await step('library')
   }
   // 4. The restored records point at the restored images (and the current
   //    library folder stays the one in Settings).
@@ -516,6 +663,8 @@ export async function applyPendingImport(
       await rewriteStrings(join(dataDir, f), remap)
     await keepLibraryFolder(join(dataDir, 'settings.json'), libraryDir)
   }
+  // The library step counts as done only once the records point at it.
+  if (!done.has('library')) await step('library')
   // 5. Done: the note goes with the earlier data, and the staging folder
   //    (the app's own unpacked copy: only files already in the library are
   //    left in it) is removed.

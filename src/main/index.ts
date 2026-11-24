@@ -268,14 +268,26 @@ async function main(): Promise<void> {
 
   // An import you confirmed last time (Settings → Data): finished now, before
   // anything in the data folder is opened. The earlier data is kept beside it.
-  const imported = await applyPendingImport(
-    dataDir,
-    layout ? layout.libraryDir : await currentLibraryDir(dataDir),
-    (m) => log.info(m)
-  ).catch((err: unknown) => {
+  // If it can't be finished, nothing is opened (no service may write into a
+  // half-swapped folder): the app says so and quits, and tries again next start.
+  let imported: Awaited<ReturnType<typeof applyPendingImport>> = null
+  try {
+    imported = await applyPendingImport(
+      dataDir,
+      layout ? layout.libraryDir : await currentLibraryDir(dataDir),
+      (m) => log.info(m)
+    )
+  } catch (err) {
     log.error(`Finishing an import: ${(err as Error).message}`)
-    return null
-  })
+    dialog.showErrorBox(
+      'Image Studio couldn’t finish importing a backup',
+      `${(err as Error).message}
+
+Nothing was deleted: your earlier data is in the “…-before-import-…” folder beside the app’s data folder. The app will try to finish the next time it starts.`
+    )
+    app.exit(1)
+    return
+  }
 
   const settings = new SettingsService(join(dataDir, 'settings.json'), [dataDir])
   await settings.load()
