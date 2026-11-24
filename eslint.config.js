@@ -121,9 +121,17 @@ export default tseslint.config(
         },
         {
           // Any other object's fetch (session.fetch, net.fetch…) goes around
-          // the guarded global one. A class's own fetch method is fine.
-          selector:
-            "CallExpression[callee.type='MemberExpression'][callee.property.name='fetch']:not([callee.object.type='ThisExpression']):not([callee.object.name='globalThis'])",
+          // the guarded global one: called, read (`.fetch.bind(…)`,
+          // `const f = ses.fetch`), by a computed key (`ses['fetch']`,
+          // `` ses[`fetch`] ``) or destructured (`const { fetch } = ses`).
+          // Only globalThis.fetch and a class's own this.fetch are fine.
+          selector: [
+            "MemberExpression[computed=false][property.name='fetch']:not([object.type='ThisExpression']):not([object.name='globalThis'])",
+            "MemberExpression[computed=true][property.value='fetch']",
+            "MemberExpression[computed=true][property.type='TemplateLiteral'][property.quasis.0.value.cooked='fetch']",
+            "ObjectPattern > Property[key.name='fetch']",
+            "ObjectPattern > Property[key.value='fetch']"
+          ].join(', '),
           message:
             'Use the global fetch (guarded by the allow-list), not another object’s fetch (CLAUDE.md hard rule 3).'
         }

@@ -66,7 +66,15 @@ describe('network modules in the main process', () => {
       "import dns from 'dns'\nexport const a = dns",
       "export const a = require('node:https')",
       "export const a = import('node:tls')",
-      "import { request } from 'undici'\nexport const a = request"
+      "import { request } from 'undici'\nexport const a = request",
+      // Another object's fetch read, by a computed key or destructured
+      // (second review of PR #22).
+      "import { session } from 'electron'\nexport const a = session.defaultSession['fetch']('https://x.example/')",
+      "import { session } from 'electron'\nexport const a = session.defaultSession[`fetch`]('https://x.example/')",
+      "import { session } from 'electron'\nexport const a = session.defaultSession.fetch.bind(session.defaultSession)",
+      "import { session } from 'electron'\nconst f = session.defaultSession.fetch\nexport const a = f",
+      "import { session } from 'electron'\nconst { fetch: f } = session.defaultSession\nexport const a = f",
+      "import { session } from 'electron'\nconst { 'fetch': f } = session.defaultSession\nexport const a = f"
     ]
     for (const code of cases)
       expect((await lint(code, 'src/main/probe.ts')).length, code).toBeGreaterThan(0)
@@ -126,6 +134,25 @@ describe('the home folder in the log', () => {
       'file:///C:/Users/Jane%20Doe%20Jr/x'
     )
     expect(hideHome('C:\\Users\\Joséé\\x', jose)).toBe('C:\\Users\\Joséé\\x')
+  })
+
+  it('as a Windows short (8.3) alias, and before a full stop (second review of PR #22)', () => {
+    const jane = 'C:\\Users\\Jane Doe'
+    expect(hideHome('C:\\Users\\JANEDO~1\\AppData\\x and C:/Users/janedo~2/y', jane)).toBe(
+      '~\\AppData\\x and ~/y'
+    )
+    expect(hideHome('C:\\Users\\JA1B2C~5\\x', jane)).toBe('~\\x')
+    expect(hideHome('C:\\Users\\RUNNER~1\\AppData\\Local\\Temp', 'C:\\Users\\runneradmin')).toBe(
+      '~\\AppData\\Local\\Temp'
+    )
+    expect(hideHome('C:\\Users\\JOHN~1.SMI\\x', 'C:\\Users\\john.smith')).toBe('~\\x')
+    expect(hideHome('Saved in C:\\Users\\Jane Doe.', jane)).toBe('Saved in ~.')
+    expect(hideHome('Saved in C:\\Users\\JANEDO~1.', jane)).toBe('Saved in ~.')
+    // A name that is already short has no alias; other folders stay.
+    expect(hideHome('C:\\Users\\SOMEON~1\\x', 'C:\\Users\\Someone')).toBe('C:\\Users\\SOMEON~1\\x')
+    expect(hideHome('C:\\Users\\Jane Doe.old\\x', jane)).toBe('C:\\Users\\Jane Doe.old\\x')
+    expect(hideHome('C:\\Users\\JANEDO~1x\\y', jane)).toBe('C:\\Users\\JANEDO~1x\\y')
+    expect(hideHome('C:\\Program Files\\PROGRA~1\\x', jane)).toBe('C:\\Program Files\\PROGRA~1\\x')
   })
 
   it('a blocked window request is shortened only after the home folder is hidden', () => {

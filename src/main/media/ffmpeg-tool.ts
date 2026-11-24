@@ -48,7 +48,8 @@ export interface FfmpegToolDeps {
   dataDir: string
   /** Allow the pinned download for this install only (returns the undo). */
   allowDownload: (d: ToolDownload) => () => void
-  fetch?: typeof fetch
+  /** Tests: another fetch (the app's is the guarded global one). */
+  fetchFn?: typeof fetch
   now?: () => number
   /** Tests: another pin (a local fake server, a small zip). */
   pin?: FfmpegPin
@@ -332,7 +333,7 @@ export class FfmpegTool {
     signal: AbortSignal,
     onBytes: (n: number) => void
   ): Promise<void> {
-    const f = this.d.fetch ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a))
+    const f = this.d.fetchFn ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a))
     let url = this.pin.url
     let res: Response | null = null
     for (let hop = 0; hop < 3; hop++) {
