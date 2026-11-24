@@ -66,13 +66,13 @@ describe('your own prices', () => {
       hasKey: () => true
     } as unknown as Provider
     const r = new ProviderRegistry([provider])
-    let mine: { model: string; unit: 'input_token'; usd: number }[] | undefined
-    r.setPriceOverrides(() => mine)
+    const mine: { list?: { model: string; unit: 'input_token'; usd: number }[] } = {}
+    r.setPriceOverrides(() => mine.list)
     const bundled = r
       .prices()
       .openai!.entries.find((e) => e.model === 'gpt-6.2-sol' && e.unit === 'input_token')
     expect(bundled?.usd).toBe(2)
-    mine = [{ model: 'gpt-6.2-sol', unit: 'input_token', usd: 2.5 }]
+    mine.list = [{ model: 'gpt-6.2-sol', unit: 'input_token', usd: 2.5 }]
     expect(
       r.prices().openai!.entries.find((e) => e.model === 'gpt-6.2-sol' && e.unit === 'input_token')
         ?.usd
