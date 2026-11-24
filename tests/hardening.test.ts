@@ -51,10 +51,31 @@ describe('network modules in the main process', () => {
     expect(await lint(code, 'src/main/probe.ts')).toHaveLength(4)
   })
 
+  it('every other way in is refused too (review of PR #22)', async () => {
+    const cases = [
+      // Electron by namespace, default import, dynamic import or require.
+      "import * as electron from 'electron'\nexport const a = electron.net.fetch('https://x.example/')",
+      "import electron from 'electron'\nexport const a = electron",
+      "export const a = import('electron')",
+      "export const a = require('electron')",
+      // Another object's fetch: Electron's session or net.
+      "import { session } from 'electron'\nexport const a = session.defaultSession.fetch('https://x.example/')",
+      "export const a = (ses: { fetch(u: string): unknown }) => ses.fetch('https://x.example/')",
+      // DNS and the other module spellings.
+      "import { lookup } from 'node:dns/promises'\nexport const a = lookup",
+      "import dns from 'dns'\nexport const a = dns",
+      "export const a = require('node:https')",
+      "export const a = import('node:tls')",
+      "import { request } from 'undici'\nexport const a = request"
+    ]
+    for (const code of cases)
+      expect((await lint(code, 'src/main/probe.ts')).length, code).toBeGreaterThan(0)
+  })
+
   it('fetch, other Node modules and the phone server are fine', async () => {
     expect(
       await lint(
-        "import { join } from 'node:path'\nexport const a = [join, fetch]",
+        "import { join } from 'node:path'\nimport { app } from 'electron'\nexport const a = [join, fetch, app, globalThis.fetch('https://api.openai.com/v1/models')]\nexport class B { fetch() { return this.fetch() } }",
         'src/main/probe.ts'
       )
     ).toEqual([])
@@ -78,6 +99,40 @@ describe('the home folder in the log', () => {
       '~/Pictures/a.png and ~'
     )
     expect(hideHome('"C:\\Users\\Someone" done', home)).toBe('"~" done')
+  })
+
+  it('encoded as in a file: URL, and followed by punctuation (review of PR #22)', () => {
+    const jane = 'C:\\Users\\Jane Doe'
+    expect(hideHome('Blocked file:///C:/Users/Jane%20Doe/secret.txt', jane)).toBe(
+      'Blocked file:///~/secret.txt'
+    )
+    expect(hideHome('file:///c:/users/jane%20doe', jane)).toBe('file:///~')
+    expect(hideHome('C%3A%5CUsers%5CJane%20Doe%5Cx and C:%2FUsers%2FJane%20Doe', jane)).toBe(
+      '~%5Cx and ~'
+    )
+    expect(
+      hideHome(
+        'in C:\\Users\\Jane Doe: not found; (C:\\Users\\Jane Doe), C:\\Users\\Jane Doe!',
+        jane
+      )
+    ).toBe('in ~: not found; (~), ~!')
+    const jose = 'C:\\Users\\José'
+    expect(hideHome('file:///C:/Users/Jos%C3%A9/a and C:\\Users\\José\\b', jose)).toBe(
+      'file:///~/a and ~\\b'
+    )
+    // Still only the whole folder.
+    expect(hideHome('C:\\Users\\Jane Doe2\\x', jane)).toBe('C:\\Users\\Jane Doe2\\x')
+    expect(hideHome('file:///C:/Users/Jane%20Doe%20Jr/x', jane)).toBe(
+      'file:///C:/Users/Jane%20Doe%20Jr/x'
+    )
+    expect(hideHome('C:\\Users\\Joséé\\x', jose)).toBe('C:\\Users\\Joséé\\x')
+  })
+
+  it('a blocked window request is shortened only after the home folder is hidden', () => {
+    const main = readFileSync(join(import.meta.dirname, '../src/main/index.ts'), 'utf8')
+    expect(main).toMatch(
+      /Blocked a window request to \$\{hideHome\(details\.url\)\.slice\(0, 80\)\}/
+    )
   })
 
   it('leaves another folder that only starts the same alone', () => {

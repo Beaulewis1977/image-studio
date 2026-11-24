@@ -5,6 +5,9 @@ import tseslint from 'typescript-eslint'
 import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 
+/** Node modules that reach the network without fetch (an esquery regex; `.` stands for the `/`). */
+const NET_MODULES = '/^(node:)?(http|https|http2|net|tls|dgram|dns)(.promises)?$|^undici$/'
+
 export default tseslint.config(
   {
     ignores: ['out', 'dist', 'release', 'node_modules', 'fixtures', '.fixtures-data', 'docs']
@@ -89,8 +92,13 @@ export default tseslint.config(
       'no-restricted-syntax': [
         'error',
         {
-          selector:
-            'ImportDeclaration[source.value=/^(node:)?(http|https|http2|net|tls|dgram)$/], ImportExpression[source.value=/^(node:)?(http|https|http2|net|tls|dgram)$/]',
+          // Static and dynamic imports and require(), with or without
+          // `node:` and `/promises` (dns too: a lookup is network traffic).
+          selector: [
+            `ImportDeclaration[source.value=${NET_MODULES}]`,
+            `ImportExpression[source.value=${NET_MODULES}]`,
+            `CallExpression[callee.name='require'][arguments.0.value=${NET_MODULES}]`
+          ].join(', '),
           message:
             'Network access goes through fetch only, so the allow-list sees it (CLAUDE.md hard rule 3).'
         },
@@ -99,6 +107,25 @@ export default tseslint.config(
             "ImportDeclaration[source.value='electron'] ImportSpecifier[imported.name='net']",
           message:
             'Electron’s net module goes around the allow-list: use fetch (CLAUDE.md hard rule 3).'
+        },
+        {
+          // Named imports only, so the `net` check above sees every use.
+          selector: [
+            "ImportDeclaration[source.value='electron'] ImportNamespaceSpecifier",
+            "ImportDeclaration[source.value='electron'] ImportDefaultSpecifier",
+            "ImportExpression[source.value='electron']",
+            "CallExpression[callee.name='require'][arguments.0.value='electron']"
+          ].join(', '),
+          message:
+            'Import from electron by name (import { app } from …), so the network checks can see what is used (CLAUDE.md hard rule 3).'
+        },
+        {
+          // Any other object's fetch (session.fetch, net.fetch…) goes around
+          // the guarded global one. A class's own fetch method is fine.
+          selector:
+            "CallExpression[callee.type='MemberExpression'][callee.property.name='fetch']:not([callee.object.type='ThisExpression']):not([callee.object.name='globalThis'])",
+          message:
+            'Use the global fetch (guarded by the allow-list), not another object’s fetch (CLAUDE.md hard rule 3).'
         }
       ]
     }

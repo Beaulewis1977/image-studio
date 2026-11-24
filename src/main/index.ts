@@ -25,7 +25,7 @@ import { InputTokenMemory } from './edits/input-memory'
 import { JobJournal } from './chat/jobs'
 import { SpendLedger } from './chat/spend'
 import { CostsService } from './providers/openai/costs'
-import { log, setLogDir } from './core/logger'
+import { hideHome, log, setLogDir } from './core/logger'
 import { noSpellcheck } from './core/spellcheck'
 import { closeWrites } from './core/write-guard'
 import { quitApp } from './quit'
@@ -180,7 +180,8 @@ function lockSession(): void {
   const ses = session.defaultSession
   ses.webRequest.onBeforeRequest((details, cb) => {
     const ok = rendererRequestAllowed(details.url, devUrl, RENDERER_DIR)
-    if (!ok) log.warn(`Blocked a window request to ${details.url.slice(0, 80)}`)
+    // Shortened after the home folder is hidden, so no part of it is left.
+    if (!ok) log.warn(`Blocked a window request to ${hideHome(details.url).slice(0, 80)}`)
     cb({ cancel: !ok })
   })
   noSpellcheck(ses)

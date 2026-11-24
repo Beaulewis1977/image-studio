@@ -20,18 +20,26 @@ export function redact(text: string): string {
   return hideHome(redactKeys(out))
 }
 
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 /**
  * Your home folder (it holds your Windows user name) shows as `~` in the
- * log, with \ or / and in any case, so a log can be shared in a bug report.
+ * log, so a log can be shared in a bug report: with \ or /, in any case,
+ * and percent-encoded as in a file: URL (`C:/Users/Jane%20Doe`). Only the
+ * whole folder: `C:\Users\Jane2` stays as it is for a home of `C:\Users\Jane`.
  */
 export function hideHome(text: string, home: string = homedir()): string {
   const h = home.replace(/[\\/]+$/, '')
   if (h.length < 4) return text
-  const pattern = h
-    .split(/[\\/]/)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('[\\\\/]')
-  return text.replace(new RegExp(`${pattern}(?![^\\\\/\\s"'])`, 'gi'), '~')
+  // Each folder name as written, or encoded (a space is %20, `:` may be %3A).
+  const part = (p: string): string =>
+    `(?:${[...new Set([p, encodeURI(p), encodeURIComponent(p)])].map(escapeRe).join('|')})`
+  const slash = '(?:[\\\\/]|%5c|%2f)'
+  const pattern = h.split(/[\\/]/).map(part).join(slash)
+  // Not followed by more of a name: a letter, digit, _ . - or an encoded
+  // character other than a slash.
+  const end = '(?![\\p{L}\\p{N}_.-]|%(?!5c|2f)[0-9a-f]{2})'
+  return text.replace(new RegExp(pattern + end, 'giu'), '~')
 }
 
 /** A key the app holds: never written to the log, in any form. */
