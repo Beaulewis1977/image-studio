@@ -28,6 +28,14 @@ export function strictProblem(schema: unknown, at = 'parameters'): string | null
   if (at === 'parameters' && (s.type !== 'object' || 'anyOf' in s))
     return `${at} must be an object schema at its root (type: "object", no anyOf)`
   const types = Array.isArray(s.type) ? s.type : [s.type]
+  // A nullable field with a list of values must list null too: strict mode
+  // then can't send null, and the model is made to pick a value (it picked
+  // the first: convert_media got rotate 90°, crop 1:1 and a flip nobody asked
+  // for; real-data re-check of PR #20).
+  if (types.includes('null') && Array.isArray(s.enum) && !s.enum.includes(null))
+    return `${at} is nullable but its enum has no null`
+  if (types.includes('null') && 'const' in s && s.const !== null)
+    return `${at} is nullable but its const isn’t null`
   // Every schema inside is checked the same way: unions and shared definitions too.
   if (s.anyOf !== undefined) {
     if (!Array.isArray(s.anyOf)) return `${at}.anyOf must be a list`

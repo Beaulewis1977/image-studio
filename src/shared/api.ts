@@ -19,6 +19,7 @@ import type {
   Project,
   StylePreset,
   Session,
+  RecipePreset,
   TrashItem,
   DeletePreview,
   DeleteResult,
@@ -477,6 +478,19 @@ export interface StudioApi {
   convertStart(recipe: Recipe): Promise<ConvertJob>
   convertCancel(id: string): Promise<void>
   convertJobs(): Promise<ConvertJob[]>
+  /** Convert / Edit's images, an older video's size and length read first (with ffmpeg). */
+  convertPrepare(ids: string[]): Promise<Asset[]>
+  /** A quick, small version (≤ 320 px, the first 3 s), never saved; `id` is the window's own, to stop it. */
+  convertPreview(recipe: Recipe, id: string): Promise<{ bytes: Uint8Array; mime: string }>
+  convertCancelPreview(id: string): Promise<void>
+  /** Saved conversions (global). Delete moves one to the Trash. */
+  convertPresets(): Promise<RecipePreset[]>
+  saveConvertPreset(p: {
+    id?: string
+    name: string
+    recipe: Omit<Recipe, 'inputs'>
+  }): Promise<RecipePreset>
+  trashConvertPreset(id: string): Promise<TrashItem>
   onConvertChanged(cb: (job: ConvertJob) => void): () => void
 
   /** The models state changed (a refresh started or ended, or a key changed). */

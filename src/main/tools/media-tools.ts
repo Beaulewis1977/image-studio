@@ -1,0 +1,345 @@
+// The chat's media tools (Phase 7b), in the Step 0 registry:
+//
+// - convert_media: the chat model asks for a conversion as a few named
+//   settings; the app turns them into a recipe (data), checks it like any
+//   other (checkRecipe), and runs it on this PC with ffmpeg. Free and local,
+//   risk "change" (it only ever makes new images), never asks first; Stop
+//   stops it. Its results show under the image they came from.
+// - animate_svg: offered only for a message sent as "Animate SVG". The chat
+//   model writes the whole animated SVG as the tool's argument (its text
+//   tokens are the reply's own cost, counted at their worst case before it's
+//   sent); the app cleans it (svg-safe.ts), checks it animates, and saves it
+//   as a new image, lineage "animate".
+
+import { ANIMATE_MAX_SVG_BYTES } from '@shared/chat'
+import {
+  checkRecipe,
+  OUTPUTS,
+  RecipeError,
+  type OutputFormat,
+  type Recipe,
+  type RecipeStep
+} from '@shared/recipe'
+import { describeRecipe } from '@shared/recipe-plan'
+import type { Cost } from '@shared/providers/types'
+import { canEncode } from '@shared/ffmpeg'
+import { appError } from '@shared/errors'
+import { ProviderError } from '../providers/types'
+import { imageHandles } from '../chat/context'
+import type { ConvertService } from '../media/convert'
+import type { FfmpegTool } from '../media/ffmpeg-tool'
+import { sanitizeSvg, svgAnimation } from '../media/svg-safe'
+import type { AnyTool } from './registry'
+import type { Rejected, ToolCallCtx, ToolPlugin } from './types'
+
+export const CONVERT_MEDIA = 'convert_media'
+export const ANIMATE_SVG = 'animate_svg'
+
+const FREE: Cost = { lines: [], usd: 0, unknown: false }
+
+/**
+ * A field the model may leave out (null). A list of values gets null too:
+ * without it, strict mode can't send null and the model must pick a value
+ * (it picked the first: rotate 90°, crop 1:1, flip; real-data re-check of PR #20).
+ */
+const nullable = (t: Record<string, unknown>): Record<string, unknown> => ({
+  ...t,
+  type: [t.type as string, 'null'],
+  ...(Array.isArray(t.enum) ? { enum: [...(t.enum as unknown[]), null] } : {})
+})
+const strict = (props: Record<string, Record<string, unknown>>): Record<string, unknown> => ({
+  type: 'object',
+  properties: props,
+  required: Object.keys(props),
+  additionalProperties: false
+})
+
+const FORMATS = Object.keys(OUTPUTS) as OutputFormat[]
+
+export interface MediaToolDeps {
+  convert: () => ConvertService
+  ffmpeg: () => FfmpegTool
+}
+
+const refused = (note: string): Rejected => ({ ok: false, status: 'refused', note, tell: note })
+const failed = (note: string): Rejected => ({ ok: false, status: 'failed', note, tell: note })
+
+/** The chat's images by handle (img_1…), from the messages this call can see. */
+function byHandle(ctx: ToolCallCtx): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const [id, h] of imageHandles(ctx.messages, ctx.user?.id)) out.set(h, id)
+  return out
+}
+
+type ConvertArgs = Record<string, unknown>
+
+/** The tool's named settings → a recipe (checked by the service, like any). */
+export function recipeFromArgs(a: ConvertArgs, ids: string[]): Record<string, unknown> {
+  const steps: RecipeStep[] = []
+  const n = (k: string): number | null => (typeof a[k] === 'number' ? (a[k] as number) : null)
+  const s = (k: string): string | null => (typeof a[k] === 'string' ? (a[k] as string) : null)
+  if (n('trim_start_s') !== null || n('trim_end_s') !== null)
+    steps.push({
+      op: 'trim',
+      startMs: Math.round((n('trim_start_s') ?? 0) * 1000),
+      endMs: Math.round((n('trim_end_s') ?? 0) * 1000)
+    })
+  if (n('fps') !== null) steps.push({ op: 'fps', fps: n('fps')! })
+  if (n('width') !== null) steps.push({ op: 'scale', width: n('width')! })
+  if (s('crop')) steps.push({ op: 'crop', aspect: s('crop') as never })
+  if (n('rotate') !== null) steps.push({ op: 'rotate', deg: n('rotate') as never })
+  if (s('flip')) steps.push({ op: 'flip', h: s('flip') !== 'v', v: s('flip') !== 'h' })
+  if (n('speed') !== null) steps.push({ op: 'speed', factor: n('speed')! })
+  if (s('direction') === 'reverse' || s('direction') === 'boomerang')
+    steps.push({ op: s('direction') as 'reverse' })
+  if (n('fade_in_ms') !== null || n('fade_out_ms') !== null)
+    steps.push({ op: 'fade', inMs: n('fade_in_ms') ?? 0, outMs: n('fade_out_ms') ?? 0 })
+  if (a.grayscale === true) steps.push({ op: 'look', grayscale: true } as never)
+  if (s('caption'))
+    steps.push({
+      op: 'caption',
+      text: s('caption'),
+      position: s('caption_position') ?? 'bottom'
+    } as never)
+  const what = s('what') ?? 'convert'
+  const pick =
+    s('pick') === 'frames'
+      ? { mode: 'frames', count: n('pick_count') ?? 10 }
+      : s('pick') === 'sheet'
+        ? { mode: 'sheet', cols: 4, rows: Math.max(1, Math.ceil((n('pick_count') ?? 12) / 4)) }
+        : s('pick') === 'frame'
+          ? { mode: 'at', atMs: Math.round((n('pick_at_s') ?? 0) * 1000) }
+          : undefined
+  return {
+    ...(what === 'join' || what === 'stack' ? { kind: what } : {}),
+    ...(what === 'stack' ? { layout: s('layout') ?? 'row' } : {}),
+    inputs: ids,
+    ...(n('frame_ms') !== null ? { frameMs: n('frame_ms') } : {}),
+    ...(n('crossfade_ms') !== null ? { crossfadeMs: n('crossfade_ms') } : {}),
+    steps,
+    output: {
+      format: s('format'),
+      ...(n('loop') !== null ? { plays: n('loop') } : {}),
+      ...(n('max_mb') !== null ? { maxMb: n('max_mb') } : {}),
+      ...(pick ? { pick } : {})
+    }
+  }
+}
+
+function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
+  const int = { type: 'integer' }
+  const num = { type: 'number' }
+  const str = { type: 'string' }
+  return {
+    name: CONVERT_MEDIA,
+    source: { kind: 'app' },
+    risk: 'change',
+    // It only ever makes new images, free, on this PC; Stop stops it.
+    approval: 'never',
+    card: { label: 'Convert on this PC', icon: 'wrench' },
+    offered: () => d.ffmpeg().status().state === 'ready',
+    description: () =>
+      'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, a caption, stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2); each image’s line says whether it’s animated or still, its format, frames, length and size. ' +
+      'Apply only what the user asked for: set every other setting to null (no rotation, crop, flip, width, speed, caption or anything else they didn’t ask for). The user sees every step on the card. Call it once per result.',
+    parameters: () =>
+      strict({
+        image_ids: {
+          type: 'array',
+          items: str,
+          description: 'Handles of images in this chat (img_1…), in order.'
+        },
+        what: { type: 'string', enum: ['convert', 'extract', 'frames', 'join', 'stack'] },
+        format: {
+          type: 'string',
+          enum: FORMATS,
+          description: 'webp-still is a still WebP; webp is animated.'
+        },
+        width: nullable({ ...int, description: 'Output width in px (16–4096).' }),
+        fps: nullable(int),
+        trim_start_s: nullable(num),
+        trim_end_s: nullable(num),
+        crop: nullable({ type: 'string', enum: ['1:1', '9:16', '16:9', '4:5'] }),
+        rotate: nullable({ type: 'integer', enum: [90, 180, 270] }),
+        flip: nullable({ type: 'string', enum: ['h', 'v', 'both'] }),
+        speed: nullable({ ...num, description: '0.25–4.' }),
+        direction: nullable({ type: 'string', enum: ['forward', 'reverse', 'boomerang'] }),
+        fade_in_ms: nullable(int),
+        fade_out_ms: nullable(int),
+        grayscale: nullable({ type: 'boolean' }),
+        caption: nullable({ ...str, description: 'Text drawn on it (at most 200 characters).' }),
+        caption_position: nullable({ type: 'string', enum: ['top', 'center', 'bottom'] }),
+        loop: nullable({
+          ...int,
+          description: 'GIF/WebP/APNG: plays (0 forever). Videos: repeats (1–10).'
+        }),
+        frame_ms: nullable({ ...int, description: 'frames: each still’s length (ms).' }),
+        crossfade_ms: nullable(int),
+        layout: nullable({ type: 'string', enum: ['row', 'column', 'grid'] }),
+        pick: nullable({
+          type: 'string',
+          enum: ['frame', 'frames', 'sheet'],
+          description: 'extract: one frame, several, or a contact sheet.'
+        }),
+        pick_at_s: nullable(num),
+        pick_count: nullable(int),
+        max_mb: nullable({ ...num, description: 'Fit under this many MB.' })
+      }),
+    async check(raw, ctx) {
+      const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+      const status = d.ffmpeg().status()
+      if (status.state !== 'ready')
+        return refused('ffmpeg isn’t set up (Settings → Video & animation).')
+      const handles = byHandle(ctx)
+      const list = Array.isArray(a.image_ids) ? a.image_ids : []
+      const ids: string[] = []
+      for (const h of list) {
+        const id = typeof h === 'string' ? handles.get(h) : undefined
+        if (!id) return failed(`There’s no image ${String(h)} in this chat.`)
+        ids.push(id)
+      }
+      if (!ids.length) return failed('Say which images (their handles, like img_1).')
+      // Checked here too (the service checks it again), so the card can list
+      // every step it will do and a recipe that can't be made says why at once.
+      let recipe: Recipe
+      try {
+        recipe = checkRecipe(recipeFromArgs(a, ids))
+      } catch (err) {
+        if (err instanceof RecipeError) return failed(err.message)
+        throw err
+      }
+      const fmt = OUTPUTS[recipe.output.format]
+      if (!canEncode(status.encoders, fmt.needs))
+        return refused(`This ffmpeg can’t make ${fmt.label}.`)
+      return {
+        ok: true,
+        args: recipe as unknown as Record<string, unknown>,
+        // Everything it will do, nothing left out ("MP4 (H.264) · rotate 90° · crop 9:16").
+        card: { inputs: ids, summary: `${describeRecipe(recipe)} · free, on this PC` }
+      }
+    },
+    estimate: () => ({ estimate: FREE }),
+    journal: () => ({ op: 'tool', provider: 'app', model: 'ffmpeg' }),
+    async run(recipe, ctx) {
+      const convert = d.convert()
+      const stopped = (): ProviderError =>
+        new ProviderError(
+          appError('cancelled', 'Stopped', 'the conversion was stopped, and nothing was kept.'),
+          'no'
+        )
+      if (ctx.signal.aborted) throw stopped()
+      // Checked again, fully, by the service (an unknown step, a still with timing…).
+      // Stop while it reads an older video first: it never starts (review 6 of PR #20).
+      let job
+      try {
+        job = await convert.start(recipe, { signal: ctx.signal })
+      } catch (err) {
+        if (ctx.signal.aborted) throw stopped()
+        throw err
+      }
+      const id = job.id
+      const stop = (): void => convert.cancel(id)
+      ctx.signal.addEventListener('abort', stop, { once: true })
+      // Stopped just as it started: stopped now (the listener came too late to hear it).
+      if (ctx.signal.aborted) stop()
+      const done = await new Promise<typeof job>((resolve) => {
+        const off = convert.onChange((j) => {
+          if (j.id !== job.id) return
+          if (j.state === 'running') return ctx.onProgress(j.progress)
+          off()
+          resolve(j)
+        })
+      })
+      ctx.signal.removeEventListener('abort', stop)
+      // Stopped (its card's Stop, or the reply's): the card says "Stopped", not "Failed".
+      if (done.state === 'cancelled') throw stopped()
+      if (done.state !== 'done') throw new Error(done.error ?? 'The conversion failed.')
+      const n = done.assetIds?.length ?? 1
+      return {
+        usage: [],
+        finish: async () => ({
+          output: `Done on the user’s PC: ${n > 1 ? `${n} new images` : `a new ${done.label}`}, shown under the original in this chat and in the gallery. Free.`
+        })
+      }
+    }
+  }
+}
+
+function animateSvg(): ToolPlugin<{ svg: string; name: string; sourceId: string | null }> {
+  return {
+    name: ANIMATE_SVG,
+    source: { kind: 'app' },
+    risk: 'change',
+    approval: 'never',
+    card: { label: 'Animated SVG', icon: 'sparkles' },
+    // Only for a message sent as "Animate SVG" (its worst case was counted then).
+    offered: (turn) => !!turn.animate,
+    description: () =>
+      'Save an animated SVG you wrote. Put the whole SVG in `svg`: an <svg> root with a viewBox, animated with CSS @keyframes in a <style> or with SMIL (<animate>, <animateTransform>, <animateMotion>); no scripts, event handlers, external links or images (they are removed). At most 256 KB. Call it once, with the finished SVG.',
+    parameters: () =>
+      strict({
+        svg: { type: 'string', description: 'The complete animated SVG.' },
+        name: { type: ['string', 'null'], description: 'A short name for it.' }
+      }),
+    async check(raw, ctx) {
+      const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+      const svg = typeof a.svg === 'string' ? a.svg : ''
+      if (!svg.trim()) return failed('The SVG was empty.')
+      if (Buffer.byteLength(svg) > ANIMATE_MAX_SVG_BYTES)
+        return failed(`The SVG is over ${ANIMATE_MAX_SVG_BYTES / 1024} KB: make it simpler.`)
+      const safe = sanitizeSvg(svg)
+      if (!safe) return failed('That isn’t an SVG the app can read (it needs an <svg> root).')
+      if (!svgAnimation(safe.svg).animated)
+        return failed('The SVG has no animation (CSS @keyframes or SMIL elements).')
+      const name =
+        (typeof a.name === 'string' ? a.name.replace(/\s+/g, ' ').trim().slice(0, 60) : '') ||
+        'Animated SVG'
+      const removed = safe.removed.length ? ` · removed: ${safe.removed.join(', ')}` : ''
+      return {
+        ok: true,
+        args: { svg: safe.svg, name, sourceId: ctx.user?.animate?.sourceId ?? null },
+        card: {
+          summary: `${name} (${Math.max(1, Math.round(Buffer.byteLength(safe.svg) / 1024))} KB)${removed} · text-model cost only, counted on this reply`
+        }
+      }
+    },
+    estimate: () => ({ estimate: FREE }),
+    journal: (a) => ({ op: 'tool', provider: 'app', model: ANIMATE_SVG, prompt: a.name }),
+    async run(a, ctx) {
+      return {
+        usage: [],
+        finish: async () => {
+          const r = await ctx.saveResults(
+            [
+              {
+                kind: 'bytes',
+                image: { bytes: new TextEncoder().encode(a.svg), mime: 'image/svg+xml' }
+              }
+            ],
+            {
+              // The chat model wrote it.
+              ref: ctx.turn.send.chatModel,
+              prompt: a.name,
+              parentId: a.sourceId,
+              lineage: {
+                kind: 'animate',
+                parentId: a.sourceId,
+                inputIds: a.sourceId ? [a.sourceId] : []
+              }
+            }
+          )
+          return {
+            output: r.ids.length
+              ? `Saved “${a.name}” as a new animated SVG (shown in the chat).`
+              : 'It couldn’t be saved.',
+            unsaved: r.failed
+          }
+        }
+      }
+    }
+  }
+}
+
+/** The chat's media tools (registered after the image tools). */
+export function mediaTools(d: MediaToolDeps): AnyTool[] {
+  return [convertMedia(d), animateSvg()]
+}

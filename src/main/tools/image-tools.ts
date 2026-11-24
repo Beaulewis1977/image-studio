@@ -31,7 +31,7 @@ import type {
 import type { ProviderRegistry } from '../providers/registry'
 import type { Database } from '../services/db'
 import type { ImageStore } from '../chat/image-store'
-import { imageHandles, resolveImage, type ImageLoader } from '../chat/context'
+import { imageFacts, imageHandles, resolveImage, type ImageLoader } from '../chat/context'
 import type { AnyTool } from './registry'
 import type { Rejected, ToolCallCtx, ToolPlugin, TurnInfo } from './types'
 
@@ -393,12 +393,16 @@ export function imageAnswer(
   const handles = imageHandles(messages)
   const names = saved.map((x) => handles.get(x) ?? 'img').join(', ')
   const images: ContextImage[] = ctx.turn.chatInfo?.chat?.imageInput
-    ? saved.map((id) => ({
-        assetId: id,
-        handle: handles.get(id) ?? 'img',
-        mime: d.db.assets.get(id)?.mime ?? 'image/png',
-        load: async () => (await d.images.bytesOf(id))?.bytes ?? new Uint8Array()
-      }))
+    ? saved.map((id) => {
+        const rec = d.db.assets.get(id)
+        return {
+          assetId: id,
+          handle: handles.get(id) ?? 'img',
+          mime: rec?.mime ?? 'image/png',
+          ...(rec ? { facts: imageFacts(rec) } : {}),
+          load: async () => (await d.images.bytesOf(id))?.bytes ?? new Uint8Array()
+        }
+      })
     : []
   return { output: `Done: made ${names} with ${a.info.label}.`, images }
 }

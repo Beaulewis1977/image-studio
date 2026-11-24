@@ -186,13 +186,30 @@ export function imageOutputTokens(
 /**
  * How many frames a request's images have: GIF output's frame_count (its
  * default, 9, when not sent), else 1. OpenAI doesn't publish how GIF frames
- * are billed, so the estimate and the bound assume each frame costs like one
- * image of the frame's size and quality (checked against real usage).
+ * are billed; each frame is counted as one image of the frame's size and
+ * quality times GIF_FRAME_ESTIMATE (estimates) or GIF_FRAME_BOUND (the daily
+ * cap's bound).
  */
 export function framesOf(o: ImageOptions): number {
   if (o.format !== 'gif') return 1
   const n = o.extras.frameCount
   return typeof n === 'number' && Number.isFinite(n) ? Math.min(16, Math.max(2, Math.round(n))) : 9
+}
+
+/**
+ * A GIF frame against one image of its size and quality. Real usage
+ * (2026-11-23, GPT-Image 2.6 Flare, low): 3 frames at 1024×640 used 1,584
+ * output tokens, 528 a frame against the calculator's 449 (1.18×); 3 frames
+ * at "auto" (512×512) used 555. The estimate is never below that, and the
+ * daily cap's bound keeps a wider margin.
+ */
+export const GIF_FRAME_ESTIMATE = 1.25
+export const GIF_FRAME_BOUND = 1.5
+
+/** Output tokens for a request's frames (a GIF's at its factor; else one image each). */
+function frameTokens(per: number, o: ImageOptions, factor: number): number {
+  const frames = framesOf(o)
+  return o.format === 'gif' ? Math.ceil(per * frames * factor) : per * frames
 }
 
 /**
@@ -261,7 +278,7 @@ export function estimateImage(
   const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
   return [
     ...usage('image', ref, {
-      image_output_token: (per * framesOf(o) + partials * 100) * count,
+      image_output_token: (frameTokens(per, o, GIF_FRAME_ESTIMATE) + partials * 100) * count,
       image_text_input_token: roughTokens(promptChars),
       image_input_token: list.reduce((s, d) => s + estimateInputTokens(d), 0)
     }),
@@ -362,7 +379,7 @@ export function boundImage(
   const count = Math.max(1, o.count)
   const partials = o.format === 'gif' || o.format === 'svg' ? 0 : o.partialImages
   return usage('image', ref, {
-    image_output_token: (per * framesOf(o) + partials * 100) * count,
+    image_output_token: (frameTokens(per, o, GIF_FRAME_BOUND) + partials * 100) * count,
     image_text_input_token: promptBytes + ITEM_TOKENS,
     image_input_token: inputs.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
   })

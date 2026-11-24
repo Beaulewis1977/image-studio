@@ -29,7 +29,8 @@ import { assertRealInside } from '../core/safe-paths'
 import type { Database } from '../services/db'
 import { moveNoOverwrite, sameFile, WontOverwriteError, writeNewFile } from '../core/file-moves'
 import { animFields } from '../media/anim-info'
-import { isSvgMime, safeSvgBytes } from '../media/svg-safe'
+import { videoRecord, type VideoInfo } from '../media/video-info'
+import { isSvgMime, safeSvgBytes, svgSize } from '../media/svg-safe'
 
 export const PENDING_DIR = 'pending'
 
@@ -41,6 +42,7 @@ export function extFor(mime: string): string {
   if (m.includes('gif')) return 'gif'
   if (m.includes('mp4')) return 'mp4'
   if (m.includes('webm')) return 'webm'
+  if (m.includes('avif')) return 'avif'
   return 'png'
 }
 
@@ -76,6 +78,24 @@ export function imageSize(b: Uint8Array): { width: number; height: number } | un
       i += 2 + len
     }
   }
+  // SVG (Phase 7b): its own width and height, else its viewBox.
+  const head = u
+    .subarray(0, 8192)
+    .toString('utf8')
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+  if (head.startsWith('<') && /<svg\b/i.test(head)) return svgSize(head) ?? undefined
+  // AVIF (Phase 7b): the first image's spatial extents box ("ispe": version
+  // and flags, then width and height).
+  if (
+    u.length > 12 &&
+    u.toString('ascii', 4, 8) === 'ftyp' &&
+    /avi[fs]/.test(u.toString('ascii', 8, 40))
+  ) {
+    const at = u.subarray(0, 64 * 1024).indexOf('ispe', 0, 'ascii')
+    if (at > 0 && at + 16 <= u.length)
+      return { width: u.readUInt32BE(at + 8), height: u.readUInt32BE(at + 12) }
+  }
   return undefined
 }
 
@@ -98,6 +118,8 @@ export interface NewImage {
   name?: string
   /** Videos (conversions): one play, in ms. */
   durationMs?: number
+  /** Videos: their size, length, rate and frames, read with ffmpeg (the bytes can't say). */
+  video?: VideoInfo
   options?: Record<string, unknown>
   cost?: Cost
   parentId?: string | null
@@ -164,7 +186,11 @@ export class ImageStore {
       ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {}),
       ...(img.imageRef ? { imageModel: img.imageRef.model, imageRef: img.imageRef } : {}),
       ...(img.mime.startsWith('video/')
-        ? { media: 'video' as const, ...(img.durationMs ? { durationMs: img.durationMs } : {}) }
+        ? {
+            media: 'video' as const,
+            ...(img.durationMs ? { durationMs: img.durationMs } : {}),
+            ...(img.video ? videoRecord(img.video) : {})
+          }
         : {}),
       ...(img.chatRef ? { chatModel: img.chatRef.model, chatRef: img.chatRef } : {}),
       ...(img.options ? { options: img.options } : {}),

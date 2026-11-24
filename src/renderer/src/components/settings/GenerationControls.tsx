@@ -278,8 +278,8 @@ export function GifNote({ values, caps }: { values: ImageOptionValues; caps: Ima
           <span className="tabular-nums">{Number(total.toFixed(2))} s</span> per loop.{' '}
         </>
       )}
-      Each frame is likely billed like one image (OpenAI doesn’t publish how frames count). No
-      masks, markup or previews with GIF.
+      Each frame is estimated at 1.25× one image of its size (OpenAI doesn’t publish how frames
+      count; a 3-frame GIF used about 1.2×). No masks, markup or previews with GIF.
       {caps.previewFormats?.includes('gif') && ' GIF is a preview: your account may need access.'}
     </p>
   )

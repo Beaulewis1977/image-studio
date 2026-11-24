@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { CollectionPicker } from './Labels'
-import { ConvertDialog } from '../media/ConvertDialog'
+import { ConvertPanel } from '../media/ConvertPanel'
 
 export function BulkBar({ ids, allFavorite }: { ids: string[]; allFavorite: boolean }) {
   const [tag, setTag] = useState('')
@@ -116,7 +116,7 @@ export function BulkBar({ ids, allFavorite }: { ids: string[]; allFavorite: bool
       >
         <Film /> {n > 1 ? 'Make animation…' : 'Convert…'}
       </Button>
-      {converting && <ConvertDialog ids={ids} open onOpenChange={setConverting} />}
+      {converting && <ConvertPanel ids={ids} open onOpenChange={setConverting} />}
       <Button size="sm" variant="outline" onClick={() => void trashImages(ids)} data-bulk-trash>
         <Trash2 /> Move to Trash
       </Button>

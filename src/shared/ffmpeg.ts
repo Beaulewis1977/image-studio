@@ -9,6 +9,22 @@ export interface FfmpegEncoders {
   av1: boolean
   /** Which AV1 encoder it has (SVT-AV1 preferred). */
   av1Encoder?: 'libsvtav1' | 'libaom-av1'
+  /** Phase 7b (left out in facts saved by 0.7.0: not known, so tried). */
+  apng?: boolean
+  png?: boolean
+  /** JPEG stills (mjpeg). */
+  jpeg?: boolean
+  /** Still WebP (libwebp). */
+  webpStill?: boolean
+}
+
+/** Can this build make it? (A 7b encoder not in older saved facts: tried.) */
+export function canEncode(
+  enc: FfmpegEncoders | undefined,
+  need: keyof Omit<FfmpegEncoders, 'av1Encoder'>
+): boolean {
+  if (!enc) return true
+  return enc[need] ?? true
 }
 
 export interface FfmpegStatus {
@@ -21,6 +37,8 @@ export interface FfmpegStatus {
   version?: string
   license?: string
   encoders?: FfmpegEncoders
+  /** Which of the toolkit's filters it has (left out: not checked yet, so tried). */
+  filters?: string[]
   /** What went wrong, in words (a failed install, a check that failed). */
   problem?: string
   checkedAt?: number
@@ -38,4 +56,27 @@ export interface FfmpegStatus {
     buildUrl: string
     licenseUrl: string
   }
+}
+
+/** The filters the toolkit's steps use (Phase 7b), checked once with -filters. */
+export const TOOLKIT_FILTERS = [
+  'minterpolate',
+  'framerate',
+  'xfade',
+  'xstack',
+  'hstack',
+  'vstack',
+  'tile',
+  'reverse',
+  'lutrgb',
+  'hue',
+  'unsharp',
+  'gblur',
+  'overlay',
+  'colorchannelmixer'
+] as const
+
+/** Has this build that filter? (Not checked yet: tried.) */
+export function hasFilter(filters: string[] | undefined, name: string): boolean {
+  return !filters || filters.includes(name)
 }

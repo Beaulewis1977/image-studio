@@ -77,8 +77,9 @@ async function inputImage(img: ContextImage): Promise<Json> {
   }
 }
 
+/** "[Image img_2 that you made (animated GIF, 3 frames, 0.6 s, 1024×640): “prompt”]" */
 function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
-  return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
+  return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${img.facts ? ` (${img.facts})` : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
 }
 
 /**
@@ -115,12 +116,16 @@ export async function toInput(
   for (const it of items) {
     if (it.role === 'user') {
       const content: Json[] = [{ type: 'input_text', text: it.text || ' ' }]
-      for (const img of it.images)
+      for (const img of it.images) {
+        // Its facts first (the picture alone can't say it's animated, or how long).
+        if (pixels.has(img) && img.facts)
+          content.push({ type: 'input_text', text: imageLine(img, 'the user') })
         content.push(
           pixels.has(img)
             ? await inputImage(img)
             : { type: 'input_text', text: imageLine(img, 'the user') }
         )
+      }
       out.push({ role: 'user', content })
     } else if (it.role === 'assistant') {
       if (it.text) out.push({ role: 'assistant', content: it.text })

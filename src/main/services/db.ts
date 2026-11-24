@@ -2,7 +2,8 @@
 // no native modules). One file per collection under db/:
 //   projects.json, sessions.json (the index; messages get a file per session
 //   in Phase 2), assets.json (every image), collections.json (Phase 4),
-//   presets.json (style presets, Phase 5).
+//   presets.json (style presets, Phase 5), recipe-presets.json (saved
+//   conversions, Phase 7b).
 // Phase 5 added only optional fields to projects (instructions, defaults,
 // references), so no file needed upgrading.
 // Each file has a schemaVersion; migrate() upgrades older files as they load.
@@ -12,6 +13,7 @@ import type {
   Asset,
   Collection as ImageCollection,
   Project,
+  RecipePreset,
   Session,
   StylePreset
 } from '@shared/entities'
@@ -131,6 +133,7 @@ export class Database {
   readonly assets: Collection<Asset>
   readonly collections: Collection<ImageCollection>
   readonly presets: Collection<StylePreset>
+  readonly recipePresets: Collection<RecipePreset>
 
   constructor(dataDir: string, roots: readonly string[]) {
     const dir = join(dataDir, 'db')
@@ -139,6 +142,7 @@ export class Database {
     this.assets = new Collection<Asset>(join(dir, 'assets.json'), roots)
     this.collections = new Collection<ImageCollection>(join(dir, 'collections.json'), roots)
     this.presets = new Collection<StylePreset>(join(dir, 'presets.json'), roots)
+    this.recipePresets = new Collection<RecipePreset>(join(dir, 'recipe-presets.json'), roots)
   }
 
   async load(): Promise<void> {
@@ -147,7 +151,8 @@ export class Database {
       this.sessions.load(),
       this.assets.load(),
       this.collections.load(),
-      this.presets.load()
+      this.presets.load(),
+      this.recipePresets.load()
     ])
   }
 
@@ -157,7 +162,8 @@ export class Database {
       this.sessions.flush(),
       this.assets.flush(),
       this.collections.flush(),
-      this.presets.flush()
+      this.presets.flush(),
+      this.recipePresets.flush()
     ])
   }
 }

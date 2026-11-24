@@ -31,7 +31,8 @@ import {
   PencilLine,
   RefreshCw,
   RotateCcw,
-  Trash2
+  Trash2,
+  Sparkles
 } from 'lucide-react'
 import type { ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
@@ -61,7 +62,8 @@ import { onPhone } from '@/lib/platform'
 import { showInPhoneGallery } from '@/lib/phone-nav'
 import { imageUrl } from '@/lib/image-url'
 import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
-import { ConvertDialog } from '../media/ConvertDialog'
+import { ConvertPanel } from '../media/ConvertPanel'
+import { animateInComposer } from '@/lib/animate'
 import { isMoving, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
 import { Conversions } from './Conversions'
@@ -340,7 +342,19 @@ function ImageCardInner({
                 <DropdownMenuSeparator />
               </>
             )}
-            {!phone && isMoving(asset) && (
+            {sessionId && asset?.mime?.includes('svg') && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  animateInComposer(sessionId, { sourceId: asset.id, name: asset.name })
+                  toast('In the composer: say how it should move')
+                  document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')?.focus()
+                }}
+                data-card-animate
+              >
+                <Sparkles /> Animate…
+              </DropdownMenuItem>
+            )}
+            {!phone && asset && (
               <DropdownMenuItem onSelect={() => setConverting(true)} data-card-convert>
                 <Film /> Convert… (on this PC, free)
               </DropdownMenuItem>
@@ -458,7 +472,7 @@ function ImageCardInner({
       {/* A new viewer each time it opens: zoom and pan start fresh. */}
       {asset && open && <Viewer asset={asset} open={open} onOpenChange={setOpen} />}
       {converting && item.assetId && (
-        <ConvertDialog ids={[item.assetId]} open onOpenChange={setConverting} />
+        <ConvertPanel ids={[item.assetId]} open onOpenChange={setConverting} />
       )}
       {asset && action && sessionId && (
         <ImageActionDialog

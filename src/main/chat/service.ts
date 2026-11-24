@@ -29,7 +29,7 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
-import { layerOptions, mergeOverrides, sendOptionsFrom } from '@shared/chat'
+import { ANIMATE_OUTPUT_TOKENS, layerOptions, mergeOverrides, sendOptionsFrom } from '@shared/chat'
 import type { SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
@@ -54,6 +54,7 @@ import { approve, approvedFor, forget } from './runtime'
 import { appliedExtras, coerceEffort, coerceImageOptions, refusedFormat } from '@shared/options'
 import { addCosts, costOf, familyOf, shareByProvider } from '@shared/pricing'
 import {
+  sameRef,
   ZERO_COST,
   type Cost,
   type ModelInfo,
@@ -84,7 +85,14 @@ import {
   type ResultRef
 } from '../providers/types'
 import type { Database } from '../services/db'
-import { buildContext, contextImage, contextSize, imageHandles, type ImageLoader } from './context'
+import {
+  buildContext,
+  contextImage,
+  contextSize,
+  imageFacts,
+  imageHandles,
+  type ImageLoader
+} from './context'
 import type { ImageStore } from './image-store'
 import {
   RESOLVE_AFTER_MS,
@@ -103,6 +111,8 @@ import type { PresetInput, ProjectPatch } from './validate'
 import { holdKey, maybeKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
+import { ANIMATE_SVG } from '../tools/media-tools'
+import { sanitizeSvg } from '../media/svg-safe'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
@@ -204,7 +214,11 @@ export class ChatService {
     this.now = d.now ?? Date.now
     this.loader = {
       bytesOf: (id) => d.images.bytesOf(id),
-      mimeOf: (id) => d.db.assets.get(id)?.mime
+      mimeOf: (id) => d.db.assets.get(id)?.mime,
+      factsOf: (id) => {
+        const a = d.db.assets.get(id)
+        return a ? imageFacts(a) : undefined
+      }
     }
     this.paid = new PaidWork(d, {
       patch: (sid, rt, id, fn, sync) => this.patch(sid, rt, id, fn, sync),
@@ -825,7 +839,8 @@ export class ChatService {
   private turnFor(
     send: SendOptions,
     forced: boolean,
-    resumeMode?: 'native' | 'tools' | 'none'
+    resumeMode?: 'native' | 'tools' | 'none',
+    animate = false
   ): TurnInfo {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -844,6 +859,7 @@ export class ChatService {
       chatInfo,
       imageInfo,
       videoInfo,
+      ...(animate ? { animate: true } : {}),
       imagePath: mode,
       // The built-in tool would have made the images, but the daily cap is on.
       capTool: mode === 'tools' && !forced && this.capOn() && this.nativeTool(send, chatInfo),
@@ -896,19 +912,30 @@ export class ChatService {
     const opts = this.imageOptions(send, imageInfo, attachments.length > 0)
     let cost: Cost
     let includesImage = false
+    let animateProblem: string | undefined
     if (send.mode === 'direct')
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
       const p = this.d.registry.get(send.chatModel.provider)
       const turn = this.turnFor(
         send,
-        attachments.some((a) => a.maskId || a.markupId)
+        attachments.some((a) => a.maskId || a.markupId),
+        undefined,
+        !!draft.animate
       )
-      const chatLines = p?.estimate.chat?.(
+      // "Animate SVG": the SVG goes in the request as text, so it counts.
+      const source = draft.animate ? await this.animateSource(draft.animate.sourceId) : null
+      if (source && 'problem' in source) animateProblem = source.problem
+      const lines = p?.estimate.chat?.(
         send.chatModel.model,
-        ctx.chars + draft.text.length + 2000 + this.extraToolChars(turn),
+        ctx.chars +
+          draft.text.length +
+          2000 +
+          this.extraToolChars(turn) +
+          (source && 'svg' in source ? source.svg.length : 0),
         ctx.images + attachments.length
       )
+      const chatLines = lines && draft.animate ? animateWorst(lines) : lines
       cost = chatLines
         ? costOf(chatLines, this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
@@ -953,8 +980,20 @@ export class ChatService {
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
           : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
       ...(includesImage ? { includesImage: true } : {}),
+      ...(draft.animate && send.mode === 'chat'
+        ? {
+            animate: {
+              ...this.animateInfo(send),
+              ...(animateProblem ? { problem: animateProblem } : {})
+            }
+          }
+        : {}),
       ...(plan ? { inputs: plan.inputs } : {}),
-      ...(plan && planBlocker(plan) ? { inputProblem: planBlocker(plan)! } : {}),
+      ...(plan && planBlocker(plan)
+        ? { inputProblem: planBlocker(plan)! }
+        : animateProblem && send.mode === 'chat'
+          ? { inputProblem: animateProblem }
+          : {}),
       ...(settings.spending.dailyCap.enabled
         ? { today: { usd: today.spent, capUsd: settings.spending.dailyCap.usd } }
         : {})
@@ -1186,7 +1225,7 @@ export class ChatService {
     const t = this.now()
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
-    const { text, steer, attachments, action, preset, ...send } = draft
+    const { text, steer, attachments, action, preset, animate, ...send } = draft
     const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
@@ -1206,6 +1245,7 @@ export class ChatService {
       ...(ordered.length ? { attachments: ordered } : {}),
       ...(action ? { action } : {}),
       ...(preset ? { preset } : {}),
+      ...(animate && send.mode === 'chat' ? { animate } : {}),
       ...(origin === 'phone' ? { origin: 'phone' as const } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
@@ -1402,9 +1442,15 @@ export class ChatService {
       return
     }
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
+    // "Animate SVG" goes with it: its worst case and its source are what's gated.
     const est = await this.estimate(
       sid,
-      { ...next.send!, text: next.text, attachments: next.attachments },
+      {
+        ...next.send!,
+        text: next.text,
+        attachments: next.attachments,
+        ...(next.animate ? { animate: next.animate } : {})
+      },
       next.origin
     )
     // An OK covers the reasons it was shown: a new one (another chat filled a
@@ -1483,7 +1529,8 @@ export class ChatService {
     const est = await this.estimate(sid, {
       ...user.send,
       text: user.text,
-      attachments: user.attachments
+      attachments: user.attachments,
+      ...(user.animate ? { animate: user.animate } : {})
     })
     const need = gate({
       estimate: est.cost,
@@ -1744,18 +1791,65 @@ export class ChatService {
     req: ChatRequest,
     native: boolean,
     opts: ImageOptions,
-    inputs: ImageDims[] = []
+    inputs: ImageDims[] = [],
+    animate = false
   ): Cost {
     const size = requestSize(req)
-    const lines = this.d.registry
+    const raw = this.d.registry
       .get(send.chatModel.provider)
       ?.estimate.chat?.(send.chatModel.model, size.chars + 2000, size.images)
+    // "Animate SVG": the whole SVG may come back as output tokens (its worst case).
+    const lines = raw && animate ? animateWorst(raw) : raw
     let cost: Cost = lines
       ? costOf(lines, this.d.registry.prices(), true)
       : { lines: [], usd: 0, unknown: true, estimated: true }
     if (native)
       cost = addCosts(cost, this.imageEstimate(send.imageModel, { ...opts, count: 1 }, 400, inputs))
     return cost
+  }
+
+  /**
+   * "Animate SVG": its worst case with this chat model, and the cheapest chat
+   * model that can call tools when it's much cheaper (the composer offers it).
+   */
+  private animateInfo(send: SendOptions): NonNullable<Estimate['animate']> {
+    const worst = (ref: ModelRef): number | null => {
+      const lines = this.d.registry.get(ref.provider)?.estimate.chat?.(ref.model, 0, 0)
+      if (!lines) return null
+      const c = costOf(animateWorst(lines), this.d.registry.prices(), true)
+      return c.unknown ? null : c.usd
+    }
+    const mine = worst(send.chatModel)
+    let cheaper: { ref: ModelRef; label: string; worstUsd: number } | undefined
+    for (const m of this.d.registry.catalog().models) {
+      if (!m.chat?.functionTools || sameRef(m.ref, send.chatModel)) continue
+      const w = worst(m.ref)
+      if (w === null || (cheaper && w >= cheaper.worstUsd)) continue
+      cheaper = { ref: m.ref, label: m.label, worstUsd: w }
+    }
+    // Offered only when this one may cost over $0.25 and the other is at most half.
+    const offer = mine !== null && cheaper && mine > 0.25 && cheaper.worstUsd <= mine / 2
+    return { worstUsd: mine, ...(offer ? { cheaper } : {}) }
+  }
+
+  /**
+   * The SVG to animate, cleaned, as text for the chat model ('' when it's from
+   * a description), or why it can't be sent: never dropped silently (the
+   * result would claim it as its parent; review of PR #20).
+   */
+  private async animateSource(id: string | null): Promise<{ svg: string } | { problem: string }> {
+    if (!id) return { svg: '' }
+    const name = this.d.db.assets.get(id)?.name
+    const b = await this.d.images.bytesOf(id).catch(() => null)
+    if (!b)
+      return { problem: 'The SVG to animate isn’t there any more (or its drive isn’t connected).' }
+    const safe = /svg/i.test(b.mime) ? sanitizeSvg(b.bytes) : null
+    if (!safe) return { problem: `“${name ?? 'That image'}” isn’t an SVG the app can read.` }
+    if (Buffer.byteLength(safe.svg) > ANIMATE_SOURCE_MAX)
+      return {
+        problem: `“${name ?? 'That SVG'}” is over ${ANIMATE_SOURCE_MAX / 1024} KB after cleaning, too large to send: pick a simpler one, or animate from a description.`
+      }
+    return { svg: safe.svg }
   }
 
   private capError(block: ConfirmNeed): ProviderError {
@@ -2115,7 +2209,23 @@ export class ChatService {
     // A format the provider refused (e.g. GIF) doesn't stop the chat: a text
     // reply goes ahead, and the images go through the app's own tool, which
     // refuses that request with why (gifOut), never the built-in tool as a PNG.
-    const turn = this.turnFor(send, !!forced, resume?.chatMode)
+    const turn = this.turnFor(send, !!forced, resume?.chatMode, !!user.animate)
+    // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
+    // A new request is refused when its source can't go. One already sent (picked
+    // up after a restart) is never stopped by it: it's read back and settled, and
+    // a later step goes on without the source's text (review of PR #20).
+    const source = user.animate ? await this.animateSource(user.animate.sourceId) : { svg: '' }
+    if ('problem' in source && !resume)
+      throw new ProviderError(
+        appError('bad_request', 'The SVG can’t be animated', source.problem),
+        'no'
+      )
+    const animateSource = 'svg' in source ? source.svg : ''
+    // Picked up after a restart with its source gone: later steps aren't chained to
+    // the provider's stored history (it still holds the SVG, billed again but not in
+    // this app's bound); the whole chat goes from the app's own copy instead, so its
+    // bound is what's really sent (review 3 of PR #20).
+    const unchained = 'problem' in source
     const mode = turn.imagePath
     let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
@@ -2136,7 +2246,8 @@ export class ChatService {
       toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit),
       forced
         ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
-        : ''
+        : '',
+      user.animate ? animateGuidance(animateSource, 'problem' in source) : ''
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -2148,7 +2259,7 @@ export class ChatService {
       tools,
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
       ...(native ? { nativeImage: { model: send.imageModel.model, options: opts } } : {}),
-      ...(rt.log.chatState ? { state: rt.log.chatState } : {}),
+      ...(rt.log.chatState && !unchained ? { state: rt.log.chatState } : {}),
       resumable: settings.advanced.resumableChats
     }
     if (mode === 'none' && imageInfo?.image)
@@ -2196,13 +2307,27 @@ export class ChatService {
       // tools returned can make it large, and one that still carries the
       // built-in image tool may make one more image (max_tool_calls counts
       // built-in calls per response).
-      let estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+      let estimate = this.roundEstimate(
+        send,
+        req,
+        native,
+        opts,
+        this.inputDims(user.attachments),
+        !!user.animate
+      )
       if (round > 0) {
         const go = await this.nextStep(sid, rt, asstId, live, estimate, native, user)
         if (!go) break
         // The wait may have been long: the cap may have been turned on meanwhile.
         if (capDrop())
-          estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+          estimate = this.roundEstimate(
+            send,
+            req,
+            native,
+            opts,
+            this.inputDims(user.attachments),
+            !!user.animate
+          )
         // What a built-in "edit" in this step most likely changed: the newest
         // image so far, the ones this reply made included.
         if (native) editParent = this.newestImage(rt, user.id, asstId)
@@ -2228,9 +2353,23 @@ export class ChatService {
             asstId,
             estimate,
             this.capOn() ? this.roundBound(send, req) : null,
-            chatInfo?.chat?.maxOutputTokens
+            // "Animate SVG": the request can't use more, so no more is held (review of PR #20).
+            user.animate
+              ? Math.min(
+                  ANIMATE_OUTPUT_TOKENS,
+                  chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
+                )
+              : chatInfo?.chat?.maxOutputTokens
           )
-          req = { ...req, maxOutputTokens }
+          // "Animate SVG": at most its worst case (the estimate counted exactly that).
+          const limit = user.animate
+            ? Math.min(
+                maxOutputTokens ?? Number.POSITIVE_INFINITY,
+                ANIMATE_OUTPUT_TOKENS,
+                chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
+              )
+            : maxOutputTokens
+          req = { ...req, maxOutputTokens: limit }
           roundHold = held ?? 0
           if (block) {
             if (round === 0) throw this.capError(block)
@@ -2262,7 +2401,14 @@ export class ChatService {
           await this.d.jobs.end(job.id, 'cancelled')
           this.d.spend.release(asstId)
           if (capDrop())
-            estimate = this.roundEstimate(send, req, native, opts, this.inputDims(user.attachments))
+            estimate = this.roundEstimate(
+              send,
+              req,
+              native,
+              opts,
+              this.inputDims(user.attachments),
+              !!user.animate
+            )
         }
         if (capped) break
       }
@@ -2353,9 +2499,15 @@ export class ChatService {
             ...(m.notices ?? []),
             outcome.reason === 'max_output_tokens' &&
             req.maxOutputTokens &&
-            req.maxOutputTokens < (chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY)
+            req.maxOutputTokens <
+              Math.min(
+                chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY,
+                user.animate ? ANIMATE_OUTPUT_TOKENS : Number.POSITIVE_INFINITY
+              )
               ? CAP_CUT
-              : incompleteNote(outcome.reason)
+              : outcome.reason === 'max_output_tokens' && user.animate
+                ? ANIMATE_CUT
+                : incompleteNote(outcome.reason)
           ]
         }))
       // The reply goes on while the model calls the app's tools (built-in tools
@@ -2421,7 +2573,7 @@ export class ChatService {
           },
           ...results
         ],
-        ...(outcome.state ? { state: outcome.state } : {})
+        ...(outcome.state && !unchained ? { state: outcome.state } : {})
       }
       if (round === maxRounds - 1)
         this.patch(sid, rt, asstId, (m) => ({
@@ -3484,6 +3636,32 @@ export function requestSize(req: ChatRequest): { chars: number; images: number }
     if (c.role === 'assistant') chars += JSON.stringify(c.toolCalls).length
   }
   return { chars, images }
+}
+
+/** The SVG to animate goes as text: at most this much (after cleaning). */
+const ANIMATE_SOURCE_MAX = 100 * 1024
+
+/** An "Animate SVG" reply cut at its limit. */
+const ANIMATE_CUT =
+  'The animated SVG got too long (the app allows about 100,000 tokens for one): ask for a simpler animation.'
+
+/** A chat estimate with its output tokens at "Animate SVG"'s worst case. */
+function animateWorst(lines: UsageLine[]): UsageLine[] {
+  return lines.map((l) =>
+    l.unit === 'output_token' ? { ...l, quantity: Math.max(l.quantity, ANIMATE_OUTPUT_TOKENS) } : l
+  )
+}
+
+/** What the chat model is told for "Animate SVG" (and the SVG, when there is one). */
+function animateGuidance(svg: string, sourceGone = false): string {
+  return [
+    `The user wants an animated SVG. Write it, then call ${ANIMATE_SVG} once with the whole SVG: an <svg> root with a viewBox, animated with CSS @keyframes in a <style> element or with SMIL (<animate>, <animateTransform>, <animateMotion>); a seamless loop unless asked otherwise; no scripts, event handlers, external links or embedded images (the app removes them); under 256 KB. Don't put the SVG in your reply text.`,
+    svg
+      ? `The SVG to animate (keep its look; add the motion):\n${svg}`
+      : sourceGone
+        ? 'The SVG the user picked isn’t available any more: finish with what you have so far.'
+        : 'There is no SVG to start from: draw one from the user’s description.'
+  ].join('\n\n')
 }
 
 function incompleteNote(reason: string | undefined): string {

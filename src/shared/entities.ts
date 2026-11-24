@@ -1,3 +1,4 @@
+import type { Recipe } from './recipe'
 // The app's records: projects, sessions (chats), and image assets. A
 // session's messages live in their own file (src/main/chat/session-log.ts).
 
@@ -194,6 +195,8 @@ export interface Asset {
   animated?: boolean
   /** Animations: how many frames. */
   frames?: number
+  /** Videos: frames per second (read with ffmpeg when it was saved). */
+  fps?: number
   /** Animations: how many times it plays (0: forever). */
   plays?: number
   /** 1–5 stars (absent: not rated). */
@@ -220,12 +223,31 @@ export interface Collection {
   updatedAt: number
 }
 
-export type EntityKind = 'project' | 'session' | 'image' | 'collection' | 'preset'
+export type EntityKind =
+  | 'project'
+  | 'session'
+  | 'image'
+  | 'collection'
+  | 'preset'
+  /** A saved conversion recipe (Phase 7b). */
+  | 'recipePreset'
+
+/**
+ * A saved conversion (Phase 7b): a recipe without its images (and without a
+ * trim, which belongs to one clip), global, applied in the Convert panel.
+ */
+export interface RecipePreset {
+  id: string
+  name: string
+  recipe: Omit<Recipe, 'inputs'>
+  createdAt: number
+  updatedAt: number
+}
 
 export interface TrashEntry {
   kind: EntityKind
   /** The record as it was, so it can be put back. */
-  record: Project | Session | Asset | Collection | StylePreset
+  record: Project | Session | Asset | Collection | StylePreset | RecipePreset
 }
 
 /** A file moved into the Trash folder, and where it came from. */

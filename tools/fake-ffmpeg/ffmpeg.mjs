@@ -32,6 +32,9 @@ if (args.includes('-version')) {
 if (args.includes('-encoders')) {
   const list = [
     ' V....D gif                  GIF (Graphics Interchange Format)',
+    ' V....D apng                 APNG (Animated Portable Network Graphics) image',
+    ' VF...D png                  PNG (Portable Network Graphics) image',
+    ' VFS..D mjpeg                MJPEG (Motion JPEG)',
     ' V....D libwebp_anim         libwebp WebP image (codec webp)',
     ' V....D libwebp              libwebp WebP image (codec webp)',
     ' V....D libvpx-vp9           libvpx VP9 (codec vp9)',
@@ -41,6 +44,32 @@ if (args.includes('-encoders')) {
   if (mode !== 'no-mf')
     list.push(' V....D h264_mf              H264 via MediaFoundation (codec h264)')
   out(`Encoders:\n V..... = Video\n ------\n${list.join('\n')}\n`)
+  process.exit(0)
+}
+
+if (args.includes('-filters')) {
+  const names = [
+    'minterpolate',
+    'framerate',
+    'xfade',
+    'xstack',
+    'hstack',
+    'vstack',
+    'tile',
+    'reverse',
+    'lutrgb',
+    'hue',
+    'unsharp',
+    'gblur',
+    'overlay',
+    'colorchannelmixer',
+    'scale',
+    'fps'
+  ]
+  const list = names
+    .filter((n) => !(mode === 'no-overlay' && n === 'overlay'))
+    .map((n) => ` TS ${n.padEnd(17)} V->V       ${n}`)
+  out(`Filters:\n  T.. = Timeline support\n ------\n${list.join('\n')}\n`)
   process.exit(0)
 }
 
@@ -66,20 +95,67 @@ for (let i = 0; i < args.length; i++) {
     'webp_anim',
     'webp_pipe',
     'mov',
-    'matroska'
+    'matroska',
+    'image2'
   ]
   if (args[i - 2] !== '-f' || !DEMUXERS.includes(args[i - 1]))
     fail(3, `fake ffmpeg: input ${p} has no -f with an allowed demuxer`)
   if (!isAbsolute(p) || /^[a-z]+:\/\//i.test(p))
     fail(3, `fake ffmpeg: input ${p} isn't a local file`)
-  if (!existsSync(p)) fail(1, `${p}: No such file or directory`)
+  // image2: the app's own numbered frames (the first must be there).
+  const first = args[i - 1] === 'image2' ? p.replace('%04d', '0001') : p
+  if (args[i - 1] === 'image2' && !/svg_%04d\.png$/.test(p))
+    fail(3, `fake ffmpeg: image2 only reads the app's own svg_%04d.png frames`)
+  if (!existsSync(first)) fail(1, `${p}: No such file or directory`)
   inputs.push(p)
 }
 if (!inputs.length) fail(1, 'fake ffmpeg: no input')
+// Reading a video's facts (`-c copy -f null -`, nothing written): what the
+// pinned ffmpeg prints about its input. Its tiny files have no real facts, so
+// FAKE_FFMPEG_VIDEO=WxH@fps/ms gives them (e.g. 512x288@30/3600); without
+// it, no video stream is reported (the app keeps its plan's numbers).
+if (args.at(-1) === '-' && args.at(-2) === 'null' && args.at(-3) === '-f') {
+  if (!args.includes('copy')) fail(3, 'fake ffmpeg: a video is read without decoding (-c copy)')
+  // video-hang: the read never ends (a slow disk), so Stop and quitting must end it.
+  if (mode === 'video-hang') {
+    setInterval(() => undefined, 1000)
+    await new Promise(() => undefined)
+  }
+  const v = /^(\d+)x(\d+)@(\d+)\/(\d+)$/.exec(process.env.FAKE_FFMPEG_VIDEO ?? '')
+  err(`Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '${inputs[0]}':\n`)
+  if (v) {
+    const [, vw, vh, fps, ms] = v.map(Number)
+    const sec = String(Math.floor(ms / 1000)).padStart(2, '0')
+    const cs = String(Math.round((ms % 1000) / 10)).padStart(2, '0')
+    err(
+      `  Duration: 00:00:${sec}.${cs}, start: 0.000000, bitrate: 100 kb/s\n  Stream #0:0[0x1](und): Video: h264 (Constrained Baseline) (avc1 / 0x31637661), yuv420p(progressive), ${vw}x${vh}, 100 kb/s, SAR 1:1 DAR 1:1, ${fps} fps, ${fps} tbr, 15360 tbn (default)\n`
+    )
+    out(`frame=${Math.round((ms * fps) / 1000)}\nout_time_us=${ms * 1000}\nprogress=end\n`)
+  }
+  process.exit(0)
+}
 if (!args.includes('-n')) fail(3, 'fake ffmpeg: -n (never overwrite) missing')
 const output = args[args.length - 1]
 if (!isAbsolute(output)) fail(3, 'fake ffmpeg: output must be a full path')
 if (existsSync(output)) fail(1, `File '${output}' already exists. Exiting.`)
+// Extracted frames: a numbered pattern, -frames:v of them.
+const pattern = output.includes('%03d')
+const count = pattern ? Number(args[args.indexOf('-frames:v') + 1]) : 1
+const codec = args.includes('-c:v') ? args[args.indexOf('-c:v') + 1] : ''
+// FAKE_FFMPEG_PAD=n: about n bytes more, less with fewer GIF colours or a lower quality (fit-under tests).
+const graph = args.includes('-filter_complex') ? args[args.indexOf('-filter_complex') + 1] : ''
+// A caption is a picture the app drew (an input), never text for ffmpeg to draw.
+if (/drawtext|textfile|fontfile/.test(graph))
+  fail(3, 'fake ffmpeg: captions are drawn by the app, never by drawtext')
+const colors = Number(/max_colors=(\d+)/.exec(graph)?.[1] ?? 256)
+const q = args.includes('-q:v') ? Number(args[args.indexOf('-q:v') + 1]) : 100
+const width = Number(/scale=(\d+):/.exec(graph)?.[1] ?? 1024)
+const pad = Math.round(
+  Number(process.env.FAKE_FFMPEG_PAD ?? 0) *
+    (colors / 256) *
+    (codec === 'mjpeg' ? 1 : q / 100) *
+    (width / 1024) ** 2
+)
 if (mode === 'fail') fail(1, 'Error while filtering: Invalid argument')
 
 const total = Number(process.env.FAKE_FFMPEG_MS ?? 1800)
@@ -92,13 +168,48 @@ const tick = () => {
     `frame=${n}\nout_time_us=${Math.round((total * 1000 * n) / steps)}\nprogress=${n < steps ? 'continue' : 'end'}\n`
   )
   if (n < steps) return setTimeout(tick, delay)
-  writeFileSync(output, sample(extname(output).toLowerCase()), { flag: 'wx' })
+  const bytes = Buffer.concat([sample(extname(output).toLowerCase()), Buffer.alloc(pad)])
+  if (pattern)
+    for (let i = 1; i <= count; i++)
+      writeFileSync(output.replace('%03d', String(i).padStart(3, '0')), bytes, { flag: 'wx' })
+  else writeFileSync(output, bytes, { flag: 'wx' })
   process.exit(0)
 }
 setTimeout(tick, delay)
 
 /** A tiny file of that type (enough for the app's own checks). */
 function sample(ext) {
+  if (ext === '.png') {
+    const sig = Buffer.from('89504e470d0a1a0a', 'hex')
+    const chunk = (type, data) => {
+      const h = Buffer.alloc(8)
+      h.writeUInt32BE(data.length, 0)
+      h.write(type, 4, 'latin1')
+      return Buffer.concat([h, data, Buffer.alloc(4)])
+    }
+    const ihdr = Buffer.from('0000000100000001080600000000', 'hex').subarray(0, 13)
+    const actl = Buffer.from('0000000200000000', 'hex')
+    return Buffer.concat([
+      sig,
+      chunk('IHDR', ihdr),
+      ...(codec === 'apng' ? [chunk('acTL', actl)] : []),
+      chunk('IDAT', Buffer.from('789c6300010000050001', 'hex')),
+      chunk('IEND', Buffer.alloc(0))
+    ])
+  }
+  if (ext === '.jpg') return Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex')
+  if (ext === '.avif')
+    return Buffer.from('0000001c667479706176696600000000617669666d6966316d696166', 'hex')
+  if (ext === '.webp' && codec === 'libwebp') {
+    const body = Buffer.concat([
+      Buffer.from('WEBPVP8 ', 'latin1'),
+      Buffer.from([4, 0, 0, 0, 0, 0, 0, 0])
+    ])
+    const riff = Buffer.alloc(8)
+    riff.write('RIFF', 0, 'latin1')
+    riff.writeUInt32LE(body.length, 4)
+    return Buffer.concat([riff, body])
+  }
   if (ext === '.gif') {
     // Two 1×1 frames, 100 ms each, looping forever.
     return Buffer.from(

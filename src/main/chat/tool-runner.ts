@@ -347,23 +347,30 @@ export class ToolRunner {
       } catch (err) {
         // If it may have been charged, what was held for it keeps counting for
         // the day it was sent (moved before the job closes).
-        await h.paid.endPaid(
-          job,
-          live.abort.signal.aborted ? 'cancelled' : 'failed',
-          toolCost.usd,
-          err
-        )
         const info = err instanceof ProviderError ? err.info : toErrorInfo(err)
+        // Stopped: the reply's Stop, or the tool's own (a conversion's Stop on
+        // its card ends the tool with a 'cancelled' error, not a failure).
+        const stopped = live.abort.signal.aborted || info.kind === 'cancelled'
+        await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
         h.patchItem(sid, rt, asstId, call.id, (i) => ({
           ...(i as ReplyTool),
-          status: live.abort.signal.aborted ? 'cancelled' : 'failed',
-          error: info,
+          status: stopped ? 'cancelled' : 'failed',
+          progress: undefined,
+          // A stop isn't an error: the card says "Stopped" and nothing else.
+          ...(stopped ? {} : { error: info }),
           // Refused before any work: not charged (and nothing stays held).
           ...(err instanceof ProviderError && err.charged === 'no'
             ? { charged: 'no' as const }
             : {})
         }))
         if (live.abort.signal.aborted) throw err
+        if (stopped)
+          return {
+            item: answer(
+              `Stopped by the user: ${info.message} Don’t run it again unless the user asks.`
+            ),
+            cost: ZERO_COST
+          }
         // The model refused an option: the reply ends here with the reason and
         // Retry (which sends it without that option). The chat model isn't told,
         // so it doesn't call the tool again with the same options.

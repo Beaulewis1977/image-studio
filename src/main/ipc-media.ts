@@ -6,10 +6,13 @@ import { dialog, type BrowserWindow } from 'electron'
 import { handle } from './ipc-guard'
 import type { FfmpegTool } from './media/ffmpeg-tool'
 import type { ConvertService } from './media/convert'
+import type { TrashService } from './services/trash'
 
 export interface MediaIpcDeps {
   ffmpeg: FfmpegTool
   convert: ConvertService
+  /** Deleting a conversion preset moves it to the Trash. */
+  trash: TrashService
   window(): BrowserWindow | undefined
   fixtures: boolean
 }
@@ -41,4 +44,30 @@ export function registerMediaIpc(d: MediaIpcDeps): void {
     if (typeof id === 'string' && id.length <= 80) d.convert.cancel(id)
   })
   handle('convert:list', () => d.convert.list())
+  // The panel's images, with an older video's size and length read first.
+  handle('convert:prepare', (_e, ids: unknown) => {
+    if (
+      !Array.isArray(ids) ||
+      ids.length > 60 ||
+      !ids.every((x) => typeof x === 'string' && /^[\w-]{1,80}$/.test(x))
+    )
+      throw new Error('Not a list of images.')
+    return d.convert.prepareAssets(ids as string[])
+  })
+  // A quick, small version before the full render (never saved).
+  handle('convert:preview', (_e, recipe: unknown, id: unknown) => {
+    if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Not a preview id.')
+    return d.convert.preview(recipe, id)
+  })
+  handle('convertPresets:list', () => d.convert.presets())
+  handle('convertPresets:save', (_e, v: unknown) =>
+    d.convert.savePreset((v ?? {}) as Record<string, unknown>)
+  )
+  handle('convertPresets:trash', (_e, id: unknown) => {
+    if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Not a preset id.')
+    return d.trash.trash('recipePreset', id)
+  })
+  handle('convert:cancelPreview', (_e, id: unknown) => {
+    if (typeof id === 'string' && id.length <= 80) d.convert.cancelPreview(id)
+  })
 }

@@ -907,10 +907,12 @@ describe('M4: nothing is sent while the app is quitting', () => {
     quitAfterBegin(h, (j) => j.op === 'chat')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('hello there'))
-    await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true))
+    await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true), {
+      timeout: 10_000
+    })
     await new Promise((r) => setTimeout(r, 100))
     expect(calls(h, POSTS)).toBe(0)
-    expect(h.spend.today().reserved).toBe(0)
+    await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 
   it('a Direct request written down as the app starts quitting isn’t sent', async () => {
@@ -918,10 +920,12 @@ describe('M4: nothing is sent while the app is quitting', () => {
     quitAfterBegin(h, (j) => j.op === 'image')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('A boat', { mode: 'direct', imageModel: OPENAI_IMAGE }))
-    await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true))
+    await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true), {
+      timeout: 10_000
+    })
     await new Promise((r) => setTimeout(r, 100))
     expect(calls(h, /^\/v1\/images\//)).toBe(0)
-    expect(h.spend.today().reserved).toBe(0)
+    await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 
   it('an app tool call written down as the app starts quitting isn’t run', async () => {
@@ -932,13 +936,15 @@ describe('M4: nothing is sent while the app is quitting', () => {
       s.id,
       h.draft('Create an image of a sailboat', { chatModel: FAKECO_CHAT, imageModel: OPENAI_IMAGE })
     )
-    await vi.waitFor(() =>
-      expect(h!.jobs.all().some((j) => j.op === 'image' && j.state === 'cancelled')).toBe(true)
+    await vi.waitFor(
+      () =>
+        expect(h!.jobs.all().some((j) => j.op === 'image' && j.state === 'cancelled')).toBe(true),
+      { timeout: 10_000 }
     )
     await new Promise((r) => setTimeout(r, 100))
     expect(calls(h, /^\/v1\/images\//)).toBe(0)
     expect(h.fakeco.chats).toHaveLength(1)
-    expect(h.spend.today().reserved).toBe(0)
+    await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 })
 

@@ -35,7 +35,7 @@ describe('GIF options', () => {
       await expect.poll(() => pop.getByRole('slider', { name: 'Frames' }).count()).toBe(1)
       expect(await pop.getByRole('slider', { name: 'Frame length (ms)' }).count()).toBe(1)
       expect(await pop.locator('[data-gif-note]').textContent()).toMatch(
-        /9 frames × 200 ms = 1\.8 s per loop.*billed like one image.*No masks, markup or previews/s
+        /9 frames × 200 ms = 1\.8 s per loop.*estimated at 1\.25× one image.*No masks, markup or previews/s
       )
       // Previews can't stream with GIF.
       const previews = pop.getByRole('radiogroup', { name: 'Previews' })

@@ -8,7 +8,14 @@
 import { billingFixture } from './stub-billing'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
-import type { Asset, Project, Session, StylePreset, TrashItem } from '../../src/shared/entities'
+import type {
+  Asset,
+  Project,
+  RecipePreset,
+  Session,
+  StylePreset,
+  TrashItem
+} from '../../src/shared/entities'
 import type { ImageFacts } from '../../src/shared/edits'
 import { pushRecent } from '../../src/shared/picker'
 import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers/types'
@@ -135,7 +142,19 @@ export interface StubState {
   endModelsRefresh: () => void
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
+  /** Saved conversions (Phase 7b). */
+  convertPresets: RecipePreset[]
+  /** While set, a conversion preview waits here until the test lets it through. */
+  previewHold: (() => void)[] | null
 }
+
+/** A 1 × 1 PNG: what a preview shows in the stub. */
+const ONE_PX_PNG = Uint8Array.from(
+  atob(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  ),
+  (c) => c.charCodeAt(0)
+)
 
 const NOW = Date.now()
 const H = 3_600_000
@@ -308,6 +327,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   ]
   const state: StubState = {
+    convertPresets: [],
+    previewHold: null,
     calls: [],
     nextAttach: [],
     estimateHold: null,
@@ -918,6 +939,19 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         estimated: true
       },
       models: draft.mode === 'direct' ? 'Direct' : 'Chat · Create',
+      // "Animate SVG" (Phase 7b): its worst case, and a cheaper chat model.
+      ...(draft.animate
+        ? {
+            animate: {
+              worstUsd: 1.6,
+              cheaper: {
+                ref: { provider: 'openai', model: 'gpt-6.2-astra' },
+                label: 'GPT-6.2 Astra',
+                worstUsd: 0.4
+              }
+            }
+          }
+        : {}),
       ...(state.settings.spending.askAboveUsd < 0.05
         ? {
             confirm: {
@@ -935,10 +969,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         chatModel: draft.chatModel,
         image: draft.image,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
-        ...(draft.preset ? { preset: draft.preset } : {})
+        ...(draft.preset ? { preset: draft.preset } : {}),
+        ...(draft.animate ? { animate: draft.animate } : {})
       })
-      const { text, attachments, action: _x, ...send } = draft
+      const { text, attachments, action: _x, animate: _a, ...send } = draft
       void _x
+      void _a
       const order = Math.max(0, ...queued(sid).map((m) => m.queueOrder ?? 0)) + 1
       const m: Message = {
         id: `m-u${++n}`,
@@ -1287,6 +1323,42 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     convertCancel: async (id) => log('convertCancel', id),
     convertJobs: async () => [],
+    convertPrepare: async (ids) => {
+      log('convertPrepare', ids)
+      const list = await Promise.all(ids.map((id) => api.getAsset(id)))
+      return list.filter((a): a is NonNullable<typeof a> => !!a)
+    },
+    convertPreview: async (recipe, id) => {
+      log('convertPreview', { recipe, id })
+      if (state.previewHold) await new Promise<void>((r) => state.previewHold!.push(r))
+      return { bytes: ONE_PX_PNG, mime: 'image/png' }
+    },
+    convertCancelPreview: async (id) => log('convertCancelPreview', id),
+    convertPresets: async () => [...state.convertPresets],
+    saveConvertPreset: async (p) => {
+      log('saveConvertPreset', p)
+      const saved = {
+        id: p.id ?? `cp-${state.convertPresets.length + 1}`,
+        name: p.name,
+        recipe: p.recipe,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      }
+      state.convertPresets = [...state.convertPresets.filter((x) => x.id !== saved.id), saved]
+      return saved
+    },
+    trashConvertPreset: async (id) => {
+      log('trashConvertPreset', id)
+      const gone = state.convertPresets.find((x) => x.id === id)
+      state.convertPresets = state.convertPresets.filter((x) => x.id !== id)
+      return {
+        id: `t-${id}`,
+        entries: gone ? [{ kind: 'recipePreset' as const, record: gone }] : [],
+        files: [],
+        label: `Conversion preset “${gone?.name ?? id}”`,
+        trashedAt: Date.now()
+      }
+    },
     onConvertChanged: (cb) => {
       convertListeners.add(cb)
       return () => convertListeners.delete(cb)

@@ -11,7 +11,13 @@ import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { buildCatalog } from '../src/main/providers/openai/catalog'
 import { catalogInfo } from '../src/main/providers/openai/model-info'
 import { requestBody } from '../src/main/providers/openai/images'
-import { boundImage, estimateImage, framesOf } from '../src/main/providers/openai/prices'
+import {
+  boundImage,
+  estimateImage,
+  framesOf,
+  GIF_FRAME_BOUND,
+  GIF_FRAME_ESTIMATE
+} from '../src/main/providers/openai/prices'
 import { gifRefusal } from '../src/main/providers/openai/effort-memory'
 import { animFields, animInfo } from '../src/main/media/anim-info'
 import { encodeGif, sampleGif } from '../src/main/fixtures/gif'
@@ -147,8 +153,11 @@ describe('the request', () => {
   })
 })
 
-describe('cost: each frame is counted like one image (OpenAI doesn’t publish how frames are billed)', () => {
-  it('estimate and upper bound are frames × the still image', () => {
+describe('cost: each frame against one image (OpenAI doesn’t publish how frames are billed)', () => {
+  const out = (l: { unit: string; quantity: number }[]) =>
+    l.find((x) => x.unit === 'image_output_token')!.quantity
+
+  it('estimate: 1.25× the still image a frame; upper bound: 1.5×', () => {
     const still = estimateImage('gpt-image-2.6-flare', opts({ format: 'png' }), 20, 0)!
     const gif = estimateImage(
       'gpt-image-2.6-flare',
@@ -156,8 +165,7 @@ describe('cost: each frame is counted like one image (OpenAI doesn’t publish h
       20,
       0
     )!
-    const out = (l: typeof still) => l.find((x) => x.unit === 'image_output_token')!.quantity
-    expect(out(gif)).toBe(out(still) * 3)
+    expect(out(gif)).toBe(Math.ceil(out(still) * 3 * GIF_FRAME_ESTIMATE))
     const b1 = boundImage('gpt-image-2.6-flare', opts({ format: 'png' }), 20, [])!
     const b3 = boundImage(
       'gpt-image-2.6-flare',
@@ -165,7 +173,22 @@ describe('cost: each frame is counted like one image (OpenAI doesn’t publish h
       20,
       []
     )!
-    expect(out(b3)).toBe(out(b1) * 3 * 2)
+    expect(out(b3)).toBe(Math.ceil(out(b1) * 3 * GIF_FRAME_BOUND) * 2)
+  })
+
+  // Real usage (2026-11-23): 3 frames, Flare, low, 1024×640 → 1,584 output
+  // tokens; the old estimate (and the cap's bound) said 1,347, 18 % low.
+  it('the real-data GIF: neither the estimate nor the bound is below what it used', () => {
+    const o = opts({ format: 'gif', size: '1024x640', quality: 'low', extras: { frameCount: 3 } })
+    const est = out(estimateImage('gpt-image-2.6-flare', o, 80, 0)!)
+    const bound = out(boundImage('gpt-image-2.6-flare', o, 80, [])!)
+    expect(est).toBeGreaterThanOrEqual(1584)
+    // Close, not wildly over (within 10 %).
+    expect(est).toBeLessThanOrEqual(1584 * 1.1)
+    expect(bound).toBeGreaterThan(est)
+    // "auto" (it came back 512×512 and used 555): counted at the largest size, far over.
+    const auto = opts({ format: 'gif', size: 'auto', quality: 'low', extras: { frameCount: 3 } })
+    expect(out(estimateImage('gpt-image-2.6-flare', auto, 80, 0)!)).toBeGreaterThanOrEqual(555)
   })
 
   it('frames: the default 9 when not sent, 1 for stills', () => {

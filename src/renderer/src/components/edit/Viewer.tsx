@@ -3,7 +3,7 @@
 // double-click to fit, and the image's versions beside it when it has any.
 
 import { useEffect, useRef, useState } from 'react'
-import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { Film, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Dialog as D } from 'radix-ui'
 import type { Asset } from '@shared/entities'
 import type { LineageTree as Tree } from '@shared/edits'
@@ -15,6 +15,8 @@ import { isMoving, usePlayback } from '@/lib/playback'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent } from '../ui/dialog'
 import { LineageTree } from './LineageTree'
+import { ConvertPanel } from '../media/ConvertPanel'
+import { onPhone } from '@/lib/platform'
 
 export function Viewer({
   asset: first,
@@ -26,6 +28,7 @@ export function Viewer({
   onOpenChange: (o: boolean) => void
 }) {
   const [zoom, setZoom] = useState(1)
+  const [converting, setConverting] = useState(false)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const drag = useRef<{ x: number; y: number } | null>(null)
   // Its versions, when it has any: pick one to see it here.
@@ -143,7 +146,20 @@ export function Viewer({
             >
               <RotateCcw />
             </Button>
+            {!onPhone() && (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Convert / Edit… (on this PC, free)"
+                title="Convert / Edit… (on this PC, free)"
+                onClick={() => setConverting(true)}
+                data-viewer-convert
+              >
+                <Film />
+              </Button>
+            )}
           </div>
+          {converting && <ConvertPanel ids={[current.id]} open onOpenChange={setConverting} />}
         </div>
       </DialogContent>
     </Dialog>

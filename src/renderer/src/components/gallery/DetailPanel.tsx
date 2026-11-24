@@ -18,7 +18,8 @@ import {
   Star,
   Trash2,
   X,
-  Film
+  Film,
+  Sparkles
 } from 'lucide-react'
 import type { ImageDetail, ImagePatch } from '@shared/api'
 import type { LineageTree as Tree } from '@shared/edits'
@@ -27,7 +28,8 @@ import { originLabel } from '@shared/gallery'
 import { api, errorMessage } from '@/lib/api'
 import { costBreakdown, formatCost } from '@/lib/cost'
 import { modelLabel, providerLabel, useCatalog } from '@/lib/models'
-import { openSession } from '@/lib/store'
+import { openSession, useApp } from '@/lib/store'
+import type { Asset } from '@shared/entities'
 import { fromAsset, imageUrl, sendToComposer } from '@/lib/attachments'
 import { reloadLists } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -36,8 +38,8 @@ import { Input } from '@/components/ui/input'
 import { renameImage, trashImages, useGallery } from '@/lib/gallery'
 import { LineageTree } from '@/components/edit/LineageTree'
 import { TagEditor, CollectionPicker } from './Labels'
-import { ConvertDialog } from '../media/ConvertDialog'
-import { isMoving } from '@/lib/playback'
+import { ConvertPanel } from '../media/ConvertPanel'
+import { animateInComposer } from '@/lib/animate'
 import { onPhone } from '@/lib/platform'
 
 export function DetailPanel({
@@ -202,7 +204,7 @@ export function DetailPanel({
           >
             <Maximize2 /> Full size
           </Button>
-          {isMoving(a) && !onPhone() && (
+          {!onPhone() && (
             <Button
               size="sm"
               variant="outline"
@@ -213,7 +215,17 @@ export function DetailPanel({
               <Film /> Convert…
             </Button>
           )}
-          {converting && <ConvertDialog ids={[a.id]} open onOpenChange={setConverting} />}
+          {converting && <ConvertPanel ids={[a.id]} open onOpenChange={setConverting} />}
+          {a.mime?.includes('svg') && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void animateIn(a)}
+              data-detail-animate
+            >
+              <Sparkles /> Animate…
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={() => void startChatWith(a.id)}>
             <MessageSquarePlus /> Use in a new chat
           </Button>
@@ -463,6 +475,21 @@ function Block({
 }
 
 /** A new chat with this image attached (to edit; switch it to a reference in the tray). */
+/** Animate… an SVG: in the chat it came from (or a new one), as "Animate SVG". */
+async function animateIn(a: Asset): Promise<void> {
+  try {
+    const own = a.sessionId
+      ? useApp.getState().sessions.find((s) => s.id === a.sessionId)
+      : undefined
+    const sid = own?.id ?? (await api.createSession(null)).id
+    animateInComposer(sid, { sourceId: a.id, name: a.name })
+    if (!own) await reloadLists()
+    openSession(sid)
+  } catch (err) {
+    toast.error('Couldn’t start the chat', { description: errorMessage(err) })
+  }
+}
+
 async function startChatWith(id: string): Promise<void> {
   try {
     const a = await api.getAsset(id)

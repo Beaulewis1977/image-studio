@@ -476,3 +476,64 @@ export function forDownload(bytes: Uint8Array, mime: string): Uint8Array | null 
   if (!isSvgMime(mime)) return bytes
   return safeSvgBytes(bytes)?.bytes ?? null
 }
+
+/** The root <svg> tag's text (its attributes), or null. */
+function rootTag(svg: string): string | null {
+  return /<svg\b[^>]*>/i.exec(svg)?.[0] ?? null
+}
+
+const svgLength = (v: string | undefined): number | null => {
+  const m = v ? /^\s*([\d.]+)\s*(px)?\s*$/i.exec(v) : null
+  const n = m ? Number(m[1]) : NaN
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/**
+ * An SVG's own size (Phase 7b): its width and height in px, else its viewBox;
+ * null when it says neither (then it's drawn square).
+ */
+export function svgSize(svg: string): { width: number; height: number } | null {
+  const tag = rootTag(svg)
+  if (!tag) return null
+  const attr = (n: string): string | undefined =>
+    new RegExp(`\\s${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i')
+      .exec(tag)
+      ?.slice(1)
+      .find((x) => x !== undefined)
+  const w = svgLength(attr('width'))
+  const h = svgLength(attr('height'))
+  const vb = (attr('viewBox') ?? '')
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number)
+  const vw = vb.length === 4 && vb[2] > 0 ? vb[2] : null
+  const vh = vb.length === 4 && vb[3] > 0 ? vb[3] : null
+  if (w && h) return { width: Math.round(w), height: Math.round(h) }
+  if (vw && vh) {
+    if (w) return { width: Math.round(w), height: Math.round((w * vh) / vw) }
+    if (h) return { width: Math.round((h * vw) / vh), height: Math.round(h) }
+    return { width: Math.round(vw), height: Math.round(vh) }
+  }
+  return null
+}
+
+const toMs = (n: string, unit: string): number =>
+  Number(n) * (unit.toLowerCase() === 'ms' ? 1 : 1000)
+
+/**
+ * Does it animate (SMIL elements or CSS @keyframes), and how long is its
+ * longest animation (a SMIL `dur`, a CSS animation's length), when it says.
+ */
+export function svgAnimation(svg: string): { animated: boolean; durationMs: number | null } {
+  const animated =
+    /<(animate|animatetransform|animatemotion|set)\b/i.test(svg) || /@keyframes\b/i.test(svg)
+  let longest = 0
+  for (const m of svg.matchAll(/\sdur\s*=\s*["']\s*([\d.]+)\s*(ms|s)\s*["']/gi))
+    longest = Math.max(longest, toMs(m[1], m[2]))
+  for (const decl of svg.matchAll(/animation(?:-duration)?\s*:\s*([^;}"]+)/gi)) {
+    // The first time in a declaration is its length (the second, its delay).
+    const t = /(?:^|[\s,])([\d.]+)(ms|s)\b/i.exec(decl[1])
+    if (t) longest = Math.max(longest, toMs(t[1], t[2]))
+  }
+  return { animated, durationMs: animated && longest > 0 ? Math.round(longest) : null }
+}

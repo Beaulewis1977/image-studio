@@ -25,10 +25,12 @@ export default defineConfig({
     build: {
       externalizeDeps: true,
       rollupOptions: {
-        // The window's bridge, and the hidden thumbnail worker's (Phase 4).
+        // The window's bridge, the hidden thumbnail worker's (Phase 4) and
+        // the hidden SVG window's (Phase 7b).
         input: {
           index: resolve(import.meta.dirname, 'src/preload/index.ts'),
-          thumbs: resolve(import.meta.dirname, 'src/preload/thumbs.ts')
+          thumbs: resolve(import.meta.dirname, 'src/preload/thumbs.ts'),
+          'svg-render': resolve(import.meta.dirname, 'src/preload/svg-render.ts')
         },
         // Sandboxed preload scripts must be CommonJS.
         output: { format: 'cjs', entryFileNames: '[name].cjs' }
