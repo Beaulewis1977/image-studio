@@ -144,31 +144,54 @@ export class PaidWork {
   }
 
   /**
-   * A batch under way (a provider that makes each image with its own request):
-   * may its next request still go, with the daily cap and budgets as they are
-   * now? What the batch holds already counts in today's reserve, so a cap
-   * turned on or lowered, or a budget with a hard stop now reached, stops it.
-   * Returns why it stops (null: it may go). Nothing is reserved or released.
+   * A batch under way (a provider that makes each image with its own
+   * request): a check for before each next image, against the limits as
+   * they were when the batch started (call it once its hold is reserved).
+   * The batch stops when something changed that its one confirmation didn't
+   * cover: the daily cap was turned on or changed (its hold was worked out
+   * for the old setting), or a reason to stop or ask appears that wasn't
+   * there at the start (the cap now reached, a budget's hard stop now
+   * reached, spend now billed to your card). A reason already there at the
+   * start was shown and confirmed with the batch (Send anyway), so it doesn't
+   * stop it. Returns why it stops (null: the next one may go).
    */
-  recheck(provider: string): string | null {
-    const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
-    if (spending.dailyCap.enabled && this.d.spend.unreadable)
-      return 'today’s spend can’t be read, so the daily cap can’t be checked'
-    // A tiny probe for this provider: its budget and the overall one are checked too.
-    const probe: Cost = {
-      lines: [
-        { category: 'image', model: { provider, model: '' }, unit: 'image', quantity: 1, usd: 1e-9 }
-      ],
-      usd: 1e-9,
-      unknown: false
+  batchCheck(provider: string): () => string | null {
+    const stamp = this.capStamp()
+    const reasons = (): Map<string, string> => {
+      const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
+      const out = new Map<string, string>()
+      if (spending.dailyCap.enabled && this.d.spend.unreadable)
+        out.set('unreadable', 'today’s spend can’t be read, so the daily cap can’t be checked')
+      // A tiny probe for this provider: its budget, the overall one and its credit are checked.
+      const probe: Cost = {
+        lines: [
+          {
+            category: 'image',
+            model: { provider, model: '' },
+            unit: 'image',
+            quantity: 1,
+            usd: 1e-9
+          }
+        ],
+        usd: 1e-9,
+        unknown: false
+      }
+      for (const n of gateAll({ estimate: probe, spending, ...this.d.spend.snapshot(probe) })) {
+        const key = `${n.reason}:${n.item ?? ''}`
+        if (n.reason === 'daily-cap') out.set(key, 'your daily cap is reached')
+        else if (n.reason === 'budget') out.set(key, 'a budget with a hard stop is now reached')
+        else if (String(n.item ?? '').startsWith('billed-to-card'))
+          out.set(key, 'it would now be billed to your card, which this batch wasn’t confirmed for')
+      }
+      return out
     }
-    const needs = gateAll({ estimate: probe, spending, ...this.d.spend.snapshot(probe) })
-    const cap = needs.find((n) => n.reason === 'daily-cap')
-    if (cap) return `your daily cap of $${spending.dailyCap.usd.toFixed(2)} is reached`
-    const budget = needs.find((n) => n.reason === 'budget')
-    if (budget)
-      return `a budget with a hard stop is reached ($${(budget.limitUsd ?? 0).toFixed(2)})`
-    return null
+    const before = reasons()
+    return () => {
+      if (this.capStamp() !== stamp && this.d.settings().spending.dailyCap.enabled)
+        return 'your daily cap was changed while it ran'
+      for (const [key, why] of reasons()) if (!before.has(key)) return why
+      return null
+    }
   }
 
   /** Serialized by key: one settlement of a request at a time (two Retries can't count it twice). */

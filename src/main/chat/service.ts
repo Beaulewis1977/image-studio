@@ -2920,7 +2920,7 @@ export class ChatService {
         },
         {
           signal: live.abort.signal,
-          beforeNext: () => this.paid.recheck(provider.info.id),
+          beforeNext: this.paid.batchCheck(provider.info.id),
           onJob: async (h) => {
             live.handle = h
             await this.d.jobs.attach(job.id, h)

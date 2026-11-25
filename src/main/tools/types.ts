@@ -183,6 +183,8 @@ export interface ToolResult {
   files?: ToolFile[]
   /** Results that were paid for but couldn't be saved (its journal entry stays open, to fetch them again). */
   unsaved?: number
+  /** Shown on the call's card (e.g. why a batch made fewer images than asked). */
+  note?: string
 }
 
 /**

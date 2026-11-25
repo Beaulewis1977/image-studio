@@ -319,7 +319,7 @@ export class ToolRunner {
       const runCtx: RunCtx = {
         ...ctx,
         onJob: (handle: JobHandle) => h.jobs.attach(job.id, handle),
-        beforeNext: () => h.paid.recheck(job.provider),
+        beforeNext: h.paid.batchCheck(job.provider),
         onProgress: (f) =>
           h.patchItem(
             sid,
@@ -389,7 +389,8 @@ export class ToolRunner {
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',
-        progress: undefined
+        progress: undefined,
+        ...(result.note ? { note: result.note } : {})
       }))
       await h.paid.settle(sid, rt, asstId, job.id, cost, {
         keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)

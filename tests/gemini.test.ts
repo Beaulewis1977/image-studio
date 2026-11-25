@@ -2,7 +2,7 @@
 // it with OpenAI through the real chat service. Fake servers only: no real
 // API is ever called and nothing is charged.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { ProviderError, type ContextImage, type ContextItem } from '../src/main/providers/types'
@@ -598,5 +598,84 @@ describe('review fixes (PR #27)', () => {
     expect(input.filter((x) => x.type === 'thought' && x.signature).length).toBe(2)
     expect(input.some((x) => x.type === 'function_call')).toBe(true)
     expect(input.some((x) => x.type === 'function_result')).toBe(true)
+  })
+})
+
+describe('review round 3: a batch stops when what its one confirmation covered changes', () => {
+  const firstImageSent = (x: ChatHarness) =>
+    x.gemini.calls.filter((c) => c.path === '/v1beta/interactions').length >= 1
+
+  it('Direct mode: the daily cap turned on while image 1 runs stops image 2 (and says so)', async () => {
+    h = await chatHarness('gemini-batch-cap')
+    h.gemini.hold()
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('a red kite', {
+        mode: 'direct',
+        imageModel: GEMINI_IMAGE,
+        image: {
+          size: '1:1',
+          quality: '',
+          background: 'auto',
+          count: 3,
+          format: 'png',
+          partialImages: 0,
+          extras: {}
+        }
+      })
+    )
+    await vi.waitFor(() => expect(firstImageSent(h!)).toBe(true), { timeout: 10_000 })
+    h.settings.spending = { ...h.settings.spending, dailyCap: { enabled: true, usd: 100 } }
+    h.gemini.release()
+    const a = reply(await h.idle(s.id))
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(1)
+    expect(JSON.stringify(a)).toMatch(
+      /Made 1 of 3 images: stopped because your daily cap was changed/
+    )
+    // Only what ran is charged; nothing is left held.
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+
+  it('Chat mode: the Google credit turned off mid-batch stops it; the card and the model are told why', async () => {
+    h = await chatHarness('gemini-batch-card')
+    h.gemini.hold()
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a sailboat', {
+        chatModel: OPENAI_CHAT,
+        imageModel: GEMINI_IMAGE,
+        image: {
+          size: '1:1',
+          quality: '',
+          background: 'auto',
+          count: 2,
+          format: 'png',
+          partialImages: 0,
+          extras: {}
+        }
+      })
+    )
+    await vi.waitFor(() => expect(firstImageSent(h!)).toBe(true), { timeout: 10_000 })
+    const google = h.settings.spending.providers.google!
+    h.settings.spending = {
+      ...h.settings.spending,
+      providers: {
+        ...h.settings.spending.providers,
+        google: { ...google, credit: { ...google.credit, enabled: false } }
+      }
+    }
+    h.gemini.release()
+    const a = reply(await h.idle(s.id))
+    const [t] = tools(a)
+    expect(t.status).toBe('done')
+    expect(t.note).toMatch(
+      /Made 1 of 2 images: stopped because it would now be billed to your card/
+    )
+    expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(1)
+    // The chat model hears it too (in the tool result it got back).
+    expect(JSON.stringify(h.fake.responses.bodies.at(-1)?.body)).toMatch(/Made 1 of 2 images/)
   })
 })
