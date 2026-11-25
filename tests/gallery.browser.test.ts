@@ -204,6 +204,24 @@ describe('Gallery', () => {
     }
   })
 
+  it('the Provider filter (Phase 9a): Google’s images apart from OpenAI’s', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openGallery()
+    try {
+      await page.locator('[data-filter-chip="Provider"] button').first().click()
+      await page.getByRole('checkbox', { name: /^Google Gemini \(1\)/ }).click()
+      await expect.poll(() => shown(page)).toEqual(['img-8'])
+      await page.keyboard.press('Escape')
+      await page
+        .locator('[data-filter-chip="Provider"]')
+        .getByRole('button', { name: /Clear Provider/ })
+        .click()
+      await expect.poll(() => shown(page)).toHaveLength(7)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('uploads show in All when Settings → Gallery says so', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
