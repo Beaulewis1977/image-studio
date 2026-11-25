@@ -6,12 +6,15 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   GENERATED_MARKER,
+  HAND_WRITTEN,
   bundledPackages,
   cssPackageImports,
   helperPackage,
-  missingNotices,
+  noticeBody,
+  noticeProblems,
   packageOfPath,
   renderNotice,
+  sha256,
   writeNotices,
   type BundledPackage
 } from '@tools/third-party.ts'
@@ -85,32 +88,77 @@ describe('helperPackage and cssPackageImports', () => {
   })
 })
 
-describe('missingNotices', () => {
-  const pkgs: BundledPackage[] = [
-    { name: 'react', version: '19.3.1', dir: '' },
-    { name: '@scope/x', version: '2.0.0', dir: '' }
-  ]
+describe('noticeProblems', () => {
+  /** THIRD_PARTY_NOTICES as `npm run notices` writes it, for these packages. */
+  const notices = (head: string, pkgs: BundledPackage[]): string =>
+    writeNotices(`${head}${GENERATED_MARKER}\n`, pkgs)
 
-  it('needs a notice headed name@version, by npm run notices or by hand', () => {
-    const notices = [
-      RULE,
-      '@scope/x@2.0.0 (MIT) by hand',
-      RULE,
-      '',
-      GENERATED_MARKER,
-      '',
-      RULE,
-      'react@19.3.1 (MIT) https://github.com/facebook/react',
-      RULE
-    ].join('\r\n')
-    expect(missingNotices(pkgs, notices)).toEqual([])
+  it('passes notices written by npm run notices, with either line ending', async () => {
+    dir = await makeTemp('notices')
+    const a = await fakePackage(dir, 'a', {
+      LICENSE: 'MIT License\n\nCopyright A\n\nPermission...'
+    })
+    const b = await fakePackage(dir, '@scope/b', { 'LICENSE.md': 'ISC License\nCopyright B' })
+    const text = notices('', [a, b])
+    expect(noticeProblems([a, b], text, {})).toEqual([])
+    expect(noticeProblems([a, b], text.replace(/\n/g, '\r\n'), {})).toEqual([])
   })
 
-  it('reports a package with no notice, or one for another version', () => {
-    const notices = [GENERATED_MARKER, '', RULE, 'react@19.3.0 (MIT)', RULE].join('\n')
-    expect(missingNotices(pkgs, notices).map((pkg) => pkg.name)).toEqual(['react', '@scope/x'])
-    // A mention in a license's text isn't a notice.
-    expect(missingNotices(pkgs, 'react@19.3.1 is great\n@scope/x@2.0.0')).toHaveLength(2)
+  it('fails a heading with no license text, a cut-short notice and a missing one', async () => {
+    dir = await makeTemp('notices')
+    const a = await fakePackage(dir, 'a', {
+      LICENSE: 'MIT License\n\nCopyright A\n\nPermission...'
+    })
+    const b = await fakePackage(dir, 'b', { LICENSE: 'ISC License\nCopyright B' })
+    const full = notices('', [a, b])
+    // Only the heading (what the earlier, heading-only check let through).
+    const headingOnly = `${GENERATED_MARKER}\n\n${RULE}\na@1.2.3 (MIT)\n${RULE}\n\n${RULE}\nb@1.2.3 (ISC)\n${RULE}\n`
+    expect(noticeProblems([a, b], headingOnly, {})).toHaveLength(2)
+    // Cut short: a's text loses its last line.
+    const cut = full.replace('Copyright A\n\nPermission...', 'Copyright A')
+    expect(noticeProblems([a, b], cut, {})).toEqual([
+      "a@1.2.3: no notice, or it doesn't match the package's license files"
+    ])
+    // Stale: written for another version.
+    expect(noticeProblems([{ ...a, version: '1.2.4' }], full, {})).toHaveLength(1)
+    // A mention in another license's text isn't a notice.
+    expect(noticeProblems([a], `${GENERATED_MARKER}\nsee a@1.2.3 for details\n`, {})).toHaveLength(
+      1
+    )
+  })
+
+  it('checks a hand-written notice against its reviewed hash', async () => {
+    dir = await makeTemp('notices')
+    const c = await fakePackage(dir, 'c', {}) // ships no license file
+    const body = 'From its repository.\n\nMIT License\n\nCopyright C\n\nPermission...'
+    const head = [
+      'THIRD-PARTY NOTICES',
+      '',
+      RULE,
+      'c@1.2.3 (MIT) by hand',
+      RULE,
+      '',
+      body,
+      '',
+      ''
+    ].join('\n')
+    const text = notices(head, [c])
+    expect(noticeBody(text, 'c@1.2.3')).toBe(body)
+    expect(noticeProblems([c], text, { 'c@1.2.3': sha256(body) })).toEqual([])
+
+    // Cut short, or with no text at all: fails.
+    const cut = text.replace('\n\nPermission...', '')
+    expect(noticeProblems([c], cut, { 'c@1.2.3': sha256(body) })[0]).toMatch(
+      /c@1\.2\.3: the hand-written notice isn't the reviewed one/
+    )
+    const empty = text.replace(body, '')
+    expect(noticeProblems([c], empty, { 'c@1.2.3': sha256(body) })).toHaveLength(1)
+    // Below the marker doesn't count as hand-written.
+    expect(
+      noticeProblems([c], `${GENERATED_MARKER}\n${head}`, { 'c@1.2.3': sha256(body) })
+    ).toEqual(['c@1.2.3: no hand-written notice above the marker'])
+    // Not reviewed (no hash): a package with no license file fails.
+    expect(noticeProblems([c], text, {})[0]).toMatch(/c@1\.2\.3: ships no license file/)
   })
 })
 
@@ -121,7 +169,8 @@ describe('renderNotice and writeNotices', () => {
       dir,
       'apache-thing',
       {
-        'LICENSE.txt': 'Apache License\r\nVersion 2.0',
+        // Trailing spaces on a line are dropped.
+        'LICENSE.txt': 'Apache License  \r\n> \r\nVersion 2.0',
         NOTICE: 'Copyright Someone',
         'README.md': 'x'
       },
@@ -133,7 +182,7 @@ describe('renderNotice and writeNotices', () => {
         'apache-thing@1.2.3 (Apache-2.0) https://github.com/o/apache-thing',
         RULE,
         '',
-        'Apache License\nVersion 2.0\n\nCopyright Someone',
+        'Apache License\n>\nVersion 2.0\n\nCopyright Someone',
         ''
       ].join('\n')
     )
@@ -164,7 +213,7 @@ describe('renderNotice and writeNotices', () => {
     expect(next.startsWith(head + GENERATED_MARKER)).toBe(true)
     expect(next).not.toContain('stale@0.0.1')
     expect(next.match(/^a@1\.2\.3 /gm)).toHaveLength(1)
-    expect(missingNotices([a, b], next)).toEqual([])
+    expect(noticeProblems([a, b], next, { 'b@1.2.3': sha256('MIT B') })).toEqual([])
     expect(() => writeNotices('no marker here', [a])).toThrow(/no marker line/)
   })
 })
@@ -222,5 +271,15 @@ describe('THIRD_PARTY_NOTICES', () => {
     expect(notices).not.toMatch(/[A-Z]:[\\/]|\/Users\//)
     const user = userInfo().username
     if (user.length >= 3) expect(notices.toLowerCase()).not.toContain(user.toLowerCase())
+  })
+
+  it('has each hand-written notice exactly as reviewed', async () => {
+    const notices = await readFile(join(import.meta.dirname, '..', 'THIRD_PARTY_NOTICES'), 'utf8')
+    const head = notices.slice(0, notices.indexOf(GENERATED_MARKER))
+    for (const [key, hash] of Object.entries(HAND_WRITTEN)) {
+      const body = noticeBody(head, key)
+      expect(body, key).toContain('Permission is hereby granted')
+      expect(sha256(body ?? ''), key).toBe(hash)
+    }
   })
 })

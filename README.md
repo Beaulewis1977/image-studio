@@ -27,7 +27,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 
 - **Chats that make images.** Talk to a chat model (GPT-6.2 Sol by default) that writes the prompt, makes the image with GPT-Image 2.6 Sunburst (or another image model you pick) and edits the right image when you say "make the sky darker". Or send your exact prompt with Direct mode.
 - **Everything is kept.** Each image is saved to your library folder with its prompt, model, options, cost and version history, and shows in the gallery.
-- **Spending you can see.** An estimate before each request, the real cost after it, your monthly API credit, budgets with warnings and a hard stop, and a daily cap.
+- **Spending you can see.** An estimate before each request and its cost after, worked out from the usage OpenAI reports (marked as an estimate or unknown when it can't be; see [Costs](#costs-credit-budgets-and-the-price-table)), your monthly API credit, budgets with warnings and a hard stop, and a daily cap.
 - **Free tools on your PC.** Convert and edit animations and stills with ffmpeg: GIF, WebP, APNG, MP4, WebM, captions, watermarks, crops, joins and more.
 - **Your phone too.** Chat and browse the gallery from your phone over your own Tailscale tailnet. Keys never leave the PC.
 

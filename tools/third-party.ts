@@ -2,9 +2,11 @@
 //
 // The build plugin records every package whose code, styles or files (fonts)
 // are bundled into out/main, out/preload and out/renderer, and fails the build
-// if THIRD_PARTY_NOTICES doesn't have a notice for each one. `npm run notices`
+// unless THIRD_PARTY_NOTICES has each one's full notice: exactly what its own
+// license files say, or a reviewed hand-written one (HAND_WRITTEN). `npm run notices`
 // (scripts/notices.mjs) rebuilds and writes those notices from each package's
 // own license and notice files.
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Plugin } from 'vite'
@@ -84,13 +86,71 @@ export function noticeHeadings(notices: string): Set<string> {
 }
 
 /**
- * The packages with no notice in THIRD_PARTY_NOTICES, written by
- * `npm run notices` or by hand above the marker (for a package that ships no
- * license file).
+ * Notices written by hand above the marker, for packages that ship no license
+ * file: name@version → the SHA-256 of the notice's text (everything between
+ * its heading's closing rule and the next rule). Check a new or changed one
+ * against the package's source, then update its hash here.
  */
-export function missingNotices(packages: BundledPackage[], notices: string): BundledPackage[] {
-  const headings = noticeHeadings(notices)
-  return packages.filter((pkg) => !headings.has(noticeHeading(pkg)))
+export const HAND_WRITTEN: Record<string, string> = {
+  // MIT; the npm package has no LICENSE file, so its repository's LICENSE (commit 7301c16).
+  'react-remove-scroll-bar@2.3.8':
+    'df27e477594fa06e48f78509b4010680822d4a8aa2c3408a64d50e17ab724bcb'
+}
+
+/** The text of the notice headed `heading` (from the line after its second rule to the next rule). */
+export function noticeBody(notices: string, heading: string): string | null {
+  const lines = notices.replace(/\r\n/g, '\n').split('\n')
+  const at = lines.findIndex(
+    (line, i) => i > 0 && lines[i - 1] === RULE && line.split(' ')[0] === heading
+  )
+  if (at < 0 || lines[at + 1] !== RULE) return null
+  const rest = lines.slice(at + 2)
+  const end = rest.findIndex((line) => line === RULE || line === GENERATED_MARKER)
+  return (end < 0 ? rest : rest.slice(0, end)).join('\n').trim()
+}
+
+export function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+/**
+ * What's wrong with THIRD_PARTY_NOTICES for these packages: a generated
+ * notice must be exactly what `npm run notices` writes from the package's own
+ * license files now (so a missing, cut-short or stale one fails), and a
+ * hand-written one must match its reviewed hash in HAND_WRITTEN.
+ */
+export function noticeProblems(
+  packages: BundledPackage[],
+  notices: string,
+  handWritten: Record<string, string> = HAND_WRITTEN
+): string[] {
+  const text = notices.replace(/\r\n/g, '\n')
+  const at = text.indexOf(GENERATED_MARKER)
+  const head = at < 0 ? text : text.slice(0, at)
+  const generated = at < 0 ? '' : text.slice(at + GENERATED_MARKER.length)
+  const problems: string[] = []
+  for (const pkg of packages) {
+    const key = noticeHeading(pkg)
+    const hash = handWritten[key]
+    if (hash) {
+      const body = noticeBody(head, key)
+      if (body === null) problems.push(`${key}: no hand-written notice above the marker`)
+      else if (sha256(body) !== hash) {
+        problems.push(
+          `${key}: the hand-written notice isn't the reviewed one (its SHA-256 is ${sha256(body)}); check it and update HAND_WRITTEN in tools/third-party.ts`
+        )
+      }
+      continue
+    }
+    if (licenseFiles(pkg.dir).length === 0) {
+      problems.push(
+        `${key}: ships no license file; write its notice by hand above the marker and add it to HAND_WRITTEN`
+      )
+    } else if (!generated.includes(`\n${renderNotice(pkg)}`)) {
+      problems.push(`${key}: no notice, or it doesn't match the package's license files`)
+    }
+  }
+  return problems
 }
 
 /** One entry per name@version, sorted by name. */
@@ -144,12 +204,15 @@ export function renderNotice(pkg: BundledPackage): string {
   const files = licenseFiles(pkg.dir)
   if (files.length === 0) {
     throw new Error(
-      `${noticeHeading(pkg)} ships no license file; write its notice by hand above the marker in THIRD_PARTY_NOTICES`
+      `${noticeHeading(pkg)} ships no license file; write its notice by hand above the marker in THIRD_PARTY_NOTICES and add it to HAND_WRITTEN`
     )
   }
   const url = sourceUrl(json)
   const texts = files.map((file) =>
-    readFileSync(join(pkg.dir, file), 'utf8').replace(/\r\n/g, '\n').trim()
+    readFileSync(join(pkg.dir, file), 'utf8')
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+$/gm, '')
+      .trim()
   )
   return [
     RULE,
@@ -242,11 +305,11 @@ export function thirdPartyNotices(options: ThirdPartyOptions): Plugin {
       if (process.env[UPDATE_ENV] === 'update') return
       const noticesFile = join(options.root, 'THIRD_PARTY_NOTICES')
       const notices = existsSync(noticesFile) ? readFileSync(noticesFile, 'utf8') : ''
-      const missing = missingNotices(packages, notices)
-      if (missing.length > 0) {
+      const problems = noticeProblems(packages, notices)
+      if (problems.length > 0) {
         this.error(
-          `THIRD_PARTY_NOTICES has no notice for ${missing.map(noticeHeading).join(', ')}, ` +
-            'which the app bundles. Run `npm run notices` to add them.'
+          `THIRD_PARTY_NOTICES doesn't cover what the app bundles (run \`npm run notices\`):\n` +
+            problems.map((problem) => `  - ${problem}`).join('\n')
         )
       }
     }
