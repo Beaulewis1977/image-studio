@@ -1,7 +1,8 @@
 // The network allow-list (CLAUDE.md hard rule 3). The main process talks to
-// the API bases of the providers it has (https://api.openai.com/v1 now; the
-// hosts of Gemini, Runway, Atlas Cloud, Foundry and the custom endpoints you
-// add in later phases) and nothing else. In fixtures mode and tests it talks
+// the API bases of the providers it has (https://api.openai.com/v1 and, from
+// Phase 9a, https://generativelanguage.googleapis.com/v1beta; the hosts of
+// Runway, Atlas Cloud, Foundry and the custom endpoints you add in later
+// phases) and nothing else. In fixtures mode and tests it talks
 // to the local fake servers instead, and never to a real API.
 //
 // Enforced in four places:
@@ -30,6 +31,11 @@ import { isDevServerUrl } from './app-url'
 
 export const OPENAI_ORIGIN = 'https://api.openai.com'
 export const OPENAI_BASE = `${OPENAI_ORIGIN}/v1`
+/** The Gemini API (Interactions API and the models list; checked 2026-11-24). */
+export const GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com'
+export const GEMINI_BASE = `${GEMINI_ORIGIN}/v1beta`
+/** Every real provider's API origin: a fake server's base may never be one of them. */
+const REAL_ORIGINS = [OPENAI_ORIGIN, GEMINI_ORIGIN]
 
 export class NetworkBlockedError extends Error {
   constructor(url: string) {
@@ -61,19 +67,21 @@ export function isLoopbackOrigin(url: string): boolean {
 }
 
 /**
- * The API base for this run. Real runs: exactly https://api.openai.com/v1.
- * Fixtures and tests (`fake: true`): a loopback base only, never the real API.
+ * A provider's API base for this run. Real runs: exactly that provider's
+ * base (`real`: https://api.openai.com/v1 by default, or
+ * https://generativelanguage.googleapis.com/v1beta for Gemini). Fixtures and
+ * tests (`fake: true`): a loopback base only, never a real API.
  */
-export function checkApiBase(base: string, fake: boolean): string {
+export function checkApiBase(base: string, fake: boolean, real: string = OPENAI_BASE): string {
   const u = parse(base)
   if (!u) throw new NetworkBlockedError(base)
   const clean = `${u.origin}${u.pathname.replace(/\/+$/, '')}`
   if (fake) {
-    if (!isLoopbackOrigin(clean) || u.origin === OPENAI_ORIGIN)
-      throw new Error('Fixtures mode and tests only talk to the local fake OpenAI server.')
+    if (!isLoopbackOrigin(clean) || REAL_ORIGINS.includes(u.origin))
+      throw new Error('Fixtures mode and tests only talk to the local fake servers.')
     return clean
   }
-  if (clean !== OPENAI_BASE) throw new NetworkBlockedError(base)
+  if (clean !== real || !REAL_ORIGINS.includes(u.origin)) throw new NetworkBlockedError(base)
   return clean
 }
 
