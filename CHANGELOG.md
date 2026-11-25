@@ -3,6 +3,109 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.0.0: Polish & release (Phase 8)
+
+The first full release: everything from Phases 1–7, made safer, quicker and
+easier to use, with a new README.
+
+### Added
+
+- **Back up and import** (Settings → Data). A backup is one `.zip` of your
+  chats, projects, settings, Trash list and uploads, plus your library
+  images if you tick them. It never holds your keys, phone pairings, logs or
+  caches, and never writes over a file. Importing checks every file in the
+  backup, then restarts: your current records are moved aside to
+  `ImageStudio-before-import-<date>` (nothing is deleted), and a library
+  image that differs from yours is added as " (restored)", never over it.
+  Your key, phone pairings and ffmpeg stay; phone access starts off. Nothing
+  paid can start while a backup or import runs, and paid jobs already under
+  way are never sent twice.
+- **Your own prices** (Settings → Billing & budget → Price table): the
+  bundled prices with their check date and sources, searchable. You can set
+  your own price for any row; only a higher price counts, so estimates,
+  budgets and the daily cap never count less than the bundled price.
+- **Open when I sign in to Windows** (Settings → General), off by default.
+- **Branch from any message**, yours too: you get a new chat with everything
+  before it, and your message back in the composer.
+- **Favorite and Tags** on the chat's image card; **Compare** in the
+  full-size viewer (with the version it came from).
+- **Command palette:** actions for this chat or project (rename, pin,
+  archive, duplicate, move, Trash), Empty the Trash… (it asks first) and
+  style presets. A search hit inside a message opens the chat at that
+  message, highlighted. **Search chats** in the sidebar.
+- **Empty the Trash automatically** (off by default) now also checks every
+  6 hours while the app is open.
+- **A retired model says so:** "Model retired · … was shut down on …".
+- Pinned chats come first inside a project.
+
+### Faster
+
+- The gallery's "All" view at 20,000 images answers in about half the time
+  (125 → 60 ms), with less memory in the background process.
+- New `npm run perf:chat` measures long chats (2,000 and 10,000 messages);
+  they open in about 0.1–0.2 s and scroll smoothly.
+
+### Easier to read and use
+
+- Grey text, text on the accent colour and the green "done" text now have
+  enough contrast in light and dark themes, checked with axe-core on every
+  main screen and the phone's.
+- Model pickers, Send and gallery tiles are named for screen readers as
+  they look; status dots are announced.
+- Message actions show with keyboard focus, and always on touch screens.
+- "Chat" is used everywhere (no more "session"); old "Phase 4/5" badges in
+  Settings are gone.
+
+### Safer (hardening)
+
+- The installed app loads only its own files: a development address can't
+  be forced on it, reload and DevTools keys do nothing, and its pages can't
+  read other files on your PC.
+- No spelling-dictionary downloads and no proxy lookups at start: with
+  fixtures, a start makes no network connections at all.
+- Requests never follow a redirect by themselves, and only one place in the
+  app can reach the network (a lint rule keeps it that way).
+- SVGs: stricter cleaning of namespaces and links.
+- Logs show your home folder as `~`.
+- Dependencies updated to their latest stable versions (Electron 45.4.1 and
+  others). TypeScript stays on 6.0 until typescript-eslint supports 7.
+
+### Fixed
+
+- Compare showed a broken picture for an MP4 version.
+- AVIF images had no gallery thumbnail.
+- The palette's and gallery's "Open the chat" never highlighted the message.
+
+### Behind the scenes
+
+- **Quicker checks on GitHub:** types, lint and formatting run on Linux,
+  and the Windows tests run in two halves side by side, so a check takes
+  about half as long, with every test still on Windows. Drafts run nothing.
+- `npm run check:fast` for quick checks while working.
+- A new README with a table of contents and fresh screenshots (fixtures
+  only). `npm run screenshots` now fails if the Compare shot can't be taken,
+  and also checks what's typed into fields for real names, paths and keys.
+- **Complete third-party notices:** `THIRD_PARTY_NOTICES.txt`, installed with
+  the app, now has the license of every open-source package bundled into it
+  (its code, styles and the Inter and JetBrains Mono fonts), and points to
+  Electron's and Chromium's license files next to it. `npm run notices`
+  writes them, and the build fails if a bundled package has no notice.
+
+### Known limits
+
+- **Unsigned.** Windows SmartScreen may warn: More info → Run anyway, after
+  checking the SHA-256 in the release notes.
+- **Home Wi-Fi mode for the phone is deferred:** the phone works over
+  Tailscale only.
+- **HEIC photos are refused** on the PC (the iPhone's photo picker converts
+  them to JPEG).
+- **No conversions from the phone:** the phone plays the results;
+  conversions start on the PC.
+- **No audio** in conversions until Phase 9.
+- **English only.**
+- OpenAI is the only provider, and there's no video (OpenAI shut down its
+  video API); Google Gemini with Veo video comes in 1.1.
+
 ## 0.7.1
 
 ### Added: the ffmpeg toolkit and animated SVG (Phase 7b)

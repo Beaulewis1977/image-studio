@@ -4,10 +4,15 @@ import { defineConfig } from 'electron-vite'
 import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { thirdPartyNotices } from './tools/third-party.ts'
 
 const shared = resolve(import.meta.dirname, 'src/shared')
 
 const tools = resolve(import.meta.dirname, 'tools')
+
+/** Every package bundled into a build needs its notice in THIRD_PARTY_NOTICES (tools/third-party.ts). */
+const notices = (target: string, skip?: RegExp): Plugin =>
+  thirdPartyNotices({ target, root: import.meta.dirname, skip })
 
 /**
  * The window's CSP lets the dev server's live reload connect (ws://) only in
@@ -24,6 +29,8 @@ function devCsp(): Plugin {
 
 export default defineConfig({
   main: {
+    // The fake second provider's chunk is never packed (electron-builder.yml).
+    plugins: [notices('main', /^fake-provider-b-/)],
     resolve: { alias: { '@shared': shared, '@tools': tools } },
     build: {
       // Dependencies are bundled into out/main, so the app ships no node_modules.
@@ -36,6 +43,7 @@ export default defineConfig({
     }
   },
   preload: {
+    plugins: [notices('preload')],
     resolve: { alias: { '@shared': shared } },
     build: {
       externalizeDeps: true,
@@ -60,7 +68,7 @@ export default defineConfig({
         '@shared': shared
       }
     },
-    plugins: [react(), tailwindcss(), devCsp()],
+    plugins: [react(), tailwindcss(), devCsp(), notices('renderer')],
     build: {
       // No <link rel="modulepreload"> tags: the window loads from disk (nothing
       // to gain), and the links would put this PC's install path in the page.

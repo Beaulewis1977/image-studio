@@ -51,7 +51,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
 
      Report the commit SHA, what you tested locally, and which required checks passed, failed, or are still pending. Don't report green until verified.
 7. **Use the latest stable versions** of dependencies (check with `npm view <pkg> version`, no betas), pinned exactly.
-   - Exception (approved 2026-11-23): **TypeScript stays on 6.0.x** while typescript-eslint supports only `<6.1.0` (TypeScript 7 is out). Re-check at each phase and move up when typescript-eslint does.
+   - Exception (approved 2026-11-23): **TypeScript stays on 6.0.x** while typescript-eslint supports only `<6.1.0` (TypeScript 7 is out). Re-check at each phase and move up when typescript-eslint does. Last checked 2026-11-24 for release 1.0.0: typescript-eslint 8.74.0 still needs `<6.1.0` (TypeScript 7.0.2 is out), so 6.0.3 stays.
 8. **Never invent API details.** Check each provider's current API docs and models list (OpenAI's, and Google's Gemini API docs) for:
    - endpoints, parameters, model names, limits and retirement dates;
    - prices, and which products each credit covers.
@@ -375,15 +375,17 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
+**Done:** Phases 1–7. **Phase 8 is still open:** its polish is merged, and the release PR (#25: README, notices, version 1.0.0) is in review; `npm run dist`, installing it and the GitHub Release v1.0.0 come after it merges. Mark Phase 8 done only once the release is published. Then Phase 9.
+
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 
-1. **Foundation:**
+1. ✅ **Foundation:**
    - project setup, app shell (sidebar, routing, Back/Forward, command palette, themes);
    - data storage, Trash;
    - OpenAI key setup, connection test and models list;
    - fake API server and fixtures mode;
    - Settings page framework.
-2. **Chat sessions & image generation:**
+2. ✅ **Chat sessions & image generation:**
    - the **provider interface** (see Providers), with OpenAI as the first provider. A test-only fake second provider proves that sessions, chat and images don't depend on OpenAI-specific code. The interface (types only, not the providers themselves) already covers long-running "submit, check, download" jobs, every pricing unit, custom endpoints and user-entered hosts, so Phases 9–10 don't need a redesign;
    - sessions (create, rename, pin, archive, branch, search);
    - Chat mode via the Responses API image tool with streaming;
@@ -392,17 +394,17 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
    - saving as it streams, "interrupted" replies with Retry, queued messages kept after a restart;
    - Direct mode;
    - image cards, auto-save to the library, costs per message and session (stored per provider).
-3. **Edits & references:** reference images (attach, paste, drag), edit an existing image, mask editor, variations, transparent backgrounds, lineage.
-4. **Gallery & files:** grid, filters, search, collections, tags, favorites, compare, bulk actions, rename and export, metadata.
-5. **Projects, presets, billing & budget:**
+3. ✅ **Edits & references:** reference images (attach, paste, drag), edit an existing image, mask editor, variations, transparent backgrounds, lineage.
+4. ✅ **Gallery & files:** grid, filters, search, collections, tags, favorites, compare, bulk actions, rename and export, metadata.
+5. ✅ **Projects, presets, billing & budget:**
    - projects (instructions, defaults, references, drag sessions);
    - style presets;
    - monthly credit tracking, optional Admin Costs API, budget guard (built per provider from the start, with OpenAI as the only provider for now).
-6. **Phone companion:** the Tailscale wizard, pairing, PWA, generation from the phone with the budget guard, push on completion.
-7. **Animated images** (two PRs):
+6. ✅ **Phone companion:** the Tailscale wizard, pairing, PWA, generation from the phone with the budget guard, push on completion.
+7. ✅ **Animated images** (two PRs):
    - **7a (0.7.0):** GIF output from GPT-Image 2.6; animations play with Pause and respect reduce motion; the Animated filter; the SVG safety check and `svg.model`; the one-time ffmpeg download (or my own); conversions to GIF / animated WebP / MP4 / WebM from an animation or stills.
    - **7b (0.7.1):** the ffmpeg toolkit (see Animated images & video).
-8. **Polish & release 1.0:**
+8. **Polish & release 1.0** (in progress: the release steps remain):
    - README with a table of contents and every feature (screenshots from fixtures);
    - performance pass (measure on a large library);
    - cleanup;
