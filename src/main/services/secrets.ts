@@ -8,11 +8,14 @@
 // - Decrypted only in the main process, for the request that needs it.
 //
 // Each provider can have several named keys, one of them in use (Phase 9a).
-// OpenAI also has one optional Admin key. The file keeps OpenAI's key in use
-// and its Admin key under `keys` too, in the 1.0 shape, so an older version
-// still finds them.
+// OpenAI also has one optional Admin key. secrets.json keeps OpenAI's key in
+// use and its Admin key in the 1.0 shape (`keys`), so 1.0 still finds them.
+// Every provider's keys are also in secrets-providers.json, which 1.0 never
+// touches: 1.0 rewrites secrets.json without the rest, so they're read from
+// there (and a key 1.0 saved in secrets.json becomes the key in use).
 
 import { createHash, randomUUID } from 'node:crypto'
+import { dirname, join } from 'node:path'
 import type { KeyInfo, KeyKind, KeyStatus, ProviderKeyStatus } from '@shared/types'
 import { JsonStore } from '../core/json-store'
 import { forgetSecret, log, registerSecret } from '../core/logger'
@@ -27,6 +30,9 @@ export interface KeyBox {
 
 /** Encrypted with the asynchronous safeStorage API. */
 export const SECRET_FORMAT = 2
+
+/** Every provider's keys, beside secrets.json (never in a backup, like it). */
+export const PROVIDERS_FILE = 'secrets-providers.json'
 
 /** The provider whose keys the 1.0 calls (`set('api', …)`, `get('admin')`) mean. */
 export const LEGACY_PROVIDER = 'openai'
@@ -186,6 +192,8 @@ export class SecretsService {
   private readonly cache = new Map<string, string>()
   private readonly unreadable = new Set<string>()
   private readonly listeners = new Set<(provider: string) => void>()
+  /** Every provider's keys (secrets-providers.json): null when there's no such file yet. */
+  private readonly pstore: JsonStore<{ version: 1; providers: Record<string, ProviderKeys> | null }>
 
   constructor(
     path: string,
@@ -198,10 +206,36 @@ export class SecretsService {
       () => ({ version: 1, keys: {}, providers: {} }),
       { debounceMs: 0, parse: parseSecrets }
     )
+    this.pstore = new JsonStore<{ version: 1; providers: Record<string, ProviderKeys> | null }>(
+      join(dirname(path), PROVIDERS_FILE),
+      roots,
+      () => ({ version: 1 as const, providers: null }),
+      {
+        debounceMs: 0,
+        parse: (raw) => ({
+          version: 1 as const,
+          providers: parseSecrets({ providers: (raw as { providers?: unknown } | null)?.providers })
+            .providers
+        })
+      }
+    )
   }
 
   async load(): Promise<void> {
     await this.store.load()
+    await this.pstore.load()
+    const saved = this.pstore.value.providers
+    if (saved) {
+      // The providers' own file wins; secrets.json's 1.0-shape key is merged in
+      // (one 1.0 saved there is added and put in use).
+      this.store.set(parseSecrets({ keys: this.store.value.keys, providers: saved }))
+    }
+  }
+
+  /** Every provider's keys into their own file (after each change). */
+  private async keepProviders(): Promise<void> {
+    this.pstore.set({ version: 1, providers: this.store.value.providers })
+    await this.pstore.flush()
   }
 
   /** The key in use for a provider changed (added, switched or removed). */
@@ -279,6 +313,8 @@ export class SecretsService {
       fn((d.providers[provider] ??= { keys: [], active: null }))
       mirrorLegacy(d)
     })
+    // The providers' own file first: secrets.json may be rewritten by 1.0.
+    await this.keepProviders()
     await this.store.flush()
   }
 
@@ -447,6 +483,7 @@ export class SecretsService {
           }
           mirrorLegacy(d)
         })
+        await this.keepProviders()
       } catch {
         // Keep the old copy; tried again next time.
       }
@@ -456,5 +493,6 @@ export class SecretsService {
 
   async flush(): Promise<void> {
     await this.store.idle()
+    await this.pstore.idle()
   }
 }

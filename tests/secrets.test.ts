@@ -211,6 +211,39 @@ describe('several keys per provider (Phase 9a)', () => {
     }
   })
 
+  it('1.0 rewriting secrets.json (e.g. a new key) loses none of the others (review round 4)', async () => {
+    const box = testKeyBox()
+    const a = new SecretsService(join(dir, 'secrets.json'), [dir], box)
+    await a.load()
+    await a.add('openai', 'Personal', KEY)
+    await a.add('openai', 'Work', 'sk-proj-SECONDkeyQ7vR2mN8xL4kP9sT1wY6z')
+    await a.add('google', 'Gemini', GKEY)
+    // 1.0 opens the app, saves a new API key, and writes secrets.json in its own shape only.
+    const third = 'sk-proj-THIRDkeyQ7vR2mN8xL4kP9sT1wY6zAB'
+    const { keyFingerprint } = await import('../src/main/services/secrets')
+    const enc = (await box.encrypt(third)).toString('base64')
+    await writeFile(
+      join(dir, 'secrets.json'),
+      JSON.stringify({
+        version: 1,
+        keys: { api: { enc, fp: keyFingerprint(third), masked: maskKey(third), addedAt: 9, v: 2 } }
+      })
+    )
+    const b = new SecretsService(join(dir, 'secrets.json'), [dir], box)
+    await b.load()
+    const st = b.status()
+    expect(st.providers.openai.keys.map((k) => k.name)).toEqual([
+      'Key from an older version',
+      'Personal',
+      'Work'
+    ])
+    // The key 1.0 saved is the one in use; Google's key is still there.
+    expect(await b.get('api')).toBe(third)
+    expect(await b.get('api', 'google')).toBe(GKEY)
+    const file = await readFile(join(dir, 'secrets-providers.json'), 'utf8')
+    for (const k of [KEY, GKEY, third]) expect(file).not.toContain(k)
+  })
+
   it('Google keys don’t need OpenAI’s “sk-” prefix', () => {
     expect(keyProblem(GKEY, 'google')).toBeNull()
     expect(keyProblem(GKEY, 'openai')).toMatch(/sk-/)

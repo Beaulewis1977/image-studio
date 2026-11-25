@@ -672,7 +672,7 @@ describe('review round 3: a batch stops when what its one confirmation covered c
     const [t] = tools(a)
     expect(t.status).toBe('done')
     expect(t.note).toMatch(
-      /Made 1 of 2 images: stopped because it would now be billed to your card/
+      /Made 1 of 2 images: stopped because your billing settings \(credit or budgets\) were changed/
     )
     expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(1)
     // The chat model hears it too (in the tool result it got back).

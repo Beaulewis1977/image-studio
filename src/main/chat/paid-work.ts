@@ -157,6 +157,14 @@ export class PaidWork {
    */
   batchCheck(provider: string): () => string | null {
     const stamp = this.capStamp()
+    // The billing settings it was confirmed under: any change (a credit turned
+    // off, a budget lowered…) stops it, whatever the reasons below say (the
+    // batch's own hold can already show as a reason at the start).
+    const billing = (): string => {
+      const s = this.d.settings().spending
+      return JSON.stringify([s.dailyCap, s.overall, s.providers[provider] ?? null])
+    }
+    const settingsAtStart = billing()
     const reasons = (): Map<string, string> => {
       const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
       const out = new Map<string, string>()
@@ -189,6 +197,8 @@ export class PaidWork {
     return () => {
       if (this.capStamp() !== stamp && this.d.settings().spending.dailyCap.enabled)
         return 'your daily cap was changed while it ran'
+      if (billing() !== settingsAtStart)
+        return 'your billing settings (credit or budgets) were changed while it ran'
       for (const [key, why] of reasons()) if (!before.has(key)) return why
       return null
     }

@@ -1646,7 +1646,14 @@ export class ChatService {
       else bytes += Buffer.byteLength(c.text)
       if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
     }
-    return { bytes, items: req.context.length + 1, images }
+    // The provider's note goes too where the provider resends it (Gemini: the
+    // saved steps of earlier replies, their function calls and results).
+    let items = req.context.length + 1
+    if (req.state) {
+      bytes += Buffer.byteLength(JSON.stringify(req.state.data))
+      items += Object.values(req.state.data).flat(2).length
+    }
+    return { bytes, items, images }
   }
 
   private dims(assetId: string): ImageDims {
