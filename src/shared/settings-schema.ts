@@ -77,7 +77,9 @@ export const creditSchema = z.object({
     .strict()
     .nullable(),
   paidFallback: z.boolean(),
-  covers: z.object({ chat: z.boolean(), image: z.boolean(), video: z.boolean() }).strict()
+  covers: z.object({ chat: z.boolean(), image: z.boolean(), video: z.boolean() }).strict(),
+  // Phase 9a: a settings file from before it has none (the credit doesn't carry over).
+  rollsOver: z.boolean().default(false)
 })
 
 export const providerSpendingSchema = z.object({

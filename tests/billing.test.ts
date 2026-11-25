@@ -12,6 +12,7 @@ import {
   dayKey,
   dayRange,
   monthRange,
+  renewalsBetween,
   startOfDay,
   warnLevel,
   wallClock
@@ -158,6 +159,76 @@ describe('credit state', () => {
     const start = startOfDay(2026, 11, 25, CHI)
     const early = creditState(credit, start + H, CHI, () => 2)
     expect(early.burnPerDay).toBe(2) // not $48/day
+  })
+})
+
+describe('a credit that carries over (Google, Phase 9a)', () => {
+  // $10 a month, renewing on the 5th; each grant lasts 12 months, so what's
+  // left carries over (aistudio.google.com/docs/google-ai-plans, 2026-11-24).
+  const google = { monthlyUsd: 10, renewalDay: 5, rollsOver: true }
+  const entered = Date.parse('2026-11-20T15:00:00Z') // you copied $14.50 from AI Studio
+  const spentFrom = (rows: [number, number][], now: number) => (from: number) =>
+    rows.filter(([t]) => t >= from && t < now).reduce((s, [, u]) => s + u, 0)
+
+  it('within the period: the balance you entered, less what was spent since', () => {
+    const now = Date.parse('2026-11-28T18:00:00Z')
+    const rows: [number, number][] = [
+      [Date.parse('2026-11-19T12:00:00Z'), 3], // before the balance: already in it
+      [Date.parse('2026-11-22T12:00:00Z'), 1.25]
+    ]
+    const s = creditState(
+      { ...google, balance: { usd: 14.5, at: entered } },
+      now,
+      CHI,
+      spentFrom(rows, now)
+    )
+    expect(s.fromBalance).toBe(true)
+    expect(s.remaining).toBeCloseTo(13.25, 6)
+  })
+
+  it('after renewals: each one adds the month’s grant to what was left (nothing is lost)', () => {
+    const now = Date.parse('2027-01-10T18:00:00Z') // renewed Dec 5 and Jan 5
+    const rows: [number, number][] = [
+      [Date.parse('2026-11-22T12:00:00Z'), 1.25],
+      [Date.parse('2026-12-20T12:00:00Z'), 4],
+      [Date.parse('2027-01-08T12:00:00Z'), 0.75]
+    ]
+    const s = creditState(
+      { ...google, balance: { usd: 14.5, at: entered } },
+      now,
+      CHI,
+      spentFrom(rows, now)
+    )
+    // 14.50 + 2 × 10 − (1.25 + 4 + 0.75) = 28.50
+    expect(s.remaining).toBeCloseTo(28.5, 6)
+    expect(s.spent).toBeCloseTo(0.75, 6) // this period's (from Jan 5)
+    expect(iso(s.period.start)).toBe('2027-01-05T06:00:00.000Z')
+  })
+
+  it('the same balance on a credit that doesn’t carry over is forgotten at renewal (OpenAI)', () => {
+    const now = Date.parse('2027-01-10T18:00:00Z')
+    const s = creditState(
+      { ...google, rollsOver: false, balance: { usd: 14.5, at: entered } },
+      now,
+      CHI,
+      () => 0.75
+    )
+    expect(s.remaining).toBeCloseTo(9.25, 6)
+    expect(s.fromBalance).toBe(false)
+  })
+
+  it('no balance entered: the month’s grant less what was spent this period', () => {
+    const now = Date.parse('2026-11-28T18:00:00Z')
+    const s = creditState({ ...google, balance: null }, now, CHI, () => 2)
+    expect(s.remaining).toBe(8)
+  })
+
+  it('counts renewals across a short month and a year end', () => {
+    // Renewal day 31: Nov 30, Dec 31, Jan 31, Feb 28 (2027).
+    const from = Date.parse('2026-11-15T12:00:00Z')
+    const to = Date.parse('2027-03-01T12:00:00Z')
+    expect(renewalsBetween(from, to, 31, CHI)).toBe(4)
+    expect(renewalsBetween(from, from + H, 31, CHI)).toBe(0)
   })
 })
 

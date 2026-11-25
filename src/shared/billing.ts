@@ -188,18 +188,51 @@ export interface CreditState {
   fromBalance: boolean
 }
 
+/** How many renewals there were after `from`, up to `now` (a credit period starts at each). */
+export function renewalsBetween(from: number, now: number, renewalDay: number, tz: string): number {
+  let n = 0
+  let p = creditPeriod(from, renewalDay, tz)
+  // Ten years of monthly periods at most (a balance entered long ago).
+  while (p.end <= now && n < 120) {
+    n++
+    p = creditPeriod(p.end, renewalDay, tz)
+  }
+  return n
+}
+
 export function creditState(
-  credit: Pick<CreditSettings, 'monthlyUsd' | 'renewalDay' | 'balance'>,
+  credit: Pick<CreditSettings, 'monthlyUsd' | 'renewalDay' | 'balance'> &
+    Partial<Pick<CreditSettings, 'rollsOver'>>,
   now: number,
   tz: string,
   spentSince: SpentSince
 ): CreditState {
   const period = creditPeriod(now, credit.renewalDay, tz)
   const b = credit.balance
-  const anchored = !!b && b.at >= period.start && b.at < period.end && b.at <= now
   const spent = Math.max(0, spentSince(period.start))
+  // A credit that carries over (Google's monthly grants last 12 months): the
+  // balance you entered, plus each renewal's grant since, less what was spent
+  // since. A balance from an earlier period still counts.
+  if (credit.rollsOver && b && b.at <= now) {
+    const grants = renewalsBetween(b.at, now, credit.renewalDay, tz) * credit.monthlyUsd
+    const remaining = b.usd + grants - Math.max(0, spentSince(b.at))
+    return creditOutcome(period, now, tz, remaining, remaining + spent, spent, true)
+  }
+  const anchored = !!b && b.at >= period.start && b.at < period.end && b.at <= now
   const remaining = anchored ? b!.usd - Math.max(0, spentSince(b!.at)) : credit.monthlyUsd - spent
   const startedWith = anchored ? remaining + spent : credit.monthlyUsd
+  return creditOutcome(period, now, tz, remaining, startedWith, spent, anchored)
+}
+
+function creditOutcome(
+  period: Range,
+  now: number,
+  tz: string,
+  remaining: number,
+  startedWith: number,
+  spent: number,
+  anchored: boolean
+): CreditState {
   const gone = Math.max(1, daysGone(period, now, tz))
   const left = Math.max(0, calendarDays(period, tz) - daysGone(period, now, tz))
   const burnPerDay = spent / gone

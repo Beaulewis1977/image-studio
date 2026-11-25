@@ -54,15 +54,16 @@ export const SECTIONS: SectionDef[] = [
   },
   {
     id: 'account',
-    title: 'OpenAI account',
+    title: 'Providers & accounts',
     description:
-      'Your API key, saved encrypted on this PC. Image generation is billed to your OpenAI API account (your monthly API credit), not your ChatGPT plan.',
+      'Each provider’s API keys, saved encrypted on this PC. Requests are billed to your API accounts (OpenAI: your monthly API credit, not your ChatGPT plan; Google: your paid Gemini API key), never a subscription sign-in.',
     icon: 'key',
     subsections: [
-      { id: 'account-keys', title: 'API keys' },
-      { id: 'account-models', title: 'Models' }
+      { id: 'account-keys', title: 'OpenAI' },
+      { id: 'account-models', title: 'OpenAI models' },
+      { id: 'account-google', title: 'Google Gemini' }
     ],
-    keywords: ['openai', 'billing', 'organization']
+    keywords: ['openai', 'google', 'gemini', 'providers', 'billing', 'organization', 'api key']
   },
   {
     id: 'generation',
@@ -198,15 +199,23 @@ export const SETTINGS: SettingDef[] = [
     keys: ['language']
   },
 
-  // OpenAI account
+  // Providers & accounts: OpenAI
   {
     id: 'account.api-key',
     section: 'account',
     sub: 'account-keys',
-    label: 'API key',
+    label: 'API keys',
     description:
-      'Used for every request. Saved encrypted with Windows (DPAPI); shown masked, never logged, never sent anywhere but api.openai.com.',
-    keywords: ['sk-', 'secret', 'token', 'credentials', 'project key'],
+      'The key in use is used for every request; save several and switch. Saved encrypted with Windows (DPAPI); shown masked, never logged, never sent anywhere but api.openai.com.',
+    keywords: [
+      'sk-',
+      'secret',
+      'token',
+      'credentials',
+      'project key',
+      'switch key',
+      'several keys'
+    ],
     never: KEYS
   },
   {
@@ -252,6 +261,34 @@ export const SETTINGS: SettingDef[] = [
     description:
       'What the app learned while using your models (e.g. GPT-Image 2.6 in the chat image tool).',
     keywords: ['2.6', 'tool', 'fallback', 'check']
+  },
+  // Providers & accounts: Google Gemini (Phase 9a)
+  {
+    id: 'account.google-keys',
+    section: 'account',
+    sub: 'account-google',
+    label: 'Google Gemini API keys',
+    description:
+      'A Gemini API key from a project with billing (the paid tier). Saved encrypted with Windows; shown masked, never logged, only ever sent to generativelanguage.googleapis.com. Never your Google sign-in.',
+    keywords: ['google', 'gemini', 'ai studio', 'aistudio', 'key', 'nano banana', 'paid tier'],
+    never: KEYS
+  },
+  {
+    id: 'account.google-models',
+    section: 'account',
+    sub: 'account-google',
+    label: 'Google models available',
+    description:
+      'Test the connection, and the Gemini chat and Nano Banana image models your key can use.',
+    keywords: [
+      'gemini',
+      'nano banana',
+      'hydrogen',
+      'neon',
+      'flash',
+      'models list',
+      'test connection'
+    ]
   },
 
   // Generation defaults
@@ -452,12 +489,37 @@ export const SETTINGS: SettingDef[] = [
     keys: ['spending.providers.openai.credit']
   },
   {
+    id: 'billing.google-credit',
+    section: 'billing',
+    label: 'Google AI Pro monthly credit',
+    description:
+      'The $10 a month of Gemini API credit with Google AI Pro (claimed in AI Studio): renewal day, the balance AI Studio shows, carrying over, and your Prepay balance past it.',
+    keywords: [
+      'google',
+      'gemini',
+      'ai pro',
+      'ai studio',
+      'developer program',
+      'credit',
+      'prepay',
+      'carries over',
+      'rollover'
+    ],
+    // Its costsProjectId is OpenAI's idea (always null for Google): reset with the credit.
+    keys: ['spending.providers.google.credit', 'spending.providers.google.costsProjectId']
+  },
+  {
     id: 'billing.budgets',
     section: 'billing',
     label: 'Monthly budgets',
-    description: 'All providers per month, and OpenAI per credit period; warnings and a hard stop.',
-    keywords: ['budget', 'hard stop', 'limit', 'month', 'send anyway'],
-    keys: ['spending.overall', 'spending.providers.openai.budget']
+    description:
+      'All providers per month, and each provider per credit period (or month); warnings and a hard stop.',
+    keywords: ['budget', 'hard stop', 'limit', 'month', 'send anyway', 'google', 'gemini'],
+    keys: [
+      'spending.overall',
+      'spending.providers.openai.budget',
+      'spending.providers.google.budget'
+    ]
   },
   {
     id: 'billing.warn-at',
@@ -481,7 +543,7 @@ export const SETTINGS: SettingDef[] = [
     description:
       'The prices every estimate and cost uses: bundled with the app, dated, with their sources. Type a higher price of your own to use it instead (never a lower one: the budgets never count less than the bundled price). Reset goes back to the bundled one.',
     keywords: ['prices', 'price table', 'per token', 'override', 'my prices', 'rates', 'cost per'],
-    keys: ['spending.providers.openai.priceOverrides']
+    keys: ['spending.providers.openai.priceOverrides', 'spending.providers.google.priceOverrides']
   },
   {
     id: 'billing.costs-project',

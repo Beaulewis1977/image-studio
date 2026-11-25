@@ -83,6 +83,7 @@ import {
   KeyField,
   ModelsAvailable,
   OPENAI_KEYS_PAGE,
+  ProviderConnectionTest,
   ProviderKeyList
 } from '@/components/settings/Account'
 import {
@@ -453,6 +454,38 @@ export function SettingsView() {
                 <ProviderNotes />
               </SettingItem>
             </SettingsSub>
+            <SettingsSub id="account-google">
+              <SettingItem id="account.google-keys">
+                <Row
+                  stack
+                  label="Google Gemini API keys"
+                  hint="Use a key from a Google Cloud project with billing (the paid tier): on the free tier Google uses your prompts and images to improve its products. Saved encrypted with Windows; shown masked, never logged, and only ever sent to generativelanguage.googleapis.com. The app never uses your Google sign-in or subscription."
+                >
+                  <ProviderKeyList
+                    provider="google"
+                    label="Google"
+                    placeholder="AIza…"
+                    keysPage="https://aistudio.google.com/api-keys"
+                    keysPageLabel="Create a key in Google AI Studio"
+                    onKeyInUseChanged={async () => {
+                      set({ models: await api.models() })
+                    }}
+                  />
+                </Row>
+              </SettingItem>
+              <SettingItem id="account.google-models">
+                <Row
+                  stack
+                  label="Google models available"
+                  hint="Test the connection (free), and the Gemini chat and Nano Banana image models the app knows that your key can use. Google’s terms: aistudio.google.com/docs/terms."
+                >
+                  <div className="space-y-3">
+                    <ProviderConnectionTest provider="google" label="Google" />
+                    <ModelsAvailable provider="google" label="Google" />
+                  </div>
+                </Row>
+              </SettingItem>
+            </SettingsSub>
           </SettingsSection>
 
           <SettingsSection id="generation">
@@ -807,8 +840,23 @@ export function SettingsView() {
             <SettingItem id="billing.credit">
               <CreditFields spending={settings.spending} save={updateSpending} />
             </SettingItem>
+            <SettingItem id="billing.google-credit">
+              <CreditFields
+                spending={settings.spending}
+                save={updateSpending}
+                provider="google"
+                label="Google"
+              />
+            </SettingItem>
             <SettingItem id="billing.budgets">
-              <BudgetFields spending={settings.spending} save={updateSpending} />
+              <BudgetFields
+                spending={settings.spending}
+                save={updateSpending}
+                providers={[
+                  { id: 'openai', label: 'OpenAI' },
+                  { id: 'google', label: 'Google Gemini' }
+                ]}
+              />
             </SettingItem>
             <SettingItem id="billing.warn-at">
               <WarnAtField

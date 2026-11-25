@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
-import type { KeyKind, KeyStatus } from '@shared/types'
+import type { ConnectionResult, KeyKind, KeyStatus } from '@shared/types'
 import { api, errorMessage } from '@/lib/api'
 import { refreshModels, useApp } from '@/lib/store'
 import { keyChanged, testConnection } from '@/lib/account'
@@ -475,15 +475,22 @@ export function ConnectionTest() {
   )
 }
 
-export function ModelsAvailable() {
+export function ModelsAvailable({
+  provider = 'openai',
+  label = 'OpenAI'
+}: {
+  provider?: string
+  label?: string
+}) {
   const models = useApp((s) => s.models)
   const keys = useApp((s) => s.keys)
   const catalog = models.catalog
   const now = new Date()
-  const openai = catalog?.providers.find((p) => p.id === 'openai')
-  const mine = (catalog?.models ?? []).filter((m) => m.ref.provider === 'openai')
-  const fetched = openai?.fetchedAt
-  if (!keys?.api)
+  const summary = catalog?.providers.find((p) => p.id === provider)
+  const mine = (catalog?.models ?? []).filter((m) => m.ref.provider === provider)
+  const fetched = summary?.fetchedAt
+  const hasKey = provider === 'openai' ? !!keys?.api : !!keys?.providers[provider]?.active
+  if (!hasKey)
     return (
       <p className="text-xs text-muted-foreground">
         Add your API key to see the models it can use.
@@ -493,7 +500,9 @@ export function ModelsAvailable() {
     <div className="space-y-3" data-models-list>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         {fetched ? (
-          <span>Read from OpenAI {formatRelative(fetched)}</span>
+          <span>
+            Read from {label} {formatRelative(fetched)}
+          </span>
         ) : (
           <span>Not read yet.</span>
         )}
@@ -510,9 +519,10 @@ export function ModelsAvailable() {
           <RefreshCw className={cn(models.refreshing && 'animate-spin')} /> Refresh
         </Button>
       </div>
-      {models.error && (
+      {(provider === 'openai' ? models.error : summary?.error) && (
         <div className="text-xs text-destructive">
-          {models.error.title}: {models.error.message}
+          {(provider === 'openai' ? models.error : summary?.error)!.title}:{' '}
+          {(provider === 'openai' ? models.error : summary?.error)!.message}
         </div>
       )}
       {fetched && (
@@ -550,6 +560,68 @@ export function ModelsAvailable() {
               </div>
             )
           })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Test the connection for a provider other than OpenAI (its models list, read
+ * again with the key in use). The result shows here only: OpenAI's keeps its
+ * own place in the app's state.
+ */
+export function ProviderConnectionTest({ provider, label }: { provider: string; label: string }) {
+  const keys = useApp((s) => s.keys)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<ConnectionResult | null>(null)
+  const hasKey = !!keys?.providers[provider]?.active
+  const run = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      const r = await api.testConnection(provider)
+      setResult(r)
+      useApp.getState().set({ models: await api.models() })
+    } catch (e) {
+      setResult({
+        ok: false,
+        at: Date.now(),
+        error: { kind: 'unknown', title: 'Connection failed', message: errorMessage(e) }
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!hasKey || busy}
+        onClick={() => void run()}
+        data-provider-test={provider}
+      >
+        {busy ? <Loader2 className="animate-spin" /> : <PlugZap />}
+        Test connection
+      </Button>
+      {result && (
+        <div
+          className={cn(
+            'flex items-start gap-1.5 text-xs',
+            result.ok ? 'text-success' : 'text-destructive'
+          )}
+          data-provider-connection={result.ok ? 'ok' : 'failed'}
+        >
+          {result.ok ? (
+            <CircleCheck className="mt-0.5 size-3.5 shrink-0" />
+          ) : (
+            <CircleX className="mt-0.5 size-3.5 shrink-0" />
+          )}
+          <span>
+            {result.ok
+              ? `Connected to ${label} · ${result.modelCount ?? 0} models on the key’s list · ${formatRelative(result.at)}`
+              : `${result.error?.title ?? 'Failed'}: ${result.error?.message ?? ''}`}
+          </span>
         </div>
       )}
     </div>
