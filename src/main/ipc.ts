@@ -46,13 +46,11 @@ import type { SpendLedger } from './chat/spend'
 import { billingSummary } from './billing-summary'
 import { guardWrite } from './core/write-guard'
 
-/** The OpenAI account's parts (Settings → OpenAI account), behind plain functions. */
+/** The providers' account parts (Settings → Providers & accounts), behind plain functions. */
 export interface AccountDeps {
-  /** The connection test (GET /v1/models). */
-  test: () => Promise<ConnectionResult>
-  last: () => ConnectionResult | null
-  /** Forget the models list (the key changed). */
-  clear: () => void
+  /** The connection test (the provider's models list) for the key in use. */
+  test: (provider: string) => Promise<ConnectionResult>
+  last: (provider: string) => ConnectionResult | null
   notes: () => ProviderNote[]
   dates: () => ProviderDates[]
 }
@@ -142,6 +140,12 @@ const COPY_CHANGES: CopyChange[] = ['no-location', 'png', 'smaller']
 const optionalId = (v: unknown, name: string): string | null =>
   v === null || v === undefined ? null : checkId(v, name)
 
+/** A provider this run of the app has (fake ones only when they're registered). */
+function knownProvider(d: IpcDeps, v: unknown): string {
+  if (typeof v !== 'string' || !d.registry.get(v)) throw new Error('Unknown provider')
+  return v
+}
+
 export function registerIpc(d: IpcDeps): void {
   handle('app:info', () => d.info())
   handle('settings:get', () => d.settings.value)
@@ -169,21 +173,33 @@ export function registerIpc(d: IpcDeps): void {
     d.applyTheme(oneOf(pref, THEMES, 'theme'), oneOf(resolved, ['light', 'dark'] as const, 'theme'))
   })
 
+  // Keys: the main process clears and reloads a provider's models list when
+  // its key in use changes (SecretsService.onChange), wherever the change came from.
   handle('keys:status', () => d.secrets.status())
-  handle('keys:set', async (_e, kind: unknown, key: unknown) => {
-    const k = oneOf(kind, KINDS, 'key kind')
-    const status = await d.secrets.set(k, str(key, 'key', 600))
-    if (k === 'api') d.account.clear()
-    return status
-  })
-  handle('keys:remove', async (_e, kind: unknown) => {
-    const k = oneOf(kind, KINDS, 'key kind')
-    const status = await d.secrets.remove(k)
-    if (k === 'api') d.account.clear()
-    return status
-  })
-  handle('openai:test', () => d.account.test())
-  handle('openai:lastConnection', () => d.account.last())
+  handle('keys:set', async (_e, kind: unknown, key: unknown) =>
+    d.secrets.set(oneOf(kind, KINDS, 'key kind'), str(key, 'key', 600))
+  )
+  handle('keys:remove', async (_e, kind: unknown) =>
+    d.secrets.remove(oneOf(kind, KINDS, 'key kind'))
+  )
+  handle('keys:add', async (_e, provider: unknown, name: unknown, key: unknown) =>
+    d.secrets.add(knownProvider(d, provider), str(name, 'key name', 200), str(key, 'key', 600))
+  )
+  handle('keys:use', async (_e, provider: unknown, id: unknown) =>
+    d.secrets.use(knownProvider(d, provider), str(id, 'key id', 100))
+  )
+  handle('keys:rename', async (_e, provider: unknown, id: unknown, name: unknown) =>
+    d.secrets.rename(knownProvider(d, provider), str(id, 'key id', 100), str(name, 'key name', 200))
+  )
+  handle('keys:delete', async (_e, provider: unknown, id: unknown) =>
+    d.secrets.delete(knownProvider(d, provider), str(id, 'key id', 100))
+  )
+  handle('providers:test', (_e, provider: unknown) =>
+    d.account.test(provider === undefined ? 'openai' : knownProvider(d, provider))
+  )
+  handle('providers:lastConnection', (_e, provider: unknown) =>
+    d.account.last(provider === undefined ? 'openai' : knownProvider(d, provider))
+  )
   handle('models:get', (): ModelsState => modelsState(d.registry))
   handle('models:refresh', async () => {
     await Promise.all(

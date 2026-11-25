@@ -345,7 +345,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       encryptionAvailable: true,
       api: opts.noKey ? null : { kind: 'api', masked: 'sk-fake-…test', addedAt: NOW - H },
       admin: null,
-      unreadable: []
+      unreadable: [],
+      providers: opts.noKey
+        ? {}
+        : {
+            openai: {
+              keys: [{ id: 'k1', name: 'Key 1', masked: 'sk-fake-…test', addedAt: NOW - H }],
+              active: 'k1'
+            }
+          }
     },
     trash: [
       {
@@ -634,6 +642,39 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   }
 
+  /** A provider's keys with `active` in use; OpenAI's in-use key mirrored to `api`. */
+  const withActive = (provider: string, p: KeyStatus['providers'][string]): KeyStatus => {
+    const providers = { ...state.keys.providers, [provider]: p }
+    const o = providers.openai
+    const inUse = o?.keys.find((k) => k.id === o.active)
+    return {
+      ...state.keys,
+      providers,
+      api: inUse ? { kind: 'api', masked: inUse.masked, addedAt: inUse.addedAt } : null
+    }
+  }
+  const addStubKey = (provider: string, name: string, key: string): KeyStatus => {
+    const p = state.keys.providers[provider] ?? { keys: [], active: null }
+    const id = `k${p.keys.length + 1}-${Date.now()}`
+    const masked = `${key.slice(0, 4)}…${key.slice(-4)}`
+    state.keys = withActive(provider, {
+      keys: [...p.keys, { id, name, masked, addedAt: Date.now() }],
+      active: id
+    })
+    return state.keys
+  }
+  const dropStubKey = (provider: string, id: string): void => {
+    const p = state.keys.providers[provider]
+    if (!p) return
+    state.keys = withActive(provider, {
+      keys: p.keys.filter((k) => k.id !== id),
+      active: p.active === id ? null : p.active
+    })
+    if (provider === 'openai' && p.active === id) {
+      catalog = null
+      connection = null
+    }
+  }
   const galleryApi = stubGalleryApi(
     state.gallery,
     () => projects,
@@ -676,19 +717,49 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     setKey: async (kind, key) => {
       log('setKey', kind)
       if (!key.startsWith('sk-')) throw new Error('OpenAI keys start with “sk-”.')
-      state.keys = {
-        ...state.keys,
-        [kind]: { kind, masked: `sk-…${key.slice(-4)}`, addedAt: Date.now() }
+      if (kind === 'admin') {
+        state.keys = {
+          ...state.keys,
+          admin: { kind, masked: `sk-…${key.slice(-4)}`, addedAt: Date.now() }
+        }
+        return state.keys
       }
-      return state.keys
+      const n = (state.keys.providers.openai?.keys.length ?? 0) + 1
+      return addStubKey('openai', `Key ${n}`, key)
     },
     removeKey: async (kind) => {
       log('removeKey', kind)
-      state.keys = { ...state.keys, [kind]: null }
-      if (kind === 'api') {
-        catalog = null
-        connection = null
+      if (kind === 'admin') {
+        state.keys = { ...state.keys, admin: null }
+        return state.keys
       }
+      const o = state.keys.providers.openai
+      if (o?.active) dropStubKey('openai', o.active)
+      return state.keys
+    },
+    addKey: async (provider, name, key) => {
+      log('addKey', provider)
+      return addStubKey(provider, name, key)
+    },
+    useKey: async (provider, id) => {
+      log('useKey', provider)
+      const p = state.keys.providers[provider]
+      if (p) state.keys = withActive(provider, { ...p, active: id })
+      return state.keys
+    },
+    renameKey: async (provider, id, name) => {
+      log('renameKey', provider)
+      const p = state.keys.providers[provider]
+      if (p)
+        state.keys = withActive(provider, {
+          ...p,
+          keys: p.keys.map((k) => (k.id === id ? { ...k, name } : k))
+        })
+      return state.keys
+    },
+    deleteKey: async (provider, id) => {
+      log('deleteKey', provider)
+      dropStubKey(provider, id)
       return state.keys
     },
     testConnection: async () => {

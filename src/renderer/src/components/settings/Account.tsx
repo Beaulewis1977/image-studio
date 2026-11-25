@@ -1,5 +1,5 @@
-// OpenAI account pieces: the key fields (masked once saved), the connection
-// test and the models list. Used on the Settings page and in the first-run
+// Providers & accounts pieces: the key fields and lists (masked once saved),
+// the connection test and the models list. Used on the Settings page and in the first-run
 // setup. The key goes straight to the main process to be encrypted; the
 // window never gets it back.
 
@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
-import type { KeyKind } from '@shared/types'
+import type { KeyKind, KeyStatus } from '@shared/types'
 import { api, errorMessage } from '@/lib/api'
 import { refreshModels, useApp } from '@/lib/store'
 import { keyChanged, testConnection } from '@/lib/account'
@@ -29,7 +29,7 @@ import { Button } from '../ui/button'
 import { Input } from '../ui/input'
 
 // The keys page the error-codes guide links to (developers.openai.com/api/docs/guides/error-codes).
-const KEYS_PAGE = 'https://platform.openai.com/settings/organization/api-keys'
+export const OPENAI_KEYS_PAGE = 'https://platform.openai.com/settings/organization/api-keys'
 
 export function KeyField({ kind, onSaved }: { kind: KeyKind; onSaved?: () => void }) {
   const keys = useApp((s) => s.keys)
@@ -175,7 +175,7 @@ export function KeyField({ kind, onSaved }: { kind: KeyKind; onSaved?: () => voi
       ) : (
         <button
           type="button"
-          onClick={() => void api.openExternal(KEYS_PAGE)}
+          onClick={() => void api.openExternal(OPENAI_KEYS_PAGE)}
           className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
         >
           {kind === 'api'
@@ -184,6 +184,252 @@ export function KeyField({ kind, onSaved }: { kind: KeyKind; onSaved?: () => voi
           <ExternalLink className="size-3" />
         </button>
       )}
+    </div>
+  )
+}
+
+/**
+ * A provider's saved keys (Settings → Providers & accounts): one is in use,
+ * each has your name for it; add, switch, rename, remove (it asks first). The
+ * key goes straight to the main process to be encrypted; the window only ever
+ * gets the masked form back.
+ */
+export function ProviderKeyList({
+  provider,
+  label,
+  placeholder,
+  keysPage,
+  keysPageLabel,
+  onKeyInUseChanged
+}: {
+  provider: string
+  /** "OpenAI", "Google Gemini". */
+  label: string
+  placeholder: string
+  keysPage: string
+  keysPageLabel: string
+  /** The key in use changed (added, switched or removed). */
+  onKeyInUseChanged?: (hasKey: boolean) => void | Promise<void>
+}) {
+  const keys = useApp((s) => s.keys)
+  const fixtures = useApp((s) => s.info?.fixtures)
+  const mine = keys?.providers[provider] ?? { keys: [], active: null }
+  const [name, setName] = useState('')
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null)
+  const canEncrypt = keys?.encryptionAvailable !== false
+  const nextName = (): string => {
+    const taken = new Set(mine.keys.map((k) => k.name.toLowerCase()))
+    let n = mine.keys.length + 1
+    while (taken.has(`key ${n}`)) n++
+    return `Key ${n}`
+  }
+
+  const after = async (status: KeyStatus, inUseChanged: boolean): Promise<void> => {
+    useApp.getState().set({ keys: status })
+    if (!inUseChanged) return
+    if (provider === 'openai') keyChanged()
+    const has = !!status.providers[provider]?.active
+    await onKeyInUseChanged?.(has)
+  }
+
+  const add = async (): Promise<void> => {
+    setBusy(true)
+    setError(null)
+    try {
+      const status = await api.addKey(provider, name.trim() || nextName(), value)
+      setValue('')
+      setName('')
+      toast.success(`${label} key saved and in use`, {
+        description: 'Encrypted with Windows on this PC.'
+      })
+      await after(status, true)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const act = async (fn: () => Promise<KeyStatus>, inUseChanged: boolean, done?: string) => {
+    try {
+      const status = await fn()
+      if (done) toast(done)
+      await after(status, inUseChanged)
+    } catch (e) {
+      toast.error('That didn’t work', { description: errorMessage(e) })
+    }
+  }
+
+  if (!canEncrypt)
+    return (
+      <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning">
+        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+        Windows can’t encrypt keys right now, so no key can be saved. Keys are never stored in plain
+        text.
+      </div>
+    )
+
+  return (
+    <div className="space-y-2" data-key-list={provider}>
+      {mine.keys.length > 0 && (
+        <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
+          {mine.keys.map((k) => {
+            const inUse = mine.active === k.id
+            return (
+              <li
+                key={k.id}
+                className="flex flex-wrap items-center gap-2 px-3 py-2"
+                data-key-row={k.name}
+                data-key-in-use={inUse ? 'yes' : 'no'}
+              >
+                {renaming?.id === k.id ? (
+                  <form
+                    className="flex gap-1.5"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const n = renaming.name
+                      setRenaming(null)
+                      if (n.trim() && n.trim() !== k.name)
+                        void act(() => api.renameKey(provider, k.id, n), false)
+                    }}
+                  >
+                    <Input
+                      autoFocus
+                      value={renaming.name}
+                      onChange={(e) => setRenaming({ id: k.id, name: e.target.value })}
+                      onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)}
+                      aria-label="Key name"
+                      className="h-7 w-44"
+                      maxLength={60}
+                    />
+                    <Button size="xs" variant="outline" type="submit">
+                      Save
+                    </Button>
+                  </form>
+                ) : (
+                  <span className="min-w-0 truncate text-[13px] font-medium">{k.name}</span>
+                )}
+                <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-muted-foreground">
+                  <KeyRound className="size-3.5" />
+                  <span data-key-masked>{k.masked}</span>
+                </span>
+                {k.unreadable ? (
+                  <Badge variant="warning">Can’t be read on this PC</Badge>
+                ) : inUse ? (
+                  <Badge variant="success">
+                    <ShieldCheck /> In use
+                  </Badge>
+                ) : null}
+                <span className="text-2xs text-subtle-foreground">
+                  Added {formatRelative(k.addedAt)}
+                </span>
+                <span className="ml-auto flex gap-1">
+                  {!inUse && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        void act(() => api.useKey(provider, k.id), true, `Now using “${k.name}”`)
+                      }
+                    >
+                      Use this one
+                    </Button>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setRenaming({ id: k.id, name: k.name })}
+                  >
+                    Rename
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setRemoving({ id: k.id, name: k.name })}
+                  >
+                    Remove
+                  </Button>
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (value.trim()) void add()
+        }}
+        data-key-add={provider}
+      >
+        <Input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder={nextName()}
+          aria-label={`Name for the new ${label} key`}
+          className="w-40"
+          maxLength={60}
+        />
+        <Input
+          type="password"
+          autoComplete="off"
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value)
+            setError(null)
+          }}
+          placeholder={fixtures ? 'sk-fake-ok-…' : placeholder}
+          aria-label={`New ${label} key`}
+          aria-invalid={!!error}
+          className="max-w-[300px] font-mono"
+          data-key-input={provider}
+        />
+        <Button type="submit" variant="primary" size="md" disabled={busy || !value.trim()}>
+          {busy && <Loader2 className="animate-spin" />}
+          {mine.keys.length ? 'Add key' : 'Save key'}
+        </Button>
+      </form>
+      {error ? (
+        <div className="text-xs text-destructive" role="alert" data-key-error>
+          {error}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void api.openExternal(keysPage)}
+          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+        >
+          {keysPageLabel}
+          <ExternalLink className="size-3" />
+        </button>
+      )}
+      <ConfirmDialog
+        open={!!removing}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title={`Remove the key “${removing?.name ?? ''}”?`}
+        description={
+          removing && mine.active === removing.id
+            ? `It’s the key in use: ${label} can’t be used until you pick or add another. It’s only removed from this PC: the key stays valid at ${label}, so revoke it there if you want it gone.`
+            : `It’s only removed from this PC: the key stays valid at ${label}, so revoke it there if you want it gone.`
+        }
+        confirmLabel="Remove key"
+        destructive
+        onConfirm={() => {
+          const r = removing
+          setRemoving(null)
+          if (r)
+            void act(
+              () => api.deleteKey(provider, r.id),
+              mine.active === r.id,
+              `Removed “${r.name}”`
+            )
+        }}
+      />
     </div>
   )
 }

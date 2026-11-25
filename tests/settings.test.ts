@@ -163,7 +163,7 @@ describe('settings registry', () => {
 
 describe('status dots', () => {
   const now = new Date('2026-11-17T12:00:00Z')
-  const keys = { encryptionAvailable: true, api: null, admin: null, unreadable: [] }
+  const keys = { encryptionAvailable: true, api: null, admin: null, unreadable: [], providers: {} }
   it('flags a chosen model that has shut down, even without a models list', () => {
     const s = applySettingsPatch(base(), {
       generation: { imageModel: { provider: 'openai', model: 'gpt-image-1.5' } }

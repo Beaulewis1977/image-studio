@@ -16,7 +16,7 @@ import {
   shell
 } from 'electron'
 import type { ProviderDates } from '@shared/api'
-import type { AppInfo, ThemePref } from '@shared/types'
+import type { AppInfo, ConnectionResult, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
 import { ChatService } from './chat/service'
 import { ImageStore } from './chat/image-store'
@@ -565,6 +565,26 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       }))
   ]
 
+  /** A connection test for a provider other than OpenAI: its models list, read again. */
+  const connectionOf = async (p: Provider | undefined): Promise<ConnectionResult> => {
+    const at = Date.now()
+    if (!p?.hasKey())
+      return {
+        ok: false,
+        at,
+        error: { kind: 'invalid_key', title: 'No key', message: 'Add a key first.' }
+      }
+    await p.refreshModels().catch(() => undefined)
+    const error = p.modelsError()
+    return error
+      ? {
+          ok: false,
+          at,
+          error: { kind: String(error.kind), title: error.title, message: error.message }
+        }
+      : { ok: true, at, modelCount: p.models().length }
+  }
+
   const devUrl = DEV_URL
   setAppPage(RENDERER_INDEX, devUrl)
   registerIpc({
@@ -576,9 +596,11 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     settings,
     secrets,
     account: {
-      test: () => models.testConnection(),
-      last: () => models.lastConnection(),
-      clear: () => models.clear(),
+      test: (provider) =>
+        provider === openai.info.id
+          ? models.testConnection()
+          : connectionOf(registry.get(provider)),
+      last: (provider) => (provider === openai.info.id ? models.lastConnection() : null),
       notes: () => [
         ...openai.toolStatus().map((t) => ({
           provider: openai.info.id,
@@ -795,6 +817,14 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
 
   // The models list (free) refreshes in the background when a key is saved.
   if (secrets.has('api')) void models.refresh()
+  // A provider's key in use changed (added, switched, removed): its models
+  // list is for the old key, so it's dropped and read again with the new one.
+  secrets.onChange((provider) => {
+    if (provider === openai.info.id) {
+      models.clear()
+      if (secrets.has('api')) void models.refresh()
+    }
+  })
   // Paid jobs that were under way when the app closed carry on; images waiting
   // for the library folder move there when it's back.
   void chat

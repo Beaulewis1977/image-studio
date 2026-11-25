@@ -328,12 +328,35 @@ export interface KeyInfo {
   addedAt: number
 }
 
+/** One of a provider's saved keys, as the renderer sees it (never the key itself). */
+export interface NamedKeyInfo {
+  id: string
+  /** Your name for it ("Personal", "Key 1"). */
+  name: string
+  /** e.g. `sk-proj-…a1B2`, `AIza…a1B2`. */
+  masked: string
+  addedAt: number
+  /** Saved, but it can't be decrypted on this PC. */
+  unreadable?: boolean
+}
+
+/** A provider's saved keys and which one is in use. */
+export interface ProviderKeyStatus {
+  keys: NamedKeyInfo[]
+  /** The id of the key in use (null: none). */
+  active: string | null
+}
+
 export interface KeyStatus {
   encryptionAvailable: boolean
+  /** OpenAI's key in use. */
   api: KeyInfo | null
+  /** OpenAI's Admin key. */
   admin: KeyInfo | null
-  /** A key is saved but can't be decrypted on this PC (e.g. a copied profile). */
+  /** OpenAI's key in use or Admin key is saved but can't be decrypted on this PC (e.g. a copied profile). */
   unreadable: KeyKind[]
+  /** Every provider's saved keys (Settings → Providers & accounts). */
+  providers: Record<string, ProviderKeyStatus>
 }
 
 /** The last connection test. */

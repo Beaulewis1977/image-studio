@@ -36,6 +36,7 @@ import type {
 import { imageCapsOf, modelInfo } from '@/lib/models'
 import { api, errorMessage } from '@/lib/api'
 import { useApp } from '@/lib/store'
+import { testConnection } from '@/lib/account'
 import { useHotkeys } from '@/lib/hotkeys'
 import { cn, reducedMotion } from '@/lib/utils'
 import {
@@ -77,7 +78,13 @@ import {
 } from '@/components/settings/BillingSettings'
 import { BackupFields } from '@/components/settings/BackupSettings'
 import { PriceTableField } from '@/components/settings/PriceTableSettings'
-import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
+import {
+  ConnectionTest,
+  KeyField,
+  ModelsAvailable,
+  OPENAI_KEYS_PAGE,
+  ProviderKeyList
+} from '@/components/settings/Account'
 import {
   BackgroundControl,
   CountControl,
@@ -397,10 +404,20 @@ export function SettingsView() {
               <SettingItem id="account.api-key">
                 <Row
                   stack
-                  label="API key"
-                  hint="Used for every request. Saved encrypted with Windows; shown masked, never logged, and only ever sent to api.openai.com."
+                  label="API keys"
+                  hint="The key in use is used for every request. Save several (e.g. one per OpenAI project) and switch between them. Saved encrypted with Windows; shown masked, never logged, and only ever sent to api.openai.com."
                 >
-                  <KeyField kind="api" />
+                  <ProviderKeyList
+                    provider="openai"
+                    label="OpenAI"
+                    placeholder="sk-proj-…"
+                    keysPage={OPENAI_KEYS_PAGE}
+                    keysPageLabel="Create a key on platform.openai.com"
+                    onKeyInUseChanged={async (has) => {
+                      if (has) await testConnection()
+                      else useApp.getState().set({ connection: null, models: await api.models() })
+                    }}
+                  />
                 </Row>
               </SettingItem>
               <SettingItem id="account.admin-key">
