@@ -1,5 +1,6 @@
 // A chat service with everything real except the providers' servers: the fake
-// OpenAI server and the fake second provider (Fakeco), in a temp folder. Tests
+// OpenAI server, the fake Gemini server and the fake second provider (Fakeco),
+// in a temp folder. Tests
 // never call a real API. `restart()` makes a fresh service over the same
 // files, as the app does after it closes or crashes.
 
@@ -28,6 +29,10 @@ import { Database } from '../src/main/services/db'
 import { UploadStore } from '../src/main/edits/uploads'
 import { InputTokenMemory } from '../src/main/edits/input-memory'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
+import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '../tools/fake-gemini/server'
+import { GeminiClient } from '../src/main/providers/gemini/client'
+import { GeminiModels } from '../src/main/providers/gemini/models'
+import { GeminiProvider } from '../src/main/providers/gemini/provider'
 import {
   FakecoProvider,
   FAKECO_KEY,
@@ -56,6 +61,9 @@ export interface ChatHarness {
   library: string
   fake: FakeOpenAI
   fakeco: FakecoServer
+  /** The fake Gemini server (its key picks the scenario: geminiKey). */
+  gemini: FakeGemini
+  geminiKey: { value: string }
   settings: AppSettings
   /** The OpenAI key (its sk-fake-<scenario>- prefix picks the fake server's scenario). */
   key: { value: string }
@@ -88,6 +96,8 @@ export interface ChatHarness {
   close(): Promise<void>
 }
 
+export const GEMINI_CHAT = { provider: 'google', model: 'gemini-2.5-flash-lite' }
+export const GEMINI_IMAGE = { provider: 'google', model: 'gemini-3.1-flash-lite-image' }
 export const OPENAI_CHAT = { provider: 'openai', model: 'gpt-6.2-sol' }
 export const OPENAI_IMAGE = { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
 export const FAKECO_CHAT = { provider: 'fakeco', model: 'fakeco-chat-1' }
@@ -110,6 +120,7 @@ export async function chatHarness(
   const lib = { value: join(dir, 'library') }
   const fake = await startFakeOpenAI()
   const fakeco = await startFakeco()
+  const gemini = await startFakeGemini()
   const settings: AppSettings = {
     ...structuredClone(DEFAULT_SETTINGS),
     ...patch,
@@ -125,6 +136,11 @@ export async function chatHarness(
           ...DEFAULT_PROVIDER_SPENDING,
           credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
         },
+        // Google too (a big credit), so its requests don't ask as "billed to card".
+        google: {
+          ...DEFAULT_PROVIDER_SPENDING,
+          credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
+        },
         ...(patch.spending?.providers ?? {})
       }
     }
@@ -132,7 +148,11 @@ export async function chatHarness(
   const key = { value: 'sk-fake-ok-chattestchattest01' }
   const grants = new DownloadGrants(true)
   const policy: NetPolicy = {
-    bases: [checkApiBase(fake.base, true), checkApiBase(fakeco.base, true)],
+    bases: [
+      checkApiBase(fake.base, true),
+      checkApiBase(fakeco.base, true),
+      checkApiBase(gemini.base, true)
+    ],
     grants
   }
   const guarded = guardFetch(fetch, () => policy)
@@ -143,12 +163,21 @@ export async function chatHarness(
     streamFetcher: createStreamFetcher(guarded),
     getKey: async () => key.value
   })
+  const geminiKey = { value: FAKE_GEMINI_KEY }
+  const geminiClient = new GeminiClient({
+    base: checkApiBase(gemini.base, true),
+    fetcher: createFetcher(guarded),
+    streamFetcher: createStreamFetcher(guarded),
+    getKey: async () => geminiKey.value
+  })
   const h = {
     dir,
     dataDir,
     library: lib.value,
     fake,
     fakeco,
+    gemini,
+    geminiKey,
     settings,
     key,
     grants,
@@ -176,7 +205,19 @@ export async function chatHarness(
       hasKey: () => true
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
-    const registry = new ProviderRegistry([openai, fc])
+    const geminiModels = new GeminiModels(
+      join(dataDir, 'gemini-models-cache.json'),
+      [dataDir],
+      () => geminiClient
+    )
+    await geminiModels.load()
+    await geminiModels.refresh()
+    const google = new GeminiProvider({
+      client: () => geminiClient,
+      models: geminiModels,
+      hasKey: () => !!geminiKey.value
+    })
+    const registry = new ProviderRegistry([openai, fc, google])
     const db = new Database(dataDir, roots())
     await db.load()
     const images = new ImageStore({
@@ -197,7 +238,7 @@ export async function chatHarness(
       () => settings.spending
     )
     await spend.load()
-    memories = [models, fallback, efforts, optionMemory, inputMemory]
+    memories = [models, geminiModels, fallback, efforts, optionMemory, inputMemory]
     const chat = new ChatService({
       dataDir,
       roots,
@@ -298,6 +339,7 @@ export async function chatHarness(
     await h.db.flush().catch(() => undefined)
     await fake.close()
     await fakeco.close()
+    await gemini.close()
     if (stuck.length)
       throw new Error(
         `A reply was still running 20 s after it was stopped (chats ${stuck.join(', ')}); its folder ${dir} was kept`

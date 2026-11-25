@@ -357,7 +357,13 @@ export class SpendLedger {
   }
 }
 
-/** A provider's name for messages ("OpenAI"). */
+const LABELS: Record<string, string> = {
+  openai: 'OpenAI',
+  google: 'Google Gemini',
+  fakeco: 'Fakeco'
+}
+
+/** A provider's name for messages ("OpenAI", "Google Gemini"). */
 export function providerLabel(id: string): string {
-  return id === 'openai' ? 'OpenAI' : id === 'fakeco' ? 'Fakeco' : id
+  return LABELS[id] ?? id
 }

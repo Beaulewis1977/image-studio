@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto'
 import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
 import { parseSse } from '../../net/sse'
+import { imageLine, pixelsToSend } from '../context-images'
 import {
   ProviderError,
   type ChatContext,
@@ -77,11 +78,6 @@ async function inputImage(img: ContextImage): Promise<Json> {
   }
 }
 
-/** "[Image img_2 that you made (animated GIF, 3 frames, 0.6 s, 1024×640): “prompt”]" */
-function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
-  return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${img.facts ? ` (${img.facts})` : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
-}
-
 /**
  * The app's copy of a conversation → Responses input items. `chained`: sent
  * with previous_response_id (OpenAI has the earlier steps' outputs itself).
@@ -91,27 +87,13 @@ export async function toInput(
   o: { chained?: boolean } = {}
 ): Promise<Json[]> {
   // Only the newest few images are sent as pixels, and always the ones you
-  // attached to the message being answered.
-  // Chosen by occurrence (each one loads the file that went that time: a copy
-  // without location, say), never by image id: today's attachment can't pull
-  // an earlier occurrence of the same photo into the request.
+  // attached to the message being answered (context-images.ts has the rules).
   // (A step's own images in a chained request aren't sent: see below.)
-  const all = items.flatMap((i) =>
-    o.chained && i.role === 'assistant' && i.toolCalls.length ? [] : i.images
+  const pixels = pixelsToSend(
+    items,
+    REBUILD_IMAGES,
+    (i) => !!o.chained && i.role === 'assistant' && i.toolCalls.length > 0
   )
-  const pixels = new Set<ContextImage>(all.slice(-REBUILD_IMAGES))
-  const lastUser = [...items].reverse().find((i) => i.role === 'user')
-  const current = new Set(lastUser?.images ?? [])
-  for (const img of current) pixels.add(img)
-  // A photo you've sent as a copy without location: its earlier occurrences
-  // (the original, sent before) go as a text line only, never as pixels. The
-  // message being answered is never changed: it goes as you attached it (an
-  // original you chose to send with its location stays in).
-  const clean = new Set(all.filter((i) => i.locationFree).map((i) => i.assetId))
-  for (const img of [...pixels])
-    if (!current.has(img) && clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
-  // A copy that should have had no location but has some: never as pixels.
-  for (const img of [...pixels]) if (img.withheld) pixels.delete(img)
   const out: Json[] = []
   for (const it of items) {
     if (it.role === 'user') {

@@ -1,0 +1,42 @@
+// Which of a conversation's images go to a provider as pixels, and the text
+// line that stands for an image. Shared by every provider, so the privacy
+// rules can't differ between them: a photo sent once as a copy without
+// location never goes again as the original, and a copy that should have no
+// location but has some never goes as pixels at all.
+
+import type { ContextImage, ContextItem } from './types'
+
+/** "[Image img_2 that you made (animated GIF, 3 frames, 0.6 s, 1024×640): “prompt”]" */
+export function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
+  return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${img.facts ? ` (${img.facts})` : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
+}
+
+/**
+ * The images to send as pixels: the newest `newest` of them, and always the
+ * ones you attached to the message being answered. Chosen by occurrence
+ * (each one loads the file that went that time: a copy without location,
+ * say), never by image id, so today's attachment can't pull an earlier
+ * occurrence of the same photo into the request. `skip`: items whose images
+ * aren't sent again (the provider already has them).
+ */
+export function pixelsToSend(
+  items: ContextItem[],
+  newest: number,
+  skip: (item: ContextItem) => boolean = () => false
+): Set<ContextImage> {
+  const all = items.flatMap((i) => (skip(i) ? [] : i.images))
+  const pixels = new Set<ContextImage>(all.slice(-newest))
+  const lastUser = [...items].reverse().find((i) => i.role === 'user')
+  const current = new Set(lastUser?.images ?? [])
+  for (const img of current) pixels.add(img)
+  // A photo you've sent as a copy without location: its earlier occurrences
+  // (the original, sent before) go as a text line only, never as pixels. The
+  // message being answered is never changed: it goes as you attached it (an
+  // original you chose to send with its location stays in).
+  const clean = new Set(all.filter((i) => i.locationFree).map((i) => i.assetId))
+  for (const img of [...pixels])
+    if (!current.has(img) && clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
+  // A copy that should have had no location but has some: never as pixels.
+  for (const img of [...pixels]) if (img.withheld) pixels.delete(img)
+  return pixels
+}

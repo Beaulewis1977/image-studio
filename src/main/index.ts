@@ -18,6 +18,7 @@ import {
 import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ConnectionResult, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
+import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '@tools/fake-gemini/server'
 import { ChatService } from './chat/service'
 import { ImageStore } from './chat/image-store'
 import { UploadStore } from './edits/uploads'
@@ -37,6 +38,7 @@ import {
   DownloadGrants,
   ToolDownloads,
   installFetchGuard,
+  GEMINI_BASE,
   OPENAI_BASE,
   rendererRequestAllowed,
   type NetPolicy
@@ -48,6 +50,10 @@ import { modelsState, registerIpc } from './ipc'
 import { OpenAIClient } from './providers/openai/client'
 import { ModelsService } from './providers/openai/models-service'
 import { OpenAIProvider } from './providers/openai/provider'
+import { GEMINI_ID } from './providers/gemini/capabilities'
+import { GeminiClient } from './providers/gemini/client'
+import { GeminiModels } from './providers/gemini/models'
+import { GeminiProvider } from './providers/gemini/provider'
 import { PRICE_SOURCES } from './providers/openai/prices'
 import { CAPABILITIES_SOURCES } from './providers/openai/capabilities'
 import { ToolFallback } from './providers/openai/tool-fallback'
@@ -245,7 +251,9 @@ async function main(): Promise<void> {
   log.info(`Image Studio ${app.getVersion()} starting${FIXTURES ? ' (fixtures mode)' : ''}`)
 
   let fake: FakeOpenAI | undefined
+  let fakeGemini: FakeGemini | undefined
   let fakeco: { close(): Promise<void> } | undefined
+  let geminiBase: string
   if (layout) {
     await prepareFixtures(layout, {
       empty: process.env.STUDIO_FIXTURES_EMPTY === '1',
@@ -254,17 +262,20 @@ async function main(): Promise<void> {
     })
     fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()) })
     apiBase = checkApiBase(fake.base, true)
+    fakeGemini = await startFakeGemini()
+    geminiBase = checkApiBase(fakeGemini.base, true)
     setOutgoingFilter(
       createFixturesDisplay(fixturesDisplayRules(layout.root, appRoot, app.getPath('home')))
     )
   } else {
     apiBase = checkApiBase(OPENAI_BASE, false)
+    geminiBase = checkApiBase(GEMINI_BASE, false, GEMINI_BASE)
   }
   // Result downloads: only URLs a provider returned for your job (loopback ones only for the fakes).
   const grants = new DownloadGrants(!!layout)
   // The ffmpeg download: only while an install you agreed to runs (never in fixtures mode).
   const toolDownloads = new ToolDownloads()
-  policy = { bases: [apiBase], grants, ...(layout ? {} : { tools: toolDownloads }) }
+  policy = { bases: [apiBase, geminiBase], grants, ...(layout ? {} : { tools: toolDownloads }) }
 
   // An import you confirmed last time (Settings → Data): finished now, before
   // anything in the data folder is opened. The earlier data is kept beside it.
@@ -333,6 +344,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     await secrets.set('api', FIXTURES_KEY)
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('admin'))
     await secrets.set('admin', FIXTURES_ADMIN_KEY)
+  if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api', GEMINI_ID))
+    await secrets.add(GEMINI_ID, 'Personal', FAKE_GEMINI_KEY)
 
   const client = new OpenAIClient({
     base: apiBase,
@@ -357,7 +370,26 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     options: optionMemory,
     hasKey: () => secrets.has('api')
   })
-  const providers: Provider[] = [openai]
+  // Google Gemini (Phase 9a): its key in use, its models list, the Interactions API.
+  const geminiClient = new GeminiClient({
+    base: geminiBase,
+    fetcher: createFetcher(),
+    streamFetcher: createStreamFetcher(),
+    getKey: () => secrets.get('api', GEMINI_ID),
+    userAgent: `ImageStudio/${app.getVersion()}`
+  })
+  const geminiModels = new GeminiModels(
+    join(dataDir, 'gemini-models-cache.json'),
+    [dataDir],
+    () => geminiClient
+  )
+  await geminiModels.load()
+  const gemini = new GeminiProvider({
+    client: () => geminiClient,
+    models: geminiModels,
+    hasKey: () => secrets.has('api', GEMINI_ID)
+  })
+  const providers: Provider[] = [openai, gemini]
   if (FAKE_PROVIDERS) {
     // A separate chunk: the packaged app doesn't contain it (electron-builder.yml).
     const fc = await import('@tools/fake-provider-b/index')
@@ -365,7 +397,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fakeco = server
     providers.push(new fc.FakecoProvider({ base: server.base, key: fc.FAKECO_KEY }))
     policy = {
-      bases: [apiBase, checkApiBase(server.base, true)],
+      bases: [apiBase, geminiBase, checkApiBase(server.base, true)],
       grants,
       ...(layout ? {} : { tools: toolDownloads })
     }
@@ -747,7 +779,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     ...p,
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
-  policy = withPush(policy ?? { bases: [apiBase], grants })
+  policy = withPush(policy ?? { bases: [apiBase, geminiBase], grants })
   registerMediaIpc({ ffmpeg, convert, trash, window: () => mainWindow, fixtures: FIXTURES })
   registerBackupIpc({
     dataDir,
@@ -817,13 +849,14 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
 
   // The models list (free) refreshes in the background when a key is saved.
   if (secrets.has('api')) void models.refresh()
+  if (secrets.has('api', GEMINI_ID)) void geminiModels.refresh()
   // A provider's key in use changed (added, switched, removed): its models
   // list is for the old key, so it's dropped and read again with the new one.
   secrets.onChange((provider) => {
     if (provider === openai.info.id) {
       models.clear()
       if (secrets.has('api')) void models.refresh()
-    }
+    } else if (provider === gemini.info.id) gemini.keyChanged()
   })
   // Paid jobs that were under way when the app closed carry on; images waiting
   // for the library folder move there when it's back.
@@ -871,6 +904,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         ]).catch(() => undefined)
         await fake?.close().catch(() => undefined)
         await fakeco?.close().catch(() => undefined)
+        await fakeGemini?.close().catch(() => undefined)
       },
       closeWrites,
       warn: (m) => log.warn(m),
