@@ -9,7 +9,7 @@
 //   - locked: one settlement of a request at a time.
 
 import type { Session } from '@shared/entities'
-import { gate } from '@shared/gate'
+import { gate, gateAll } from '@shared/gate'
 import { addCosts, byProvider, shareByProvider } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
@@ -141,6 +141,34 @@ export class PaidWork {
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
     const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost) })
     return n?.blocked ? n : null
+  }
+
+  /**
+   * A batch under way (a provider that makes each image with its own request):
+   * may its next request still go, with the daily cap and budgets as they are
+   * now? What the batch holds already counts in today's reserve, so a cap
+   * turned on or lowered, or a budget with a hard stop now reached, stops it.
+   * Returns why it stops (null: it may go). Nothing is reserved or released.
+   */
+  recheck(provider: string): string | null {
+    const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
+    if (spending.dailyCap.enabled && this.d.spend.unreadable)
+      return 'today’s spend can’t be read, so the daily cap can’t be checked'
+    // A tiny probe for this provider: its budget and the overall one are checked too.
+    const probe: Cost = {
+      lines: [
+        { category: 'image', model: { provider, model: '' }, unit: 'image', quantity: 1, usd: 1e-9 }
+      ],
+      usd: 1e-9,
+      unknown: false
+    }
+    const needs = gateAll({ estimate: probe, spending, ...this.d.spend.snapshot(probe) })
+    const cap = needs.find((n) => n.reason === 'daily-cap')
+    if (cap) return `your daily cap of $${spending.dailyCap.usd.toFixed(2)} is reached`
+    const budget = needs.find((n) => n.reason === 'budget')
+    if (budget)
+      return `a budget with a hard stop is reached ($${(budget.limitUsd ?? 0).toFixed(2)})`
+    return null
   }
 
   /** Serialized by key: one settlement of a request at a time (two Retries can't count it twice). */

@@ -32,6 +32,7 @@ import {
   type ContextImage,
   type ContextItem,
   type ImageContext,
+  type ImageDims,
   type ImageOutcome,
   type ImageRequest,
   type ResultRef,
@@ -48,6 +49,7 @@ import {
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
 import { boundImage } from './prices'
+import { imageSize } from '../../chat/image-store'
 
 type Json = Record<string, unknown>
 
@@ -699,7 +701,13 @@ export async function runImages(
   // The input images, inline; the whole request (prompt, images, options)
   // must fit in Google's 20 MB, measured before anything is sent.
   const inputs: Json[] = []
-  for (const img of req.inputs) inputs.push(imagePart(img.mime, b64(await img.load())))
+  // Their sizes too, so a request that may have been charged is bounded as the app bounded it.
+  const dims: ImageDims[] = []
+  for (const img of req.inputs) {
+    const bytes = await img.load()
+    dims.push(imageSize(bytes) ?? {})
+    inputs.push(imagePart(img.mime, b64(bytes)))
+  }
   if (bodyBytes({ prompt: req.prompt, inputs }) + 4 * 1024 > REQUEST_LIMIT_BYTES) throw tooBig()
   const results: ResultRef[] = []
   const lines: UsageLine[] = []
@@ -707,6 +715,12 @@ export async function runImages(
   const missing: string[] = []
   const count = Math.max(1, Math.min(4, req.options.count))
   for (let i = 0; i < count; i++) {
+    // The limits as they are now (a cap lowered while the last one ran): the rest isn't sent.
+    const why = i > 0 ? (ctx.beforeNext?.() ?? null) : null
+    if (why) {
+      notices.push(`Made ${results.length} of ${count} images: stopped because ${why}.`)
+      break
+    }
     // Stopped: nothing more is sent (the next request would be a new charge).
     if (ctx.signal.aborted) {
       if (!lines.length)
@@ -714,7 +728,7 @@ export async function runImages(
           { kind: 'cancelled', title: 'Stopped', message: 'The image was stopped.' },
           'no'
         )
-      if (i < count) notices.push(`Stopped: ${count - i} of ${count} images weren’t asked for.`)
+      notices.push(`Made ${results.length} of ${count} images: you stopped it.`)
       break
     }
     let one: Awaited<ReturnType<typeof oneImage>>
@@ -731,11 +745,11 @@ export async function runImages(
             req.model,
             { ...req.options, count: 1 },
             Buffer.byteLength(req.prompt, 'utf8'),
-            req.inputs.map(() => ({}))
+            dims
           )
           for (const l of bound ?? []) lines.push({ ...l, estimated: true })
         }
-        notices.push(`${count - i} of ${count} images weren’t made: ${err.info.message}`)
+        notices.push(`Made ${results.length} of ${count} images: ${err.info.message}`)
         break
       }
       throw err

@@ -213,12 +213,13 @@ function periodStartFrom(t: number, n: number, renewalDay: number, tz: string): 
 
 /**
  * The credit still valid at `now` from grants that each expire GRANT_PERIODS
- * renewals after they arrive: the balance you entered (`balance` at
- * `enteredAt`), taken as the most recent grants before it (a whole grant at
- * the last renewal, one at the renewal before…, the rest the oldest), plus
- * each grant since. A grant past its expiry counts nothing, whatever was
- * spent from it, so the result is never more than Google still accepts
- * (spend is all taken off what's left: it can only count low).
+ * renewals after they arrive. The balance you entered (`balance` at
+ * `enteredAt`) has no ages: any part of it may be a grant that arrived 11
+ * renewals earlier, so all of it is certain only until the next renewal, and
+ * it counts until then. Each grant since counts for its whole 12 periods. A
+ * new balance (Match my balance) after each renewal brings the rest back.
+ * Spend is all taken off what's left, so it never counts more than Google
+ * still accepts.
  */
 export function validGrants(
   balance: number,
@@ -228,23 +229,26 @@ export function validGrants(
   renewalDay: number,
   tz: string
 ): number {
-  let valid = 0
   const live = (grantedAt: number): boolean =>
     periodStartFrom(grantedAt, GRANT_PERIODS, renewalDay, tz) > now
-  // The entered balance, as grants back from the renewal before it.
-  let left = Math.max(0, balance)
-  let back = 0
-  while (left > 0 && back < GRANT_PERIODS + 1) {
-    const amount = monthlyUsd > 0 && back < GRANT_PERIODS ? Math.min(left, monthlyUsd) : left
-    if (live(periodStartFrom(enteredAt, -back, renewalDay, tz))) valid += amount
-    left -= amount
-    back++
-  }
-  // Each grant since, at its renewal.
+  let valid = now < creditPeriod(enteredAt, renewalDay, tz).end ? Math.max(0, balance) : 0
   const n = renewalsBetween(enteredAt, now, renewalDay, tz)
   for (let i = 1; i <= n; i++)
     if (live(periodStartFrom(enteredAt, i, renewalDay, tz))) valid += monthlyUsd
   return valid
+}
+
+/** The balance you entered is from before the last renewal: it no longer counts (enter it again). */
+export function balanceStale(
+  credit: Pick<CreditSettings, 'balance' | 'renewalDay' | 'rollsOver'>,
+  now: number,
+  tz: string
+): boolean {
+  return (
+    !!credit.rollsOver &&
+    !!credit.balance &&
+    credit.balance.at < creditPeriod(now, credit.renewalDay, tz).start
+  )
 }
 
 export function creditState(

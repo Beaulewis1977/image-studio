@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { RefreshCw, Settings as SettingsIcon, Wallet } from 'lucide-react'
 import type { BillingSummary, PendingCheck } from '@shared/api'
 import { formatRelative, formatUsd } from '@shared/format'
+import { balanceStale } from '@shared/billing'
 import { api, errorMessage } from '@/lib/api'
 import { loadBillingAlert, openProject, openSession, useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -446,6 +447,13 @@ export function BillingView() {
                       </div>
                     </div>
                   </div>
+                  {balanceStale(c.credit, sum.now, tz) && (
+                    <p className="mt-2 text-2xs text-warning" data-credit-stale>
+                      The balance you entered is from before the last renewal, so it no longer
+                      counts (Google doesn’t say how old the grants in it are, and a grant lasts 12
+                      months). Enter what AI Studio’s Billing page shows now.
+                    </p>
+                  )}
                   <p className="mt-3 text-2xs text-muted-foreground" data-credit-source>
                     Spend from Image Studio’s own record: other apps using the same credit aren’t
                     counted, and {c.label} has no API for the balance, so enter what its billing

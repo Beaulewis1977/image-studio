@@ -200,8 +200,9 @@ describe('a credit that carries over (Google, Phase 9a)', () => {
       CHI,
       spentFrom(rows, now)
     )
-    // 14.50 + 2 × 10 − (1.25 + 4 + 0.75) = 28.50
-    expect(s.remaining).toBeCloseTo(28.5, 6)
+    // The entered $14.50 counts only until the next renewal (its grants' ages
+    // aren't known); the two grants since count: 2 × 10 − (1.25 + 4 + 0.75) = 14.
+    expect(s.remaining).toBeCloseTo(14, 6)
     expect(s.spent).toBeCloseTo(0.75, 6) // this period's (from Jan 5)
     expect(iso(s.period.start)).toBe('2027-01-05T06:00:00.000Z')
   })
@@ -229,8 +230,8 @@ describe('a credit that carries over (Google, Phase 9a)', () => {
     const at = Date.parse('2026-01-20T15:00:00Z')
     const credit = { ...google, balance: { usd: 10, at } }
     const before = creditState(credit, Date.parse('2027-01-04T18:00:00Z'), CHI, () => 0)
-    // That grant, and the 11 since (Feb 5 … Dec 5): all still valid.
-    expect(before.remaining).toBeCloseTo(120, 6)
+    // The entered $10 stopped counting at the next renewal; the 11 grants since (Feb 5 … Dec 5) count.
+    expect(before.remaining).toBeCloseTo(110, 6)
     const after = creditState(credit, Date.parse('2027-01-06T18:00:00Z'), CHI, () => 0)
     // Jan 5, 2027: the entered grant expired, and that day's new grant arrived.
     expect(after.remaining).toBeCloseTo(120, 6)
@@ -244,9 +245,8 @@ describe('a credit that carries over (Google, Phase 9a)', () => {
       CHI,
       () => 0
     )
-    // $25 = Jan 2026 ($10) + Dec 2025 ($10) + Nov 2025 ($5): Nov and Dec 2025 have expired
-    // by Dec 10, 2026; plus 11 grants since (Feb … Dec 2026).
-    expect(big.remaining).toBeCloseTo(10 + 110, 6)
+    // The entered $25 counted only until Feb 5, 2026; then the 11 grants since (Feb … Dec 2026).
+    expect(big.remaining).toBeCloseTo(110, 6)
     expect(validGrants(25, at, Date.parse('2026-01-21T00:00:00Z'), 10, 5, CHI)).toBeCloseTo(25, 6)
   })
 

@@ -41,6 +41,7 @@ import {
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import { appError, toErrorInfo } from '@shared/errors'
 import {
+  forImages,
   gate,
   needItems,
   phoneMayConfirm,
@@ -968,12 +969,15 @@ export class ChatService {
     const settings = this.d.settings()
     const snap = this.d.spend.snapshot(cost)
     const today = snap.today
-    const need = gate({
-      estimate: cost,
-      spending: settings.spending,
-      ...snap,
-      ...this.from(origin)
-    })
+    const need = forImages(
+      gate({
+        estimate: cost,
+        spending: settings.spending,
+        ...snap,
+        ...this.from(origin)
+      }),
+      send.mode === 'direct' ? opts.count : 1
+    )
     const warnings = spendWarnings(cost, snap.budgets, snap.card, settings.spending.warnAt)
     return {
       cost,
@@ -2916,6 +2920,7 @@ export class ChatService {
         },
         {
           signal: live.abort.signal,
+          beforeNext: () => this.paid.recheck(provider.info.id),
           onJob: async (h) => {
             live.handle = h
             await this.d.jobs.attach(job.id, h)
@@ -3438,6 +3443,13 @@ export class ChatService {
       }
       live.quitting = true
       live.abort.abort()
+      // A provider whose closed stream isn't known to stop the charges keeps
+      // its whole hold at the next start (no progress is written for it).
+      if (
+        this.d.registry.get(this.d.jobs.get(r.jobId)?.provider ?? '')?.info.stopEndsCharges ===
+        false
+      )
+        continue
       const p = { endedAt: this.now(), outBytes: r.outBytes, image: r.image }
       quits.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
     }

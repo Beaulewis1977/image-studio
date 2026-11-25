@@ -54,3 +54,6 @@ desktop.ini
 
 # Fixtures mode with --fixture-images=N (a big fake library for measuring)
 .fixtures-perf/
+
+# The owner's own notes (never committed).
+docs/advisor-handoff.md

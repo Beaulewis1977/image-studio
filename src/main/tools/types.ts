@@ -157,6 +157,8 @@ export interface RunCtx extends ToolCallCtx {
   onJob(handle: JobHandle): Promise<void>
   onProgress(fraction: number | null): void
   onPartial(index: number, image: ImageData): void
+  /** Before each next image of a batch: why it mustn't go now, or null (ImageContext). */
+  beforeNext?(): string | null
   /**
    * Save results into this reply and the library (bytes, or downloads from
    * the URLs the provider returned, never with a key), through the reply's

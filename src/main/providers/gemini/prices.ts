@@ -155,7 +155,8 @@ export function roughTokens(chars: number): number {
  */
 function inputImageTokens(model: string, d: ImageDims, bound: boolean): number {
   if (!model.startsWith('gemini-2.5')) return bound ? 2_240 : 1_120
-  if (!d.width || !d.height) return bound ? 36 * 258 : 4 * 258
+  // Unknown size: bounded as an 8192×8192 picture (121 tiles).
+  if (!d.width || !d.height) return bound ? 121 * 258 : 4 * 258
   if (d.width <= 384 && d.height <= 384) return 258
   return Math.ceil(d.width / 768) * Math.ceil(d.height / 768) * 258
 }

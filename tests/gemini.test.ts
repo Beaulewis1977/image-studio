@@ -488,7 +488,7 @@ describe('review fixes (PR #27)', () => {
       // Image tokens and the whole output limit as thinking, for the one that dropped.
       expect(estimated.find((l) => l.unit === 'image_output_token')?.quantity).toBe(1120)
       expect(estimated.find((l) => l.unit === 'output_token')?.quantity).toBe(32_768)
-      expect(out.notices?.join(' ')).toMatch(/2 of 3 images weren’t made/)
+      expect(out.notices?.join(' ')).toMatch(/Made 1 of 3 images/)
       // The third was never sent.
       expect(server.bodies.filter((b) => b.response_format)).toHaveLength(2)
     } finally {

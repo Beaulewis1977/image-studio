@@ -49,8 +49,11 @@ Google's docs on 2026-11-24.
 - A Gemini reply cut off when the app closes can't be picked up later
   (nothing is kept at Google): it shows Retry, and what it may have cost
   stays counted.
-- Google has no API for your credit balance: enter it from AI Studio's
-  Billing page now and then.
+- Google has no API for your credit balance, or for how old the grants in
+  it are: the balance you enter counts until the next renewal, so enter it
+  again from AI Studio's Billing page after each renewal.
+- Switching Gemini → another provider → Gemini sends Gemini's earlier
+  thinking as plain text.
 - The daily cap's bound for a Nano Banana image counts the model's whole
   output limit as thinking (about $0.25 for Nano Banana 2.1), because Google
   doesn't document a way to cap thinking for image models.
