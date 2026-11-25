@@ -44,7 +44,10 @@ export class GeminiProvider implements Provider {
     kind: 'builtin' as const,
     hosts: [{ origin: 'https://generativelanguage.googleapis.com', source: 'fixed' as const }],
     // Its terms, keys and billing pages open in the browser.
-    linkHosts: ['aistudio.google.com', 'ai.google.dev', 'policies.google.com']
+    linkHosts: ['aistudio.google.com', 'ai.google.dev', 'policies.google.com'],
+    // Nothing to cancel or read back (store: false), and thinking isn't seen
+    // as it's made: a Stop keeps the whole hold.
+    stopEndsCharges: false
   }
 
   constructor(private readonly d: GeminiProviderDeps) {}

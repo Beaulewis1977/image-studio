@@ -13,7 +13,7 @@ import { SpendLedger } from '../src/main/chat/spend'
 import type { HoldParts, JobRecord } from '../src/main/chat/jobs'
 import { endedChat } from '../src/main/providers/openai/responses'
 import type { OpenAIClient } from '../src/main/providers/openai/client'
-import { chatHarness, type ChatHarness } from './chat-harness'
+import { chatHarness, GEMINI_CHAT, GEMINI_IMAGE, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
 
 let h: ChatHarness | undefined
@@ -124,6 +124,38 @@ const fullOf = (j: JobRecord): number => {
 }
 
 describe('a stopped reply lets go of what it can’t have cost', () => {
+  it('Gemini (Phase 9a review): a stopped stream keeps its whole hold (nothing to cancel or read back)', async () => {
+    h = await chatHarness('stop-gemini', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } },
+      advanced: { ...DEFAULT_SETTINGS.advanced, resumableChats: false }
+    })
+    // Google holds the request: nothing has streamed when it's stopped.
+    h.gemini.hold()
+    const s = h.chat.createSession()
+    const user = await h.chat.send(
+      s.id,
+      h.draft('hello there', { chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE })
+    )
+    let asstId = ''
+    await vi.waitFor(
+      async () => {
+        const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
+        if (!a || !h!.gemini.calls.some((c) => c.path === '/v1beta/interactions'))
+          throw new Error('not yet')
+        asstId = a.id
+      },
+      { timeout: 10_000, interval: 10 }
+    )
+    await h.chat.stop(s.id)
+    await h.idle(s.id)
+    const job = roundOf(h, asstId)!
+    expect(job.maybeCharged).toBe(true)
+    // Not cut down to what a few seconds of visible text could cost.
+    expect(job.hold!).toBeCloseTo(fullOf(job), 9)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+    h.gemini.release()
+  })
+
   it('with the daily cap on, a stop holds a few seconds’ worth, not the whole output bound', async () => {
     h = await chatHarness('stop-cap', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } },

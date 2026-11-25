@@ -149,7 +149,9 @@ const IMAGE_ROWS: ImageRow[] = [
     id: 'gemini-nano-banana-2.1',
     label: 'Nano Banana 2.1',
     blurb: 'Google’s newest image model: quality, text and edits at Flash cost',
-    sizes: { '1K': 1120, '2K': 1680, '4K': 2520 },
+    // 4K: the pricing and model pages say 3,780 tokens ($0.113); the image
+    // guide's table says 2,520. The higher one is used (never counts low).
+    sizes: { '1K': 1120, '2K': 1680, '4K': 3780 },
     defaultSize: '1K',
     ratios: RATIOS_14,
     maxInputs: 14,
@@ -230,10 +232,11 @@ const LEVEL_LABEL: Record<string, string> = {
 const INPUT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 
 /**
- * Inline images and text share one 20 MB request (image-understanding.md);
- * each input stays well under it so a few can go together.
+ * Inline images and text share one 20 MB request (image-understanding.md):
+ * the whole request body is measured against it, read as 20,000,000 bytes
+ * (the smaller reading of "MB"). Each input stays well under it.
  */
-export const REQUEST_LIMIT_BYTES = 20 * 1024 * 1024
+export const REQUEST_LIMIT_BYTES = 20_000_000
 const INPUT_MAX_BYTES = 7 * 1024 * 1024
 
 function imageCaps(r: ImageRow): ImageCaps {

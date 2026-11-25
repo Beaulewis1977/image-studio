@@ -2593,8 +2593,9 @@ export class ChatService {
         }))
     }
     // The provider's note for next turn: it now covers this reply too. A turn
-    // with the app's tools starts fresh next time (the copy is rebuilt).
-    if (!usedTools && lastOutcome?.state)
+    // with the app's tools starts fresh next time (the copy is rebuilt),
+    // unless the provider's note is kept by the app's own items (Gemini).
+    if ((!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
       rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
@@ -3485,6 +3486,9 @@ export class ChatService {
     // When it stopped can't be told: its whole hold stays, but an image it may
     // have started is still written down (a later read-back without it isn't the whole cost).
     const uncertain = { imageStarted: r.image }
+    // A provider whose closed stream isn't known to stop the charges (Gemini:
+    // no cancel, nothing to read back, hidden thinking): its whole hold stays.
+    if (!r.background && provider.info.stopEndsCharges === false) return uncertain
     if (!r.background)
       return { progress: { endedAt: this.now(), outBytes: r.outBytes, image: r.image } }
     const handle = this.d.jobs.get(job.id)?.handle

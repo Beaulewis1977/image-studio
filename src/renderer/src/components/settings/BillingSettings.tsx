@@ -201,7 +201,7 @@ export function CreditFields({
       {copy.rollover && (
         <Row
           label="Unused credit carries over"
-          hint="On: what’s left is added to next month’s grant (Google’s grants last 12 months; one that expires isn’t taken off, so match your balance now and then). Off: it starts again at the monthly amount each renewal."
+          hint="On: what’s left is added to next month’s grant. Each grant lasts 12 months; one past that stops counting (the app takes your entered balance as the most recent grants, so match your balance now and then). Off: it starts again at the monthly amount each renewal."
         >
           <Switch
             checked={c.rollsOver}

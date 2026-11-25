@@ -200,6 +200,53 @@ export function renewalsBetween(from: number, now: number, renewalDay: number, t
   return n
 }
 
+/** A grant lasts this many credit periods (Google: "Each monthly grant lasts 12 months"). */
+export const GRANT_PERIODS = 12
+
+/** The start of the period `n` periods after (or, negative, before) the one `t` is in. */
+function periodStartFrom(t: number, n: number, renewalDay: number, tz: string): number {
+  let p = creditPeriod(t, renewalDay, tz)
+  for (let i = 0; i < Math.abs(n); i++)
+    p = creditPeriod(n > 0 ? p.end : p.start - 1, renewalDay, tz)
+  return p.start
+}
+
+/**
+ * The credit still valid at `now` from grants that each expire GRANT_PERIODS
+ * renewals after they arrive: the balance you entered (`balance` at
+ * `enteredAt`), taken as the most recent grants before it (a whole grant at
+ * the last renewal, one at the renewal before…, the rest the oldest), plus
+ * each grant since. A grant past its expiry counts nothing, whatever was
+ * spent from it, so the result is never more than Google still accepts
+ * (spend is all taken off what's left: it can only count low).
+ */
+export function validGrants(
+  balance: number,
+  enteredAt: number,
+  now: number,
+  monthlyUsd: number,
+  renewalDay: number,
+  tz: string
+): number {
+  let valid = 0
+  const live = (grantedAt: number): boolean =>
+    periodStartFrom(grantedAt, GRANT_PERIODS, renewalDay, tz) > now
+  // The entered balance, as grants back from the renewal before it.
+  let left = Math.max(0, balance)
+  let back = 0
+  while (left > 0 && back < GRANT_PERIODS + 1) {
+    const amount = monthlyUsd > 0 && back < GRANT_PERIODS ? Math.min(left, monthlyUsd) : left
+    if (live(periodStartFrom(enteredAt, -back, renewalDay, tz))) valid += amount
+    left -= amount
+    back++
+  }
+  // Each grant since, at its renewal.
+  const n = renewalsBetween(enteredAt, now, renewalDay, tz)
+  for (let i = 1; i <= n; i++)
+    if (live(periodStartFrom(enteredAt, i, renewalDay, tz))) valid += monthlyUsd
+  return valid
+}
+
 export function creditState(
   credit: Pick<CreditSettings, 'monthlyUsd' | 'renewalDay' | 'balance'> &
     Partial<Pick<CreditSettings, 'rollsOver'>>,
@@ -214,8 +261,8 @@ export function creditState(
   // balance you entered, plus each renewal's grant since, less what was spent
   // since. A balance from an earlier period still counts.
   if (credit.rollsOver && b && b.at <= now) {
-    const grants = renewalsBetween(b.at, now, credit.renewalDay, tz) * credit.monthlyUsd
-    const remaining = b.usd + grants - Math.max(0, spentSince(b.at))
+    const valid = validGrants(b.usd, b.at, now, credit.monthlyUsd, credit.renewalDay, tz)
+    const remaining = valid - Math.max(0, spentSince(b.at))
     return creditOutcome(period, now, tz, remaining, remaining + spent, spent, true)
   }
   const anchored = !!b && b.at >= period.start && b.at < period.end && b.at <= now

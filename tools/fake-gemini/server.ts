@@ -10,6 +10,7 @@
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503)
 //   midstream (an error event after some text)
+//   dropsecond (the connection drops during the second image request)
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -101,6 +102,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
   const bodies: Json[] = []
   let held: (() => void)[] | null = null
   let n = 0
+  let imageRequests = 0
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const key = String(req.headers['x-goog-api-key'] ?? '')
@@ -154,6 +156,12 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
 
       // ── Images: one picture per request, inline ──
       if (b.response_format && typeof b.response_format === 'object') {
+        imageRequests++
+        // The connection drops after the request reached the fake (it may be charged).
+        if (scenario === 'dropsecond' && imageRequests === 2) {
+          req.socket.destroy()
+          return
+        }
         if (scenario === 'blocked')
           return err(res, 400, 'image_safety', 'Safety violations blocked image generation.')
         const inputs = input.flatMap((s) =>

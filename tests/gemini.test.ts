@@ -459,3 +459,144 @@ describe('images, straight from the provider', () => {
     }
   })
 })
+
+describe('review fixes (PR #27)', () => {
+  const ctxOf = (signal = new AbortController().signal) => ({
+    signal,
+    onJob: async () => undefined
+  })
+  const clientOn = (base: string) =>
+    new GeminiClient({
+      base,
+      fetcher: createFetcher(),
+      streamFetcher: createStreamFetcher(),
+      getKey: async () => FAKE_GEMINI_KEY
+    })
+  const imageReq = (count: number) => ({
+    model: 'gemini-nano-banana-2.1',
+    prompt: 'a fox',
+    options: { count, partialImages: 0, extras: {} },
+    inputs: []
+  })
+
+  it('a batch whose second request may have been charged counts it at its bound (as an estimate)', async () => {
+    const server = await startFakeGemini({ scenario: 'dropsecond' })
+    try {
+      const out = await runImages(clientOn(server.base), imageReq(3), ctxOf())
+      expect(out.results).toHaveLength(1)
+      const estimated = out.usage.filter((l) => l.estimated)
+      // Image tokens and the whole output limit as thinking, for the one that dropped.
+      expect(estimated.find((l) => l.unit === 'image_output_token')?.quantity).toBe(1120)
+      expect(estimated.find((l) => l.unit === 'output_token')?.quantity).toBe(32_768)
+      expect(out.notices?.join(' ')).toMatch(/2 of 3 images weren’t made/)
+      // The third was never sent.
+      expect(server.bodies.filter((b) => b.response_format)).toHaveLength(2)
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('a stopped batch sends nothing more', async () => {
+    const server = await startFakeGemini()
+    try {
+      const stop = new AbortController()
+      stop.abort()
+      await expect(
+        runImages(clientOn(server.base), imageReq(2), ctxOf(stop.signal))
+      ).rejects.toMatchObject({
+        info: { kind: 'cancelled' },
+        charged: 'no'
+      })
+      expect(server.bodies).toHaveLength(0)
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('Nano Banana 2.1 at 4K is priced as 3,780 image tokens (the pricing page)', async () => {
+    const { estimateImage } = await import('../src/main/providers/gemini/prices')
+    const lines = estimateImage(
+      'gemini-nano-banana-2.1',
+      { count: 1, partialImages: 0, extras: { image_size: '4K' } },
+      10,
+      0
+    )!
+    expect(lines.find((l) => l.unit === 'image_output_token')?.quantity).toBe(3780)
+  })
+
+  it('a tool result’s image follows the privacy rules (a later location-free copy wins)', async () => {
+    const original = img('img_1', { assetId: 'photo' })
+    const clean = img('img_2', { assetId: 'photo', locationFree: true })
+    const input = await toInput(
+      [
+        { key: 'u1', role: 'user', text: 'convert it', images: [] },
+        {
+          key: 'a1',
+          role: 'assistant',
+          text: '',
+          images: [],
+          toolCalls: [{ id: 'c1', name: 'convert_media', args: {} }]
+        },
+        {
+          key: 't1',
+          role: 'tool',
+          callId: 'c1',
+          name: 'convert_media',
+          output: 'Done',
+          images: [original]
+        },
+        { key: 'u2', role: 'user', text: 'and this one', images: [clean] }
+      ],
+      {}
+    )
+    const toolPart = JSON.stringify(input[2])
+    expect(toolPart).not.toMatch(/"type":"image"/)
+    expect(toolPart).toMatch(/\[Image img_1/)
+    // The location-free copy (the message being answered) still goes.
+    expect(JSON.stringify(input[3])).toMatch(/"type":"image"/)
+  })
+
+  it('the whole request is measured: older images make room, and one that can’t fit is refused', async () => {
+    const big = (h: string, n: number) => img(h, { load: async () => new Uint8Array(n).fill(7) })
+    const items: ContextItem[] = [
+      { key: 'u1', role: 'user', text: 'old', images: [big('img_1', 600_000)] },
+      { key: 'a1', role: 'assistant', text: 'ok', images: [], toolCalls: [] },
+      { key: 'u2', role: 'user', text: 'x'.repeat(300_000), images: [big('img_2', 300_000)] }
+    ]
+    const { fitRequest, bodyBytes } = await import('../src/main/providers/gemini/interactions')
+    const body = await fitRequest(
+      (budget) => toInput(items, {}, budget).then((input) => ({ input })),
+      1_400_000
+    )
+    expect(bodyBytes(body)).toBeLessThanOrEqual(1_400_000)
+    const sent = JSON.stringify(body)
+    expect(sent).toMatch(/\[Image img_1/) // the older one went as a line
+    expect((sent.match(/"type":"image"/g) ?? []).length).toBe(1)
+    await expect(
+      fitRequest((budget) => toInput(items, {}, budget).then((input) => ({ input })), 500_000)
+    ).rejects.toThrow(/20 MB/)
+  })
+
+  it('the thought blocks of a reply that used the app’s tools still go back next turn', async () => {
+    h = await chatHarness('gemini-keep-steps')
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a lighthouse', {
+        chatModel: GEMINI_CHAT,
+        imageModel: OPENAI_IMAGE
+      })
+    )
+    await h.idle(s.id)
+    await h.chat.send(
+      s.id,
+      h.draft('Thanks, and hello', { chatModel: GEMINI_CHAT, imageModel: OPENAI_IMAGE })
+    )
+    await h.idle(s.id)
+    const input = h.gemini.bodies.at(-1)!.input as { type: string; signature?: string }[]
+    // Both of the first reply's rounds keep their signed thought, and its call goes as Google's own.
+    expect(input.filter((x) => x.type === 'thought' && x.signature).length).toBe(2)
+    expect(input.some((x) => x.type === 'function_call')).toBe(true)
+    expect(input.some((x) => x.type === 'function_result')).toBe(true)
+  })
+})

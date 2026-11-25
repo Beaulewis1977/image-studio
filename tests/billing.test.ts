@@ -13,6 +13,7 @@ import {
   dayRange,
   monthRange,
   renewalsBetween,
+  validGrants,
   startOfDay,
   warnLevel,
   wallClock
@@ -221,6 +222,32 @@ describe('a credit that carries over (Google, Phase 9a)', () => {
     const now = Date.parse('2026-11-28T18:00:00Z')
     const s = creditState({ ...google, balance: null }, now, CHI, () => 2)
     expect(s.remaining).toBe(8)
+  })
+
+  it('a grant stops counting 12 months after it arrived (review fix: never more than Google accepts)', () => {
+    // $10 entered on Jan 20, 2026: taken as the grant of Jan 5, 2026 (expires Jan 5, 2027).
+    const at = Date.parse('2026-01-20T15:00:00Z')
+    const credit = { ...google, balance: { usd: 10, at } }
+    const before = creditState(credit, Date.parse('2027-01-04T18:00:00Z'), CHI, () => 0)
+    // That grant, and the 11 since (Feb 5 … Dec 5): all still valid.
+    expect(before.remaining).toBeCloseTo(120, 6)
+    const after = creditState(credit, Date.parse('2027-01-06T18:00:00Z'), CHI, () => 0)
+    // Jan 5, 2027: the entered grant expired, and that day's new grant arrived.
+    expect(after.remaining).toBeCloseTo(120, 6)
+    const later = creditState(credit, Date.parse('2027-02-06T18:00:00Z'), CHI, () => 0)
+    // Feb 5, 2027: Feb 2026's grant expired too, and Feb 2027's arrived: still 12 live grants.
+    expect(later.remaining).toBeCloseTo(120, 6)
+    // A balance bigger than one grant is taken as the latest grants: the oldest part goes first.
+    const big = creditState(
+      { ...google, balance: { usd: 25, at } },
+      Date.parse('2026-12-10T18:00:00Z'),
+      CHI,
+      () => 0
+    )
+    // $25 = Jan 2026 ($10) + Dec 2025 ($10) + Nov 2025 ($5): Nov and Dec 2025 have expired
+    // by Dec 10, 2026; plus 11 grants since (Feb … Dec 2026).
+    expect(big.remaining).toBeCloseTo(10 + 110, 6)
+    expect(validGrants(25, at, Date.parse('2026-01-21T00:00:00Z'), 10, 5, CHI)).toBeCloseTo(25, 6)
   })
 
   it('counts renewals across a short month and a year end', () => {

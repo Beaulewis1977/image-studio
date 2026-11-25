@@ -47,6 +47,7 @@ import {
 } from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
+import { boundImage } from './prices'
 
 type Json = Record<string, unknown>
 
@@ -102,6 +103,50 @@ export function knownSteps(
   return out
 }
 
+/**
+ * The rounds of the reply under way in this request: the items after the
+ * message being answered (`${replyId}#${round}` and their tool results), and
+ * that reply's message id (null in its first round).
+ */
+function replyRounds(items: ContextItem[]): { id: string | null; from: number } {
+  let lastUser = -1
+  for (let i = items.length - 1; i >= 0; i--)
+    if (items[i].role === 'user') {
+      lastUser = i
+      break
+    }
+  const next = items[lastUser + 1]
+  const id = next?.role === 'assistant' && next.key.includes('#') ? next.key.split('#')[0] : null
+  return { id, from: lastUser + 1 }
+}
+
+/**
+ * A reply's whole transcript: each round's own steps (signed thoughts, text,
+ * function calls) and the function_result the app sent for each call, as
+ * text (the reply's images go with it as images, like any reply's). When the
+ * app rebuilds the conversation next turn, the reply is one item under its
+ * message id: this goes back in its place, so Google gets the history it
+ * requires in stateless mode.
+ */
+function transcriptOf(items: ContextItem[], from: number, known: Record<string, Json[]>): Json[] {
+  const out: Json[] = []
+  for (const it of items.slice(from)) {
+    if (it.role === 'assistant')
+      out.push(
+        ...(known[it.key] ??
+          (it.text ? [{ type: 'model_output', content: [textPart(it.text)] }] : []))
+      )
+    else if (it.role === 'tool')
+      out.push({
+        type: 'function_result',
+        name: it.name,
+        call_id: it.callId,
+        result: [textPart(it.output || 'Done.')]
+      })
+  }
+  return out
+}
+
 /** The note after this turn: what's known, plus this turn's steps (pending their item's key). */
 function nextNote(
   model: string,
@@ -110,11 +155,15 @@ function nextNote(
   turn: Json[]
 ): ChatState {
   const steps: Record<string, Json[]> = {}
+  // The reply under way (after the app's tools ran): its transcript so far,
+  // under its message id (first, so the size cap never drops it).
+  const reply = replyRounds(items)
+  if (reply.id) steps[reply.id] = [...transcriptOf(items, reply.from, known), ...turn]
   // Newest first, until the size cap: older items' steps are dropped (they go as text).
-  let size = JSON.stringify(turn).length
+  let size = JSON.stringify(turn).length + (reply.id ? JSON.stringify(steps[reply.id]).length : 0)
   for (const it of [...items].reverse()) {
     const s = known[it.key]
-    if (!s) continue
+    if (!s || steps[it.key]) continue
     const n = JSON.stringify(s).length
     if (size + n > NOTE_MAX_BYTES) break
     size += n
@@ -127,7 +176,9 @@ function nextNote(
     lastKey: last?.key ?? '',
     count: items.length,
     at: Date.now(),
-    data: { steps, ...(last ? { pending: { after: last.key, steps: turn } } : {}) }
+    data: { steps, ...(last ? { pending: { after: last.key, steps: turn } } : {}) },
+    // Keyed by the app's own items, so it still applies after the app's tools ran.
+    keepAfterTools: true
   }
 }
 
@@ -152,12 +203,15 @@ export async function toInput(
   budget = REQUEST_LIMIT_BYTES - TEXT_ROOM_BYTES
 ): Promise<Json[]> {
   const pixels = pixelsToSend(items, NEWEST_IMAGES, (i) => !!known[i.key])
+  // Every image the privacy rules let go at all (no newest-N limit): a tool
+  // result's images are always sent, but only these.
+  const allowed = pixelsToSend(items, Number.MAX_SAFE_INTEGER)
   // Tool results' images always go (the model asked for them), like OpenAI's.
   const must = new Set<ContextImage>()
   const lastUser = [...items].reverse().find((i) => i.role === 'user')
   for (const img of lastUser?.images ?? []) if (pixels.has(img)) must.add(img)
   for (const it of items)
-    if (it.role === 'tool') for (const img of it.images) if (!img.withheld) must.add(img)
+    if (it.role === 'tool') for (const img of it.images) if (allowed.has(img)) must.add(img)
   // Load what goes, newest first, until the budget is used.
   const data = new Map<ContextImage, string>()
   let used = 0
@@ -236,6 +290,44 @@ export async function toInput(
     }
   }
   return out
+}
+
+/** A request body's size as sent (UTF-8 JSON). */
+export function bodyBytes(body: unknown): number {
+  return Buffer.byteLength(JSON.stringify(body), 'utf8')
+}
+
+const tooBig = (): ProviderError =>
+  new ProviderError(
+    {
+      kind: 'bad_request',
+      title: 'Too much for one request',
+      message:
+        'This request is over Google’s 20 MB limit (its images, the conversation and its steps together). Send fewer or smaller images, or start a new chat.',
+      retryable: false
+    },
+    'no'
+  )
+
+/**
+ * A chat request that fits Google's 20 MB limit as a whole: built with an
+ * image budget, measured, and built again with less room for older images
+ * while it's over (the message being answered and tool results always go;
+ * when they alone don't fit, it's refused before anything is sent).
+ */
+export async function fitRequest(
+  build: (imageBudget: number) => Promise<Json>,
+  limit = REQUEST_LIMIT_BYTES
+): Promise<Json> {
+  let budget = limit
+  for (let i = 0; i < 6; i++) {
+    const body = await build(Math.max(0, budget))
+    const size = bodyBytes(body)
+    if (size <= limit) return body
+    budget -= size - limit + 64 * 1024
+    if (budget <= 0) break
+  }
+  throw tooBig()
 }
 
 // ─── Tools: the app's JSON Schemas in the subset Gemini takes ───────────
@@ -380,13 +472,12 @@ export async function runChat(
   ctx: ChatContext
 ): Promise<ChatOutcome> {
   const known = knownSteps(req.state, req.context)
-  const input = await toInput(req.context, known)
   const level = levelToSend(req.model, req.reasoningEffort)
   const generation: Json = {
     ...(level ? { thinking_level: level } : {}),
     ...(req.maxOutputTokens ? { max_output_tokens: req.maxOutputTokens } : {})
   }
-  const body: Json = {
+  const make = (input: Json[]): Json => ({
     model: req.model,
     store: false,
     stream: true,
@@ -397,7 +488,8 @@ export async function runChat(
       ? { tool_choice: { allowed_tools: { mode: 'any', tools: [req.toolChoice] } } }
       : {}),
     ...(Object.keys(generation).length ? { generation_config: generation } : {})
-  }
+  })
+  const body = await fitRequest((budget) => toInput(req.context, known, budget).then(make))
   const { res, done } = await client.stream('/interactions', {
     body,
     signal: ctx.signal,
@@ -604,40 +696,46 @@ export async function runImages(
   req: ImageRequest,
   ctx: ImageContext
 ): Promise<ImageOutcome> {
-  // The input images, inline; together they must fit in one 20 MB request.
+  // The input images, inline; the whole request (prompt, images, options)
+  // must fit in Google's 20 MB, measured before anything is sent.
   const inputs: Json[] = []
-  let bytes = 0
-  for (const img of req.inputs) {
-    const d = b64(await img.load())
-    bytes += d.length
-    inputs.push(imagePart(img.mime, d))
-  }
-  if (bytes > REQUEST_LIMIT_BYTES - TEXT_ROOM_BYTES)
-    throw new ProviderError(
-      {
-        kind: 'bad_request',
-        title: 'Too much for one request',
-        message: 'These images are over Google’s 20 MB request limit. Use fewer or smaller images.',
-        retryable: false
-      },
-      'no'
-    )
+  for (const img of req.inputs) inputs.push(imagePart(img.mime, b64(await img.load())))
+  if (bodyBytes({ prompt: req.prompt, inputs }) + 4 * 1024 > REQUEST_LIMIT_BYTES) throw tooBig()
   const results: ResultRef[] = []
   const lines: UsageLine[] = []
   const notices: string[] = []
   const missing: string[] = []
   const count = Math.max(1, Math.min(4, req.options.count))
   for (let i = 0; i < count; i++) {
-    if (ctx.signal.aborted && results.length) break
+    // Stopped: nothing more is sent (the next request would be a new charge).
+    if (ctx.signal.aborted) {
+      if (!lines.length)
+        throw new ProviderError(
+          { kind: 'cancelled', title: 'Stopped', message: 'The image was stopped.' },
+          'no'
+        )
+      if (i < count) notices.push(`Stopped: ${count - i} of ${count} images weren’t asked for.`)
+      break
+    }
     let one: Awaited<ReturnType<typeof oneImage>>
     try {
       one = await oneImage(client, req, inputs, ctx)
     } catch (err) {
       // The pictures already made are kept (and paid for); the error says why the rest weren't.
-      if (results.length && err instanceof ProviderError) {
-        notices.push(
-          `${count - results.length} of ${count} images weren’t made: ${err.info.message}`
-        )
+      if (lines.length && err instanceof ProviderError) {
+        // A request that may have reached Google may still be charged: it's
+        // counted at its upper bound (marked as an estimate), so the hold for
+        // it isn't released when the rest of the batch settles.
+        if (err.charged === 'maybe') {
+          const bound = boundImage(
+            req.model,
+            { ...req.options, count: 1 },
+            Buffer.byteLength(req.prompt, 'utf8'),
+            req.inputs.map(() => ({}))
+          )
+          for (const l of bound ?? []) lines.push({ ...l, estimated: true })
+        }
+        notices.push(`${count - i} of ${count} images weren’t made: ${err.info.message}`)
         break
       }
       throw err

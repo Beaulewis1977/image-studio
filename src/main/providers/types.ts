@@ -116,6 +116,12 @@ export interface ChatState {
   count: number
   at: number
   data: Record<string, unknown>
+  /**
+   * The note still applies after a turn in which the app's own tools ran
+   * (it's keyed by the app's own items: Gemini's stateless steps). Absent:
+   * such a turn starts fresh next time (OpenAI's response chain).
+   */
+  keepAfterTools?: boolean
 }
 
 export interface ChatRequest {
@@ -265,6 +271,13 @@ export interface ProviderInfo {
   linkHosts?: string[]
   /** A fake provider (tests, `--fixtures --fake-providers`); never in the packaged app. */
   testOnly?: boolean
+  /**
+   * false: closing a streamed reply isn't known to stop what it's charged
+   * (the provider can't be asked to cancel it or what it used), so a Stop
+   * keeps its whole hold. Absent: a closed stream stops it, and the hold is
+   * cut down to what it could have made by then.
+   */
+  stopEndsCharges?: boolean
 }
 
 /** What a provider estimates before a request (the app prices it with the provider's table). */
