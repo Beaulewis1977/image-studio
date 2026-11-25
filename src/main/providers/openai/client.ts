@@ -119,8 +119,8 @@ export class OpenAIClient {
         title: kind === 'admin' ? 'No Admin key' : 'No API key',
         message:
           kind === 'admin'
-            ? 'Add an Admin key in Settings → OpenAI account.'
-            : 'Add your OpenAI API key in Settings → OpenAI account.',
+            ? 'Add an Admin key in Settings → Providers & accounts.'
+            : 'Add your OpenAI API key in Settings → Providers & accounts.',
         retryable: false
       })
     const headers: Record<string, string> = {

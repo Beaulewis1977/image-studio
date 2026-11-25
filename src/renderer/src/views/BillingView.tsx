@@ -351,7 +351,7 @@ export function BillingView() {
                 <p className="mt-3 text-2xs text-muted-foreground" data-credit-source>
                   {openai.state.source === 'outside'
                     ? `Spend from OpenAI’s Costs API (all apps and keys in your organization)${costs?.org ? `, read ${formatRelative(costs.org.fetchedAt)}` : ''}, plus what Image Studio spent since. OpenAI’s numbers can lag by hours.`
-                    : 'Spend from Image Studio’s own record: other apps using your organization’s credit aren’t counted. Add an Admin key (Settings → OpenAI account) for OpenAI’s own numbers, or use Match my balance now and then.'}
+                    : 'Spend from Image Studio’s own record: other apps using your organization’s credit aren’t counted. Add an Admin key (Settings → Providers & accounts) for OpenAI’s own numbers, or use Match my balance now and then.'}
                   {openai.credit.paidFallback
                     ? ' Past the credit, requests are billed to your card (paid credits or auto-recharge).'
                     : ' When the credit is used up, OpenAI refuses requests until it renews.'}

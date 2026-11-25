@@ -1228,7 +1228,8 @@ export function SettingsView() {
 function SeeAlsoFooter() {
   return (
     <div className="mt-10 border-t border-border pt-4 text-xs text-muted-foreground">
-      Looking for your key? <SeeAlso to="account.api-key">OpenAI account › API key</SeeAlso>
+      Looking for your key?{' '}
+      <SeeAlso to="account.api-key">Providers &amp; accounts › API keys</SeeAlso>
     </div>
   )
 }

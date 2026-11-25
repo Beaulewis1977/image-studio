@@ -6,7 +6,7 @@
 //   - the app remembers it for that model for a week, so the Chat picker
 //     doesn't offer it and uses the nearest allowed value instead;
 //   - after a week it's offered again (re-checked at most weekly).
-// Settings → OpenAI account shows what's remembered.
+// Settings → Providers & accounts shows what's remembered.
 
 import { familyOf } from '@shared/pricing'
 import { JsonStore } from '../../core/json-store'

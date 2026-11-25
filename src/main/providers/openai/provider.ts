@@ -286,7 +286,7 @@ export class OpenAIProvider implements Provider {
       endedChat(this.d.client(), handle, model)
   }
 
-  /** Reasoning efforts refused per model (Settings → OpenAI account). */
+  /** Reasoning efforts refused per model (Settings → Providers & accounts). */
   effortStatus() {
     return this.d.efforts.status()
   }
@@ -312,7 +312,7 @@ export class OpenAIProvider implements Provider {
             ? {
                 ...err.info,
                 title: 'GIF not available',
-                message: `OpenAI refused GIF output for ${name} (nothing was charged). Animated GIF is a preview your account may not have yet. The app won’t offer GIF for this model for a week (Settings → OpenAI account shows it). Pick another format to make a still image.`,
+                message: `OpenAI refused GIF output for ${name} (nothing was charged). Animated GIF is a preview your account may not have yet. The app won’t offer GIF for this model for a week (Settings → Providers & accounts shows it). Pick another format to make a still image.`,
                 retryable: false,
                 optionRefused: { model, option: 'gif', label: 'GIF output' }
               }
@@ -334,7 +334,7 @@ export class OpenAIProvider implements Provider {
           {
             ...err.info,
             title: 'Option not accepted',
-            message: `${info?.label ?? model} doesn’t accept ${label} (OpenAI refused the request; nothing was charged). The app won’t send it to this model for a week (Settings → OpenAI account shows it). Retry to make it without it.`,
+            message: `${info?.label ?? model} doesn’t accept ${label} (OpenAI refused the request; nothing was charged). The app won’t send it to this model for a week (Settings → Providers & accounts shows it). Retry to make it without it.`,
             retryable: false,
             optionRefused: { model, option, label }
           },
@@ -355,12 +355,12 @@ export class OpenAIProvider implements Provider {
     }
   }
 
-  /** Image options refused per model (Settings → OpenAI account). */
+  /** Image options refused per model (Settings → Providers & accounts). */
   optionStatus() {
     return this.d.options.status()
   }
 
-  /** What's remembered about 2.6 in the image tool (Settings → OpenAI account). */
+  /** What's remembered about 2.6 in the image tool (Settings → Providers & accounts). */
   toolStatus() {
     return this.d.fallback.status()
   }
