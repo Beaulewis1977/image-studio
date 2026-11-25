@@ -92,7 +92,7 @@ The key is encrypted with Windows (Electron `safeStorage`), shown masked and nev
 - Favorites, ratings, tags and collections; **Compare** 2–4 images side by side or with a swipe divider.
 - **Bulk:** select many to tag, add to a collection, export, compare or move to the Trash.
 - **Files:** images are saved to your library folder (default `Pictures\Image Studio`) with a name pattern (default `{project}/{date}_{title}_{n}`). Renaming in the app renames the file. A name clash gets a number, never an overwrite.
-- **Export** makes copies, with optional metadata (a sidecar JSON or PNG text) and location data removed by default. **Locate…** and import bring in image files from elsewhere (as copies).
+- **Export** makes copies, with optional metadata (a sidecar JSON or PNG text) and location data removed by default. **Locate…** finds an image whose file was moved (a file outside the library folder is copied in and the original left alone). **Import from library folder…** adds image files you put in the library folder yourself, where they are: nothing is copied, moved or changed.
 
 |                                          |                                                             |
 | ---------------------------------------- | ----------------------------------------------------------- |
@@ -109,7 +109,7 @@ The key is encrypted with Windows (Electron `safeStorage`), shown masked and nev
 
 ## Costs, credit, budgets and the price table
 
-- **Every request** shows an estimate before it's sent and its real cost after (from OpenAI's usage data), per image, message, chat, project, day and month. Chat tokens and images are counted separately.
+- **Every request** shows an estimate before it's sent and its cost after, per image, message, chat, project, day and month. Chat tokens and images are counted separately. The cost after is worked out from the usage OpenAI reports and the price table; when OpenAI leaves out an image's usage, the app estimates it and marks it **(estimate)**, and a price it doesn't know shows as **unknown**. These are the app's own sums, not OpenAI's bill: for the actual spend, use the Costs API (with the Admin key) or **Match my balance** below.
 - **Monthly API credit:** enter your balance and renewal day in **Settings → Billing & budget**. The Billing page shows what's left, spend this period, burn rate and whether it lasts until renewal. With the optional Admin key it reads OpenAI's Costs API; **Match my balance** corrects it to what OpenAI's billing page says.
 - **Budgets:** monthly, per provider and overall, with warnings at 75% and 90% and an optional hard stop (pass it with "Send anyway" on the PC only). A per-request threshold asks before anything expensive, and a **daily cap** can't be passed at all.
 - **Price table** (Settings → Billing & budget): the bundled prices with their check date and sources. You can set your own price per row, but only a higher one counts, so estimates and limits never count less than the bundled price.
@@ -206,15 +206,16 @@ npm run dev                 # the app, with your real data (%APPDATA%\ImageStudi
 npm run dev -- --fixtures   # sample data and a fake OpenAI server: nothing real, nothing charged
 ```
 
-| Command                | What it does                                                                                                   |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `npm run check`        | typecheck, lint, formatting, all tests, build                                                                  |
-| `npm run check:fast`   | typecheck, lint and unit tests (no browser tests): a quick check while working                                 |
-| `npm test`             | unit tests (Vitest) and browser tests (Playwright + Chromium)                                                  |
-| `npm run screenshots`  | builds, then captures `docs/screenshots/` in fixtures mode (fails if a real user name, path or key would show) |
-| `npm run dist`         | NSIS installer and portable exe in `release/<version>/`                                                        |
-| `npm run perf:gallery` | builds, then measures the gallery on 5,000 fake images in a temp folder (`-- 20000` for more)                  |
-| `npm run perf:chat`    | builds, then measures a long fake chat in a temp folder (`-- 10000` for more)                                  |
+| Command                | What it does                                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run check`        | typecheck, lint, formatting, all tests, build                                                                                                                                                                                                                                                                                   |
+| `npm run check:fast`   | typecheck, lint and unit tests (no browser tests): a quick check while working                                                                                                                                                                                                                                                  |
+| `npm test`             | unit tests (Vitest) and browser tests (Playwright + Chromium)                                                                                                                                                                                                                                                                   |
+| `npm run screenshots`  | builds, then captures `docs/screenshots/` in fixtures mode. Before each shot it searches the page's text (its HTML and typed field values) for this PC's user name, home and checkout paths and real-looking API keys, and stops if it finds one. It doesn't check pixels (canvas or image content), so look over the shots too |
+| `npm run notices`      | builds, then writes every bundled package's license into `THIRD_PARTY_NOTICES` (run it after adding or updating a dependency: the build fails while one is missing)                                                                                                                                                             |
+| `npm run dist`         | NSIS installer and portable exe in `release/<version>/`                                                                                                                                                                                                                                                                         |
+| `npm run perf:gallery` | builds, then measures the gallery on 5,000 fake images in a temp folder (`-- 20000` for more)                                                                                                                                                                                                                                   |
+| `npm run perf:chat`    | builds, then measures a long fake chat in a temp folder (`-- 10000` for more)                                                                                                                                                                                                                                                   |
 
 Stack: Electron, TypeScript, electron-vite, React, Tailwind CSS with shadcn/ui (Radix), Vitest and Playwright, electron-builder. [CLAUDE.md](CLAUDE.md) is the build spec and its hard rules; [AGENTS.md](AGENTS.md) has the PR and CI workflow.
 
@@ -224,4 +225,4 @@ Pull requests into `main` that are ready for review run the same checks on GitHu
 
 Copyright © 2026 Beau Lewis. No open-source license has been chosen yet, so this repository has no `LICENSE` file.
 
-Parts are adapted from the author's [Claude Session Dashboard](https://github.com/Beaulewis1977/claude-session-dashboard) (MIT). Those parts and other third-party material are listed with their licenses in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). ffmpeg isn't bundled: it's downloaded only if you agree (LGPL v3 build, with its own license files) or you use your own.
+Parts are adapted from the author's [Claude Session Dashboard](https://github.com/Beaulewis1977/claude-session-dashboard) (MIT). Those parts, Electron and every open-source package bundled into the app (its code, styles and the Inter and JetBrains Mono fonts) are listed with their licenses in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES), which is installed with the app as `THIRD_PARTY_NOTICES.txt`. Electron's and Chromium's own license files (`LICENSE.electron.txt`, `LICENSES.chromium.html`) are installed next to it. ffmpeg isn't bundled: it's downloaded only if you agree (LGPL v3 build, with its own license files) or you use your own.

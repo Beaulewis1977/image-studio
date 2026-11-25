@@ -83,7 +83,13 @@ easier to use, with a new README.
   about half as long, with every test still on Windows. Drafts run nothing.
 - `npm run check:fast` for quick checks while working.
 - A new README with a table of contents and fresh screenshots (fixtures
-  only).
+  only). `npm run screenshots` now fails if the Compare shot can't be taken,
+  and also checks what's typed into fields for real names, paths and keys.
+- **Complete third-party notices:** `THIRD_PARTY_NOTICES.txt`, installed with
+  the app, now has the license of every open-source package bundled into it
+  (its code, styles and the Inter and JetBrains Mono fonts), and points to
+  Electron's and Chromium's license files next to it. `npm run notices`
+  writes them, and the build fails if a bundled package has no notice.
 
 ### Known limits
 

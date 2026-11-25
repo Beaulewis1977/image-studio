@@ -26,7 +26,8 @@
     "perf:chat": "npm run build && node scripts/perf-chat.mjs",
     "icon": "node scripts/make-icon.mjs",
     "dist": "npm run build && electron-builder --win nsis portable",
-    "dist:dir": "npm run build && electron-builder --dir"
+    "dist:dir": "npm run build && electron-builder --dir",
+    "notices": "node scripts/notices.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

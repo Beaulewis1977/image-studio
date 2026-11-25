@@ -375,7 +375,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
-**Done:** Phases 1–8 (release 1.0.0). Next: Phase 9.
+**Done:** Phases 1–7. **Phase 8 is still open:** its polish is merged, and the release PR (#25: README, notices, version 1.0.0) is in review; `npm run dist`, installing it and the GitHub Release v1.0.0 come after it merges. Mark Phase 8 done only once the release is published. Then Phase 9.
 
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 
@@ -404,7 +404,7 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
 7. ✅ **Animated images** (two PRs):
    - **7a (0.7.0):** GIF output from GPT-Image 2.6; animations play with Pause and respect reduce motion; the Animated filter; the SVG safety check and `svg.model`; the one-time ffmpeg download (or my own); conversions to GIF / animated WebP / MP4 / WebM from an animation or stills.
    - **7b (0.7.1):** the ffmpeg toolkit (see Animated images & video).
-8. ✅ **Polish & release 1.0:**
+8. **Polish & release 1.0** (in progress: the release steps remain):
    - README with a table of contents and every feature (screenshots from fixtures);
    - performance pass (measure on a large library);
    - cleanup;

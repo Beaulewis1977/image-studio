@@ -5,10 +5,12 @@
 //
 // Usage: npm run screenshots   (builds first; writes docs/screenshots/*.png)
 //
-// The "no real data" check: before every capture, the page's whole HTML is
-// searched for this PC's user name, home folder and checkout path (in any
-// slash form) and for anything that looks like a real OpenAI key. If any is
-// found, the script stops and nothing more is saved.
+// The "no real data" check: before every capture, the page's whole HTML and
+// the values typed into its fields are searched for this PC's user name, home
+// folder and checkout path (in any slash form) and for anything that looks
+// like a real OpenAI key. If any is found, the script stops and nothing more
+// is saved. It reads text, not pixels: what's drawn on a canvas or shown in an
+// image isn't checked, so look over the new shots before committing them.
 //
 // Each run uses its own temp fixtures folder (STUDIO_FIXTURES_DIR), removed
 // at the end, so it never touches .fixtures-data or the real app data.
@@ -32,7 +34,15 @@ const forbidden = [...forms(homedir()), ...forms(root), ...(user.length >= 3 ? [
 const realKey = /\bsk-(?!fake-)[A-Za-z0-9_-]{12,}/
 
 async function assertNoRealData(win, name) {
-  const html = (await win.evaluate(() => document.documentElement.outerHTML)).toLowerCase()
+  // A field's typed value isn't in the HTML (only its starting value is).
+  const html = (
+    await win.evaluate(() =>
+      [
+        document.documentElement.outerHTML,
+        ...[...document.querySelectorAll('input, textarea')].map((field) => field.value)
+      ].join('\n')
+    )
+  ).toLowerCase()
   const hit = forbidden.find((f) => html.includes(f))
   if (hit)
     throw new Error(
@@ -209,13 +219,19 @@ const failures = []
     await win.locator('[data-viewer-stage]').waitFor()
     await win.waitForTimeout(900)
     await shot(win, 'viewer')
-    if (await win.locator('[data-viewer-compare]:not([disabled])').count()) {
-      await win.locator('[data-viewer-compare]').click()
-      await win.locator('[data-compare-side] img').first().waitFor()
-      await win.waitForTimeout(900)
-      await shot(win, 'compare')
-      await win.keyboard.press('Escape')
+    // compare.png is in the README: if Compare can't be opened, the run fails
+    // rather than leave an old shot there.
+    const compare = win.locator('[data-viewer-compare]:not([disabled])')
+    try {
+      await compare.waitFor({ timeout: 10_000 })
+    } catch {
+      throw new Error('Compare is missing or turned off in the viewer: no compare.png.')
     }
+    await compare.click()
+    await win.locator('[data-compare-side] img').first().waitFor()
+    await win.waitForTimeout(900)
+    await shot(win, 'compare')
+    await win.keyboard.press('Escape')
     await win.keyboard.press('Escape')
     await win.waitForTimeout(300)
     await card.getByRole('button', { name: 'More actions' }).click()
