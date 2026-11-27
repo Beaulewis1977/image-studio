@@ -25,7 +25,7 @@ Google's docs on 2026-11-24.
 - **Nano Banana image models** (2.1, 2 Lite, 2, Pro, and the original 2.5,
   which Google shuts down on March 15, 2027) for new images, edits,
   references and variations, with each model's aspect ratios, resolution
-  (512 px to 4K) and thinking. Each image is its own request (up to 4).
+  (512 px to 4K) and thinking. One image per send (variations too).
   Google's image models take no painted mask and make no transparent
   backgrounds, so those aren't offered with them.
 - **Mix and match:** a Gemini chat makes images with GPT-Image (or Nano
@@ -57,6 +57,8 @@ Google's docs on 2026-11-24.
 - The daily cap's bound for a Nano Banana image counts the model's whole
   output limit as thinking (about $0.25 for Nano Banana 2.1), because Google
   doesn't document a way to cap thinking for image models.
+- If you go back to 1.0, don't edit keys there; changes made in 1.0 may not
+  carry over to 1.1.
 
 ### Behind the scenes
 

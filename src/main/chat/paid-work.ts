@@ -9,7 +9,7 @@
 //   - locked: one settlement of a request at a time.
 
 import type { Session } from '@shared/entities'
-import { gate, gateAll } from '@shared/gate'
+import { gate } from '@shared/gate'
 import { addCosts, byProvider, shareByProvider } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
@@ -141,67 +141,6 @@ export class PaidWork {
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
     const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost) })
     return n?.blocked ? n : null
-  }
-
-  /**
-   * A batch under way (a provider that makes each image with its own
-   * request): a check for before each next image, against the limits as
-   * they were when the batch started (call it once its hold is reserved).
-   * The batch stops when something changed that its one confirmation didn't
-   * cover: the daily cap was turned on or changed (its hold was worked out
-   * for the old setting), or a reason to stop or ask appears that wasn't
-   * there at the start (the cap now reached, a budget's hard stop now
-   * reached, spend now billed to your card). A reason already there at the
-   * start was shown and confirmed with the batch (Send anyway), so it doesn't
-   * stop it. Returns why it stops (null: the next one may go).
-   */
-  batchCheck(provider: string): () => string | null {
-    const stamp = this.capStamp()
-    // The billing settings it was confirmed under: any change (a credit turned
-    // off, a budget lowered…) stops it, whatever the reasons below say (the
-    // batch's own hold can already show as a reason at the start).
-    const billing = (): string => {
-      const s = this.d.settings().spending
-      return JSON.stringify([s.dailyCap, s.overall, s.providers[provider] ?? null])
-    }
-    const settingsAtStart = billing()
-    const reasons = (): Map<string, string> => {
-      const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
-      const out = new Map<string, string>()
-      if (spending.dailyCap.enabled && this.d.spend.unreadable)
-        out.set('unreadable', 'today’s spend can’t be read, so the daily cap can’t be checked')
-      // A tiny probe for this provider: its budget, the overall one and its credit are checked.
-      const probe: Cost = {
-        lines: [
-          {
-            category: 'image',
-            model: { provider, model: '' },
-            unit: 'image',
-            quantity: 1,
-            usd: 1e-9
-          }
-        ],
-        usd: 1e-9,
-        unknown: false
-      }
-      for (const n of gateAll({ estimate: probe, spending, ...this.d.spend.snapshot(probe) })) {
-        const key = `${n.reason}:${n.item ?? ''}`
-        if (n.reason === 'daily-cap') out.set(key, 'your daily cap is reached')
-        else if (n.reason === 'budget') out.set(key, 'a budget with a hard stop is now reached')
-        else if (String(n.item ?? '').startsWith('billed-to-card'))
-          out.set(key, 'it would now be billed to your card, which this batch wasn’t confirmed for')
-      }
-      return out
-    }
-    const before = reasons()
-    return () => {
-      if (this.capStamp() !== stamp && this.d.settings().spending.dailyCap.enabled)
-        return 'your daily cap was changed while it ran'
-      if (billing() !== settingsAtStart)
-        return 'your billing settings (credit or budgets) were changed while it ran'
-      for (const [key, why] of reasons()) if (!before.has(key)) return why
-      return null
-    }
   }
 
   /** Serialized by key: one settlement of a request at a time (two Retries can't count it twice). */

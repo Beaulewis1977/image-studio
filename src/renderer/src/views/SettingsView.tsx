@@ -560,7 +560,9 @@ export function SettingsView() {
                   hint={
                     imageCaps.singleImageFormats?.includes(gen.format)
                       ? `${optionLabel(gen.format)} output is one image per request.`
-                      : `Each image is billed separately (up to ${imageCaps.maxCount}).`
+                      : imageCaps.maxCount === 1
+                        ? 'This model makes one image per message.'
+                        : `Each image is billed separately (up to ${imageCaps.maxCount}).`
                   }
                 >
                   <CountControl

@@ -290,7 +290,7 @@ describe('against the fake server', () => {
       mask: false,
       maxInputImages: 1,
       backgrounds: ['auto'],
-      maxCount: 4
+      maxCount: 1
     })
   })
 
@@ -354,7 +354,7 @@ describe('against the fake server', () => {
     expect(h.db.assets.get(im.assetId!)?.imageRef).toEqual(GEMINI_IMAGE)
   })
 
-  it('Direct mode with Nano Banana 2.1: one request per image (count 3), each priced', async () => {
+  it('Direct mode with Nano Banana 2.1: one image per send (count 3 asked, 1 made), one request', async () => {
     h = await chatHarness('gemini-direct')
     const s = h.chat.createSession()
     await h.chat.send(
@@ -374,19 +374,19 @@ describe('against the fake server', () => {
       })
     )
     const a = reply(await h.idle(s.id))
-    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(3)
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
     const sent = h.gemini.bodies.filter((b) => b.response_format)
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(1)
     expect(sent[0].response_format).toEqual({
       type: 'image',
       aspect_ratio: '1:1',
       image_size: '2K'
     })
-    // One cost line per request: 3 × 1,680 image tokens (2K) in all.
+    // Priced as one image: 1,680 image tokens (2K).
     const imageTokens = (a.cost?.lines ?? [])
       .filter((l) => l.unit === 'image_output_token')
       .reduce((s, l) => s + l.quantity, 0)
-    expect(imageTokens).toBe(3 * 1680)
+    expect(imageTokens).toBe(1680)
   })
 
   it('switching from OpenAI to Gemini mid-chat works from the app’s copy alone', async () => {
@@ -479,30 +479,13 @@ describe('review fixes (PR #27)', () => {
     inputs: []
   })
 
-  it('a batch whose second request may have been charged counts it at its bound (as an estimate)', async () => {
-    const server = await startFakeGemini({ scenario: 'dropsecond' })
-    try {
-      const out = await runImages(clientOn(server.base), imageReq(3), ctxOf())
-      expect(out.results).toHaveLength(1)
-      const estimated = out.usage.filter((l) => l.estimated)
-      // Image tokens and the whole output limit as thinking, for the one that dropped.
-      expect(estimated.find((l) => l.unit === 'image_output_token')?.quantity).toBe(1120)
-      expect(estimated.find((l) => l.unit === 'output_token')?.quantity).toBe(32_768)
-      expect(out.notices?.join(' ')).toMatch(/Made 1 of 3 images/)
-      // The third was never sent.
-      expect(server.bodies.filter((b) => b.response_format)).toHaveLength(2)
-    } finally {
-      await server.close()
-    }
-  })
-
-  it('a stopped batch sends nothing more', async () => {
+  it('stopped before it’s sent: nothing goes to Google, nothing is charged', async () => {
     const server = await startFakeGemini()
     try {
       const stop = new AbortController()
       stop.abort()
       await expect(
-        runImages(clientOn(server.base), imageReq(2), ctxOf(stop.signal))
+        runImages(clientOn(server.base), imageReq(1), ctxOf(stop.signal))
       ).rejects.toMatchObject({
         info: { kind: 'cancelled' },
         charged: 'no'
@@ -601,81 +584,55 @@ describe('review fixes (PR #27)', () => {
   })
 })
 
-describe('review round 3: a batch stops when what its one confirmation covered changes', () => {
-  const firstImageSent = (x: ChatHarness) =>
-    x.gemini.calls.filter((c) => c.path === '/v1beta/interactions').length >= 1
+describe('one image per send (Gemini’s count is 1)', () => {
+  it('every Gemini image model offers a count of 1', async () => {
+    const { mappedIds, modelInfo } = await import('../src/main/providers/gemini/capabilities')
+    const caps = mappedIds()
+      .map((id) => modelInfo(id, () => undefined)?.image)
+      .filter((c) => !!c)
+    expect(caps.length).toBeGreaterThan(0)
+    for (const c of caps) expect(c.maxCount).toBe(1)
+  })
 
-  it('Direct mode: the daily cap turned on while image 1 runs stops image 2 (and says so)', async () => {
-    h = await chatHarness('gemini-batch-cap')
-    h.gemini.hold()
+  it('Direct mode through the gate: one confirmation, then one request and one image', async () => {
+    h = await chatHarness('gemini-gate', {
+      spending: { askAboveUsd: 0, dailyCap: { enabled: false, usd: 5 } }
+    })
     const s = h.chat.createSession()
-    await h.chat.send(
+    const m = await h.chat.send(
       s.id,
       h.draft('a red kite', {
         mode: 'direct',
         imageModel: GEMINI_IMAGE,
-        image: {
-          size: '1:1',
-          quality: '',
-          background: 'auto',
-          count: 3,
-          format: 'png',
-          partialImages: 0,
-          extras: {}
-        }
+        image: { ...h.draft('').image, size: '1:1', quality: '', format: 'png', count: 2 }
       })
     )
-    await vi.waitFor(() => expect(firstImageSent(h!)).toBe(true), { timeout: 10_000 })
-    h.settings.spending = { ...h.settings.spending, dailyCap: { enabled: true, usd: 100 } }
-    h.gemini.release()
+    await vi.waitFor(async () => {
+      const v = await h!.chat.view(s.id)
+      if (v.messages.find((x) => x.id === m.id)?.status !== 'waiting') throw new Error('not yet')
+    })
+    const v = await h.chat.view(s.id)
+    expect(v.messages.find((x) => x.id === m.id)?.confirm).toMatchObject({ reason: 'over-limit' })
+    expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(0)
+    await h.chat.confirm(s.id, m.id, null, true)
     const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
     expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
     expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(1)
-    expect(JSON.stringify(a)).toMatch(
-      /Made 1 of 3 images: stopped because your daily cap was changed/
-    )
     // Only what ran is charged; nothing is left held.
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 
-  it('Chat mode: the Google credit turned off mid-batch stops it; the card and the model are told why', async () => {
-    h = await chatHarness('gemini-batch-card')
-    h.gemini.hold()
+  it('Variations with a Gemini model make 1 image, whatever count is asked', async () => {
+    h = await chatHarness('gemini-variation')
     const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      h.draft('Create an image of a sailboat', {
-        chatModel: OPENAI_CHAT,
-        imageModel: GEMINI_IMAGE,
-        image: {
-          size: '1:1',
-          quality: '',
-          background: 'auto',
-          count: 2,
-          format: 'png',
-          partialImages: 0,
-          extras: {}
-        }
-      })
-    )
-    await vi.waitFor(() => expect(firstImageSent(h!)).toBe(true), { timeout: 10_000 })
-    const google = h.settings.spending.providers.google!
-    h.settings.spending = {
-      ...h.settings.spending,
-      providers: {
-        ...h.settings.spending.providers,
-        google: { ...google, credit: { ...google.credit, enabled: false } }
-      }
-    }
-    h.gemini.release()
+    const direct = { mode: 'direct' as const, imageModel: GEMINI_IMAGE }
+    await h.chat.send(s.id, h.draft('a red fox', direct))
+    const id = images(reply(await h.idle(s.id)))[0].assetId!
+    const base = { ...(await h.chat.defaults(s.id)), imageModel: GEMINI_IMAGE }
+    await h.chat.runAction(s.id, base, { kind: 'variation', sourceId: id }, { count: 3 })
     const a = reply(await h.idle(s.id))
-    const [t] = tools(a)
-    expect(t.status).toBe('done')
-    expect(t.note).toMatch(
-      /Made 1 of 2 images: stopped because your billing settings \(credit or budgets\) were changed/
-    )
-    expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(1)
-    // The chat model hears it too (in the tool result it got back).
-    expect(JSON.stringify(h.fake.responses.bodies.at(-1)?.body)).toMatch(/Made 1 of 2 images/)
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(2)
   })
 })

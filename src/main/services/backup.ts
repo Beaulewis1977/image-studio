@@ -56,8 +56,6 @@ const SKIP_INSIDE = new Set(['db/costs-cache.json'])
 /** Known names that are never backed up (kept for a test that every name is classified). */
 export const NEVER_BACKED_UP = [
   'secrets.json',
-  // Phase 9a: every provider's keys.
-  'secrets-providers.json',
   'phone.json',
   'chromium',
   'logs',

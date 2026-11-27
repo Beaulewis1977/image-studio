@@ -279,9 +279,9 @@ function imageCaps(r: ImageRow): ImageCaps {
     formats: ['png', 'jpeg'],
     // "The model does not support generating a transparent background."
     backgrounds: ['auto'],
-    // Each image is its own request ("the model won't always follow the exact
-    // number of image outputs"), so up to 4.
-    maxCount: 4,
+    // One image per send ("the model won't always follow the exact number of
+    // image outputs"): one request, so the gate's one confirmation is exact.
+    maxCount: 1,
     extras,
     unconfirmed: [
       'Without JPEG, the docs don’t say which file type comes back; the file keeps the type Google returns.',

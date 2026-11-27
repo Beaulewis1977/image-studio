@@ -70,19 +70,6 @@ function partOf(b: BudgetLine, estimate: Cost): number {
  * only those: one that shows up later (another chat filled the budget while
  * this one waited) asks again.
  */
-/**
- * A confirmation for several images says how many and the total, so one OK
- * is clearly for all of them (Phase 9a: Gemini makes each with its own
- * request; the batch stops early if the limits change, and says so).
- */
-export function forImages(need: ConfirmNeed | null, count: number): ConfirmNeed | null {
-  if (!need || !(count > 1)) return need
-  return {
-    ...need,
-    message: `${need.message} This is for ${count} images: about ${usd(need.estimateUsd)} in all.`
-  }
-}
-
 export function gateAll(i: GateInput): ConfirmNeed[] {
   const est = i.estimate.usd
   const cap = i.spending.dailyCap

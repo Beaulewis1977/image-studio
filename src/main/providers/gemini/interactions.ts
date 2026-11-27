@@ -32,7 +32,6 @@ import {
   type ContextImage,
   type ContextItem,
   type ImageContext,
-  type ImageDims,
   type ImageOutcome,
   type ImageRequest,
   type ResultRef,
@@ -48,8 +47,6 @@ import {
 } from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
-import { boundImage } from './prices'
-import { imageSize } from '../../chat/image-store'
 
 type Json = Record<string, unknown>
 
@@ -698,85 +695,32 @@ export async function runImages(
   req: ImageRequest,
   ctx: ImageContext
 ): Promise<ImageOutcome> {
-  // The input images, inline; the whole request (prompt, images, options)
+  // One image per send (the capability map's maxCount is 1): one request.
+  // The input images go inline; the whole request (prompt, images, options)
   // must fit in Google's 20 MB, measured before anything is sent.
   const inputs: Json[] = []
-  // Their sizes too, so a request that may have been charged is bounded as the app bounded it.
-  const dims: ImageDims[] = []
-  for (const img of req.inputs) {
-    const bytes = await img.load()
-    dims.push(imageSize(bytes) ?? {})
-    inputs.push(imagePart(img.mime, b64(bytes)))
-  }
+  for (const img of req.inputs) inputs.push(imagePart(img.mime, b64(await img.load())))
   if (bodyBytes({ prompt: req.prompt, inputs }) + 4 * 1024 > REQUEST_LIMIT_BYTES) throw tooBig()
-  const results: ResultRef[] = []
-  const lines: UsageLine[] = []
-  const notices: string[] = []
-  const missing: string[] = []
-  const count = Math.max(1, Math.min(4, req.options.count))
-  for (let i = 0; i < count; i++) {
-    // The limits as they are now (a cap lowered while the last one ran): the rest isn't sent.
-    const why = i > 0 ? (ctx.beforeNext?.() ?? null) : null
-    if (why) {
-      notices.push(`Made ${results.length} of ${count} images: stopped because ${why}.`)
-      break
-    }
-    // Stopped: nothing more is sent (the next request would be a new charge).
-    if (ctx.signal.aborted) {
-      if (!lines.length)
-        throw new ProviderError(
-          { kind: 'cancelled', title: 'Stopped', message: 'The image was stopped.' },
-          'no'
-        )
-      notices.push(`Made ${results.length} of ${count} images: you stopped it.`)
-      break
-    }
-    let one: Awaited<ReturnType<typeof oneImage>>
-    try {
-      one = await oneImage(client, req, inputs, ctx)
-    } catch (err) {
-      // The pictures already made are kept (and paid for); the error says why the rest weren't.
-      if (lines.length && err instanceof ProviderError) {
-        // A request that may have reached Google may still be charged: it's
-        // counted at its upper bound (marked as an estimate), so the hold for
-        // it isn't released when the rest of the batch settles.
-        if (err.charged === 'maybe') {
-          const bound = boundImage(
-            req.model,
-            { ...req.options, count: 1 },
-            Buffer.byteLength(req.prompt, 'utf8'),
-            dims
-          )
-          for (const l of bound ?? []) lines.push({ ...l, estimated: true })
-        }
-        notices.push(`Made ${results.length} of ${count} images: ${err.info.message}`)
-        break
-      }
-      throw err
-    }
-    lines.push(...one.usage)
-    if (one.result) {
-      results.push(one.result)
-      if (one.text) notices.push(one.text.slice(0, 500))
-    } else
-      missing.push(
-        one.text
-          ? `Google’s model said: “${one.text.slice(0, 300)}”`
-          : 'Google returned no picture for it.'
-      )
-  }
-  // None at all: the hold stays (maybe charged), and the error says what Google said.
-  if (!results.length)
+  if (ctx.signal.aborted)
+    throw new ProviderError(
+      { kind: 'cancelled', title: 'Stopped', message: 'The image was stopped.' },
+      'no'
+    )
+  const one = await oneImage(client, req, inputs, ctx)
+  // No picture: the hold stays (maybe charged), and the error says what Google said.
+  if (!one.result)
     throw new ProviderError(
       {
         ...geminiError('no_image', undefined),
-        ...(missing.length ? { message: `No image came back. ${missing[missing.length - 1]}` } : {})
+        ...(one.text
+          ? { message: `No image came back. Google’s model said: “${one.text.slice(0, 300)}”` }
+          : {})
       },
       'maybe'
     )
-  if (missing.length)
-    notices.push(
-      `${missing.length} of ${count} images didn’t come back (${missing[missing.length - 1]})`
-    )
-  return { results, usage: lines, ...(notices.length ? { notices } : {}) }
+  return {
+    results: [one.result],
+    usage: one.usage,
+    ...(one.text ? { notices: [one.text.slice(0, 500)] } : {})
+  }
 }

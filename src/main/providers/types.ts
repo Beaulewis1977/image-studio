@@ -224,12 +224,6 @@ export interface ImageRequest {
 
 export interface ImageContext extends OpContext {
   onPartial?(index: number, image: ImageData): void
-  /**
-   * A provider that makes each image of a count with its own request asks
-   * before each next one: why it mustn't go (the daily cap or a budget now
-   * stops it), or null. Absent: nothing to check.
-   */
-  beforeNext?(): string | null
 }
 
 /** A result: the bytes, or a URL the provider returned for this job (downloaded without the key). */

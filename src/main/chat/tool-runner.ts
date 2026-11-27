@@ -29,7 +29,6 @@ import type {
 import { appError, toErrorInfo } from '@shared/errors'
 import {
   approvalCovers,
-  forImages,
   gate,
   needItems,
   uncovered,
@@ -182,18 +181,14 @@ export class ToolRunner {
     const priced = plugin.estimate(args, ctx)
     const estimate = priced.estimate
     tool.estimate = estimate
-    const images = (args as { opts?: { count?: number } } | null)?.opts?.count ?? 1
     const gateNow = (): ConfirmNeed | null =>
-      forImages(
-        gate({
-          estimate,
-          spending: h.settings().spending,
-          ...h.spend.snapshot(estimate),
-          video: priced.video,
-          ...h.from(ctx.user?.origin)
-        }),
-        priced.video ? 1 : images
-      )
+      gate({
+        estimate,
+        spending: h.settings().spending,
+        ...h.spend.snapshot(estimate),
+        video: priced.video,
+        ...h.from(ctx.user?.origin)
+      })
     let need = gateNow()
     if (need?.blocked) {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', confirm: need, note: need.message })
@@ -319,7 +314,6 @@ export class ToolRunner {
       const runCtx: RunCtx = {
         ...ctx,
         onJob: (handle: JobHandle) => h.jobs.attach(job.id, handle),
-        beforeNext: h.paid.batchCheck(job.provider),
         onProgress: (f) =>
           h.patchItem(
             sid,
