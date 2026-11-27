@@ -782,7 +782,10 @@ export class ChatService {
   ): Cost {
     const p = this.d.registry.get(ref.provider)
     const raw = p?.estimate.image?.(ref.model, options, promptChars, inputs)
-    const lines = raw && Array.isArray(inputs) ? this.learnedInputs(ref, raw, inputs) : raw
+    const lines =
+      raw && Array.isArray(inputs) && !p?.estimate.fixedInputImageTokens
+        ? this.learnedInputs(ref, raw, inputs)
+        : raw
     if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
   }

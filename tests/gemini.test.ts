@@ -7,7 +7,7 @@ import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { ProviderError, type ContextImage, type ContextItem } from '../src/main/providers/types'
 import { geminiError, classifyGeminiError } from '../src/main/providers/gemini/errors'
-import { geminiPrices, chatHint } from '../src/main/providers/gemini/prices'
+import { boundImage, geminiPrices, chatHint } from '../src/main/providers/gemini/prices'
 import {
   fillNulls,
   geminiSchema,
@@ -27,6 +27,7 @@ import {
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
+import { photo } from './edit-fixtures'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -106,6 +107,20 @@ describe('errors', () => {
     expect(classifyGeminiError(429, {}).kind).toBe('rate_limit')
     expect(geminiError('image_safety', 'x')).toMatchObject({ kind: 'moderation', retryable: false })
     expect(classifyGeminiError(503, null).kind).toBe('overloaded')
+    // Google's answer for 2.5 Flash-Lite with a new key (real-data check, 2026-11-27): retired.
+    const gone =
+      'This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements.'
+    expect(classifyGeminiError(404, { error: { code: 'not_found', message: gone } })).toMatchObject(
+      { kind: 'model_retired', title: 'Model retired', retryable: false }
+    )
+    expect(classifyGeminiError(404, { error: { message: gone } }).kind).toBe('model_retired')
+    expect(classifyGeminiError(404, { error: { message: gone } }).message).toContain(
+      'gemini-3.5-flash-lite'
+    )
+    // Any other 404 stays "not found".
+    expect(classifyGeminiError(404, { error: { code: 'not_found', message: 'x' } }).kind).toBe(
+      'not_found'
+    )
     // Never a key in a message.
     expect(
       JSON.stringify(classifyGeminiError(401, { error: { code: 'authentication' } }))
@@ -282,13 +297,17 @@ describe('against the fake server', () => {
     expect(ids).not.toContain('gemini-3.8-flash-tts')
     // Mapped but not on this key's list: not offered.
     expect(ids).not.toContain('gemini-4-carbon')
+    // On Google's list but refused for new keys: not mapped, not offered.
+    expect(ids).not.toContain('gemini-2.5-flash-lite')
+    expect(ids).toContain('gemini-3.5-flash-lite')
     const lite = h.registry
       .get('google')!
       .models()
       .find((m) => m.ref.model === 'gemini-3.1-flash-lite-image')!
     expect(lite.image).toMatchObject({
       mask: false,
-      maxInputImages: 1,
+      // 3 references: checked in the real-data check (2026-11-27).
+      maxInputImages: 3,
       backgrounds: ['auto'],
       maxCount: 1
     })
@@ -634,5 +653,44 @@ describe('one image per send (Gemini’s count is 1)', () => {
     const a = reply(await h.idle(s.id))
     expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
     expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(2)
+  })
+})
+
+describe('input images are counted as Google bills them (1,120 tokens each)', () => {
+  it('the estimate never scales them down by pixels, and the bound stays above it', async () => {
+    h = await chatHarness('gemini-input-tokens')
+    // An earlier edit taught the app a per-pixel rate (1,120 tokens for a
+    // 1408×768 image), as in the real-data check; small references must still
+    // count 1,120 each (Google billed 3,360 for three 512×512 ones).
+    h.inputMemory.record(
+      GEMINI_IMAGE,
+      [{ category: 'image', model: GEMINI_IMAGE, unit: 'image_input_token', quantity: 1120 }],
+      [{ width: 1408, height: 768 }]
+    )
+    expect(h.inputMemory.rate(GEMINI_IMAGE)).not.toBeNull()
+    const s = h.chat.createSession()
+    const refs = []
+    for (const seed of [1, 2, 3])
+      refs.push((await h.uploads.add(photo(512, 512, { seed }), `ref${seed}.png`)).asset)
+    const est = await h.chat.estimate(
+      s.id,
+      h.draft('the three shapes in a row', {
+        mode: 'direct',
+        imageModel: GEMINI_IMAGE,
+        attachments: refs.map((r) => ({ assetId: r.id, role: 'reference' as const }))
+      })
+    )
+    expect(est.inputProblem).toBeUndefined()
+    const line = est.cost.lines.find((l) => l.unit === 'image_input_token')
+    expect(line?.quantity).toBe(3 * 1120)
+    // The daily cap's bound counts each at its most (2,240): never below the estimate.
+    const bound = boundImage(
+      GEMINI_IMAGE.model,
+      { count: 1, partialImages: 0, extras: {} },
+      30,
+      refs.map(() => ({ width: 512, height: 512 }))
+    )
+    const boundIn = bound?.find((l) => l.unit === 'image_input_token')?.quantity ?? 0
+    expect(boundIn).toBeGreaterThanOrEqual(3 * 1120)
   })
 })

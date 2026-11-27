@@ -84,7 +84,11 @@ const CHAT_ROWS: ChatRow[] = [
   {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash-Lite',
-    blurb: 'Low cost, quick replies',
+    // The cheapest with no shutdown date (3.1 Flash-Lite costs a little less
+    // until it shuts down). 2.5 Flash-Lite isn't offered: Google's models list
+    // still has it, but Google refuses it for new keys ("no longer available
+    // to new users"; real-data check, 2026-11-27).
+    blurb: 'The cheapest Gemini chat model with no shutdown date',
     levels: ['minimal', 'low', 'medium', 'high'],
     level: 'minimal'
   },
@@ -95,14 +99,6 @@ const CHAT_ROWS: ChatRow[] = [
     levels: ['minimal', 'low', 'medium', 'high'],
     level: 'minimal',
     shutdown: '2027-05-07'
-  },
-  {
-    id: 'gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash-Lite',
-    blurb: 'The cheapest Gemini chat model',
-    // Thinking is off by default; the docs don't name an "off" value to send.
-    levels: ['low', 'medium', 'high'],
-    level: 'low'
   }
 ]
 
@@ -116,8 +112,6 @@ interface ImageRow {
   defaultSize: string
   ratios: string[]
   maxInputs: number
-  /** Reference images the docs don't give a number for (kept low until checked). */
-  inputsUnconfirmed?: boolean
   /** thinking_level values and the default; absent: no setting. */
   thinking?: { levels: string[]; level: string }
   /** The model's output token limit (thinking and text count against it). */
@@ -168,8 +162,9 @@ const IMAGE_ROWS: ImageRow[] = [
     // Its page lists these ten (it also says "14"; only the ten are named).
     ratios: RATIOS_10,
     // "Not optimized for multiple reference inputs"; no number is documented.
-    maxInputs: 1,
-    inputsUnconfirmed: true,
+    // 3 checked in the real-data check (2026-11-27): Google took 3 references
+    // (billed 1,120 input tokens each) and the result used all three.
+    maxInputs: 3,
     thinking: { levels: ['minimal', 'high'], level: 'minimal' },
     maxOutput: 4_096
   },
@@ -284,10 +279,7 @@ function imageCaps(r: ImageRow): ImageCaps {
     maxCount: 1,
     extras,
     unconfirmed: [
-      'Without JPEG, the docs don’t say which file type comes back; the file keeps the type Google returns.',
-      ...(r.inputsUnconfirmed
-        ? ['Google doesn’t give a number of reference images for this model: one for now.']
-        : [])
+      'Without JPEG, the docs don’t say which file type comes back; the file keeps the type Google returns.'
     ]
   }
 }

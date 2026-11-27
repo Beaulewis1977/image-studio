@@ -20,12 +20,17 @@ Google's docs on 2026-11-24.
   add, switch, rename, remove (it asks first). Your OpenAI key becomes
   "Key 1"; an older version still finds it.
 - **Gemini chat models** (Gemini 4 Carbon, Argon, Neon and Hydrogen; 3.8
-  and 3.6 Flash; 3.5, 3.1 and 2.5 Flash-Lite) in the Chat picker, with each
-  model's thinking levels. Only stable models are offered.
+  and 3.6 Flash; 3.5 and 3.1 Flash-Lite) in the Chat picker, with each
+  model's thinking levels. Only stable models are offered (not 2.5
+  Flash-Lite: Google refuses it for new keys). A model Google has retired
+  says so ("Model retired", with Google's suggested replacement).
 - **Nano Banana image models** (2.1, 2 Lite, 2, Pro, and the original 2.5,
   which Google shuts down on March 15, 2027) for new images, edits,
   references and variations, with each model's aspect ratios, resolution
-  (512 px to 4K) and thinking. One image per send (variations too).
+  (512 px to 4K) and thinking. One image per send (variations too). Nano
+  Banana 2 Lite takes up to 3 references (the others up to 14; the original
+  2.5 up to 3). An estimate counts each input image as Google bills it
+  (1,120 tokens), whatever its size.
   Google's image models take no painted mask and make no transparent
   backgrounds, so those aren't offered with them.
 - **Mix and match:** a Gemini chat makes images with GPT-Image (or Nano
@@ -42,6 +47,7 @@ Google's docs on 2026-11-24.
   and 3.6 Flash on January 1, 2027), used from the day before.
 - **Gallery:** a Provider filter once your library has images from more
   than one provider.
+- A cost under a tenth of a cent shows as "<$0.001" (it showed "$0.000").
 
 ### Known limits
 

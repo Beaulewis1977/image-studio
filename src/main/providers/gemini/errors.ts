@@ -45,6 +45,21 @@ export function geminiError(
 ): ErrorInfo {
   const msg = message ?? (status ? `Google answered ${status}.` : 'Google reported an error.')
   const base = { ...(status ? { status } : {}), ...(code ? { code } : {}) }
+  // A model Google has retired (for new keys or for everyone): a 404 such as
+  // "This model models/gemini-2.5-flash-lite is no longer available to new
+  // users. Please update your code to use models/…" (real-data check,
+  // 2026-11-27). Said as retired, with Google's own words and its suggestion.
+  if (
+    (status === 404 || code === 'not_found' || code === 'model_not_found') &&
+    /no longer available/i.test(msg)
+  )
+    return {
+      ...base,
+      kind: 'model_retired',
+      title: 'Model retired',
+      message: `${msg} Pick another model.`,
+      retryable: false
+    }
   if (code && BLOCKED[code])
     return {
       ...base,

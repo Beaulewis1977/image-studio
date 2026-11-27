@@ -96,7 +96,7 @@ export interface ChatHarness {
   close(): Promise<void>
 }
 
-export const GEMINI_CHAT = { provider: 'google', model: 'gemini-2.5-flash-lite' }
+export const GEMINI_CHAT = { provider: 'google', model: 'gemini-3.5-flash-lite' }
 export const GEMINI_IMAGE = { provider: 'google', model: 'gemini-3.1-flash-lite-image' }
 export const OPENAI_CHAT = { provider: 'openai', model: 'gpt-6.2-sol' }
 export const OPENAI_IMAGE = { provider: 'openai', model: 'gpt-image-2.6-sunburst' }

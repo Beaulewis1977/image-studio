@@ -319,6 +319,13 @@ export interface Estimator {
     inputs: number | ImageDims[]
   ): UsageLine[] | null
   video?(model: string, options: VideoOptions): UsageLine[] | null
+  /**
+   * Input images are billed by the provider's own per-image count (Gemini:
+   * 1,120 tokens each, whatever the size), so `image()`'s count is kept: the
+   * per-pixel rate learned from your earlier edits isn't applied (it would
+   * count small images low). Absent: input tokens grow with pixels (OpenAI).
+   */
+  fixedInputImageTokens?: boolean
 }
 
 export interface ChatOps {

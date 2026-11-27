@@ -6,6 +6,8 @@ import type { Cost } from '@shared/providers/types'
 
 export function usd(n: number): string {
   if (n === 0) return '$0.00'
+  // A real cost too small to show in tenths of a cent (never "$0.000").
+  if (n > 0 && n < 0.001) return '<$0.001'
   if (n < 0.01) return `$${n.toFixed(3)}`
   if (n < 100) return `$${n.toFixed(2)}`
   return `$${Math.round(n)}`
