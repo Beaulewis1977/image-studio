@@ -66,7 +66,9 @@ describe('Google video', () => {
       await side(page).getByText('Cozy reading nook').click()
       const card = page.locator('[data-tool-card="running"]')
       await card.waitFor()
-      await expect.poll(() => card.locator('[data-elapsed]').textContent()).toMatch(/^[1-9]\d*:\d\d$/)
+      await expect
+        .poll(() => card.locator('[data-elapsed]').textContent())
+        .toMatch(/^[1-9]\d*:\d\d$/)
       expect(await card.textContent()).toMatch(/Making the video/)
       await card.getByRole('button', { name: 'Stop waiting for this video' }).click()
       await expect

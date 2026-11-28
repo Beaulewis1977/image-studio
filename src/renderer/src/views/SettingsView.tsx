@@ -98,13 +98,7 @@ import {
   QualityControl,
   SizeControl
 } from '@/components/settings/GenerationControls'
-import {
-  Row,
-  SeeAlso,
-  SettingItem,
-  SettingsSection,
-  SettingsSub
-} from '@/components/settings/page'
+import { Row, SeeAlso, SettingItem, SettingsSection, SettingsSub } from '@/components/settings/page'
 import { SettingsSearchField } from '@/components/settings/SettingsMenu'
 
 // ─── Scrolling ───────────────────────────────────────────────────────────
