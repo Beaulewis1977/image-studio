@@ -181,7 +181,10 @@ export interface BillingSummary {
   month: Range
   totals: {
     month: number
+    /** Today against the daily cap (video left out: it has its own budget). */
     today: number
+    /** Today's video, its own line (Phase 9b): spent, and held by clips under way. */
+    todayVideo: { spent: number; reserved: number }
     byProvider: Record<string, number>
     /** `unsplit`: rows from before 0.5.0 (no split by kind). */
     byCategory: { chat: number; image: number; video: number; unsplit: number }

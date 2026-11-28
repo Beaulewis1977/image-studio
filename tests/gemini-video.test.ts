@@ -23,6 +23,11 @@ import {
 } from '../tools/fake-gemini/server'
 
 const OMNI = 'gemini-omni-1.2-flash'
+
+/** A call that was meant to fail didn't. */
+const shouldFail = (): ProviderError => {
+  throw new Error('It should have failed.')
+}
 const QUICK: VideoTiming = { pollMs: 5, deadlineMs: 5_000, idleMs: 5_000 }
 
 let server: FakeGemini | undefined
@@ -185,7 +190,7 @@ describe('making a clip', () => {
       request({ duration: 12, inputs: [img('a'), img('b')] }),
       ctx(),
       QUICK
-    ).catch((e: unknown) => e as ProviderError)
+    ).then(shouldFail, (e: unknown) => e as ProviderError)
     expect((err as ProviderError).info.title).toBe('Too long for two images')
     expect(server.bodies.length).toBe(0)
   })
@@ -207,13 +212,15 @@ describe('making a clip', () => {
 
   it('a blocked prompt isn’t charged; a failed clip may have been', async () => {
     server = await startFakeGemini({ scenario: 'blocked' })
-    const blocked = await runVideo(client(server.base), request(), ctx(), QUICK).catch(
+    const blocked = await runVideo(client(server.base), request(), ctx(), QUICK).then(
+      shouldFail,
       (e: unknown) => e as ProviderError
     )
     expect(blocked.info.kind).toBe('moderation')
     expect(blocked.charged).toBe('no')
     server.setScenario('videofail')
-    const failed = await runVideo(client(server.base), request(), ctx(), QUICK).catch(
+    const failed = await runVideo(client(server.base), request(), ctx(), QUICK).then(
+      shouldFail,
       (e: unknown) => e as ProviderError
     )
     expect(failed.charged).toBe('maybe')
@@ -222,7 +229,8 @@ describe('making a clip', () => {
 
   it('a clip sent only as a link isn’t downloaded (no other host is used)', async () => {
     server = await startFakeGemini({ scenario: 'uri' })
-    const err = await runVideo(client(server.base), request(), ctx(), QUICK).catch(
+    const err = await runVideo(client(server.base), request(), ctx(), QUICK).then(
+      shouldFail,
       (e: unknown) => e as ProviderError
     )
     expect(err.info.title).toBe('The video came back as a link')
@@ -288,7 +296,8 @@ describe('after a restart, and deleting at Google', () => {
 
   it('a clip Google no longer has is over (terminal, maybe charged)', async () => {
     server = await startFakeGemini({ scenario: 'gone' })
-    const err = await runVideo(client(server.base), request(), ctx(), QUICK).catch(
+    const err = await runVideo(client(server.base), request(), ctx(), QUICK).then(
+      shouldFail,
       (e: unknown) => e as ProviderError
     )
     expect(err.info.terminal).toBe(true)

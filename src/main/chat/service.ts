@@ -3082,11 +3082,17 @@ export class ChatService {
   holdOpen(): void {
     for (const j of this.d.jobs.open()) {
       // May still be running: what was held for it is held again.
-      if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold })
+      if (j.hold && !j.settle)
+        this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold }, j.op === 'video')
       // Completed but not counted yet: its cost is held until it is (the hold
       // goes when the job closes).
       else if (j.settle && !this.d.spend.hasCounted(j.id))
-        this.d.spend.reserve(holdKey(j.id), j.settle.cost.usd, costByProvider(j.settle.cost))
+        this.d.spend.reserve(
+          holdKey(j.id),
+          j.settle.cost.usd,
+          costByProvider(j.settle.cost),
+          j.op === 'video'
+        )
     }
     // Paid work that may have been charged (it was under way when the app
     // closed, with no provider id to ask): what was held for it keeps counting

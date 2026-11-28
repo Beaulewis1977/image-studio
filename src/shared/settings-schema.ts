@@ -19,6 +19,15 @@ const word = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,30}$/, 'Not an option value
 
 const size = z.string().regex(/^(auto|\d{2,5}x\d{2,5})$/, 'Write the size as auto or WIDTHxHEIGHT')
 
+/** A video's options (Phase 9b): length in whole seconds, resolution, aspect ratio. */
+export const videoOptionsSchema = z
+  .object({
+    duration: z.number().int().min(1).max(60),
+    resolution: z.string().regex(/^\d{3,4}p$|^4k$/, 'Not a resolution'),
+    aspectRatio: z.string().regex(/^\d{1,2}:\d{1,2}$/, 'Not an aspect ratio')
+  })
+  .strict()
+
 export const generationSchema = z.object({
   imageModel: modelRef,
   videoModel: modelRef.nullable(),
@@ -31,7 +40,9 @@ export const generationSchema = z.object({
   mode: z.enum(['chat', 'direct']),
   stream: z.boolean(),
   partialImages: z.number().int().min(0).max(3),
-  extras
+  extras,
+  // Phase 9b: a settings file from before it has none (the defaults).
+  video: videoOptionsSchema.default({ ...DEFAULT_SETTINGS.generation.video })
 })
 
 export const chatSchema = z.object({
@@ -128,6 +139,8 @@ export const spendingSchema = z.object({
   timeZone: timeZoneName.nullable(),
   warnAt: z.array(z.number().int().min(1).max(100)).max(3),
   overall: budgetSchema,
+  // Phase 9b: a settings file from before it has none (on, $5, hard stop).
+  video: budgetSchema.default({ ...DEFAULT_SETTINGS.spending.video }),
   providers: z
     .record(providerId, providerSpendingSchema)
     .refine((r) => Object.keys(r).length <= 50, { message: 'Too many providers' })

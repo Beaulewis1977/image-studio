@@ -104,12 +104,17 @@ export class PaidWork {
    * cap's upper bound for it. The cap is a hard stop, and the charge isn't
    * known, so the bound stays until the day is over.
    */
-  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'provider'>): void {
+  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'provider' | 'op'>): void {
     const usd = job.hold ?? 0
     if (usd > 0)
-      this.d.spend.holdForDay(maybeKey(job.id), this.d.spend.dayOf(job.createdAt), usd, {
-        [job.provider]: usd
-      })
+      this.d.spend.holdForDay(
+        maybeKey(job.id),
+        this.d.spend.dayOf(job.createdAt),
+        usd,
+        { [job.provider]: usd },
+        // A video's: not against the daily cap (the video budget's).
+        job.op === 'video'
+      )
   }
 
   /**
@@ -127,9 +132,10 @@ export class PaidWork {
    * synchronously just before a request reserves its estimate, so an earlier
    * OK (or another chat's spending meanwhile) can never get past the cap.
    */
-  capBlock(cost: Cost): ConfirmNeed | null {
+  capBlock(cost: Cost, video = false): ConfirmNeed | null {
     const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
-    if (spending.dailyCap.enabled && this.d.spend.unreadable)
+    // Video isn't counted by the daily cap (its own budget is its stop).
+    if (spending.dailyCap.enabled && this.d.spend.unreadable && !video)
       return {
         reason: 'daily-cap',
         estimateUsd: cost.usd,
@@ -139,7 +145,7 @@ export class PaidWork {
           'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
       }
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
-    const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost) })
+    const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost), video })
     return n?.blocked ? n : null
   }
 
@@ -165,7 +171,7 @@ export class PaidWork {
     const j = this.d.jobs.get(jobId)
     if (!j || j.settle || !(hold > 0)) return
     if (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
-      this.d.spend.reserve(holdKey(jobId), hold, { [j.provider]: hold })
+      this.d.spend.reserve(holdKey(jobId), hold, { [j.provider]: hold }, j.op === 'video')
   }
 
   /**
@@ -174,10 +180,10 @@ export class PaidWork {
    * each request's own), and nothing awaits in between, so another chat can't
    * slip past the cap at the same moment. Returns the block when the cap stops it.
    */
-  claim(key: string, cost: Cost): ConfirmNeed | null {
+  claim(key: string, cost: Cost, video = false): ConfirmNeed | null {
     this.d.spend.release(key)
-    const block = this.capBlock(cost)
-    if (!block) this.d.spend.reserve(key, cost.usd, shareByProvider(cost, cost.usd))
+    const block = this.capBlock(cost, video)
+    if (!block) this.d.spend.reserve(key, cost.usd, shareByProvider(cost, cost.usd), video)
     return block
   }
 

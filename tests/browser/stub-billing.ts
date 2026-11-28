@@ -25,6 +25,7 @@ export function billingFixture(settings: AppSettings): BillingSummary {
     totals: {
       month: 12.4,
       today: 0.62,
+      todayVideo: { spent: 0, reserved: 0 },
       byProvider: { openai: 12.4 },
       byCategory: { chat: 1.1, image: 10.8, video: 0, unsplit: 0.5 }
     },
