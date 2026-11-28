@@ -43,7 +43,7 @@ import type {
   RenameResult
 } from './gallery'
 import type { CopyChange, ImageFacts, LineageTree } from './edits'
-import type { Catalog, ErrorInfo, ModelKind, ModelRef } from './providers/types'
+import type { Catalog, ErrorInfo, ModelKind, ModelRef, ProviderId } from './providers/types'
 import type { BudgetLine, CreditState, Range } from './billing'
 import type { CreditSettings } from './types'
 import type { ActivityEntry, PairingInfo, PhoneSettings, PhoneStatus } from './phone'
@@ -262,13 +262,23 @@ export interface StudioApi {
   releaseImageMemory(): void
 
   keyStatus(): Promise<KeyStatus>
-  /** Encrypt and save a key (replaces the one saved). Rejects when Windows can't encrypt it. */
+  /**
+   * OpenAI: `api` adds a key (Key 1, Key 2…) and uses it; `admin` saves the
+   * Admin key (replacing the one saved). Rejects when Windows can't encrypt it.
+   */
   setKey(kind: KeyKind, key: string): Promise<KeyStatus>
-  /** The renderer asks before calling this. */
+  /** OpenAI: removes the key in use, or the Admin key. The renderer asks before calling this. */
   removeKey(kind: KeyKind): Promise<KeyStatus>
-  /** GET /v1/models with the saved API key. */
-  testConnection(): Promise<ConnectionResult>
-  lastConnection(): Promise<ConnectionResult | null>
+  /** Encrypt and save a named key for a provider, and use it. */
+  addKey(provider: ProviderId, name: string, key: string): Promise<KeyStatus>
+  /** Use another of a provider's saved keys. */
+  useKey(provider: ProviderId, id: string): Promise<KeyStatus>
+  renameKey(provider: ProviderId, id: string, name: string): Promise<KeyStatus>
+  /** Remove a saved key from this PC. The renderer asks before calling this. */
+  deleteKey(provider: ProviderId, id: string): Promise<KeyStatus>
+  /** The provider's models list with its key in use (OpenAI when no provider is given). */
+  testConnection(provider?: ProviderId): Promise<ConnectionResult>
+  lastConnection(provider?: ProviderId): Promise<ConnectionResult | null>
 
   /** Every provider with a key, and their models (common types). */
   models(): Promise<ModelsState>

@@ -188,18 +188,102 @@ export interface CreditState {
   fromBalance: boolean
 }
 
+/** How many renewals there were after `from`, up to `now` (a credit period starts at each). */
+export function renewalsBetween(from: number, now: number, renewalDay: number, tz: string): number {
+  let n = 0
+  let p = creditPeriod(from, renewalDay, tz)
+  // Ten years of monthly periods at most (a balance entered long ago).
+  while (p.end <= now && n < 120) {
+    n++
+    p = creditPeriod(p.end, renewalDay, tz)
+  }
+  return n
+}
+
+/** A grant lasts this many credit periods (Google: "Each monthly grant lasts 12 months"). */
+export const GRANT_PERIODS = 12
+
+/** The start of the period `n` periods after (or, negative, before) the one `t` is in. */
+function periodStartFrom(t: number, n: number, renewalDay: number, tz: string): number {
+  let p = creditPeriod(t, renewalDay, tz)
+  for (let i = 0; i < Math.abs(n); i++)
+    p = creditPeriod(n > 0 ? p.end : p.start - 1, renewalDay, tz)
+  return p.start
+}
+
+/**
+ * The credit still valid at `now` from grants that each expire GRANT_PERIODS
+ * renewals after they arrive. The balance you entered (`balance` at
+ * `enteredAt`) has no ages: any part of it may be a grant that arrived 11
+ * renewals earlier, so all of it is certain only until the next renewal, and
+ * it counts until then. Each grant since counts for its whole 12 periods. A
+ * new balance (Match my balance) after each renewal brings the rest back.
+ * Spend is all taken off what's left, so it never counts more than Google
+ * still accepts.
+ */
+export function validGrants(
+  balance: number,
+  enteredAt: number,
+  now: number,
+  monthlyUsd: number,
+  renewalDay: number,
+  tz: string
+): number {
+  const live = (grantedAt: number): boolean =>
+    periodStartFrom(grantedAt, GRANT_PERIODS, renewalDay, tz) > now
+  let valid = now < creditPeriod(enteredAt, renewalDay, tz).end ? Math.max(0, balance) : 0
+  const n = renewalsBetween(enteredAt, now, renewalDay, tz)
+  for (let i = 1; i <= n; i++)
+    if (live(periodStartFrom(enteredAt, i, renewalDay, tz))) valid += monthlyUsd
+  return valid
+}
+
+/** The balance you entered is from before the last renewal: it no longer counts (enter it again). */
+export function balanceStale(
+  credit: Pick<CreditSettings, 'balance' | 'renewalDay' | 'rollsOver'>,
+  now: number,
+  tz: string
+): boolean {
+  return (
+    !!credit.rollsOver &&
+    !!credit.balance &&
+    credit.balance.at < creditPeriod(now, credit.renewalDay, tz).start
+  )
+}
+
 export function creditState(
-  credit: Pick<CreditSettings, 'monthlyUsd' | 'renewalDay' | 'balance'>,
+  credit: Pick<CreditSettings, 'monthlyUsd' | 'renewalDay' | 'balance'> &
+    Partial<Pick<CreditSettings, 'rollsOver'>>,
   now: number,
   tz: string,
   spentSince: SpentSince
 ): CreditState {
   const period = creditPeriod(now, credit.renewalDay, tz)
   const b = credit.balance
-  const anchored = !!b && b.at >= period.start && b.at < period.end && b.at <= now
   const spent = Math.max(0, spentSince(period.start))
+  // A credit that carries over (Google's monthly grants last 12 months): the
+  // balance you entered, plus each renewal's grant since, less what was spent
+  // since. A balance from an earlier period still counts.
+  if (credit.rollsOver && b && b.at <= now) {
+    const valid = validGrants(b.usd, b.at, now, credit.monthlyUsd, credit.renewalDay, tz)
+    const remaining = valid - Math.max(0, spentSince(b.at))
+    return creditOutcome(period, now, tz, remaining, remaining + spent, spent, true)
+  }
+  const anchored = !!b && b.at >= period.start && b.at < period.end && b.at <= now
   const remaining = anchored ? b!.usd - Math.max(0, spentSince(b!.at)) : credit.monthlyUsd - spent
   const startedWith = anchored ? remaining + spent : credit.monthlyUsd
+  return creditOutcome(period, now, tz, remaining, startedWith, spent, anchored)
+}
+
+function creditOutcome(
+  period: Range,
+  now: number,
+  tz: string,
+  remaining: number,
+  startedWith: number,
+  spent: number,
+  anchored: boolean
+): CreditState {
   const gone = Math.max(1, daysGone(period, now, tz))
   const left = Math.max(0, calendarDays(period, tz) - daysGone(period, now, tz))
   const burnPerDay = spent / gone

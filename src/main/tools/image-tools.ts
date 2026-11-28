@@ -375,7 +375,16 @@ function imagePlugin(
             ...(a.lineage ? { lineage: a.lineage } : {})
           })
           if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)
-          return { unsaved: failed, ...imageAnswer(d, ctx, ctx.messagesNow(), a, saved) }
+          const answer = imageAnswer(d, ctx, ctx.messagesNow(), a, saved)
+          // What the provider said (a batch that stopped early, and why): to the model and on the card.
+          const notes = (outcome as ImageOutcome).notices ?? []
+          return {
+            unsaved: failed,
+            ...answer,
+            ...(notes.length
+              ? { output: `${answer.output} ${notes.join(' ')}`, note: notes.join(' ') }
+              : {})
+          }
         }
       }
     }

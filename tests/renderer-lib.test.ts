@@ -16,6 +16,17 @@ const bare: GalleryCard = {
   version: 'v2'
 }
 
+describe('costs as shown', () => {
+  it('a cost under a tenth of a cent shows as "<$0.001", never "$0.000"', async () => {
+    const { usd } = await import('../src/renderer/src/lib/cost')
+    expect(usd(0)).toBe('$0.00')
+    expect(usd(0.0004869)).toBe('<$0.001')
+    expect(usd(0.0009999)).toBe('<$0.001')
+    expect(usd(0.001)).toBe('$0.001')
+    expect(usd(0.0341)).toBe('$0.03')
+  })
+})
+
 describe('the window unpacks the answer on its own side', () => {
   it('uses the packed call when the preload has it, and the plain one otherwise', async () => {
     const { api } = await import('../src/renderer/src/lib/api')

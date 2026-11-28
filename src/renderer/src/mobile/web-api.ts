@@ -466,6 +466,10 @@ export const phoneApi: StudioApi = {
   keyStatus: onPc('Keys'),
   setKey: onPc('Keys'),
   removeKey: onPc('Keys'),
+  addKey: onPc('Keys'),
+  useKey: onPc('Keys'),
+  renameKey: onPc('Keys'),
+  deleteKey: onPc('Keys'),
   testConnection: onPc('The connection test'),
   lastConnection: async () => null,
 

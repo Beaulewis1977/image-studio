@@ -9,6 +9,7 @@ import {
   externalAllowed,
   guardFetch,
   NetworkBlockedError,
+  GEMINI_BASE,
   OPENAI_BASE,
   outboundAllowed,
   rendererRequestAllowed
@@ -29,8 +30,35 @@ describe('allow-list', () => {
   })
   it('fixtures and tests only talk to a local fake server, never the real API', () => {
     expect(checkApiBase('http://127.0.0.1:5000/v1', true)).toBe('http://127.0.0.1:5000/v1')
-    expect(() => checkApiBase(OPENAI_BASE, true)).toThrow(/fake OpenAI server/)
+    expect(() => checkApiBase(OPENAI_BASE, true)).toThrow(/fake servers/)
+    expect(() => checkApiBase(GEMINI_BASE, true)).toThrow(/fake servers/)
     expect(() => checkApiBase('http://192.168.1.5:5000/v1', true)).toThrow()
+  })
+  it('the Gemini API base is exactly generativelanguage.googleapis.com/v1beta (Phase 9a)', () => {
+    expect(GEMINI_BASE).toBe('https://generativelanguage.googleapis.com/v1beta')
+    expect(checkApiBase(`${GEMINI_BASE}/`, false, GEMINI_BASE)).toBe(GEMINI_BASE)
+    // Not v1 (the legacy generateContent API), not another Google host.
+    expect(() =>
+      checkApiBase('https://generativelanguage.googleapis.com/v1', false, GEMINI_BASE)
+    ).toThrow(NetworkBlockedError)
+    expect(() =>
+      checkApiBase(
+        'https://aiplatform.googleapis.com/v1beta',
+        false,
+        'https://aiplatform.googleapis.com/v1beta'
+      )
+    ).toThrow(NetworkBlockedError)
+    expect(() => checkApiBase(GEMINI_BASE, false)).toThrow(NetworkBlockedError)
+    expect(
+      outboundAllowed(`${GEMINI_BASE}/interactions`, GEMINI_BASE) &&
+        outboundAllowed(`${GEMINI_BASE}/models?pageSize=1000`, GEMINI_BASE)
+    ).toBe(true)
+    expect(
+      outboundAllowed('https://generativelanguage.googleapis.com/upload/v1beta/files', GEMINI_BASE)
+    ).toBe(false)
+    expect(
+      outboundAllowed('https://generativelanguage.googleapis.com/v1/models', GEMINI_BASE)
+    ).toBe(false)
   })
   it('outbound URLs must be on the API base', () => {
     expect(outboundAllowed('https://api.openai.com/v1/models', OPENAI_BASE)).toBe(true)

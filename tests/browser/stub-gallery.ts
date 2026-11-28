@@ -92,7 +92,11 @@ export function sampleGallery(
       tool: { name: 'run_python', source: { kind: 'hosted', addonId: 'code-sandbox' } }
     }),
     base(7, { name: 'lost harbor' }),
-    base(8),
+    // Made with Google's Nano Banana 2.1 (Phase 9a: the gallery's Provider filter).
+    base(8, {
+      imageModel: 'gemini-nano-banana-2.1',
+      imageRef: { provider: 'google', model: 'gemini-nano-banana-2.1' }
+    }),
     // Not gallery items: a mask layer, and a copy made to send.
     { ...base(9), source: 'mask', layerFor: 'img-1' },
     { ...base(10), derivedFrom: { assetId: 'img-5', changes: ['no-location'] } }

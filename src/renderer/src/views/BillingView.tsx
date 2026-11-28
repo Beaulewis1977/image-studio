@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { RefreshCw, Settings as SettingsIcon, Wallet } from 'lucide-react'
 import type { BillingSummary, PendingCheck } from '@shared/api'
 import { formatRelative, formatUsd } from '@shared/format'
+import { balanceStale } from '@shared/billing'
 import { api, errorMessage } from '@/lib/api'
 import { loadBillingAlert, openProject, openSession, useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -351,7 +352,7 @@ export function BillingView() {
                 <p className="mt-3 text-2xs text-muted-foreground" data-credit-source>
                   {openai.state.source === 'outside'
                     ? `Spend from OpenAI’s Costs API (all apps and keys in your organization)${costs?.org ? `, read ${formatRelative(costs.org.fetchedAt)}` : ''}, plus what Image Studio spent since. OpenAI’s numbers can lag by hours.`
-                    : 'Spend from Image Studio’s own record: other apps using your organization’s credit aren’t counted. Add an Admin key (Settings → OpenAI account) for OpenAI’s own numbers, or use Match my balance now and then.'}
+                    : 'Spend from Image Studio’s own record: other apps using your organization’s credit aren’t counted. Add an Admin key (Settings → Providers & accounts) for OpenAI’s own numbers, or use Match my balance now and then.'}
                   {openai.credit.paidFallback
                     ? ' Past the credit, requests are billed to your card (paid credits or auto-recharge).'
                     : ' When the credit is used up, OpenAI refuses requests until it renews.'}
@@ -382,6 +383,88 @@ export function BillingView() {
               </Button>
             </Card>
           )}
+
+          {sum.credits
+            .filter((c) => c.provider !== 'openai')
+            .map((c) => (
+              <Card
+                key={c.provider}
+                title={
+                  c.provider === 'google' ? 'Google AI Pro monthly credit' : `${c.label} credit`
+                }
+                actions={
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() =>
+                      set({
+                        view: 'settings',
+                        settingsSection:
+                          c.provider === 'google' ? 'billing.google-credit' : 'billing.credit'
+                      })
+                    }
+                  >
+                    Update the balance…
+                  </Button>
+                }
+              >
+                <div data-credit={c.provider}>
+                  <div className="flex items-baseline gap-2">
+                    <span
+                      className={cn(
+                        'text-2xl font-semibold tabular-nums',
+                        c.state.remaining < 0 && 'text-destructive'
+                      )}
+                      data-credit-remaining
+                    >
+                      {c.state.remaining < 0
+                        ? `Over by ${usd(-c.state.remaining)}`
+                        : usd(c.state.remaining)}
+                    </span>
+                    <span className="text-[13px] text-muted-foreground">
+                      left
+                      {c.credit.rollsOver
+                        ? ' (unused credit carries over)'
+                        : ` of ${usd(c.state.startedWith)}`}
+                    </span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 text-[12.5px] sm:grid-cols-3">
+                    <div>
+                      <div className="text-2xs text-muted-foreground">Spent this period</div>
+                      <div className="tabular-nums">{usd(c.state.spent)}</div>
+                    </div>
+                    <div>
+                      <div className="text-2xs text-muted-foreground">Burn rate</div>
+                      <div className="tabular-nums">{usd(c.state.burnPerDay)}/day</div>
+                    </div>
+                    <div>
+                      <div className="text-2xs text-muted-foreground">
+                        {c.credit.rollsOver ? 'Next grant' : 'Renews'}
+                      </div>
+                      <div>
+                        {dateIn(c.state.period.end, tz)}
+                        {c.credit.rollsOver ? ` (+${usd(c.credit.monthlyUsd)})` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  {balanceStale(c.credit, sum.now, tz) && (
+                    <p className="mt-2 text-2xs text-warning" data-credit-stale>
+                      The balance you entered is from before the last renewal, so it no longer
+                      counts (Google doesn’t say how old the grants in it are, and a grant lasts 12
+                      months). Enter what AI Studio’s Billing page shows now.
+                    </p>
+                  )}
+                  <p className="mt-3 text-2xs text-muted-foreground" data-credit-source>
+                    Spend from Image Studio’s own record: other apps using the same credit aren’t
+                    counted, and {c.label} has no API for the balance, so enter what its billing
+                    page shows now and then.
+                    {c.credit.paidFallback
+                      ? ' Past the credit, requests are billed to your card.'
+                      : ` When the credit is used up, ${c.label} refuses requests.`}
+                  </p>
+                </div>
+              </Card>
+            ))}
 
           {sum.budgets.length > 0 && (
             <Card title="Budgets">
@@ -425,7 +508,7 @@ export function BillingView() {
               <span>Today: {usd(sum.totals.today)}</span>
               {Object.entries(sum.totals.byProvider).map(([p, v]) => (
                 <span key={p}>
-                  {p === 'openai' ? 'OpenAI' : p}: {usd(v)}
+                  {`${sum.credits.find((c) => c.provider === p)?.label ?? (p === 'openai' ? 'OpenAI' : p === 'google' ? 'Google Gemini' : p)}: ${usd(v)}`}
                 </span>
               ))}
               <span className="text-muted-foreground">

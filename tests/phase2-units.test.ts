@@ -555,3 +555,12 @@ contract('Fakeco (the fake second provider)', async () => {
     close: () => server.close()
   }
 })
+contract('Google Gemini (Phase 9a)', async () => {
+  ch = await chatHarness('contract-gemini')
+  return {
+    provider: ch.registry.get('google')!,
+    chatModel: 'gemini-3.5-flash-lite',
+    imageModel: 'gemini-3.1-flash-lite-image',
+    close: async () => ch!.close()
+  }
+})

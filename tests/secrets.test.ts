@@ -1,7 +1,7 @@
 // Key storage (CLAUDE.md hard rule 2): encrypted, never in plain text (not
 // even when encryption is unavailable), shown masked, never in the log.
 
-import { readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { keyProblem, maskKey, SecretsService } from '../src/main/services/secrets'
@@ -82,6 +82,184 @@ describe('SecretsService', () => {
     const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
     await s.load()
     expect(s.status().api).toBeNull()
+  })
+})
+
+describe('several keys per provider (Phase 9a)', () => {
+  const GKEY = 'AIzaSyD-fake-google-key-0123456789abcd'
+  const GKEY2 = 'AIzaSyD-fake-google-key-second-key-wxyz'
+
+  it('upgrades a 1.0 file: its key becomes OpenAI’s “Key 1”, in use, and the Admin key stays', async () => {
+    const box = testKeyBox()
+    // A 1.0 file, written the 1.0 way (keys.api / keys.admin only).
+    const enc = (await box.encrypt(KEY)).toString('base64')
+    const encA = (await box.encrypt(`${KEY}admin`)).toString('base64')
+    const { keyFingerprint } = await import('../src/main/services/secrets')
+    await writeFile(
+      join(dir, 'secrets.json'),
+      JSON.stringify({
+        version: 1,
+        keys: {
+          api: { enc, fp: keyFingerprint(KEY), masked: maskKey(KEY), addedAt: 5, v: 2 },
+          admin: {
+            enc: encA,
+            fp: keyFingerprint(`${KEY}admin`),
+            masked: 'sk-…dmin',
+            addedAt: 6,
+            v: 2
+          }
+        }
+      })
+    )
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], box)
+    await s.load()
+    const st = s.status()
+    expect(st.providers.openai.keys).toEqual([
+      { id: 'k1', name: 'Key 1', masked: maskKey(KEY), addedAt: 5 }
+    ])
+    expect(st.providers.openai.active).toBe('k1')
+    expect(st.api?.masked).toBe(maskKey(KEY))
+    expect(st.admin?.masked).toBe('sk-…dmin')
+    expect(await s.get('api')).toBe(KEY)
+    expect(await s.get('admin')).toBe(`${KEY}admin`)
+  })
+
+  it('keeps the 1.0 shape in step, so an older version still finds OpenAI’s key in use', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    await s.add('openai', 'Personal', KEY)
+    const second = 'sk-proj-SECONDkeyQ7vR2mN8xL4kP9sT1wY6z'
+    const st = await s.add('openai', 'Work', second)
+    let file = JSON.parse(await readFile(join(dir, 'secrets.json'), 'utf8'))
+    expect(file.keys.api.masked).toBe(maskKey(second))
+    const personal = st.providers.openai.keys.find((k) => k.name === 'Personal')!
+    await s.use('openai', personal.id)
+    file = JSON.parse(await readFile(join(dir, 'secrets.json'), 'utf8'))
+    expect(file.keys.api.masked).toBe(maskKey(KEY))
+    expect(await s.get('api')).toBe(KEY)
+  })
+
+  it('a provider has several named keys; the newest is in use until you switch', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    const changes: string[] = []
+    s.onChange((p) => changes.push(p))
+    await s.add('google', 'Personal', GKEY)
+    const st = await s.add('google', 'Second project', GKEY2)
+    expect(st.providers.google.keys.map((k) => k.name)).toEqual(['Personal', 'Second project'])
+    expect(await s.get('api', 'google')).toBe(GKEY2)
+    await s.use('google', st.providers.google.keys[0].id)
+    expect(await s.get('api', 'google')).toBe(GKEY)
+    expect(changes).toEqual(['google', 'google', 'google'])
+    // Google's keys never become OpenAI's.
+    expect(s.has('api')).toBe(false)
+    expect(s.status().api).toBeNull()
+    expect(s.status().providers.google.keys[0].masked).toBe('AIza…abcd')
+  })
+
+  it('removing the key in use leaves none in use: never switches to another key on its own', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    await s.add('google', 'A', GKEY)
+    const st = await s.add('google', 'B', GKEY2)
+    const b = st.providers.google.keys[1]
+    const after = await s.delete('google', b.id)
+    expect(after.providers.google.active).toBeNull()
+    expect(after.providers.google.keys.map((k) => k.name)).toEqual(['A'])
+    expect(s.has('api', 'google')).toBe(false)
+    expect(await s.get('api', 'google')).toBeNull()
+  })
+
+  it('refuses the same key twice, a duplicate name, and an empty name', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    await s.add('google', 'A', GKEY)
+    await expect(s.add('google', 'B', GKEY)).rejects.toThrow(/saved already/)
+    await expect(s.add('google', 'a', GKEY2)).rejects.toThrow(/name is saved already/)
+    await expect(s.add('google', '   ', GKEY2)).rejects.toThrow(/name/)
+    await expect(s.add('Not a provider!', 'A', GKEY2)).rejects.toThrow(/Unknown provider/)
+  })
+
+  it('renames a key', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    const st = await s.add('google', 'A', GKEY)
+    const r = await s.rename('google', st.providers.google.keys[0].id, '  Main   project ')
+    expect(r.providers.google.keys[0].name).toBe('Main project')
+  })
+
+  it('“set api” (the first-run setup) adds Key 1, Key 2… and uses the newest', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    await s.set('api', KEY)
+    const st = await s.set('api', 'sk-proj-SECONDkeyQ7vR2mN8xL4kP9sT1wY6z')
+    expect(st.providers.openai.keys.map((k) => k.name)).toEqual(['Key 1', 'Key 2'])
+    await s.remove('api')
+    expect(s.status().providers.openai.keys.map((k) => k.name)).toEqual(['Key 1'])
+    expect(s.status().api).toBeNull()
+  })
+
+  it('no key, of any provider, is in the file in readable form', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    await s.add('google', 'A', GKEY)
+    await s.add('openai', 'B', KEY)
+    const text = await readFile(join(dir, 'secrets.json'), 'utf8')
+    for (const k of [GKEY, KEY]) {
+      expect(text).not.toContain(k)
+      expect(text).not.toContain(k.slice(6, 22))
+    }
+  })
+
+  it('after the upgrade, OpenAI’s key stays through saves and restarts, and 1.0 can still read the key in use', async () => {
+    const box = testKeyBox()
+    const { keyFingerprint } = await import('../src/main/services/secrets')
+    const enc = (await box.encrypt(KEY)).toString('base64')
+    const encA = (await box.encrypt(`${KEY}admin`)).toString('base64')
+    await writeFile(
+      join(dir, 'secrets.json'),
+      JSON.stringify({
+        version: 1,
+        keys: {
+          api: { enc, fp: keyFingerprint(KEY), masked: maskKey(KEY), addedAt: 5, v: 2 },
+          admin: {
+            enc: encA,
+            fp: keyFingerprint(`${KEY}admin`),
+            masked: 'sk-…dmin',
+            addedAt: 6,
+            v: 2
+          }
+        }
+      })
+    )
+    const a = new SecretsService(join(dir, 'secrets.json'), [dir], box)
+    await a.load()
+    // 1.1 saves the file (a Google key added), then the app restarts.
+    await a.add('google', 'Gemini', GKEY)
+    await a.flush()
+    const b = new SecretsService(join(dir, 'secrets.json'), [dir], box)
+    await b.load()
+    expect(b.status().providers.openai.keys.map((k) => k.name)).toEqual(['Key 1'])
+    expect(await b.get('api')).toBe(KEY)
+    expect(await b.get('admin')).toBe(`${KEY}admin`)
+    expect(await b.get('api', 'google')).toBe(GKEY)
+    // Read the way 1.0 reads it: keys.api and keys.admin, decrypted as they are.
+    const file = JSON.parse(await readFile(join(dir, 'secrets.json'), 'utf8'))
+    const read10 = async (k: { enc: string; v: number }): Promise<string> => {
+      expect(k.v).toBe(2)
+      return (await box.decrypt(Buffer.from(k.enc, 'base64'))).result
+    }
+    expect(await read10(file.keys.api)).toBe(KEY)
+    expect(file.keys.api.fp).toBe(keyFingerprint(KEY))
+    expect(await read10(file.keys.admin)).toBe(`${KEY}admin`)
+    // Only secrets.json holds keys: no second key file.
+    expect((await readdir(dir)).filter((f) => f.startsWith('secrets'))).toEqual(['secrets.json'])
+  })
+
+  it('Google keys don’t need OpenAI’s “sk-” prefix', () => {
+    expect(keyProblem(GKEY, 'google')).toBeNull()
+    expect(keyProblem(GKEY, 'openai')).toMatch(/sk-/)
+    expect(keyProblem('short', 'google')).toMatch(/whole key/)
   })
 })
 

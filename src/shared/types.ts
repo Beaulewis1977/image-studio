@@ -104,6 +104,11 @@ export interface CreditSettings {
    */
   paidFallback: boolean
   covers: CreditCovers
+  /**
+   * Unused credit carries over to the next period (Google: each monthly
+   * grant lasts 12 months). Off (OpenAI's credit): it never rolls over.
+   */
+  rollsOver: boolean
 }
 
 /** One provider's budget and credit. */
@@ -147,7 +152,8 @@ export const DEFAULT_CREDIT: CreditSettings = {
   renewalDay: 1,
   balance: null,
   paidFallback: false,
-  covers: { chat: true, image: true, video: true }
+  covers: { chat: true, image: true, video: true },
+  rollsOver: false
 }
 
 export const DEFAULT_PROVIDER_SPENDING: ProviderSpending = {
@@ -155,6 +161,16 @@ export const DEFAULT_PROVIDER_SPENDING: ProviderSpending = {
   credit: DEFAULT_CREDIT,
   costsProjectId: null,
   priceOverrides: []
+}
+
+/**
+ * Google's (Phase 9a), off until you turn it on: the Google AI Pro plan's $10
+ * a month of Developer Program credit, whose grants last 12 months (so it
+ * carries over); past it, your Prepay balance (billed to your card).
+ */
+export const DEFAULT_GOOGLE_SPENDING: ProviderSpending = {
+  ...DEFAULT_PROVIDER_SPENDING,
+  credit: { ...DEFAULT_CREDIT, monthlyUsd: 10, rollsOver: true, paidFallback: true }
 }
 
 /** A provider's spending settings (the defaults for one not set up yet). */
@@ -280,7 +296,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     timeZone: null,
     warnAt: [75, 90],
     overall: { enabled: false, usd: 100, hardStop: false },
-    providers: { openai: DEFAULT_PROVIDER_SPENDING }
+    providers: { openai: DEFAULT_PROVIDER_SPENDING, google: DEFAULT_GOOGLE_SPENDING }
   },
   advanced: { resumableChats: true },
   edits: { ...DEFAULT_EDIT_SETTINGS },
@@ -328,12 +344,35 @@ export interface KeyInfo {
   addedAt: number
 }
 
+/** One of a provider's saved keys, as the renderer sees it (never the key itself). */
+export interface NamedKeyInfo {
+  id: string
+  /** Your name for it ("Personal", "Key 1"). */
+  name: string
+  /** e.g. `sk-proj-…a1B2`, `AIza…a1B2`. */
+  masked: string
+  addedAt: number
+  /** Saved, but it can't be decrypted on this PC. */
+  unreadable?: boolean
+}
+
+/** A provider's saved keys and which one is in use. */
+export interface ProviderKeyStatus {
+  keys: NamedKeyInfo[]
+  /** The id of the key in use (null: none). */
+  active: string | null
+}
+
 export interface KeyStatus {
   encryptionAvailable: boolean
+  /** OpenAI's key in use. */
   api: KeyInfo | null
+  /** OpenAI's Admin key. */
   admin: KeyInfo | null
-  /** A key is saved but can't be decrypted on this PC (e.g. a copied profile). */
+  /** OpenAI's key in use or Admin key is saved but can't be decrypted on this PC (e.g. a copied profile). */
   unreadable: KeyKind[]
+  /** Every provider's saved keys (Settings → Providers & accounts). */
+  providers: Record<string, ProviderKeyStatus>
 }
 
 /** The last connection test. */

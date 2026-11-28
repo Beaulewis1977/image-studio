@@ -36,6 +36,7 @@ import type {
 import { imageCapsOf, modelInfo } from '@/lib/models'
 import { api, errorMessage } from '@/lib/api'
 import { useApp } from '@/lib/store'
+import { testConnection } from '@/lib/account'
 import { useHotkeys } from '@/lib/hotkeys'
 import { cn, reducedMotion } from '@/lib/utils'
 import {
@@ -77,7 +78,14 @@ import {
 } from '@/components/settings/BillingSettings'
 import { BackupFields } from '@/components/settings/BackupSettings'
 import { PriceTableField } from '@/components/settings/PriceTableSettings'
-import { ConnectionTest, KeyField, ModelsAvailable } from '@/components/settings/Account'
+import {
+  ConnectionTest,
+  KeyField,
+  ModelsAvailable,
+  OPENAI_KEYS_PAGE,
+  ProviderConnectionTest,
+  ProviderKeyList
+} from '@/components/settings/Account'
 import {
   BackgroundControl,
   CountControl,
@@ -397,10 +405,20 @@ export function SettingsView() {
               <SettingItem id="account.api-key">
                 <Row
                   stack
-                  label="API key"
-                  hint="Used for every request. Saved encrypted with Windows; shown masked, never logged, and only ever sent to api.openai.com."
+                  label="API keys"
+                  hint="The key in use is used for every request. Save several (e.g. one per OpenAI project) and switch between them. Saved encrypted with Windows; shown masked, never logged, and only ever sent to api.openai.com."
                 >
-                  <KeyField kind="api" />
+                  <ProviderKeyList
+                    provider="openai"
+                    label="OpenAI"
+                    placeholder="sk-proj-…"
+                    keysPage={OPENAI_KEYS_PAGE}
+                    keysPageLabel="Create a key on platform.openai.com"
+                    onKeyInUseChanged={async (has) => {
+                      if (has) await testConnection()
+                      else useApp.getState().set({ connection: null, models: await api.models() })
+                    }}
+                  />
                 </Row>
               </SettingItem>
               <SettingItem id="account.admin-key">
@@ -434,6 +452,38 @@ export function SettingsView() {
               </SettingItem>
               <SettingItem id="account.notes">
                 <ProviderNotes />
+              </SettingItem>
+            </SettingsSub>
+            <SettingsSub id="account-google">
+              <SettingItem id="account.google-keys">
+                <Row
+                  stack
+                  label="Google Gemini API keys"
+                  hint="Use a key from a Google Cloud project with billing (the paid tier): on the free tier Google uses your prompts and images to improve its products. Saved encrypted with Windows; shown masked, never logged, and only ever sent to generativelanguage.googleapis.com. The app never uses your Google sign-in or subscription."
+                >
+                  <ProviderKeyList
+                    provider="google"
+                    label="Google"
+                    placeholder="AIza…"
+                    keysPage="https://aistudio.google.com/api-keys"
+                    keysPageLabel="Create a key in Google AI Studio"
+                    onKeyInUseChanged={async () => {
+                      set({ models: await api.models() })
+                    }}
+                  />
+                </Row>
+              </SettingItem>
+              <SettingItem id="account.google-models">
+                <Row
+                  stack
+                  label="Google models available"
+                  hint="Test the connection (free), and the Gemini chat and Nano Banana image models the app knows that your key can use. Google’s terms: aistudio.google.com/docs/terms."
+                >
+                  <div className="space-y-3">
+                    <ProviderConnectionTest provider="google" label="Google" />
+                    <ModelsAvailable provider="google" label="Google" />
+                  </div>
+                </Row>
               </SettingItem>
             </SettingsSub>
           </SettingsSection>
@@ -510,7 +560,9 @@ export function SettingsView() {
                   hint={
                     imageCaps.singleImageFormats?.includes(gen.format)
                       ? `${optionLabel(gen.format)} output is one image per request.`
-                      : `Each image is billed separately (up to ${imageCaps.maxCount}).`
+                      : imageCaps.maxCount === 1
+                        ? 'This model makes one image per message.'
+                        : `Each image is billed separately (up to ${imageCaps.maxCount}).`
                   }
                 >
                   <CountControl
@@ -790,8 +842,23 @@ export function SettingsView() {
             <SettingItem id="billing.credit">
               <CreditFields spending={settings.spending} save={updateSpending} />
             </SettingItem>
+            <SettingItem id="billing.google-credit">
+              <CreditFields
+                spending={settings.spending}
+                save={updateSpending}
+                provider="google"
+                label="Google"
+              />
+            </SettingItem>
             <SettingItem id="billing.budgets">
-              <BudgetFields spending={settings.spending} save={updateSpending} />
+              <BudgetFields
+                spending={settings.spending}
+                save={updateSpending}
+                providers={[
+                  { id: 'openai', label: 'OpenAI' },
+                  { id: 'google', label: 'Google Gemini' }
+                ]}
+              />
             </SettingItem>
             <SettingItem id="billing.warn-at">
               <WarnAtField
@@ -1163,7 +1230,8 @@ export function SettingsView() {
 function SeeAlsoFooter() {
   return (
     <div className="mt-10 border-t border-border pt-4 text-xs text-muted-foreground">
-      Looking for your key? <SeeAlso to="account.api-key">OpenAI account › API key</SeeAlso>
+      Looking for your key?{' '}
+      <SeeAlso to="account.api-key">Providers &amp; accounts › API keys</SeeAlso>
     </div>
   )
 }

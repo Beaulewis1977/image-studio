@@ -9,6 +9,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [What it is](#what-it-is)
 - [Install](#install)
 - [First run and your API key](#first-run-and-your-api-key)
+- [Google Gemini](#google-gemini)
 - [Chat and Direct mode](#chat-and-direct-mode)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
@@ -31,7 +32,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - **Free tools on your PC.** Convert and edit animations and stills with ffmpeg: GIF, WebP, APNG, MP4, WebM, captions, watermarks, crops, joins and more.
 - **Your phone too.** Chat and browse the gallery from your phone over your own Tailscale tailnet. Keys never leave the PC.
 
-OpenAI is the only provider in 1.0. Google Gemini (with Veo video) is planned for 1.1, more providers after that; see [CLAUDE.md](CLAUDE.md) for the plan and [CHANGELOG.md](CHANGELOG.md) for what each release added.
+Two providers from 1.1: **OpenAI** and **Google Gemini** (Gemini chat models and the Nano Banana image models), mixed freely: a Gemini chat can make images with GPT-Image, and a GPT chat with Nano Banana. Google video (Veo, Gemini Omni) comes in 1.2, more providers after that; see [CLAUDE.md](CLAUDE.md) for the plan and [CHANGELOG.md](CHANGELOG.md) for what each release added.
 
 ## Install
 
@@ -58,7 +59,15 @@ The first start shows a three-step setup:
 2. Paste it in. The app tests it and reads the models your account has.
 3. Start a chat.
 
-The key is encrypted with Windows (Electron `safeStorage`), shown masked and never logged. Change it in **Settings → OpenAI account**. An optional **Admin key** there lets the app read your real spend from OpenAI's Costs API (read-only).
+The key is encrypted with Windows (Electron `safeStorage`), shown masked and never logged. Manage it in **Settings → Providers & accounts**: each provider can have several named keys (one per project, say), one of them in use, and you switch between them there. An optional OpenAI **Admin key** there lets the app read your real spend from OpenAI's Costs API (read-only).
+
+## Google Gemini
+
+- **Add a key** in **Settings → Providers & accounts → Google Gemini**, from [Google AI Studio](https://aistudio.google.com/api-keys). Use a key from a project with billing (the **paid tier**): on the free tier Google uses your prompts and images to improve its products. The app only ever uses API keys, never your Google sign-in or a Google AI subscription.
+- **Chat models:** Gemini 4 (Carbon, Argon, Neon, Hydrogen), Gemini 3.8 and 3.6 Flash, and the Flash-Lite models, with their thinking levels in the Chat picker. Only stable models are offered.
+- **Image models (Nano Banana):** Nano Banana 2.1, 2 Lite, 2 and Pro, and the original 2.5 (shut down by Google on March 15, 2027). Aspect ratios, resolution (512 px to 4K, as each model allows) and thinking come from the model; one image per send (variations too). Edits and references work by describing the change (Google's image models take no painted mask and make no transparent backgrounds). Every image carries Google's SynthID watermark.
+- **Nothing is kept at Google** for later turns (`store: false`): the app sends the conversation from its own copy each time, so you can switch between OpenAI and Gemini in the middle of a chat. A reply cut off when the app closes shows Retry.
+- **Your Google AI Pro credit:** Google AI Pro includes $10 a month of Gemini API credit, claimed in AI Studio. Turn it on in **Settings → Billing & budget** and enter the balance AI Studio shows; unused credit carries over (each month's grant lasts 12 months), and past it requests use your Prepay balance (billed to your card). Until you set it up, Gemini spend counts as billed to your card and asks first.
 
 ![First run](docs/screenshots/first-run.png)
 
@@ -145,7 +154,7 @@ Use Image Studio from your phone over your own [Tailscale](https://tailscale.com
   - captions and watermarks; animations from 2–60 stills, slideshows, joins, grids; frames and contact sheets out of an animation;
   - "fit under N MB", a quick Preview and presets.
 - **ffmpeg** is a one-time download you agree to in **Settings → Video & animation** (FFmpeg-Builds' pinned LGPL build from github.com, its size and SHA-256 checked before it's unpacked, never updated by itself), or point the app at your own `ffmpeg.exe`. It runs as a separate program with a fixed list of arguments (never a command line you or the AI wrote) and no network. On Windows "N" editions MP4 needs the Media Feature Pack (WebM still works).
-- No video models in 1.0: OpenAI shut down its video API in September 2026. Veo video comes with Gemini in 1.1.
+- No video models yet: OpenAI shut down its video API in September 2026. Google's Veo and Gemini Omni video come in 1.2.
 
 ![Convert / Edit](docs/screenshots/convert.png)
 
@@ -156,15 +165,16 @@ The app connects only to these hosts, and every request is checked against an al
 | Host                                                                                                       | When                                                                                                                         |
 | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `api.openai.com`                                                                                           | Every OpenAI request (chat, images, models, the optional Costs API).                                                         |
+| `generativelanguage.googleapis.com` (`/v1beta` only)                                                       | Every Gemini request (chat, images, models), with a Google key in use. Images come back inline.                              |
 | The HTTPS address OpenAI returns for your own result                                                       | Downloading a generated result, if OpenAI serves it from storage; never with your key.                                       |
 | `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com`, `push.services.mozilla.com` | Only with phone push alerts on: an encrypted "something finished" alert (no prompt or image) to the address your phone gave. |
 | `github.com` and `release-assets.githubusercontent.com`                                                    | Only while the one-time ffmpeg download you agreed to runs.                                                                  |
 | `127.0.0.1` / your Tailscale tailnet                                                                       | Only with the phone companion on.                                                                                            |
 
 - No telemetry, no update checks, no other downloads. Redirects are never followed by themselves, and Chromium doesn't look for a proxy or download spelling dictionaries.
-- **Keys** are encrypted with Windows, never logged, never sent to the phone, and only ever sent to OpenAI. The Admin key is only used for one read-only request (`GET /v1/organization/costs`).
-- Your prompts and images go to OpenAI under its [API terms](https://openai.com/policies/) and nowhere else.
-- Tests and fixtures mode (`--fixtures`) use a local fake OpenAI server and never call the real API.
+- **Keys** are encrypted with Windows, never logged, never sent to the phone, and only ever sent to their own provider. The Admin key is only used for one read-only request (`GET /v1/organization/costs`).
+- Your prompts and images go only to the provider of the model you picked: OpenAI under its [API terms](https://openai.com/policies/), Google under the [Gemini API terms](https://aistudio.google.com/docs/terms).
+- Tests and fixtures mode (`--fixtures`) use local fake OpenAI and Gemini servers and never call a real API.
 
 ## Data folders and the Trash
 

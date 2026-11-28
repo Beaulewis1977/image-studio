@@ -16,6 +16,7 @@ import {
   Library,
   MessageSquare,
   Ratio,
+  Server,
   Star,
   Tag,
   X
@@ -296,6 +297,7 @@ export function FilterBar({
     (m) => m.slice(m.indexOf(':') + 1),
     (m) => providerLabel(m.slice(0, m.indexOf(':')))
   )
+  const providers = options(result, 'providers', (p) => providerLabel(p))
   const tags = options(result, 'tags', (t) => t)
   const collections = options(result, 'collectionIds', (id) => label(`collection:${id}`))
   const shapes = options(result, 'shapes', (s) => SHAPE_LABEL[s as Shape] ?? s)
@@ -381,6 +383,22 @@ export function FilterBar({
           }}
         />
       </Chip>
+      {/* Provider (Phase 9a): once the library has images from more than one. */}
+      {(providers.length > 1 || !!filters.providers?.length) && (
+        <Chip
+          icon={<Server />}
+          label="Provider"
+          value={picked(filters.providers, providers)}
+          active={!!filters.providers?.length}
+          onClear={() => set({ providers: undefined })}
+        >
+          <OptionList
+            options={providers}
+            selected={filters.providers ?? []}
+            onChange={(v) => set({ providers: v })}
+          />
+        </Chip>
+      )}
       <Chip
         icon={<Cpu />}
         label="Model"

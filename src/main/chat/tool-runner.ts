@@ -383,7 +383,8 @@ export class ToolRunner {
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',
-        progress: undefined
+        progress: undefined,
+        ...(result.note ? { note: result.note } : {})
       }))
       await h.paid.settle(sid, rt, asstId, job.id, cost, {
         keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)

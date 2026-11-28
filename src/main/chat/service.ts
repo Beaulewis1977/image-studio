@@ -782,7 +782,10 @@ export class ChatService {
   ): Cost {
     const p = this.d.registry.get(ref.provider)
     const raw = p?.estimate.image?.(ref.model, options, promptChars, inputs)
-    const lines = raw && Array.isArray(inputs) ? this.learnedInputs(ref, raw, inputs) : raw
+    const lines =
+      raw && Array.isArray(inputs) && !p?.estimate.fixedInputImageTokens
+        ? this.learnedInputs(ref, raw, inputs)
+        : raw
     if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
   }
@@ -1642,7 +1645,14 @@ export class ChatService {
       else bytes += Buffer.byteLength(c.text)
       if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
     }
-    return { bytes, items: req.context.length + 1, images }
+    // The provider's note goes too where the provider resends it (Gemini: the
+    // saved steps of earlier replies, their function calls and results).
+    let items = req.context.length + 1
+    if (req.state) {
+      bytes += Buffer.byteLength(JSON.stringify(req.state.data))
+      items += Object.values(req.state.data).flat(2).length
+    }
+    return { bytes, items, images }
   }
 
   private dims(assetId: string): ImageDims {
@@ -2593,8 +2603,9 @@ export class ChatService {
         }))
     }
     // The provider's note for next turn: it now covers this reply too. A turn
-    // with the app's tools starts fresh next time (the copy is rebuilt).
-    if (!usedTools && lastOutcome?.state)
+    // with the app's tools starts fresh next time (the copy is rebuilt),
+    // unless the provider's note is kept by the app's own items (Gemini).
+    if ((!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
       rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
@@ -3437,6 +3448,13 @@ export class ChatService {
       }
       live.quitting = true
       live.abort.abort()
+      // A provider whose closed stream isn't known to stop the charges keeps
+      // its whole hold at the next start (no progress is written for it).
+      if (
+        this.d.registry.get(this.d.jobs.get(r.jobId)?.provider ?? '')?.info.stopEndsCharges ===
+        false
+      )
+        continue
       const p = { endedAt: this.now(), outBytes: r.outBytes, image: r.image }
       quits.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
     }
@@ -3485,6 +3503,9 @@ export class ChatService {
     // When it stopped can't be told: its whole hold stays, but an image it may
     // have started is still written down (a later read-back without it isn't the whole cost).
     const uncertain = { imageStarted: r.image }
+    // A provider whose closed stream isn't known to stop the charges (Gemini:
+    // no cancel, nothing to read back, hidden thinking): its whole hold stays.
+    if (!r.background && provider.info.stopEndsCharges === false) return uncertain
     if (!r.background)
       return { progress: { endedAt: this.now(), outBytes: r.outBytes, image: r.image } }
     const handle = this.d.jobs.get(job.id)?.handle

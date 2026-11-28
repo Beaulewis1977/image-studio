@@ -64,7 +64,9 @@ export const NEVER_BACKED_UP = [
   'staging',
   'convert-tmp',
   'perf-sources',
-  'models-cache.json'
+  'models-cache.json',
+  // Phase 9a: the Gemini models list (read again with the key in use).
+  'gemini-models-cache.json'
 ] as const
 
 const SETTINGS = 'settings.json'

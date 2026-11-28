@@ -3,7 +3,7 @@
 // the tool guide lists only up to 2.5. So the app tries 2.6; if OpenAI refuses
 // it in the tool, the turn uses 2.5 (Sunburst for Sunburst, Flare for Flare)
 // and says so, and the app remembers that for a week before trying 2.6 again.
-// Settings → OpenAI account shows what's remembered.
+// Settings → Providers & accounts shows what's remembered.
 
 import { familyOf } from '@shared/pricing'
 import { JsonStore } from '../../core/json-store'

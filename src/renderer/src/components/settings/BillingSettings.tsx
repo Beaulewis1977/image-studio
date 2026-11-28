@@ -1,12 +1,12 @@
-// Settings → Billing & budget (Phase 5): the OpenAI monthly API credit
-// (amount, renewal day, the balance you entered, paid credits or
-// auto-recharge, what it covers), the budgets (overall and OpenAI, each
-// with a hard stop), the warning levels, the time zone, and Image Studio's
-// own OpenAI project for the Costs API.
+// Settings → Billing & budget (Phase 5; per provider from Phase 9a): each
+// provider's credit (amount, renewal day, the balance you entered, what's
+// billed past it, what it covers, whether it carries over), the budgets
+// (overall and per provider, each with a hard stop), the warning levels, the
+// time zone, and Image Studio's own OpenAI project for the Costs API.
 
 import { useState } from 'react'
 import type { BudgetLimit, CreditSettings, SpendingSettings } from '@shared/types'
-import { DEFAULT_PROVIDER_SPENDING, providerSpending } from '@shared/types'
+import { DEFAULT_CREDIT, DEFAULT_PROVIDER_SPENDING, providerSpending } from '@shared/types'
 import { systemTimeZone } from '@shared/billing'
 import { formatUsd } from '@shared/format'
 import { Row } from './page'
@@ -53,43 +53,119 @@ function Usd({
   )
 }
 
-function withOpenAI(
+function withProvider(
   s: SpendingSettings,
+  provider: string,
   patch: Partial<typeof DEFAULT_PROVIDER_SPENDING>
 ): Partial<SpendingSettings> {
-  const cur = providerSpending(s, 'openai')
-  return { providers: { ...s.providers, openai: { ...cur, ...patch } } }
+  const cur = providerSpending(s, provider)
+  return { providers: { ...s.providers, [provider]: { ...cur, ...patch } } }
 }
 
-export function CreditFields({ spending, save }: { spending: SpendingSettings; save: Save }) {
-  const c = providerSpending(spending, 'openai').credit
+/** What each provider's credit is, in its own words (and a new one's starting values). */
+interface CreditCopy {
+  label: string
+  hint: string
+  renews: string
+  balance: string
+  fallback: string
+  fallbackHint: string
+  covers: string
+  /** The credit's values when you first turn it on. */
+  start?: Partial<CreditSettings>
+  /** Show "Unused credit carries over" (OpenAI's never does). */
+  rollover: boolean
+}
+
+const COPY: Record<string, CreditCopy> = {
+  openai: {
+    label: 'OpenAI monthly API credit',
+    hint: 'The API credit that comes with your ChatGPT plan, for the linked API organization: e.g. $100 a month on Pro. It renews each billing period and doesn’t roll over; the first period may be prorated (enter its balance below).',
+    renews: 'The day of the month your ChatGPT plan renews',
+    balance: 'What OpenAI’s billing page shows now (e.g. the prorated first period).',
+    fallback: 'I have paid credits or auto-recharge',
+    fallbackHint:
+      'On: past the free credit, OpenAI uses your paid credits (billed to your card), and the app asks before anything goes past it. Off: OpenAI refuses requests once the credit is used up.',
+    covers:
+      'OpenAI: all paid API usage in the linked organization (Responses API, Images API, built-in tools…; not Codex through API keys). Untick a kind of spend it doesn’t cover for you.',
+    rollover: false
+  },
+  google: {
+    label: 'Google AI Pro monthly credit',
+    hint: 'Google AI Pro includes $10 a month of Google Developer Program credit for the Gemini API, claimed in Google AI Studio for a paid key. Each month’s grant lasts 12 months, so what’s left carries over. Google has no API for the balance: enter what AI Studio’s Billing page shows.',
+    renews: 'The day of the month the new grant arrives',
+    balance: 'Your promotional credit left, as AI Studio’s Billing page shows it.',
+    fallback: 'Past the credit, use my Prepay balance',
+    fallbackHint:
+      'On (Google’s paid tier needs a Prepay balance): past the free credit, requests draw on your Prepay balance, billed to your card, and the app asks before anything goes past it. Credits pause while the Prepay balance is $0.',
+    covers:
+      'Google: Gemini API usage with a paid key (chat and images). Untick a kind of spend it doesn’t cover for you.',
+    start: { monthlyUsd: 10, rollsOver: true, paidFallback: true },
+    rollover: true
+  }
+}
+
+const copyOf = (provider: string, label: string): CreditCopy =>
+  COPY[provider] ?? {
+    label: `${label} credit`,
+    hint: `A prepaid ${label} credit, if you have one. Anything it doesn’t cover is billed to your card.`,
+    renews: 'The day of the month it renews',
+    balance: `What ${label} shows as your balance now.`,
+    fallback: 'Past the credit, bill my card',
+    fallbackHint:
+      'On: past the credit, requests go on and are billed to your card (the app asks first).',
+    covers: 'Untick a kind of spend it doesn’t cover for you.',
+    rollover: true
+  }
+
+export function CreditFields({
+  spending,
+  save,
+  provider = 'openai',
+  label = 'OpenAI'
+}: {
+  spending: SpendingSettings
+  save: Save
+  provider?: string
+  label?: string
+}) {
+  const copy = copyOf(provider, label)
+  const saved = spending.providers[provider]
+  // A provider not set up yet starts from its own values (Google: $10, carries over).
+  const c: CreditSettings = saved ? saved.credit : { ...DEFAULT_CREDIT, ...copy.start }
   const put = (patch: Partial<CreditSettings>): void =>
-    save(withOpenAI(spending, { credit: { ...c, ...patch } }))
+    save(withProvider(spending, provider, { credit: { ...c, ...patch } }))
   const tz = spending.timeZone ?? systemTimeZone()
+  const name = (s: string): string => (provider === 'openai' ? s : `${label}: ${s}`)
+  const counts = c.rollsOver ? ', adding each month’s grant' : ' until the credit renews'
   return (
-    <div className="space-y-1" data-credit-settings>
-      <Row
-        label="OpenAI monthly API credit"
-        hint="The API credit that comes with your ChatGPT plan, for the linked API organization: e.g. $100 a month on Pro. It renews each billing period and doesn’t roll over; the first period may be prorated (enter its balance below)."
-      >
+    <div
+      className="space-y-1"
+      {...(provider === 'openai'
+        ? { 'data-credit-settings': '' }
+        : { 'data-provider-credit': provider })}
+    >
+      <Row label={copy.label} hint={copy.hint}>
         <div className="flex items-center gap-2">
           <Usd
             key={`m${c.monthlyUsd}`}
             value={c.monthlyUsd}
-            label="Monthly credit"
+            label={name('Monthly credit')}
             disabled={!c.enabled}
             onSave={(monthlyUsd) => put({ monthlyUsd })}
           />
           <Switch
             checked={c.enabled}
             onCheckedChange={(enabled) => put({ enabled })}
-            aria-label="Track the monthly API credit"
+            aria-label={
+              provider === 'openai' ? 'Track the monthly API credit' : `Track the ${label} credit`
+            }
           />
         </div>
       </Row>
       <Row
         label="Renews on day"
-        hint={`The day of the month your ChatGPT plan renews (at midnight, ${tz}). A short month renews on its last day.`}
+        hint={`${copy.renews} (at midnight, ${tz}). A short month renews on its last day.`}
       >
         <Input
           key={`r${c.renewalDay}`}
@@ -101,7 +177,7 @@ export function CreditFields({ spending, save }: { spending: SpendingSettings; s
             else e.target.value = String(c.renewalDay)
           }}
           inputMode="numeric"
-          aria-label="Renewal day"
+          aria-label={name('Renewal day')}
           disabled={!c.enabled}
           className="h-8 w-[64px] text-right tabular-nums"
         />
@@ -110,33 +186,40 @@ export function CreditFields({ spending, save }: { spending: SpendingSettings; s
         label="Balance now"
         hint={
           c.balance
-            ? `You entered ${formatUsd(c.balance.usd)} on ${new Date(c.balance.at).toLocaleString('en-US', { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' })}. Image Studio counts from it until the credit renews (Billing → Match my balance updates it).`
-            : 'What OpenAI’s billing page shows now (e.g. the prorated first period). Image Studio counts from it until the credit renews.'
+            ? `You entered ${formatUsd(c.balance.usd)} on ${new Date(c.balance.at).toLocaleString('en-US', { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' })}. Image Studio counts from it${counts} (Billing → Match my balance updates it).`
+            : `${copy.balance} Image Studio counts from it${counts}.`
         }
       >
         <Usd
           key={`b${c.balance?.at ?? 0}`}
           value={c.balance?.usd ?? 0}
-          label="Balance now"
+          label={name('Balance now')}
           disabled={!c.enabled}
           onSave={(usd) => put({ balance: { usd, at: Date.now() } })}
         />
       </Row>
-      <Row
-        label="I have paid credits or auto-recharge"
-        hint="On: past the free credit, OpenAI uses your paid credits (billed to your card), and the app asks before anything goes past it. Off: OpenAI refuses requests once the credit is used up."
-      >
+      {copy.rollover && (
+        <Row
+          label="Unused credit carries over"
+          hint="On: each month’s grant is added and lasts 12 months. Google doesn’t say how old the grants in your balance are, so the balance you enter counts until the next renewal: enter it again then (Billing → Update the balance). Off: it starts again at the monthly amount each renewal."
+        >
+          <Switch
+            checked={c.rollsOver}
+            onCheckedChange={(rollsOver) => put({ rollsOver })}
+            aria-label={name('Unused credit carries over')}
+            disabled={!c.enabled}
+          />
+        </Row>
+      )}
+      <Row label={copy.fallback} hint={copy.fallbackHint}>
         <Switch
           checked={c.paidFallback}
           onCheckedChange={(paidFallback) => put({ paidFallback })}
-          aria-label="I have paid credits or auto-recharge"
+          aria-label={name(copy.fallback)}
           disabled={!c.enabled}
         />
       </Row>
-      <Row
-        label="What the credit covers"
-        hint="OpenAI: all paid API usage in the linked organization (Responses API, Images API, built-in tools…; not Codex through API keys). Untick a kind of spend it doesn’t cover for you."
-      >
+      <Row label="What the credit covers" hint={copy.covers}>
         <div className="flex items-center gap-3 text-[13px]">
           {(['chat', 'image', 'video'] as const).map((k) => (
             <label key={k} className="flex items-center gap-1.5">
@@ -144,7 +227,7 @@ export function CreditFields({ spending, save }: { spending: SpendingSettings; s
                 checked={c.covers[k]}
                 onCheckedChange={(v) => put({ covers: { ...c.covers, [k]: v === true } })}
                 disabled={!c.enabled}
-                aria-label={`Covers ${k}`}
+                aria-label={name(`Covers ${k}`)}
               />
               {k === 'chat' ? 'Chat' : k === 'image' ? 'Images' : 'Video'}
             </label>
@@ -196,8 +279,16 @@ function BudgetRow({
   )
 }
 
-export function BudgetFields({ spending, save }: { spending: SpendingSettings; save: Save }) {
-  const o = providerSpending(spending, 'openai')
+export function BudgetFields({
+  spending,
+  save,
+  providers = [{ id: 'openai', label: 'OpenAI' }]
+}: {
+  spending: SpendingSettings
+  save: Save
+  /** The providers to show a budget for (those with a key). */
+  providers?: { id: string; label: string }[]
+}) {
   const levels = spending.warnAt.join('% and ')
   return (
     <div className="space-y-1" data-budget-settings>
@@ -207,12 +298,18 @@ export function BudgetFields({ spending, save }: { spending: SpendingSettings; s
         value={spending.overall}
         onSave={(overall) => save({ overall })}
       />
-      <BudgetRow
-        label="OpenAI budget"
-        hint={`Image Studio’s own OpenAI spend, ${o.credit.enabled ? 'per credit period (renewal to renewal)' : 'per calendar month'}. Warns at ${levels}%.`}
-        value={o.budget}
-        onSave={(budget) => save(withOpenAI(spending, { budget }))}
-      />
+      {providers.map((p) => {
+        const o = providerSpending(spending, p.id)
+        return (
+          <BudgetRow
+            key={p.id}
+            label={`${p.label} budget`}
+            hint={`Image Studio’s own ${p.label} spend, ${o.credit.enabled ? 'per credit period (renewal to renewal)' : 'per calendar month'}. Warns at ${levels}%.`}
+            value={o.budget}
+            onSave={(budget) => save(withProvider(spending, p.id, { budget }))}
+          />
+        )
+      })}
     </div>
   )
 }
@@ -300,7 +397,7 @@ export function CostsProjectField({ spending, save }: { spending: SpendingSettin
         onBlur={() => {
           if (bad) return
           const next = t || null
-          if (next !== cur) save(withOpenAI(spending, { costsProjectId: next }))
+          if (next !== cur) save(withProvider(spending, 'openai', { costsProjectId: next }))
         }}
         placeholder="proj_…"
         aria-label="OpenAI project id"
