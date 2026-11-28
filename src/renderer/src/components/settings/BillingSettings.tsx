@@ -310,6 +310,16 @@ export function BudgetFields({
           />
         )
       })}
+      {spending.video && (
+        <div data-video-budget>
+          <BudgetRow
+            label="Video budget"
+            hint={`Video from every provider, per calendar month, on top of the budgets above. Every video asks first, and its hard stop counts the most a clip can cost. Video isn’t counted or stopped by the daily cap. Warns at ${levels}%.`}
+            value={spending.video}
+            onSave={(video) => save({ video })}
+          />
+        </div>
+      )}
     </div>
   )
 }

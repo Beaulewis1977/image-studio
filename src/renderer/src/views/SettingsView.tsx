@@ -64,6 +64,7 @@ import {
 } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FfmpegRow } from '@/components/settings/FfmpegSettings'
+import { GoogleVideoNotes, VideoOptionsFields } from '@/components/settings/VideoSettings'
 import { ConvertControls } from '@/components/media/ConvertControls'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
@@ -98,7 +99,6 @@ import {
   SizeControl
 } from '@/components/settings/GenerationControls'
 import {
-  LaterNote,
   Row,
   SeeAlso,
   SettingItem,
@@ -1007,12 +1007,17 @@ export function SettingsView() {
             <SettingItem id="video.status">
               <Row
                 stack
-                label="Video generation"
-                hint="OpenAI shut down the Sora 2 models and the Videos API on September 24, 2026, with no replacement, so the app can’t generate video with OpenAI."
+                label="Google video (Gemini Omni)"
+                hint="Videos with Gemini Omni 1.2 Flash and your Gemini key: what the composer starts with (each chat and project can change it)."
               >
-                <LaterNote>
-                  Video with Google Veo arrives with the Gemini provider (Phase 9).
-                </LaterNote>
+                <div className="space-y-3" data-google-video>
+                  <VideoOptionsFields
+                    value={gen.video}
+                    model={videoInfo?.video ? videoInfo : undefined}
+                    onChange={(video) => updateGen({ video })}
+                  />
+                  <GoogleVideoNotes />
+                </div>
               </Row>
             </SettingItem>
             <FfmpegRow />

@@ -514,11 +514,12 @@ export const SETTINGS: SettingDef[] = [
     label: 'Monthly budgets',
     description:
       'All providers per month, and each provider per credit period (or month); warnings and a hard stop.',
-    keywords: ['budget', 'hard stop', 'limit', 'month', 'send anyway', 'google', 'gemini'],
+    keywords: ['budget', 'hard stop', 'limit', 'month', 'send anyway', 'google', 'gemini', 'video'],
     keys: [
       'spending.overall',
       'spending.providers.openai.budget',
-      'spending.providers.google.budget'
+      'spending.providers.google.budget',
+      'spending.video'
     ]
   },
   {
@@ -646,10 +647,27 @@ export const SETTINGS: SettingDef[] = [
   {
     id: 'video.status',
     section: 'video',
-    label: 'Video generation',
+    label: 'Google video (Gemini Omni)',
     description:
-      'OpenAI shut down the Sora video API on September 24, 2026, with no replacement, so the app can’t generate video with OpenAI. Video with Google Veo arrives in Phase 9.',
-    keywords: ['sora', 'video', 'veo', 'mp4']
+      'Videos with Gemini Omni 1.2 Flash and your Gemini key: length, resolution and aspect ratio, the price per second, and what Google keeps. Every Veo model in the Gemini API is shut down, and OpenAI shut down its video API in 2026.',
+    keywords: [
+      'video',
+      'omni',
+      'gemini',
+      'google',
+      'veo',
+      'sora',
+      'length',
+      'seconds',
+      'resolution',
+      '360p',
+      '720p',
+      'aspect',
+      'portrait',
+      'synthid',
+      'mp4'
+    ],
+    keys: ['generation.video']
   },
   {
     id: 'video.ffmpeg',
