@@ -1,7 +1,9 @@
 // Google Gemini prices (paid tier, standard), checked 2026-11-24 against
-// https://aistudio.google.com/docs/pricing.md and each model's page. USD per
-// 1M tokens. Google bills the models' thinking as output tokens, and image
-// models' pictures as image output tokens (a set number per size).
+// https://aistudio.google.com/docs/pricing.md and each model's page (video:
+// 2026-11-28). USD per 1M tokens. Google bills the models' thinking as output
+// tokens, image models' pictures as image output tokens (a set number per
+// size), and video as video output tokens (a set number per second at each
+// resolution: Gemini Omni 1.2 Flash, 1,931 at 360p and 5,792 at 720p).
 //
 // Some prices change on a date (Gemini 4 Carbon and Argon on 2026-12-01,
 // Gemini 3.8 and 3.6 Flash on 2027-01-01). The table the app uses is the one
@@ -9,14 +11,22 @@
 // saved when each request is made, so earlier costs never change.
 
 import { usage, type PriceEntry, type PriceTable } from '@shared/pricing'
-import type { ImageDims, ImageOptions, RequestSize } from '../types'
+import type { ImageDims, ImageOptions, RequestSize, VideoOptions } from '../types'
 import type { UsageLine } from '@shared/providers/types'
-import { GEMINI_ID, imageMaxOutput, imageOutputTokens, imageRow } from './capabilities'
+import {
+  GEMINI_ID,
+  imageMaxOutput,
+  imageOutputTokens,
+  imageRow,
+  videoRow,
+  videoTokensPerSecond
+} from './capabilities'
 
-export const PRICES_CHECKED = '2026-11-24'
+export const PRICES_CHECKED = '2026-11-28'
 export const PRICE_SOURCES = [
   'https://aistudio.google.com/docs/pricing.md',
-  'https://aistudio.google.com/docs/image-generation.md'
+  'https://aistudio.google.com/docs/image-generation.md',
+  'https://aistudio.google.com/docs/models/gemini-omni-flash.md'
 ]
 
 const M = 1_000_000
@@ -83,6 +93,19 @@ const IMAGE: Record<string, ImagePrices> = {
   'gemini-2.5-flash-image': { input: 0.3, output: 2.5, image: 30 }
 }
 
+interface VideoPrices {
+  /** Text, image and video input. */
+  input: number
+  /** Text and thinking output. */
+  output: number
+  /** Video output tokens. */
+  video: number
+}
+
+const VIDEO: Record<string, VideoPrices> = {
+  'gemini-omni-1.2-flash': { input: 1.5, output: 9, video: 12 }
+}
+
 /** The day before a date (YYYY-MM-DD): a new price is used from then (a day early). */
 function dayBefore(date: string): string {
   const d = new Date(`${date}T12:00:00Z`)
@@ -119,6 +142,11 @@ export function geminiPrices(now: Date = new Date()): PriceTable {
     add(model, 'image_input_token', i.input)
     add(model, 'output_token', i.output)
     add(model, 'image_output_token', i.image)
+  }
+  for (const [model, v] of Object.entries(VIDEO)) {
+    add(model, 'input_token', v.input)
+    add(model, 'output_token', v.output)
+    add(model, 'video_output_token', v.video)
   }
   return { provider: GEMINI_ID, checked: PRICES_CHECKED, sources: PRICE_SOURCES, entries }
 }
@@ -240,6 +268,65 @@ export function boundImage(
       output_token: imageMaxOutput(model) * count,
       image_text_input_token: (promptBytes + ITEM_TOKENS) * count,
       image_input_token: inputs.reduce((s, d) => s + inputImageTokens(model, d, true), 0) * count
+    }
+  )
+}
+
+// ─── Video (Phase 9b) ───────────────────────────────────────────────────
+
+/** The length a video request sends (a whole number of seconds the model takes). */
+export function videoSeconds(model: string, o: VideoOptions): number {
+  const r = videoRow(model)
+  const d = Math.round(o.duration ?? 0)
+  if (!r) return Math.max(1, d)
+  return Math.min(r.maxSeconds, Math.max(r.minSeconds, d || r.minSeconds))
+}
+
+/**
+ * A video's estimate: its video tokens (a set number per second at its
+ * resolution) and its input. Thinking isn't counted: Google doesn't say how
+ * much a video model thinks (the bound counts it, and real usage replaces both).
+ */
+export function estimateVideo(
+  model: string,
+  o: VideoOptions,
+  promptChars = 0,
+  inputs = 0
+): UsageLine[] | null {
+  const tps = videoTokensPerSecond(model, o.resolution)
+  if (tps === null) return null
+  return usage(
+    'video',
+    { provider: GEMINI_ID, model },
+    {
+      video_output_token: tps * videoSeconds(model, o),
+      input_token: roughTokens(promptChars) + inputs * 1_120
+    }
+  )
+}
+
+/**
+ * The most a video can cost (the video budget's hard stop): its video
+ * tokens, its input at a token per byte (images at their most, 2,240), and
+ * the model's whole output limit as thinking and text (nothing documented
+ * caps them).
+ */
+export function boundVideo(
+  model: string,
+  o: VideoOptions,
+  promptBytes: number,
+  inputs: number
+): UsageLine[] | null {
+  const r = videoRow(model)
+  const tps = videoTokensPerSecond(model, o.resolution)
+  if (!r || tps === null) return null
+  return usage(
+    'video',
+    { provider: GEMINI_ID, model },
+    {
+      video_output_token: tps * videoSeconds(model, o),
+      input_token: promptBytes + ITEM_TOKENS + inputs * 2_240,
+      output_token: r.maxOutput
     }
   )
 }

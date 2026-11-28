@@ -6,7 +6,7 @@
 // cap, within the caller's deadline.
 
 export interface FetchInit {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   headers: Record<string, string>
   body?: string
   signal?: AbortSignal

@@ -3,9 +3,14 @@
 // Everything Gemini-specific stays in this folder; the rest of the app sees
 // only the common types.
 //
-// No resume after a restart (approved 2026-11-24): with `store: false`
-// Google keeps nothing to pick up, so an interrupted reply shows Retry, and a
-// request cut off counts as maybe charged (its hold stays).
+// No resume after a restart for chat and images (approved 2026-11-24): with
+// `store: false` Google keeps nothing to pick up, so an interrupted reply
+// shows Retry, and a request cut off counts as maybe charged (its hold stays).
+//
+// Video (Phase 9b, approved 2026-11-28): Gemini Omni clips go with
+// `store: true`, so a paid clip is checked again by its id after a restart
+// (never sent again), and its interaction is deleted at Google once the clip
+// is saved (video.forget). Google can't cancel an Omni clip (no cancel).
 
 import type { ModelInfo } from '@shared/providers/types'
 import type { PriceTable } from '@shared/pricing'
@@ -15,7 +20,10 @@ import type {
   ChatRequest,
   ImageContext,
   ImageRequest,
-  Provider
+  JobHandle,
+  OpContext,
+  Provider,
+  VideoRequest
 } from '../types'
 import { GEMINI_ID, mappedIds, modelInfo } from './capabilities'
 import type { GeminiClient } from './client'
@@ -24,17 +32,22 @@ import type { GeminiModels } from './models'
 import {
   boundChat,
   boundImage,
+  boundVideo,
   chatHint,
   estimateChat,
   estimateImage,
+  estimateVideo,
   geminiPrices
 } from './prices'
+import { forgetVideo, resumeVideo, runVideo, VIDEO_TIMING, type VideoTiming } from './video'
 
 export interface GeminiProviderDeps {
   client: () => GeminiClient
   models: GeminiModels
   hasKey: () => boolean
   now?: () => Date
+  /** How often a clip is checked by its id (tests make it quick). */
+  videoTiming?: VideoTiming
 }
 
 export class GeminiProvider implements Provider {
@@ -110,6 +123,8 @@ export class GeminiProvider implements Provider {
     chatBound: boundChat,
     image: estimateImage,
     imageBound: boundImage,
+    video: estimateVideo,
+    videoBound: boundVideo,
     fixedInputImageTokens: true
   }
 
@@ -120,5 +135,13 @@ export class GeminiProvider implements Provider {
 
   readonly image = {
     run: (req: ImageRequest, ctx: ImageContext) => runImages(this.d.client(), req, ctx)
+  }
+
+  readonly video = {
+    run: (req: VideoRequest, ctx: OpContext) =>
+      runVideo(this.d.client(), req, ctx, this.d.videoTiming ?? VIDEO_TIMING),
+    resume: (handle: JobHandle, ctx: OpContext) =>
+      resumeVideo(this.d.client(), handle, ctx, undefined, this.d.videoTiming ?? VIDEO_TIMING),
+    forget: (handle: JobHandle) => forgetVideo(this.d.client(), handle)
   }
 }

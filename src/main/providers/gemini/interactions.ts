@@ -48,7 +48,7 @@ import {
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
 
-type Json = Record<string, unknown>
+export type Json = Record<string, unknown>
 
 /** Images sent as pixels when the context is rebuilt (older ones as a text line), as for OpenAI. */
 const NEWEST_IMAGES = 3
@@ -59,7 +59,7 @@ const TEXT_ROOM_BYTES = 1024 * 1024
 /** Nothing at all on the stream for this long: it's treated as dropped. */
 const IDLE_MS = 120_000
 
-function b64(bytes: Uint8Array): string {
+export function b64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64')
 }
 
@@ -183,10 +183,10 @@ function nextNote(
 
 // ─── The app's copy of the conversation → Interactions input steps ──────
 
-const textPart = (text: string): Json => ({ type: 'text', text })
+export const textPart = (text: string): Json => ({ type: 'text', text })
 
 /** An image as an Interactions content part (base64, inline). */
-function imagePart(mime: string, data: string): Json {
+export function imagePart(mime: string, data: string): Json {
   return { type: 'image', mime_type: mime, data }
 }
 
@@ -296,7 +296,7 @@ export function bodyBytes(body: unknown): number {
   return Buffer.byteLength(JSON.stringify(body), 'utf8')
 }
 
-const tooBig = (): ProviderError =>
+export const tooBig = (): ProviderError =>
   new ProviderError(
     {
       kind: 'bad_request',
@@ -397,7 +397,7 @@ function toolsOf(tools: ToolDef[]): Json[] {
 
 // ─── Usage ──────────────────────────────────────────────────────────────
 
-interface GeminiUsage {
+export interface GeminiUsage {
   total_input_tokens?: number
   total_cached_tokens?: number
   total_output_tokens?: number
@@ -407,9 +407,13 @@ interface GeminiUsage {
   output_tokens_by_modality?: { modality?: string; tokens?: number }[]
 }
 
-const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+export const num = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
 
-function byModality(list: GeminiUsage['input_tokens_by_modality'], modality: string): number {
+export function byModality(
+  list: GeminiUsage['input_tokens_by_modality'],
+  modality: string
+): number {
   return (list ?? [])
     .filter((m) => String(m?.modality ?? '').toLowerCase() === modality)
     .reduce((s, m) => s + num(m?.tokens), 0)

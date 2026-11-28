@@ -318,7 +318,23 @@ export interface Estimator {
     promptChars: number,
     inputs: number | ImageDims[]
   ): UsageLine[] | null
-  video?(model: string, options: VideoOptions): UsageLine[] | null
+  /** `inputs`: how many input images go (a start image or references). */
+  video?(
+    model: string,
+    options: VideoOptions,
+    promptChars?: number,
+    inputs?: number
+  ): UsageLine[] | null
+  /**
+   * The most a video can cost (the video budget's hard stop, and what's held
+   * while it's made). Absent: its estimate.
+   */
+  videoBound?(
+    model: string,
+    options: VideoOptions,
+    promptBytes: number,
+    inputs: number
+  ): UsageLine[] | null
   /**
    * Input images are billed by the provider's own per-image count (Gemini:
    * 1,120 tokens each, whatever the size), so `image()`'s count is kept: the
@@ -370,6 +386,13 @@ export interface VideoOps {
   run(req: VideoRequest, ctx: OpContext): Promise<VideoOutcome>
   resume?(handle: JobHandle, ctx: OpContext): Promise<VideoOutcome>
   cancel?(handle: JobHandle): Promise<void>
+  /**
+   * Delete what the provider keeps for this job (Gemini: the stored
+   * interaction), once its result is saved or it has ended. Done when it
+   * resolves (one that's already gone counts as done); the app tries again at
+   * the next start when it throws. Only for handles whose `data.kept` is true.
+   */
+  forget?(handle: JobHandle): Promise<void>
 }
 
 export interface Provider {

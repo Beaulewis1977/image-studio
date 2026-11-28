@@ -24,6 +24,7 @@ const UNIT_LABEL: Record<PriceUnit, string> = {
   image_output_token: 'Image output',
   image_text_input_token: 'Text input',
   cached_image_text_input_token: 'Cached text input',
+  video_output_token: 'Video output',
   image: 'Per image',
   second: 'Per second',
   megapixel: 'Per megapixel',

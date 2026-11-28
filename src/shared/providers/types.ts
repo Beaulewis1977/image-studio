@@ -241,11 +241,25 @@ export interface HostedTools {
 export interface VideoCaps {
   /** Lengths in seconds. */
   durations: number[]
+  /** The length used when none is chosen (else the first of `durations`). */
+  defaultDuration?: number
   resolutions: string[]
   aspectRatios: string[]
+  /** It makes sound (Gemini Omni: always; there's no switch). */
   audio: boolean
   imageToVideo: boolean
+  /** Input images it takes (a start image or references; absent: 1 when imageToVideo). */
+  maxInputImages?: number
+  /** Limits on input images (types and size; absent: the app's own conservative ones). */
+  inputs?: ImageInputLimits
+  /**
+   * With exactly two input images (they may be taken as a first and last
+   * frame) it's at most this many seconds long (Omni: 10).
+   */
+  twoImageMaxDuration?: number
   extras: OptionSpec[]
+  /** Some of these details aren't confirmed by the provider's docs. */
+  unconfirmed?: string[]
 }
 
 export interface ModelInfo {
@@ -345,6 +359,8 @@ export type PriceUnit =
   | 'image_output_token'
   | 'image_text_input_token'
   | 'cached_image_text_input_token'
+  /** Video output tokens (Gemini Omni bills a video as a set number of tokens per second). */
+  | 'video_output_token'
   | 'image'
   | 'second'
   | 'megapixel'

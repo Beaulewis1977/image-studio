@@ -164,6 +164,14 @@ export function geminiError(
         message: 'The model couldn’t make an image for this prompt. Try rewording it.',
         retryable: false
       }
+    case 'no_video':
+      return {
+        ...base,
+        kind: 'bad_request',
+        title: 'No video came back',
+        message: `Google finished without a video. ${message ?? 'Try rewording the prompt.'}`,
+        retryable: false
+      }
     case 'cancelled':
       return { ...base, kind: 'cancelled', title: 'Stopped', message: 'The request was stopped.' }
     case 'service_unavailable':

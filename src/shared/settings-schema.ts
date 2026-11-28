@@ -104,6 +104,7 @@ export const providerSpendingSchema = z.object({
           'image_output_token',
           'image_text_input_token',
           'cached_image_text_input_token',
+          'video_output_token',
           'image',
           'second',
           'megapixel',
