@@ -14,6 +14,8 @@ export interface VideoInfo {
   durationMs: number
   fps: number
   frames: number
+  /** It has a sound track (Phase 9b: Gemini Omni's clips do). */
+  audio?: boolean
 }
 
 /** The arguments: the input read as what its bytes are, its video stream copied to nowhere. */
@@ -71,9 +73,11 @@ export function parseVideoInfo(stdout: string, stderr: string): VideoInfo | null
       : frames > 0 && durationMs > 0
         ? Math.round((frames * 1000 * 100) / durationMs) / 100
         : NaN
+  const audio = /Stream #0:\d+[^\n]*?: Audio: /.test(stderr)
   return {
     width,
     height,
+    ...(audio ? { audio: true } : {}),
     durationMs: Number.isFinite(durationMs) ? durationMs : 0,
     fps: Number.isFinite(fps) ? fps : 0,
     frames: frames > 0 ? frames : Number.isFinite(fps) ? Math.round((fps * durationMs) / 1000) : 0
@@ -86,6 +90,7 @@ export function videoRecord(v: VideoInfo): Partial<Asset> {
     ...(v.width > 0 && v.height > 0 ? { width: v.width, height: v.height } : {}),
     ...(v.durationMs > 0 ? { durationMs: v.durationMs } : {}),
     ...(v.fps > 0 ? { fps: v.fps } : {}),
-    ...(v.frames > 0 ? { frames: v.frames } : {})
+    ...(v.frames > 0 ? { frames: v.frames } : {}),
+    ...(v.audio ? { audio: true } : {})
   }
 }

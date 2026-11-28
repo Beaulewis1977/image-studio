@@ -87,6 +87,7 @@ export function ImageScreen({
                 src={imageUrl(id)}
                 still={imageUrl(id, 'thumb-512')}
                 video={a?.media === 'video'}
+                sound={a?.media === 'video'}
                 alt={prompt || 'Image'}
                 className="max-h-[60dvh] w-full object-contain"
               />

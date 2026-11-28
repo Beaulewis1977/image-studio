@@ -282,6 +282,7 @@ function ImageCardInner({
               src={assetUrl(item.assetId)}
               still={imageUrl(item.assetId, 'thumb-512')}
               video={asset?.media === 'video'}
+              sound={asset?.media === 'video' && !!asset.audio}
               alt={prompt || 'Generated image'}
               loading="lazy"
               className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"

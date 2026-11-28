@@ -53,6 +53,8 @@ export interface HarnessExtras {
   phonePolicy?: () => PhonePolicy
   /** Shorter waits for stopping and quitting. */
   timing?: Partial<StopTiming>
+  /** A provider's video once it's saved (Phase 9b: facts and a poster with ffmpeg). */
+  describeVideo?: (assetId: string) => Promise<void>
 }
 
 export interface ChatHarness {

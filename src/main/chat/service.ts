@@ -150,6 +150,11 @@ export class PcOnlyError extends Error {
 }
 
 export interface ChatServiceDeps {
+  /**
+   * A video a provider made, once it's saved (Phase 9b): its facts and a
+   * poster, with the app's ffmpeg when there is one (the conversion service).
+   */
+  describeVideo?: (assetId: string) => Promise<void>
   dataDir: string
   roots: () => readonly string[]
   db: Database
@@ -2908,6 +2913,8 @@ export class ChatService {
           ...(meta.tool ? { tool: meta.tool } : {})
         })
         ids.push(asset.id)
+        // A video (Phase 9b): its facts and poster, read with ffmpeg when you have it.
+        if (asset.media === 'video') void this.d.describeVideo?.(asset.id)
         this.patchItem(sid, rt, asstId, key, (it) => ({
           ...(it as ReplyImage),
           status: 'done',

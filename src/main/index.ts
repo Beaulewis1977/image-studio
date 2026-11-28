@@ -438,6 +438,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   await costs.load()
   costs.start()
   const chat = new ChatService({
+    // A provider's video, once it's saved (Phase 9b): facts and a poster with ffmpeg.
+    describeVideo: (id) => convert.describeVideo(id),
     // The chat's media tools (Phase 7b): convert_media and animate_svg. The
     // conversion service is made below; the tools only use it when called.
     tools: mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),

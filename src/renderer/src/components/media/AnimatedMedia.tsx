@@ -41,6 +41,11 @@ export interface AnimatedMediaProps {
   /** Shown while paused when the frame can't be drawn (e.g. the thumbnail). */
   still: string
   video?: boolean
+  /**
+   * A video with sound (Phase 9b: Gemini Omni's clips): the player's own
+   * controls, so you can turn the sound on (it starts muted).
+   */
+  sound?: boolean
   className?: string
   style?: React.CSSProperties
   loading?: 'lazy' | 'eager'
@@ -68,6 +73,8 @@ export function AnimatedMedia(p: AnimatedMediaProps) {
         muted
         loop
         playsInline
+        controls={!!p.sound}
+        data-sound={p.sound ? 'controls' : undefined}
         autoPlay={playing}
         preload="metadata"
         poster={p.still}

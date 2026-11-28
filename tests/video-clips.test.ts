@@ -278,6 +278,26 @@ describe('Stop, and a restart mid-clip', () => {
   })
 })
 
+describe('the saved clip', () => {
+  it('is described once it’s saved (its facts and poster, with ffmpeg when there is one)', async () => {
+    const described: string[] = []
+    h = await chatHarness(
+      'clip-describe',
+      {},
+      { describeVideo: async (id) => void described.push(id) }
+    )
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, geminiDraft('make a video of a kite'))
+    await okClip(s.id)
+    const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
+    expect(described).toEqual([clipOf(replies(ms)[0])!.assetId])
+    const asset = h.db.assets.get(described[0])!
+    // Image to video and text to video keep their prompt; the lineage is "video" only with images.
+    expect(asset.prompt).toMatch(/Gemini clip/)
+    expect(asset.lineage).toBeUndefined()
+  })
+})
+
 describe('Direct video', () => {
   it('your exact prompt to the video model: it always asks, then the clip finishes in its card', async () => {
     h = await chatHarness('clip-direct')

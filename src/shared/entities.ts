@@ -189,6 +189,8 @@ export interface Asset {
   tool?: AssetTool
   /** Image (absent) or video (Phase 9). */
   media?: 'image' | 'video'
+  /** A video with a sound track (read with ffmpeg; Phase 9b). */
+  audio?: boolean
   /** Videos and animations: length in milliseconds (one play). */
   durationMs?: number
   /** An animated GIF, WebP or PNG. */
