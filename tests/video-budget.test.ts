@@ -9,6 +9,7 @@ import { capPart, gate, gateAll, spendWarnings, videoPart } from '../src/shared/
 import type { Cost } from '../src/shared/providers/types'
 import { loadSettings } from '../src/shared/settings-schema'
 import { SpendLedger } from '../src/main/chat/spend'
+import { PaidWork, type PaidWorkHost } from '../src/main/chat/paid-work'
 import { DEFAULT_SETTINGS, type SpendingSettings } from '../src/shared/types'
 import { makeTemp, removeTemp } from './helpers'
 
@@ -68,7 +69,7 @@ describe('the gate', () => {
       spending: spending(),
       today: { spent: 0, reserved: 0 },
       video: true,
-      videoBoundUsd: 0.66
+      bound: cost([['video', 0.66]])
     })
     expect(need?.reason).toBe('video')
     expect(need?.message).toMatch(/about \$0\.070, at most \$0\.66/)
@@ -108,7 +109,7 @@ describe('the gate', () => {
       today: { spent: 0, reserved: 0 },
       budgets: [budget(4.5)],
       video: true,
-      videoBoundUsd: 0.94
+      bound: cost([['video', 0.94]])
     })
     expect(over.find((n) => n.reason === 'budget')).toMatchObject({ item: 'budget:video' })
     // Under the budget at its estimate, but not at its bound: still stopped.
@@ -119,7 +120,7 @@ describe('the gate', () => {
         today: { spent: 0, reserved: 0 },
         budgets: [budget(4.5)],
         video: true,
-        videoBoundUsd: 0.6
+        bound: cost([['video', 0.6]])
       }).some((n) => n.reason === 'budget')
     ).toBe(true)
     // An image doesn't touch the video budget.
@@ -189,5 +190,77 @@ describe('the spend ledger', () => {
     // Off: no line.
     s.video = { ...s.video, enabled: false }
     expect(ledger.budgets().some((b) => b.scope === 'video')).toBe(false)
+  })
+})
+
+describe('PR #28 review (Codex, 0e6ac89): a clip is checked at its bound everywhere', () => {
+  const line = (scope: string, spent: number, limit: number) => ({
+    scope,
+    label: scope === 'overall' ? 'All providers' : scope === 'video' ? 'Video' : 'Google',
+    range: { start: 0, end: 1 },
+    limitUsd: limit,
+    spentUsd: spent,
+    reservedUsd: 0,
+    hardStop: true
+  })
+
+  it('the overall and Google budgets count its bound, not its estimate (P1 #2)', () => {
+    const needs = gateAll({
+      estimate: cost([['video', 0.35]]),
+      bound: cost([['video', 0.94]]),
+      spending: spending(),
+      today: { spent: 0, reserved: 0 },
+      // Under both at the estimate ($3.75), over both at the bound ($4.34).
+      budgets: [line('overall', 3.4, 4), line('google', 3.4, 4)],
+      video: true
+    })
+    expect(needs.filter((n) => n.reason === 'budget').map((n) => n.item)).toEqual([
+      'budget:overall',
+      'budget:google'
+    ])
+  })
+
+  it('its card warns at 75% and 90% when the bound crosses them, on every path (P2)', () => {
+    // $3.40 of $5 used: $0.35 more is 75%, the $0.94 bound 86%.
+    const need = gate({
+      estimate: cost([['video', 0.35]]),
+      bound: cost([['video', 0.94]]),
+      spending: spending({ warnAt: [75, 90] }),
+      today: { spent: 0, reserved: 0 },
+      budgets: [{ ...line('video', 3.4, 5), hardStop: false }],
+      video: true
+    })
+    expect(need?.reason).toBe('video')
+    expect(need?.message).toMatch(/at most \$0\.94\. Video budget: 86% of \$5\.00 used with this\./)
+  })
+})
+
+describe('PR #28 review: a clip that may have been charged holds for its month (P1 #3)', () => {
+  it('a gone or maybe-charged clip keeps counting after midnight, until its month is over', async () => {
+    dir = await makeTemp('video-month-hold')
+    let now = Date.parse('2026-11-10T23:50:00-06:00')
+    const s = spending({ timeZone: 'America/Chicago' })
+    const ledger = new SpendLedger(
+      SpendLedger.pathIn(dir),
+      () => [dir!],
+      () => now,
+      () => s
+    )
+    await ledger.load()
+    const paid = new PaidWork(
+      { spend: ledger } as unknown as ConstructorParameters<typeof PaidWork>[0],
+      {} as PaidWorkHost
+    )
+    paid.holdMaybe({ id: 'j', createdAt: now, hold: 0.94, provider: 'google', op: 'video' })
+    const video = () => ledger.budgets().find((b) => b.scope === 'video')!.reservedUsd
+    expect(video()).toBeCloseTo(0.94)
+    now = Date.parse('2026-11-11T00:10:00-06:00')
+    expect(video()).toBeCloseTo(0.94)
+    now = Date.parse('2026-11-30T23:59:00-06:00')
+    expect(video()).toBeCloseTo(0.94)
+    // Never against the daily cap.
+    expect(ledger.today().reserved).toBe(0)
+    now = Date.parse('2026-12-01T00:01:00-06:00')
+    expect(video()).toBe(0)
   })
 })

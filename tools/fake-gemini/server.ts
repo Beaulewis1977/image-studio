@@ -17,7 +17,9 @@
 //   drop (the stream ends after interaction.created; the clip finishes after
 //   two checks by id) · videofail (the interaction fails) · gone (drop, then
 //   404 when checked) · deletefail (DELETE answers 503) · uri (the clip comes
-//   back as a link only)
+//   back as a link only) · cutoff (the stream ends before interaction.created:
+//   the id never arrives) · badclip (the clip isn't an MP4) · bigclip (a
+//   clip of about 200 KB)
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
@@ -430,7 +432,12 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     if (images.length === 2 && seconds > 10)
       return err(res, 400, 'invalid_request', 'First and last frame: 3 to 10 seconds.')
     const id = `v1_omni${++n}`
-    const clip = fakeMp4(`${lastUserText(input)}:${seconds}:${String(f.resolution)}:${n}`)
+    const clip =
+      scenario === 'badclip'
+        ? Buffer.from('not an mp4 at all, just some bytes', 'utf8')
+        : scenario === 'bigclip'
+          ? Buffer.concat([fakeMp4(`big:${n}`), Buffer.alloc(200 * 1024, 7)])
+          : fakeMp4(`${lastUserText(input)}:${seconds}:${String(f.resolution)}:${n}`)
     const videoPart: Json =
       scenario === 'uri'
         ? {
@@ -464,6 +471,12 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     }
     videos.set(id, v)
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    // Accepted, but cut off before its id was sent (it may have been charged).
+    if (scenario === 'cutoff') {
+      res.write(': keep-alive\n\n')
+      setTimeout(() => res.destroy(), 20)
+      return
+    }
     const send = (data: Json): void => {
       if (!res.destroyed)
         res.write(`event: ${String(data.event_type)}\ndata: ${JSON.stringify(data)}\n\n`)

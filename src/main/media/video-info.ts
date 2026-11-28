@@ -94,3 +94,21 @@ export function videoRecord(v: VideoInfo): Partial<Asset> {
     ...(v.audio ? { audio: true } : {})
   }
 }
+
+/** The biggest clip a provider's answer may hold (its answer is capped at 128 MiB too). */
+export const MAX_CLIP_BYTES = 128 * 1024 * 1024
+
+/**
+ * Bytes that are an MP4 (Phase 9b): an ISO-BMFF file whose first box is a
+ * whole `ftyp` box, with another box after it, and no larger than a clip can
+ * be. A clip is deleted at its provider only once a file that passes this is
+ * saved, so a broken answer never costs you the provider's copy.
+ */
+export function isMp4(b: Uint8Array): boolean {
+  if (b.byteLength < 16 || b.byteLength > MAX_CLIP_BYTES) return false
+  const box = (at: number): string => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3])
+  if (box(4) !== 'ftyp') return false
+  const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0
+  if (size < 16 || size + 8 > b.byteLength) return false
+  return /^[a-z0-9 ]{4}$/i.test(box(size + 4))
+}

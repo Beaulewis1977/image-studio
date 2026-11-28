@@ -155,16 +155,28 @@ export function buildContext(
         }
       })
       const line = attachmentLine(m, handles)
+      // A clip is never sent as an image: a short note names it instead.
+      const clips = images.filter((i) => isVideo(loader, i.sendId ?? i.assetId))
+      const notes = clips.map((i) => clipNote(i.handle, undefined))
       out.push({
         key: m.id,
         role: 'user',
-        text: line ? [m.text, line].join('\n\n') : m.text,
-        images
+        text: [m.text, line, ...notes].filter(Boolean).join('\n\n'),
+        images: images.filter((i) => !clips.includes(i))
       })
     } else {
       const images: ContextImage[] = []
+      const notes: string[] = []
       for (const it of m.items ?? [])
-        if (it.type === 'image' && it.status === 'done' && it.assetId)
+        if (
+          it.type === 'image' &&
+          it.status === 'done' &&
+          it.assetId &&
+          isVideo(loader, it.assetId)
+        )
+          // A saved clip (Phase 9b) is never sent to a chat model as an image.
+          notes.push(clipNote(handles.get(it.assetId) ?? 'img', it.prompt))
+        else if (it.type === 'image' && it.status === 'done' && it.assetId)
           images.push(
             contextImage(
               it.assetId,
@@ -182,11 +194,12 @@ export function buildContext(
           : m.status === 'interrupted'
             ? '\n\n[This reply was cut off before it finished.]'
             : ''
-      if (m.text.trim() || images.length)
+      const said = m.text.trim() ? m.text + cut : m.text
+      if (m.text.trim() || images.length || notes.length)
         out.push({
           key: m.id,
           role: 'assistant',
-          text: m.text.trim() ? m.text + cut : m.text,
+          text: [said, ...notes].filter((t) => t.trim()).join('\n\n'),
           images,
           toolCalls: []
         })
@@ -194,6 +207,17 @@ export function buildContext(
     if (m.id === upTo) break
   }
   return out
+}
+
+/** A video (a saved clip, or a conversion to MP4 or WebM). */
+function isVideo(loader: ImageLoader, assetId: string): boolean {
+  return loader.mimeOf(assetId)?.startsWith('video/') === true
+}
+
+/** What a chat model is told about a clip in the chat, in its place: "[video clip img_3: a paper boat]". */
+export function clipNote(handle: string, prompt: string | undefined): string {
+  const p = (prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
+  return `[video clip ${handle}${p ? `: ${p}` : ''}]`
 }
 
 /** Find an image by its handle (img_3) or asset id. */

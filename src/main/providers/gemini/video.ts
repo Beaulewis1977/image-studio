@@ -20,7 +20,7 @@
 
 import type { UsageLine } from '@shared/providers/types'
 import { usage } from '@shared/pricing'
-import { parseSse } from '../../net/sse'
+import { parseSse, StreamTooLargeError } from '../../net/sse'
 import {
   ProviderError,
   type JobHandle,
@@ -51,6 +51,23 @@ export interface VideoTiming {
   deadlineMs: number
   /** Nothing on the stream for this long: it's checked by its id instead. */
   idleMs: number
+  /** The biggest answer read, streamed or checked by its id (default MAX_VIDEO_ANSWER). */
+  maxAnswerBytes?: number
+}
+
+/** Too large for the app to take: it can't be fetched, however often it's checked. */
+function tooLarge(): ProviderError {
+  return new ProviderError(
+    {
+      kind: 'unknown',
+      title: 'The video is too large',
+      message:
+        'Google’s answer for this video is larger than the app takes, so it wasn’t saved. Google keeps it. It may have been charged.',
+      retryable: false,
+      terminal: true
+    },
+    'maybe'
+  )
 }
 
 export const VIDEO_TIMING: VideoTiming = {
@@ -137,33 +154,65 @@ function overAtGoogle(status: string): ProviderError {
             retryable: false,
             terminal: true
           },
-    'maybe'
+    'maybe',
+    // Google made no clip: its stored request can go.
+    true
   )
 }
 
-function result(
-  model: string,
-  v: { mime: string; data: string },
-  u: GeminiUsage | undefined
-): VideoOutcome {
+function result(model: string, mime: string, bytes: Uint8Array, u: GeminiUsage | undefined) {
   return {
-    results: [
-      {
-        kind: 'bytes',
-        image: {
-          mime: v.mime || 'video/mp4',
-          bytes: new Uint8Array(Buffer.from(v.data, 'base64'))
-        }
-      }
-    ],
+    results: [{ kind: 'bytes' as const, image: { mime: mime || 'video/mp4', bytes } }],
     usage: videoUsage(model, u, true)
+  }
+}
+
+/**
+ * A streamed clip's base64, decoded as it comes (Phase 9b): each delta is
+ * turned into bytes at once and its text let go, so the answer is never held
+ * as text, joined, and decoded again (the stream is capped like a GET).
+ */
+export class ClipBytes {
+  private carry = ''
+  private parts: Buffer[] = []
+  private size = 0
+  mime = ''
+
+  get empty(): boolean {
+    return !this.size && !this.carry
+  }
+
+  push(b64: string, mime?: string): void {
+    if (!this.mime && mime) this.mime = mime
+    const t = this.carry + b64.replace(/\s+/g, '')
+    const whole = t.length - (t.length % 4)
+    if (whole) {
+      const b = Buffer.from(t.slice(0, whole), 'base64')
+      this.parts.push(b)
+      this.size += b.byteLength
+    }
+    this.carry = t.slice(whole)
+  }
+
+  /** The clip's bytes, in one buffer of their own. */
+  bytes(): Uint8Array {
+    if (this.carry) this.push('====')
+    const out = new Uint8Array(this.size)
+    let at = 0
+    for (const p of this.parts) {
+      out.set(p, at)
+      at += p.byteLength
+    }
+    this.parts = []
+    return out
   }
 }
 
 /** A completed interaction: its clip, or why there's none. */
 function finished(model: string, steps: unknown, u: GeminiUsage | undefined): VideoOutcome {
   const v = videoOf(steps)
-  if (v && !v.uriOnly) return result(model, v, u)
+  if (v && !v.uriOnly)
+    return result(model, v.mime, new Uint8Array(Buffer.from(v.data, 'base64')), u)
   throw new ProviderError(
     v?.uriOnly
       ? {
@@ -272,6 +321,9 @@ export async function runVideo(
   let status = ''
   let u: GeminiUsage | undefined
   const steps: Json[] = []
+  // The clip's deltas, decoded as they come (never kept as text).
+  const clip = new ClipBytes()
+  let linked = false
   let idle: ReturnType<typeof setTimeout> | undefined
   const poke = (): void => {
     if (idle) clearTimeout(idle)
@@ -280,7 +332,7 @@ export async function runVideo(
   poke()
   try {
     if (res.body)
-      for await (const e of parseSse(res.body)) {
+      for await (const e of parseSse(res.body, timing.maxAnswerBytes ?? MAX_VIDEO_ANSWER)) {
         poke()
         let d: Json
         try {
@@ -309,17 +361,20 @@ export async function runVideo(
           steps[index] = step
         } else if (type === 'step.delta' && index >= 0 && d.delta && typeof d.delta === 'object') {
           const delta = d.delta as Json
-          const step = (steps[index] ??= { type: 'model_output', content: [] })
-          const content = Array.isArray(step.content)
-            ? (step.content as Json[])
-            : (step.content = [])
-          if (delta.type === 'video') (content as Json[]).push({ ...delta })
+          if (delta.type === 'video') {
+            if (typeof delta.data === 'string' && delta.data)
+              clip.push(
+                delta.data,
+                typeof delta.mime_type === 'string' ? delta.mime_type : 'video/mp4'
+              )
+            else if (typeof delta.uri === 'string') linked = true
+          }
         } else if (type === 'interaction.completed') {
           const it = (d.interaction ?? {}) as Json
           status = String(it.status ?? 'completed')
           u = it.usage as GeminiUsage | undefined
-          // A completed interaction may carry its steps whole.
-          if (Array.isArray(it.steps) && !videoOf(steps))
+          // A completed interaction may carry its steps whole (used when no delta brought the clip).
+          if (Array.isArray(it.steps) && clip.empty)
             steps.splice(0, steps.length, ...(it.steps as Json[]))
         } else if (type === 'error') {
           const err = (d.error ?? {}) as Json
@@ -336,6 +391,7 @@ export async function runVideo(
       }
   } catch (err) {
     if (err instanceof ProviderError) throw err
+    if (err instanceof StreamTooLargeError) throw tooLarge()
     if (ctx.signal.aborted) throw stopped()
     // Cut off with an id: checked by it below (never sent again).
     if (!handle)
@@ -352,7 +408,12 @@ export async function runVideo(
     if (idle) clearTimeout(idle)
   }
   if (ctx.signal.aborted) throw stopped()
-  if (status === 'completed') return finished(req.model, steps, u)
+  if (status === 'completed') {
+    if (!clip.empty) return result(req.model, clip.mime, clip.bytes(), u)
+    if (linked && !videoOf(steps))
+      steps.push({ type: 'model_output', content: [{ type: 'video', uri: '' }] })
+    return finished(req.model, steps, u)
+  }
   if (status === 'failed' || status === 'cancelled' || status === 'incomplete')
     throw overAtGoogle(status === 'cancelled' ? 'cancelled' : 'failed')
   if (!handle)
@@ -387,12 +448,13 @@ export async function resumeVideo(
       it = await client.request<Json>('GET', path, {
         signal: ctx.signal,
         timeoutMs: 120_000,
-        maxBytes: MAX_VIDEO_ANSWER
+        maxBytes: timing.maxAnswerBytes ?? MAX_VIDEO_ANSWER
       })
     } catch (err) {
       if (ctx.signal.aborted) throw stopped()
       const info = err instanceof ProviderError ? err.info : undefined
       if (info?.kind === 'not_found') throw overAtGoogle('gone')
+      if (info?.title === 'Answer too large') throw tooLarge()
       // A passing failure (the network, Google busy): checked again until the deadline.
       if (!info?.retryable || now() >= until) {
         if (err instanceof ProviderError) throw new ProviderError(err.info, 'maybe')

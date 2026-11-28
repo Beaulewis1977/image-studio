@@ -2,26 +2,30 @@
 // video call returns to the chat model once its provider has an id for it
 // (journaled first), and the clip runner finishes it in its card:
 //
-//   - the clip is saved to the library and its card, its cost counted once by
-//     its journal id, and only then its journal entry closed (paid-work.ts);
+//   - the clip is checked (a real MP4) and saved to the library and its card
+//     (the library alone when its chat is gone or in the Trash), its cost
+//     counted once by its journal id, and only then its journal entry closed;
+//   - only then is what its provider keeps deleted (Gemini: the stored
+//     interaction). Anything that goes wrong here (a save that failed, a file
+//     that isn't an MP4, the disk) keeps the provider's copy, and the clip is
+//     checked again by its id at the next start (never sent again);
+//   - a clip ends only when its provider says it's over (failed, cancelled
+//     there or gone): its hold is kept as "may have been charged";
 //   - Stop on its card stops waiting (Gemini can't cancel an Omni clip), and
 //     the clip is still checked by its id: one Google finishes anyway is
 //     paid for, so it's saved, marked "finished after you stopped it";
 //   - after a restart, a clip that was under way is checked by its id
-//     (never sent again), even when its reply has moved on;
-//   - what the provider keeps for it (Gemini: the stored interaction) is
-//     deleted once it's saved or over, and tried again at every start.
+//     (never sent again), even when its reply has moved on.
 //
 // The chat isn't blocked: none of this holds the chat's reply slot.
 
 import type { ReplyTool, SessionActivity } from '@shared/chat'
 import { appError, toErrorInfo } from '@shared/errors'
 import { costOf } from '@shared/pricing'
-import type { UsageLine } from '@shared/providers/types'
+import type { Cost, UsageLine } from '@shared/providers/types'
 import { log } from '../core/logger'
 import type { ProviderRegistry } from '../providers/registry'
 import { ProviderError, type ResultRef } from '../providers/types'
-import type { SaveMeta, ToolRun } from '../tools/types'
 import type { JobJournal, JobRecord } from './jobs'
 import type { PaidWork } from './paid-work'
 import type { Runtime } from './runtime'
@@ -31,7 +35,8 @@ export interface ClipHost {
   jobs: JobJournal
   paid: PaidWork
   registry: ProviderRegistry
-  open(sid: string): Promise<Runtime>
+  /** The clip's chat, open, while it's there (null: deleted or in the Trash). */
+  chat(sid: string): Promise<Runtime | null>
   patchItem(
     sid: string,
     rt: Runtime,
@@ -40,16 +45,25 @@ export interface ClipHost {
     fn: (i: ReplyTool) => ReplyTool,
     sync?: boolean
   ): void
-  saveResults(
-    sid: string,
-    rt: Runtime,
-    asstId: string,
-    callId: string,
+  /**
+   * Save a clip that passes its check: into its card and the library, or the
+   * library alone when its chat is gone (`rt` null). Nothing is saved (all
+   * failed) when a result isn't a real MP4.
+   */
+  saveClip(
+    job: JobRecord,
+    rt: Runtime | null,
     results: ResultRef[],
-    meta: SaveMeta
+    cost: Cost
   ): Promise<{ ids: string[]; failed: number }>
   keepUnsaved(sid: string, rt: Runtime, asstId: string, job: JobRecord, failed: number): boolean
   setActivity(sid: string, a: SessionActivity | null): void
+}
+
+/** What a clip came back with. */
+export interface ClipBack {
+  usage: UsageLine[]
+  results?: ResultRef[]
 }
 
 interface Clip {
@@ -64,7 +78,10 @@ export const FINISHED_AFTER_STOP =
 const STOPPED_CHECKING =
   'You stopped waiting. Google can’t cancel a clip, so it’s checked until Google says it’s done; it’s saved if Google still makes it.'
 const NOT_YET =
-  'Not finished yet at Google. It’s checked again the next time the app starts (it’s never sent again).'
+  'Not finished here yet. Google keeps it, and it’s checked again the next time the app starts (it’s never sent again).'
+/** The card's note for a clip that's back but couldn't be saved here. */
+export const NOT_SAVED =
+  'Google made it, but it couldn’t be saved here yet. Google keeps it, and it’s fetched again the next time the app starts (it’s never made or paid for again).'
 
 export class ClipRunner {
   private readonly clips = new Map<string, Clip>()
@@ -86,27 +103,18 @@ export class ClipRunner {
    * A video call handed over by the tool runner (or Direct mode) once its
    * provider had its id: `running` resolves when the clip is back.
    */
-  adopt(o: {
-    job: JobRecord
-    rt: Runtime
-    running: Promise<ToolRun>
-    abort: AbortController
-    hold: number
-  }): void {
-    const { job, rt } = o
-    const done = (async () => {
+  adopt(o: { job: JobRecord; running: Promise<ClipBack>; abort: AbortController }): void {
+    const { job } = o
+    this.track(job.id, o.abort, async () => {
+      let back: ClipBack
       try {
-        const ran = await o.running
-        // Saves the clip into its card and the library (through the reply's runtime).
-        const result = await ran.finish()
-        await this.settle(job.id, rt, ran.usage, result.unsaved ?? 0)
+        back = await o.running
       } catch (err) {
-        await this.ended(job.id, rt, err)
+        await this.ended(job.id, err)
+        return
       }
-    })().finally(() => {
-      if (this.clips.get(job.id)?.done === done) this.clips.delete(job.id)
+      await this.complete(job.id, back)
     })
-    this.clips.set(job.id, { jobId: job.id, abort: o.abort, done })
   }
 
   /**
@@ -116,59 +124,47 @@ export class ClipRunner {
   resume(job: JobRecord): void {
     if (this.clips.has(job.id) || this.closing) return
     const abort = new AbortController()
-    const done = (async () => {
-      const rt = await this.h.open(job.sessionId)
+    this.track(job.id, abort, async () => {
       const p = this.h.registry.get(job.provider)
       if (!p?.video?.resume || !job.handle) {
         await this.ended(
           job.id,
-          rt,
-          appError(
-            'unknown',
-            'Can’t be checked',
-            'This clip’s provider can’t be asked about it any more. It may have been charged.'
+          new ProviderError(
+            {
+              ...appError(
+                'unknown',
+                'Can’t be checked',
+                'This clip’s provider can’t be asked about it any more. It may have been charged.'
+              ),
+              terminal: true
+            },
+            'maybe'
           )
         )
         return
       }
+      let back: ClipBack
       try {
-        const outcome = await p.video.resume(job.handle, {
+        back = await p.video.resume(job.handle, {
           signal: abort.signal,
           onJob: async () => undefined,
           onProgress: () => undefined
         })
-        const now = this.h.jobs.get(job.id) ?? job
-        const a = rt.log.get(job.messageId)
-        const user = a?.replyTo ? rt.log.get(a.replyTo) : undefined
-        const key = job.key ?? 'direct-video'
-        const { failed } = await this.h.saveResults(
-          job.sessionId,
-          rt,
-          job.messageId,
-          key,
-          outcome.results,
-          {
-            ref: { provider: job.provider, model: job.model },
-            ...(user?.send?.chatModel && key !== 'direct-video'
-              ? { chatRef: user.send.chatModel }
-              : {}),
-            prompt: job.prompt ?? user?.text ?? '',
-            ...(now.lineage ? { parentId: now.lineage.parentId, lineage: now.lineage } : {}),
-            ...(key !== 'direct-video'
-              ? { tool: { name: 'create_video', source: { kind: 'app' as const }, callId: key } }
-              : {})
-          }
-        )
-        await this.settle(job.id, rt, outcome.usage, failed)
       } catch (err) {
-        await this.ended(job.id, rt, err)
+        await this.ended(job.id, err)
+        return
       }
-    })()
-      .catch((err: unknown) => log.warn(`Couldn’t check clip ${job.id}: ${(err as Error).message}`))
+      await this.complete(job.id, back)
+    })
+  }
+
+  private track(jobId: string, abort: AbortController, run: () => Promise<void>): void {
+    const done = run()
+      .catch((err: unknown) => log.warn(`Couldn’t finish clip ${jobId}: ${(err as Error).message}`))
       .finally(() => {
-        if (this.clips.get(job.id)?.done === done) this.clips.delete(job.id)
+        if (this.clips.get(jobId)?.done === done) this.clips.delete(jobId)
       })
-    this.clips.set(job.id, { jobId: job.id, abort, done })
+    this.clips.set(jobId, { jobId, abort, done })
   }
 
   /**
@@ -184,15 +180,15 @@ export class ClipRunner {
     if (!job) return false
     const at = Date.now()
     await this.h.jobs.setClip(job.id, { clipStopped: at })
-    const rt = await this.h.open(sid)
-    this.h.patchItem(sid, rt, messageId, key, (i) => ({
-      ...i,
-      stoppedAt: i.stoppedAt ?? at,
-      note: STOPPED_CHECKING
-    }))
-    const live = this.clips.get(job.id)
-    // Its stream closes; checking it by its id goes on (adopt's end starts it).
-    live?.abort.abort()
+    const rt = await this.h.chat(sid)
+    if (rt)
+      this.h.patchItem(sid, rt, messageId, key, (i) => ({
+        ...i,
+        stoppedAt: i.stoppedAt ?? at,
+        note: STOPPED_CHECKING
+      }))
+    // Its stream closes; checking it by its id goes on (its end starts it).
+    this.clips.get(job.id)?.abort.abort()
     return true
   }
 
@@ -207,32 +203,52 @@ export class ClipRunner {
     await Promise.allSettled([...this.clips.values()].map((c) => c.done))
   }
 
-  /** It's back: its cost counted once, the card done, the entry closed, Google's copy deleted. */
-  private async settle(
-    jobId: string,
-    rt: Runtime,
-    usage: UsageLine[],
-    failed: number
-  ): Promise<void> {
+  /**
+   * It's back: checked and saved, its cost counted once, the entry closed, and
+   * only then the provider's copy deleted. Anything that goes wrong here keeps
+   * the provider's copy and the entry open (its hold too): it's fetched again
+   * at the next start, never made or paid for again.
+   */
+  private async complete(jobId: string, back: ClipBack): Promise<void> {
     const job = this.h.jobs.get(jobId)
     if (!job) return
-    const cost = costOf(usage, this.h.registry.prices())
+    const cost = costOf(back.usage, this.h.registry.prices())
     const key = job.key ?? 'direct-video'
-    this.h.patchItem(job.sessionId, rt, job.messageId, key, (i) => ({
-      ...i,
-      status: 'done',
-      progress: undefined,
-      note: job.clipStopped ? FINISHED_AFTER_STOP : undefined
-    }))
-    await this.h.paid.settle(job.sessionId, rt, job.messageId, job.id, cost, {
-      keepOpen: this.h.keepUnsaved(job.sessionId, rt, job.messageId, job, failed)
-    })
-    this.h.setActivity(job.sessionId, 'finished')
-    if (!failed) await this.forget(jobId)
+    const sid = job.sessionId
+    try {
+      const rt = await this.h.chat(sid)
+      const { ids, failed } = await this.h.saveClip(job, rt, back.results ?? [], cost)
+      const unsaved = failed > 0 || ids.length === 0
+      if (rt) {
+        this.h.patchItem(sid, rt, job.messageId, key, (i) => ({
+          ...i,
+          status: 'done',
+          progress: undefined,
+          note: unsaved ? NOT_SAVED : job.clipStopped ? FINISHED_AFTER_STOP : undefined
+        }))
+        if (unsaved) this.h.keepUnsaved(sid, rt, job.messageId, job, 1)
+        await this.h.paid.settle(sid, rt, job.messageId, job.id, cost, { keepOpen: unsaved })
+        this.h.setActivity(sid, 'finished')
+      } else {
+        // Its chat is gone: counted once, by its id, from the journal.
+        const at = Date.now()
+        await this.h.jobs.settling(job.id, cost, false, unsaved, at)
+        await this.h.paid.chargeGone(this.h.jobs.get(job.id) ?? job, cost, at)
+        if (!unsaved) await this.h.jobs.end(job.id, 'done')
+      }
+      if (!unsaved) await this.forget(jobId)
+    } catch (err) {
+      log.warn(`Clip ${jobId} is back but couldn’t be saved yet: ${(err as Error).message}`)
+    }
   }
 
-  /** It ended without a clip (or its wait stopped): closed, kept open, or checked by its id. */
-  private async ended(jobId: string, rt: Runtime, err: unknown): Promise<void> {
+  /**
+   * It ended without a clip (or its wait stopped). Only its provider can end
+   * a clip (failed, cancelled there, gone): then it's closed, its hold kept as
+   * "may have been charged". Anything else (the network, still not done, a
+   * local error) keeps it open, checked again by its id at the next start.
+   */
+  private async ended(jobId: string, err: unknown): Promise<void> {
     const job = this.h.jobs.get(jobId)
     if (!job || this.closing) return
     const info = err instanceof ProviderError ? err.info : toErrorInfo(err)
@@ -243,36 +259,44 @@ export class ClipRunner {
       this.resume(job)
       return
     }
-    // Paid, but saving it failed, or a passing failure (the network, still not
-    // done): it stays open (its hold too), and it's checked again at the next start.
-    const passing = !info.terminal && info.retryable === true && !!job.handle
-    if (passing || job.settle) {
-      this.h.patchItem(job.sessionId, rt, job.messageId, key, (i) => ({
-        ...i,
-        note: passing ? NOT_YET : i.note
-      }))
+    const rt = await this.h.chat(job.sessionId).catch(() => null)
+    if (!(err instanceof ProviderError && info.terminal === true) || job.settle) {
+      if (rt)
+        this.h.patchItem(job.sessionId, rt, job.messageId, key, (i) => ({
+          ...i,
+          note: job.settle ? i.note : NOT_YET
+        }))
       return
     }
     const stopped = !!job.clipStopped
     await this.h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', job.hold ?? 0, err)
-    this.h.patchItem(job.sessionId, rt, job.messageId, key, (i) => ({
-      ...i,
-      status: stopped ? 'cancelled' : 'failed',
-      progress: undefined,
-      ...(stopped
-        ? { note: 'Stopped. Google didn’t make it (it may still have been charged).' }
-        : { error: info }),
-      ...(err instanceof ProviderError && err.charged === 'no' ? { charged: 'no' as const } : {})
-    }))
-    this.h.setActivity(job.sessionId, 'failed')
-    await this.forget(jobId)
+    if (rt) {
+      this.h.patchItem(job.sessionId, rt, job.messageId, key, (i) => ({
+        ...i,
+        status: stopped ? 'cancelled' : 'failed',
+        progress: undefined,
+        ...(stopped
+          ? { note: 'Stopped. Google didn’t make it (it may still have been charged).' }
+          : { error: info }),
+        ...(err.charged === 'no' ? { charged: 'no' as const } : {})
+      }))
+      this.h.setActivity(job.sessionId, 'failed')
+    }
+    // Google made nothing: its stored request is deleted. Anything else (a clip
+    // sent as a link, say) stays at Google: the app never deletes a clip unsaved.
+    if (err.nothingMade) await this.forget(jobId, true)
+    else await this.h.jobs.setClip(jobId, { forgetPending: false })
   }
 
-  /** Delete what the provider keeps for this job; tried again at the next start when it fails. */
-  async forget(jobId: string): Promise<void> {
+  /**
+   * Delete what the provider keeps for this job: only once its clip is saved
+   * (its entry closed as done), or when the provider said nothing was made.
+   * A saved clip's delete that fails is tried again at the next start.
+   */
+  async forget(jobId: string, nothingMade = false): Promise<void> {
     const job = this.h.jobs.get(jobId)
     if (!job?.forgetPending || !job.handle) return
-    if (job.state === 'running' || job.state === 'unknown' || job.state === 'submitting') return
+    if (job.state !== 'done' && !nothingMade) return
     const forget = this.h.registry.get(job.provider)?.video?.forget
     if (!forget) return
     try {
@@ -280,10 +304,11 @@ export class ClipRunner {
       await this.h.jobs.setClip(job.id, { forgetPending: false })
     } catch (err) {
       log.warn(`Couldn’t delete clip ${job.id} at its provider yet: ${(err as Error).message}`)
+      if (nothingMade) await this.h.jobs.setClip(job.id, { forgetPending: false })
     }
   }
 
-  /** At start: everything the providers still keep for finished clips is deleted. */
+  /** At start: what the providers still keep for saved clips is deleted. */
   async forgetAll(): Promise<void> {
     for (const j of this.h.jobs.all()) if (j.forgetPending) await this.forget(j.id)
   }

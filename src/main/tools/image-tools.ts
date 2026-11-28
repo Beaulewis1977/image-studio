@@ -400,7 +400,8 @@ function imagePlugin(
       provider: a.provider.info.id,
       model: a.ref.model,
       prompt: a.prompt,
-      ...(a.lineage ? { lineage: a.lineage } : {})
+      ...(a.lineage ? { lineage: a.lineage } : {}),
+      ...(a.vopts ? { videoOptions: clipOptions(a.vopts) } : {})
     }),
     async run(a, ctx) {
       const outcome: ImageOutcome | VideoOutcome = a.video
@@ -421,6 +422,7 @@ function imagePlugin(
           )
       return {
         usage: outcome.usage,
+        ...(a.video ? { results: outcome.results } : {}),
         // Paid: from here a failure leaves its journal entry open (picked up after a restart).
         finish: async () => {
           const { ids: saved, failed } = await ctx.saveResults(outcome.results, {
@@ -447,6 +449,19 @@ function imagePlugin(
         }
       }
     }
+  }
+}
+
+/** A clip's length, resolution and aspect ratio, as the gallery keeps them. */
+export function clipOptions(o: VideoOptions): {
+  duration?: number
+  resolution?: string
+  aspectRatio?: string
+} {
+  return {
+    ...(o.duration !== undefined ? { duration: o.duration } : {}),
+    ...(o.resolution ? { resolution: o.resolution } : {}),
+    ...(o.aspectRatio ? { aspectRatio: o.aspectRatio } : {})
   }
 }
 

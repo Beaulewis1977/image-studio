@@ -254,7 +254,12 @@ export class ProviderError extends Error {
   constructor(
     readonly info: ErrorInfo,
     /** no: nothing was accepted. maybe: the request may have reached the provider. */
-    readonly charged: 'no' | 'maybe' = 'no'
+    readonly charged: 'no' | 'maybe' = 'no',
+    /**
+     * The provider says the job ended with nothing made (failed or cancelled
+     * there, or gone): what it keeps for it may be deleted (Phase 9b).
+     */
+    readonly nothingMade = false
   ) {
     super(info.message)
     this.name = 'ProviderError'

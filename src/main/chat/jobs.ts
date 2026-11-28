@@ -141,11 +141,15 @@ export interface JobRecord {
    * every start until that works. Kept in the journal until then.
    */
   forgetPending?: boolean
+  /** A video's length, resolution and aspect ratio (Phase 9b): kept with its clip in the gallery. */
+  videoOptions?: { duration?: number; resolution?: string; aspectRatio?: string }
   createdAt: number
   updatedAt: number
 }
 
 const KEEP_FINISHED_MS = 7 * 86_400_000
+/** A month and a day: a maybe-charged video's hold lasts until its calendar month ends. */
+const KEEP_MAYBE_VIDEO_MS = 32 * 86_400_000
 
 /**
  * A finished job that's still owed something: a stopped one whose cancel
@@ -222,7 +226,9 @@ export class JobJournal {
         stillOwed(j) ||
         !!j.resolvedAt ||
         !!j.forgetPending ||
-        this.now() - j.updatedAt < KEEP_FINISHED_MS
+        this.now() - j.updatedAt < KEEP_FINISHED_MS ||
+        // A video that may have been charged holds against its month's budgets until it's over.
+        (j.op === 'video' && !!j.maybeCharged && this.now() - j.createdAt < KEEP_MAYBE_VIDEO_MS)
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
     for (const j of this.jobs.values()) {

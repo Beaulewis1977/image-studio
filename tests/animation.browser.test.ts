@@ -185,6 +185,8 @@ describe('conversions in the chat', () => {
         .poll(() => mp4.locator('[data-image-made]').textContent())
         .toBe('Converted to MP4 (H.264) on this PC (free)')
       expect(await mp4.locator('video').count()).toBe(1)
+      // A video card always has the player's controls (PR #28 review, P3).
+      expect(await mp4.locator('video').getAttribute('controls')).not.toBeNull()
       // A video can't go to an image model, or onto the clipboard as a picture.
       await mp4.hover()
       expect(await mp4.getByRole('button', { name: 'Edit' }).count()).toBe(0)

@@ -297,6 +297,14 @@ function PcOnly({ approval }: { approval?: boolean }) {
 
 function Status({ m }: { m: Message }) {
   const retry = (): void => run(api.retry(m.sessionId, m.id))
+  // A Direct video that may have been charged is never sent again (Phase 9b):
+  // a new message makes another clip, and asks first.
+  const clipCharged = m.charged === 'maybe' && !!m.items?.some((i) => i.key === 'direct-video')
+  const again = clipCharged ? (
+    <span className="text-muted-foreground" data-clip-no-retry>
+      It may have been charged, so it isn’t sent again: send a new message for another clip.
+    </span>
+  ) : null
   if (m.confirm && (m.status === 'failed' || m.status === 'interrupted' || m.status === 'stopped'))
     return (
       <div
@@ -333,9 +341,11 @@ function Status({ m }: { m: Message }) {
         <AlertTriangle className="size-3.5" />
         The app closed before this reply finished
         {m.charged === 'maybe' ? ' (it may have been charged)' : ''}. What arrived is kept.
-        <Button size="xs" variant="outline" onClick={retry}>
-          <RefreshCw /> Retry
-        </Button>
+        {again ?? (
+          <Button size="xs" variant="outline" onClick={retry}>
+            <RefreshCw /> Retry
+          </Button>
+        )}
       </div>
     )
   if (m.status === 'failed')
@@ -358,10 +368,12 @@ function Status({ m }: { m: Message }) {
             Flagged: {m.error.moderation.categories.join(', ')}
           </div>
         ) : null}
-        <div className="mt-2 flex items-center gap-2">
-          <Button size="xs" variant="outline" onClick={retry}>
-            <RefreshCw /> Retry
-          </Button>
+        <div className="mt-2 flex items-center gap-2 text-2xs">
+          {again ?? (
+            <Button size="xs" variant="outline" onClick={retry}>
+              <RefreshCw /> Retry
+            </Button>
+          )}
           {m.error?.link && (
             <Button
               size="xs"
@@ -394,9 +406,11 @@ function Status({ m }: { m: Message }) {
         data-status="stopped"
       >
         Stopped.
-        <button type="button" className="text-primary hover:underline" onClick={retry}>
-          Retry
-        </button>
+        {again ?? (
+          <button type="button" className="text-primary hover:underline" onClick={retry}>
+            Retry
+          </button>
+        )}
       </div>
     )
   return null

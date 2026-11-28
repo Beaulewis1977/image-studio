@@ -134,6 +134,8 @@ export interface JournalSpec {
   model: string
   prompt?: string
   lineage?: Lineage
+  /** A video's length, resolution and aspect ratio (kept with its clip in the gallery). */
+  videoOptions?: { duration?: number; resolution?: string; aspectRatio?: string }
 }
 
 /** What a saved result records (its card and the library show it). */
@@ -193,6 +195,8 @@ export interface ToolResult {
  */
 export interface ToolRun {
   usage: UsageLine[]
+  /** A video's results (Phase 9b): a clip that finishes in the background is saved by the clip runner. */
+  results?: ResultRef[]
   finish(): Promise<ToolResult>
 }
 

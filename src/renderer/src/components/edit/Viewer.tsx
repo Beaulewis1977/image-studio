@@ -211,7 +211,6 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
         src={assetUrl(asset.id)}
         still={imageUrl(asset.id, 'thumb-512')}
         video={asset.media === 'video'}
-        sound={asset.media === 'video' && asset.audio !== false}
         alt={asset.prompt ?? asset.name}
         draggable={false}
         className={className}

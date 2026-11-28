@@ -106,6 +106,12 @@ const DECLINED_OK = 'Not done: the user didn’t allow this call. Nothing was ru
 const CAPPED =
   'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
 
+/** One clip at a time (Phase 9b). */
+const VIDEO_BUSY_NOTE =
+  'A video is already being made. One clip is made at a time. Nothing was sent.'
+const VIDEO_BUSY_TELL =
+  'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
+
 export class ToolRunner {
   constructor(private readonly h: ToolRunnerHost) {}
 
@@ -194,11 +200,17 @@ export class ToolRunner {
       gate({
         estimate,
         spending: h.settings().spending,
-        ...h.spend.snapshot(estimate),
+        // A video is checked at its bound (the most it can cost) everywhere.
+        ...h.spend.snapshot(priced.video && priced.bound ? priced.bound : estimate),
         video: priced.video,
-        ...(priced.video && priced.bound ? { videoBoundUsd: priced.bound.usd } : {}),
+        ...(priced.video && priced.bound ? { bound: priced.bound } : {}),
         ...h.from(ctx.user?.origin)
       })
+    // One clip at a time: refused before it asks (checked again when it's sent).
+    if (priced.video && h.paid.videoBusy()) {
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: VIDEO_BUSY_NOTE })
+      return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
+    }
     let need = gateNow()
     if (need?.blocked) {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', confirm: need, note: need.message })
@@ -285,6 +297,16 @@ export class ToolRunner {
         // A video always holds its bound (the video budget counts the most it
         // can cost); anything else its bound only while the daily cap is on.
         toolCost = (priced.video || h.capOn()) && priced.bound ? priced.bound : estimate
+        // One clip at a time, in every chat (checked with the claim, nothing awaited between).
+        h.spend.release(reserveKey)
+        if (priced.video && h.paid.videoBusy()) {
+          h.patchItem(sid, rt, asstId, call.id, (i) => ({
+            ...(i as ReplyTool),
+            status: 'refused',
+            note: VIDEO_BUSY_NOTE
+          }))
+          return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
+        }
         const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video)
         if (capNow) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({
@@ -305,6 +327,7 @@ export class ToolRunner {
           model: spec.model,
           ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
           ...(spec.lineage ? { lineage: spec.lineage } : {}),
+          ...(spec.videoOptions ? { videoOptions: spec.videoOptions } : {}),
           ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
         })
         toolJob = job.id
@@ -384,13 +407,7 @@ export class ToolRunner {
               detached: true,
               startedAt
             }))
-            h.clips.adopt({
-              job: h.jobs.get(job.id) ?? job,
-              rt,
-              running,
-              abort: own,
-              hold: toolCost.usd
-            })
+            h.clips.adopt({ job: h.jobs.get(job.id) ?? job, running, abort: own })
             return {
               item: answer(
                 `Started: ${plugin.card.label} is being made${tool.model ? ` with ${tool.model.model}` : ''} in the background, and appears in its card when it’s done. Tell the user it’s on its way; don’t call ${call.name} again for it.`

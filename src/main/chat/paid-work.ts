@@ -106,15 +106,26 @@ export class PaidWork {
    */
   holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'provider' | 'op'>): void {
     const usd = job.hold ?? 0
-    if (usd > 0)
-      this.d.spend.holdForDay(
-        maybeKey(job.id),
-        this.d.spend.dayOf(job.createdAt),
-        usd,
-        { [job.provider]: usd },
-        // A video's: not against the daily cap (the video budget's).
-        job.op === 'video'
-      )
+    // A video's counts against the monthly budgets until its month is over
+    // (the video budget is monthly; the daily cap never counts it).
+    if (usd > 0 && job.op === 'video')
+      this.d.spend.holdForMonth(maybeKey(job.id), job.createdAt, usd, { [job.provider]: usd })
+    else if (usd > 0)
+      this.d.spend.holdForDay(maybeKey(job.id), this.d.spend.dayOf(job.createdAt), usd, {
+        [job.provider]: usd
+      })
+  }
+
+  /**
+   * One clip at a time, in every chat (Phase 9b): a video is journaled and
+   * not yet back (its cost not known), or one is being sent right now. Checked
+   * synchronously just before a clip claims its hold.
+   */
+  videoBusy(except?: string): boolean {
+    return (
+      this.d.jobs.active().some((j) => j.op === 'video' && !j.settle) ||
+      this.d.spend.videoClaimed(except)
+    )
   }
 
   /**

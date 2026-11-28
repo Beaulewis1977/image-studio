@@ -109,8 +109,19 @@ export class SessionLog {
           items: m.items?.map((i) =>
             i.type === 'image' && i.status === 'pending'
               ? { ...i, status: 'failed' as const }
-              : i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')
-                ? { ...i, status: 'cancelled' as const }
+              : i.type === 'tool' &&
+                  ((i.status === 'running' && !i.detached) || i.status === 'waiting')
+                ? {
+                    ...i,
+                    status: 'cancelled' as const,
+                    // A card that waited for your OK: it can't be OK'd any more (Retry asks again).
+                    ...(i.status === 'waiting'
+                      ? {
+                          confirm: undefined,
+                          note: 'The app closed while this waited for your OK. Retry the reply to ask again.'
+                        }
+                      : {})
+                  }
                 : i
           )
         })

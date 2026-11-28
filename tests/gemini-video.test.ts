@@ -7,7 +7,9 @@ import { ProviderError, type ContextImage, type JobHandle } from '../src/main/pr
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { modelInfo } from '../src/main/providers/gemini/capabilities'
 import { boundVideo, estimateVideo, geminiPrices } from '../src/main/providers/gemini/prices'
+import { isMp4 } from '../src/main/media/video-info'
 import {
+  ClipBytes,
   forgetVideo,
   resumeVideo,
   runVideo,
@@ -340,5 +342,61 @@ describe('after a restart, and deleting at Google', () => {
 
   it('the fake MP4 is shaped like one', () => {
     expect(fakeMp4('x').subarray(4, 8).toString()).toBe('ftyp')
+  })
+})
+
+describe('PR #28 review (Codex, 0e6ac89): the stream and the clip check', () => {
+  const key = (scenario: string) => FAKE_GEMINI_KEY.replace('-ok-', `-${scenario}-`)
+
+  it('the streamed POST has the same answer limit as a GET: a clip over it is over, never read whole (P1 #5)', async () => {
+    server = await startFakeGemini()
+    const small: VideoTiming = { ...QUICK, maxAnswerBytes: 64 * 1024 }
+    const err = await runVideo(client(server.base, key('bigclip')), request(), ctx(), small).then(
+      shouldFail,
+      (e: ProviderError) => e
+    )
+    expect(err.info).toMatchObject({ title: 'The video is too large', terminal: true })
+    expect(err.charged).toBe('maybe')
+    // Checked by its id, the same limit holds.
+    const id = server.bodies.length ? [...server.videos.keys()].at(-1)! : ''
+    const again = await resumeVideo(
+      client(server.base, key('bigclip')),
+      { provider: 'google', op: 'video', id, data: { kept: true } },
+      ctx(),
+      OMNI,
+      small
+    ).then(shouldFail, (e: ProviderError) => e)
+    expect(again.info.title).toBe('The video is too large')
+    // Under the limit (the default), the same clip comes back whole.
+    const ok = await runVideo(client(server.base, key('bigclip')), request(), ctx(), QUICK)
+    const r = ok.results[0]
+    expect(r.kind === 'bytes' && r.image.bytes.byteLength).toBeGreaterThan(200 * 1024)
+  })
+
+  it('base64 deltas are decoded as they come, whatever their split', () => {
+    const bytes = fakeMp4('split me at odd places')
+    const b64 = bytes.toString('base64')
+    const c = new ClipBytes()
+    for (const n of [1, 2, 5, 3, 7]) {
+      let at = 0
+      const into = new ClipBytes()
+      while (at < b64.length) {
+        into.push(b64.slice(at, at + n), 'video/mp4')
+        at += n
+      }
+      expect(Buffer.from(into.bytes()).equals(bytes)).toBe(true)
+    }
+    c.push(b64)
+    expect(c.mime).toBe('')
+    expect(Buffer.from(c.bytes()).equals(bytes)).toBe(true)
+  })
+
+  it('an MP4 is a whole ftyp box with another box after it (P1 #5)', () => {
+    expect(isMp4(fakeMp4('x'))).toBe(true)
+    expect(isMp4(Buffer.from('not an mp4 at all, just some bytes'))).toBe(false)
+    // "ftyp" in place, but the box is longer than the file.
+    const cut = Buffer.from(fakeMp4('x').subarray(0, 20))
+    expect(isMp4(cut)).toBe(false)
+    expect(isMp4(new Uint8Array(0))).toBe(false)
   })
 })

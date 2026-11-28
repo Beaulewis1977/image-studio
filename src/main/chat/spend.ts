@@ -137,7 +137,7 @@ export class SpendLedger {
    * Held for one day only (a calendar day): paid work that may have been
    * charged, closed after a restart. It counts as reserved on that day.
    */
-  private dayHolds = new Map<string, Held & { day: string }>()
+  private dayHolds = new Map<string, Held & { day: string; until?: number }>()
 
   /**
    * What's held right now (requests under way, and today's holds), in all or
@@ -151,8 +151,21 @@ export class SpendLedger {
     }
     let reserved = 0
     for (const v of this.reserved.values()) reserved += part(v)
-    for (const h of this.dayHolds.values()) if (h.day === day) reserved += part(h)
+    const now = this.now()
+    for (const h of this.dayHolds.values())
+      if (h.until !== undefined ? now < h.until : h.day === day) reserved += part(h)
     return reserved
+  }
+
+  /**
+   * A video is being sent right now (Phase 9b: one clip at a time): held for
+   * a request about to be journaled (holds under a job are the journal's to
+   * tell). `except`: the key asking.
+   */
+  videoClaimed(except?: string): boolean {
+    for (const [k, h] of this.reserved)
+      if (h.video && k !== except && !k.startsWith('job:')) return true
+    return false
   }
 
   /**
@@ -210,15 +223,24 @@ export class SpendLedger {
   }
 
   /** Hold `usd` against one day (work that may have been charged that day). */
-  holdForDay(
-    key: string,
-    day: string,
-    usd: number,
-    by?: Record<string, number>,
-    video?: boolean
-  ): void {
+  holdForDay(key: string, day: string, usd: number, by?: Record<string, number>): void {
+    if (usd > 0) this.dayHolds.set(key, { day, usd, ...(by ? { by } : {}) })
+  }
+
+  /**
+   * Hold `usd` until the end of the calendar month `at` is in (a video that
+   * may have been charged, or is gone at Google: Phase 9b). It counts against
+   * the month's budgets (never the daily cap) until then.
+   */
+  holdForMonth(key: string, at: number, usd: number, by?: Record<string, number>): void {
     if (usd > 0)
-      this.dayHolds.set(key, { day, usd, ...(by ? { by } : {}), ...(video ? { video } : {}) })
+      this.dayHolds.set(key, {
+        day: '',
+        until: monthRange(at, this.timeZone()).end,
+        usd,
+        video: true,
+        ...(by ? { by } : {})
+      })
   }
 
   release(key: string): void {
