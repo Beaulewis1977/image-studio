@@ -1,0 +1,309 @@
+// Videos through the chat (Phase 9b, approved 2026-11-28), with the real chat
+// service against the fake servers: create_video from a Gemini or OpenAI
+// chat, Direct video, the confirmation every clip needs, the clip finishing
+// in its card while the chat goes on, Stop, a restart mid-clip, never paid
+// twice, the delete at Google, the daily cap and the video budget. Fake
+// servers only: no real API is called and nothing is charged.
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
+import { FINISHED_AFTER_STOP } from '../src/main/chat/clips'
+import {
+  chatHarness,
+  GEMINI_CHAT,
+  GEMINI_IMAGE,
+  GEMINI_VIDEO,
+  OPENAI_CHAT,
+  OPENAI_IMAGE,
+  type ChatHarness
+} from './chat-harness'
+
+let h: ChatHarness | undefined
+afterEach(async () => {
+  h?.gemini.releaseVideo()
+  await h?.close()
+  h = undefined
+})
+
+const replies = (ms: Message[]): Message[] => ms.filter((m) => m.role === 'assistant')
+const tool = (m: Message | undefined, name = 'create_video'): ReplyTool | undefined =>
+  (m?.items ?? []).find((i): i is ReplyTool => i.type === 'tool' && i.name === name)
+const clipOf = (m: Message | undefined): ReplyImage | undefined =>
+  (m?.items ?? []).find((i): i is ReplyImage => i.type === 'image' && i.status === 'done')
+
+const video = { duration: 4, resolution: '360p', aspectRatio: '16:9' }
+const geminiDraft = (text: string) =>
+  h!.draft(text, {
+    chatModel: GEMINI_CHAT,
+    imageModel: GEMINI_IMAGE,
+    videoModel: GEMINI_VIDEO,
+    video
+  })
+
+/** Wait for a reply's create_video card to wait for your OK, then OK it. */
+async function okClip(sid: string): Promise<Message> {
+  let a: Message | undefined
+  await vi.waitFor(
+    async () => {
+      a = replies(await h!.messages(sid)).at(-1)
+      if (tool(a)?.status !== 'waiting') throw new Error('not waiting yet')
+    },
+    { timeout: 10_000, interval: 20 }
+  )
+  await h!.chat.confirm(sid, a!.id, tool(a)!.key, true)
+  return a!
+}
+
+/** Wait until something about the chat is true. */
+async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_000) {
+  await vi.waitFor(
+    async () => {
+      if (!ok(await h!.messages(sid))) throw new Error('not yet')
+    },
+    { timeout, interval: 20 }
+  )
+  return h!.messages(sid)
+}
+
+const posts = () =>
+  h!.gemini.calls.filter((c) => c.method === 'POST' && c.path === '/v1beta/interactions')
+const videoPosts = () =>
+  h!.gemini.bodies.filter(
+    (b) => (b.response_format as { type?: string } | undefined)?.type === 'video'
+  )
+
+describe('create_video from a chat', () => {
+  it('asks first (about the price and the most it can cost), then the clip finishes in its card while the chat goes on', async () => {
+    h = await chatHarness('clip-chat')
+    h.gemini.holdVideo()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, geminiDraft('make a short video of a paper boat'))
+    let a: Message | undefined
+    await vi.waitFor(
+      async () => {
+        a = replies(await h!.messages(s.id)).at(-1)
+        if (tool(a)?.status !== 'waiting') throw new Error('not waiting')
+      },
+      { timeout: 10_000, interval: 20 }
+    )
+    const card = tool(a)!
+    expect(card.confirm?.reason).toBe('video')
+    // 4 s at 360p: 7,724 video tokens at $12/M (thinking left out of the estimate).
+    expect(card.estimate!.usd).toBeCloseTo(4 * 1931 * 12e-6, 4)
+    expect(card.confirm!.message).toMatch(/at most \$0\.6/)
+    expect(videoPosts()).toHaveLength(0)
+    await h.chat.confirm(s.id, a!.id, card.key, true)
+    // The reply goes on and ends ("started"), while the clip is still at "Google".
+    let ms = await h.idle(s.id)
+    a = replies(ms).at(-1)!
+    expect(a.status).toBe('done')
+    expect(tool(a)).toMatchObject({ status: 'running', detached: true })
+    expect(clipOf(a)).toBeUndefined()
+    expect(videoPosts()).toHaveLength(1)
+    expect(videoPosts()[0]).toMatchObject({
+      store: true,
+      stream: true,
+      response_format: { duration: '4s', resolution: '360p', aspect_ratio: '16:9' }
+    })
+    // The chat isn't blocked: another message gets its reply meanwhile.
+    await h.chat.send(s.id, geminiDraft('thanks, what else can you do?'))
+    ms = await h.idle(s.id)
+    expect(replies(ms).at(-1)!.text).toMatch(/Gemini heard/)
+    // Google finishes: the clip is saved into its card and the library, counted once.
+    h.gemini.releaseVideo()
+    ms = await until(s.id, (m) => tool(replies(m)[0])?.status === 'done' && !!clipOf(replies(m)[0]))
+    a = replies(ms)[0]
+    const asset = h.db.assets.get(clipOf(a)!.assetId!)!
+    expect(asset.mime).toBe('video/mp4')
+    expect(asset.media).toBe('video')
+    expect(asset.imageRef).toEqual(GEMINI_VIDEO)
+    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    expect(h.spend.hasCounted(job.id)).toBe(true)
+    // Deleted at Google once it was saved.
+    await vi.waitFor(() => expect(h!.gemini.videos.get(job.handle!.id)?.deleted).toBe(true))
+    expect(h.jobs.get(job.id)?.forgetPending).toBeUndefined()
+    // Sent once.
+    expect(videoPosts()).toHaveLength(1)
+  })
+
+  it('the video budget’s hard stop asks first (its bound counts); the daily cap doesn’t stop a clip', async () => {
+    h = await chatHarness('clip-budget', {
+      spending: {
+        dailyCap: { enabled: true, usd: 0.05 },
+        video: { enabled: true, usd: 0.5, hardStop: true }
+      }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, geminiDraft('make a video of the sea'))
+    let a: Message | undefined
+    await vi.waitFor(
+      async () => {
+        a = replies(await h!.messages(s.id)).at(-1)
+        if (!tool(a) || tool(a)!.status === 'running') throw new Error('not yet')
+      },
+      { timeout: 10_000, interval: 20 }
+    )
+    const card = tool(a)!
+    // Not the daily cap ($0.05, far under the clip): the video budget ($0.50, under the ~$0.69 bound).
+    expect(card.status).toBe('waiting')
+    expect(card.confirm?.items).toContain('budget:video')
+    expect(card.confirm?.blocked).toBeUndefined()
+    await h.chat.confirm(s.id, a!.id, card.key, false)
+    await h.idle(s.id)
+    expect(videoPosts()).toHaveLength(0)
+  })
+
+  it('with OpenAI’s built-in image tool too, create_video is offered (GPT chat + Omni)', async () => {
+    h = await chatHarness('clip-native')
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('hello', {
+        chatModel: OPENAI_CHAT,
+        imageModel: OPENAI_IMAGE,
+        videoModel: GEMINI_VIDEO,
+        video
+      })
+    )
+    await h.idle(s.id)
+    const body = h.fake.responses.bodies.find((b) => b.path === '/v1/responses')!.body
+    const tools = (body.tools as { type: string; name?: string }[]).map((t) => t.name ?? t.type)
+    expect(tools).toContain('image_generation')
+    expect(tools).toContain('create_video')
+  })
+
+  it('two images over 10 s are refused before anything is sent (nothing charged)', async () => {
+    h = await chatHarness('clip-two', {})
+    const s = h.chat.createSession()
+    // An image to start from, made first (img_1), then a second (img_2).
+    await h.chat.send(
+      s.id,
+      h.draft('make a picture of a fox', { chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE })
+    )
+    await h.idle(s.id)
+    await h.chat.send(
+      s.id,
+      h.draft('make a picture of a hen', { chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE })
+    )
+    await h.idle(s.id)
+    await h.chat.send(s.id, {
+      ...geminiDraft('animate img_1 and img_2 into a video'),
+      video: { ...video, duration: 12 }
+    })
+    const ms = await h.idle(s.id)
+    const card = tool(replies(ms).at(-1))!
+    expect(card.status).toBe('refused')
+    expect(card.note).toMatch(/at most 10 s/)
+    expect(videoPosts()).toHaveLength(0)
+  })
+})
+
+describe('Stop, and a restart mid-clip', () => {
+  it('Stop stops waiting; a clip Google still finishes is saved, marked so, and paid once', async () => {
+    h = await chatHarness('clip-stop')
+    h.gemini.holdVideo()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, geminiDraft('make a video of rain'))
+    await okClip(s.id)
+    let ms = await until(s.id, (m) => !!tool(replies(m)[0])?.detached)
+    const a = replies(ms)[0]
+    expect(await h.chat.stopClip(s.id, a.id, tool(a)!.key)).toBe(true)
+    await until(s.id, (m) => !!tool(replies(m)[0])?.stoppedAt)
+    // Google finishes it anyway: checked by its id, saved, marked.
+    h.gemini.releaseVideo()
+    ms = await until(s.id, (m) => tool(replies(m)[0])?.status === 'done')
+    const card = tool(replies(ms)[0])!
+    expect(card.note).toBe(FINISHED_AFTER_STOP)
+    expect(clipOf(replies(ms)[0])).toBeTruthy()
+    expect(videoPosts()).toHaveLength(1)
+    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
+    expect(h.jobs.get(job.id)?.clipStopped).toBeGreaterThan(0)
+    await vi.waitFor(() => expect(h!.spend.hasCounted(job.id)).toBe(true))
+  })
+
+  it('a restart mid-clip: checked by its id after the restart (one POST), saved once, deleted at Google', async () => {
+    h = await chatHarness('clip-restart')
+    h.gemini.holdVideo()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, geminiDraft('make a video of a lighthouse'))
+    await okClip(s.id)
+    const ms = await until(s.id, (m) => !!tool(replies(m)[0])?.detached)
+    const a = replies(ms)[0]
+    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
+    expect(job.detached).toBe(true)
+    expect(job.forgetPending).toBe(true)
+    // The app quits while Google is still making it.
+    await h.restart()
+    expect(h.jobs.get(job.id)?.state).toBe('running')
+    // Google finishes while the app is closed; the next start checks it by its id.
+    h.gemini.releaseVideo()
+    await h.chat.recover()
+    const after = await until(
+      s.id,
+      (m) => tool(replies(m)[0])?.status === 'done' && !!clipOf(replies(m)[0])
+    )
+    expect(videoPosts()).toHaveLength(1)
+    expect(posts().length).toBeGreaterThan(0)
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    await vi.waitFor(() => expect(h!.gemini.videos.get(job.handle!.id)?.deleted).toBe(true))
+    expect(h.spend.hasCounted(job.id)).toBe(true)
+    // Another restart: nothing more is sent, saved or counted.
+    const assets = h.db.assets.list().filter((x) => x.media === 'video').length
+    await h.restart()
+    await h.chat.recover()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(videoPosts()).toHaveLength(1)
+    expect(h.db.assets.list().filter((x) => x.media === 'video')).toHaveLength(assets)
+    expect(clipOf(replies(after)[0])).toBeTruthy()
+  })
+
+  it('a delete at Google that fails is tried again at the next start', async () => {
+    h = await chatHarness('clip-forget')
+    h.geminiKey.value = h.geminiKey.value.replace('-ok-', '-deletefail-')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, geminiDraft('make a video of snow'))
+    await okClip(s.id)
+    await until(s.id, (m) => tool(replies(m)[0])?.status === 'done')
+    const a = replies(await h.messages(s.id))[0]
+    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    expect(h.jobs.get(job.id)?.forgetPending).toBe(true)
+    expect(h.gemini.videos.get(job.handle!.id)?.deleted).toBe(false)
+    h.geminiKey.value = h.geminiKey.value.replace('-deletefail-', '-ok-')
+    await h.restart()
+    await h.chat.recover()
+    await vi.waitFor(() => expect(h!.gemini.videos.get(job.handle!.id)?.deleted).toBe(true))
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.forgetPending).toBeUndefined())
+  })
+})
+
+describe('Direct video', () => {
+  it('your exact prompt to the video model: it always asks, then the clip finishes in its card', async () => {
+    h = await chatHarness('clip-direct')
+    const s = h.chat.createSession()
+    const draft = {
+      ...geminiDraft('A paper boat drifting on a pond'),
+      mode: 'direct' as const,
+      directVideo: true
+    }
+    const est = await h.chat.estimate(s.id, draft)
+    expect(est.models).toBe('Direct: Gemini Omni 1.2 Flash')
+    expect(est.confirm?.reason).toBe('video')
+    expect(est.video?.boundUsd).toBeGreaterThan(est.cost.usd)
+    const user = await h.chat.send(s.id, draft)
+    await vi.waitFor(async () => {
+      const m = (await h!.messages(s.id)).find((x) => x.id === user.id)!
+      if (m.status !== 'waiting') throw new Error('not waiting')
+    })
+    await h.chat.confirm(s.id, user.id, null, true)
+    const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
+    const a = replies(ms)[0]
+    expect(a.status).toBe('done')
+    expect(tool(a)).toMatchObject({ key: 'direct-video', status: 'done' })
+    // Exactly the prompt: nothing rewritten.
+    const body = videoPosts()[0]
+    const text = (body.input as { content: { type: string; text?: string }[] }[])[0].content[0].text
+    expect(text).toBe('A paper boat drifting on a pond')
+  })
+})

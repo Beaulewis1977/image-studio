@@ -365,6 +365,8 @@ export interface StudioApi {
   estimate(sessionId: string | null, draft: Draft): Promise<Estimate>
   send(sessionId: string, draft: Draft): Promise<Message>
   stop(sessionId: string): Promise<void>
+  /** Stop waiting for a video (its card's Stop; Phase 9b). False: no clip is under way there. */
+  stopClip(sessionId: string, messageId: string, key: string): Promise<boolean>
   stopAndSendNow(sessionId: string, messageId: string): Promise<void>
   editQueued(sessionId: string, messageId: string, text: string): Promise<void>
   removeQueued(sessionId: string, messageId: string): Promise<void>

@@ -84,6 +84,8 @@ export const RPC: Readonly<Record<string, RpcMethod>> = Object.freeze({
   setSessionOptions: write('sessions:options', 2),
   send: write('chat:send', 2),
   stop: write('chat:stop', 1),
+  // Stopping waiting for a clip never costs anything (Phase 9b).
+  stopClip: write('chat:stopClip', 3),
   stopAndSendNow: write('chat:stopAndSend', 2),
   editQueued: write('chat:editQueued', 3),
   removeQueued: write('chat:removeQueued', 2),

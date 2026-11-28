@@ -121,7 +121,7 @@ export interface Priced {
   estimate: Cost
   /** An upper bound, used for the daily cap's hard stop when the cap is on (else the estimate). */
   bound?: Cost
-  /** A video: the gate always asks first. */
+  /** A video: the gate always asks first, and its bound is what's held (the video budget's stop). */
   video?: boolean
 }
 
@@ -213,6 +213,18 @@ export interface ToolPlugin<A = unknown> {
   card: { label: string; icon?: ToolIcon }
   /** One of the app's image tools: offered only when the turn makes images with them. */
   imageTool?: boolean
+  /**
+   * The video tool (Phase 9b): offered whenever a video model is chosen and
+   * the chat model can call tools, alongside the provider's own image tool too.
+   */
+  videoTool?: boolean
+  /**
+   * A long job (video): once its provider has an id for it, the call returns
+   * to the chat model ("started") and its result arrives in its card in the
+   * background (src/main/chat/clips.ts finishes it, and picks it up after a
+   * restart). Before that it runs like any other call.
+   */
+  detach?: boolean
   /** Offered in this turn (e.g. edit only when the image model can edit). */
   offered(turn: TurnInfo): boolean
   /** The model it runs with, for its card (before its arguments are checked). */

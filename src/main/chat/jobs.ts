@@ -126,6 +126,21 @@ export interface JobRecord {
    * OpenAI, and its record is kept (never dropped as old).
    */
   resolvedAt?: number
+  /**
+   * A video that finishes in the background (Phase 9b): its call returned to
+   * the chat model once the provider had its id, and the clip runner
+   * (clips.ts) finishes it, and picks it up after a restart even when its
+   * reply has moved on or you stopped waiting (it's never sent again).
+   */
+  detached?: boolean
+  /** You stopped waiting for this clip (when): a clip its provider still finishes is saved. */
+  clipStopped?: number
+  /**
+   * The provider still keeps this request (Gemini: the stored interaction):
+   * deleted there once its result is saved or it has ended, tried again at
+   * every start until that works. Kept in the journal until then.
+   */
+  forgetPending?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -206,6 +221,7 @@ export class JobJournal {
         !['done', 'failed', 'cancelled'].includes(j.state) ||
         stillOwed(j) ||
         !!j.resolvedAt ||
+        !!j.forgetPending ||
         this.now() - j.updatedAt < KEEP_FINISHED_MS
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
@@ -295,7 +311,14 @@ export class JobJournal {
   async attach(id: string, handle: JobHandle): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
-    const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
+    const u: JobRecord = {
+      ...j,
+      state: 'running',
+      handle,
+      // The provider keeps it (Gemini video): deleted there once it's saved or over.
+      ...(handle.data?.kept === true ? { forgetPending: true } : {}),
+      updatedAt: this.now()
+    }
     this.jobs.set(id, u)
     try {
       await this.write(u, true)
@@ -399,6 +422,26 @@ export class JobJournal {
     this.stopWrites.set(id, p)
     void p.finally(() => this.stopWrites.delete(id))
     return p
+  }
+
+  /**
+   * A clip's flags (Phase 9b), synced: it finishes in the background, you
+   * stopped waiting for it, or what its provider keeps is still to be deleted.
+   */
+  async setClip(
+    id: string,
+    f: { detached?: boolean; clipStopped?: number; forgetPending?: boolean }
+  ): Promise<void> {
+    const j = this.jobs.get(id)
+    if (!j) return
+    const next: JobRecord = { ...j }
+    if (f.detached) next.detached = true
+    if (f.clipStopped) next.clipStopped ??= f.clipStopped
+    if (f.forgetPending === true) next.forgetPending = true
+    else if (f.forgetPending === false) delete next.forgetPending
+    const u: JobRecord = { ...next, updatedAt: this.now() }
+    this.jobs.set(id, u)
+    await this.write(u, true)
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */

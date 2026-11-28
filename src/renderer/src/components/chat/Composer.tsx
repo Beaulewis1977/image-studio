@@ -55,6 +55,7 @@ import { onPhone } from '@/lib/platform'
 import { cn, MOD } from '@/lib/utils'
 import { formatCost } from '@/lib/cost'
 import { ModelPicker } from '../models/ModelPicker'
+import { VideoOptionsFields } from '../settings/VideoSettings'
 import { Button } from '../ui/button'
 import { Kbd } from '../ui/kbd'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
@@ -296,6 +297,8 @@ export function Composer({
   const imageInfo = modelInfo(catalog, opts.imageModel)
   const imageCaps = imageCapsOf(catalog, opts.imageModel)
   const imageLabel = imageInfo?.label ?? opts.imageModel.model
+  // The video model (Phase 9b), when one is chosen and it makes videos.
+  const videoInfo = opts.videoModel ? modelInfo(catalog, opts.videoModel) : undefined
   // The effort as the chat model allows it now: one OpenAI refused (remembered
   // for the model) shows, and is sent, as the nearest allowed value.
   const effort = coerceEffort(opts.reasoningEffort, modelInfo(catalog, opts.chatModel)?.chat).value
@@ -736,6 +739,25 @@ export function Composer({
             { value: 'direct', label: 'Direct', title: 'Your exact prompt goes to the image model' }
           ]}
         />
+        {direct && videoInfo?.video && (
+          <Segmented
+            ariaLabel="Direct makes"
+            value={opts.directVideo ? 'video' : 'image'}
+            onChange={(v) => change({ directVideo: v === 'video' })}
+            options={[
+              {
+                value: 'image',
+                label: 'Image',
+                title: 'Direct: your exact prompt to the image model'
+              },
+              {
+                value: 'video',
+                label: 'Video',
+                title: `Direct: your exact prompt to ${videoInfo.label} (attached images: a start image or references)`
+              }
+            ]}
+          />
+        )}
         <StylePicker
           projectId={projectId}
           picked={preset}
@@ -870,6 +892,18 @@ export function Composer({
               )}
             />
             <GifNote values={opts.image} caps={imageCaps} />
+            {videoInfo?.video && (
+              <div className="mt-3 border-t pt-2" data-video-popover>
+                <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
+                  Video
+                </div>
+                <VideoOptionsFields
+                  value={opts.video}
+                  model={videoInfo}
+                  onChange={(video) => change({ video })}
+                />
+              </div>
+            )}
           </PopoverContent>
         </Popover>
         <div className="ml-auto flex items-center gap-2">
@@ -881,7 +915,7 @@ export function Composer({
             data-estimate
             title={
               estimate
-                ? `${estimate.models}${estimate.includesImage ? ' · includes one image (the chat may make none, or more)' : ''}${confirm ? `\n${confirm.message}` : ''}`
+                ? `${estimate.models}${estimate.includesImage ? ' · includes one image (the chat may make none, or more)' : ''}${estimate.video ? ` · at most ${formatCost({ ...estimate.cost, usd: estimate.video.boundUsd })}` : ''}${confirm ? `\n${confirm.message}` : ''}`
                 : undefined
             }
           >
@@ -898,7 +932,9 @@ export function Composer({
                         ? ' · over budget, asks first'
                         : confirm.reason === 'billed-to-card'
                           ? ' · billed to card, asks first'
-                          : ' · asks first'
+                          : confirm.reason === 'video'
+                            ? ' · video, asks first'
+                            : ' · asks first'
                     : ''
                 }`
               : ''}

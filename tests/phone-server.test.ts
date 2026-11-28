@@ -372,6 +372,7 @@ describe('the server', () => {
         "setSessionOptions",
         "stop",
         "stopAndSendNow",
+        "stopClip",
         "updateImages",
       ]
     `)

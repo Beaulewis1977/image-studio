@@ -16,6 +16,12 @@
 //      and only then its journal entry closed (paid-work.ts). What was held
 //      for it stays held while it may still be running, and goes after.
 //
+// A long job (a video, Phase 9b) returns to the chat model as soon as its
+// provider has an id for it ("started"): the clip runner (clips.ts) finishes
+// it in its card, with its own Stop, and the reply goes on (approved
+// 2026-11-28). A video holds its bound (the most it can cost) and is never
+// counted against the daily cap (its own budget is its stop).
+//
 // Moved out of ChatService.runTool in Step 0, with the same behavior.
 
 import type {
@@ -50,6 +56,7 @@ import {
 import { needsOk } from '../tools/approval'
 import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
+import type { ClipRunner } from './clips'
 import type { JobJournal, JobRecord } from './jobs'
 import type { PaidWork } from './paid-work'
 import type { Live, Runtime } from './runtime'
@@ -82,6 +89,8 @@ export interface ToolRunnerHost {
   waitFor(rt: Runtime, key: string, signal: AbortSignal): Promise<boolean>
   keepUnsaved(sid: string, rt: Runtime, asstId: string, job: JobRecord, failed: number): boolean
   partial(p: PartialPreview): void
+  /** Finishes videos in the background (Phase 9b). */
+  clips: ClipRunner
   saveResults(
     sid: string,
     rt: Runtime,
@@ -187,6 +196,7 @@ export class ToolRunner {
         spending: h.settings().spending,
         ...h.spend.snapshot(estimate),
         video: priced.video,
+        ...(priced.video && priced.bound ? { videoBoundUsd: priced.bound.usd } : {}),
         ...h.from(ctx.user?.origin)
       })
     let need = gateNow()
@@ -272,8 +282,10 @@ export class ToolRunner {
         // 4. The daily cap, right before it runs (an OK given earlier never
         // gets past it), against its upper bound when the cap is on.
         const stamp = h.paid.capStamp()
-        toolCost = h.capOn() && priced.bound ? priced.bound : estimate
-        const capNow = h.paid.claim(reserveKey, toolCost)
+        // A video always holds its bound (the video budget counts the most it
+        // can cost); anything else its bound only while the daily cap is on.
+        toolCost = (priced.video || h.capOn()) && priced.bound ? priced.bound : estimate
+        const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video)
         if (capNow) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({
             ...(i as ReplyTool),
@@ -311,9 +323,23 @@ export class ToolRunner {
         live.quitting = true
         throw new Error('The app is quitting: nothing was run.')
       }
+      // A long job's own stop (its card's): the reply's Stop reaches it only
+      // until it's handed over to the clip runner.
+      const own = plugin.detach ? new AbortController() : undefined
+      let handedOver = false
+      const onTurnStop = (): void => {
+        if (!handedOver) own?.abort()
+      }
+      if (own) live.abort.signal.addEventListener('abort', onTurnStop, { once: true })
+      let gotHandle: () => void = () => undefined
+      const handled = new Promise<'handle'>((r) => (gotHandle = () => r('handle')))
       const runCtx: RunCtx = {
         ...ctx,
-        onJob: (handle: JobHandle) => h.jobs.attach(job.id, handle),
+        ...(own ? { signal: own.signal } : {}),
+        onJob: async (handle: JobHandle) => {
+          await h.jobs.attach(job.id, handle)
+          gotHandle()
+        },
         onProgress: (f) =>
           h.patchItem(
             sid,
@@ -343,7 +369,37 @@ export class ToolRunner {
       // 6. It runs.
       let ran
       try {
-        ran = await plugin.run(args, runCtx)
+        const running = plugin.run(args, runCtx)
+        if (own) {
+          const first = await Promise.race([running, handled])
+          if (first === 'handle') {
+            // Its provider has it: the clip finishes in its card (the reply goes on).
+            handedOver = true
+            live.abort.signal.removeEventListener('abort', onTurnStop)
+            const startedAt = Date.now()
+            await h.jobs.setClip(job.id, { detached: true })
+            h.patchItem(sid, rt, asstId, call.id, (i) => ({
+              ...(i as ReplyTool),
+              status: 'running',
+              detached: true,
+              startedAt
+            }))
+            h.clips.adopt({
+              job: h.jobs.get(job.id) ?? job,
+              rt,
+              running,
+              abort: own,
+              hold: toolCost.usd
+            })
+            return {
+              item: answer(
+                `Started: ${plugin.card.label} is being made${tool.model ? ` with ${tool.model.model}` : ''} in the background, and appears in its card when it’s done. Tell the user it’s on its way; don’t call ${call.name} again for it.`
+              ),
+              cost: ZERO_COST
+            }
+          }
+          ran = first
+        } else ran = await running
       } catch (err) {
         // If it may have been charged, what was held for it keeps counting for
         // the day it was sent (moved before the job closes).
@@ -363,6 +419,7 @@ export class ToolRunner {
             ? { charged: 'no' as const }
             : {})
         }))
+        if (own) live.abort.signal.removeEventListener('abort', onTurnStop)
         if (live.abort.signal.aborted) throw err
         if (stopped)
           return {

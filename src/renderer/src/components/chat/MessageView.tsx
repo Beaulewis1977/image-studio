@@ -3,7 +3,7 @@
 // happened to it: still arriving, stopped, interrupted (kept, with Retry),
 // failed (the reason, with Retry), or a Retry that may charge again.
 
-import { memo } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
   Pencil,
   RefreshCw,
   Sparkles,
+  Square,
   Wrench
 } from 'lucide-react'
 import type { Message, ReplyImage, ReplyItem, ReplyTool, ToolIcon } from '@shared/chat'
@@ -68,6 +69,21 @@ function ToolCardIcon({ item }: { item: ReplyTool }) {
   }
 }
 
+/** How long a clip has been under way ("1:23"), ticking once a second. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const s = Math.max(0, Math.floor((now - since) / 1000))
+  return (
+    <span className="tabular-nums" data-elapsed>
+      {Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}
+    </span>
+  )
+}
+
 function ToolCard({
   item,
   sessionId,
@@ -104,9 +120,16 @@ function ToolCard({
           {item.status === 'running' && (
             <span className="inline-flex items-center gap-1">
               <Loader2 className="size-3 animate-spin" />
-              {typeof item.progress === 'number'
-                ? `${Math.round(item.progress * 100)}%`
-                : 'Working…'}
+              {item.detached ? (
+                <>
+                  {item.stoppedAt ? 'Checking at Google…' : 'Making the video…'}
+                  {item.startedAt && <Elapsed since={item.startedAt} />}
+                </>
+              ) : typeof item.progress === 'number' ? (
+                `${Math.round(item.progress * 100)}%`
+              ) : (
+                'Working…'
+              )}
             </span>
           )}
           {item.status === 'waiting' && 'Waiting for your OK'}
@@ -130,6 +153,24 @@ function ToolCard({
         </div>
       )}
       {item.note && <div className="mt-1 text-2xs text-warning">{item.note}</div>}
+      {item.status === 'running' && item.detached && !item.stoppedAt && (
+        <div className="mt-2 flex items-center gap-2" data-clip-running>
+          <span className="flex-1 text-2xs text-muted-foreground">
+            It’s made in the background: you can keep chatting. It appears here when it’s done.
+          </span>
+          <Tooltip content="Stop waiting. Google can’t cancel a clip: one it still makes is saved (it’s paid for).">
+            <Button
+              size="xs"
+              variant="outline"
+              aria-label="Stop waiting for this video"
+              onClick={() => run(api.stopClip(sessionId, messageId, item.key))}
+            >
+              <Square className="size-3 fill-current" />
+              Stop
+            </Button>
+          </Tooltip>
+        </div>
+      )}
       {item.error && (
         <div className="mt-1 text-2xs text-destructive">
           {item.error.title}: {item.error.message}

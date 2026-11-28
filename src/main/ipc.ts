@@ -339,6 +339,12 @@ export function registerIpc(d: IpcDeps): void {
     d.chat.send(checkId(sid), checkDraft(draft), originOf(e))
   )
   handle('chat:stop', (_e, sid: unknown) => d.chat.stop(checkId(sid)))
+  // Stop waiting for a video (Phase 9b): it's still checked, and saved if Google makes it.
+  handle('chat:stopClip', (_e, sid: unknown, messageId: unknown, key: unknown) => {
+    const k = checkKey(key)
+    if (!k) throw new Error('Invalid item')
+    return d.chat.stopClip(checkId(sid), checkId(messageId, 'message'), k)
+  })
   handle('chat:stopAndSend', (_e, sid: unknown, mid: unknown) =>
     d.chat.stopAndSendNow(checkId(sid), checkId(mid, 'message'))
   )

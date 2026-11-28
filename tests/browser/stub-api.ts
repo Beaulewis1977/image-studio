@@ -1137,6 +1137,18 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       stopNow(sid)
       emit(sid, [])
     },
+    stopClip: async (sid, mid, key) => {
+      log('stopClip', sid, mid, key)
+      const m = msgs(sid).find((x) => x.id === mid)
+      const item = m?.items?.find((i) => i.key === key)
+      if (!m || item?.type !== 'tool' || item.status !== 'running') return false
+      put(sid, {
+        ...m,
+        items: m.items!.map((i) => (i.key === key ? { ...item, stoppedAt: Date.now() } : i))
+      })
+      emit(sid, [])
+      return true
+    },
     stopAndSendNow: async (sid, id) => {
       log('stopAndSendNow', sid, id)
       const m = msgs(sid).find((x) => x.id === id)!

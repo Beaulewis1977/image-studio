@@ -128,7 +128,9 @@ function readBody(req: IncomingMessage): Promise<Json | null> {
 const err = (res: ServerResponse, status: number, code: string, message: string): void =>
   json(res, status, { error: { code, message } })
 
-const IMAGE_WORDS = /\b(image|picture|draw|photo|make|create|edit|change|darker)\w*/i
+const IMAGE_WORDS = /\b(image|picture|draw|photo|make|create|edit|change|darker|video|clip)\w*/i
+/** Asked for a video: it calls create_video (when it's offered), with img_N it's given. */
+const VIDEO_WORDS = /\b(video|clip|animate)\w*/i
 
 /** The last user_input's text (its first text part). */
 function lastUserText(input: Json[]): string {
@@ -193,7 +195,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         if (!v || v.deleted || v.scenario === 'gone')
           return err(res, 404, 'not_found', 'Interaction not found.')
         if (req.method === 'DELETE') {
-          if (v.scenario === 'deletefail')
+          // The scenario of this request (a later try with another key can work).
+          if (scenario === 'deletefail')
             return err(res, 503, 'service_unavailable', 'Try again later.')
           v.deleted = true
           return json(res, 200, {})
@@ -330,14 +333,24 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         const edit =
           (forced?.includes('edit_image') || /\b(edit|change|darker)\b/i.test(prompt)) &&
           tools.includes('edit_image')
+        const video = VIDEO_WORDS.test(prompt) && tools.includes('create_video')
         const tool =
           forced?.[0] ??
-          (edit ? 'edit_image' : tools.includes('create_image') ? 'create_image' : null)
+          (video
+            ? 'create_video'
+            : edit
+              ? 'edit_image'
+              : tools.includes('create_image')
+                ? 'create_image'
+                : null)
         if (tool) {
+          const ids = prompt.match(/img_\d+/g)
           const args =
-            tool === 'edit_image'
-              ? { prompt: `Edit: ${prompt}`, image_ids: ['img_1'] }
-              : { prompt: `Gemini picture: ${prompt}` }
+            tool === 'create_video'
+              ? { prompt: `Gemini clip: ${prompt}`, image_ids: ids ?? null }
+              : tool === 'edit_image'
+                ? { prompt: `Edit: ${prompt}`, image_ids: ['img_1'] }
+                : { prompt: `Gemini picture: ${prompt}` }
           const callId = `fc${n}`
           send({
             event_type: 'step.start',
