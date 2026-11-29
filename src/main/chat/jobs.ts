@@ -135,12 +135,6 @@ export interface JobRecord {
   detached?: boolean
   /** You stopped waiting for this clip (when): a clip its provider still finishes is saved. */
   clipStopped?: number
-  /**
-   * The provider still keeps this request (Gemini: the stored interaction):
-   * deleted there once its result is saved or it has ended, tried again at
-   * every start until that works. Kept in the journal until then.
-   */
-  forgetPending?: boolean
   /** A video's length, resolution and aspect ratio (Phase 9b): kept with its clip in the gallery. */
   videoOptions?: { duration?: number; resolution?: string; aspectRatio?: string }
   createdAt: number
@@ -225,7 +219,6 @@ export class JobJournal {
         !['done', 'failed', 'cancelled'].includes(j.state) ||
         stillOwed(j) ||
         !!j.resolvedAt ||
-        !!j.forgetPending ||
         this.now() - j.updatedAt < KEEP_FINISHED_MS ||
         // A video that may have been charged holds against its month's budgets until it's over.
         (j.op === 'video' && !!j.maybeCharged && this.now() - j.createdAt < KEEP_MAYBE_VIDEO_MS)
@@ -309,7 +302,13 @@ export class JobJournal {
       updatedAt: t
     }
     this.jobs.set(rec.id, rec)
-    await this.write(rec, true)
+    try {
+      await this.write(rec, true)
+    } catch (err) {
+      // Not written down, so it's never sent: over at once (never "under way").
+      this.jobs.set(rec.id, { ...rec, state: 'failed', updatedAt: this.now() })
+      throw err
+    }
     return rec
   }
 
@@ -321,8 +320,6 @@ export class JobJournal {
       ...j,
       state: 'running',
       handle,
-      // The provider keeps it (Gemini video): deleted there once it's saved or over.
-      ...(handle.data?.kept === true ? { forgetPending: true } : {}),
       updatedAt: this.now()
     }
     this.jobs.set(id, u)
@@ -432,19 +429,20 @@ export class JobJournal {
 
   /**
    * A clip's flags (Phase 9b), synced: it finishes in the background, you
-   * stopped waiting for it, or what its provider keeps is still to be deleted.
+   * stopped waiting for it, or a clip that had ended was found and saved
+   * after all ("Check again": its cost is known now, so it's no longer
+   * "may have been charged").
    */
   async setClip(
     id: string,
-    f: { detached?: boolean; clipStopped?: number; forgetPending?: boolean }
+    f: { detached?: boolean; clipStopped?: number; foundLater?: boolean }
   ): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
     const next: JobRecord = { ...j }
     if (f.detached) next.detached = true
     if (f.clipStopped) next.clipStopped ??= f.clipStopped
-    if (f.forgetPending === true) next.forgetPending = true
-    else if (f.forgetPending === false) delete next.forgetPending
+    if (f.foundLater) delete next.maybeCharged
     const u: JobRecord = { ...next, updatedAt: this.now() }
     this.jobs.set(id, u)
     await this.write(u, true)

@@ -1178,6 +1178,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       emit(sid, [])
       return true
     },
+    checkClip: async (sid, mid, key) => {
+      log('checkClip', sid, mid, key)
+      return false
+    },
     stopAndSendNow: async (sid, id) => {
       log('stopAndSendNow', sid, id)
       const m = msgs(sid).find((x) => x.id === id)!

@@ -41,7 +41,7 @@ describe('Google video', () => {
       const block = page.locator('[data-google-video]')
       await block.waitFor()
       await expect.poll(() => block.locator('[data-video-notes]').textContent()).toMatch(/SynthID/)
-      expect(await block.textContent()).toMatch(/deletes it/)
+      expect(await block.textContent()).toMatch(/until your AI Studio Logs retention ends/)
       await block.getByRole('radio', { name: '360p' }).click()
       await expect
         .poll(async () => {

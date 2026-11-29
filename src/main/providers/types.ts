@@ -256,10 +256,11 @@ export class ProviderError extends Error {
     /** no: nothing was accepted. maybe: the request may have reached the provider. */
     readonly charged: 'no' | 'maybe' = 'no',
     /**
-     * The provider says the job ended with nothing made (failed or cancelled
-     * there, or gone): what it keeps for it may be deleted (Phase 9b).
+     * The provider says the job is over there (failed, cancelled, gone, or
+     * finished with nothing the app can take): checking it again can't help,
+     * so a clip ended this way has no "Check again" (Phase 9b).
      */
-    readonly nothingMade = false
+    readonly overThere = false
   ) {
     super(info.message)
     this.name = 'ProviderError'
@@ -391,13 +392,6 @@ export interface VideoOps {
   run(req: VideoRequest, ctx: OpContext): Promise<VideoOutcome>
   resume?(handle: JobHandle, ctx: OpContext): Promise<VideoOutcome>
   cancel?(handle: JobHandle): Promise<void>
-  /**
-   * Delete what the provider keeps for this job (Gemini: the stored
-   * interaction), once its result is saved or it has ended. Done when it
-   * resolves (one that's already gone counts as done); the app tries again at
-   * the next start when it throws. Only for handles whose `data.kept` is true.
-   */
-  forget?(handle: JobHandle): Promise<void>
 }
 
 export interface Provider {

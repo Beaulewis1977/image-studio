@@ -10,7 +10,6 @@ import { boundVideo, estimateVideo, geminiPrices } from '../src/main/providers/g
 import { isMp4 } from '../src/main/media/video-info'
 import {
   ClipBytes,
-  forgetVideo,
   resumeVideo,
   runVideo,
   videoUsage,
@@ -141,7 +140,7 @@ describe('making a clip', () => {
       request(),
       ctx((h) => {
         order.push(`job:${h.id}`)
-        expect(h.data).toEqual({ kept: true })
+        expect(h.data).toBeUndefined()
       }),
       QUICK
     )
@@ -306,33 +305,6 @@ describe('after a restart, and deleting at Google', () => {
     expect(err.charged).toBe('maybe')
   })
 
-  it('forget deletes the interaction; one already gone counts as deleted; a failure throws (tried again later)', async () => {
-    server = await startFakeGemini()
-    let id = ''
-    await runVideo(
-      client(server.base),
-      request(),
-      ctx((h) => (id = h.id)),
-      QUICK
-    )
-    const h = { provider: 'google', op: 'video' as const, id }
-    await forgetVideo(client(server.base), h)
-    expect(server.videos.get(id)!.deleted).toBe(true)
-    await forgetVideo(client(server.base), h)
-    server.setScenario('deletefail')
-    let id2 = ''
-    await runVideo(
-      client(server.base),
-      request(),
-      ctx((x) => (id2 = x.id)),
-      QUICK
-    )
-    await expect(forgetVideo(client(server.base), { ...h, id: id2 })).rejects.toBeInstanceOf(
-      ProviderError
-    )
-    expect(server.videos.get(id2)!.deleted).toBe(false)
-  })
-
   it('only interaction ids go in the address', () => {
     const c = client('http://127.0.0.1:1/v1beta')
     expect(() => c.url('/interactions/../models')).toThrow()
@@ -361,7 +333,7 @@ describe('PR #28 review (Codex, 0e6ac89): the stream and the clip check', () => 
     const id = server.bodies.length ? [...server.videos.keys()].at(-1)! : ''
     const again = await resumeVideo(
       client(server.base, key('bigclip')),
-      { provider: 'google', op: 'video', id, data: { kept: true } },
+      { provider: 'google', op: 'video', id },
       ctx(),
       OMNI,
       small

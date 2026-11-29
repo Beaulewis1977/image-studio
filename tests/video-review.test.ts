@@ -159,8 +159,8 @@ describe('no "May charge again" for video (P1 #1)', () => {
   })
 })
 
-describe('deleted at Google only after a checked save (P1 #4, #5)', () => {
-  it('a chat put in the Trash mid-clip: the clip is still saved to the library, counted once, then deleted at Google', async () => {
+describe('a clip whose chat is gone, or that isn’t a real MP4 (round 1 P1 #4, #5)', () => {
+  it('a chat put in the Trash mid-clip: the clip is still saved to the library and counted once', async () => {
     h = await chatHarness('review-trash')
     h.gemini.holdVideo()
     const s = h.chat.createSession()
@@ -184,7 +184,7 @@ describe('deleted at Google only after a checked save (P1 #4, #5)', () => {
     })
     expect(clip.cost?.usd).toBeGreaterThan(0)
     expect(h.spend.hasCounted(job.id)).toBe(true)
-    await vi.waitFor(() => expect(h!.gemini.videos.get(job.handle!.id)?.deleted).toBe(true))
+    expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
   })
 
   it('a clip that isn’t a real MP4 isn’t saved, stays open, and Google keeps it', async () => {
@@ -200,12 +200,11 @@ describe('deleted at Google only after a checked save (P1 #4, #5)', () => {
     await vi.waitFor(() =>
       expect(h!.jobs.get(job.id)).toMatchObject({
         state: 'running',
-        unsaved: true,
-        forgetPending: true
+        unsaved: true
       })
     )
     await new Promise((r) => setTimeout(r, 50))
-    expect(h.gemini.videos.get(job.handle!.id)?.deleted).toBe(false)
+    expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
   })
 })
 

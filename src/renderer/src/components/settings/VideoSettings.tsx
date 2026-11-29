@@ -117,10 +117,9 @@ export function GoogleVideoNotes() {
         dialogue”).
       </li>
       <li>
-        What Google keeps: each clip’s request is kept at Google until the app has saved the clip
-        (so a clip under way survives a restart), then the app deletes it. Google also keeps
-        abuse-monitoring logs for 55 days. You can shorten what Google keeps on AI Studio’s Logs
-        page (7 days at least).
+        Google keeps each clip request until your AI Studio Logs retention ends (set it to 7 days on
+        the Logs page). The app never deletes anything at Google; a clip under way survives a
+        restart because Google still has it.
       </li>
       <li>Every Gemini Omni video carries Google’s invisible SynthID watermark.</li>
       <li>

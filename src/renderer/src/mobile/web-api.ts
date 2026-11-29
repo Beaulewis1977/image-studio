@@ -536,6 +536,7 @@ export const phoneApi: StudioApi = {
   send: (sid, draft) => rpc('send', sid, draft),
   stop: (sid) => rpc('stop', sid),
   stopClip: (sid, mid, key) => rpc('stopClip', sid, mid, key),
+  checkClip: (sid, mid, key) => rpc('checkClip', sid, mid, key),
   stopAndSendNow: (sid, mid) => rpc('stopAndSendNow', sid, mid),
   editQueued: (sid, mid, text) => rpc('editQueued', sid, mid, text),
   removeQueued: (sid, mid) => rpc('removeQueued', sid, mid),

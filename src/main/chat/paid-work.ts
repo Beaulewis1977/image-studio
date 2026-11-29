@@ -230,28 +230,21 @@ export class PaidWork {
    * it was sent. Nothing is counted when its price isn't known (no hold).
    */
   async chargeHeld(job: JobRecord): Promise<void> {
-    const usd = job.hold ?? 0
-    if (!(usd > 0)) return
-    if (job.op !== 'image' && job.op !== 'video') return
-    const category = job.op
-    const cost: Cost = {
-      lines: [
-        {
-          category,
-          model: { provider: job.provider, model: job.model },
-          unit: 'output_token',
-          quantity: 0,
-          estimated: true,
-          usd
-        }
-      ],
-      usd,
-      unknown: false,
-      estimated: true
-    }
+    const cost = heldCost(job)
+    if (!cost) return
     await this.locked(`charge:${job.id}`, () =>
       this.recordCost(job.sessionId, job.messageId, cost, job.id, job.createdAt)
     )
+  }
+
+  /**
+   * A clip that had ended ("may have been charged") was found and saved after
+   * all (Check again, Phase 9b): its real cost is counted now, so its hold
+   * for the month goes.
+   */
+  async foundLater(jobId: string): Promise<void> {
+    this.d.spend.release(maybeKey(jobId))
+    await this.d.jobs.setClip(jobId, { foundLater: true })
   }
 
   private async chargeOnce(
@@ -419,6 +412,31 @@ export function stoppedHold(
 
 /** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */
 const MIN_OUTPUT_TOKENS = 1_000
+
+/**
+ * What was held for an image or video job (its listed price, or a clip's
+ * bound), as a cost estimate: counted for one whose provider reports no usage,
+ * so it's never $0. Null when nothing was held (its price isn't known).
+ */
+export function heldCost(job: Pick<JobRecord, 'hold' | 'op' | 'provider' | 'model'>): Cost | null {
+  const usd = job.hold ?? 0
+  if (!(usd > 0) || (job.op !== 'image' && job.op !== 'video')) return null
+  return {
+    lines: [
+      {
+        category: job.op,
+        model: { provider: job.provider, model: job.model },
+        unit: 'output_token',
+        quantity: 0,
+        estimated: true,
+        usd
+      }
+    ],
+    usd,
+    unknown: false,
+    estimated: true
+  }
+}
 
 /** The spend ledger's key for what's held for a job. */
 export function holdKey(jobId: string): string {

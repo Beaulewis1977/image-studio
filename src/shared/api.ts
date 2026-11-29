@@ -367,6 +367,8 @@ export interface StudioApi {
   stop(sessionId: string): Promise<void>
   /** Stop waiting for a video (its card's Stop; Phase 9b). False: no clip is under way there. */
   stopClip(sessionId: string, messageId: string, key: string): Promise<boolean>
+  /** Check an ended clip again by its id (GET only; Phase 9b). False: nothing to check. */
+  checkClip(sessionId: string, messageId: string, key: string): Promise<boolean>
   stopAndSendNow(sessionId: string, messageId: string): Promise<void>
   editQueued(sessionId: string, messageId: string, text: string): Promise<void>
   removeQueued(sessionId: string, messageId: string): Promise<void>

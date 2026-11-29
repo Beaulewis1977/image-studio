@@ -12,14 +12,15 @@
 //   midstream (an error event after some text)
 // Video (Gemini Omni, Phase 9b): `store: true` and `stream: true` only (it
 // refuses `background`, `task` and a missing duration), the clip inline in
-// the stream, kept until DELETE /interactions/{id}; GET /interactions/{id}
+// the stream, kept at the fake's Google; GET /interactions/{id}
 // returns it (inline). Video scenarios:
 //   drop (the stream ends after interaction.created; the clip finishes after
 //   two checks by id) · videofail (the interaction fails) · gone (drop, then
-//   404 when checked) · deletefail (DELETE answers 503) · uri (the clip comes
+//   404 when checked) · uri (the clip comes
 //   back as a link only) · cutoff (the stream ends before interaction.created:
 //   the id never arrives) · badclip (the clip isn't an MP4) · bigclip (a
-//   clip of about 200 KB)
+//   clip of about 200 KB) · nousage (the clip comes back with no usage) ·
+//   fatstream (about 200 KB of keep-alive comments on the stream after its id)
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
@@ -67,7 +68,6 @@ export interface FakeVideoInteraction {
   /** Checks by id before it finishes (drop: 2). */
   checksLeft: number
   checks: number
-  deleted: boolean
   scenario: string
 }
 
@@ -194,15 +194,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       const byId = /^\/v1beta\/interactions\/([A-Za-z0-9_-]+)$/.exec(url.pathname)
       if (byId) {
         const v = videos.get(byId[1])
-        if (!v || v.deleted || v.scenario === 'gone')
-          return err(res, 404, 'not_found', 'Interaction not found.')
-        if (req.method === 'DELETE') {
-          // The scenario of this request (a later try with another key can work).
-          if (scenario === 'deletefail')
-            return err(res, 503, 'service_unavailable', 'Try again later.')
-          v.deleted = true
-          return json(res, 200, {})
-        }
+        if (!v || v.scenario === 'gone') return err(res, 404, 'not_found', 'Interaction not found.')
         if (req.method !== 'GET') return err(res, 404, 'not_found', 'No such endpoint.')
         v.checks++
         if (v.status === 'in_progress' && !videoHeld && --v.checksLeft <= 0) finishVideo(v)
@@ -212,7 +204,9 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
           model: v.model,
           object: 'interaction',
           steps: v.status === 'completed' ? v.steps : [],
-          ...(v.usage && v.status === 'completed' ? { usage: v.usage } : {})
+          ...(v.usage && v.status === 'completed' && v.scenario !== 'nousage'
+            ? { usage: v.usage }
+            : {})
         })
       }
       if (req.method !== 'POST' || url.pathname !== '/v1beta/interactions')
@@ -466,7 +460,6 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       },
       checksLeft: 2,
       checks: 0,
-      deleted: false,
       scenario
     }
     videos.set(id, v)
@@ -483,6 +476,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     }
     send({ event_type: 'interaction.created', interaction: { id, model, status: 'in_progress' } })
     send({ event_type: 'interaction.status_update', interaction_id: id, status: 'in_progress' })
+    if (scenario === 'fatstream')
+      res.write(`:${' '.repeat(200 * 1024)}` + String.fromCharCode(10, 10))
     if (scenario === 'drop' || scenario === 'gone') {
       // Sent, then cut off: the clip keeps going at "Google".
       setTimeout(() => res.destroy(), 20)
@@ -507,7 +502,12 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     send({ event_type: 'step.stop', index: 1 })
     send({
       event_type: 'interaction.completed',
-      interaction: { id, model, status: 'completed', usage: v.usage }
+      interaction: {
+        id,
+        model,
+        status: 'completed',
+        ...(scenario === 'nousage' ? {} : { usage: v.usage })
+      }
     })
     res.end()
   }

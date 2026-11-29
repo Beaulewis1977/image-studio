@@ -120,9 +120,8 @@ describe('create_video from a chat', () => {
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
     await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
     expect(h.spend.hasCounted(job.id)).toBe(true)
-    // Deleted at Google once it was saved.
-    await vi.waitFor(() => expect(h!.gemini.videos.get(job.handle!.id)?.deleted).toBe(true))
-    expect(h.jobs.get(job.id)?.forgetPending).toBeUndefined()
+    // Nothing is ever deleted at Google (its Logs retention does that).
+    expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
     // Sent once.
     expect(videoPosts()).toHaveLength(1)
   })
@@ -222,7 +221,7 @@ describe('Stop, and a restart mid-clip', () => {
     await vi.waitFor(() => expect(h!.spend.hasCounted(job.id)).toBe(true))
   })
 
-  it('a restart mid-clip: checked by its id after the restart (one POST), saved once, deleted at Google', async () => {
+  it('a restart mid-clip: checked by its id after the restart (one POST), saved once, never deleted at Google', async () => {
     h = await chatHarness('clip-restart')
     h.gemini.holdVideo()
     const s = h.chat.createSession()
@@ -232,7 +231,6 @@ describe('Stop, and a restart mid-clip', () => {
     const a = replies(ms)[0]
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
     expect(job.detached).toBe(true)
-    expect(job.forgetPending).toBe(true)
     // The app quits while Google is still making it.
     await h.restart()
     expect(h.jobs.get(job.id)?.state).toBe('running')
@@ -246,7 +244,7 @@ describe('Stop, and a restart mid-clip', () => {
     expect(videoPosts()).toHaveLength(1)
     expect(posts().length).toBeGreaterThan(0)
     await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
-    await vi.waitFor(() => expect(h!.gemini.videos.get(job.handle!.id)?.deleted).toBe(true))
+    expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
     expect(h.spend.hasCounted(job.id)).toBe(true)
     // Another restart: nothing more is sent, saved or counted.
     const assets = h.db.assets.list().filter((x) => x.media === 'video').length
@@ -256,25 +254,6 @@ describe('Stop, and a restart mid-clip', () => {
     expect(videoPosts()).toHaveLength(1)
     expect(h.db.assets.list().filter((x) => x.media === 'video')).toHaveLength(assets)
     expect(clipOf(replies(after)[0])).toBeTruthy()
-  })
-
-  it('a delete at Google that fails is tried again at the next start', async () => {
-    h = await chatHarness('clip-forget')
-    h.geminiKey.value = h.geminiKey.value.replace('-ok-', '-deletefail-')
-    const s = h.chat.createSession()
-    await h.chat.send(s.id, geminiDraft('make a video of snow'))
-    await okClip(s.id)
-    await until(s.id, (m) => tool(replies(m)[0])?.status === 'done')
-    const a = replies(await h.messages(s.id))[0]
-    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
-    expect(h.jobs.get(job.id)?.forgetPending).toBe(true)
-    expect(h.gemini.videos.get(job.handle!.id)?.deleted).toBe(false)
-    h.geminiKey.value = h.geminiKey.value.replace('-deletefail-', '-ok-')
-    await h.restart()
-    await h.chat.recover()
-    await vi.waitFor(() => expect(h!.gemini.videos.get(job.handle!.id)?.deleted).toBe(true))
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.forgetPending).toBeUndefined())
   })
 })
 

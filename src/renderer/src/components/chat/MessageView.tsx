@@ -176,6 +176,21 @@ function ToolCard({
           {item.error.title}: {item.error.message}
         </div>
       )}
+      {item.checkAgain && item.status !== 'running' && (
+        <div className="mt-2 flex items-center gap-2" data-clip-check-again>
+          <span className="flex-1 text-2xs text-muted-foreground">
+            It may still be at Google: checking reads it by its id (nothing is sent or paid again).
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => run(api.checkClip(sessionId, messageId, item.key))}
+          >
+            <RefreshCw className="size-3" />
+            Check again
+          </Button>
+        </div>
+      )}
       {item.status === 'waiting' && item.confirm && (
         <div
           className="mt-2 flex items-center gap-2 rounded-lg bg-warning-soft px-2.5 py-2"

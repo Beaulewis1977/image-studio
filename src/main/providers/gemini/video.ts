@@ -5,7 +5,7 @@
 //     input images, the video in the `model_output` step (base64, "inline");
 //     "GET /v1beta/interactions/{id} returns the video as inline base64";
 //   - interactions-overview.md: `store: true` keeps the interaction (55 days
-//     on the paid tier) and `DELETE /interactions/{id}` removes it;
+//     on the paid tier, or until your AI Studio Logs retention ends);
 //   - streaming.md: the first event, `interaction.created`, carries the id;
 //   - background-execution.md: `background` is documented for standard Gemini
 //     models and agents only, so it's never sent; `cancel` "only applies to
@@ -14,8 +14,9 @@
 // So a clip is sent with `store: true` and `stream: true` (approved
 // 2026-11-28): its id is journaled from the first event, a clip whose stream
 // drops (or that was running when the app closed) is checked again by its id
-// (never sent again), and the app deletes the interaction at Google once the
-// clip is saved (`forget`). Nothing is downloaded from anywhere else: no
+// (never sent again). The app never deletes anything at Google (approved
+// 2026-11-28): Google's own Logs retention does. Nothing is downloaded from
+// anywhere else: no
 // Files API, no URI (CLAUDE.md hard rule 3).
 
 import type { UsageLine } from '@shared/providers/types'
@@ -155,7 +156,7 @@ function overAtGoogle(status: string): ProviderError {
             terminal: true
           },
     'maybe',
-    // Google made no clip: its stored request can go.
+    // Over at Google: checking again can't help.
     true
   )
 }
@@ -224,7 +225,9 @@ function finished(model: string, steps: unknown, u: GeminiUsage | undefined): Vi
           terminal: true
         }
       : { ...geminiError('no_video', undefined), terminal: true },
-    'maybe'
+    'maybe',
+    // Finished at Google with nothing the app can take: checking again can't help.
+    true
   )
 }
 
@@ -294,7 +297,7 @@ export async function runVideo(
   const body: Json = {
     model: req.model,
     // Kept at Google so a paid clip can be checked again by its id after a
-    // restart; deleted once it's saved (forget). Video only.
+    // restart (Google's Logs retention removes it). Video only.
     store: true,
     stream: true,
     input: [{ type: 'user_input', content: [textPart(req.prompt), ...images] }],
@@ -350,7 +353,7 @@ export async function runVideo(
             } catch {
               continue
             }
-            handle = { provider: GEMINI_ID, op: 'video', id, data: { kept: true } }
+            handle = { provider: GEMINI_ID, op: 'video', id }
             // Journaled (synced) before anything else happens.
             await ctx.onJob(handle)
             ctx.onProgress?.(null)
@@ -391,7 +394,8 @@ export async function runVideo(
       }
   } catch (err) {
     if (err instanceof ProviderError) throw err
-    if (err instanceof StreamTooLargeError) throw tooLarge()
+    // Too big on the stream: with its id, it's checked by GET instead (the same limit).
+    if (err instanceof StreamTooLargeError && !handle) throw tooLarge()
     if (ctx.signal.aborted) throw stopped()
     // Cut off with an id: checked by it below (never sent again).
     if (!handle)
@@ -481,15 +485,5 @@ export async function resumeVideo(
         'maybe'
       )
     await pause(timing.pollMs, ctx.signal)
-  }
-}
-
-/** Delete the stored interaction at Google (one that's already gone counts as deleted). */
-export async function forgetVideo(client: GeminiClient, handle: JobHandle): Promise<void> {
-  try {
-    await client.request('DELETE', interactionPath(handle.id), { timeoutMs: 30_000 })
-  } catch (err) {
-    if (err instanceof ProviderError && err.info.kind === 'not_found') return
-    throw err
   }
 }

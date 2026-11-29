@@ -345,6 +345,12 @@ export function registerIpc(d: IpcDeps): void {
     if (!k) throw new Error('Invalid item')
     return d.chat.stopClip(checkId(sid), checkId(messageId, 'message'), k)
   })
+  // Check an ended clip again by its id (GET only: nothing is sent or paid again).
+  handle('chat:checkClip', (_e, sid: unknown, messageId: unknown, key: unknown) => {
+    const k = checkKey(key)
+    if (!k) throw new Error('Invalid item')
+    return d.chat.checkClip(checkId(sid), checkId(messageId, 'message'), k)
+  })
   handle('chat:stopAndSend', (_e, sid: unknown, mid: unknown) =>
     d.chat.stopAndSendNow(checkId(sid), checkId(mid, 'message'))
   )

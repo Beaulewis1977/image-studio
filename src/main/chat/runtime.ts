@@ -10,6 +10,8 @@ export interface Live {
   abort: AbortController
   userId: string
   assistantId: string
+  /** What your OK for its message covered (a Direct clip's gate runs again with it before it's sent). */
+  okd?: string[]
   provider?: Provider
   handle?: JobHandle
   /** Why it's being stopped. */

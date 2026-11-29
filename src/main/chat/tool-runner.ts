@@ -109,6 +109,10 @@ const CAPPED =
 /** One clip at a time (Phase 9b). */
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
+const LIMITS_CHANGED_NOTE =
+  'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
+const LIMITS_CHANGED_TELL =
+  'Not done: the user’s spending limits changed since they OK’d this video, so nothing was sent. Tell the user; they can ask again.'
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 
@@ -217,11 +221,12 @@ export class ToolRunner {
       return { item: answer(CAPPED), cost: ZERO_COST }
     }
     const ask = needsOk(h.tools.approvalOf(plugin), plugin.risk)
+    // What your OK covered (a clip's gate runs again with it before it's sent).
+    const approved = new Set<string>()
     if (need || ask) {
       // Your OK covers the reasons it was shown. After it, the gate runs again:
       // a reason that wasn't shown (another chat filled a budget while this
       // waited) asks again; a hard stop refuses.
-      const approved = new Set<string>()
       let first = true
       while (first || uncovered(need, approved).length) {
         const confirm: ConfirmNeed =
@@ -307,6 +312,17 @@ export class ToolRunner {
           }))
           return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
         }
+        // A clip: the whole gate again at its bound, right before its money is
+        // held. One that now needs an OK you didn't give isn't held or sent.
+        const again = priced.video ? gateNow() : null
+        if (again && (again.blocked || uncovered(again, approved).length)) {
+          h.patchItem(sid, rt, asstId, call.id, (i) => ({
+            ...(i as ReplyTool),
+            status: 'refused',
+            note: LIMITS_CHANGED_NOTE
+          }))
+          return { item: answer(LIMITS_CHANGED_TELL), cost: ZERO_COST }
+        }
         const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video)
         if (capNow) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({
@@ -317,19 +333,30 @@ export class ToolRunner {
           }))
           return { item: answer(CAPPED), cost: ZERO_COST }
         }
-        // 5. Written down (synced) before it runs.
-        job = await h.jobs.begin({
-          sessionId: sid,
-          messageId: asstId,
-          key: call.id,
-          op: spec.op,
-          provider: spec.provider,
-          model: spec.model,
-          ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
-          ...(spec.lineage ? { lineage: spec.lineage } : {}),
-          ...(spec.videoOptions ? { videoOptions: spec.videoOptions } : {}),
-          ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
-        })
+        // 5. Written down (synced) before it runs (if that fails, nothing is sent).
+        job = await h.jobs
+          .begin({
+            sessionId: sid,
+            messageId: asstId,
+            key: call.id,
+            op: spec.op,
+            provider: spec.provider,
+            model: spec.model,
+            ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
+            ...(spec.lineage ? { lineage: spec.lineage } : {}),
+            ...(spec.videoOptions ? { videoOptions: spec.videoOptions } : {}),
+            ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
+          })
+          .catch((err: unknown) => {
+            throw new ProviderError(
+              appError(
+                'unknown',
+                'Couldn’t write it down',
+                `It couldn’t be written down before running (${(err as Error).message}), so nothing was sent.`
+              ),
+              'no'
+            )
+          })
         toolJob = job.id
         // The cap's settings changed while it was written down (nothing ran
         // yet): closed, and checked again with the new ones.
@@ -394,9 +421,10 @@ export class ToolRunner {
       try {
         const running = plugin.run(args, runCtx)
         if (own) {
-          const first = await Promise.race([running, handled])
-          if (first === 'handle') {
-            // Its provider has it: the clip finishes in its card (the reply goes on).
+          await Promise.race([running, handled])
+          {
+            // Its provider has it (or it's back already): the clip runner
+            // finishes it in its card (only it ends a video job; the reply goes on).
             handedOver = true
             live.abort.signal.removeEventListener('abort', onTurnStop)
             const startedAt = Date.now()
@@ -415,7 +443,6 @@ export class ToolRunner {
               cost: ZERO_COST
             }
           }
-          ran = first
         } else ran = await running
       } catch (err) {
         // If it may have been charged, what was held for it keeps counting for

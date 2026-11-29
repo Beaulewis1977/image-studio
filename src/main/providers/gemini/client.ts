@@ -9,7 +9,9 @@
 //   POST /interactions    chat and images (streamed or not), store: false;
 //                         video (Phase 9b): store: true and streamed
 //   GET  /interactions/ID    a video checked again by its id (after a restart)
-//   DELETE /interactions/ID  a video's interaction deleted once it's saved
+//
+// Nothing is ever deleted at Google (approved 2026-11-28): a clip's stored
+// request goes when your AI Studio Logs retention ends.
 //
 // Every request carries `Api-Revision: 2026-05-20`, as all of Google's REST
 // examples for the Interactions API do (pinned, approved 2026-11-24).
@@ -27,7 +29,7 @@ import { classifyGeminiError, geminiTransport } from './errors'
 
 export const API_REVISION = '2026-05-20'
 export const GEMINI_PATHS = ['/models', '/interactions'] as const
-/** A stored interaction, by its id (video only; GET and DELETE). */
+/** A stored interaction, by its id (video only; GET only). */
 export type InteractionPath = `/interactions/${string}`
 export type GeminiPath = (typeof GEMINI_PATHS)[number] | InteractionPath
 
@@ -122,7 +124,7 @@ export class GeminiClient {
   }
 
   async request<T>(
-    method: 'GET' | 'POST' | 'DELETE',
+    method: 'GET' | 'POST',
     path: GeminiPath,
     o: GeminiRequestOptions = {}
   ): Promise<T> {

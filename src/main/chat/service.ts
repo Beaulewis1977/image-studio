@@ -207,6 +207,11 @@ const DIRECT_VIDEO = 'direct-video'
 export const VIDEO_NO_RETRY =
   'This clip may already have been charged, so it isn’t sent again. Send a new message to make another clip (it asks first).'
 
+/** A clip's limits changed between your OK and its sending (Phase 9b): it asks again. */
+export const LIMITS_CHANGED = 'Your limits changed'
+const LIMITS_CHANGED_MORE =
+  'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
+
 /** One clip at a time, in every chat (Phase 9b). */
 export const VIDEO_BUSY = 'A video is already being made'
 const VIDEO_BUSY_MORE =
@@ -750,7 +755,7 @@ export class ChatService {
             j.state === 'running' &&
             !!j.handle &&
             !j.stopRequested &&
-            !j.detached &&
+            j.op !== 'video' &&
             this.canResume(j)
         )
     )
@@ -1443,6 +1448,15 @@ export class ChatService {
     return this.clips.stop(sid, messageId, key)
   }
 
+  /**
+   * "Check again" on a clip that ended without Google saying it's over
+   * (Phase 9b): read by its id (GET only, nothing sent or paid again), and
+   * saved if it's there and fits. False: there's nothing to check.
+   */
+  checkClip(sid: string, messageId: string, key: string): Promise<boolean> {
+    return this.clips.checkAgain(sid, messageId, key)
+  }
+
   /** Stop the reply under way (its text so far is kept). */
   async stop(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
@@ -1633,13 +1647,18 @@ export class ChatService {
       throw new Error('That reply has finished: there’s nothing to retry.')
     // Nothing is picked up (or sent) while a backup is being made or imported.
     if (this.d.jobs.frozen) throw new Error(this.d.jobs.frozen)
+    // A clip in this reply is the clip runner's: handed to it, never resumed,
+    // settled or sent here.
+    for (const j of this.d.jobs.forMessage(a.id)) if (j.op === 'video') this.clips.recover(j)
     // A request that completed (its settlement is in the journal) but wasn't
     // finished off: it's finished from there, never sent again.
     const settled = this.d.jobs
       .forMessage(a.id)
       .find(
         (j) =>
-          j.settle && (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
+          j.op !== 'video' &&
+          j.settle &&
+          (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
       )
     if (settled) {
       await this.finishSettled(settled)
@@ -1650,6 +1669,7 @@ export class ChatService {
       .forMessage(a.id)
       .filter(
         (j) =>
+          j.op !== 'video' &&
           j.handle &&
           // One you stopped is never picked up again (Retry sends a new request).
           !j.stopRequested &&
@@ -1750,7 +1770,9 @@ export class ChatService {
     const live: Live = {
       abort: new AbortController(),
       userId: user.id,
-      assistantId: asst.id
+      assistantId: asst.id,
+      // What your OK covered (it was given, or nothing needed one, to get here).
+      okd: est.confirm ? needItems(est.confirm) : []
     }
     rt.live = live
     // A Direct video holds its bound, as video, from here (never against the daily cap).
@@ -1835,6 +1857,7 @@ export class ChatService {
    * results weren't saved. Never sent again.
    */
   private finishSettled(job: JobRecord): Promise<void> {
+    if (job.op === 'video') return Promise.resolve(this.clips.recover(job))
     return this.paid.locked(`finish:${job.id}`, async () => {
       // As it is now: a second Retry finds it already finished.
       const now = this.d.jobs.get(job.id)
@@ -3249,14 +3272,18 @@ export class ChatService {
     let job: JobRecord
     for (;;) {
       const stamp = this.paid.capStamp()
-      // One clip at a time (checked with the claim, nothing awaited between).
+      // One clip at a time, and the whole gate again at its bound (a budget
+      // lowered since your OK asks again): checked with the claim, nothing
+      // awaited between.
       this.d.spend.release(asstId)
       if (this.paid.videoBusy())
         throw new ProviderError(appError('bad_request', VIDEO_BUSY, VIDEO_BUSY_MORE), 'no')
+      if (this.limitsChanged(est, bound, user.origin, live.okd))
+        throw new ProviderError(appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE), 'no')
       const block = this.paid.claim(asstId, bound, true)
       if (block) throw this.capError(block)
       this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
-      job = await this.d.jobs.begin({
+      job = await this.writeClip({
         sessionId: sid,
         messageId: asstId,
         key: DIRECT_VIDEO,
@@ -3323,39 +3350,59 @@ export class ChatService {
       }))
       throw err
     }
-    if (first === 'handle') {
-      // Google has it: the clip finishes in its card, and this reply is done.
-      handedOver = true
-      live.abort.signal.removeEventListener('abort', onTurnStop)
-      await this.d.jobs.setClip(job.id, { detached: true })
-      this.patchItem(sid, rt, asstId, DIRECT_VIDEO, (i) => ({
-        ...(i as ReplyTool),
-        detached: true,
-        startedAt: this.now()
-      }))
-      this.paid.keepHold(job.id, bound.usd)
-      this.d.spend.release(asstId)
-      this.clips.adopt({ job: this.d.jobs.get(job.id) ?? job, running, abort: own })
-      return { text: '', usage: [], cost: ZERO_COST }
-    }
-    // Back before an id came (a provider that answers at once): it has no id
-    // to be checked by, so it's saved here (checked as any clip is).
+    // Google has it (or it's back already): the clip runner finishes it in
+    // its card (it's the only one that ends a video job), and this reply is done.
+    void first
+    handedOver = true
     live.abort.signal.removeEventListener('abort', onTurnStop)
-    const cost = costOf(first.usage, this.d.registry.prices())
-    const { ids, failed } = await this.saveClip(
-      this.d.jobs.get(job.id) ?? job,
-      rt,
-      first.results,
-      cost
-    )
-    this.patchItem(sid, rt, asstId, DIRECT_VIDEO, (i) => ({ ...(i as ReplyTool), status: 'done' }))
-    await this.paid.settle(sid, rt, asstId, job.id, cost, {
-      final: true,
-      live,
-      keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed || (ids.length ? 0 : 1))
-    })
+    await this.d.jobs.setClip(job.id, { detached: true })
+    this.patchItem(sid, rt, asstId, DIRECT_VIDEO, (i) => ({
+      ...(i as ReplyTool),
+      detached: true,
+      startedAt: this.now()
+    }))
+    this.paid.keepHold(job.id, bound.usd)
     this.d.spend.release(asstId)
-    return { text: '', usage: first.usage, cost }
+    this.clips.adopt({ job: this.d.jobs.get(job.id) ?? job, running, abort: own })
+    return { text: '', usage: [], cost: ZERO_COST }
+  }
+
+  /**
+   * The whole gate again for a clip at its bound, right before its money is
+   * held (Phase 9b): true when it now needs an OK you didn't give (a budget
+   * lowered, a hard stop reached, the cap) — then nothing is held or sent.
+   */
+  private limitsChanged(
+    estimate: Cost,
+    bound: Cost,
+    origin: RequestOrigin | undefined,
+    okd: readonly string[] | undefined
+  ): boolean {
+    const need = gate({
+      estimate,
+      bound,
+      video: true,
+      spending: this.d.settings().spending,
+      ...this.d.spend.snapshot(bound),
+      ...this.from(origin)
+    })
+    return !!need && (!!need.blocked || uncovered(need, new Set(okd ?? [])).length > 0)
+  }
+
+  /** A clip written down before it's sent: if that fails, nothing is sent (not charged). */
+  private async writeClip(j: Parameters<JobJournal['begin']>[0]): Promise<JobRecord> {
+    try {
+      return await this.d.jobs.begin(j)
+    } catch (err) {
+      throw new ProviderError(
+        appError(
+          'unknown',
+          'Couldn’t write the clip down',
+          `It couldn’t be written down before sending (${(err as Error).message}), so nothing was sent.`
+        ),
+        'no'
+      )
+    }
   }
 
   private assignDirectCosts(rt: Runtime, asstId: string, cost: Cost): void {
@@ -3404,6 +3451,12 @@ export class ChatService {
     for (const j of open) latest.set(j.messageId, j)
     const bySession = new Map<string, JobRecord[]>()
     for (const job of open) {
+      // A video (Phase 9b): only the clip runner ends it, whatever its chat
+      // (gone or in the Trash too: its clip is still saved to the library).
+      if (job.op === 'video') {
+        this.clips.recover(job)
+        continue
+      }
       // Its chat or its message isn't here (records restored from a backup
       // made before it, or the chat is gone): counted and closed, never
       // picked up or sent again.
@@ -3415,14 +3468,6 @@ export class ChatService {
       } catch (err) {
         // Left open (its hold stays): looked at again at the next start.
         log.warn(`Job ${job.id} was left as it is: ${(err as Error).message}`)
-        continue
-      }
-      // A video finishing in the background (Phase 9b): checked by its id
-      // (never sent again), even when its reply moved on or you stopped
-      // waiting. One whose cost is in the journal but not counted is finished
-      // from there; one whose clip wasn't saved is fetched again.
-      if (job.op === 'video' && job.detached && job.handle && !(job.settle && !job.unsaved)) {
-        this.clips.resume(job)
         continue
       }
       if (job.settle) {
@@ -3449,9 +3494,6 @@ export class ChatService {
       }
       bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
     }
-    // What providers still keep for clips that are over (Gemini's stored
-    // interactions) is deleted (tried again at every start until it works).
-    void this.clips.forgetAll()
     // One reply at a time in each chat (as when it ran).
     for (const jobs of bySession.values())
       void (async () => {
@@ -3523,7 +3565,7 @@ export class ChatService {
       return
     }
     const stopped = !!job.stopRequested
-    if (!stopped && (job.op === 'image' || job.op === 'video')) {
+    if (!stopped && job.op === 'image') {
       await this.paid.chargeHeld(job)
       await this.d.jobs.end(job.id, 'failed')
       return
@@ -3574,6 +3616,7 @@ export class ChatService {
   }
 
   private async resumeJob(job: JobRecord): Promise<void> {
+    if (job.op === 'video') return this.clips.recover(job)
     const sid = job.sessionId
     const rt = await this.open(sid, (m) => m.id === job.messageId)
     const provider = this.d.registry.get(job.provider)
@@ -3612,8 +3655,8 @@ export class ChatService {
       await live.done
       return
     }
-    // An image or video job (Direct mode or an app tool): check it and download its result.
-    const ops = job.op === 'video' ? provider.video : provider.image
+    // An image job (Direct mode or an app tool): check it and download its result.
+    const ops = provider.image
     if (!ops?.resume || !job.handle) return
     const live: Live = {
       abort: new AbortController(),
