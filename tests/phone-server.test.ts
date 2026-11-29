@@ -333,7 +333,6 @@ describe('the server', () => {
       [
         "archiveSession",
         "branchSession",
-        "checkClip",
         "confirm",
         "confirmRetry",
         "createSession",

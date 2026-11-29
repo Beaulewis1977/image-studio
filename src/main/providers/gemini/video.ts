@@ -3,21 +3,18 @@
 //   - omni.md: response_format {type: video, duration "3s"–"15s", aspect_ratio
 //     16:9 | 9:16, resolution 360p | 720p (the app offers no more)}, up to 6
 //     input images, the video in the `model_output` step (base64, "inline");
-//     "GET /v1beta/interactions/{id} returns the video as inline base64";
-//   - interactions-overview.md: `store: true` keeps the interaction (55 days
-//     on the paid tier, or until your AI Studio Logs retention ends);
-//   - streaming.md: the first event, `interaction.created`, carries the id;
+//   - streaming.md: the first event, `interaction.created`, says Google has it;
 //   - background-execution.md: `background` is documented for standard Gemini
 //     models and agents only, so it's never sent; `cancel` "only applies to
 //     background interactions", so an Omni clip can't be cancelled.
 //
-// So a clip is sent with `store: true` and `stream: true` (approved
-// 2026-11-28): its id is journaled from the first event, a clip whose stream
-// drops (or that was running when the app closed) is checked again by its id
-// (never sent again). The app never deletes anything at Google (approved
-// 2026-11-28): Google's own Logs retention does. Nothing is downloaded from
-// anywhere else: no
-// Files API, no URI (CLAUDE.md hard rule 3).
+// A clip is one streamed request with `store: false`, like chat and images
+// (approved 2026-11-28, round 3): Google keeps nothing, and nothing is ever
+// checked again or sent again. If the stream ends without a clip once Google
+// has the request (the app closed, the network, too big, any error), the clip
+// is over and may have been charged. An error answered before the stream
+// starts isn't charged. Nothing is downloaded from anywhere else: no Files
+// API, no URI (CLAUDE.md hard rule 3).
 
 import type { UsageLine } from '@shared/providers/types'
 import { usage } from '@shared/pricing'
@@ -30,7 +27,7 @@ import {
   type VideoRequest
 } from '../types'
 import { GEMINI_ID, REQUEST_LIMIT_BYTES, videoRow, videoTokensPerSecond } from './capabilities'
-import { interactionPath, type GeminiClient } from './client'
+import type { GeminiClient } from './client'
 import { geminiError } from './errors'
 import {
   b64,
@@ -45,37 +42,15 @@ import {
 } from './interactions'
 import { videoSeconds } from './prices'
 
-/** How often a clip is checked by its id, and for how long at most. */
+/** How long a clip's stream may go quiet, and the biggest answer read. */
 export interface VideoTiming {
-  pollMs: number
-  /** After this long without an end it's left for the next start (it's paid: never dropped). */
-  deadlineMs: number
-  /** Nothing on the stream for this long: it's checked by its id instead. */
+  /** Nothing on the stream for this long: it's over (may have been charged). */
   idleMs: number
-  /** The biggest answer read, streamed or checked by its id (default MAX_VIDEO_ANSWER). */
+  /** The biggest streamed answer (default MAX_VIDEO_ANSWER). */
   maxAnswerBytes?: number
 }
 
-/** Too large for the app to take: it can't be fetched, however often it's checked. */
-function tooLarge(): ProviderError {
-  return new ProviderError(
-    {
-      kind: 'unknown',
-      title: 'The video is too large',
-      message:
-        'Google’s answer for this video is larger than the app takes, so it wasn’t saved. Google keeps it. It may have been charged.',
-      retryable: false,
-      terminal: true
-    },
-    'maybe'
-  )
-}
-
-export const VIDEO_TIMING: VideoTiming = {
-  pollMs: 10_000,
-  deadlineMs: 30 * 60_000,
-  idleMs: 5 * 60_000
-}
+export const VIDEO_TIMING: VideoTiming = { idleMs: 5 * 60_000 }
 
 /** The biggest answer read for a clip (a 15 s 720p clip is a few MB; base64 adds a third). */
 const MAX_VIDEO_ANSWER = 128 * 1024 * 1024
@@ -122,42 +97,21 @@ export function videoOf(steps: unknown): { mime: string; data: string; uriOnly: 
   return uriOnly ? { mime: '', data: '', uriOnly } : null
 }
 
-function stopped(): ProviderError {
+/** Once Google has it, a clip that ends without its video may have been charged. */
+function lost(
+  title: string,
+  message: string,
+  kind: 'network' | 'cancelled' | 'unknown' | 'server' = 'network'
+): ProviderError {
   return new ProviderError(
-    { kind: 'cancelled', title: 'Stopped', message: 'You stopped waiting for this video.' },
+    {
+      kind,
+      title,
+      message: `${message} It may have been charged.`,
+      retryable: false,
+      terminal: true
+    },
     'maybe'
-  )
-}
-
-/** Over at Google (failed, cancelled there, or gone): checking it again can't help. */
-function overAtGoogle(status: string): ProviderError {
-  return new ProviderError(
-    status === 'gone'
-      ? {
-          kind: 'not_found',
-          title: 'Not at Google any more',
-          message:
-            'Google no longer has this video’s request, so it can’t be checked. It may have been charged.',
-          retryable: false,
-          terminal: true
-        }
-      : status === 'cancelled'
-        ? {
-            kind: 'cancelled',
-            title: 'Ended at Google',
-            message: 'Google ended this video without making it. It may have been charged.',
-            terminal: true
-          }
-        : {
-            kind: 'server',
-            title: 'Google couldn’t make the video',
-            message: 'The video failed at Google. It may have been charged.',
-            retryable: false,
-            terminal: true
-          },
-    'maybe',
-    // Over at Google: checking again can't help.
-    true
   )
 }
 
@@ -171,7 +125,7 @@ function result(model: string, mime: string, bytes: Uint8Array, u: GeminiUsage |
 /**
  * A streamed clip's base64, decoded as it comes (Phase 9b): each delta is
  * turned into bytes at once and its text let go, so the answer is never held
- * as text, joined, and decoded again (the stream is capped like a GET).
+ * as text, joined, and decoded again.
  */
 export class ClipBytes {
   private carry = ''
@@ -214,40 +168,16 @@ function finished(model: string, steps: unknown, u: GeminiUsage | undefined): Vi
   const v = videoOf(steps)
   if (v && !v.uriOnly)
     return result(model, v.mime, new Uint8Array(Buffer.from(v.data, 'base64')), u)
-  throw new ProviderError(
-    v?.uriOnly
-      ? {
-          kind: 'bad_request',
-          title: 'The video came back as a link',
-          message:
-            'Google sent the video as a link to its file service, which the app doesn’t download. It may have been charged.',
-          retryable: false,
-          terminal: true
-        }
-      : { ...geminiError('no_video', undefined), terminal: true },
-    'maybe',
-    // Finished at Google with nothing the app can take: checking again can't help.
-    true
-  )
+  if (v?.uriOnly)
+    throw lost(
+      'The video came back as a link',
+      'Google sent the video as a link to its file service, which the app doesn’t download.',
+      'unknown'
+    )
+  throw new ProviderError({ ...geminiError('no_video', undefined), terminal: true }, 'maybe')
 }
 
-/** Wait `ms`, or until `signal` aborts (then it rejects). */
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) return reject(stopped())
-    const t = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    const onAbort = (): void => {
-      clearTimeout(t)
-      reject(stopped())
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-/** Send one clip (streamed, stored), and wait for it; a dropped stream is checked by its id. */
+/** Send one clip (one streamed request, `store: false`) and take its video from the stream. */
 export async function runVideo(
   client: GeminiClient,
   req: VideoRequest,
@@ -296,9 +226,8 @@ export async function runVideo(
   for (const img of req.inputs) images.push(imagePart(img.mime, b64(await img.load())))
   const body: Json = {
     model: req.model,
-    // Kept at Google so a paid clip can be checked again by its id after a
-    // restart (Google's Logs retention removes it). Video only.
-    store: true,
+    // Google keeps nothing (as for chat and images).
+    store: false,
     stream: true,
     input: [{ type: 'user_input', content: [textPart(req.prompt), ...images] }],
     response_format: {
@@ -315,6 +244,9 @@ export async function runVideo(
       { kind: 'cancelled', title: 'Stopped', message: 'The video was stopped.' },
       'no'
     )
+  // The last step before the POST (the app's final spending check): it throws to send nothing.
+  ctx.beforeSend?.()
+  // An error answered here (before the stream starts) isn't charged.
   const { res, done } = await client.stream('/interactions', {
     body,
     signal: ctx.signal,
@@ -327,10 +259,14 @@ export async function runVideo(
   // The clip's deltas, decoded as they come (never kept as text).
   const clip = new ClipBytes()
   let linked = false
+  let quiet = false
   let idle: ReturnType<typeof setTimeout> | undefined
   const poke = (): void => {
     if (idle) clearTimeout(idle)
-    idle = setTimeout(done, timing.idleMs)
+    idle = setTimeout(() => {
+      quiet = true
+      done()
+    }, timing.idleMs)
   }
   poke()
   try {
@@ -348,13 +284,8 @@ export async function runVideo(
         if (type === 'interaction.created') {
           const id = (d.interaction as Json | undefined)?.id
           if (typeof id === 'string' && id && !handle) {
-            try {
-              interactionPath(id)
-            } catch {
-              continue
-            }
+            // Google has it: journaled (synced), and from here it may be charged.
             handle = { provider: GEMINI_ID, op: 'video', id }
-            // Journaled (synced) before anything else happens.
             await ctx.onJob(handle)
             ctx.onProgress?.(null)
           }
@@ -387,31 +318,30 @@ export async function runVideo(
           )
           // A blocked prompt isn't billed (billing.md); anything else may have been.
           throw new ProviderError(
-            handle ? { ...info, terminal: true } : info,
+            { ...info, terminal: true },
             info.kind === 'moderation' ? 'no' : 'maybe'
           )
         }
       }
   } catch (err) {
     if (err instanceof ProviderError) throw err
-    // Too big on the stream: with its id, it's checked by GET instead (the same limit).
-    if (err instanceof StreamTooLargeError && !handle) throw tooLarge()
-    if (ctx.signal.aborted) throw stopped()
-    // Cut off with an id: checked by it below (never sent again).
-    if (!handle)
-      throw new ProviderError(
-        {
-          kind: 'network',
-          title: 'The video request was cut off',
-          message: String((err as Error)?.message ?? err),
-          retryable: true
-        },
-        'maybe'
+    if (err instanceof StreamTooLargeError)
+      throw lost(
+        'The video is too large',
+        'Google’s answer for this video is larger than the app takes, so it wasn’t saved.',
+        'unknown'
       )
+    if (ctx.signal.aborted)
+      throw lost('Stopped', 'The video was stopped before it came back, so it’s lost.', 'cancelled')
+    throw lost(
+      'The video was cut off',
+      `The stream ended before the video came (${String((err as Error)?.message ?? err)}).`
+    )
   } finally {
     if (idle) clearTimeout(idle)
   }
-  if (ctx.signal.aborted) throw stopped()
+  if (ctx.signal.aborted)
+    throw lost('Stopped', 'The video was stopped before it came back, so it’s lost.', 'cancelled')
   if (status === 'completed') {
     if (!clip.empty) return result(req.model, clip.mime, clip.bytes(), u)
     if (linked && !videoOf(steps))
@@ -419,71 +349,11 @@ export async function runVideo(
     return finished(req.model, steps, u)
   }
   if (status === 'failed' || status === 'cancelled' || status === 'incomplete')
-    throw overAtGoogle(status === 'cancelled' ? 'cancelled' : 'failed')
-  if (!handle)
-    throw new ProviderError(
-      {
-        kind: 'network',
-        title: 'The video request was cut off',
-        message: 'Google’s stream ended before it gave the request an id.',
-        retryable: true
-      },
-      'maybe'
-    )
-  // The stream ended (dropped, or quiet too long) before the clip: checked by its id.
-  return resumeVideo(client, handle, ctx, req.model, timing)
-}
-
-/** Check a clip by its id until it's done (nothing is sent again), and take its video. */
-export async function resumeVideo(
-  client: GeminiClient,
-  handle: JobHandle,
-  ctx: OpContext,
-  model?: string,
-  timing: VideoTiming = VIDEO_TIMING,
-  now: () => number = Date.now
-): Promise<VideoOutcome> {
-  const path = interactionPath(handle.id)
-  const until = now() + timing.deadlineMs
-  for (;;) {
-    if (ctx.signal.aborted) throw stopped()
-    let it: Json | null = null
-    try {
-      it = await client.request<Json>('GET', path, {
-        signal: ctx.signal,
-        timeoutMs: 120_000,
-        maxBytes: timing.maxAnswerBytes ?? MAX_VIDEO_ANSWER
-      })
-    } catch (err) {
-      if (ctx.signal.aborted) throw stopped()
-      const info = err instanceof ProviderError ? err.info : undefined
-      if (info?.kind === 'not_found') throw overAtGoogle('gone')
-      if (info?.title === 'Answer too large') throw tooLarge()
-      // A passing failure (the network, Google busy): checked again until the deadline.
-      if (!info?.retryable || now() >= until) {
-        if (err instanceof ProviderError) throw new ProviderError(err.info, 'maybe')
-        throw err
-      }
-    }
-    if (it) {
-      const status = String(it.status ?? '')
-      const m = model ?? (typeof it.model === 'string' ? it.model : '')
-      if (status === 'completed') return finished(m, it.steps, it.usage as GeminiUsage | undefined)
-      if (status === 'failed' || status === 'cancelled' || status === 'incomplete')
-        throw overAtGoogle(status === 'cancelled' ? 'cancelled' : 'failed')
-      ctx.onProgress?.(null)
-    }
-    if (now() >= until)
-      throw new ProviderError(
-        {
-          kind: 'timeout',
-          title: 'Still not finished at Google',
-          message:
-            'Google hasn’t finished this video yet. It’s checked again the next time the app starts (it’s never sent again).',
-          retryable: true
-        },
-        'maybe'
-      )
-    await pause(timing.pollMs, ctx.signal)
-  }
+    throw lost('Google couldn’t make the video', 'The video failed at Google.', 'server')
+  throw lost(
+    'The video was cut off',
+    quiet
+      ? 'Nothing came on Google’s stream for too long, so the video is lost.'
+      : 'Google’s stream ended before the video came.'
+  )
 }

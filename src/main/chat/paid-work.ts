@@ -117,18 +117,6 @@ export class PaidWork {
   }
 
   /**
-   * One clip at a time, in every chat (Phase 9b): a video is journaled and
-   * not yet back (its cost not known), or one is being sent right now. Checked
-   * synchronously just before a clip claims its hold.
-   */
-  videoBusy(except?: string): boolean {
-    return (
-      this.d.jobs.active().some((j) => j.op === 'video' && !j.settle) ||
-      this.d.spend.videoClaimed(except)
-    )
-  }
-
-  /**
    * The daily cap's settings as they are now. A request whose journal entry
    * was written while they changed is checked again before it's sent (the
    * check came before the write, which waits for the disk).
@@ -235,16 +223,6 @@ export class PaidWork {
     await this.locked(`charge:${job.id}`, () =>
       this.recordCost(job.sessionId, job.messageId, cost, job.id, job.createdAt)
     )
-  }
-
-  /**
-   * A clip that had ended ("may have been charged") was found and saved after
-   * all (Check again, Phase 9b): its real cost is counted now, so its hold
-   * for the month goes.
-   */
-  async foundLater(jobId: string): Promise<void> {
-    this.d.spend.release(maybeKey(jobId))
-    await this.d.jobs.setClip(jobId, { foundLater: true })
   }
 
   private async chargeOnce(

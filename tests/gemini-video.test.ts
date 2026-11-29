@@ -10,7 +10,6 @@ import { boundVideo, estimateVideo, geminiPrices } from '../src/main/providers/g
 import { isMp4 } from '../src/main/media/video-info'
 import {
   ClipBytes,
-  resumeVideo,
   runVideo,
   videoUsage,
   type VideoTiming
@@ -29,7 +28,7 @@ const OMNI = 'gemini-omni-1.2-flash'
 const shouldFail = (): ProviderError => {
   throw new Error('It should have failed.')
 }
-const QUICK: VideoTiming = { pollMs: 5, deadlineMs: 5_000, idleMs: 5_000 }
+const QUICK: VideoTiming = { idleMs: 5_000 }
 
 let server: FakeGemini | undefined
 afterEach(async () => {
@@ -132,7 +131,7 @@ describe('Omni in the capability map and price table', () => {
 })
 
 describe('making a clip', () => {
-  it('stored and streamed, the length always sent; the id is journaled first; the clip comes back inline', async () => {
+  it('one streamed request, store: false (Google keeps nothing), the length always sent; the id is journaled first; the clip comes back inline', async () => {
     server = await startFakeGemini()
     const order: string[] = []
     const out = await runVideo(
@@ -149,7 +148,7 @@ describe('making a clip', () => {
     const body = server.bodies.at(-1)!
     expect(body).toMatchObject({
       model: OMNI,
-      store: true,
+      store: false,
       stream: true,
       response_format: { type: 'video', duration: '5s', resolution: '720p', aspect_ratio: '9:16' }
     })
@@ -196,19 +195,25 @@ describe('making a clip', () => {
     expect(server.bodies.length).toBe(0)
   })
 
-  it('a dropped stream is checked by its id (one POST), and the clip still comes back', async () => {
+  it('a dropped stream after Google has it: over, may have been charged, never checked or sent again', async () => {
     server = await startFakeGemini({ scenario: 'drop' })
-    const jobs: string[] = []
-    const out = await runVideo(
-      client(server.base),
-      request(),
-      ctx((h) => jobs.push(h.id)),
-      QUICK
+    const err = await runVideo(client(server.base), request(), ctx(), QUICK).then(
+      shouldFail,
+      (e: unknown) => e as ProviderError
     )
-    expect(out.results).toHaveLength(1)
-    expect(server.calls.filter((c) => c.method === 'POST')).toHaveLength(1)
-    const v = server.videos.get(jobs[0])!
-    expect(v.checks).toBeGreaterThanOrEqual(2)
+    expect(err.charged).toBe('maybe')
+    expect(err.info.terminal).toBe(true)
+    // One POST, and nothing else at Google (no GET by id).
+    expect(server.calls.map((c) => c.method)).toEqual(['POST'])
+  })
+
+  it('an error answered before the stream starts isn’t charged (402)', async () => {
+    server = await startFakeGemini({ scenario: 'payment' })
+    const err = await runVideo(client(server.base), request(), ctx(), QUICK).then(
+      shouldFail,
+      (e: unknown) => e as ProviderError
+    )
+    expect(err.charged).toBe('no')
   })
 
   it('a blocked prompt isn’t charged; a failed clip may have been', async () => {
@@ -238,78 +243,49 @@ describe('making a clip', () => {
     expect(server.calls.every((c) => c.path.startsWith('/v1beta/interactions'))).toBe(true)
   })
 
-  it('Stop while it’s being made: no clip, maybe charged, and nothing is sent again', async () => {
+  it('Stop while it’s being made: no clip, maybe charged, and nothing is sent or checked again', async () => {
     server = await startFakeGemini()
     server.holdVideo()
     const stop = new AbortController()
-    let id = ''
     const running = runVideo(
       client(server.base),
       request(),
-      ctx((h) => {
-        id = h.id
-        stop.abort()
-      }, stop.signal),
+      ctx(() => stop.abort(), stop.signal),
       QUICK
     )
     const err = (await running.catch((e: unknown) => e)) as ProviderError
     expect(err.info.kind).toBe('cancelled')
     expect(err.charged).toBe('maybe')
     server.releaseVideo()
-    // Google still finishes it: checked by its id, it comes back (paid, so it's saved).
-    const later = await resumeVideo(
-      client(server.base),
-      { provider: 'google', op: 'video', id },
-      ctx(),
-      OMNI,
-      QUICK
-    )
-    expect(later.results).toHaveLength(1)
-    expect(server.calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    expect(server.calls.map((c) => c.method)).toEqual(['POST'])
   })
-})
 
-describe('after a restart, and deleting at Google', () => {
-  it('a clip is checked by its id until it’s done (never sent again)', async () => {
-    server = await startFakeGemini({ scenario: 'drop' })
-    let id = ''
-    await runVideo(
+  it('the final check runs as the last step before the POST: one that throws sends nothing', async () => {
+    server = await startFakeGemini()
+    const order: string[] = []
+    const err = await runVideo(
       client(server.base),
-      request(),
-      ctx((h) => (id = h.id)),
       {
-        ...QUICK,
-        // Pretend the app closed: nothing more is checked in this run.
-        deadlineMs: 0
-      }
-    ).catch(() => undefined)
-    const posts = server.calls.filter((c) => c.method === 'POST').length
-    const out = await resumeVideo(
-      client(server.base),
-      { provider: 'google', op: 'video', id },
-      ctx(),
-      OMNI,
+        ...request(),
+        inputs: [
+          { ...img('img_1'), load: async () => (order.push('load'), new Uint8Array([1, 2, 3])) }
+        ]
+      },
+      {
+        ...ctx(),
+        beforeSend: () => {
+          order.push('check')
+          throw new ProviderError(
+            { kind: 'spend_limit', title: 'Your limits changed', message: 'x' },
+            'no'
+          )
+        }
+      },
       QUICK
-    )
-    expect(out.results).toHaveLength(1)
-    expect(server.calls.filter((c) => c.method === 'POST').length).toBe(posts)
-  })
-
-  it('a clip Google no longer has is over (terminal, maybe charged)', async () => {
-    server = await startFakeGemini({ scenario: 'gone' })
-    const err = await runVideo(client(server.base), request(), ctx(), QUICK).then(
-      shouldFail,
-      (e: unknown) => e as ProviderError
-    )
-    expect(err.info.terminal).toBe(true)
-    expect(err.charged).toBe('maybe')
-  })
-
-  it('only interaction ids go in the address', () => {
-    const c = client('http://127.0.0.1:1/v1beta')
-    expect(() => c.url('/interactions/../models')).toThrow()
-    expect(() => c.url('/interactions/v1_ok-1')).not.toThrow()
-    expect(() => c.url('/files/abc')).toThrow()
+    ).then(shouldFail, (e: unknown) => e as ProviderError)
+    expect(err.info.title).toBe('Your limits changed')
+    expect(order).toEqual(['load', 'check'])
+    expect(server.calls).toHaveLength(0)
   })
 
   it('the fake MP4 is shaped like one', () => {
@@ -320,7 +296,7 @@ describe('after a restart, and deleting at Google', () => {
 describe('PR #28 review (Codex, 0e6ac89): the stream and the clip check', () => {
   const key = (scenario: string) => FAKE_GEMINI_KEY.replace('-ok-', `-${scenario}-`)
 
-  it('the streamed POST has the same answer limit as a GET: a clip over it is over, never read whole (P1 #5)', async () => {
+  it('the stream has an answer limit: a clip over it is over (may have been charged), never read whole', async () => {
     server = await startFakeGemini()
     const small: VideoTiming = { ...QUICK, maxAnswerBytes: 64 * 1024 }
     const err = await runVideo(client(server.base, key('bigclip')), request(), ctx(), small).then(
@@ -329,16 +305,7 @@ describe('PR #28 review (Codex, 0e6ac89): the stream and the clip check', () => 
     )
     expect(err.info).toMatchObject({ title: 'The video is too large', terminal: true })
     expect(err.charged).toBe('maybe')
-    // Checked by its id, the same limit holds.
-    const id = server.bodies.length ? [...server.videos.keys()].at(-1)! : ''
-    const again = await resumeVideo(
-      client(server.base, key('bigclip')),
-      { provider: 'google', op: 'video', id },
-      ctx(),
-      OMNI,
-      small
-    ).then(shouldFail, (e: ProviderError) => e)
-    expect(again.info.title).toBe('The video is too large')
+    expect(server.calls.map((c) => c.method)).toEqual(['POST'])
     // Under the limit (the default), the same clip comes back whole.
     const ok = await runVideo(client(server.base, key('bigclip')), request(), ctx(), QUICK)
     const r = ok.results[0]
@@ -363,12 +330,24 @@ describe('PR #28 review (Codex, 0e6ac89): the stream and the clip check', () => 
     expect(Buffer.from(c.bytes()).equals(bytes)).toBe(true)
   })
 
-  it('an MP4 is a whole ftyp box with another box after it (P1 #5)', () => {
+  it('an MP4 is whole top-level boxes whose sizes add up to the file’s length (round 3, rule 7)', () => {
     expect(isMp4(fakeMp4('x'))).toBe(true)
     expect(isMp4(Buffer.from('not an mp4 at all, just some bytes'))).toBe(false)
     // "ftyp" in place, but the box is longer than the file.
-    const cut = Buffer.from(fakeMp4('x').subarray(0, 20))
-    expect(isMp4(cut)).toBe(false)
+    expect(isMp4(Buffer.from(fakeMp4('x').subarray(0, 20)))).toBe(false)
+    // Cut off in its last box, or with bytes after it: not whole.
+    const whole = fakeMp4('a longer seed for the mdat box')
+    expect(isMp4(whole.subarray(0, whole.length - 3))).toBe(false)
+    expect(isMp4(Buffer.concat([whole, Buffer.from([0, 0, 0])]))).toBe(false)
+    expect(
+      isMp4(
+        Buffer.concat([
+          whole,
+          Buffer.from('00000008free', 'hex').subarray(0, 4),
+          Buffer.from('free')
+        ])
+      )
+    ).toBe(true)
     expect(isMp4(new Uint8Array(0))).toBe(false)
   })
 })

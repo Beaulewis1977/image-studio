@@ -7,10 +7,10 @@
 // `store: false` Google keeps nothing to pick up, so an interrupted reply
 // shows Retry, and a request cut off counts as maybe charged (its hold stays).
 //
-// Video (Phase 9b, approved 2026-11-28): Gemini Omni clips go with
-// `store: true`, so a paid clip is checked again by its id after a restart
-// (never sent again). The app never deletes it there: Google's Logs retention
-// does. Google can't cancel an Omni clip (no cancel).
+// Video (Phase 9b, approved 2026-11-28, round 3): a Gemini Omni clip is one
+// streamed request with `store: false`, like chat and images: Google keeps
+// nothing, and nothing is checked or sent again (no resume). Google can't
+// cancel an Omni clip (no cancel).
 
 import type { ModelInfo } from '@shared/providers/types'
 import type { PriceTable } from '@shared/pricing'
@@ -20,7 +20,6 @@ import type {
   ChatRequest,
   ImageContext,
   ImageRequest,
-  JobHandle,
   OpContext,
   Provider,
   VideoRequest
@@ -39,14 +38,14 @@ import {
   estimateVideo,
   geminiPrices
 } from './prices'
-import { resumeVideo, runVideo, VIDEO_TIMING, type VideoTiming } from './video'
+import { runVideo, VIDEO_TIMING, type VideoTiming } from './video'
 
 export interface GeminiProviderDeps {
   client: () => GeminiClient
   models: GeminiModels
   hasKey: () => boolean
   now?: () => Date
-  /** How often a clip is checked by its id (tests make it quick). */
+  /** How long a clip's stream may go quiet, and its size limit (tests make them small). */
   videoTiming?: VideoTiming
 }
 
@@ -139,8 +138,6 @@ export class GeminiProvider implements Provider {
 
   readonly video = {
     run: (req: VideoRequest, ctx: OpContext) =>
-      runVideo(this.d.client(), req, ctx, this.d.videoTiming ?? VIDEO_TIMING),
-    resume: (handle: JobHandle, ctx: OpContext) =>
-      resumeVideo(this.d.client(), handle, ctx, undefined, this.d.videoTiming ?? VIDEO_TIMING)
+      runVideo(this.d.client(), req, ctx, this.d.videoTiming ?? VIDEO_TIMING)
   }
 }

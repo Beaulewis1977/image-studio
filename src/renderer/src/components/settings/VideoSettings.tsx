@@ -108,18 +108,18 @@ export function GoogleVideoNotes() {
         budgets. The OK is always given on this PC.
       </li>
       <li>
-        One clip per send. It’s made in the background: you can keep chatting, and it appears in its
-        card when it’s done (Stop on the card stops waiting; Google can’t cancel a clip, so one it
-        still makes is saved).
+        One clip at a time. It’s made in the background: you can keep chatting, and it appears in
+        its card when it’s done. Stop on the card ends it (Google can’t cancel a clip, so it may
+        still be charged).
       </li>
       <li>
         Sound is always made: describe the sound, music or dialogue you want in the prompt (or “no
         dialogue”).
       </li>
       <li>
-        Google keeps each clip request until your AI Studio Logs retention ends (set it to 7 days on
-        the Logs page). The app never deletes anything at Google; a clip under way survives a
-        restart because Google still has it.
+        Google keeps nothing for video, as for chat and images: a clip is one request while the app
+        runs. If the app closes while a clip is being made, it’s lost and may still be charged (the
+        app asks before quitting).
       </li>
       <li>Every Gemini Omni video carries Google’s invisible SynthID watermark.</li>
       <li>

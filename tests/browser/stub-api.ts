@@ -1173,14 +1173,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (!m || item?.type !== 'tool' || item.status !== 'running') return false
       put(sid, {
         ...m,
-        items: m.items!.map((i) => (i.key === key ? { ...item, stoppedAt: Date.now() } : i))
+        items: m.items!.map((i) => (i.key === key ? { ...item, status: 'cancelled' } : i))
       })
       emit(sid, [])
       return true
-    },
-    checkClip: async (sid, mid, key) => {
-      log('checkClip', sid, mid, key)
-      return false
     },
     stopAndSendNow: async (sid, id) => {
       log('stopAndSendNow', sid, id)

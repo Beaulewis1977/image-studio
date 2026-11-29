@@ -535,7 +535,7 @@ function contract(
       )
       expect(lines?.length).toBeGreaterThan(0)
     })
-    it('makes a video: its job id first (so it can be resumed), then the clip, priced; checked again by its id', async () => {
+    it('makes a video: its job id first, then the clip, priced; checked again by its id where the provider keeps it', async () => {
       if (!p.videoModel) return
       const m = p.provider.models().find((x) => x.ref.model === p.videoModel)!
       expect(m.video).toBeTruthy()
@@ -565,13 +565,17 @@ function contract(
       expect(cost.unknown).toBe(false)
       expect(cost.usd).toBeGreaterThan(0)
       expect(out.usage.every((l) => l.category === 'video')).toBe(true)
-      // Picked up again by its id (nothing is sent again).
-      expect(p.provider.video!.resume).toBeTruthy()
-      const again = await p.provider.video!.resume!(handle!, {
-        signal: new AbortController().signal,
-        onJob: async () => undefined
-      })
-      expect(again.results).toHaveLength(1)
+      // Picked up again by its id (nothing is sent again), where the provider
+      // keeps its jobs; Gemini keeps nothing for video (store: false, Phase 9b).
+      if (p.provider.info.id === 'google') expect(p.provider.video!.resume).toBeUndefined()
+      else {
+        expect(p.provider.video!.resume).toBeTruthy()
+        const again = await p.provider.video!.resume!(handle!, {
+          signal: new AbortController().signal,
+          onJob: async () => undefined
+        })
+        expect(again.results).toHaveLength(1)
+      }
     })
   })
 }

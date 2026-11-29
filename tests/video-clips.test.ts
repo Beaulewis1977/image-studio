@@ -7,7 +7,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
-import { FINISHED_AFTER_STOP } from '../src/main/chat/clips'
+import { LOST_AT_CLOSE } from '../src/main/chat/clips'
 import {
   chatHarness,
   GEMINI_CHAT,
@@ -101,7 +101,7 @@ describe('create_video from a chat', () => {
     expect(clipOf(a)).toBeUndefined()
     expect(videoPosts()).toHaveLength(1)
     expect(videoPosts()[0]).toMatchObject({
-      store: true,
+      store: false,
       stream: true,
       response_format: { duration: '4s', resolution: '360p', aspect_ratio: '16:9' }
     })
@@ -199,7 +199,7 @@ describe('create_video from a chat', () => {
 })
 
 describe('Stop, and a restart mid-clip', () => {
-  it('Stop stops waiting; a clip Google still finishes is saved, marked so, and paid once', async () => {
+  it('Stop ends the clip: over, may have been charged (held to the month’s end), never sent or checked again', async () => {
     h = await chatHarness('clip-stop')
     h.gemini.holdVideo()
     const s = h.chat.createSession()
@@ -208,20 +208,21 @@ describe('Stop, and a restart mid-clip', () => {
     let ms = await until(s.id, (m) => !!tool(replies(m)[0])?.detached)
     const a = replies(ms)[0]
     expect(await h.chat.stopClip(s.id, a.id, tool(a)!.key)).toBe(true)
-    await until(s.id, (m) => !!tool(replies(m)[0])?.stoppedAt)
-    // Google finishes it anyway: checked by its id, saved, marked.
+    ms = await until(s.id, (m) => tool(replies(m)[0])?.status === 'cancelled')
+    expect(tool(replies(ms)[0])!.note).toMatch(/may still be charged/)
     h.gemini.releaseVideo()
-    ms = await until(s.id, (m) => tool(replies(m)[0])?.status === 'done')
-    const card = tool(replies(ms)[0])!
-    expect(card.note).toBe(FINISHED_AFTER_STOP)
-    expect(clipOf(replies(ms)[0])).toBeTruthy()
-    expect(videoPosts()).toHaveLength(1)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(clipOf(replies(await h.messages(s.id))[0])).toBeUndefined()
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
-    expect(h.jobs.get(job.id)?.clipStopped).toBeGreaterThan(0)
-    await vi.waitFor(() => expect(h!.spend.hasCounted(job.id)).toBe(true))
+    expect(h.jobs.get(job.id)).toMatchObject({ state: 'cancelled', maybeCharged: true })
+    expect(h.spend.todayVideo().reserved).toBeGreaterThan(0.3)
+    expect(
+      h.gemini.calls.filter((c) => c.method !== 'POST' && c.path.includes('interactions'))
+    ).toHaveLength(0)
+    expect(videoPosts()).toHaveLength(1)
   })
 
-  it('a restart mid-clip: checked by its id after the restart (one POST), saved once, never deleted at Google', async () => {
+  it('a restart mid-clip: the clip is lost, may have been charged (held to the month’s end), never sent or checked again', async () => {
     h = await chatHarness('clip-restart')
     h.gemini.holdVideo()
     const s = h.chat.createSession()
@@ -230,30 +231,24 @@ describe('Stop, and a restart mid-clip', () => {
     const ms = await until(s.id, (m) => !!tool(replies(m)[0])?.detached)
     const a = replies(ms)[0]
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
-    expect(job.detached).toBe(true)
     // The app quits while Google is still making it.
     await h.restart()
-    expect(h.jobs.get(job.id)?.state).toBe('running')
-    // Google finishes while the app is closed; the next start checks it by its id.
     h.gemini.releaseVideo()
     await h.chat.recover()
-    const after = await until(
-      s.id,
-      (m) => tool(replies(m)[0])?.status === 'done' && !!clipOf(replies(m)[0])
+    await vi.waitFor(() =>
+      expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true })
     )
-    expect(videoPosts()).toHaveLength(1)
-    expect(posts().length).toBeGreaterThan(0)
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
-    expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
-    expect(h.spend.hasCounted(job.id)).toBe(true)
-    // Another restart: nothing more is sent, saved or counted.
-    const assets = h.db.assets.list().filter((x) => x.media === 'video').length
+    const card = tool(replies(await h.messages(s.id))[0])!
+    expect(card).toMatchObject({ status: 'failed', note: LOST_AT_CLOSE })
+    expect(h.spend.todayVideo().reserved).toBeGreaterThan(0.3)
+    // One POST in all: nothing is checked (no GET by id) or sent again, now or at the next start.
     await h.restart()
     await h.chat.recover()
     await new Promise((r) => setTimeout(r, 100))
     expect(videoPosts()).toHaveLength(1)
-    expect(h.db.assets.list().filter((x) => x.media === 'video')).toHaveLength(assets)
-    expect(clipOf(replies(after)[0])).toBeTruthy()
+    expect(posts()).toHaveLength(posts().filter((c) => c.method === 'POST').length)
+    expect(h.gemini.calls.filter((c) => c.path.startsWith('/v1beta/interactions/'))).toHaveLength(0)
+    expect(h.db.assets.list().some((x) => x.media === 'video')).toBe(false)
   })
 })
 

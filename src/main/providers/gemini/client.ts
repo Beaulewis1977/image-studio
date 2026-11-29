@@ -6,12 +6,7 @@
 // Endpoints, checked against https://aistudio.google.com/api-reference on
 // 2026-11-24:
 //   GET  /models          the models the key can use (paged)
-//   POST /interactions    chat and images (streamed or not), store: false;
-//                         video (Phase 9b): store: true and streamed
-//   GET  /interactions/ID    a video checked again by its id (after a restart)
-//
-// Nothing is ever deleted at Google (approved 2026-11-28): a clip's stored
-// request goes when your AI Studio Logs retention ends.
+//   POST /interactions    chat and images (streamed or not), always store: false
 //
 // Every request carries `Api-Revision: 2026-05-20`, as all of Google's REST
 // examples for the Interactions API do (pinned, approved 2026-11-24).
@@ -29,24 +24,7 @@ import { classifyGeminiError, geminiTransport } from './errors'
 
 export const API_REVISION = '2026-05-20'
 export const GEMINI_PATHS = ['/models', '/interactions'] as const
-/** A stored interaction, by its id (video only; GET only). */
-export type InteractionPath = `/interactions/${string}`
-export type GeminiPath = (typeof GEMINI_PATHS)[number] | InteractionPath
-
-/** An interaction id as Google gives it ("v1_…"): letters, digits, _ and -. */
-const INTERACTION_ID = /^[A-Za-z0-9_-]{1,200}$/
-
-/** The path of one stored interaction (throws for an id that isn't one). */
-export function interactionPath(id: string): InteractionPath {
-  if (!INTERACTION_ID.test(id)) throw new NetworkBlockedError(`/interactions/${id}`)
-  return `/interactions/${id}`
-}
-
-function allowedPath(path: string): boolean {
-  if ((GEMINI_PATHS as readonly string[]).includes(path)) return true
-  const m = /^\/interactions\/(.+)$/.exec(path)
-  return !!m && INTERACTION_ID.test(m[1])
-}
+export type GeminiPath = (typeof GEMINI_PATHS)[number]
 
 export interface GeminiClientOptions {
   /** The checked API base (see checkApiBase). */
@@ -87,7 +65,8 @@ export class GeminiClient {
   }
 
   url(path: string, query: [string, string][] = []): string {
-    if (!allowedPath(path)) throw new NetworkBlockedError(`${this.opts.base}${path}`)
+    if (!(GEMINI_PATHS as readonly string[]).includes(path))
+      throw new NetworkBlockedError(`${this.opts.base}${path}`)
     const u = new URL(`${this.opts.base}${path}`)
     for (const [k, v] of query) u.searchParams.append(k, v)
     if (!outboundAllowed(u.href, this.opts.base)) throw new NetworkBlockedError(u.href)

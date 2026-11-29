@@ -8,7 +8,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
-import { NOT_SAVED } from '../src/main/chat/clips'
+import { LOST_AT_CLOSE } from '../src/main/chat/clips'
 import { buildContext } from '../src/main/chat/context'
 import { VIDEO_NO_RETRY } from '../src/main/chat/service'
 import {
@@ -187,24 +187,19 @@ describe('a clip whose chat is gone, or that isn’t a real MP4 (round 1 P1 #4, 
     expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
   })
 
-  it('a clip that isn’t a real MP4 isn’t saved, stays open, and Google keeps it', async () => {
+  it('a clip that isn’t a real MP4 isn’t saved; it was paid for, so its cost counts', async () => {
     h = await chatHarness('review-bad-mp4')
     h.geminiKey.value = h.geminiKey.value.replace('-ok-', '-badclip-')
     const s = h.chat.createSession()
     await sendDirect(s.id, 'a paper boat')
-    const ms = await until(s.id, (m) => tool(replies(m)[0])?.note === NOT_SAVED)
+    const ms = await until(s.id, (m) => tool(replies(m)[0])?.status === 'failed')
     const a = replies(ms)[0]
+    expect(tool(a)!.note).toMatch(/couldn’t be saved/)
     expect(clipOf(a)).toBeUndefined()
     expect(h.db.assets.list().some((x) => x.media === 'video')).toBe(false)
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
-    await vi.waitFor(() =>
-      expect(h!.jobs.get(job.id)).toMatchObject({
-        state: 'running',
-        unsaved: true
-      })
-    )
-    await new Promise((r) => setTimeout(r, 50))
-    expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    expect(h.spend.hasCounted(job.id)).toBe(true)
   })
 })
 
@@ -225,7 +220,7 @@ describe('the saved clip’s gallery record (P2)', () => {
 })
 
 describe('after a restart (P2)', () => {
-  it('a reply that waited for a Next step OK is interrupted (Retry asks again); its clip still finishes', async () => {
+  it('a reply that waited for a Next step OK is interrupted (Retry asks again); its clip is lost', async () => {
     h = await chatHarness('review-stale', { spending: { askAboveUsd: 0 } })
     h.gemini.holdVideo()
     const s = h.chat.createSession()
@@ -238,11 +233,11 @@ describe('after a restart (P2)', () => {
     expect(after.status).toBe('interrupted')
     expect(tool(after, 'next_step')).toMatchObject({ status: 'cancelled' })
     expect(tool(after, 'next_step')?.confirm).toBeUndefined()
-    // The clip's card is untouched: it's finished by the clip runner.
-    expect(tool(after)).toMatchObject({ status: 'running', detached: true })
+    // The clip was being made when the app closed: it's lost (may have been charged).
     h.gemini.releaseVideo()
     await h.chat.recover()
-    await until(s.id, (m) => !!clipOf(replies(m)[0]))
+    const ms = await until(s.id, (m) => tool(replies(m)[0])?.note === LOST_AT_CLOSE)
+    expect(clipOf(replies(ms)[0])).toBeUndefined()
   })
 })
 

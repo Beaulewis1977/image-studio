@@ -10,17 +10,16 @@
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503)
 //   midstream (an error event after some text)
-// Video (Gemini Omni, Phase 9b): `store: true` and `stream: true` only (it
-// refuses `background`, `task` and a missing duration), the clip inline in
-// the stream, kept at the fake's Google; GET /interactions/{id}
-// returns it (inline). Video scenarios:
-//   drop (the stream ends after interaction.created; the clip finishes after
-//   two checks by id) · videofail (the interaction fails) · gone (drop, then
-//   404 when checked) · uri (the clip comes
-//   back as a link only) · cutoff (the stream ends before interaction.created:
-//   the id never arrives) · badclip (the clip isn't an MP4) · bigclip (a
-//   clip of about 200 KB) · nousage (the clip comes back with no usage) ·
-//   fatstream (about 200 KB of keep-alive comments on the stream after its id)
+// Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
+// refuses `store: true`, `background`, `task` and a missing duration), the
+// clip inline in the stream; nothing is kept, and there's nothing to GET by
+// id. Video scenarios:
+//   drop (the stream ends after interaction.created) · videofail (the
+//   interaction fails) · uri (the clip comes back as a link only) · cutoff
+//   (the stream ends before interaction.created) · badclip (the clip isn't an
+//   MP4) · bigclip (a valid MP4 of about 200 KB) · nousage (the clip comes
+//   back with no usage) · fatstream (about 200 KB of keep-alive comments on
+//   the stream after interaction.created)
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
@@ -58,16 +57,13 @@ export interface FakeGeminiCall {
   at: number
 }
 
-/** A stored video interaction (store: true). */
+/** A video interaction the fake made (for tests; nothing is kept for the app). */
 export interface FakeVideoInteraction {
   id: string
   model: string
   status: 'in_progress' | 'completed' | 'failed'
   steps: Json[]
   usage?: Json
-  /** Checks by id before it finishes (drop: 2). */
-  checksLeft: number
-  checks: number
   scenario: string
 }
 
@@ -76,7 +72,7 @@ export interface FakeGemini {
   calls: FakeGeminiCall[]
   /** Interaction request bodies (for tests). */
   bodies: Json[]
-  /** Video interactions, by id (store: true). */
+  /** Video interactions, by id (for tests). */
   videos: Map<string, FakeVideoInteraction>
   setScenario(s: string): void
   /** Hold every interaction until release() (race-free tests). */
@@ -188,25 +184,6 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         return json(res, 200, {
           models: page ? list.slice(half) : list.slice(0, half),
           ...(page ? {} : { nextPageToken: 'p2' })
-        })
-      }
-      // ── A stored (video) interaction, by its id ──
-      const byId = /^\/v1beta\/interactions\/([A-Za-z0-9_-]+)$/.exec(url.pathname)
-      if (byId) {
-        const v = videos.get(byId[1])
-        if (!v || v.scenario === 'gone') return err(res, 404, 'not_found', 'Interaction not found.')
-        if (req.method !== 'GET') return err(res, 404, 'not_found', 'No such endpoint.')
-        v.checks++
-        if (v.status === 'in_progress' && !videoHeld && --v.checksLeft <= 0) finishVideo(v)
-        return json(res, 200, {
-          id: v.id,
-          status: v.status,
-          model: v.model,
-          object: 'interaction',
-          steps: v.status === 'completed' ? v.steps : [],
-          ...(v.usage && v.status === 'completed' && v.scenario !== 'nousage'
-            ? { usage: v.usage }
-            : {})
         })
       }
       if (req.method !== 'POST' || url.pathname !== '/v1beta/interactions')
@@ -395,12 +372,12 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
   async function video(b: Json, scenario: string, res: ServerResponse): Promise<void> {
     const f = (b.response_format ?? {}) as Json
     const model = String(b.model ?? '')
-    if (b.store !== true || b.stream !== true)
+    if (b.store !== false || b.stream !== true)
       return err(
         res,
         400,
         'invalid_request',
-        'The fake takes video only with store: true and stream: true.'
+        'The fake takes video only with store: false and stream: true.'
       )
     if ('background' in b)
       return err(res, 400, 'invalid_request', 'background isn’t sent for Omni.')
@@ -430,7 +407,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       scenario === 'badclip'
         ? Buffer.from('not an mp4 at all, just some bytes', 'utf8')
         : scenario === 'bigclip'
-          ? Buffer.concat([fakeMp4(`big:${n}`), Buffer.alloc(200 * 1024, 7)])
+          ? fakeMp4(`big:${n}:${'x'.repeat(200 * 1024)}`)
           : fakeMp4(`${lastUserText(input)}:${seconds}:${String(f.resolution)}:${n}`)
     const videoPart: Json =
       scenario === 'uri'
@@ -458,8 +435,6 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         output_tokens_by_modality: [{ modality: 'video', tokens: tps * seconds }],
         total_thought_tokens: 400
       },
-      checksLeft: 2,
-      checks: 0,
       scenario
     }
     videos.set(id, v)
@@ -478,8 +453,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     send({ event_type: 'interaction.status_update', interaction_id: id, status: 'in_progress' })
     if (scenario === 'fatstream')
       res.write(`:${' '.repeat(200 * 1024)}` + String.fromCharCode(10, 10))
-    if (scenario === 'drop' || scenario === 'gone') {
-      // Sent, then cut off: the clip keeps going at "Google".
+    if (scenario === 'drop') {
+      // Sent, then cut off: the clip is lost (it may have been charged).
       setTimeout(() => res.destroy(), 20)
       return
     }

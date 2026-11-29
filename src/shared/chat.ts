@@ -186,13 +186,6 @@ export interface ReplyTool {
   detached?: boolean
   /** When it was sent (the card shows how long it's been). */
   startedAt?: number
-  /** You stopped waiting for it (when). */
-  stoppedAt?: number
-  /**
-   * A clip that ended without Google saying it's over (checks timed out, too
-   * large, the network): "Check again" reads it by its id (GET only).
-   */
-  checkAgain?: boolean
 }
 
 export type ReplyItem = ReplyImage | ReplyTool

@@ -55,8 +55,8 @@ export interface HarnessExtras {
   timing?: Partial<StopTiming>
   /** A provider's video once it's saved (Phase 9b: facts and a poster with ffmpeg). */
   describeVideo?: (assetId: string) => Promise<void>
-  /** How often and how long clips are checked by their id (default: every 20 ms, for 10 s). */
-  videoTiming?: { pollMs: number; deadlineMs: number; idleMs: number }
+  /** How long a clip's stream may go quiet (default 10 s). */
+  videoTiming?: { idleMs: number; maxAnswerBytes?: number }
 }
 
 export interface ChatHarness {
@@ -221,8 +221,7 @@ export async function chatHarness(
       client: () => geminiClient,
       models: geminiModels,
       hasKey: () => !!geminiKey.value,
-      // Clips are checked by their id quickly here (every 20 ms, for 10 s at most).
-      videoTiming: extras.videoTiming ?? { pollMs: 20, deadlineMs: 10_000, idleMs: 10_000 }
+      videoTiming: extras.videoTiming ?? { idleMs: 10_000 }
     })
     const registry = new ProviderRegistry([openai, fc, google])
     const db = new Database(dataDir, roots())

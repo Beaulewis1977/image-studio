@@ -109,10 +109,8 @@ const CAPPED =
 /** One clip at a time (Phase 9b). */
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
-const LIMITS_CHANGED_NOTE =
+const LIMITS_CHANGED =
   'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
-const LIMITS_CHANGED_TELL =
-  'Not done: the user’s spending limits changed since they OK’d this video, so nothing was sent. Tell the user; they can ask again.'
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 
@@ -210,8 +208,8 @@ export class ToolRunner {
         ...(priced.video && priced.bound ? { bound: priced.bound } : {}),
         ...h.from(ctx.user?.origin)
       })
-    // One clip at a time: refused before it asks (checked again when it's sent).
-    if (priced.video && h.paid.videoBusy()) {
+    // One clip at a time: refused before it asks (taken for real right before it's held).
+    if (priced.video && h.clips.busy()) {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: VIDEO_BUSY_NOTE })
       return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
     }
@@ -292,6 +290,8 @@ export class ToolRunner {
     const reserveKey = `${asstId}:${call.id}`
     let toolCost = estimate
     let toolJob: string | undefined
+    // A clip handed to the clip runner: it lets go of the one-clip lock when its stream ends.
+    let handedOver = false
     try {
       const spec = plugin.journal(args, ctx)
       let job: JobRecord
@@ -302,26 +302,15 @@ export class ToolRunner {
         // A video always holds its bound (the video budget counts the most it
         // can cost); anything else its bound only while the daily cap is on.
         toolCost = (priced.video || h.capOn()) && priced.bound ? priced.bound : estimate
-        // One clip at a time, in every chat (checked with the claim, nothing awaited between).
-        h.spend.release(reserveKey)
-        if (priced.video && h.paid.videoBusy()) {
+        // One clip at a time, in every chat: the lock (memory only) is taken
+        // with the claim, nothing awaited between.
+        if (priced.video && !h.clips.lock(reserveKey)) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({
             ...(i as ReplyTool),
             status: 'refused',
             note: VIDEO_BUSY_NOTE
           }))
           return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
-        }
-        // A clip: the whole gate again at its bound, right before its money is
-        // held. One that now needs an OK you didn't give isn't held or sent.
-        const again = priced.video ? gateNow() : null
-        if (again && (again.blocked || uncovered(again, approved).length)) {
-          h.patchItem(sid, rt, asstId, call.id, (i) => ({
-            ...(i as ReplyTool),
-            status: 'refused',
-            note: LIMITS_CHANGED_NOTE
-          }))
-          return { item: answer(LIMITS_CHANGED_TELL), cost: ZERO_COST }
         }
         const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video)
         if (capNow) {
@@ -376,7 +365,6 @@ export class ToolRunner {
       // A long job's own stop (its card's): the reply's Stop reaches it only
       // until it's handed over to the clip runner.
       const own = plugin.detach ? new AbortController() : undefined
-      let handedOver = false
       const onTurnStop = (): void => {
         if (!handedOver) own?.abort()
       }
@@ -386,6 +374,23 @@ export class ToolRunner {
       const runCtx: RunCtx = {
         ...ctx,
         ...(own ? { signal: own.signal } : {}),
+        // A clip: the whole gate again at its bound, as the last step before
+        // its POST (after every journal write). One that now needs an OK you
+        // didn't give isn't held or sent.
+        ...(priced.video
+          ? {
+              beforeSend: () => {
+                h.spend.release(reserveKey)
+                const again = gateNow()
+                if (again && (again.blocked || uncovered(again, approved).length))
+                  throw new ProviderError(
+                    appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
+                    'no'
+                  )
+                h.spend.reserve(reserveKey, toolCost.usd, { [spec.provider]: toolCost.usd }, true)
+              }
+            }
+          : {}),
         onJob: async (handle: JobHandle) => {
           await h.jobs.attach(job.id, handle)
           gotHandle()
@@ -428,14 +433,18 @@ export class ToolRunner {
             handedOver = true
             live.abort.signal.removeEventListener('abort', onTurnStop)
             const startedAt = Date.now()
-            await h.jobs.setClip(job.id, { detached: true })
             h.patchItem(sid, rt, asstId, call.id, (i) => ({
               ...(i as ReplyTool),
               status: 'running',
               detached: true,
               startedAt
             }))
-            h.clips.adopt({ job: h.jobs.get(job.id) ?? job, running, abort: own })
+            h.clips.adopt({
+              job: h.jobs.get(job.id) ?? job,
+              running,
+              abort: own,
+              lock: reserveKey
+            })
             return {
               item: answer(
                 `Started: ${plugin.card.label} is being made${tool.model ? ` with ${tool.model.model}` : ''} in the background, and appears in its card when it’s done. Tell the user it’s on its way; don’t call ${call.name} again for it.`
@@ -495,6 +504,7 @@ export class ToolRunner {
       // Left open (it may still be running, or its results are still to fetch): its hold stays.
       if (toolJob) h.paid.keepHold(toolJob, toolCost.usd)
       h.spend.release(reserveKey)
+      if (priced.video && !handedOver) h.clips.unlock(reserveKey)
     }
   }
 }

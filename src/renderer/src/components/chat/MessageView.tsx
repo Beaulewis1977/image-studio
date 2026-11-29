@@ -122,7 +122,7 @@ function ToolCard({
               <Loader2 className="size-3 animate-spin" />
               {item.detached ? (
                 <>
-                  {item.stoppedAt ? 'Checking at Google…' : 'Making the video…'}
+                  Making the video…
                   {item.startedAt && <Elapsed since={item.startedAt} />}
                 </>
               ) : typeof item.progress === 'number' ? (
@@ -153,16 +153,16 @@ function ToolCard({
         </div>
       )}
       {item.note && <div className="mt-1 text-2xs text-warning">{item.note}</div>}
-      {item.status === 'running' && item.detached && !item.stoppedAt && (
+      {item.status === 'running' && item.detached && (
         <div className="mt-2 flex items-center gap-2" data-clip-running>
           <span className="flex-1 text-2xs text-muted-foreground">
             It’s made in the background: you can keep chatting. It appears here when it’s done.
           </span>
-          <Tooltip content="Stop waiting. Google can’t cancel a clip: one it still makes is saved (it’s paid for).">
+          <Tooltip content="Stop it. Google can’t cancel a clip, so it may still be charged, and it’s lost.">
             <Button
               size="xs"
               variant="outline"
-              aria-label="Stop waiting for this video"
+              aria-label="Stop this video"
               onClick={() => run(api.stopClip(sessionId, messageId, item.key))}
             >
               <Square className="size-3 fill-current" />
@@ -174,21 +174,6 @@ function ToolCard({
       {item.error && (
         <div className="mt-1 text-2xs text-destructive">
           {item.error.title}: {item.error.message}
-        </div>
-      )}
-      {item.checkAgain && item.status !== 'running' && (
-        <div className="mt-2 flex items-center gap-2" data-clip-check-again>
-          <span className="flex-1 text-2xs text-muted-foreground">
-            It may still be at Google: checking reads it by its id (nothing is sent or paid again).
-          </span>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => run(api.checkClip(sessionId, messageId, item.key))}
-          >
-            <RefreshCw className="size-3" />
-            Check again
-          </Button>
         </div>
       )}
       {item.status === 'waiting' && item.confirm && (

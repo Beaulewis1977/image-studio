@@ -109,8 +109,7 @@ export class SessionLog {
           items: m.items?.map((i) =>
             i.type === 'image' && i.status === 'pending'
               ? { ...i, status: 'failed' as const }
-              : i.type === 'tool' &&
-                  ((i.status === 'running' && !i.detached) || i.status === 'waiting')
+              : i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')
                 ? {
                     ...i,
                     status: 'cancelled' as const,

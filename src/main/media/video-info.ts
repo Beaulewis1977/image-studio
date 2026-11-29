@@ -99,16 +99,30 @@ export function videoRecord(v: VideoInfo): Partial<Asset> {
 export const MAX_CLIP_BYTES = 128 * 1024 * 1024
 
 /**
- * Bytes that are an MP4 (Phase 9b): an ISO-BMFF file whose first box is a
- * whole `ftyp` box, with another box after it, and no larger than a clip can
- * be. A clip is deleted at its provider only once a file that passes this is
- * saved, so a broken answer never costs you the provider's copy.
+ * Bytes that are an MP4 (Phase 9b): an ISO-BMFF file that starts with a
+ * whole `ftyp` box and is nothing but whole top-level boxes, end to end
+ * (their sizes add up to the file's length exactly), no larger than a clip
+ * can be. A cut-off or padded answer fails this and isn't saved.
  */
 export function isMp4(b: Uint8Array): boolean {
   if (b.byteLength < 16 || b.byteLength > MAX_CLIP_BYTES) return false
-  const box = (at: number): string => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3])
-  if (box(4) !== 'ftyp') return false
-  const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0
-  if (size < 16 || size + 8 > b.byteLength) return false
-  return /^[a-z0-9 ]{4}$/i.test(box(size + 4))
+  const u32 = (at: number): number =>
+    ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0
+  const type = (at: number): string =>
+    String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7])
+  if (type(0) !== 'ftyp' || u32(0) < 16) return false
+  let at = 0
+  while (at < b.byteLength) {
+    if (at + 8 > b.byteLength || !/^[a-z0-9 ]{4}$/i.test(type(at))) return false
+    let size = u32(at)
+    // 1: a 64-bit size follows; 0: the box runs to the end of the file.
+    if (size === 1) {
+      if (at + 16 > b.byteLength) return false
+      size = u32(at + 8) * 2 ** 32 + u32(at + 12)
+      if (size < 16) return false
+    } else if (size === 0) size = b.byteLength - at
+    else if (size < 8) return false
+    at += size
+  }
+  return at === b.byteLength
 }

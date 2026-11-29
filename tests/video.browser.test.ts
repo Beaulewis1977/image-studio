@@ -41,7 +41,8 @@ describe('Google video', () => {
       const block = page.locator('[data-google-video]')
       await block.waitFor()
       await expect.poll(() => block.locator('[data-video-notes]').textContent()).toMatch(/SynthID/)
-      expect(await block.textContent()).toMatch(/until your AI Studio Logs retention ends/)
+      expect(await block.textContent()).toMatch(/Google keeps nothing for video/)
+      expect(await block.textContent()).not.toMatch(/Logs retention/)
       await block.getByRole('radio', { name: '360p' }).click()
       await expect
         .poll(async () => {
@@ -70,11 +71,13 @@ describe('Google video', () => {
         .poll(() => card.locator('[data-elapsed]').textContent())
         .toMatch(/^[1-9]\d*:\d\d$/)
       expect(await card.textContent()).toMatch(/Making the video/)
-      await card.getByRole('button', { name: 'Stop waiting for this video' }).click()
+      await card.getByRole('button', { name: 'Stop this video' }).click()
       await expect
         .poll(async () => (await calls(page, 'stopClip')).at(-1))
         .toEqual(['s-3', 'm-a2', 'fc9'])
-      await expect.poll(() => card.textContent()).toMatch(/Checking at Google/)
+      await expect
+        .poll(() => page.locator('[data-tool-card]').first().textContent())
+        .toMatch(/Stopped/)
     } finally {
       await closePage(page)
     }

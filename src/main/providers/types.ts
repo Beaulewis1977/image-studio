@@ -204,6 +204,11 @@ export interface OpContext {
   onCursor?(cursor: string): void
   /** Progress of a long job (0–1, or null when the provider doesn't say). */
   onProgress?(fraction: number | null, label?: string): void
+  /**
+   * Called synchronously as the last step before the request is sent (a
+   * video's final spending check, Phase 9b): it throws to send nothing.
+   */
+  beforeSend?(): void
 }
 
 export interface ChatContext extends OpContext {
@@ -254,13 +259,7 @@ export class ProviderError extends Error {
   constructor(
     readonly info: ErrorInfo,
     /** no: nothing was accepted. maybe: the request may have reached the provider. */
-    readonly charged: 'no' | 'maybe' = 'no',
-    /**
-     * The provider says the job is over there (failed, cancelled, gone, or
-     * finished with nothing the app can take): checking it again can't help,
-     * so a clip ended this way has no "Check again" (Phase 9b).
-     */
-    readonly overThere = false
+    readonly charged: 'no' | 'maybe' = 'no'
   ) {
     super(info.message)
     this.name = 'ProviderError'

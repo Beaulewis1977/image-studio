@@ -225,8 +225,9 @@ export interface ToolPlugin<A = unknown> {
   /**
    * A long job (video): once its provider has an id for it, the call returns
    * to the chat model ("started") and its result arrives in its card in the
-   * background (src/main/chat/clips.ts finishes it, and picks it up after a
-   * restart). Before that it runs like any other call.
+   * background (src/main/chat/clips.ts waits for its stream; a clip that was
+   * being made when the app closed is lost). Before that it runs like any
+   * other call.
    */
   detach?: boolean
   /** Offered in this turn (e.g. edit only when the image model can edit). */

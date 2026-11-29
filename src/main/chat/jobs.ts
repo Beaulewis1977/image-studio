@@ -126,15 +126,6 @@ export interface JobRecord {
    * OpenAI, and its record is kept (never dropped as old).
    */
   resolvedAt?: number
-  /**
-   * A video that finishes in the background (Phase 9b): its call returned to
-   * the chat model once the provider had its id, and the clip runner
-   * (clips.ts) finishes it, and picks it up after a restart even when its
-   * reply has moved on or you stopped waiting (it's never sent again).
-   */
-  detached?: boolean
-  /** You stopped waiting for this clip (when): a clip its provider still finishes is saved. */
-  clipStopped?: number
   /** A video's length, resolution and aspect ratio (Phase 9b): kept with its clip in the gallery. */
   videoOptions?: { duration?: number; resolution?: string; aspectRatio?: string }
   createdAt: number
@@ -302,13 +293,7 @@ export class JobJournal {
       updatedAt: t
     }
     this.jobs.set(rec.id, rec)
-    try {
-      await this.write(rec, true)
-    } catch (err) {
-      // Not written down, so it's never sent: over at once (never "under way").
-      this.jobs.set(rec.id, { ...rec, state: 'failed', updatedAt: this.now() })
-      throw err
-    }
+    await this.write(rec, true)
     return rec
   }
 
@@ -316,12 +301,7 @@ export class JobJournal {
   async attach(id: string, handle: JobHandle): Promise<void> {
     const j = this.jobs.get(id)
     if (!j) return
-    const u: JobRecord = {
-      ...j,
-      state: 'running',
-      handle,
-      updatedAt: this.now()
-    }
+    const u: JobRecord = { ...j, state: 'running', handle, updatedAt: this.now() }
     this.jobs.set(id, u)
     try {
       await this.write(u, true)
@@ -425,27 +405,6 @@ export class JobJournal {
     this.stopWrites.set(id, p)
     void p.finally(() => this.stopWrites.delete(id))
     return p
-  }
-
-  /**
-   * A clip's flags (Phase 9b), synced: it finishes in the background, you
-   * stopped waiting for it, or a clip that had ended was found and saved
-   * after all ("Check again": its cost is known now, so it's no longer
-   * "may have been charged").
-   */
-  async setClip(
-    id: string,
-    f: { detached?: boolean; clipStopped?: number; foundLater?: boolean }
-  ): Promise<void> {
-    const j = this.jobs.get(id)
-    if (!j) return
-    const next: JobRecord = { ...j }
-    if (f.detached) next.detached = true
-    if (f.clipStopped) next.clipStopped ??= f.clipStopped
-    if (f.foundLater) delete next.maybeCharged
-    const u: JobRecord = { ...next, updatedAt: this.now() }
-    this.jobs.set(id, u)
-    await this.write(u, true)
   }
 
   /** It completed: its settlement, synced before anything else is done with it. */

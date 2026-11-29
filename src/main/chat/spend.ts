@@ -158,17 +158,6 @@ export class SpendLedger {
   }
 
   /**
-   * A video is being sent right now (Phase 9b: one clip at a time): held for
-   * a request about to be journaled (holds under a job are the journal's to
-   * tell). `except`: the key asking.
-   */
-  videoClaimed(except?: string): boolean {
-    for (const [k, h] of this.reserved)
-      if (h.video && k !== except && !k.startsWith('job:')) return true
-    return false
-  }
-
-  /**
    * Today against the daily cap: spent (known prices) and held by requests
    * under way (and work that may have been charged), video left out (it has
    * its own budget, approved 2026-11-28).
