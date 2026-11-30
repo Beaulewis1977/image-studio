@@ -194,6 +194,17 @@ export function Viewer({
 function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSProperties }) {
   const playback = usePlayback()
   const className = 'absolute top-1/2 left-1/2 max-h-full max-w-full select-none'
+  // An audio file you added (Phase 9b): a player, no picture.
+  if (asset.media === 'audio')
+    return (
+      <audio
+        src={assetUrl(asset.id)}
+        controls
+        preload="metadata"
+        aria-label={asset.name}
+        className="absolute top-1/2 left-1/2 w-[min(480px,90%)] -translate-x-1/2 -translate-y-1/2"
+      />
+    )
   if (!isMoving(asset))
     return (
       <img

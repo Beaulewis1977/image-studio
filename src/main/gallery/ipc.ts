@@ -51,7 +51,7 @@ async function friendly<T>(work: () => Promise<T>): Promise<T> {
 const ORIGINS: Origin[] = ['generated', 'edit', 'upload', 'tool', 'imported']
 const SHAPES: Shape[] = ['square', 'portrait', 'landscape']
 const SORTS: GallerySort[] = ['newest', 'oldest', 'name', 'cost', 'rating']
-const MEDIA = ['image', 'video'] as const
+const MEDIA = ['image', 'video', 'audio'] as const
 
 function strings(v: unknown, name: string, max = 1000, len = 300): string[] {
   if (!Array.isArray(v) || v.length > max) throw new Error(`Invalid ${name}`)

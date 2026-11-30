@@ -2,8 +2,12 @@
 // none of these channels are on the phone's allow-list (phone/rpc.ts), so a
 // phone can never download, pick or remove ffmpeg.
 
+import { isAbsolute } from 'node:path'
 import { dialog, type BrowserWindow } from 'electron'
+import { RecipeError } from '@shared/recipe'
 import { handle } from './ipc-guard'
+import { isInside } from './core/safe-paths'
+import { AUDIO_EXTS } from './media/audio-file'
 import type { FfmpegTool } from './media/ffmpeg-tool'
 import type { ConvertService } from './media/convert'
 import type { TrashService } from './services/trash'
@@ -15,6 +19,8 @@ export interface MediaIpcDeps {
   trash: TrashService
   window(): BrowserWindow | undefined
   fixtures: boolean
+  /** The app's own data (never added as an audio file). */
+  dataDir: string
 }
 
 export function registerMediaIpc(d: MediaIpcDeps): void {
@@ -66,6 +72,21 @@ export function registerMediaIpc(d: MediaIpcDeps): void {
   handle('convertPresets:trash', (_e, id: unknown) => {
     if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Not a preset id.')
     return d.trash.trash('recipePreset', id)
+  })
+  // "Add audio file…" (Phase 9b): only a file the native dialog returned (never
+  // a path from the window), copied into the app's uploads after its checks.
+  handle('convert:addAudio', async () => {
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Add an audio file',
+      properties: ['openFile'],
+      filters: [{ name: 'Audio', extensions: [...AUDIO_EXTS] }]
+    }
+    const w = d.window()
+    const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+    const p = r.canceled ? undefined : r.filePaths[0]
+    if (!p) return null
+    if (!isAbsolute(p) || isInside(p, d.dataDir)) throw new RecipeError('That file can’t be added.')
+    return d.convert.addAudio(p)
   })
   handle('convert:cancelPreview', (_e, id: unknown) => {
     if (typeof id === 'string' && id.length <= 80) d.convert.cancelPreview(id)

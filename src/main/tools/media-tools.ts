@@ -13,6 +13,7 @@
 
 import { ANIMATE_MAX_SVG_BYTES } from '@shared/chat'
 import {
+  audioNeedOf,
   checkRecipe,
   OUTPUTS,
   RecipeError,
@@ -73,8 +74,15 @@ function byHandle(ctx: ToolCallCtx): Map<string, string> {
 
 type ConvertArgs = Record<string, unknown>
 
-/** The tool's named settings → a recipe (checked by the service, like any). */
-export function recipeFromArgs(a: ConvertArgs, ids: string[]): Record<string, unknown> {
+/**
+ * The tool's named settings → a recipe (checked by the service, like any).
+ * `audioId`: the audio file `audio_track` names (found by the tool's check).
+ */
+export function recipeFromArgs(
+  a: ConvertArgs,
+  ids: string[],
+  audioId?: string
+): Record<string, unknown> {
   const steps: RecipeStep[] = []
   const n = (k: string): number | null => (typeof a[k] === 'number' ? (a[k] as number) : null)
   const s = (k: string): string | null => (typeof a[k] === 'string' ? (a[k] as string) : null)
@@ -101,6 +109,19 @@ export function recipeFromArgs(a: ConvertArgs, ids: string[]): Record<string, un
       text: s('caption'),
       position: s('caption_position') ?? 'bottom'
     } as never)
+  // Sound (Phase 9b): an audio file's track (with its own volume), mute, or a volume change.
+  const sec = (k: string): number => Math.round((n(k) ?? 0) * 1000)
+  if (audioId)
+    steps.push({
+      op: 'audio',
+      assetId: audioId,
+      startMs: sec('audio_start_s'),
+      fadeInMs: sec('audio_fade_in_s'),
+      fadeOutMs: sec('audio_fade_out_s'),
+      db: n('volume_db') ?? 0
+    })
+  else if (a.mute === true) steps.push({ op: 'mute' })
+  else if (n('volume_db') !== null) steps.push({ op: 'volume', db: n('volume_db')! })
   const what = s('what') ?? 'convert'
   const pick =
     s('pick') === 'frames'
@@ -139,7 +160,8 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
     card: { label: 'Convert on this PC', icon: 'wrench' },
     offered: () => d.ffmpeg().status().state === 'ready',
     description: () =>
-      'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, a caption, stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2); each image’s line says whether it’s animated or still, its format, frames, length and size. ' +
+      'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, a caption, sound in MP4 and WebM (mute, louder or quieter, or an audio file the user added as the sound), stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2); each image’s line says whether it’s animated or still, its format, frames, length and size. ' +
+      'A clip’s own sound is kept through trim and fade only (MP4 and WebM); speed, reverse, boomerang, smoothing, repeats, join and side by side drop it. ' +
       'Apply only what the user asked for: set every other setting to null (no rotation, crop, flip, width, speed, caption or anything else they didn’t ask for). The user sees every step on the card. Call it once per result.',
     parameters: () =>
       strict({
@@ -182,7 +204,21 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
         }),
         pick_at_s: nullable(num),
         pick_count: nullable(int),
-        max_mb: nullable({ ...num, description: 'Fit under this many MB.' })
+        max_mb: nullable({ ...num, description: 'Fit under this many MB.' }),
+        mute: nullable({ type: 'boolean', description: 'MP4/WebM: no sound.' }),
+        volume_db: nullable({
+          ...num,
+          description:
+            'MP4/WebM: the sound louder or quieter, −30 to +20 dB (with audio_track: the track’s volume).'
+        }),
+        audio_track: nullable({
+          ...str,
+          description:
+            'MP4/WebM: the name of an audio file the user added (or "latest" for the newest one), used as the sound in place of the clip’s own, cut or padded to the video’s length.'
+        }),
+        audio_start_s: nullable({ ...num, description: 'Where in the audio file to start (s).' }),
+        audio_fade_in_s: nullable({ ...num, description: 'The track fades in (0–5 s).' }),
+        audio_fade_out_s: nullable({ ...num, description: 'The track fades out (0–5 s).' })
       }),
     async check(raw, ctx) {
       const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -198,11 +234,21 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
         ids.push(id)
       }
       if (!ids.length) return failed('Say which images (their handles, like img_1).')
+      // An audio file the user added, by its name (or the newest).
+      const trackName = typeof a.audio_track === 'string' ? a.audio_track : null
+      const track = trackName !== null ? d.convert().findAudio(trackName) : undefined
+      if (trackName !== null && !track)
+        return failed(
+          `There’s no audio file called “${trackName.slice(0, 80)}”: the user adds one in the Convert panel (Sound → Add audio file…).`
+        )
       // Checked here too (the service checks it again), so the card can list
       // every step it will do and a recipe that can't be made says why at once.
       let recipe: Recipe
+      let note: string | null
       try {
-        recipe = checkRecipe(recipeFromArgs(a, ids))
+        recipe = checkRecipe(recipeFromArgs(a, ids, track?.id))
+        // With what it's made from: a clip's sound dropped, an encoder missing…
+        note = audioNeedOf(recipe.output.format) ? await d.convert().soundNote(recipe) : null
       } catch (err) {
         if (err instanceof RecipeError) return failed(err.message)
         throw err
@@ -214,7 +260,10 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
         ok: true,
         args: recipe as unknown as Record<string, unknown>,
         // Everything it will do, nothing left out ("MP4 (H.264) · rotate 90° · crop 9:16").
-        card: { inputs: ids, summary: `${describeRecipe(recipe)} · free, on this PC` }
+        card: {
+          inputs: ids,
+          summary: `${describeRecipe(recipe)}${track ? ` (“${track.name}”)` : ''} · free, on this PC${note ? ` · ${note}` : ''}`
+        }
       }
     },
     estimate: () => ({ estimate: FREE }),
@@ -257,7 +306,7 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
       return {
         usage: [],
         finish: async () => ({
-          output: `Done on the user’s PC: ${n > 1 ? `${n} new images` : `a new ${done.label}`}, shown under the original in this chat and in the gallery. Free.`
+          output: `Done on the user’s PC: ${n > 1 ? `${n} new images` : `a new ${done.label}`}, shown under the original in this chat and in the gallery. Free.${done.note ? ` ${done.note}` : ''}`
         })
       }
     }

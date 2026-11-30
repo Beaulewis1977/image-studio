@@ -4,7 +4,10 @@
 // send (no -nostdin, an input without `-protocol_whitelist file,pipe`, a
 // network address, an output that isn't new), reports progress like
 // `-progress pipe:1`, and writes a tiny real file of the output's type.
-// FAKE_FFMPEG=fail | slow | hang | no-mf | gpl changes what it does.
+// FAKE_FFMPEG=fail | slow | hang | no-mf | no-aac | no-opus | gpl changes what it does.
+// An audio file's read (`-map 0:a:0 -c copy -f null -`) reports one audio
+// stream of FAKE_FFMPEG_AUDIO_MS (default 4000) ms; FAKE_FFMPEG_AUDIO=none
+// reports no sound, =video a moving picture too.
 
 import { existsSync, writeFileSync } from 'node:fs'
 import { extname, isAbsolute } from 'node:path'
@@ -43,7 +46,9 @@ if (args.includes('-encoders')) {
   ]
   if (mode !== 'no-mf')
     list.push(' V....D h264_mf              H264 via MediaFoundation (codec h264)')
-  out(`Encoders:\n V..... = Video\n ------\n${list.join('\n')}\n`)
+  if (mode !== 'no-aac') list.push(' A....D aac                  AAC (Advanced Audio Coding)')
+  if (mode !== 'no-opus') list.push(' A....D libopus              libopus Opus (codec opus)')
+  out(`Encoders:\n V..... = Video\n A..... = Audio\n ------\n${list.join('\n')}\n`)
   process.exit(0)
 }
 
@@ -96,7 +101,12 @@ for (let i = 0; i < args.length; i++) {
     'webp_pipe',
     'mov',
     'matroska',
-    'image2'
+    'image2',
+    'mp3',
+    'wav',
+    'aac',
+    'ogg',
+    'flac'
   ]
   if (args[i - 2] !== '-f' || !DEMUXERS.includes(args[i - 1]))
     fail(3, `fake ffmpeg: input ${p} has no -f with an allowed demuxer`)
@@ -116,6 +126,18 @@ if (!inputs.length) fail(1, 'fake ffmpeg: no input')
 // it, no video stream is reported (the app keeps its plan's numbers).
 if (args.at(-1) === '-' && args.at(-2) === 'null' && args.at(-3) === '-f') {
   if (!args.includes('copy')) fail(3, 'fake ffmpeg: a video is read without decoding (-c copy)')
+  // An audio file's read: its first audio stream copied to nowhere.
+  if (args[args.indexOf('-map') + 1] === '0:a:0') {
+    const kind = process.env.FAKE_FFMPEG_AUDIO ?? ''
+    const ms = Number(process.env.FAKE_FFMPEG_AUDIO_MS ?? 4000)
+    err(`Input #0, mp3, from '${inputs[0]}':\n  Duration: 00:00:00.00, start: 0.000000\n`)
+    if (kind === 'video') err('  Stream #0:0: Video: h264, yuv420p, 320x240, 30 fps\n')
+    if (kind !== 'none') {
+      err('  Stream #0:1: Audio: mp3, 44100 Hz, stereo, fltp, 128 kb/s\n')
+      out(`out_time_us=${ms * 1000}\nprogress=end\n`)
+    } else fail(1, "Stream map '0:a:0' matches no streams.")
+    process.exit(0)
+  }
   // video-hang: the read never ends (a slow disk), so Stop and quitting must end it.
   if (mode === 'video-hang') {
     setInterval(() => undefined, 1000)

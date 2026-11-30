@@ -11,7 +11,7 @@
 // crash or Cancel in the middle leaves nothing in the library; convert-tmp
 // is the app's own and is emptied at start. Your images are never changed.
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   lstat,
   mkdir,
@@ -23,10 +23,11 @@ import {
   stat,
   writeFile
 } from 'node:fs/promises'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import type { Asset, RecipePreset } from '@shared/entities'
-import { canEncode, hasFilter } from '@shared/ffmpeg'
+import { audioProblem, canEncode, hasFilter } from '@shared/ffmpeg'
 import {
+  audioNeedOf,
   checkRecipe,
   kindOf,
   LIMITS,
@@ -54,6 +55,14 @@ import {
   type SvgFrameRenderer
 } from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
+import { displayName, UPLOADS_DIR } from '../edits/uploads'
+import {
+  AUDIO_EXTS,
+  audioInfoArgs,
+  parseAudioInfo,
+  sniffAudio,
+  type SniffedAudio
+} from './audio-file'
 import { log } from '../core/logger'
 import { UnsafeWriteError } from '../core/safe-paths'
 import { imageSize, type ImageStore } from '../chat/image-store'
@@ -396,14 +405,16 @@ export class ConvertService {
     // Stopped meanwhile (the signal): nothing starts (review 6 of PR #20).
     await this.ensureVideoFacts(checkRecipe(raw).inputs, o.signal)
     if (o.signal?.aborted) throw new RecipeError('Stopped.')
-    const { recipe, list, spec } = this.prepare(raw)
+    const { recipe, list, spec, plan } = this.prepare(raw)
     const job: ConvertJob = {
       id: randomUUID(),
       state: 'running',
       progress: 0,
       label: spec.label,
       inputs: recipe.inputs,
-      startedAt: (this.d.now ?? Date.now)()
+      startedAt: (this.d.now ?? Date.now)(),
+      // A clip's sound that won't be in the result, said up front.
+      ...(plan.soundNote ? { note: plan.soundNote } : {})
     }
     const stop = new AbortController()
     this.jobs.set(job.id, { job, stop })
@@ -511,8 +522,23 @@ export class ConvertService {
     return p
   }
 
+  /**
+   * What a recipe does with sound (the chat's card says it before it runs):
+   * why a clip's sound is dropped, or null. A RecipeError when it can't be made.
+   */
+  async soundNote(raw: unknown): Promise<string | null> {
+    // An older video's real facts first (sound included), as start() does.
+    await this.ensureVideoFacts(checkRecipe(raw).inputs)
+    return this.prepare(raw).plan.soundNote ?? null
+  }
+
   /** A recipe checked against what it's made from, this ffmpeg and the app's state. */
-  private prepare(raw: unknown): { recipe: Recipe; list: Asset[]; spec: OutputSpec } {
+  private prepare(raw: unknown): {
+    recipe: Recipe
+    list: Asset[]
+    spec: OutputSpec
+    plan: Plan
+  } {
     if (this.closing) throw new RecipeError('The app is closing.')
     const recipe = checkRecipe(raw)
     const sources = recipe.inputs.map((id) => this.d.db.assets.get(id))
@@ -535,9 +561,15 @@ export class ConvertService {
     if (mark) {
       const w = this.d.db.assets.get(mark)
       if (!w) throw new RecipeError('The watermark’s image isn’t there any more.')
-      if (w.media === 'video' || w.animated)
+      if (w.media === 'video' || w.media === 'audio' || w.animated)
         throw new RecipeError('A watermark must be a still image.')
     }
+    // An audio track is an audio file you added (the app's own copy).
+    const track = audioTrackOf(recipe)
+    if (track && this.d.db.assets.get(track)?.media !== 'audio')
+      throw new RecipeError('That audio file isn’t there any more: add it again.')
+    if (list.some((a) => a.media === 'audio'))
+      throw new RecipeError('An audio file can only be a video’s sound (Sound → Audio file).')
     // What it makes, from the records: refuses what can't be made (an
     // animation step on a still, a clip too long to reverse…).
     const plan = planOf(recipe, list.map(planInput))
@@ -558,7 +590,120 @@ export class ConvertService {
     const missing = filtersNeeded(recipe).find((f) => !hasFilter(status.filters, f))
     if (missing && !svgDirect(recipe))
       throw new RecipeError(`This ffmpeg can’t do that: it has no “${missing}” filter.`)
-    return { recipe, list, spec }
+    // Sound: MP4 needs ffmpeg's own AAC, WebM libopus (from its -encoders).
+    const noSound = audioProblem(
+      status.encoders,
+      plan.sound === 'none' ? null : audioNeedOf(recipe.output.format)
+    )
+    if (noSound) throw new RecipeError(noSound)
+    return { recipe, list, spec, plan }
+  }
+
+  /**
+   * "Add audio file…" (Phase 9b): a file you picked, COPIED into the app's
+   * uploads as an audio upload (your file is only read). Checked first: its
+   * name's extension, its size (at most 100 MB), what its bytes are (MP3,
+   * WAV, M4A / AAC, Ogg / Opus, FLAC), then read with ffmpeg from a copy in
+   * the app's own working folder: it must have sound, no moving picture, and
+   * last at most 10 minutes. The same file added again is the copy the app has.
+   */
+  async addAudio(path: string): Promise<Asset> {
+    if (this.closing) throw new RecipeError('The app is closing.')
+    const ext = extname(path).slice(1).toLowerCase()
+    if (!(AUDIO_EXTS as readonly string[]).includes(ext))
+      throw new RecipeError('Pick an MP3, WAV, M4A, AAC, Ogg, Opus or FLAC file.')
+    const st = await stat(path).catch(() => null)
+    if (!st?.isFile()) throw new RecipeError('That file couldn’t be read.')
+    if (st.size === 0) throw new RecipeError('The file is empty.')
+    const tooLarge = (n: number): RecipeError =>
+      new RecipeError(
+        `The file is too large (${Math.round(n / 1e6)} MB; at most ${LIMITS.audioBytes / 1024 / 1024} MB).`
+      )
+    if (st.size > LIMITS.audioBytes) throw tooLarge(st.size)
+    const bytes = await readFile(path).then(
+      (b) => new Uint8Array(b),
+      () => {
+        throw new RecipeError('That file couldn’t be read.')
+      }
+    )
+    if (bytes.byteLength > LIMITS.audioBytes) throw tooLarge(bytes.byteLength)
+    const sniffed = sniffAudio(bytes.subarray(0, 64 * 1024))
+    if (!sniffed)
+      throw new RecipeError(
+        'That isn’t an audio file the app can use (MP3, WAV, M4A, AAC, Ogg, Opus or FLAC).'
+      )
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const had = this.d.db.assets
+      .list()
+      .find((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256)
+    if (had) return had
+    if (this.d.ffmpeg.status().state !== 'ready')
+      throw new RecipeError('Set up ffmpeg first (Settings → Video & animation).')
+    const exe = await this.d.ffmpeg.exe()
+    if (!exe)
+      throw new RecipeError('ffmpeg isn’t set up, or doesn’t run (Settings → Video & animation).')
+    // Read with ffmpeg from the app's own copy, in a working folder of its own.
+    const work = join((await this.ownTmp(true))!, randomUUID())
+    await mkdir(work)
+    let durationMs: number
+    try {
+      const copy = join(work, `audio.${sniffed.ext}`)
+      await writeFile(copy, bytes, { flag: 'wx' })
+      const r = await this.track(
+        runFfmpeg(exe, audioInfoArgs(copy, sniffed.demuxer), {
+          cwd: work,
+          timeoutMs: 60_000,
+          signal: this.readStop.signal
+        })
+      ).catch(() => null)
+      const info = r && r.code === 0 ? parseAudioInfo(r.stdout, r.stderr) : null
+      if (!info) throw new RecipeError('The app couldn’t read any sound in that file.')
+      if (info.video)
+        throw new RecipeError('That’s a video, not an audio file: convert the video instead.')
+      if (!info.durationMs) throw new RecipeError('The sound’s length couldn’t be read.')
+      if (info.durationMs > LIMITS.audioMs)
+        throw new RecipeError(`The sound is too long (at most ${LIMITS.audioMs / 60_000} minutes).`)
+      durationMs = info.durationMs
+    } finally {
+      await rm(work, { recursive: true, force: true }).catch(() => undefined)
+    }
+    const id = randomUUID()
+    const to = join(this.d.dataDir, UPLOADS_DIR, `${id}.${sniffed.ext}`)
+    await writeFileAtomic(to, bytes, [this.d.dataDir])
+    const name = displayName(path)
+    const stem = name.slice(0, name.length - extname(name).length) || 'audio'
+    const asset: Asset = {
+      id,
+      path: to,
+      name: stem.slice(0, 80),
+      bytes: bytes.byteLength,
+      format: sniffed.ext,
+      mime: sniffed.mime,
+      createdAt: (this.d.now ?? Date.now)(),
+      source: 'upload',
+      originalName: name,
+      sha256,
+      media: 'audio',
+      durationMs
+    }
+    this.d.db.assets.put(asset)
+    await this.d.db.assets.flush()
+    log.info(`Added an audio file (${sniffed.ext}, ${Math.round(durationMs / 1000)} s)`)
+    return asset
+  }
+
+  /** An audio file you added, by name, or the newest ("latest"): for the chat's tool. */
+  findAudio(name: string): Asset | undefined {
+    const all = this.d.db.assets
+      .list()
+      .filter((a) => a.media === 'audio' && a.source === 'upload')
+      .sort((a, b) => b.createdAt - a.createdAt)
+    const want = name.trim().toLowerCase()
+    if (!want || want === 'latest') return all[0]
+    return (
+      all.find((a) => a.name.toLowerCase() === want) ??
+      all.find((a) => (a.originalName ?? '').toLowerCase() === want)
+    )
   }
 
   /** Run one and wait for it (tests, and later the chat's tool). */
@@ -678,7 +823,8 @@ export class ConvertService {
           height: p.height,
           moving,
           ...(p.durationMs ? { durationMs: p.durationMs } : {}),
-          ...(p.fps ? { fps: p.fps } : {})
+          ...(p.fps ? { fps: p.fps } : {}),
+          ...(p.audio ? { audio: true } : {})
         })
       }
       const planIns: PlanInput[] = inputs.map((f) => ({
@@ -686,8 +832,29 @@ export class ConvertService {
         height: f.height,
         moving: !!f.moving,
         ...(f.durationMs ? { durationMs: f.durationMs } : {}),
-        ...(f.fps ? { fps: f.fps } : {})
+        ...(f.fps ? { fps: f.fps } : {}),
+        ...(f.audio ? { audio: true } : {})
       }))
+      // Sound: the encoder checked again with this run's ffmpeg (its facts are
+      // read once per start, so older saved ones are up to date by now).
+      if (exe) {
+        const noSound = audioProblem(
+          this.d.ffmpeg.status().encoders,
+          planOf(recipe, planIns).sound === 'none' ? null : audioNeedOf(recipe.output.format)
+        )
+        if (noSound) throw new Error(noSound)
+      }
+      // The audio track: an audio file of the app's own, read as what its bytes are.
+      let audioTrack: { path: string; demuxer: SniffedAudio['demuxer'] } | undefined
+      const trackId = audioTrackOf(recipe)
+      if (trackId) {
+        const f = await this.d.images.fileOf(trackId)
+        if (this.d.db.assets.get(trackId)?.media !== 'audio' || !f)
+          throw new Error('The audio file isn’t in the app’s folders any more.')
+        const sniffed = sniffAudio(await readHead(f.path))
+        if (!sniffed) throw new Error('The audio file isn’t one the app can read.')
+        audioTrack = { path: f.path, demuxer: sniffed.demuxer }
+      }
       // The watermark (a still of the app's own, read as what its bytes are).
       let watermark: InputFile | undefined
       const mark = watermarkOf(recipe)
@@ -728,6 +895,7 @@ export class ConvertService {
           ...(av1 ? { av1Encoder: av1 } : {}),
           ...(watermark ? { watermark } : {}),
           ...(caption ? { caption } : {}),
+          ...(audioTrack ? { audioTrack } : {}),
           ...(opts.limitMs ? { limitMs: opts.limitMs } : {})
         })
         const res = await runFfmpeg(exe!, built.args, {
@@ -800,7 +968,7 @@ export class ConvertService {
           lineage: {
             kind: 'convert',
             parentId: first.id,
-            inputIds: [...recipe.inputs, ...(mark ? [mark] : [])]
+            inputIds: [...recipe.inputs, ...(mark ? [mark] : []), ...(trackId ? [trackId] : [])]
           },
           // The recipe that made it (after a fit-under try: the one that fitted).
           options: { convert: r },
@@ -848,6 +1016,24 @@ export function svgDirect(r: Recipe): boolean {
 
 const tooBig = (): string =>
   `That’s too large to draw (at most ${MAX_SVG_PIXELS / 1_000_000} megapixels): pick a smaller width.`
+
+/** The audio step's file, if there is one. */
+function audioTrackOf(r: Recipe): string | undefined {
+  const s = r.steps.find((x) => x.op === 'audio')
+  return s?.op === 'audio' ? s.assetId : undefined
+}
+
+/** A file's first 64 KB (what it is). */
+async function readHead(path: string): Promise<Uint8Array> {
+  const fh = await open(path, 'r')
+  try {
+    const head = new Uint8Array(64 * 1024)
+    const { bytesRead } = await fh.read(head, 0, head.length, 0)
+    return head.subarray(0, bytesRead)
+  } finally {
+    await fh.close()
+  }
+}
 
 /** The watermark step's image, if there is one. */
 function watermarkOf(r: Recipe): string | undefined {

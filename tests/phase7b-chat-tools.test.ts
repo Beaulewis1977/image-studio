@@ -166,14 +166,14 @@ describe('convert_media', () => {
       status: 'failed',
       tell: '“speed” is for animations, not a still.'
     })
-    // One the allow-list passes but the service refuses (a still to MP4) fails when it runs.
-    const still = await t.check(
-      { image_ids: ['img_1'], what: 'convert', format: 'mp4' },
-      ctxOf(userWith([c.still1.id]))
-    )
-    await expect(
-      t.run((still as { args: unknown }).args, { ...ctx, onProgress: () => undefined } as never)
-    ).rejects.toThrow(/doesn’t move/)
+    // One the allow-list passes but the service refuses (a still to MP4): a video's
+    // sound is checked with the service (Phase 9b), so it fails at once too, with why.
+    expect(
+      await t.check(
+        { image_ids: ['img_1'], what: 'convert', format: 'mp4' },
+        ctxOf(userWith([c.still1.id]))
+      )
+    ).toMatchObject({ ok: false, status: 'failed', tell: expect.stringMatching(/doesn’t move/) })
   })
 
   it('a conversion stopped from its card ends the tool as stopped (a cancelled error), not failed', async () => {

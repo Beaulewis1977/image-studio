@@ -122,7 +122,15 @@ export class FfmpegTool {
         path: this.d.fixtures.path,
         version: this.pin.version,
         license: 'LGPL-3.0',
-        encoders: { gif: true, webp: true, h264: true, vp9: true, av1: true },
+        encoders: {
+          gif: true,
+          webp: true,
+          h264: true,
+          vp9: true,
+          av1: true,
+          aac: true,
+          opus: true
+        },
         pinned
       }
     if (this.installing)

@@ -7,6 +7,8 @@
 // extracting frames, "fit under N MB", and SVG. Every value is a number, a
 // boolean, or one word from a fixed list here; a caption's text never reaches
 // the filter graph (it goes to ffmpeg in a file of the app's own).
+// Phase 9b adds sound: mute, volume, and an audio track from an audio file
+// you added (an audio upload of the app's own), for MP4 and WebM only.
 
 export type OutputFormat =
   'gif' | 'webp' | 'apng' | 'mp4' | 'webm-vp9' | 'webm-av1' | 'png' | 'jpeg' | 'webp-still' | 'avif'
@@ -14,6 +16,19 @@ export type OutputFormat =
 /** What an output needs from the ffmpeg build (FfmpegEncoders key). */
 export type EncoderNeed =
   'gif' | 'webp' | 'h264' | 'vp9' | 'av1' | 'apng' | 'png' | 'jpeg' | 'webpStill'
+
+/** A video's sound encoder (Phase 9b): MP4 with ffmpeg's own AAC, WebM with Opus. */
+export type AudioNeed = 'aac' | 'opus'
+
+/** The sound encoder this output needs, or null when it has no sound (not a video). */
+export function audioNeedOf(format: OutputFormat): AudioNeed | null {
+  if (format === 'mp4') return 'aac'
+  if (format === 'webm-vp9' || format === 'webm-av1') return 'opus'
+  return null
+}
+
+/** ffmpeg's encoder for it. */
+export const AUDIO_ENCODER: Readonly<Record<AudioNeed, string>> = { aac: 'aac', opus: 'libopus' }
 
 export interface OutputSpec {
   label: string
@@ -210,6 +225,23 @@ export type RecipeStep =
       /** A dark band behind the text. */
       box: boolean
     }
+  /** No sound in the result (Phase 9b). */
+  | { op: 'mute' }
+  /** The clip's own sound louder or quieter, in dB (−30…+20). */
+  | { op: 'volume'; db: number }
+  /**
+   * An audio file you added (an audio upload) as the sound, in place of the
+   * clip's own: from `startMs` into the file, at `db`, faded in and out, and
+   * cut or padded with silence to the video's length.
+   */
+  | {
+      op: 'audio'
+      assetId: string
+      startMs: number
+      fadeInMs: number
+      fadeOutMs: number
+      db: number
+    }
   | {
       op: 'watermark'
       /** A still from the gallery. */
@@ -233,6 +265,15 @@ export const TIMING_OPS: readonly StepOp[] = [
   'interpolate',
   'fade'
 ]
+
+/** Sound operations: only for MP4 and WebM. */
+export const AUDIO_OPS: readonly StepOp[] = ['mute', 'volume', 'audio']
+
+/**
+ * Steps after which a clip's own sound can't be kept (it no longer lines up
+ * with the picture): it's dropped, and the panel and the chat's card say so.
+ */
+export const SOUND_DROP_OPS: readonly StepOp[] = ['speed', 'reverse', 'boomerang', 'interpolate']
 
 /** A still output from something that moves: which frame(s). */
 export type StillPick =
@@ -326,7 +367,14 @@ export const LIMITS = {
   sheetRows: { min: 1, max: 8 },
   /** Reverse and boomerang hold every frame in memory. */
   reverseMs: 20_000,
-  durationMs: 10 * 60_000
+  durationMs: 10 * 60_000,
+  /** Sound (Phase 9b): volume in dB, an audio track's fades and where it starts. */
+  volumeDb: { min: -30, max: 20 },
+  audioFadeMs: { min: 0, max: 5_000 },
+  audioStartMs: { min: 0, max: 10 * 60_000 },
+  /** An audio file you add: at most this large and this long. */
+  audioBytes: 100 * 1024 * 1024,
+  audioMs: 10 * 60_000
 } as const
 
 export class RecipeError extends Error {}
@@ -452,6 +500,27 @@ function checkStep(st: Record<string, unknown>): RecipeStep {
         color: color(st.color ?? '#ffffff', 'The text’s colour'),
         position: oneOf(st.position ?? 'bottom', POSITIONS, 'Position'),
         box: bool(st.box)
+      }
+    }
+    case 'mute':
+      return { op: 'mute' }
+    case 'volume': {
+      const db = num(st.db, 'Volume', LIMITS.volumeDb.min, LIMITS.volumeDb.max)
+      if (!db) throw new RecipeError('A volume change needs a number of dB other than 0.')
+      return { op: 'volume', db }
+    }
+    case 'audio': {
+      if (typeof st.assetId !== 'string' || !ID.test(st.assetId))
+        throw new RecipeError('Pick an audio file for the sound.')
+      const fade = (v: unknown, what: string): number =>
+        num(v ?? 0, what, LIMITS.audioFadeMs.min, LIMITS.audioFadeMs.max)
+      return {
+        op: 'audio',
+        assetId: st.assetId,
+        startMs: num(st.startMs ?? 0, 'Start', LIMITS.audioStartMs.min, LIMITS.audioStartMs.max),
+        fadeInMs: fade(st.fadeInMs, 'Sound fade in'),
+        fadeOutMs: fade(st.fadeOutMs, 'Sound fade out'),
+        db: num(st.db ?? 0, 'Volume', LIMITS.volumeDb.min, LIMITS.volumeDb.max)
       }
     }
     case 'watermark': {
@@ -593,6 +662,18 @@ export function checkRecipe(raw: unknown): Recipe {
     throw new RecipeError('Pick reverse or boomerang, not both.')
   if (seen.has('fps') && seen.has('interpolate'))
     throw new RecipeError('Smoothing sets the frame rate: leave out the frame rate.')
+  // Sound: only MP4 and WebM have it; one way to set it at a time.
+  const sound = steps.find((s) => AUDIO_OPS.includes(s.op))
+  if (sound && !audioNeedOf(format))
+    throw new RecipeError(
+      `${spec.label} has no sound: mute, volume and an audio track are for MP4 and WebM.`
+    )
+  if (seen.has('audio') && (seen.has('mute') || seen.has('volume')))
+    throw new RecipeError(
+      'The audio track replaces the clip’s sound: set its volume there, and leave out mute and volume.'
+    )
+  if (seen.has('mute') && seen.has('volume'))
+    throw new RecipeError('Pick mute or a volume change, not both.')
   const fps = setFps(steps)
   // GIF can't show frames shorter than 20 ms (browsers show them at 100 ms).
   if (format === 'gif' && fps && fps > 50)

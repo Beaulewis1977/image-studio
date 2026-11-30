@@ -8,6 +8,8 @@
 // ffmpeg runs there), never part of the graph.
 
 import {
+  AUDIO_ENCODER,
+  audioNeedOf,
   FONTS,
   kindOf,
   OUTPUTS,
@@ -32,6 +34,8 @@ export interface InputFile {
   /** It moves (default: yes, except frames). */
   moving?: boolean
   fps?: number
+  /** A video with a sound track (its record, read with ffmpeg; Phase 9b). */
+  audio?: boolean
 }
 
 export interface BuildContext {
@@ -46,6 +50,8 @@ export interface BuildContext {
   caption?: InputFile
   /** A preview: the output stops here (ms), so ffmpeg reads no more than it needs. */
   limitMs?: number
+  /** The audio step's file (an audio upload of the app's own), read as what its bytes are. */
+  audioTrack?: { path: string; demuxer: Demuxer }
 }
 
 /**
@@ -80,6 +86,12 @@ export type Demuxer =
   | 'matroska'
   /** An SVG's frames, rendered by the app into the job's folder (never from a file's bytes). */
   | 'image2'
+  /** Audio files you added (Phase 9b; M4A is mov). */
+  | 'mp3'
+  | 'wav'
+  | 'aac'
+  | 'ogg'
+  | 'flac'
 
 /** An input's file read as what its bytes are. */
 export interface SniffedInput {
@@ -353,6 +365,57 @@ function gifLoop(plays: number): string {
   return plays === 1 ? '-1' : String(plays - 1)
 }
 
+/** A video's sound: its encoder (MP4: ffmpeg's own AAC; WebM: Opus), or none. */
+function soundArgs(r: Recipe, plan: Plan): string[] {
+  const need = audioNeedOf(r.output.format)
+  if (!need || plan.sound === 'none') return ['-an']
+  return ['-c:a', AUDIO_ENCODER[need], '-b:a', need === 'aac' ? '160k' : '128k']
+}
+
+/**
+ * The sound's filters into [aout] (null: no sound). The clip's own: its trim
+ * and fade, its volume; an audio track: from its start, at its volume, faded.
+ * Either is padded with silence and cut to the video's length exactly.
+ */
+function soundGraph(r: Recipe, plan: Plan, trackInput: number | undefined): string | null {
+  if (plan.sound === 'none') return null
+  const end = sec(plan.durationMs)
+  const f: string[] = []
+  let from: string
+  if (plan.sound === 'track') {
+    const s = r.steps.find((x) => x.op === 'audio')
+    if (s?.op !== 'audio' || trackInput === undefined)
+      throw new Error('The audio track’s file is missing.')
+    from = `[${trackInput}:a]`
+    f.push(`atrim=start=${sec(s.startMs)}`, 'asetpts=PTS-STARTPTS')
+    if (s.db) f.push(`volume=${s.db}dB`)
+    f.push('apad', `atrim=end=${end}`)
+    if (s.fadeInMs) f.push(`afade=t=in:st=0:d=${sec(Math.min(s.fadeInMs, plan.durationMs))}`)
+    if (s.fadeOutMs) {
+      const out = Math.min(s.fadeOutMs, plan.durationMs)
+      f.push(`afade=t=out:st=${sec(plan.durationMs - out)}:d=${sec(out)}`)
+    }
+  } else {
+    from = '[0:a]'
+    const trim = r.steps.find((x) => x.op === 'trim')
+    if (trim?.op === 'trim')
+      f.push(`atrim=start=${sec(trim.startMs)}:end=${sec(trim.endMs)}`, 'asetpts=PTS-STARTPTS')
+    const vol = r.steps.find((x) => x.op === 'volume')
+    if (vol?.op === 'volume') f.push(`volume=${vol.db}dB`)
+    f.push('apad', `atrim=end=${end}`)
+    const fade = r.steps.find((x) => x.op === 'fade')
+    if (fade?.op === 'fade') {
+      const d = plan.durationMs
+      if (fade.inMs) f.push(`afade=t=in:st=0:d=${sec(Math.min(fade.inMs, d))}`)
+      if (fade.outMs) {
+        const out = Math.min(fade.outMs, d)
+        f.push(`afade=t=out:st=${sec(d - out)}:d=${sec(out)}`)
+      }
+    }
+  }
+  return `${from}${f.join(',')}[aout]`
+}
+
 /** The output's encoder arguments. */
 function outputArgs(r: Recipe, ctx: BuildContext, plan: Plan): string[] {
   const o = r.output
@@ -384,7 +447,7 @@ function outputArgs(r: Recipe, ctx: BuildContext, plan: Plan): string[] {
           : String(mp4Bitrate(o.quality, plan.width, plan.height, plan.fps)),
         '-movflags',
         '+faststart',
-        '-an'
+        ...soundArgs(r, plan)
       ]
     case 'webm-vp9':
       return [
@@ -396,13 +459,13 @@ function outputArgs(r: Recipe, ctx: BuildContext, plan: Plan): string[] {
         o.quality === undefined ? '32' : String(Math.round(63 - (o.quality * 50) / 100)),
         '-row-mt',
         '1',
-        '-an'
+        ...soundArgs(r, plan)
       ]
     case 'webm-av1': {
       const crf = o.quality === undefined ? '35' : String(Math.round(63 - (o.quality * 55) / 100))
       return ctx.av1Encoder === 'libaom-av1'
-        ? ['-c:v', 'libaom-av1', '-crf', crf, '-b:v', '0', '-cpu-used', '6', '-an']
-        : ['-c:v', 'libsvtav1', '-crf', crf, '-preset', '8', '-an']
+        ? ['-c:v', 'libaom-av1', '-crf', crf, '-b:v', '0', '-cpu-used', '6', ...soundArgs(r, plan)]
+        : ['-c:v', 'libsvtav1', '-crf', crf, '-preset', '8', ...soundArgs(r, plan)]
     }
     case 'apng':
       return ['-c:v', 'apng', ...pngLevel(o.compression), '-plays', String(o.plays), '-f', 'apng']
@@ -483,7 +546,8 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
       height: f.height,
       moving: f.moving ?? kind !== 'frames',
       ...(f.durationMs ? { durationMs: f.durationMs } : {}),
-      ...(f.fps ? { fps: f.fps } : {})
+      ...(f.fps ? { fps: f.fps } : {}),
+      ...(f.audio ? { audio: true } : {})
     }))
   )
   const args = [...BASE]
@@ -639,18 +703,30 @@ export function buildArgs(r: Recipe, ctx: BuildContext): Built {
     o.format === 'gif'
       ? `${body},split[a][b];[a]palettegen=stats_mode=diff${o.colors ? `:max_colors=${o.colors}` : ''}[p];[b][p]paletteuse=dither=${dither}${dither === 'bayer' ? ':bayer_scale=3' : ''}[out]`
       : `${body}[out]`
-  const graph = [...g.parts, `${g.cur}${tail}`].join(';')
   if (ctx.caption) args.push(...INPUT, '-f', ctx.caption.demuxer, '-i', ctx.caption.path)
   if (ctx.watermark) {
     if (!r.steps.some((s) => s.op === 'watermark'))
       throw new Error('A watermark image without a watermark step.')
     args.push(...INPUT, '-f', ctx.watermark.demuxer, '-i', ctx.watermark.path)
   }
+  // The audio track's file is read last (after the caption and the watermark).
+  const hasTrack = plan.sound === 'track'
+  if (hasTrack !== !!ctx.audioTrack)
+    throw new Error(
+      hasTrack ? 'The audio track’s file is missing.' : 'An audio file without an audio step.'
+    )
+  const track = ctx.audioTrack
+    ? ctx.inputs.length + (ctx.caption ? 1 : 0) + (ctx.watermark ? 1 : 0)
+    : undefined
+  if (ctx.audioTrack) args.push(...INPUT, '-f', ctx.audioTrack.demuxer, '-i', ctx.audioTrack.path)
+  const audio = soundGraph(r, plan, track)
+  const graph = [...g.parts, `${g.cur}${tail}`, ...(audio ? [audio] : [])].join(';')
   args.push(
     '-filter_complex',
     graph,
     '-map',
     '[out]',
+    ...(audio ? ['-map', '[aout]'] : []),
     ...(outRate ? ['-r', outRate] : []),
     ...outputArgs(r, ctx, plan),
     ...(ctx.limitMs ? ['-t', sec(ctx.limitMs)] : []),

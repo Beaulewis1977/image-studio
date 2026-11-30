@@ -208,6 +208,7 @@ const api: StudioApi = {
   convertPrepare: (ids) => invoke('convert:prepare', ids),
   convertPreview: (recipe, id) => invoke('convert:preview', recipe, id),
   convertCancelPreview: (id) => invoke('convert:cancelPreview', id),
+  convertAddAudio: () => invoke('convert:addAudio'),
   convertPresets: () => invoke('convertPresets:list'),
   saveConvertPreset: (p) => invoke('convertPresets:save', p),
   trashConvertPreset: (id) => invoke('convertPresets:trash', id),

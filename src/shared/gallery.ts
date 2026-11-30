@@ -112,7 +112,7 @@ export interface GalleryFilters {
   animated?: boolean
   /** Only files that are missing or on a drive that isn't connected. */
   missing?: boolean
-  media?: ('image' | 'video')[]
+  media?: ('image' | 'video' | 'audio')[]
   /** Tool outputs by add-on ('app' for the app's own tools). */
   addons?: string[]
 }
@@ -132,7 +132,7 @@ export interface GalleryCard {
   width?: number
   height?: number
   format: string
-  media: 'image' | 'video'
+  media: 'image' | 'video' | 'audio'
   durationMs?: number
   animated?: boolean
   favorite: boolean

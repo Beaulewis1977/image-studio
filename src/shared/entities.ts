@@ -187,8 +187,8 @@ export interface Asset {
   lineage?: Lineage
   /** The tool that made it (required for `source: 'tool'`). */
   tool?: AssetTool
-  /** Image (absent) or video (Phase 9). */
-  media?: 'image' | 'video'
+  /** Image (absent), video (Phase 9), or an audio file you added for a video's sound (Phase 9b). */
+  media?: 'image' | 'video' | 'audio'
   /** A video with a sound track (read with ffmpeg; Phase 9b). */
   audio?: boolean
   /** Videos and animations: length in milliseconds (one play). */

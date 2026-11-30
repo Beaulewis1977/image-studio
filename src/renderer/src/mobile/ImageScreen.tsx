@@ -80,7 +80,16 @@ export function ImageScreen({
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="checkerboard relative flex items-center justify-center">
-          {isMoving(a) ? (
+          {a?.media === 'audio' ? (
+            // An audio file added on the PC (Phase 9b): played, nothing to show.
+            <audio
+              src={imageUrl(id)}
+              controls
+              preload="metadata"
+              aria-label={a.name}
+              className="my-8 w-[90%]"
+            />
+          ) : isMoving(a) ? (
             <>
               <AnimatedMedia
                 playback={playback}

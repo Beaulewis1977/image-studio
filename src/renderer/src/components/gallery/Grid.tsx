@@ -9,7 +9,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Check, CloudOff, ImageOff, Play, Star } from 'lucide-react'
+import { Check, CloudOff, ImageOff, Music, Play, Star } from 'lucide-react'
 import { formatRelative, formatUsd } from '@shared/format'
 import { ORIGIN_LABEL, type GalleryCard, type GallerySettings } from '@shared/gallery'
 import { api } from '@/lib/api'
@@ -266,6 +266,12 @@ function Badges({ card }: { card: GalleryCard }) {
           {card.durationMs ? `${Math.round(card.durationMs / 1000)}s` : 'Video'}
         </Pill>
       )}
+      {card.media === 'audio' && (
+        <Pill>
+          <Music className="size-2.5" />
+          {card.durationMs ? `${Math.round(card.durationMs / 1000)}s` : 'Audio'}
+        </Pill>
+      )}
       {card.pending && <Pill title="Waiting for the library folder">Waiting</Pill>}
     </div>
   )
@@ -300,6 +306,14 @@ function Thumb({ card, px, fit }: { card: GalleryCard; px: number; fit: boolean 
   const [failed, setFailed] = useState(false)
   const src = thumbSrc(card, px)
   const ref = useMemo(() => srcWhileMounted(src), [src])
+  // An audio file you added (Phase 9b): no picture, a note icon.
+  if (card.media === 'audio' && card.file === 'ok')
+    return (
+      <div className="flex size-full flex-col items-center justify-center gap-1 text-muted-foreground">
+        <Music className="size-6" />
+        <span className="text-[11px]">Audio file</span>
+      </div>
+    )
   if (card.file !== 'ok' || failed)
     return (
       <div className="flex size-full flex-col items-center justify-center gap-1 text-muted-foreground">

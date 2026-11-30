@@ -598,7 +598,7 @@ export class PhoneServer {
     const sandbox = { 'Content-Security-Policy': IMAGE_CSP }
     // Videos (MP4, WebM conversions): byte ranges, which phone browsers
     // (Safari) need to play them. Only one range; anything else gets it all.
-    if (kind === 'full' && img.type.startsWith('video/')) {
+    if (kind === 'full' && /^(video|audio)\//.test(img.type)) {
       const range = byteRange(String(req.headers.range ?? ''), img.body.length)
       if (range === 'bad') {
         res.writeHead(416, { ...SECURITY_HEADERS, 'Content-Range': `bytes */${img.body.length}` })
