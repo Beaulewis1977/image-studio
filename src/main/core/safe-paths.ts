@@ -42,6 +42,13 @@ async function realExisting(p: string): Promise<string> {
   }
 }
 
+/** A root's real path, or (`exact` false) its nearest folder that exists. */
+async function realRoot(r: string): Promise<{ real: string; exact: boolean }> {
+  const exact = await realpath(r).catch(() => null)
+  if (exact) return { real: exact, exact: true }
+  return { real: await realExisting(r).catch(() => resolve(r)), exact: false }
+}
+
 /**
  * `assertInside`, then the same check on the real folders, with links
  * followed, and the target itself must not be a link. Call it before creating
@@ -49,17 +56,36 @@ async function realExisting(p: string): Promise<string> {
  */
 export async function assertRealInside(target: string, roots: readonly string[]): Promise<void> {
   assertInside(target, roots)
-  // The roots first, then the target's folder. A root that's being made by
-  // another write at this moment is then never seen as there for the root
-  // and not there for the target (the target's walk would end above it, and
-  // the write be refused): once a root (or the folder above it) is found,
-  // the target's walk, done later, ends at or below it.
-  const realRoots = await Promise.all(roots.map((r) => realExisting(r).catch(() => resolve(r))))
-  const [dir, st] = await Promise.all([
+  // The roots first, then the target's folder: a root that's being made by
+  // another write at this moment is never seen as there for the root and
+  // not there for the target (the target's walk would end above it, and the
+  // write be refused).
+  const realRoots = await Promise.all(roots.map((r) => realRoot(r)))
+  let [dir, st] = await Promise.all([
     realExisting(dirname(target)),
     lstat(target).catch(() => undefined)
   ])
-  if (!realRoots.some((r) => isInside(dir, r)) || st?.isSymbolicLink()) {
+  // A root that wasn't there stands for the folder above it, which is wider.
+  // If it has been made since, the target's folder must be inside the root
+  // itself (a link made in it meanwhile can't lead elsewhere under that
+  // folder), and is looked up again (its first walk may have ended above the
+  // root). Still not there: the target's folder, inside it, can't be there
+  // either, so its walk ended above it.
+  let appeared = false
+  for (const [i, r] of realRoots.entries()) {
+    if (r.exact) continue
+    const now = await realpath(roots[i]).catch(() => null)
+    if (now) {
+      realRoots[i] = { real: now, exact: true }
+      appeared = true
+    }
+  }
+  if (appeared)
+    [dir, st] = await Promise.all([
+      realExisting(dirname(target)),
+      lstat(target).catch(() => undefined)
+    ])
+  if (!realRoots.some((r) => isInside(dir, r.real)) || st?.isSymbolicLink()) {
     throw new UnsafeWriteError(`Refusing to touch a file outside the app’s folders: ${target}`)
   }
 }

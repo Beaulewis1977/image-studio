@@ -742,13 +742,23 @@ describe('after the real-data check of PR #24', () => {
       }
     })
     const making = make('settings-moving.zip')
-    await reached
-    // As the window being moved would: the settings are written meanwhile.
-    await writeFile(
-      join(data, 'settings.json'),
-      JSON.stringify({ schemaVersion: 5, theme: 'light' })
+    const ended = making.then(
+      () => undefined,
+      () => undefined
     )
-    release()
+    try {
+      // A backup that fails before it gets there says so (not a wait to the timeout).
+      await Promise.race([reached, making])
+      // As the window being moved would: the settings are written meanwhile.
+      await writeFile(
+        join(data, 'settings.json'),
+        JSON.stringify({ schemaVersion: 5, theme: 'light' })
+      )
+    } finally {
+      // Always let it go on, and let it end before the folder is removed.
+      release()
+      await ended
+    }
     const zip = await making
     // The backup holds them as they were at the start, whole.
     const staging = join(dir, 'peek-settings')

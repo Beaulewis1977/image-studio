@@ -43,7 +43,13 @@ export default defineConfig({
           name: 'browser',
           include: [BROWSER_TESTS],
           globalSetup: ['tests/browser-global-setup.ts'],
-          env: { TEMP: BROWSER_TEMP, TMP: BROWSER_TEMP, TMPDIR: BROWSER_TEMP },
+          // STUDIO_BROWSER_TEMP: checked before each browser starts (browser-harness.ts).
+          env: {
+            TEMP: BROWSER_TEMP,
+            TMP: BROWSER_TEMP,
+            TMPDIR: BROWSER_TEMP,
+            STUDIO_BROWSER_TEMP: BROWSER_TEMP
+          },
           fileParallelism: false,
           sequence: { groupOrder: 1 },
           testTimeout: 30_000,

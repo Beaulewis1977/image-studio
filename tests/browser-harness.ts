@@ -10,6 +10,7 @@
 // rewrite the same cache under each other's pages.
 
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -88,6 +89,15 @@ export async function startHarness(opts: {
 export let unavailableReason = ''
 
 export async function launchBrowser(): Promise<Browser | undefined> {
+  // Playwright makes each browser's profile and artifacts folders in the temp
+  // folder: this run's own (browser-temp.ts), removed after the run. Checked
+  // here, before any is made, because folders in the shared %TEMP% can't be
+  // told apart from another Playwright run's on this PC.
+  const own = process.env.STUDIO_BROWSER_TEMP
+  if (!own || resolve(tmpdir()).toLowerCase() !== resolve(own).toLowerCase())
+    throw new Error(
+      `The browser tests' temp folder is ${tmpdir()}, not this run's own (${own ?? 'not set'}): set TEMP/TMP in vitest.config.ts.`
+    )
   const errors: string[] = []
   for (const channel of [undefined, 'chrome', 'msedge']) {
     try {

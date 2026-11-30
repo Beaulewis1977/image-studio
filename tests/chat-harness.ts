@@ -287,11 +287,16 @@ export async function chatHarness(
         cursorTimer?: NodeJS.Timeout
         dirtyCursors: Set<string>
         cursor: (id: string, c: string) => void
+        writing: Promise<void>
       }
       clearTimeout(dead.cursorTimer)
       dead.cursorTimer = undefined
       dead.dirtyCursors.clear()
       dead.cursor = () => undefined
+      // A write it had already queued (one after another) ends before the
+      // journal is opened again, so it can't land under the new one or
+      // after the folder is removed.
+      await dead.writing
     }
     h.images.stop()
     // A crash (kill) loses saves still waiting; a normal quit doesn't.

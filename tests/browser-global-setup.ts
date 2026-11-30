@@ -10,9 +10,11 @@
 // (browser-temp.ts) and removes ones left by runs that were killed.
 //
 // After: removes this run's temp folder, with every Playwright profile and
-// artifacts folder in it, and fails the run if it left anything in %TEMP%:
-// a Playwright folder or one of this run's studio-test-* folders (test-run.ts:
-// another run's at the same time are its own) that wasn't there before.
+// artifacts folder in it (each browser starts only with that folder as its
+// temp folder: checked in browser-harness.ts), and fails the run if it left
+// one of its own studio-test-* folders in %TEMP% (test-run.ts). Playwright
+// folders in the shared %TEMP% aren't counted: they can't be told apart from
+// another Playwright run's on this PC.
 
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -23,14 +25,11 @@ import { harnessConfig, withCacheLock } from './browser-harness'
 import { BROWSER_TEMP, BROWSER_TEMP_PREFIX } from './browser-temp'
 import { TEST_TEMP_PREFIX } from './test-run'
 
-const PLAYWRIGHT = /^(playwright_chromiumdev_profile-|playwright-artifacts-)/
 const OWNER = 'owner'
 
 function leftovers(): string[] {
   return readdirSync(tmpdir(), { withFileTypes: true })
-    .filter(
-      (d) => d.isDirectory() && (PLAYWRIGHT.test(d.name) || d.name.startsWith(TEST_TEMP_PREFIX))
-    )
+    .filter((d) => d.isDirectory() && d.name.startsWith(TEST_TEMP_PREFIX))
     .map((d) => d.name)
     .sort()
 }
@@ -91,8 +90,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     throw new Error(
       `The browser tests left ${left.length} folder(s) in ${tmpdir()}:\n` +
         left.map((name) => `  ${name}`).join('\n') +
-        `\nPlaywright's folders should go into ${BROWSER_TEMP} (TEMP/TMP set in vitest.config.ts), ` +
-        'which is removed after the run. (Another test run on this PC at the same time can also cause this.)'
+        '\nEach test must remove its own temp folders (afterEach/afterAll, or try/finally).'
     )
   }
 }
