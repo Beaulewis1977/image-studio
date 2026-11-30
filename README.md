@@ -10,6 +10,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [Install](#install)
 - [First run and your API key](#first-run-and-your-api-key)
 - [Google Gemini](#google-gemini)
+- [Google video](#google-video)
 - [Chat and Direct mode](#chat-and-direct-mode)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
@@ -29,10 +30,11 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - **Chats that make images.** Talk to a chat model (GPT-6.2 Sol by default) that writes the prompt, makes the image with GPT-Image 2.6 Sunburst (or another image model you pick) and edits the right image when you say "make the sky darker". Or send your exact prompt with Direct mode.
 - **Everything is kept.** Each image is saved to your library folder with its prompt, model, options, cost and version history, and shows in the gallery.
 - **Spending you can see.** An estimate before each request and its cost after, worked out from the usage OpenAI reports (marked as an estimate or unknown when it can't be; see [Costs](#costs-credit-budgets-and-the-price-table)), your monthly API credit, budgets with warnings and a hard stop, and a daily cap.
-- **Free tools on your PC.** Convert and edit animations and stills with ffmpeg: GIF, WebP, APNG, MP4, WebM, captions, watermarks, crops, joins and more.
+- **Video with sound.** Short clips from Google's Gemini Omni 1.2 Flash (from 1.2), each with its price shown and your OK first.
+- **Free tools on your PC.** Convert and edit animations, videos and stills with ffmpeg: GIF, WebP, APNG, MP4, WebM, captions, watermarks, crops, joins, sound and more.
 - **Your phone too.** Chat and browse the gallery from your phone over your own Tailscale tailnet. Keys never leave the PC.
 
-Two providers from 1.1: **OpenAI** and **Google Gemini** (Gemini chat models and the Nano Banana image models), mixed freely: a Gemini chat can make images with GPT-Image, and a GPT chat with Nano Banana. Google video (Veo, Gemini Omni) comes in 1.2, more providers after that; see [CLAUDE.md](CLAUDE.md) for the plan and [CHANGELOG.md](CHANGELOG.md) for what each release added.
+Two providers from 1.1: **OpenAI** and **Google Gemini** (Gemini chat models and the Nano Banana image models), mixed freely: a Gemini chat can make images with GPT-Image, and a GPT chat with Nano Banana. From 1.2, Google video with Gemini Omni 1.2 Flash; more providers after that; see [CLAUDE.md](CLAUDE.md) for the plan and [CHANGELOG.md](CHANGELOG.md) for what each release added.
 
 ## Install
 
@@ -68,6 +70,15 @@ The key is encrypted with Windows (Electron `safeStorage`), shown masked and nev
 - **Image models (Nano Banana):** Nano Banana 2.1, 2 Lite, 2 and Pro, and the original 2.5 (shut down by Google on March 15, 2027). Aspect ratios, resolution (512 px to 4K, as each model allows) and thinking come from the model; one image per send (variations too). Edits and references work by describing the change (Google's image models take no painted mask and make no transparent backgrounds). Every image carries Google's SynthID watermark.
 - **Nothing is kept at Google** for later turns (`store: false`): the app sends the conversation from its own copy each time, so you can switch between OpenAI and Gemini in the middle of a chat. A reply cut off when the app closes shows Retry.
 - **Your Google AI Pro credit:** Google AI Pro includes $10 a month of Gemini API credit, claimed in AI Studio. Turn it on in **Settings → Billing & budget** and enter the balance AI Studio shows; unused credit carries over (each month's grant lasts 12 months), and past it requests use your Prepay balance (billed to your card). Until you set it up, Gemini spend counts as billed to your card and asks first.
+
+## Google video
+
+- **Gemini Omni 1.2 Flash**, with your Gemini key: text-to-video, or image-to-video from up to 6 images (a start image or references). 3–15 s, **360p or 720p**, 16:9 or 9:16, always with sound. Set the defaults in **Settings → Video & animation → Google video** (5 s, 720p, 16:9 to start). Google's Veo models are gone from the Gemini API, so Omni is the only video model.
+- **Make one** in any chat (the chat model's `create_video` tool uses your length, resolution and aspect ratio) or with Direct mode's **Video** switch. It's made in the background, in its own card, while you keep chatting; one clip at a time.
+- **It always asks first**, on the PC, with "about $X, at most $Y" (3 s at 360p is about 7 cents). The phone can start a clip and see its price; you OK it on the PC.
+- **The video budget:** its own monthly budget, on by default at **$5 with a hard stop**, on top of the Google and overall budgets. Video isn't part of the daily cap; Billing shows "Video today".
+- **Saved** to the library and the gallery with its prompt, model, options and cost; it plays with controls (starting muted). Every clip carries Google's SynthID watermark.
+- **Nothing is kept at Google** (`store: false`): a clip is one request while the app runs. **If the app closes while a clip is being made, it's lost and may still be charged** (the app asks before quitting). Stop ends a clip in the app, but Google can't cancel it, so it may still be charged.
 
 ![First run](docs/screenshots/first-run.png)
 
@@ -152,9 +163,11 @@ Use Image Studio from your phone over your own [Tailscale](https://tailscale.com
   - GIF, animated WebP, APNG, MP4 (H.264, Windows' own encoder), WebM (VP9 or AV1), and still PNG, JPEG, WebP and AVIF;
   - resize, crop, rotate, flip, letterbox; trim, speed, reverse, boomerang, smoothing, fades; brightness, contrast, saturation, black and white, sharpen, blur;
   - captions and watermarks; animations from 2–60 stills, slideshows, joins, grids; frames and contact sheets out of an animation;
-  - "fit under N MB", a quick Preview and presets.
-- **ffmpeg** is a one-time download you agree to in **Settings → Video & animation** (FFmpeg-Builds' pinned LGPL build from github.com, its size and SHA-256 checked before it's unpacked, never updated by itself), or point the app at your own `ffmpeg.exe`. It runs as a separate program with a fixed list of arguments (never a command line you or the AI wrote) and no network. On Windows "N" editions MP4 needs the Media Feature Pack (WebM still works).
-- No video models yet: OpenAI shut down its video API in September 2026. Google's Veo and Gemini Omni video come in 1.2.
+  - "fit under N MB", a quick Preview and presets;
+  - **sound** (MP4 and WebM): mute, louder or quieter (−30 to +20 dB), or an **audio file** you add as the sound (where it starts, fades, volume; cut or padded to the video's length). A clip keeps its own sound through trim and fade; speed, reverse, boomerang, smoothing, repeats, joins and grids drop it, and the panel says so.
+- **Add audio file…** (Convert / Edit → Sound): MP3, WAV, M4A / AAC, Ogg / Opus or FLAC, up to 100 MB and 10 minutes. It's checked by its bytes and read with ffmpeg, then copied into the app's uploads (your file is only read). Audio files show under the gallery's **Uploaded** filter (not in All) and play in the details panel.
+- **ffmpeg** is a one-time download you agree to in **Settings → Video & animation** (FFmpeg-Builds' pinned LGPL build from github.com, its size and SHA-256 checked before it's unpacked, never updated by itself), or point the app at your own `ffmpeg.exe`. It runs as a separate program with a fixed list of arguments (never a command line you or the AI wrote) and no network. On Windows "N" editions MP4 needs the Media Feature Pack (WebM still works). Sound uses ffmpeg's own AAC (MP4) and libopus (WebM); **Settings → Video & animation** shows whether your ffmpeg has them.
+- OpenAI has no video: it shut down its video API in September 2026. Video comes from Google (see [Google video](#google-video)).
 
 ![Convert / Edit](docs/screenshots/convert.png)
 
@@ -165,7 +178,7 @@ The app connects only to these hosts, and every request is checked against an al
 | Host                                                                                                       | When                                                                                                                         |
 | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `api.openai.com`                                                                                           | Every OpenAI request (chat, images, models, the optional Costs API).                                                         |
-| `generativelanguage.googleapis.com` (`/v1beta` only)                                                       | Every Gemini request (chat, images, models), with a Google key in use. Images come back inline.                              |
+| `generativelanguage.googleapis.com` (`/v1beta` only)                                                       | Every Gemini request (chat, images, video, models), with a Google key in use. Images and videos come back inline.            |
 | The HTTPS address OpenAI returns for your own result                                                       | Downloading a generated result, if OpenAI serves it from storage; never with your key.                                       |
 | `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com`, `push.services.mozilla.com` | Only with phone push alerts on: an encrypted "something finished" alert (no prompt or image) to the address your phone gave. |
 | `github.com` and `release-assets.githubusercontent.com`                                                    | Only while the one-time ffmpeg download you agreed to runs.                                                                  |
