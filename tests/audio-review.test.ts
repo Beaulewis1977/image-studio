@@ -6,8 +6,10 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '../src/shared/chat'
+import { appError } from '../src/shared/errors'
+import { ProviderError } from '../src/main/providers/types'
 import { checkRecipe } from '../src/shared/recipe'
 import { buildArgs } from '../src/main/media/recipe-args'
 import { applyPendingImport, createBackup, prepareImport } from '../src/main/services/backup'
@@ -31,6 +33,7 @@ afterEach(async () => {
   await c?.h.close()
   await h?.close()
   c = h = undefined
+  vi.restoreAllMocks()
   await removeTemp(dir)
   dir = undefined
 })
@@ -100,26 +103,100 @@ describe('2. restoring on another profile', () => {
     expect(existsSync(at('i-1'))).toBe(true)
   })
 
-  it('a record whose file is missing is put right when the same file is added again', async () => {
-    c = await convertHarness('audio-repair')
-    dir = await makeTemp('audio-repair-pick')
+  it('round 2: a record whose file is missing isn’t reused: a new upload, nothing written over a file', async () => {
+    c = await convertHarness('audio-no-repair')
+    dir = await makeTemp('audio-no-repair-pick')
     await writeFile(join(dir, 'song.mp3'), MP3)
     const a = await c.convert.addAudio(join(dir, 'song.mp3'))
-    // As a restore from another profile left it: pointing at a folder that isn't here.
-    c.h.db.assets.put({ ...a, path: join(dir, 'gone', 'uploads', `${a.id}.mp3`) })
+    // Its record points somewhere that isn't here; a different file sits at its old name.
+    const gone = join(dir, 'gone', 'uploads', `${a.id}.mp3`)
+    c.h.db.assets.put({ ...a, path: gone })
+    await writeFile(a.path, 'SOMEONE ELSE')
     const again = await c.convert.addAudio(join(dir, 'song.mp3'))
-    expect(again.id).toBe(a.id)
-    expect(again.path).toBe(join(c.h.dataDir, 'uploads', `${a.id}.mp3`))
+    expect(again.id).not.toBe(a.id)
+    expect(again.path).toBe(join(c.h.dataDir, 'uploads', `${again.id}.mp3`))
     expect(await readFile(again.path)).toEqual(MP3)
-    expect(c.h.db.assets.get(a.id)!.path).toBe(again.path)
-    // An image upload too.
+    expect(c.h.db.assets.get(a.id)!.path).toBe(gone)
+    expect(await readFile(a.path, 'utf8')).toBe('SOMEONE ELSE')
+    // An image upload the same way.
     const png = encodePng(4, 4, () => [1, 2, 3, 255])
     const img = (await c.h.uploads.add(png, 'dot.png')).asset
-    c.h.db.assets.put({ ...img, path: join(dir, 'gone', 'uploads', `${img.id}.png`) })
+    const goneImg = join(dir, 'gone', 'uploads', `${img.id}.png`)
+    c.h.db.assets.put({ ...img, path: goneImg })
+    await writeFile(img.path, 'SOMEONE ELSE')
     const back = (await c.h.uploads.add(png, 'dot.png')).asset
-    expect(back.id).toBe(img.id)
-    expect(back.path).toBe(join(c.h.dataDir, 'uploads', `${img.id}.png`))
-    expect(existsSync(back.path)).toBe(true)
+    expect(back.id).not.toBe(img.id)
+    expect(back.path).toBe(join(c.h.dataDir, 'uploads', `${back.id}.png`))
+    expect(c.h.db.assets.get(img.id)!.path).toBe(goneImg)
+    expect(await readFile(img.path, 'utf8')).toBe('SOMEONE ELSE')
+  })
+
+  it('round 2: only upload records are remapped, never a library image (even in a folder named uploads)', async () => {
+    dir = await makeTemp('audio-restore-types')
+    const old = join(dir, 'UserA', 'ImageStudio')
+    const now = join(dir, 'UserB', 'ImageStudio')
+    const up = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.png'
+    const lib = 'D:\\Library\\uploads\\12345678-1234-4123-8123-123456789abc.png'
+    for (const d of [old, now]) {
+      await mkdir(join(d, 'db'), { recursive: true })
+      await mkdir(join(d, 'uploads'), { recursive: true })
+      await writeFile(join(d, 'settings.json'), JSON.stringify({ schemaVersion: 5 }))
+    }
+    await writeFile(join(old, 'uploads', up), 'PNG')
+    const items = [
+      { id: 'u-1', path: join(old, 'uploads', up), source: 'upload' },
+      { id: 'g-1', path: lib, source: 'generated' },
+      { id: 'g-2', path: lib.replace('12345678', '22345678') }
+    ]
+    await writeFile(join(old, 'db', 'assets.json'), JSON.stringify({ schemaVersion: 1, items }))
+    // In the Trash: a trashed upload (its record and its file) and a trashed library image.
+    await writeFile(
+      join(old, 'trash.json'),
+      JSON.stringify({
+        version: 1,
+        items: [
+          {
+            id: 't-1',
+            label: 'x',
+            trashedAt: 1,
+            entries: [
+              {
+                kind: 'image',
+                record: { id: 'u-2', path: join(old, 'uploads', up), source: 'upload' }
+              },
+              { kind: 'image', record: { id: 'g-3', path: lib } }
+            ],
+            files: [
+              { from: join(old, 'uploads', up), to: 'X:\\t\\a', bytes: 3 },
+              { from: lib, to: 'X:\\t\\b', bytes: 3 }
+            ]
+          }
+        ]
+      })
+    )
+    const { file } = await createBackup({
+      dataDir: old,
+      libraryDir: join(dir, 'LibA'),
+      includeLibrary: false,
+      target: join(dir, 'b.zip'),
+      appVersion: '1.2.0'
+    })
+    await prepareImport({ zipPath: file, dataDir: now })
+    await applyPendingImport(now, join(dir, 'LibB'), () => undefined)
+    const recs = (
+      JSON.parse(await readFile(join(now, 'db', 'assets.json'), 'utf8')) as {
+        items: { id: string; path: string }[]
+      }
+    ).items
+    const at = (id: string) => recs.find((x) => x.id === id)!.path
+    expect(at('u-1')).toBe(join(now, 'uploads', up))
+    expect(at('g-1')).toBe(lib)
+    expect(at('g-2')).toBe(lib.replace('12345678', '22345678'))
+    const t = JSON.parse(await readFile(join(now, 'trash.json'), 'utf8')) as {
+      items: { entries: { record: { path: string } }[]; files: { from: string }[] }[]
+    }
+    expect(t.items[0].entries.map((e) => e.record.path)).toEqual([join(now, 'uploads', up), lib])
+    expect(t.items[0].files.map((f) => f.from)).toEqual([join(now, 'uploads', up), lib])
   })
 })
 
@@ -188,6 +265,42 @@ describe('3. the phone can’t convert', () => {
     }
     expect(await offered()).toContain(CONVERT_MEDIA)
     expect(await offered('phone')).not.toContain(CONVERT_MEDIA)
+
+    // Round 2: a Retry started from the phone runs as the phone's turn, even
+    // for a message sent on the PC; a Retry on the PC offers it again.
+    const chatOps = h.registry.get('openai')!.chat!
+    const failNext = (): void => {
+      vi.spyOn(chatOps, 'run').mockRejectedValueOnce(
+        new ProviderError(appError('network', 'Network', 'the connection dropped'), 'no')
+      )
+    }
+    const s = h.chat.createSession()
+    failNext()
+    await h.chat.send(
+      s.id,
+      h.draft('say hello', { attachments: [{ assetId: gif.id, role: 'reference' }] })
+    )
+    const lastReply = async () =>
+      (await h!.messages(s.id)).filter((m) => m.role === 'assistant').at(-1)!
+    await h.idle(s.id)
+    expect((await lastReply()).status).toBe('failed')
+    const retried = async (origin?: 'phone'): Promise<string[]> => {
+      const from = h!.fake.responses.bodies.length
+      await h!.chat.retry(s.id, (await lastReply()).id, origin)
+      await h!.idle(s.id)
+      const body = h!.fake.responses.bodies
+        .slice(from)
+        .filter((b) => b.path === '/v1/responses')
+        .at(-1)!
+      return ((body.body.tools as { name?: string }[] | undefined) ?? []).map((t) => t.name ?? '')
+    }
+    expect(await retried('phone')).not.toContain(CONVERT_MEDIA)
+    // Failed again, then retried on the PC.
+    failNext()
+    await h.chat.send(s.id, h.draft('say hello again'))
+    await h.idle(s.id)
+    expect((await lastReply()).status).toBe('failed')
+    expect(await retried()).toContain(CONVERT_MEDIA)
   })
 })
 

@@ -21,6 +21,8 @@ export interface Live {
   handle?: JobHandle
   /** Why it's being stopped. */
   stopping?: 'stop' | 'now'
+  /** Started from the phone (its message, or a Retry there): no convert_media. */
+  phone?: boolean
   /** The reply's last request was settled and the reply saved as done: nothing after that can fail it. */
   finished?: boolean
   /** The chat round or Direct request under way, and what was held for it. */

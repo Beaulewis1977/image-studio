@@ -654,16 +654,9 @@ export class ConvertService {
     const had = this.d.db.assets
       .list()
       .find((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256)
-    if (had) {
-      // Its file there: the copy the app has. Gone (a backup restored on
-      // another profile, say): put back from these same bytes.
-      if ((await stat(had.path).catch(() => null))?.isFile()) return had
-      const fixed = { ...had, path: join(this.d.dataDir, UPLOADS_DIR, `${had.id}.${had.format}`) }
-      await writeFileAtomic(fixed.path, bytes, [this.d.dataDir])
-      this.d.db.assets.put(fixed)
-      await this.d.db.assets.flush()
-      return fixed
-    }
+    // The copy the app has, when its file is there (otherwise a new upload:
+    // nothing is ever written over a file).
+    if (had && (await stat(had.path).catch(() => null))?.isFile()) return had
     if (this.d.ffmpeg.status().state !== 'ready')
       throw new RecipeError('Set up ffmpeg first (Settings → Video & animation).')
     const exe = await this.d.ffmpeg.exe()
