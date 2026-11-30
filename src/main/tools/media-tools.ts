@@ -158,7 +158,8 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
     // It only ever makes new images, free, on this PC; Stop stops it.
     approval: 'never',
     card: { label: 'Convert on this PC', icon: 'wrench' },
-    offered: () => d.ffmpeg().status().state === 'ready',
+    // Never in a turn from the phone: the phone can't convert.
+    offered: (turn) => !turn.phone && d.ffmpeg().status().state === 'ready',
     description: () =>
       'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, a caption, sound in MP4 and WebM (mute, louder or quieter, or an audio file the user added as the sound), stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2); each image’s line says whether it’s animated or still, its format, frames, length and size. ' +
       'A clip’s own sound is kept through trim and fade only (MP4 and WebM); speed, reverse, boomerang, smoothing, repeats, join and side by side drop it. ' +
@@ -222,6 +223,8 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
       }),
     async check(raw, ctx) {
       const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+      if (ctx.turn.phone || ctx.user?.origin === 'phone')
+        return refused('Converting isn’t available from the phone: convert on the PC.')
       const status = d.ffmpeg().status()
       if (status.state !== 'ready')
         return refused('ffmpeg isn’t set up (Settings → Video & animation).')
@@ -248,7 +251,9 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
       try {
         recipe = checkRecipe(recipeFromArgs(a, ids, track?.id))
         // With what it's made from: a clip's sound dropped, an encoder missing…
-        note = audioNeedOf(recipe.output.format) ? await d.convert().soundNote(recipe) : null
+        note = audioNeedOf(recipe.output.format)
+          ? await d.convert().soundNote(recipe, ctx.signal)
+          : null
       } catch (err) {
         if (err instanceof RecipeError) return failed(err.message)
         throw err

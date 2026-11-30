@@ -177,7 +177,7 @@ describe('the arguments', () => {
     expect(args).not.toContain('-an')
     expect(args.join(' ')).toContain('-map [out] -map [aout]')
     expect(at(args, '-filter_complex')).toContain(
-      '[0:a]atrim=start=0.500:end=2.500,asetpts=PTS-STARTPTS,volume=-6dB,apad,atrim=end=2.000,afade=t=in:st=0:d=0.300,afade=t=out:st=1.600:d=0.400[aout]'
+      '[0:a]atrim=start=0.500:end=2.500,asetpts=PTS-0.500/TB,volume=-6dB,apad,atrim=end=2.000,afade=t=in:st=0:d=0.300,afade=t=out:st=1.600:d=0.400[aout]'
     )
   })
 

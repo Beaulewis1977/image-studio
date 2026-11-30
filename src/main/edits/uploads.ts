@@ -126,6 +126,19 @@ export class UploadStore {
       .list()
       .find((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom)
     if (had) {
+      // Its file gone (a backup restored on another profile, say): put back
+      // from these same bytes, at the app's own uploads folder.
+      if (!(await stat(had.path).catch(() => null))?.isFile()) {
+        const fixed = {
+          ...had,
+          facts,
+          path: join(this.d.dataDir, UPLOADS_DIR, `${had.id}.${extFor(facts.mime)}`)
+        }
+        await writeFileAtomic(fixed.path, bytes, [this.d.dataDir])
+        this.d.db.assets.put(fixed)
+        await this.d.db.assets.flush()
+        return { asset: fixed, facts }
+      }
       // Its record gets today's findings (location found by a newer check, say).
       if (JSON.stringify(had.facts) !== JSON.stringify(facts)) {
         const fresh = { ...had, facts }

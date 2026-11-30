@@ -943,6 +943,15 @@ export async function applyPendingImport(
       libraryRestored++
     }
   }
+  // Uploads (images and audio files you added) point at the data folder they
+  // were backed up from: at this one now (another Windows profile, say). Only
+  // the app's own uploads\<id>.<ext> names; a path already here is left.
+  const ownUpload = (v: string): string => {
+    const m = /[\\/]uploads[\\/]([0-9a-f-]{36}\.[a-z0-9]{2,5})$/i.exec(v)
+    return m && !isInside(v, dataDir) ? join(dataDir, 'uploads', m[1]) : v
+  }
+  for (const f of [join('db', 'assets.json'), 'trash.json'])
+    await rewriteStrings(join(dataDir, f), ownUpload)
   // 4. The restored records point at the restored images (and the current
   //    library folder stays the one in Settings).
   if (note.manifest.libraryRoot) {

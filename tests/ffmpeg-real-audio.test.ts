@@ -226,4 +226,67 @@ describe.skipIf(!has)('sound with the real ffmpeg', () => {
     expect(cut.audio?.codec).toBe('opus')
     lines(cut, 1000)
   })
+  it('trim keeps sound and picture together when the sound starts after the first frame', () => {
+    // A clip whose sound starts 0.5 s in (a tone from 0.5 s), trimmed from 0.2 s:
+    // its sound must start 0.3 s into the result, not at once.
+    ff([
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc=size=320x240:rate=24:duration=3',
+      '-itsoffset',
+      '0.5',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=2.5',
+      '-c:v',
+      'h264_mf',
+      '-b:v',
+      '1M',
+      '-c:a',
+      'aac',
+      '-pix_fmt',
+      'yuv420p',
+      join(dir, 'late.mp4')
+    ])
+    const late: InputFile = { ...clip, path: join(dir, 'late.mp4') }
+    for (const [format, ext] of [
+      ['mp4', 'mp4'],
+      ['webm-vp9', 'webm']
+    ] as const) {
+      const r = checkRecipe({
+        inputs: ['c'],
+        steps: [{ op: 'trim', startMs: 200, endMs: 2200 }],
+        output: { format, plays: 1 }
+      })
+      const out = join(dir, `late-${ext}.${ext}`)
+      const b = buildArgs(r, { inputs: [late], outPath: out })
+      execFileSync(
+        FF,
+        b.args.filter((a) => a !== '-progress' && a !== 'pipe:1'),
+        { cwd: dir, stdio: 'pipe' }
+      )
+      // Where the sound starts in the result (silence before it filled in from 0).
+      const heard = spawnSync(
+        FF,
+        [
+          '-nostdin',
+          '-hide_banner',
+          '-i',
+          out,
+          '-map',
+          '0:a',
+          '-af',
+          'aresample=async=1:first_pts=0,silencedetect=n=-40dB:d=0.1',
+          '-f',
+          'null',
+          '-'
+        ],
+        { cwd: dir }
+      ).stderr.toString()
+      const startsAt = Number(/silence_end: ([\d.]+)/.exec(heard)?.[1] ?? 0)
+      expect(Math.abs(startsAt - 0.3), `${format}: sound starts at ${startsAt}s`).toBeLessThan(0.06)
+    }
+  })
 })

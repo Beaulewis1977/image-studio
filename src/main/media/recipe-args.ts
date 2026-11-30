@@ -398,8 +398,14 @@ function soundGraph(r: Recipe, plan: Plan, trackInput: number | undefined): stri
   } else {
     from = '[0:a]'
     const trim = r.steps.find((x) => x.op === 'trim')
+    // The picture's trim moves its start to 0; the sound moves by exactly the
+    // same amount (never to its own first sample: sound that starts after the
+    // first frame would come early).
     if (trim?.op === 'trim')
-      f.push(`atrim=start=${sec(trim.startMs)}:end=${sec(trim.endMs)}`, 'asetpts=PTS-STARTPTS')
+      f.push(
+        `atrim=start=${sec(trim.startMs)}:end=${sec(trim.endMs)}`,
+        `asetpts=PTS-${sec(trim.startMs)}/TB`
+      )
     const vol = r.steps.find((x) => x.op === 'volume')
     if (vol?.op === 'volume') f.push(`volume=${vol.db}dB`)
     f.push('apad', `atrim=end=${end}`)

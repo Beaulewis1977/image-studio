@@ -926,7 +926,8 @@ export class ChatService {
     send: SendOptions,
     forced: boolean,
     resumeMode?: 'native' | 'tools' | 'none',
-    animate = false
+    animate = false,
+    phone = false
   ): TurnInfo {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -946,6 +947,7 @@ export class ChatService {
       imageInfo,
       videoInfo,
       ...(animate ? { animate: true } : {}),
+      ...(phone ? { phone: true } : {}),
       imagePath: mode,
       // The built-in tool would have made the images, but the daily cap is on.
       capTool: mode === 'tools' && !forced && this.capOn() && this.nativeTool(send, chatInfo),
@@ -1027,7 +1029,8 @@ export class ChatService {
         send,
         attachments.some((a) => a.maskId || a.markupId),
         undefined,
-        !!draft.animate
+        !!draft.animate,
+        origin === 'phone'
       )
       // "Animate SVG": the SVG goes in the request as text, so it counts.
       const source = draft.animate ? await this.animateSource(draft.animate.sourceId) : null
@@ -2378,7 +2381,13 @@ export class ChatService {
     // A format the provider refused (e.g. GIF) doesn't stop the chat: a text
     // reply goes ahead, and the images go through the app's own tool, which
     // refuses that request with why (gifOut), never the built-in tool as a PNG.
-    const turn = this.turnFor(send, !!forced, resume?.chatMode, !!user.animate)
+    const turn = this.turnFor(
+      send,
+      !!forced,
+      resume?.chatMode,
+      !!user.animate,
+      user.origin === 'phone'
+    )
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
     // A new request is refused when its source can't go. One already sent (picked
     // up after a restart) is never stopped by it: it's read back and settled, and

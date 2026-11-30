@@ -64,7 +64,7 @@ import {
   type SniffedAudio
 } from './audio-file'
 import { log } from '../core/logger'
-import { UnsafeWriteError } from '../core/safe-paths'
+import { isInside, UnsafeWriteError } from '../core/safe-paths'
 import { imageSize, type ImageStore } from '../chat/image-store'
 import type { Database } from '../services/db'
 import type { FfmpegTool } from './ffmpeg-tool'
@@ -526,9 +526,11 @@ export class ConvertService {
    * What a recipe does with sound (the chat's card says it before it runs):
    * why a clip's sound is dropped, or null. A RecipeError when it can't be made.
    */
-  async soundNote(raw: unknown): Promise<string | null> {
-    // An older video's real facts first (sound included), as start() does.
-    await this.ensureVideoFacts(checkRecipe(raw).inputs)
+  async soundNote(raw: unknown, signal?: AbortSignal): Promise<string | null> {
+    // An older video's real facts first (sound included), as start() does;
+    // Stop (the chat's signal) ends that wait at once.
+    await this.ensureVideoFacts(checkRecipe(raw).inputs, signal)
+    if (signal?.aborted) throw new RecipeError('Stopped.')
     return this.prepare(raw).plan.soundNote ?? null
   }
 
@@ -609,23 +611,39 @@ export class ConvertService {
    */
   async addAudio(path: string): Promise<Asset> {
     if (this.closing) throw new RecipeError('The app is closing.')
-    const ext = extname(path).slice(1).toLowerCase()
+    // Where the file really is, looked up once (links, junctions and
+    // shortcuts' targets followed): the app's own data folder (keys, records)
+    // is refused by that real place, and the file is then opened once, with
+    // every check, the read and the copy done on that one handle.
+    const real = await realpath(path).catch(() => null)
+    if (!real) throw new RecipeError('That file couldn’t be read.')
+    const data = await realpath(this.d.dataDir).catch(() => this.d.dataDir)
+    if (isInside(real, data) || isInside(real, this.d.dataDir))
+      throw new RecipeError('That file can’t be added.')
+    const ext = extname(real).slice(1).toLowerCase()
     if (!(AUDIO_EXTS as readonly string[]).includes(ext))
       throw new RecipeError('Pick an MP3, WAV, M4A, AAC, Ogg, Opus or FLAC file.')
-    const st = await stat(path).catch(() => null)
-    if (!st?.isFile()) throw new RecipeError('That file couldn’t be read.')
-    if (st.size === 0) throw new RecipeError('The file is empty.')
     const tooLarge = (n: number): RecipeError =>
       new RecipeError(
         `The file is too large (${Math.round(n / 1e6)} MB; at most ${LIMITS.audioBytes / 1024 / 1024} MB).`
       )
-    if (st.size > LIMITS.audioBytes) throw tooLarge(st.size)
-    const bytes = await readFile(path).then(
-      (b) => new Uint8Array(b),
-      () => {
-        throw new RecipeError('That file couldn’t be read.')
-      }
-    )
+    const fh = await open(real, 'r').catch(() => null)
+    if (!fh) throw new RecipeError('That file couldn’t be read.')
+    let bytes: Uint8Array
+    try {
+      const st = await fh.stat()
+      if (!st.isFile()) throw new RecipeError('That file couldn’t be read.')
+      if (st.size === 0) throw new RecipeError('The file is empty.')
+      if (st.size > LIMITS.audioBytes) throw tooLarge(st.size)
+      bytes = await fh.readFile().then(
+        (b) => new Uint8Array(b),
+        () => {
+          throw new RecipeError('That file couldn’t be read.')
+        }
+      )
+    } finally {
+      await fh.close()
+    }
     if (bytes.byteLength > LIMITS.audioBytes) throw tooLarge(bytes.byteLength)
     const sniffed = sniffAudio(bytes.subarray(0, 64 * 1024))
     if (!sniffed)
@@ -636,7 +654,16 @@ export class ConvertService {
     const had = this.d.db.assets
       .list()
       .find((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256)
-    if (had) return had
+    if (had) {
+      // Its file there: the copy the app has. Gone (a backup restored on
+      // another profile, say): put back from these same bytes.
+      if ((await stat(had.path).catch(() => null))?.isFile()) return had
+      const fixed = { ...had, path: join(this.d.dataDir, UPLOADS_DIR, `${had.id}.${had.format}`) }
+      await writeFileAtomic(fixed.path, bytes, [this.d.dataDir])
+      this.d.db.assets.put(fixed)
+      await this.d.db.assets.flush()
+      return fixed
+    }
     if (this.d.ffmpeg.status().state !== 'ready')
       throw new RecipeError('Set up ffmpeg first (Settings → Video & animation).')
     const exe = await this.d.ffmpeg.exe()
