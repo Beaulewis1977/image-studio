@@ -101,8 +101,9 @@ export const MAX_CLIP_BYTES = 128 * 1024 * 1024
 /**
  * Bytes that are an MP4 (Phase 9b): an ISO-BMFF file that starts with a
  * whole `ftyp` box and is nothing but whole top-level boxes, end to end
- * (their sizes add up to the file's length exactly), no larger than a clip
- * can be. A cut-off or padded answer fails this and isn't saved.
+ * (their sizes add up to the file's length exactly), with media in it (an
+ * `mdat` box with something in it), no larger than a clip can be. A cut-off,
+ * padded or header-only answer fails this and isn't saved.
  */
 export function isMp4(b: Uint8Array): boolean {
   if (b.byteLength < 16 || b.byteLength > MAX_CLIP_BYTES) return false
@@ -112,6 +113,7 @@ export function isMp4(b: Uint8Array): boolean {
     String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7])
   if (type(0) !== 'ftyp' || u32(0) < 16) return false
   let at = 0
+  let media = false
   while (at < b.byteLength) {
     if (at + 8 > b.byteLength || !/^[a-z0-9 ]{4}$/i.test(type(at))) return false
     let size = u32(at)
@@ -122,7 +124,8 @@ export function isMp4(b: Uint8Array): boolean {
       if (size < 16) return false
     } else if (size === 0) size = b.byteLength - at
     else if (size < 8) return false
+    if (type(at) === 'mdat' && size > 8) media = true
     at += size
   }
-  return at === b.byteLength
+  return at === b.byteLength && media
 }

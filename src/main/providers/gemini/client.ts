@@ -43,6 +43,12 @@ export interface GeminiRequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
   maxBytes?: number
+  /**
+   * Called synchronously as the very last step before a streamed request is
+   * sent, once its key is read (a video's final spending check, Phase 9b):
+   * it throws to send nothing.
+   */
+  beforeSend?: () => void
 }
 
 /** The models list; an interaction with images passes its own cap. */
@@ -147,6 +153,8 @@ export class GeminiClient {
     const sf = this.opts.streamFetcher
     if (!sf) throw new ProviderError(geminiTransport('blocked', 'Streaming isn’t set up.'))
     const { url, headers } = await this.prepare(path, o, 'text/event-stream')
+    // Nothing is awaited from here to the POST.
+    o.beforeSend?.()
     const stop = new AbortController()
     const signal = o.signal ? AbortSignal.any([o.signal, stop.signal]) : stop.signal
     const startTimer = setTimeout(() => stop.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 60_000)

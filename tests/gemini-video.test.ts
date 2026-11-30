@@ -131,7 +131,7 @@ describe('Omni in the capability map and price table', () => {
 })
 
 describe('making a clip', () => {
-  it('one streamed request, store: false (Google keeps nothing), the length always sent; the id is journaled first; the clip comes back inline', async () => {
+  it('one streamed request, store: false (not kept as a stored interaction), the length always sent; the id is journaled first; the clip comes back inline', async () => {
     server = await startFakeGemini()
     const order: string[] = []
     const out = await runVideo(
@@ -349,5 +349,54 @@ describe('PR #28 review (Codex, 0e6ac89): the stream and the clip check', () => 
       )
     ).toBe(true)
     expect(isMp4(new Uint8Array(0))).toBe(false)
+  })
+})
+
+describe('PR #28 review (Codex, 9658d90): the stream', () => {
+  const key = (scenario: string) => FAKE_GEMINI_KEY.replace('-ok-', `-${scenario}-`)
+
+  it('the final check runs after the key is read, as the very last step before the POST (finding 1)', async () => {
+    server = await startFakeGemini()
+    const order: string[] = []
+    const slow = new GeminiClient({
+      base: server.base,
+      fetcher: createFetcher(),
+      streamFetcher: createStreamFetcher(),
+      getKey: async () => {
+        await new Promise((r) => setTimeout(r, 20))
+        order.push('key')
+        return FAKE_GEMINI_KEY
+      }
+    })
+    await runVideo(
+      slow,
+      request(),
+      {
+        ...ctx(),
+        beforeSend: () => void order.push(`check (${server!.calls.length} sent)`)
+      },
+      QUICK
+    )
+    expect(order).toEqual(['key', 'check (0 sent)'])
+    expect(server.calls.map((c) => c.method)).toEqual(['POST'])
+  })
+
+  it('a connection reset after interaction.completed keeps the clip and its usage (finding 3)', async () => {
+    server = await startFakeGemini()
+    const out = await runVideo(client(server.base, key('resetafter')), request(), ctx(), QUICK)
+    expect(out.results).toHaveLength(1)
+    const r = out.results[0]
+    expect(r.kind === 'bytes' && isMp4(r.image.bytes)).toBe(true)
+    expect(costOf(out.usage, { google: geminiPrices() }).usd).toBeGreaterThan(0)
+  })
+
+  it('a header-only MP4 (an ftyp box and nothing else, or an empty mdat) isn’t a clip (finding 6)', () => {
+    const whole = fakeMp4('x')
+    expect(isMp4(whole)).toBe(true)
+    // The fake's ftyp box is its first 24 bytes: cut exactly there.
+    expect(isMp4(whole.subarray(0, 24))).toBe(false)
+    expect(
+      isMp4(Buffer.concat([whole.subarray(0, 24), Buffer.from('000000086d646174', 'hex')]))
+    ).toBe(false)
   })
 })

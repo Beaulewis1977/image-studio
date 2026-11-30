@@ -3039,7 +3039,13 @@ export class ChatService {
         ? { tool: { name: 'create_video', source: { kind: 'app' as const }, callId: key } }
         : {})
     }
-    if (rt) return this.saveResults(job.sessionId, rt, job.messageId, key, results, meta)
+    if (rt)
+      try {
+        return await this.saveResults(job.sessionId, rt, job.messageId, key, results, meta)
+      } catch (err) {
+        // Its chat went (to the Trash) as it was saved: the library alone, below.
+        log.warn(`Clip ${job.id} is saved to the library alone: ${(err as Error).message}`)
+      }
     const ids: string[] = []
     for (const r of results) {
       if (r.kind !== 'bytes') continue

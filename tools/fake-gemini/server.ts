@@ -19,7 +19,8 @@
 //   (the stream ends before interaction.created) · badclip (the clip isn't an
 //   MP4) · bigclip (a valid MP4 of about 200 KB) · nousage (the clip comes
 //   back with no usage) · fatstream (about 200 KB of keep-alive comments on
-//   the stream after interaction.created)
+//   the stream after interaction.created) · resetafter (the connection is
+//   reset right after interaction.completed)
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
@@ -484,7 +485,9 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         ...(scenario === 'nousage' ? {} : { usage: v.usage })
       }
     })
-    res.end()
+    // Everything came, then the connection is reset (not closed cleanly).
+    if (scenario === 'resetafter') setTimeout(() => res.destroy(), 20)
+    else res.end()
   }
 
   await new Promise<void>((resolve, reject) => {

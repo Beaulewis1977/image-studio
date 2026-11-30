@@ -1,6 +1,6 @@
 // Codex's round-3 review of PR #28 (on 1c485bb): the simple design for video,
 // one test per rule, with the real chat service against the fake servers:
-//   1. store: false: Google keeps nothing, nothing is checked by id;
+//   1. store: false: nothing is stored at Google or checked by id;
 //   2. a clip is one streamed request: a stream that ends without a clip once
 //      Google has it is "may have been charged" (held to the month's end);
 //      an error before the stream starts isn't charged;
@@ -297,5 +297,66 @@ describe('kept from round 2: no usage reported counts the bound', () => {
     expect(spent('video')).toBeCloseTo(bound, 6)
     expect(spent('overall')).toBeCloseTo(bound, 6)
     expect(spent('google')).toBeCloseTo(bound, 6)
+  })
+})
+
+describe('PR #28 review (Codex, 9658d90): money and the only copy', () => {
+  it('a clip whose cost was written down but not closed before a restart is counted once, never held again (finding 2)', async () => {
+    await harness('r4-restart-settled')
+    const s = h!.chat.createSession()
+    const end = h!.jobs.end.bind(h!.jobs)
+    let failOnce = true
+    vi.spyOn(h!.jobs, 'end').mockImplementation(async (id, ...rest) => {
+      if (failOnce && h!.jobs.get(id)?.op === 'video') {
+        failOnce = false
+        throw new Error('the disk stopped')
+      }
+      return end(id, ...rest)
+    })
+    await sendDirect(s.id, 'a paper boat')
+    const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
+    const job = videoJob(replies(ms)[0].id)
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.settle).toBeTruthy())
+    const cost = h!.jobs.get(job.id)!.settle!.cost.usd
+    await h!.restart()
+    await h!.chat.recover()
+    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    const v = h!.spend.budgets().find((b) => b.scope === 'video')!
+    expect(v.spentUsd).toBeCloseTo(cost, 6)
+    expect(v.reservedUsd).toBe(0)
+    expect(h!.jobs.get(job.id)?.maybeCharged).toBeUndefined()
+    // The saved clip is left as it is.
+    expect(clipOf(replies(await h!.messages(s.id))[0])).toBeTruthy()
+  })
+
+  it('a cost write that fails doesn’t stop the clip from being saved (finding 4)', async () => {
+    await harness('r4-billing-write')
+    const s = h!.chat.createSession()
+    vi.spyOn(h!.jobs, 'settling').mockRejectedValueOnce(new Error('the disk stopped'))
+    await sendDirect(s.id, 'a paper boat')
+    const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
+    expect(h!.db.assets.get(clipOf(replies(ms)[0])!.assetId!)?.media).toBe('video')
+    expect(h!.chat.videoBusy()).toBe(false)
+  })
+
+  it('a chat put in the Trash while its clip is saved: the clip goes to the library alone (finding 5)', async () => {
+    await harness('r4-trash-during-save')
+    h!.gemini.holdVideo()
+    const s = h!.chat.createSession()
+    await sendDirect(s.id, 'a paper boat')
+    await until(s.id, (m) => !!tool(replies(m)[0])?.detached)
+    // The chat is there when the clip is back, and gone by the time it's saved.
+    const real = h!.db.sessions.get.bind(h!.db.sessions)
+    let looks = 0
+    vi.spyOn(h!.db.sessions, 'get').mockImplementation((id) =>
+      id === s.id && ++looks > 1 ? undefined : real(id)
+    )
+    h!.gemini.releaseVideo()
+    await vi.waitFor(() =>
+      expect(h!.db.assets.list().find((x) => x.media === 'video')).toMatchObject({
+        sessionId: null,
+        mime: 'video/mp4'
+      })
+    )
   })
 })

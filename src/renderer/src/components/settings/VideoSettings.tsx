@@ -117,9 +117,11 @@ export function GoogleVideoNotes() {
         dialogue”).
       </li>
       <li>
-        Google keeps nothing for video, as for chat and images: a clip is one request while the app
-        runs. If the app closes while a clip is being made, it’s lost and may still be charged (the
-        app asks before quitting).
+        A clip is sent with store: false, as chat and images are: Google doesn’t keep it as a stored
+        request, so nothing can be checked or picked up later. Google still keeps abuse-monitoring
+        logs of prompts and responses (55 days on the paid tier), whatever the app sends. A clip is
+        one request while the app runs: if the app closes while it’s being made, it’s lost and may
+        still be charged (the app asks before quitting).
       </li>
       <li>Every Gemini Omni video carries Google’s invisible SynthID watermark.</li>
       <li>

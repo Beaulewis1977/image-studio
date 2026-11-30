@@ -41,7 +41,9 @@ describe('Google video', () => {
       const block = page.locator('[data-google-video]')
       await block.waitFor()
       await expect.poll(() => block.locator('[data-video-notes]').textContent()).toMatch(/SynthID/)
-      expect(await block.textContent()).toMatch(/Google keeps nothing for video/)
+      expect(await block.textContent()).toMatch(/store: false/)
+      expect(await block.textContent()).toMatch(/abuse-monitoring logs/)
+      expect(await block.textContent()).not.toMatch(/keeps nothing/)
       expect(await block.textContent()).not.toMatch(/Logs retention/)
       await block.getByRole('radio', { name: '360p' }).click()
       await expect

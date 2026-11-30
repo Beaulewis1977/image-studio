@@ -144,15 +144,27 @@ export class ClipRunner {
   }
 
   /**
-   * At start: a video job the journal still has open was being made when
-   * the app closed. It's over: "may have been charged" (its bound held until
-   * the end of the month), never sent again or checked.
+   * At start: a video job the journal still has open. One whose cost was
+   * written down came back: it's counted (once, by its id) and closed, never
+   * held again. Any other was being made when the app closed: it's over,
+   * "may have been charged" (its bound held until the end of the month),
+   * never sent again or checked.
    */
   async lostAtClose(job: JobRecord): Promise<void> {
-    await this.h.paid.endPaid(job, 'failed', job.hold ?? 0)
     const rt = await this.h.chat(job.sessionId).catch(() => null)
-    if (rt)
-      this.h.patchItem(job.sessionId, rt, job.messageId, job.key ?? 'direct-video', (i) => ({
+    const key = job.key ?? 'direct-video'
+    if (job.settle) {
+      await this.count(job, rt, job.settle.cost, job.settle.at ?? job.updatedAt)
+      await this.h.jobs.end(job.id, 'done')
+      return
+    }
+    await this.h.paid.endPaid(job, 'failed', job.hold ?? 0)
+    // Saved before its cost could be written down: the clip stays as it is.
+    const saved = rt?.log
+      .get(job.messageId)
+      ?.items?.some((i) => i.type === 'image' && i.key === `${key}#0` && i.status === 'done')
+    if (rt && !saved)
+      this.h.patchItem(job.sessionId, rt, job.messageId, key, (i) => ({
         ...i,
         status: 'failed',
         progress: undefined,
@@ -171,28 +183,29 @@ export class ClipRunner {
     await Promise.allSettled([...this.clips.values()].map((c) => c.done))
   }
 
-  /** It's back: its cost counted first (once, by its id), then saved, then closed. */
+  /**
+   * It's back: the only copy saved first (its chat looked up right then),
+   * then its cost counted (once, by its id; its bound when no usage was
+   * reported, never $0), then closed. A write that fails after the save
+   * never undoes it: the next start counts what was written down.
+   */
   private async complete(jobId: string, back: ClipBack): Promise<void> {
     const job = this.h.jobs.get(jobId)
     if (!job) return
     const sid = job.sessionId
     const key = job.key ?? 'direct-video'
-    const rt = await this.h.chat(sid).catch(() => null)
     const priced = costOf(back.usage, this.h.registry.prices())
     // No usage reported: what it could have cost counts, never $0.
     const cost = priced.usd > 0 ? priced : (heldCost(job) ?? priced)
-    const at = Date.now()
-    await this.h.jobs.settling(job.id, cost, false, false, at)
-    if (rt?.log.get(job.messageId))
-      await this.h.paid.charge(sid, rt, job.messageId, job.id, cost, at)
-    else await this.h.paid.chargeGone(this.h.jobs.get(job.id) ?? job, cost, at)
     let saved = false
     try {
+      const rt = await this.h.chat(sid).catch(() => null)
       const { ids, failed } = await this.h.saveClip(job, rt, back.results ?? [], cost)
       saved = ids.length > 0 && failed === 0
     } catch (err) {
       log.warn(`Clip ${jobId} couldn’t be saved: ${(err as Error).message}`)
     }
+    const rt = await this.h.chat(sid).catch(() => null)
     if (rt) {
       this.h.patchItem(sid, rt, job.messageId, key, (i) => ({
         ...i,
@@ -200,10 +213,25 @@ export class ClipRunner {
         progress: undefined,
         ...(saved ? {} : { note: NOT_SAVED })
       }))
-      await rt.log.flush()
+      await rt.log.flush().catch(() => undefined)
       this.h.setActivity(sid, saved ? 'finished' : 'failed')
     }
+    try {
+      const at = Date.now()
+      await this.h.jobs.settling(job.id, cost, false, false, at)
+      await this.count(job, rt, cost, at)
+    } catch (err) {
+      log.warn(`Clip ${jobId}’s cost couldn’t be written yet: ${(err as Error).message}`)
+      return
+    }
     await this.h.jobs.end(job.id, 'done')
+  }
+
+  /** Its cost, counted once by its id (in its reply too, while its chat and message are there). */
+  private async count(job: JobRecord, rt: Runtime | null, cost: Cost, at: number): Promise<void> {
+    if (rt?.log.get(job.messageId))
+      await this.h.paid.charge(job.sessionId, rt, job.messageId, job.id, cost, at)
+    else await this.h.paid.chargeGone(this.h.jobs.get(job.id) ?? job, cost, at)
   }
 
   /**

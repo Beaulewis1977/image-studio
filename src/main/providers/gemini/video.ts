@@ -244,13 +244,13 @@ export async function runVideo(
       { kind: 'cancelled', title: 'Stopped', message: 'The video was stopped.' },
       'no'
     )
-  // The last step before the POST (the app's final spending check): it throws to send nothing.
-  ctx.beforeSend?.()
   // An error answered here (before the stream starts) isn't charged.
   const { res, done } = await client.stream('/interactions', {
     body,
     signal: ctx.signal,
-    timeoutMs: 120_000
+    timeoutMs: 120_000,
+    // The app's final spending check, the last step before the POST (after its key is read).
+    ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
   })
   let handle: JobHandle | undefined
   let status = ''
@@ -325,22 +325,30 @@ export async function runVideo(
       }
   } catch (err) {
     if (err instanceof ProviderError) throw err
-    if (err instanceof StreamTooLargeError)
+    // `interaction.completed` came: the clip is whole, whatever happens to
+    // the connection after it (a reset, Stop, the size limit). It's kept.
+    if (status !== 'completed') {
+      if (err instanceof StreamTooLargeError)
+        throw lost(
+          'The video is too large',
+          'Google’s answer for this video is larger than the app takes, so it wasn’t saved.',
+          'unknown'
+        )
+      if (ctx.signal.aborted)
+        throw lost(
+          'Stopped',
+          'The video was stopped before it came back, so it’s lost.',
+          'cancelled'
+        )
       throw lost(
-        'The video is too large',
-        'Google’s answer for this video is larger than the app takes, so it wasn’t saved.',
-        'unknown'
+        'The video was cut off',
+        `The stream ended before the video came (${String((err as Error)?.message ?? err)}).`
       )
-    if (ctx.signal.aborted)
-      throw lost('Stopped', 'The video was stopped before it came back, so it’s lost.', 'cancelled')
-    throw lost(
-      'The video was cut off',
-      `The stream ended before the video came (${String((err as Error)?.message ?? err)}).`
-    )
+    }
   } finally {
     if (idle) clearTimeout(idle)
   }
-  if (ctx.signal.aborted)
+  if (ctx.signal.aborted && status !== 'completed')
     throw lost('Stopped', 'The video was stopped before it came back, so it’s lost.', 'cancelled')
   if (status === 'completed') {
     if (!clip.empty) return result(req.model, clip.mime, clip.bytes(), u)
