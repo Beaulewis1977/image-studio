@@ -1906,11 +1906,13 @@ export class ChatService {
     let pdfs = 0
     for (const c of req.context) {
       for (const i of c.images) images.push(this.dims(i.assetId))
-      // Files (Phase 11): text at its size (a byte is at most a token); PDFs bound by the model.
+      // Files (Phase 11): text as it's sent (UTF-8: at most 1.5x a UTF-16
+      // file's bytes, the same for UTF-8) with its two marker lines; a byte
+      // is at most a token. PDFs: bounded by the model's input limit.
       if (c.role === 'user')
         for (const f of c.files ?? []) {
           if (f.kind === 'pdf') pdfs++
-          else bytes += f.bytes + Buffer.byteLength(f.name) * 2 + 40
+          else bytes += Math.ceil(f.bytes * 1.5) + Buffer.byteLength(f.name) * 2 + 40
         }
       if (c.role === 'tool') bytes += Buffer.byteLength(c.name) + Buffer.byteLength(c.output)
       else bytes += Buffer.byteLength(c.text)
