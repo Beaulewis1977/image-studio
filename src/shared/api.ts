@@ -554,6 +554,8 @@ export interface StudioApi {
   /** A quick, small version (≤ 320 px, the first 3 s), never saved; `id` is the window's own, to stop it. */
   convertPreview(recipe: Recipe, id: string): Promise<{ bytes: Uint8Array; mime: string }>
   convertCancelPreview(id: string): Promise<void>
+  /** "Add audio file…": you pick one (the PC's file dialog); a checked copy in the app's uploads, or null. */
+  convertAddAudio(): Promise<Asset | null>
   /** Saved conversions (global). Delete moves one to the Trash. */
   convertPresets(): Promise<RecipePreset[]>
   saveConvertPreset(p: {

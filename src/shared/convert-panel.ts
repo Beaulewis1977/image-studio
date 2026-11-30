@@ -6,6 +6,7 @@
 
 import type { Asset } from './entities'
 import {
+  audioNeedOf,
   OUTPUTS,
   recipeOf,
   type AnimationSettings,
@@ -106,6 +107,18 @@ export interface PanelExtras {
   crossfadeMs: number
   layout: Layout
   svg: { width: number; durationMs: number; fps: number }
+  /** Sound (Phase 9b; MP4 and WebM only): no sound at all. */
+  mute: boolean
+  /** The clip's own sound louder or quieter (dB; 0: as it is). */
+  volumeDb: number
+  /** An audio file you added as the sound, in place of the clip's own. */
+  track: {
+    assetId: string
+    startMs: number
+    fadeInMs: number
+    fadeOutMs: number
+    db: number
+  } | null
 }
 
 export const NO_LOOK: Look = {
@@ -148,7 +161,10 @@ export const NO_EXTRAS: PanelExtras = {
   pick: { mode: 'at', atMs: 0 },
   crossfadeMs: 0,
   layout: 'row',
-  svg: { width: 1024, durationMs: 0, fps: 24 }
+  svg: { width: 1024, durationMs: 0, fps: 24 },
+  mute: false,
+  volumeDb: 0,
+  track: null
 }
 
 const sameLook = (a: Look, b: Look): boolean =>
@@ -197,6 +213,12 @@ export function panelRecipe(
   if (!sameLook(x.look, NO_LOOK)) steps.push({ op: 'look', ...x.look })
   if (x.caption.text.trim()) steps.push({ op: 'caption', ...x.caption })
   if (x.watermark) steps.push({ op: 'watermark', ...x.watermark })
+  // Sound: only for MP4 and WebM (kept for when one is picked).
+  if (audioNeedOf(r.output.format)) {
+    if (x.track) steps.push({ op: 'audio', ...x.track })
+    else if (x.mute) steps.push({ op: 'mute' })
+    else if (x.volumeDb) steps.push({ op: 'volume', db: x.volumeDb })
+  }
   r.steps = timing ? steps : steps.filter((st) => st.op !== 'fps')
   const o = { ...r.output }
   if (spec.still) {
@@ -247,6 +269,7 @@ export function applyRecipe(
   const caption = step('caption')
   const mark = step('watermark')
   const letter = step('letterbox')
+  const track = step('audio')
   const next: PanelExtras = {
     ...NO_EXTRAS,
     crop: step('crop')?.aspect ?? null,
@@ -297,7 +320,18 @@ export function applyRecipe(
     pick: r.output.pick ?? x.pick,
     crossfadeMs: r.crossfadeMs ?? 0,
     layout: r.layout ?? x.layout,
-    svg: r.svg ? { ...r.svg } : x.svg
+    svg: r.svg ? { ...r.svg } : x.svg,
+    mute: !!step('mute'),
+    volumeDb: step('volume')?.db ?? 0,
+    track: track
+      ? {
+          assetId: track.assetId,
+          startMs: track.startMs,
+          fadeInMs: track.fadeInMs,
+          fadeOutMs: track.fadeOutMs,
+          db: track.db
+        }
+      : null
   }
   return { opts: o, x: next }
 }

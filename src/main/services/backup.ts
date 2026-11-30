@@ -943,6 +943,11 @@ export async function applyPendingImport(
       libraryRestored++
     }
   }
+  // Uploads (images and audio files you added) point at the data folder they
+  // were backed up from: at this one now (another Windows profile, say). Only
+  // upload records (by their type), only the app's own uploads\<id>.<ext>
+  // names, and a path already here is left; library images never change here.
+  await remapUploads(dataDir)
   // 4. The restored records point at the restored images (and the current
   //    library folder stays the one in Settings).
   if (note.manifest.libraryRoot) {
@@ -1028,6 +1033,56 @@ async function keepRows(current: string, restored: string, jobs: boolean): Promi
   }
   await mkdir(dirname(restored), { recursive: true })
   await writeWhole(restored, out.join('\n') + '\n')
+}
+
+/**
+ * Upload records (`source: 'upload'`) in the restored records and the Trash
+ * pointed at this data folder's uploads (a trashed one's file too).
+ */
+async function remapUploads(dataDir: string): Promise<void> {
+  const here = (p: unknown): string | null => {
+    if (typeof p !== 'string') return null
+    const m = /[\\/]uploads[\\/]([0-9a-f-]{36}\.[a-z0-9]{2,5})$/i.exec(p)
+    return m && !isInside(p, dataDir) ? join(dataDir, 'uploads', m[1]) : null
+  }
+  type Rec = { source?: unknown; path?: unknown }
+  const upload = (r: unknown): r is Rec =>
+    !!r && typeof r === 'object' && (r as Rec).source === 'upload'
+  const edit = async (file: string, fix: (j: { items?: unknown[] }) => void): Promise<void> => {
+    const raw = await readFile(file, 'utf8').catch(() => null)
+    if (raw === null) return
+    const j = JSON.parse(raw) as { items?: unknown[] }
+    fix(j)
+    await writeWhole(file, JSON.stringify(j, null, 2))
+  }
+  await edit(join(dataDir, 'db', 'assets.json'), (j) => {
+    for (const a of j.items ?? []) {
+      if (!upload(a)) continue
+      const p = here(a.path)
+      if (p) a.path = p
+    }
+  })
+  await edit(join(dataDir, 'trash.json'), (j) => {
+    for (const raw of j.items ?? []) {
+      const it = raw as {
+        entries?: { kind?: string; record?: unknown }[]
+        files?: { from?: string }[]
+      }
+      const moved = new Map<string, string>()
+      for (const e of it.entries ?? []) {
+        const r = e.record
+        const p = e.kind === 'image' && upload(r) ? here(r.path) : null
+        if (p && upload(r)) {
+          moved.set(r.path as string, p)
+          r.path = p
+        }
+      }
+      for (const f of it.files ?? []) {
+        const p = f.from ? moved.get(f.from) : undefined
+        if (p) f.from = p
+      }
+    }
+  })
 }
 
 /** Every string value in a JSON file that is a path, passed through `remap`. */

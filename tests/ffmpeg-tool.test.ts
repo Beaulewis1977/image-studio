@@ -119,6 +119,8 @@ describe('the ffmpeg download', () => {
       png: true,
       jpeg: true,
       webpStill: true,
+      aac: true,
+      opus: true,
       av1Encoder: 'libsvtav1'
     })
     // The network was open only while it ran, and never carried a key.
@@ -279,7 +281,7 @@ describe('running ffmpeg', () => {
   it('reads the build’s facts', () => {
     const f = parseFacts(
       'ffmpeg version n9.0.2 Copyright\nconfiguration: --enable-version3 --enable-libwebp\n',
-      ' V....D gif   GIF\n V....D libwebp_anim  x\n V....D h264_mf  x\n'
+      ' V....D gif   GIF\n V....D libwebp_anim  x\n V....D h264_mf  x\n A....D aac  AAC\n'
     )
     expect(f).toEqual({
       version: 'n9.0.2',
@@ -293,7 +295,10 @@ describe('running ffmpeg', () => {
         apng: false,
         png: false,
         jpeg: false,
-        webpStill: false
+        webpStill: false,
+        // Sound (Phase 9b): audio encoders' lines start with A.
+        aac: true,
+        opus: false
       }
     })
     expect(parseFacts('not ffmpeg', '')).toBeNull()

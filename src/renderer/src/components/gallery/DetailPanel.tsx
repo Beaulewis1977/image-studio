@@ -139,26 +139,48 @@ export function DetailPanel({
         className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-[12.5px]"
         data-nav-scroll="detail"
       >
-        <button
-          type="button"
-          className="checkerboard relative mb-3 flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg border border-border"
-          onClick={() => d.file === 'ok' && onOpenViewer(a.id)}
-          aria-label="Open full size"
-          disabled={d.file !== 'ok'}
-        >
-          {d.file === 'ok' ? (
-            <img
-              src={a.format === 'svg' ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')}
-              alt=""
-              className="size-full object-contain"
-            />
-          ) : (
-            <span className="flex flex-col items-center gap-1 text-muted-foreground">
-              <ImageOff className="size-6" />
-              {d.file === 'offline' ? 'Drive not connected' : 'File missing'}
-            </span>
-          )}
-        </button>
+        {a.media === 'audio' ? (
+          // An audio file you added (Phase 9b): played here, nothing to open full size.
+          <div className="mb-3 rounded-lg border border-border p-3" data-detail-audio>
+            {d.file === 'ok' ? (
+              <audio
+                src={imageUrl(a.id)}
+                controls
+                preload="metadata"
+                className="w-full"
+                aria-label={a.name}
+              />
+            ) : (
+              <span className="text-muted-foreground">
+                {d.file === 'offline' ? 'Drive not connected' : 'File missing'}
+              </span>
+            )}
+            <p className="mt-2 text-[11.5px] text-muted-foreground">
+              An audio file for a video’s sound: pick it in Convert → Sound.
+            </p>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="checkerboard relative mb-3 flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg border border-border"
+            onClick={() => d.file === 'ok' && onOpenViewer(a.id)}
+            aria-label="Open full size"
+            disabled={d.file !== 'ok'}
+          >
+            {d.file === 'ok' ? (
+              <img
+                src={a.format === 'svg' ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')}
+                alt=""
+                className="size-full object-contain"
+              />
+            ) : (
+              <span className="flex flex-col items-center gap-1 text-muted-foreground">
+                <ImageOff className="size-6" />
+                {d.file === 'offline' ? 'Drive not connected' : 'File missing'}
+              </span>
+            )}
+          </button>
+        )}
 
         {d.file !== 'ok' && (
           <div
@@ -196,15 +218,17 @@ export function DetailPanel({
             <Star className={cn(a.favorite && 'fill-amber-400 text-amber-500')} />
             {a.favorite ? 'Favorite' : 'Add to favorites'}
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={d.file !== 'ok'}
-            onClick={() => onOpenViewer(a.id)}
-          >
-            <Maximize2 /> Full size
-          </Button>
-          {!onPhone() && (
+          {a.media !== 'audio' && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={d.file !== 'ok'}
+              onClick={() => onOpenViewer(a.id)}
+            >
+              <Maximize2 /> Full size
+            </Button>
+          )}
+          {!onPhone() && a.media !== 'audio' && (
             <Button
               size="sm"
               variant="outline"
@@ -226,9 +250,11 @@ export function DetailPanel({
               <Sparkles /> Animate…
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={() => void startChatWith(a.id)}>
-            <MessageSquarePlus /> Use in a new chat
-          </Button>
+          {a.media !== 'audio' && (
+            <Button size="sm" variant="outline" onClick={() => void startChatWith(a.id)}>
+              <MessageSquarePlus /> Use in a new chat
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"

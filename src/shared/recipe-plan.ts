@@ -6,11 +6,14 @@
 // over ten minutes). Pure: no files, no ffmpeg.
 
 import {
+  audioNeedOf,
+  AUDIO_OPS,
   kindOf,
   LIMITS,
   OUTPUTS,
   RecipeError,
   setFps,
+  SOUND_DROP_OPS,
   TIMING_OPS,
   type Aspect,
   type OutputFormat,
@@ -24,13 +27,14 @@ import type { Asset } from './entities'
 /** An asset as the plan sees it (its record). */
 export function planInputOf(
   a: Pick<Asset, 'width' | 'height' | 'media' | 'animated' | 'durationMs' | 'frames'> &
-    Partial<Pick<Asset, 'fps'>>
+    Partial<Pick<Asset, 'fps' | 'audio'>>
 ): PlanInput {
   const moving = a.media === 'video' || !!a.animated
   return {
     width: a.width ?? 1024,
     height: a.height ?? 1024,
     moving,
+    ...(a.media === 'video' && a.audio ? { audio: true } : {}),
     ...(moving && a.durationMs ? { durationMs: a.durationMs } : {}),
     // A video's own rate (read with ffmpeg); an animation's from its frames.
     ...(moving && a.fps
@@ -51,7 +55,15 @@ export interface PlanInput {
   durationMs?: number
   /** Its frame rate, when known. */
   fps?: number
+  /** A video with a sound track (Phase 9b). */
+  audio?: boolean
 }
+
+/**
+ * The result's sound (Phase 9b): none, the clip's own (kept through trim and
+ * fade), or an audio track you added.
+ */
+export type Sound = 'none' | 'clip' | 'track'
 
 export interface Plan {
   width: number
@@ -66,6 +78,40 @@ export interface Plan {
   files: number
   /** Before the output's picks and repeats: the picture each step sees last (for overlays). */
   frame: { width: number; height: number; durationMs: number }
+  sound: Sound
+  /** Why a clip's own sound isn't in the result (shown in the panel and the chat's card). */
+  soundNote?: string
+}
+
+const DROP_WORDS: Partial<Record<RecipeStep['op'], string>> = {
+  speed: 'a speed change',
+  reverse: 'reverse',
+  boomerang: 'boomerang',
+  interpolate: 'smoothing'
+}
+
+/**
+ * The result's sound, and why a clip's own sound is dropped (null: nothing to
+ * say). A clip keeps its sound only through trim and fade, in MP4 and WebM;
+ * speed, reverse, boomerang, smoothing, repeats, join and side by side drop it.
+ */
+export function soundOf(r: Recipe, ins: PlanInput[]): { sound: Sound; note?: string } {
+  if (!audioNeedOf(r.output.format)) return { sound: 'none' }
+  if (r.steps.some((s) => s.op === 'audio')) return { sound: 'track' }
+  const kind = kindOf(r)
+  const any = ins.some((i) => i.audio)
+  const muted = r.steps.some((s) => s.op === 'mute')
+  const drop = (why: string): { sound: Sound; note?: string } => ({
+    sound: 'none',
+    ...(any && !muted ? { note: `The clip’s sound is dropped: ${why} doesn’t keep it.` } : {})
+  })
+  if (kind === 'join') return drop('joining clips')
+  if (kind === 'stack') return drop(r.layout === 'grid' ? 'a grid' : 'side by side')
+  if (kind !== 'convert' || !ins[0]?.audio || muted) return { sound: 'none' }
+  const step = r.steps.find((s) => SOUND_DROP_OPS.includes(s.op))
+  if (step) return drop(DROP_WORDS[step.op] ?? step.op)
+  if (r.output.plays > 1) return drop('repeating it')
+  return { sound: 'clip' }
 }
 
 /** The step order the argument builder uses (and so the plan). */
@@ -245,6 +291,14 @@ export function planOf(r: Recipe, ins: PlanInput[]): Plan {
   const outDur = spec.still ? 0 : dur * (video ? r.output.plays : 1)
   if (outDur > LIMITS.durationMs)
     throw new RecipeError(`The result would be over ${LIMITS.durationMs / 60_000} minutes long.`)
+  const { sound, note } = soundOf(r, ins)
+  // A volume change needs the clip's own sound in the result.
+  if (sound !== 'clip' && r.steps.some((s) => s.op === 'volume'))
+    throw new RecipeError(
+      note
+        ? `${note} Leave out the volume change.`
+        : 'There’s no sound to change the volume of: that clip has none.'
+    )
   return {
     width: w,
     height: h,
@@ -253,7 +307,9 @@ export function planOf(r: Recipe, ins: PlanInput[]): Plan {
     frames: spec.still ? 1 : Math.max(1, Math.round((dur * fps) / 1000)),
     moving: !spec.still,
     files,
-    frame
+    frame,
+    sound,
+    ...(note ? { soundNote: note } : {})
   }
 }
 
@@ -423,6 +479,18 @@ function stepWords(s: RecipeStep): string | null {
       return `caption “${s.text.length > 30 ? `${s.text.slice(0, 29)}…` : s.text}”`
     case 'watermark':
       return `watermark (${s.position.replace('-', ' ')})`
+    case 'mute':
+      return 'no sound'
+    case 'volume':
+      return `volume ${s.db > 0 ? '+' : ''}${s.db} dB`
+    case 'audio': {
+      const p = ['sound from an audio file']
+      if (s.startMs) p.push(`from ${secs(s.startMs)}`)
+      if (s.db) p.push(`${s.db > 0 ? '+' : ''}${s.db} dB`)
+      if (s.fadeInMs) p.push(`fade in ${secs(s.fadeInMs)}`)
+      if (s.fadeOutMs) p.push(`fade out ${secs(s.fadeOutMs)}`)
+      return p.join(', ')
+    }
     case 'fade':
       return (
         [s.inMs ? `fade in ${s.inMs} ms` : '', s.outMs ? `fade out ${s.outMs} ms` : '']
@@ -463,6 +531,11 @@ export function describeRecipe(r: Recipe): string {
   for (const op of STEP_ORDER) {
     const s = r.steps.find((x) => x.op === op)
     const w = s ? stepWords(s) : null
+    if (w) parts.push(w)
+  }
+  // Sound last (it isn't a picture step).
+  for (const s of r.steps) {
+    const w = AUDIO_OPS.includes(s.op) ? stepWords(s) : null
     if (w) parts.push(w)
   }
   if (o.pick?.mode === 'at') parts.push(`the frame at ${secs(o.pick.atMs)}`)
@@ -521,11 +594,14 @@ export function previewRecipe(r: Recipe, plan: Plan): { recipe: Recipe; limitMs:
       ? { format: 'webp', plays: 0, quality: 70, lossless: false }
       : { ...o, ...(o.pick?.mode === 'frames' ? { pick: sheetOf(o.pick.count) } : {}) }
   delete output.maxMb
-  const steps: RecipeStep[] = r.steps.map((s) => {
-    if (s.op === 'fps') return { ...s, fps: Math.min(s.fps, PREVIEW.fps) }
-    if (s.op === 'interpolate') return { ...s, fps: Math.min(s.fps, PREVIEW.fps) }
-    return s
-  })
+  // A preview has no sound (a video's is an animated WebP).
+  const steps: RecipeStep[] = r.steps
+    .filter((s) => !AUDIO_OPS.includes(s.op))
+    .map((s) => {
+      if (s.op === 'fps') return { ...s, fps: Math.min(s.fps, PREVIEW.fps) }
+      if (s.op === 'interpolate') return { ...s, fps: Math.min(s.fps, PREVIEW.fps) }
+      return s
+    })
   const scale = steps.findIndex((s) => s.op === 'scale')
   const width = Math.min(
     scale >= 0 ? (steps[scale] as { width: number }).width : plan.frame.width,

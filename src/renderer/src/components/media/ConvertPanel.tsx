@@ -16,13 +16,15 @@ import {
   Eye,
   Film,
   Loader2,
+  Music,
   Trash2,
   X
 } from 'lucide-react'
 import type { Asset, RecipePreset } from '@shared/entities'
-import { hasFilter } from '@shared/ffmpeg'
+import { audioProblem, hasFilter } from '@shared/ffmpeg'
 import {
   ASPECTS,
+  audioNeedOf,
   checkRecipe,
   DEFAULT_ANIMATION,
   DITHERS,
@@ -355,6 +357,10 @@ function PanelBody({
         ? 'Set up ffmpeg first: Settings → Video & animation → ffmpeg.'
         : (formatProblem(opts.format, ffmpeg.encoders) ??
           checked.problem ??
+          audioProblem(
+            ffmpeg.encoders,
+            plan && plan.sound !== 'none' ? audioNeedOf(opts.format) : null
+          ) ??
           (missingFilter
             ? `This ffmpeg has no “${missingFilter}” filter, so that can’t be used.`
             : null))
@@ -460,6 +466,36 @@ function PanelBody({
     }
   }, [])
 
+  // ─── Sound (Phase 9b): audio files you added (Uploads), newest first ───
+  const [audioFiles, setAudioFiles] = useState<{ id: string; name: string }[]>([])
+  useEffect(() => {
+    let live = true
+    void api.queryGallery({ filters: { origins: ['upload'], media: ['audio'] } }).then(
+      (r) => live && setAudioFiles(r.cards.map((c) => ({ id: c.id, name: c.name }))),
+      () => undefined
+    )
+    return () => {
+      live = false
+    }
+  }, [])
+  const pickTrack = (assetId: string): void =>
+    patch({
+      mute: false,
+      volumeDb: 0,
+      track: { startMs: 0, fadeInMs: 0, fadeOutMs: 0, db: 0, ...x.track, assetId }
+    })
+  const addAudio = async (): Promise<void> => {
+    try {
+      const a = await api.convertAddAudio()
+      if (!a) return
+      setAudioFiles((l) => [{ id: a.id, name: a.name }, ...l.filter((f) => f.id !== a.id)])
+      pickTrack(a.id)
+      toast.success('Audio file added', { description: `${a.name}, kept under Uploads.` })
+    } catch (e) {
+      toast.error('Couldn’t add the audio file', { description: errorMessage(e) })
+    }
+  }
+
   const start = async (): Promise<void> => {
     try {
       setJob(await api.convertStart(recipe))
@@ -482,6 +518,10 @@ function PanelBody({
   const fmt = OUTPUTS[opts.format]
   // A caption is a picture the app draws, laid over the frames by ffmpeg.
   const captionOk = hasFilter(ffmpeg?.filters, 'overlay')
+  // Sound: MP4 and WebM only; a clip's own when it has one (convert).
+  const soundOk = !!audioNeedOf(opts.format)
+  const clipSound = mode === 'convert' && one.media === 'video' && !!one.audio
+  const soundMode = x.track ? 'track' : x.mute ? 'mute' : 'keep'
   const description =
     mode === 'frames'
       ? `${assets.length} images become the frames, in this order.`
@@ -1000,6 +1040,128 @@ function PanelBody({
                     />
                   </div>
                 </Row>
+              </Group>
+            )}
+
+            {soundOk && (
+              <Group title="Sound" name="sound" changed={!!(x.mute || x.volumeDb || x.track)}>
+                {plan?.soundNote && (
+                  <p className="text-[11.5px] text-amber-600 dark:text-amber-400" data-sound-note>
+                    {plan.soundNote}
+                  </p>
+                )}
+                <Row
+                  label="Sound"
+                  hint={
+                    clipSound
+                      ? 'Kept through trim and fade.'
+                      : 'This has no sound of its own: add an audio file.'
+                  }
+                >
+                  <Segmented
+                    ariaLabel="Sound"
+                    value={soundMode}
+                    onChange={(v) => {
+                      if (v === 'track') {
+                        if (audioFiles[0]) pickTrack(x.track?.assetId ?? audioFiles[0].id)
+                        else void addAudio()
+                      } else patch({ track: null, mute: v === 'mute', volumeDb: 0 })
+                    }}
+                    options={[
+                      { value: 'keep', label: clipSound ? 'Its own' : 'None' },
+                      ...(clipSound ? [{ value: 'mute' as const, label: 'Mute' }] : []),
+                      { value: 'track', label: 'Audio file' }
+                    ]}
+                  />
+                </Row>
+                {soundMode === 'keep' && clipSound && (
+                  <Row label="Volume">
+                    <Range
+                      label="Volume"
+                      value={x.volumeDb}
+                      min={LIMITS.volumeDb.min}
+                      max={LIMITS.volumeDb.max}
+                      step={1}
+                      onChange={(volumeDb) => patch({ volumeDb })}
+                      format={(n) => `${n > 0 ? '+' : ''}${n} dB`}
+                    />
+                  </Row>
+                )}
+                {x.track && (
+                  <>
+                    <Row
+                      label="Audio file"
+                      hint="It replaces the clip’s sound, cut or padded to the video’s length."
+                    >
+                      <div className="flex items-center gap-2">
+                        <Choice
+                          label="Audio file"
+                          value={x.track.assetId}
+                          options={audioFiles.map((f) => ({
+                            value: f.id,
+                            label: f.name.slice(0, 40)
+                          }))}
+                          onChange={pickTrack}
+                          width="w-[180px]"
+                        />
+                        <Button size="sm" variant="outline" onClick={() => void addAudio()}>
+                          <Music /> Add audio file…
+                        </Button>
+                      </div>
+                    </Row>
+                    <Row label="Start at" hint="Where in the audio file it starts (seconds).">
+                      <NumberBox
+                        label="Start at (s)"
+                        value={x.track.startMs / 1000}
+                        min={0}
+                        max={LIMITS.audioStartMs.max / 1000}
+                        step={0.5}
+                        onChange={(n) =>
+                          x.track &&
+                          patch({ track: { ...x.track, startMs: Math.round((n ?? 0) * 1000) } })
+                        }
+                        suffix="s"
+                      />
+                    </Row>
+                    <Row label="Fade" hint="0–5 s each.">
+                      <div className="flex items-center gap-2">
+                        <NumberBox
+                          label="Sound fade in (ms)"
+                          value={x.track.fadeInMs}
+                          min={0}
+                          max={LIMITS.audioFadeMs.max}
+                          step={100}
+                          onChange={(n) =>
+                            x.track && patch({ track: { ...x.track, fadeInMs: n ?? 0 } })
+                          }
+                          suffix="in"
+                        />
+                        <NumberBox
+                          label="Sound fade out (ms)"
+                          value={x.track.fadeOutMs}
+                          min={0}
+                          max={LIMITS.audioFadeMs.max}
+                          step={100}
+                          onChange={(n) =>
+                            x.track && patch({ track: { ...x.track, fadeOutMs: n ?? 0 } })
+                          }
+                          suffix="out"
+                        />
+                      </div>
+                    </Row>
+                    <Row label="Volume">
+                      <Range
+                        label="Audio file volume"
+                        value={x.track.db}
+                        min={LIMITS.volumeDb.min}
+                        max={LIMITS.volumeDb.max}
+                        step={1}
+                        onChange={(db) => x.track && patch({ track: { ...x.track, db } })}
+                        format={(n) => `${n > 0 ? '+' : ''}${n} dB`}
+                      />
+                    </Row>
+                  </>
+                )}
               </Group>
             )}
 

@@ -16,6 +16,9 @@ export interface FfmpegEncoders {
   jpeg?: boolean
   /** Still WebP (libwebp). */
   webpStill?: boolean
+  /** Sound (Phase 9b): ffmpeg's own AAC (MP4) and libopus (WebM). Left out in older facts: not known. */
+  aac?: boolean
+  opus?: boolean
 }
 
 /** Can this build make it? (A 7b encoder not in older saved facts: tried.) */
@@ -25,6 +28,17 @@ export function canEncode(
 ): boolean {
   if (!enc) return true
   return enc[need] ?? true
+}
+
+/** Why a video with sound can't be made with this build, or null when it can. */
+export function audioProblem(
+  enc: FfmpegEncoders | undefined,
+  need: 'aac' | 'opus' | null
+): string | null {
+  if (!need || canEncode(enc, need)) return null
+  return need === 'aac'
+    ? 'Sound in an MP4 needs ffmpeg’s AAC encoder (aac), which this ffmpeg doesn’t have: mute the sound, or pick WebM.'
+    : 'Sound in a WebM needs the Opus encoder (libopus), which this ffmpeg doesn’t have: mute the sound, or pick MP4.'
 }
 
 export interface FfmpegStatus {

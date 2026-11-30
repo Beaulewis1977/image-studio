@@ -58,7 +58,7 @@ export function handleAssetProtocol(
     try {
       // Videos: one byte range when asked (the player seeks with them), only
       // that span read from the file, as it's sent.
-      if (f.mime.startsWith('video/')) {
+      if (/^(video|audio)\//.test(f.mime)) {
         const size = (await stat(f.path)).size
         const span = videoSpan(req.headers.get('range') ?? '', size)
         if (span === 'bad')

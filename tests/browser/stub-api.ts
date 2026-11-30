@@ -1513,6 +1513,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return { bytes: ONE_PX_PNG, mime: 'image/png' }
     },
     convertCancelPreview: async (id) => log('convertCancelPreview', id),
+    convertAddAudio: async () => {
+      log('convertAddAudio')
+      return null
+    },
     convertPresets: async () => [...state.convertPresets],
     saveConvertPreset: async (p) => {
       log('saveConvertPreset', p)

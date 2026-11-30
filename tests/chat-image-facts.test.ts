@@ -89,7 +89,9 @@ describe('convert_media shows every step it will do', () => {
       encoders: { gif: true, webp: true, h264: true, vp9: true, av1: true }
     })
   } as unknown as FfmpegTool
-  const tool = mediaTools({ convert: () => undefined as never, ffmpeg: () => READY }).find(
+  // A clip with no sound to drop (the service's sound check, Phase 9b).
+  const convert = { soundNote: async () => null, findAudio: () => undefined }
+  const tool = mediaTools({ convert: () => convert as never, ffmpeg: () => READY }).find(
     (t) => t.name === CONVERT_MEDIA
   )!
   const user: Message = {

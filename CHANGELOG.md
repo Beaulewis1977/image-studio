@@ -3,12 +3,74 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
-## Unreleased (1.2.0, Phase 9b)
+## 1.2.0: Google video and sound (Phase 9b)
+
+Video with Google's Gemini Omni 1.2 Flash, through your Gemini API key, and
+sound in conversions. Checked against Google's docs on 2026-11-28.
+
+### Added
+
+- **Google video with Gemini Omni 1.2 Flash** (`gemini-omni-1.2-flash`):
+  text-to-video, or image-to-video from up to 6 images (a start image or
+  references). 3–15 s, **360p or 720p**, 16:9 or 9:16, always with sound
+  Google makes; defaults 5 s, 720p, 16:9. Every clip carries Google's
+  invisible SynthID watermark.
+- **From any chat and Direct mode:** the chat model's `create_video` tool
+  uses your length, resolution and aspect ratio (it can't change them);
+  Direct mode has an Image / Video switch. A clip is made in the background,
+  in its own card, while the chat goes on.
+- **Every clip asks first**, on the PC ("about $X, at most $Y"), even under
+  your budget. The phone can start a clip and see its price; the OK is given
+  on the PC.
+- **A video budget:** its own monthly budget, on by default at $5 with a
+  hard stop, on top of the Google and overall budgets. Video isn't counted
+  or stopped by the daily cap; Billing shows "Video today" as its own line.
+- **Saved clips** go to the library and the gallery with their prompt, model,
+  options, length and cost, and play with controls (starting muted). With
+  ffmpeg they get a poster frame and their facts (sound included). A saved
+  clip is checked to be a whole MP4 first.
+- **Nothing is kept at Google** for a clip (`store: false`, as for chat and
+  images); Google's abuse-monitoring logs are still kept (55 days on the paid
+  tier), as for any request.
+- **Settings → Video & animation → Google video:** model, length,
+  resolution, aspect ratio, the price, and what Google keeps.
+- **Sound in conversions** (MP4 and WebM), in Convert / Edit → **Sound** and
+  in the chat's `convert_media` tool:
+  - **mute**, or the clip's sound **louder or quieter** (−30 to +20 dB);
+  - **an audio track** from a file you add, in place of the clip's sound:
+    where in the file it starts, fade in and out (0–5 s each) and its volume,
+    cut or padded with silence to the video's length;
+  - a clip **keeps its own sound through trim and fade**; speed, reverse,
+    boomerang, smoothing, repeats, join, side by side and grids drop it,
+    and the panel and the chat's card say so;
+  - MP4 sound is AAC (ffmpeg's own encoder), WebM sound is Opus (libopus).
+    The app checks your ffmpeg has both and says why when one is missing;
+    Settings → Video & animation shows which it found.
+- **"Add audio file…"**: MP3, WAV, M4A / AAC, Ogg / Opus or FLAC, up to
+  100 MB and 10 minutes. It's checked by its bytes and read with ffmpeg,
+  then copied into the app's uploads (your file is only read). Audio files
+  are under the gallery's **Uploaded** filter (never in All), play in the
+  details panel, and go to the Trash like any upload.
 
 ### Known limits
 
+- One video clip at a time (in every chat).
 - A video still being made when the app closes is lost and may be charged;
   the app asks before quitting.
+- Omni only: no Veo is left in the Gemini API (Google shut every Veo model
+  down by October 22, 2026).
+- 360p and 720p only (1080p and 4K need Google's Files API).
+- Google can't cancel a clip: Stop ends it in the app, and it may still be
+  charged.
+- Sound can't be added to GIF, animated WebP, APNG or stills, and a preview
+  has no sound.
+
+### Behind the scenes
+
+- No new network host: clips come back inline from the same
+  `https://generativelanguage.googleapis.com/v1beta`.
+- Conversions read only the app's own files, an audio track too: each input
+  with its demuxer forced from its bytes and `-protocol_whitelist file,pipe`.
 
 ## 1.1.0: Google Gemini, chat and images (Phase 9a)
 
@@ -59,6 +121,7 @@ Google's docs on 2026-11-24.
 ### Known limits
 
 - No Google video yet (Veo, Gemini Omni): that's 1.2.
+- Gemini image models make one image per send (variations too).
 - A Gemini reply cut off when the app closes can't be picked up later
   (nothing is kept at Google): it shows Retry, and what it may have cost
   stays counted.

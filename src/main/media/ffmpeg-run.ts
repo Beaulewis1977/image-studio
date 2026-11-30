@@ -162,6 +162,9 @@ export function parseFacts(version: string, encoders: string): FfmpegFacts | nul
         : 'LGPL-2.1'
   const has = (name: string): boolean =>
     new RegExp(`^\\s*V[\\w.]{5}\\s+${name}\\s`, 'm').test(encoders)
+  // Sound encoders (Phase 9b): their lines start with A.
+  const hasAudio = (name: string): boolean =>
+    new RegExp(`^\\s*A[\\w.]{5}\\s+${name}\\s`, 'm').test(encoders)
   return {
     version: v[1],
     license,
@@ -175,6 +178,8 @@ export function parseFacts(version: string, encoders: string): FfmpegFacts | nul
       png: has('png'),
       jpeg: has('mjpeg'),
       webpStill: has('libwebp'),
+      aac: hasAudio('aac'),
+      opus: hasAudio('libopus'),
       ...(has('libsvtav1')
         ? { av1Encoder: 'libsvtav1' as const }
         : has('libaom-av1')

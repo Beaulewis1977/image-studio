@@ -125,7 +125,9 @@ export class UploadStore {
     const had = this.d.db.assets
       .list()
       .find((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom)
-    if (had) {
+    // The copy the app has, when its file is there (otherwise a new upload:
+    // nothing is ever written over a file).
+    if (had && (await stat(had.path).catch(() => null))?.isFile()) {
       // Its record gets today's findings (location found by a newer check, say).
       if (JSON.stringify(had.facts) !== JSON.stringify(facts)) {
         const fresh = { ...had, facts }

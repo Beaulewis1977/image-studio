@@ -70,6 +70,8 @@ export interface TurnInfo {
   gifTool?: boolean
   /** A message sent as "Animate SVG" (animate_svg is offered). */
   animate?: boolean
+  /** Sent from the phone (convert_media isn't offered: the phone can't convert). */
+  phone?: boolean
 }
 
 /** One call, as a plug-in sees it. */

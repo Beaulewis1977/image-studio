@@ -782,7 +782,14 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
   policy = withPush(policy ?? { bases: [apiBase, geminiBase], grants })
-  registerMediaIpc({ ffmpeg, convert, trash, window: () => mainWindow, fixtures: FIXTURES })
+  registerMediaIpc({
+    ffmpeg,
+    convert,
+    trash,
+    window: () => mainWindow,
+    fixtures: FIXTURES,
+    dataDir
+  })
   registerBackupIpc({
     dataDir,
     libraryDir,

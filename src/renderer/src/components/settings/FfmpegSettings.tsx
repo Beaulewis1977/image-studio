@@ -29,6 +29,11 @@ function canMake(s: FfmpegStatus): string {
   return list.join(', ')
 }
 
+/** An audio encoder as found (left out of older saved facts: not checked yet). */
+function audioLine(has: boolean | undefined, name: string): string {
+  return has === undefined ? `${name}: not checked yet` : has ? `${name} ✓` : `no ${name}`
+}
+
 export function FfmpegRow() {
   const [s, setS] = useFfmpeg()
   const [asking, setAsking] = useState(false)
@@ -75,6 +80,13 @@ export function FfmpegRow() {
               MP4 needs Windows’ H.264 encoder (Media Foundation), which this PC doesn’t have. On
               Windows “N” editions, install Microsoft’s Media Feature Pack. GIF, WebP and WebM still
               work.
+            </p>
+          )}
+          {s.state === 'ready' && s.encoders && (
+            // Sound in conversions (Phase 9b): MP4 with ffmpeg's own AAC, WebM with Opus.
+            <p className="text-2xs text-muted-foreground" data-ffmpeg-audio>
+              Sound: {audioLine(s.encoders.aac, 'AAC (aac) for MP4')} ·{' '}
+              {audioLine(s.encoders.opus, 'Opus (libopus) for WebM')}
             </p>
           )}
           {s.state === 'ready' && s.source === 'own' && s.license?.startsWith('GPL') && (
