@@ -518,9 +518,10 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
             {m.send && (
               <span>
                 {m.send.mode === 'direct'
-                  ? 'Direct · '
-                  : `${modelLabel(catalog, m.send.chatModel)} · `}
-                {modelLabel(catalog, m.send.imageModel)}
+                  ? `Direct · ${modelLabel(catalog, m.send.imageModel)}`
+                  : m.send.mode === 'general'
+                    ? `General · ${modelLabel(catalog, m.send.chatModel)}`
+                    : `${modelLabel(catalog, m.send.chatModel)} · ${modelLabel(catalog, m.send.imageModel)}`}
               </span>
             )}
             {m.text && (

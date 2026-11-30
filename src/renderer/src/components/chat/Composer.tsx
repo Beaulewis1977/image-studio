@@ -439,6 +439,7 @@ export function Composer({
   }
 
   const direct = opts.mode === 'direct'
+  const general = opts.mode === 'general'
   const confirm = estimate?.confirm
   // A problem nothing can fix at Send (too many images, a model that can't
   // take them): Send waits until you change the model or remove images.
@@ -696,7 +697,9 @@ export function Composer({
             ? 'Your exact prompt goes to the image model…'
             : busy
               ? 'Keep typing: it’s sent when the reply finishes…'
-              : 'Describe an image, or ask for a change…'
+              : general
+                ? 'Ask anything…'
+                : 'Describe an image, or ask for a change…'
         }
         aria-label="Message"
         className="block max-h-[40vh] min-h-[72px] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] outline-none placeholder:text-subtle-foreground"
@@ -736,7 +739,16 @@ export function Composer({
               label: 'Chat',
               title: 'The chat model talks with you and makes images'
             },
-            { value: 'direct', label: 'Direct', title: 'Your exact prompt goes to the image model' }
+            {
+              value: 'direct',
+              label: 'Direct',
+              title: 'Your exact prompt goes to the image model'
+            },
+            {
+              value: 'general',
+              label: 'General',
+              title: 'A text chat with the chat model: no images or videos are made'
+            }
           ]}
         />
         {direct && videoInfo?.video && (
@@ -798,114 +810,121 @@ export function Composer({
             trigger={undefined}
           />
         )}
-        <ModelPicker
-          kinds={['image', 'video']}
-          ariaLabel="Create model"
-          value={{ image: opts.imageModel, video: opts.videoModel }}
-          onPick={pick}
-          className="h-7 max-w-[240px] border-transparent bg-secondary text-[12.5px] shadow-none"
-        />
-        <Popover>
-          <Tooltip content="Options">
-            <PopoverTrigger asChild>
-              <Button size="icon-sm" variant="ghost" aria-label="Options">
-                <SlidersHorizontal />
-              </Button>
-            </PopoverTrigger>
-          </Tooltip>
-          <PopoverContent className="w-[420px]" align="start" data-options-popover>
-            <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-              {imageLabel}
-            </div>
-            <OptionRow label="Size">
-              <SizeControl
-                key={opts.imageModel.model}
-                value={opts.image.size}
-                caps={imageCaps}
-                label={imageLabel}
-                width={220}
-                onChange={(size) => change({ image: { ...opts.image, size } })}
-              />
-            </OptionRow>
-            {imageCaps.qualities.length > 0 && (
-              <OptionRow label="Quality">
-                <QualityControl
-                  value={opts.image.quality}
-                  caps={imageCaps}
-                  label={imageLabel}
-                  onChange={(quality) => change({ image: { ...opts.image, quality } })}
-                />
-              </OptionRow>
-            )}
-            <OptionRow label="Images">
-              <CountControl
-                value={opts.image.count}
-                max={
-                  imageCaps.singleImageFormats?.includes(opts.image.format) ? 1 : imageCaps.maxCount
-                }
-                onChange={(count) => change({ image: { ...opts.image, count } })}
-              />
-            </OptionRow>
-            {imageCaps.formats.length > 1 && (
-              <OptionRow label="Format">
-                <FormatControl
-                  value={opts.image.format}
-                  caps={imageCaps}
-                  label={imageLabel}
-                  onChange={(format) => change({ image: { ...opts.image, format } })}
-                />
-              </OptionRow>
-            )}
-            {imageCaps.backgrounds.length > 1 && (
-              <OptionRow label="Background">
-                <BackgroundControl
-                  value={opts.image.background}
-                  format={opts.image.format}
-                  caps={imageCaps}
-                  label={imageLabel}
-                  onChange={(background) => change({ image: { ...opts.image, background } })}
-                />
-              </OptionRow>
-            )}
-            {imageCaps.maxPartialImages > 0 && (
-              <OptionRow label="Previews">
-                <PartialsControl
-                  value={opts.stream ? opts.image.partialImages : 0}
-                  caps={imageCaps}
-                  format={opts.image.format}
-                  onChange={(n) =>
-                    change({ stream: n > 0, image: { ...opts.image, partialImages: n } })
-                  }
-                />
-              </OptionRow>
-            )}
-            <ExtrasControls
-              values={opts.image}
-              caps={imageCaps}
-              onChange={(id, v) =>
-                change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
-              }
-              row={(spec, control) => (
-                <OptionRow key={spec.id} label={spec.label}>
-                  {control}
-                </OptionRow>
-              )}
+        {/* General mode (Phase 11) makes nothing: no Create model, no image options. */}
+        {!general && (
+          <>
+            <ModelPicker
+              kinds={['image', 'video']}
+              ariaLabel="Create model"
+              value={{ image: opts.imageModel, video: opts.videoModel }}
+              onPick={pick}
+              className="h-7 max-w-[240px] border-transparent bg-secondary text-[12.5px] shadow-none"
             />
-            <GifNote values={opts.image} caps={imageCaps} />
-            {videoInfo?.video && (
-              <div className="mt-3 border-t pt-2" data-video-popover>
+            <Popover>
+              <Tooltip content="Options">
+                <PopoverTrigger asChild>
+                  <Button size="icon-sm" variant="ghost" aria-label="Options">
+                    <SlidersHorizontal />
+                  </Button>
+                </PopoverTrigger>
+              </Tooltip>
+              <PopoverContent className="w-[420px]" align="start" data-options-popover>
                 <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-                  Video
+                  {imageLabel}
                 </div>
-                <VideoOptionsFields
-                  value={opts.video}
-                  model={videoInfo}
-                  onChange={(video) => change({ video })}
+                <OptionRow label="Size">
+                  <SizeControl
+                    key={opts.imageModel.model}
+                    value={opts.image.size}
+                    caps={imageCaps}
+                    label={imageLabel}
+                    width={220}
+                    onChange={(size) => change({ image: { ...opts.image, size } })}
+                  />
+                </OptionRow>
+                {imageCaps.qualities.length > 0 && (
+                  <OptionRow label="Quality">
+                    <QualityControl
+                      value={opts.image.quality}
+                      caps={imageCaps}
+                      label={imageLabel}
+                      onChange={(quality) => change({ image: { ...opts.image, quality } })}
+                    />
+                  </OptionRow>
+                )}
+                <OptionRow label="Images">
+                  <CountControl
+                    value={opts.image.count}
+                    max={
+                      imageCaps.singleImageFormats?.includes(opts.image.format)
+                        ? 1
+                        : imageCaps.maxCount
+                    }
+                    onChange={(count) => change({ image: { ...opts.image, count } })}
+                  />
+                </OptionRow>
+                {imageCaps.formats.length > 1 && (
+                  <OptionRow label="Format">
+                    <FormatControl
+                      value={opts.image.format}
+                      caps={imageCaps}
+                      label={imageLabel}
+                      onChange={(format) => change({ image: { ...opts.image, format } })}
+                    />
+                  </OptionRow>
+                )}
+                {imageCaps.backgrounds.length > 1 && (
+                  <OptionRow label="Background">
+                    <BackgroundControl
+                      value={opts.image.background}
+                      format={opts.image.format}
+                      caps={imageCaps}
+                      label={imageLabel}
+                      onChange={(background) => change({ image: { ...opts.image, background } })}
+                    />
+                  </OptionRow>
+                )}
+                {imageCaps.maxPartialImages > 0 && (
+                  <OptionRow label="Previews">
+                    <PartialsControl
+                      value={opts.stream ? opts.image.partialImages : 0}
+                      caps={imageCaps}
+                      format={opts.image.format}
+                      onChange={(n) =>
+                        change({ stream: n > 0, image: { ...opts.image, partialImages: n } })
+                      }
+                    />
+                  </OptionRow>
+                )}
+                <ExtrasControls
+                  values={opts.image}
+                  caps={imageCaps}
+                  onChange={(id, v) =>
+                    change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
+                  }
+                  row={(spec, control) => (
+                    <OptionRow key={spec.id} label={spec.label}>
+                      {control}
+                    </OptionRow>
+                  )}
                 />
-              </div>
-            )}
-          </PopoverContent>
-        </Popover>
+                <GifNote values={opts.image} caps={imageCaps} />
+                {videoInfo?.video && (
+                  <div className="mt-3 border-t pt-2" data-video-popover>
+                    <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
+                      Video
+                    </div>
+                    <VideoOptionsFields
+                      value={opts.video}
+                      model={videoInfo}
+                      onChange={(video) => change({ video })}
+                    />
+                  </div>
+                )}
+              </PopoverContent>
+            </Popover>
+          </>
+        )}
         <div className="ml-auto flex items-center gap-2">
           <span
             className={cn(

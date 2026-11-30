@@ -37,7 +37,7 @@ export const generationSchema = z.object({
   count: z.number().int().min(1).max(10),
   format: word,
   background: word,
-  mode: z.enum(['chat', 'direct']),
+  mode: z.enum(['chat', 'direct', 'general']),
   stream: z.boolean(),
   partialImages: z.number().int().min(0).max(3),
   extras,

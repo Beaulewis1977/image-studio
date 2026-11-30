@@ -165,7 +165,8 @@ function Defaults({ project }: { project: Project }) {
           onChange={(mode) => put({ ...d, mode })}
           options={[
             { value: 'chat', label: 'Chat' },
-            { value: 'direct', label: 'Direct' }
+            { value: 'direct', label: 'Direct' },
+            { value: 'general', label: 'General' }
           ]}
         />
       </DefaultRow>

@@ -656,11 +656,13 @@ export function SettingsView() {
             <SettingsSub id="generation-mode">
               <SettingItem id="generation.mode">
                 <Row
-                  label="Mode"
+                  label="Mode for new chats"
                   hint={
                     gen.mode === 'chat'
                       ? 'The chat model improves your prompt and keeps the conversation’s context, so follow-ups edit the right image.'
-                      : 'Your exact prompt goes to the image model, with no rewriting.'
+                      : gen.mode === 'general'
+                        ? 'A text chat with the chat model: no images or videos are made unless you switch modes.'
+                        : 'Your exact prompt goes to the image model, with no rewriting.'
                   }
                 >
                   <Segmented
@@ -669,7 +671,8 @@ export function SettingsView() {
                     onChange={(mode) => updateGen({ mode })}
                     options={[
                       { value: 'chat', label: 'Chat' },
-                      { value: 'direct', label: 'Direct' }
+                      { value: 'direct', label: 'Direct' },
+                      { value: 'general', label: 'General' }
                     ]}
                   />
                 </Row>

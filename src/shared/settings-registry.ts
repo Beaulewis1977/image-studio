@@ -371,10 +371,10 @@ export const SETTINGS: SettingDef[] = [
     id: 'generation.mode',
     section: 'generation',
     sub: 'generation-mode',
-    label: 'Mode',
+    label: 'Mode for new chats',
     description:
-      'Chat: the chat model improves your prompt and keeps the conversation’s context. Direct: your exact prompt goes to the image model.',
-    keywords: ['chat mode', 'direct mode', 'rewrite', 'prompt'],
+      'Chat: the chat model improves your prompt and keeps the conversation’s context. Direct: your exact prompt goes to the image model. General: a text chat that makes no images or videos.',
+    keywords: ['chat mode', 'direct mode', 'general mode', 'text chat', 'rewrite', 'prompt'],
     keys: ['generation.mode']
   },
   {

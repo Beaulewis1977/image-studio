@@ -15,8 +15,12 @@ import { DEFAULT_PHONE, type PhoneSettings } from './phone'
 
 export type ThemePref = 'light' | 'dark' | 'system'
 
-/** How a message is sent: through a chat model with the image tool, or straight to the Images API. */
-export type GenerationMode = 'chat' | 'direct'
+/**
+ * How a message is sent: through a chat model with the image tool (chat),
+ * straight to the Images API (direct), or a text chat with no tools at all
+ * (general, Phase 11).
+ */
+export type GenerationMode = 'chat' | 'direct' | 'general'
 
 /** Common option values (each model's capability map says which it takes). */
 export type ImageQuality = 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'

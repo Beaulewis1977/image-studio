@@ -103,13 +103,17 @@ export class ToolRegistry {
   /**
    * The tools this turn offers: the app's image tools when images are made
    * with them (not with the provider's built-in tool), and every other tool
-   * when the chat model can call tools at all.
+   * when the chat model can call tools at all. General mode (Phase 11)
+   * offers only tools marked for it (none yet).
    */
   offered(turn: TurnInfo): AnyTool[] {
+    const general = turn.send.mode === 'general'
     return this.all().filter((t) =>
-      t.imageTool && !t.videoTool
-        ? turn.imagePath === 'tools' && t.offered(turn)
-        : !!turn.chatInfo?.chat?.functionTools && t.offered(turn)
+      general
+        ? !!t.general && !!turn.chatInfo?.chat?.functionTools && t.offered(turn)
+        : t.imageTool && !t.videoTool
+          ? turn.imagePath === 'tools' && t.offered(turn)
+          : !!turn.chatInfo?.chat?.functionTools && t.offered(turn)
     )
   }
 

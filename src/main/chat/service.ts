@@ -859,7 +859,8 @@ export class ChatService {
     const directVideo = send.mode === 'direct' && !!send.directVideo && !!send.videoModel
     const toImages =
       (send.mode === 'direct' && !directVideo) ||
-      (!!imageInfo?.image &&
+      (send.mode === 'chat' &&
+        !!imageInfo?.image &&
         attachments.some((a) => a.maskId || a.markupId) &&
         (!!chatInfo?.chat?.functionTools || this.nativeTool(send, chatInfo)))
     const opts = toImages && imageInfo ? this.imageOptions(send, imageInfo, true) : undefined
@@ -932,15 +933,18 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
+    // General mode (Phase 11): a text chat, no image path and no tools.
     const mode =
       resumeMode ??
-      (forced
-        ? 'tools'
-        : this.native(send, chatInfo)
-          ? 'native'
-          : chatInfo?.chat?.functionTools && imageInfo?.image
-            ? 'tools'
-            : 'none')
+      (send.mode === 'general'
+        ? 'none'
+        : forced
+          ? 'tools'
+          : this.native(send, chatInfo)
+            ? 'native'
+            : chatInfo?.chat?.functionTools && imageInfo?.image
+              ? 'tools'
+              : 'none')
     return {
       send,
       chatInfo,
@@ -1051,6 +1055,7 @@ export class ChatService {
       // No image when the format picked is refused for now (e.g. GIF): the
       // app's tool won't make one, so it isn't counted against the cap either.
       if (
+        send.mode === 'chat' &&
         imageInfo?.image &&
         !refusedFormat(send.image, imageInfo.image, imageInfo.label) &&
         (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
@@ -1093,7 +1098,9 @@ export class ChatService {
         ? `Direct: ${video.label}`
         : send.mode === 'direct'
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
-          : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
+          : send.mode === 'general'
+            ? `General: ${chatInfo?.label ?? send.chatModel.model}`
+            : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
       ...(includesImage ? { includesImage: true } : {}),
       ...(draft.animate && send.mode === 'chat'
         ? {
@@ -1331,14 +1338,17 @@ export class ChatService {
     const direct = directVideo
       ? this.d.registry.get(draft.videoModel!.provider)
       : this.d.registry.get(draft.imageModel.provider)
-    if (draft.mode === 'chat' && !chat?.chat) throw new Error('Pick a chat model.')
+    const chatMode = draft.mode !== 'direct'
+    if (chatMode && !chat?.chat) throw new Error('Pick a chat model.')
     if (directVideo && !direct?.video) throw new Error('Pick a video model.')
     if (draft.mode === 'direct' && !directVideo && !direct?.image)
       throw new Error('Pick an image model.')
-    if (draft.mode === 'chat' && !chat?.hasKey())
+    if (chatMode && !chat?.hasKey())
       throw new Error(`Add a ${chat?.info.label ?? ''} key in Settings first.`)
     if (draft.mode === 'direct' && !direct?.hasKey())
       throw new Error(`Add a ${direct?.info.label ?? ''} key in Settings first.`)
+    if (draft.mode === 'general' && draft.attachments?.some((a) => a.maskId || a.markupId))
+      throw new Error('A painted mask or markup needs Chat or Direct mode.')
     // Attached images go only as they'll really be sent: nothing is converted
     // or made smaller here (the window makes those copies, with your OK).
     if (draft.attachments?.length) {
@@ -2369,7 +2379,7 @@ export class ChatService {
     // mask goes with the image it was painted on, first, exactly as the docs
     // say (the built-in tool applies a mask to "the first image", which in a
     // chat isn't reliably the one you painted on).
-    const forced = layered(user)
+    const forced = send.mode === 'general' ? undefined : layered(user)
     if (forced && !resume && !(chatInfo?.chat?.functionTools && imageInfo?.image?.edit))
       throw new ProviderError(
         appError(
@@ -2429,7 +2439,7 @@ export class ChatService {
     const instructions = [
       settings.chat.systemInstructions.trim(),
       this.projectInstructions(sid),
-      toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit),
+      toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit, send.mode === 'general'),
       forced
         ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
         : '',
@@ -2448,7 +2458,7 @@ export class ChatService {
       ...(rt.log.chatState && !unchained ? { state: rt.log.chatState } : {}),
       resumable: settings.advanced.resumableChats
     }
-    if (mode === 'none' && imageInfo?.image)
+    if (mode === 'none' && imageInfo?.image && send.mode !== 'general')
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
         notices: [

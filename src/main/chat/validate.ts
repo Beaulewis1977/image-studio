@@ -22,7 +22,7 @@ const imageOptions = z.object({
 })
 
 const sendOptions = z.object({
-  mode: z.enum(['chat', 'direct']),
+  mode: z.enum(['chat', 'direct', 'general']),
   chatModel: modelRef,
   imageModel: modelRef,
   videoModel: modelRef.nullable(),
