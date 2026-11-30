@@ -381,6 +381,12 @@ export class ToolRunner {
           ? {
               beforeSend: () => {
                 h.spend.release(reserveKey)
+                // Stopped while it was written down: nothing is held or sent (not charged).
+                if (live.abort.signal.aborted)
+                  throw new ProviderError(
+                    appError('cancelled', 'Stopped', 'The video was stopped. Nothing was sent.'),
+                    'no'
+                  )
                 const again = gateNow()
                 if (again && (again.blocked || uncovered(again, approved).length))
                   throw new ProviderError(
@@ -392,8 +398,11 @@ export class ToolRunner {
             }
           : {}),
         onJob: async (handle: JobHandle) => {
-          await h.jobs.attach(job.id, handle)
-          gotHandle()
+          try {
+            await h.jobs.attach(job.id, handle)
+          } finally {
+            gotHandle()
+          }
         },
         onProgress: (f) =>
           h.patchItem(

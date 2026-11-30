@@ -117,14 +117,16 @@ export function isMp4(b: Uint8Array): boolean {
   while (at < b.byteLength) {
     if (at + 8 > b.byteLength || !/^[a-z0-9 ]{4}$/i.test(type(at))) return false
     let size = u32(at)
+    let head = 8
     // 1: a 64-bit size follows; 0: the box runs to the end of the file.
     if (size === 1) {
+      head = 16
       if (at + 16 > b.byteLength) return false
       size = u32(at + 8) * 2 ** 32 + u32(at + 12)
       if (size < 16) return false
     } else if (size === 0) size = b.byteLength - at
     else if (size < 8) return false
-    if (type(at) === 'mdat' && size > 8) media = true
+    if (type(at) === 'mdat' && size > head) media = true
     at += size
   }
   return at === b.byteLength && media

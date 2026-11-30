@@ -293,7 +293,13 @@ export class JobJournal {
       updatedAt: t
     }
     this.jobs.set(rec.id, rec)
-    await this.write(rec, true)
+    try {
+      await this.write(rec, true)
+    } catch (err) {
+      // Not written: nothing is sent, and it isn't left "submitting" in memory.
+      this.jobs.delete(rec.id)
+      throw err
+    }
     return rec
   }
 

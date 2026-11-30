@@ -3327,6 +3327,14 @@ export class ChatService {
           // didn't give isn't held or sent.
           beforeSend: () => {
             this.d.spend.release(asstId)
+            // Stopped while it was written down: nothing is held or sent (not charged).
+            if (live.abort.signal.aborted) {
+              own.abort()
+              throw new ProviderError(
+                appError('cancelled', 'Stopped', 'The video was stopped. Nothing was sent.'),
+                'no'
+              )
+            }
             if (this.limitsChanged(est, bound, user.origin, live.okd))
               throw new ProviderError(
                 appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
@@ -3336,8 +3344,11 @@ export class ChatService {
           },
           onJob: async (h) => {
             live.handle = h
-            await this.d.jobs.attach(job.id, h)
-            gotHandle()
+            try {
+              await this.d.jobs.attach(job.id, h)
+            } finally {
+              gotHandle()
+            }
           }
         }
       )

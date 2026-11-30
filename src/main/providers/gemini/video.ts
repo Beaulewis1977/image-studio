@@ -18,6 +18,7 @@
 
 import type { UsageLine } from '@shared/providers/types'
 import { usage } from '@shared/pricing'
+import { log } from '../../core/logger'
 import { parseSse, StreamTooLargeError } from '../../net/sse'
 import {
   ProviderError,
@@ -286,7 +287,12 @@ export async function runVideo(
           if (typeof id === 'string' && id && !handle) {
             // Google has it: journaled (synced), and from here it may be charged.
             handle = { provider: GEMINI_ID, op: 'video', id }
-            await ctx.onJob(handle)
+            // A journal write that fails doesn't end the clip: it's read and saved as usual.
+            try {
+              await ctx.onJob(handle)
+            } catch (err) {
+              log.warn(`Clip journal: Google's id couldn't be written (${(err as Error).message})`)
+            }
             ctx.onProgress?.(null)
           }
         } else if (type === 'step.start' && index >= 0 && d.step && typeof d.step === 'object') {
