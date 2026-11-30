@@ -149,6 +149,7 @@ export function SettingsView() {
   const set = useApp((s) => s.set)
   const sidebarOpen = useApp((s) => s.sidebarOpen)
   const catalog = useApp((s) => s.models.catalog)
+  const keys = useApp((s) => s.keys)
   const trashCount = useApp((s) => s.trashCount)
   const query = useSettingsUi((s) => s.query)
   const [showTop, setShowTop] = useState(false)
@@ -338,8 +339,14 @@ export function SettingsView() {
         <div ref={pageRef} className="mx-auto max-w-[780px] px-10 pt-8 pb-[40vh]">
           <h1 className="text-[20px] font-semibold tracking-[-0.015em]">Settings</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            Everything stays on this PC. The app only talks to the providers you add (now:
-            api.openai.com), each with its own key.
+            Everything stays on this PC. The app only talks to the providers you add (now:{' '}
+            {[
+              'api.openai.com',
+              ...(keys?.providers.google?.active
+                ? ['generativelanguage.googleapis.com/v1beta']
+                : [])
+            ].join(', ')}
+            ), each with its own key.
           </p>
           {!sidebarOpen && (
             <div className="mt-4 max-w-sm">
@@ -1008,6 +1015,7 @@ export function SettingsView() {
                   <VideoOptionsFields
                     value={gen.video}
                     model={videoInfo?.video ? videoInfo : undefined}
+                    offer={catalog?.models.find((m) => m.video && m.priceHint)}
                     onChange={(video) => updateGen({ video })}
                   />
                   <GoogleVideoNotes />

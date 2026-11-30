@@ -172,6 +172,33 @@ describe('create_video from a chat', () => {
     expect(tools).toContain('create_video')
   })
 
+  it('a declined create_video isn’t offered again in that reply: the model is told, and a call to it gets no new card', async () => {
+    h = await chatHarness('clip-declined')
+    // A fake model that asks for the video again after every answer.
+    h.geminiKey.value = h.geminiKey.value.replace('-ok-', '-again-')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, geminiDraft('make a video of the sea'))
+    const ms = await until(s.id, (m) => tool(replies(m).at(-1))?.status === 'waiting')
+    const a = replies(ms).at(-1)!
+    await h.chat.confirm(s.id, a.id, tool(a)!.key, false)
+    await h.idle(s.id)
+    const done = replies(await h.messages(s.id)).at(-1)!
+    const cards = (done.items ?? []).filter((i) => i.type === 'tool' && i.name === 'create_video')
+    expect(cards).toHaveLength(1)
+    expect((cards[0] as ReplyTool).status).toBe('refused')
+    expect(done.status).toBe('done')
+    expect(videoPosts()).toHaveLength(0)
+    // The first request offered it; every later one in the reply doesn't, and says why.
+    const chats = h.gemini.bodies.filter((b) => b.model === GEMINI_CHAT.model)
+    const toolNames = (b: Record<string, unknown>) =>
+      ((b.tools as { name?: string }[] | undefined) ?? []).map((t) => t.name)
+    expect(chats.length).toBeGreaterThanOrEqual(3)
+    expect(toolNames(chats[0])).toContain('create_video')
+    for (const b of chats.slice(1)) expect(toolNames(b)).not.toContain('create_video')
+    expect(JSON.stringify(chats[1].input)).toMatch(/declined create_video/)
+    expect(JSON.stringify(chats.at(-1)!.input)).toMatch(/already declined create_video/)
+  })
+
   it('two images over 10 s are refused before anything is sent (nothing charged)', async () => {
     h = await chatHarness('clip-two', {})
     const s = h.chat.createSession()

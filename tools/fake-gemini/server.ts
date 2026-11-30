@@ -287,8 +287,14 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       })
       send({ event_type: 'step.stop', index })
       index++
-      const wantsTool = !afterTool && (IMAGE_WORDS.test(prompt) || !!forced?.length)
-      const reply = afterTool ? 'All done. ' : wantsTool ? 'On it. ' : `Gemini heard: ${prompt}`
+      // "again": a model that asks for the video again after each answer
+      // (even when create_video is no longer offered), at most 3 times.
+      const again =
+        scenario === 'again' &&
+        VIDEO_WORDS.test(prompt) &&
+        input.filter((s) => s.type === 'function_result').length < 3
+      const wantsTool = (!afterTool || again) && (IMAGE_WORDS.test(prompt) || !!forced?.length)
+      const reply = wantsTool ? 'On it. ' : afterTool ? 'All done. ' : `Gemini heard: ${prompt}`
       send({ event_type: 'step.start', index, step: { type: 'model_output' } })
       for (const w of reply.match(/\S+\s*/g) ?? [])
         send({ event_type: 'step.delta', index, delta: { type: 'text', text: w } })
@@ -307,7 +313,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         const edit =
           (forced?.includes('edit_image') || /\b(edit|change|darker)\b/i.test(prompt)) &&
           tools.includes('edit_image')
-        const video = VIDEO_WORDS.test(prompt) && tools.includes('create_video')
+        const video = again || (VIDEO_WORDS.test(prompt) && tools.includes('create_video'))
         const tool =
           forced?.[0] ??
           (video

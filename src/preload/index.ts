@@ -149,6 +149,7 @@ const api: StudioApi = {
 
   openExternal: (url) => invoke('shell:openExternal', url),
   copyText: (text) => invoke('clipboard:write', text),
+  closeWindow: () => invoke('window:close'),
 
   phoneStatus: () => invoke('phone:status'),
   phoneUpdate: (patch) => invoke('phone:update', patch),

@@ -103,6 +103,9 @@ export interface ToolRunnerHost {
 
 const DECLINED_COST = 'Not done: the user declined because of the cost. Nothing was made.'
 const DECLINED_OK = 'Not done: the user didn’t allow this call. Nothing was run.'
+/** Said with a decline: the tool is gone for the rest of the reply. */
+const notAgain = (name: string): string =>
+  ` The user declined ${name}: it isn’t offered again in this reply, so don’t call it again; answer without it.`
 const CAPPED =
   'Not done: the user’s daily spending cap stops this. Nothing was made. Tell the user.'
 
@@ -142,6 +145,14 @@ export class ToolRunner {
     if (h.jobs.forMessage(asstId).some((j) => j.key === call.id))
       return {
         item: answer('Already done earlier in this reply (not run again).'),
+        cost: ZERO_COST
+      }
+    // A tool you declined earlier in this reply: no new card, no new ask.
+    if (live.declined?.has(call.name))
+      return {
+        item: answer(
+          `Not done: the user already declined ${call.name} in this reply.${notAgain(call.name)}`
+        ),
         cost: ZERO_COST
       }
     // Only a tool this request offered: one that exists but wasn't offered
@@ -260,7 +271,11 @@ export class ToolRunner {
               appError('cancelled', 'Stopped', 'The reply was stopped.'),
               'no'
             )
-          return { item: answer(ask ? DECLINED_OK : DECLINED_COST), cost: ZERO_COST }
+          ;(live.declined ??= new Set()).add(call.name)
+          return {
+            item: answer(`${ask ? DECLINED_OK : DECLINED_COST}${notAgain(call.name)}`),
+            cost: ZERO_COST
+          }
         }
         // Allow (an add-on's approval) never covers a budget's hard stop or a
         // card charge: those ask again with their own card (Send anyway).

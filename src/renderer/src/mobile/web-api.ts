@@ -616,6 +616,8 @@ export const phoneApi: StudioApi = {
     if (/^https:\/\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer')
   },
   copyText: (text) => navigator.clipboard.writeText(text),
+  // The phone's page is a browser tab: nothing of the PC's to close.
+  closeWindow: async () => undefined,
 
   phoneStatus: onPc('Phone & remote'),
   phoneUpdate: onPc('Phone & remote'),

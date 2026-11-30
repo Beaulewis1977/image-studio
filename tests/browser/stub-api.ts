@@ -1448,6 +1448,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }),
     openExternal: async (url) => log('openExternal', url),
     copyText: async () => undefined,
+    closeWindow: async () => undefined,
     ffmpegStatus: async () => ffmpeg.status,
     ffmpegCheck: async () => ffmpeg.status,
     ffmpegInstall: async () => {

@@ -27,11 +27,14 @@ const RATIO_LABEL: Record<string, string> = { '16:9': 'Landscape 16:9', '9:16': 
 export function VideoOptionsFields({
   value,
   model,
+  offer,
   onChange
 }: {
   value: VideoOptionValues | undefined
   /** The chosen video model (absent: none chosen). */
   model: ModelInfo | undefined
+  /** With none chosen: the video model that's offered, for its price. */
+  offer?: ModelInfo
   onChange: (v: VideoOptionValues) => void
 }) {
   const caps = model?.video
@@ -51,6 +54,12 @@ export function VideoOptionsFields({
           <span className="text-muted-foreground">
             No video model is chosen: pick one under Generation defaults → Image and video model, or
             in the composer’s Create picker (Video tab).
+            {offer?.priceHint && (
+              <span data-video-price>
+                {' '}
+                {offer.label}: {offer.priceHint}.
+              </span>
+            )}
           </span>
         )}
       </div>

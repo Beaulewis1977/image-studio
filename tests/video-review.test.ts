@@ -95,6 +95,8 @@ describe('one clip at a time (P1 #2)', () => {
     await sendDirect(b.id, 'a red kite')
     const mb = await until(b.id, (m) => replies(m)[0]?.status === 'failed')
     expect(replies(mb)[0].error?.title).toBe('A video is already being made')
+    // Only that, and that nothing was sent (nothing is checked again later).
+    expect(replies(mb)[0].error?.message).toBe('Nothing was sent.')
     expect(replies(mb)[0].charged).toBe('no')
     // A chat's create_video: refused before it asks.
     const c = h.chat.createSession()

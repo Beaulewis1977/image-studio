@@ -213,8 +213,7 @@ const LIMITS_CHANGED_MORE =
 
 /** One clip at a time, in every chat (Phase 9b). */
 export const VIDEO_BUSY = 'A video is already being made'
-const VIDEO_BUSY_MORE =
-  'One clip is made at a time. Send this again once the clip under way is done (one still waiting for Google is checked again when the app starts). Nothing was sent.'
+const VIDEO_BUSY_MORE = 'Nothing was sent.'
 
 export class ChatService {
   private readonly rts = new Map<string, Runtime>()
@@ -2730,6 +2729,10 @@ export class ChatService {
       }
       req = {
         ...req,
+        // A tool you declined (Skip) isn't offered again in this reply.
+        tools: live.declined?.size
+          ? req.tools.filter((t) => !live.declined!.has(t.name))
+          : req.tools,
         // Made to call the edit tool once (the masked edit); free after that.
         toolChoice: undefined,
         context: [

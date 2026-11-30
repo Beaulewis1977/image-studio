@@ -336,7 +336,8 @@ describe('PR #28 review (Codex, 9658d90): money and the only copy', () => {
     await sendDirect(s.id, 'a paper boat')
     const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
     expect(h!.db.assets.get(clipOf(replies(ms)[0])!.assetId!)?.media).toBe('video')
-    expect(h!.chat.videoBusy()).toBe(false)
+    // The lock is let go just after the clip is saved.
+    await vi.waitFor(() => expect(h!.chat.videoBusy()).toBe(false))
   })
 
   it('a chat put in the Trash while its clip is saved: the clip goes to the library alone (finding 5)', async () => {

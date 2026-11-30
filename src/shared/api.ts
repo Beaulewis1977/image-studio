@@ -499,6 +499,11 @@ export interface StudioApi {
 
   openExternal(url: string): Promise<void>
   copyText(text: string): Promise<void>
+  /**
+   * Close the window the way its title-bar X does (Phase 9b): the page's own
+   * window.close() comes here, so a clip being made still asks first.
+   */
+  closeWindow(): Promise<void>
 
   // ─── Phone & remote (Phase 6): the PC's window only, never on the phone's allow-list ───
   phoneStatus(): Promise<PhoneStatus>

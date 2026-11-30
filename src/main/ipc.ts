@@ -595,4 +595,10 @@ export function registerIpc(d: IpcDeps): void {
   handle('clipboard:write', async (_e, text: unknown) => {
     await clipboard.writeText(str(text, 'text', 100_000))
   })
+  // The page's window.close(): closed like the X, so the window's close
+  // event (the video quit question) runs first.
+  handle('window:close', () => {
+    const w = d.window()
+    if (w && !w.isDestroyed()) w.close()
+  })
 }

@@ -95,6 +95,18 @@ function Action({
   )
 }
 
+/**
+ * A video's size in its card (at most 520 × 420, never wider than the chat):
+ * set from its own width and height, so the card is exactly as wide as the
+ * clip. A max-width in % alone left the card at the clip's full width with a
+ * transparent strip beside it (real-data check of PR #28).
+ */
+function videoBox(w: number | undefined, h: number | undefined): React.CSSProperties | undefined {
+  if (!w || !h) return undefined
+  const s = Math.min(1, 520 / w, 420 / h)
+  return { width: Math.round(w * s), maxWidth: '100%', height: 'auto', aspectRatio: `${w} / ${h}` }
+}
+
 const run = (p: Promise<unknown>, ok?: string): void => {
   p.then(
     () => ok && toast.success(ok),
@@ -285,6 +297,7 @@ function ImageCardInner({
               alt={prompt || 'Generated image'}
               loading="lazy"
               className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
+              style={asset?.media === 'video' ? videoBox(asset.width, asset.height) : undefined}
             />
           ) : (
             <img
