@@ -15,8 +15,6 @@ export interface DocFacts {
   kind: DocKind
   mime: string
   bytes: number
-  /** PDFs: pages, when they can be counted without decompressing anything. */
-  pages?: number
   /** Text: characters, as read. */
   chars?: number
 }
@@ -27,32 +25,26 @@ export interface MessageFile {
   name: string
   kind: DocKind
   bytes: number
-  pages?: number
   /** Text: characters. */
   chars?: number
 }
 
-/** What a chat's files add to a request (Phase 11): text characters and PDF pages. */
+/**
+ * What a chat's files add to a request (Phase 11): text characters, and how
+ * many PDFs (a request with one is estimated and bounded at its bound).
+ */
 export interface FileSize {
   chars: number
-  /** PDF pages that could be counted. */
-  pages: number
   pdfs: number
-  /** Some PDF's pages couldn't be counted (the estimate is then the bound). */
-  unknownPages: boolean
 }
 
 export function fileSize(
-  files: readonly Pick<MessageFile, 'kind' | 'bytes' | 'pages' | 'chars'>[]
+  files: readonly Pick<MessageFile, 'kind' | 'bytes' | 'chars'>[]
 ): FileSize {
-  const out: FileSize = { chars: 0, pages: 0, pdfs: 0, unknownPages: false }
+  const out: FileSize = { chars: 0, pdfs: 0 }
   for (const f of files)
     if (f.kind === 'text') out.chars += f.chars ?? f.bytes
-    else {
-      out.pdfs++
-      if (f.pages) out.pages += f.pages
-      else out.unknownPages = true
-    }
+    else out.pdfs++
   return out
 }
 
@@ -120,6 +112,17 @@ export function uploadLimit(name: string): number {
   return MAX_UPLOAD_BYTES
 }
 
+/**
+ * Why a selection of files to discuss is refused before any is read: more
+ * than the message has room for (`left` of its 10). Null: it fits.
+ */
+export function tooManyFiles(picked: number, left: number): string | null {
+  if (picked <= left) return null
+  return left > 0
+    ? `This message has room for ${left} more file${left === 1 ? '' : 's'} (at most ${MAX_FILES_PER_MESSAGE}).`
+    : `This message already has ${MAX_FILES_PER_MESSAGE} files (the most).`
+}
+
 /** "The file is too large (12 MB; at most 10 MB)." */
 export function tooLargeText(size: number, max: number): string {
   return `The file is too large (${Math.max(1, Math.round(size / 1e6))} MB; at most ${max / 1024 / 1024} MB).`
@@ -128,12 +131,12 @@ export function tooLargeText(size: number, max: number): string {
 /** Extensions for the file dialog (and the phone's picker). */
 export const DOC_EXTENSIONS = ['pdf', ...Object.keys(TEXT_TYPES)]
 
-/** "PDF, 12 pages, 340 KB" / "Text, 4 KB" */
-export function describeFile(f: { kind: DocKind; bytes: number; pages?: number }): string {
+/** "PDF, 340 KB" / "Text, 4 KB" */
+export function describeFile(f: { kind: DocKind; bytes: number }): string {
   const size =
     f.bytes >= 1024 * 1024
       ? `${(f.bytes / 1024 / 1024).toFixed(1)} MB`
       : `${Math.max(1, Math.round(f.bytes / 1024))} KB`
   if (f.kind === 'text') return `Text, ${size}`
-  return f.pages ? `PDF, ${f.pages} page${f.pages === 1 ? '' : 's'}, ${size}` : `PDF, ${size}`
+  return `PDF, ${size}`
 }

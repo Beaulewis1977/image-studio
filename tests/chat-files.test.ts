@@ -1,6 +1,6 @@
 // Files in a chat (Phase 11): text goes as text, a PDF as each provider's
 // documented block (OpenAI input_file, Gemini document), with every later
-// message; estimates count pages, and a PDF's bound is the model's input
+// message; a request with a PDF is estimated and bounded at the model's input
 // limit. Against the fake servers only.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -52,9 +52,9 @@ describe('files in a chat', () => {
       s.id,
       h.draft('What is in these?', { mode: 'general', files: [txt, doc] })
     )
-    expect(m.files?.map((f) => [f.name, f.kind, f.pages])).toEqual([
-      ['data.csv', 'text', undefined],
-      ['Report.pdf', 'pdf', 2]
+    expect(m.files?.map((f) => [f.name, f.kind])).toEqual([
+      ['data.csv', 'text'],
+      ['Report.pdf', 'pdf']
     ])
     expect(reply(await h.idle(s.id)).status).toBe('done')
     const p = parts(posts(h)[0])
@@ -157,21 +157,19 @@ describe('files in a chat', () => {
     ).rejects.toThrow(/isn’t available/)
   })
 
-  it('estimates: Gemini counts 560 tokens a page; uncounted pages show the bound, "at most"', async () => {
+  it('a PDF’s estimate is always its bound, "at most" (no page count)', async () => {
     h = await chatHarness('files-estimate')
     const s = h.chat.createSession()
     const d = { mode: 'general' as const, chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE }
     const plain = await h.chat.estimate(s.id, h.draft('hi', d))
+    expect(plain.atMost).toBeUndefined()
     const two = await attach(h, pdf(2), 'two.pdf')
-    const counted = await h.chat.estimate(s.id, h.draft('hi', { ...d, files: [two] }))
-    const tokens = (e: typeof plain) =>
-      e.cost.lines.filter((l) => l.unit === 'input_token').reduce((n, l) => n + l.quantity, 0)
-    expect(tokens(counted) - tokens(plain)).toBe(2 * 560)
-    expect(counted.atMost).toBeUndefined()
-    const hidden = await attach(h, pdf(2, { objStm: true }), 'hidden.pdf')
-    const bound = await h.chat.estimate(s.id, h.draft('hi', { ...d, files: [hidden] }))
+    const bound = await h.chat.estimate(s.id, h.draft('hi', { ...d, files: [two] }))
+    const tokens = (e: typeof plain, unit: string) =>
+      e.cost.lines.filter((l) => l.unit === unit).reduce((n, l) => n + l.quantity, 0)
     expect(bound.atMost).toBe(true)
-    expect(tokens(bound)).toBe(1_048_576)
+    expect(tokens(bound, 'input_token')).toBe(1_048_576)
+    expect(tokens(bound, 'output_token')).toBe(65_536)
     expect(bound.cost.unknown).toBeFalsy()
   })
 

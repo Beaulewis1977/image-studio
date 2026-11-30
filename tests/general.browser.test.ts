@@ -45,8 +45,8 @@ describe('General mode', () => {
       await page.locator('[data-attach-file]').click()
       const chips = page.locator('[data-file-tray] [data-file-chip]')
       await expect.poll(() => chips.count()).toBe(2)
-      expect(await chips.nth(1).textContent()).toMatch(/Report\.pdf.*PDF, 3 pages/)
-      expect((await calls(page, 'attachFiles')).at(-1)?.args).toEqual(['files'])
+      expect(await chips.nth(1).textContent()).toMatch(/Report\.pdf.*PDF, 2 KB/)
+      expect((await calls(page, 'attachFiles')).at(-1)?.args).toEqual(['files', 10])
       // One removed before sending.
       await page.getByRole('button', { name: 'Remove notes.txt' }).click()
       await expect.poll(() => chips.count()).toBe(1)
@@ -65,17 +65,43 @@ describe('General mode', () => {
     }
   })
 
-  it('at most 10 files a message, from the picker too', async ({ skip }) => {
+  it('the picker is told how many files the message has room for (of its 10)', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
-      await nextAttach(
-        page,
-        Array.from({ length: 11 }, (_, i) => `f${i}.txt`)
-      )
+      await nextAttach(page, ['a.txt', 'b.txt'])
       await page.locator('[data-attach-file]').click()
-      await expect.poll(() => page.getByText('At most 10 files per message.').count()).toBe(1)
-      expect(await page.locator('[data-file-tray] [data-file-chip]').count()).toBe(10)
+      await expect.poll(() => page.locator('[data-file-tray] [data-file-chip]').count()).toBe(2)
+      await page.locator('[data-attach-file]').click()
+      await expect.poll(async () => (await calls(page, 'attachFiles')).length).toBe(2)
+      expect((await calls(page, 'attachFiles')).map((c) => c.args)).toEqual([
+        ['files', 10],
+        ['files', 8]
+      ])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a dropped document is refused: “Use Attach a file for documents.”', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-composer]').evaluate((el) => {
+        // The page's own DataTransfer and DragEvent (this file has no DOM types).
+        const w = globalThis as unknown as {
+          DataTransfer: new () => { items: { add(f: unknown): void } }
+          DragEvent: new (type: string, o: Record<string, unknown>) => Event
+        }
+        const dt = new w.DataTransfer()
+        dt.items.add(new File(['%PDF-1.7'], 'report.pdf', { type: 'application/pdf' }))
+        el.dispatchEvent(
+          new w.DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })
+        )
+      })
+      await expect.poll(() => page.getByText('Use Attach a file for documents.').count()).toBe(1)
+      expect(await calls(page, 'attachBytes')).toEqual([])
+      expect(await page.locator('[data-file-chip]').count()).toBe(0)
     } finally {
       await closePage(page)
     }

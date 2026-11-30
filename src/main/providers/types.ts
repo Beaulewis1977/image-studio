@@ -64,8 +64,6 @@ export interface ContextFile {
   bytes: number
   /** Text: characters. */
   chars?: number
-  /** PDFs: pages, when they could be counted. */
-  pages?: number
   load: () => Promise<Uint8Array>
 }
 
@@ -323,8 +321,7 @@ export interface RequestSize {
 }
 
 export interface Estimator {
-  /** `pdfPages`: PDF pages that go (Phase 11; each counted at the provider's per-page figure). */
-  chat?(model: string, inputChars: number, imageInputs: number, pdfPages?: number): UsageLine[]
+  chat?(model: string, inputChars: number, imageInputs: number): UsageLine[]
   /**
    * Upper bounds, for the daily cap's hard stop: never less than the request
    * can cost (output tokens: one, as the price per token; the app bounds how

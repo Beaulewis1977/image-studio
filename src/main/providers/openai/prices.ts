@@ -394,21 +394,8 @@ export function boundImage(
 }
 
 /** A chat turn (an estimate): its input, and a typical reply of ~800 output tokens. */
-/**
- * A PDF page's tokens (its text and its page image), for the estimate only.
- * OpenAI doesn't document it (file-inputs guide, 2026-11-30): an assumption,
- * measured in the Phase 11 real-data check.
- */
-export const PDF_PAGE_TOKENS = 1_500
-
-export function estimateChat(
-  model: string,
-  inputChars: number,
-  imageInputs: number,
-  pdfPages = 0
-): UsageLine[] {
-  const input =
-    roughTokens(inputChars) + imageInputs * ROUGH_IMAGE_INPUT_TOKENS + pdfPages * PDF_PAGE_TOKENS
+export function estimateChat(model: string, inputChars: number, imageInputs: number): UsageLine[] {
+  const input = roughTokens(inputChars) + imageInputs * ROUGH_IMAGE_INPUT_TOKENS
   return usage(
     'chat',
     { provider: OPENAI_ID, model },

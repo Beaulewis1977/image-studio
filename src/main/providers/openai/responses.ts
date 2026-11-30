@@ -220,6 +220,9 @@ export function chainValid(req: ChatRequest, now: number): boolean {
   if (s.data.stored !== true) return false
   if (s.data.instructions !== hash(req.instructions)) return false
   if (s.count < 1 || s.count > req.context.length) return false
+  // A chat with a file you attached (Phase 11) is always sent whole from the
+  // app's own copy, so each file is checked (size, SHA-256) before it goes.
+  if (req.context.some((i) => i.role === 'user' && i.files?.length)) return false
   return req.context[s.count - 1]?.key === s.lastKey
 }
 

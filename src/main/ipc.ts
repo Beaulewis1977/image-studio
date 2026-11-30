@@ -22,7 +22,7 @@ import { providerSpending } from '@shared/types'
 import type { ChatService } from './chat/service'
 import { lineageTree } from './edits/lineage'
 import { UploadError, type Attached, type AttachedDoc, type UploadStore } from './edits/uploads'
-import { DOC_EXTENSIONS, MAX_FILES_PER_MESSAGE } from '@shared/documents'
+import { DOC_EXTENSIONS, MAX_FILES_PER_MESSAGE, tooManyFiles } from '@shared/documents'
 import { isInside } from './core/safe-paths'
 import {
   checkDraft,
@@ -405,7 +405,7 @@ export function registerIpc(d: IpcDeps): void {
       })
     return attached(p, () => d.uploads.addFromPath(p))
   }
-  handle('attach:pick', async (_e, kind: unknown) => {
+  handle('attach:pick', async (_e, kind: unknown, left: unknown) => {
     const win = d.window()
     const files = kind === 'files'
     const opts = {
@@ -419,17 +419,23 @@ export function registerIpc(d: IpcDeps): void {
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     if (r.canceled) return []
+    // Files to discuss: a selection bigger than the message's room (of its
+    // 10, counting those already attached) is refused before any is read.
+    const room =
+      typeof left === 'number' && Number.isInteger(left)
+        ? Math.max(0, Math.min(left, MAX_FILES_PER_MESSAGE))
+        : MAX_FILES_PER_MESSAGE
+    const many = files ? tooManyFiles(r.filePaths.length, room) : null
+    if (many) return [{ ok: false, name: `${r.filePaths.length} files`, error: many }]
     const out: AttachResult[] = []
-    // Files to discuss: at most 10 a message, the rest never read.
-    const most = files ? MAX_FILES_PER_MESSAGE : 32
-    for (const p of r.filePaths.slice(0, most)) out.push(await fromPath(p))
-    for (const p of r.filePaths.slice(most))
-      out.push({ ok: false, name: basename(p), error: `At most ${most} files at a time.` })
+    for (const p of r.filePaths.slice(0, 32)) out.push(await fromPath(p))
     return out
   })
-  handle('attach:bytes', (_e, bytes: unknown, name: unknown) => {
+  // Pasted or dropped on the PC: images only (documents go through Attach a
+  // file, the picker's safe open). The phone's uploads come here too, files included.
+  handle('attach:bytes', (e, bytes: unknown, name: unknown) => {
     const n = typeof name === 'string' ? name.slice(0, 200) : 'Pasted image'
-    return attached(n, () => d.uploads.add(bytesArg(bytes), n))
+    return attached(n, () => d.uploads.add(bytesArg(bytes), n, originOf(e) === 'phone'))
   })
   handle('attach:noLocation', async (_e, id: unknown) => {
     const a = asset(id)

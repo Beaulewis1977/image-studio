@@ -194,24 +194,9 @@ function inputImageTokens(model: string, d: ImageDims, bound: boolean): number {
 /** Tokens each item adds (roles, step markers), for the bound. */
 const ITEM_TOKENS = 16
 
-/**
- * A PDF page on Gemini 3 and 4 at the default (medium) resolution: "about
- * 560 tokens"; the PDF's own text is free (document-processing.md, checked
- * 2026-11-30).
- */
-export const PDF_PAGE_TOKENS = 560
-
 /** A chat turn (an estimate): its input, and a typical reply of ~800 output tokens. */
-export function estimateChat(
-  model: string,
-  inputChars: number,
-  imageInputs: number,
-  pdfPages = 0
-): UsageLine[] {
-  const input =
-    roughTokens(inputChars) +
-    imageInputs * inputImageTokens(model, {}, false) +
-    pdfPages * PDF_PAGE_TOKENS
+export function estimateChat(model: string, inputChars: number, imageInputs: number): UsageLine[] {
+  const input = roughTokens(inputChars) + imageInputs * inputImageTokens(model, {}, false)
   return usage(
     'chat',
     { provider: GEMINI_ID, model },

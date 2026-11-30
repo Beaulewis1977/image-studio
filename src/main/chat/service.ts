@@ -13,7 +13,6 @@
 //   to the image model.
 // Only the common provider interface is used here: no provider's own types.
 
-import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type {
   ChatChange,
@@ -993,24 +992,6 @@ export class ChatService {
     return this.d.phonePolicy?.() ?? { confirmOnPc: this.d.settings().phone?.confirmOnPc !== false }
   }
 
-  /** An image or file you attached in this chat (up to `upTo`) is in the Trash or its file is missing. */
-  private attachmentGone(messages: Message[], upTo: string): boolean {
-    for (const m of messages) {
-      if (m.role === 'user')
-        for (const id of [
-          ...(m.attachments ?? []).flatMap((a) =>
-            [a.assetId, a.sendAssetId, a.maskId, a.markupId].filter((x): x is string => !!x)
-          ),
-          ...(m.files ?? []).map((f) => f.assetId)
-        ]) {
-          const a = this.d.db.assets.get(id)
-          if (!a || !existsSync(a.path)) return true
-        }
-      if (m.id === upTo) break
-    }
-    return false
-  }
-
   /** A draft's files (Phase 11) as their message snapshots: only documents you attached. */
   private draftFiles(ids: string[] | undefined): MessageFile[] {
     return (ids ?? []).flatMap((id) => {
@@ -1022,7 +1003,6 @@ export class ChatService {
           name: a.originalName ?? a.name,
           kind: a.doc.kind,
           bytes: a.doc.bytes,
-          ...(a.doc.pages ? { pages: a.doc.pages } : {}),
           ...(a.doc.chars !== undefined ? { chars: a.doc.chars } : {})
         }
       ]
@@ -1056,11 +1036,11 @@ export class ChatService {
   }
 
   /**
-   * A chat request's estimate lines. With a PDF whose pages can’t be
-   * counted, it's the most the request can cost (approved 2026-11-30): its
-   * input at the model's input limit and its reply at `maxOut` (the
-   * request's max_output_tokens) or else the model's output limit, shown as
-   * "at most". Null: no price (or no reply limit to bound it by).
+   * A chat request's estimate lines. With a PDF, it's always the most the
+   * request can cost (2026-11-30): its input at the model's input limit and
+   * its reply at `maxOut` (the request's max_output_tokens) or else the
+   * model's output limit, shown as "at most". Null: no price (or no reply
+   * limit to bound it by).
    */
   private chatLines(
     ref: ModelRef,
@@ -1070,8 +1050,8 @@ export class ChatService {
     maxOut?: number
   ): { lines: UsageLine[] | null; atMost: boolean } {
     const est = this.d.registry.get(ref.provider)?.estimate
-    const lines = est?.chat?.(ref.model, chars, images, files.pages) ?? null
-    if (!lines || !files.unknownPages) return { lines, atMost: false }
+    const lines = est?.chat?.(ref.model, chars, images) ?? null
+    if (!lines || !files.pdfs) return { lines, atMost: false }
     const bound = est?.chatBound?.(ref.model, { bytes: 0, items: 0, images: [], pdfs: files.pdfs })
     const reply = maxOut ?? this.d.registry.model(ref)?.chat?.maxOutputTokens
     const out = bound?.find((l) => l.unit === 'output_token')
@@ -2585,12 +2565,7 @@ export class ChatService {
       tools,
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
       ...(native ? { nativeImage: { model: send.imageModel.model, options: opts } } : {}),
-      // An attachment gone from the chat (in the Trash, or its file missing):
-      // never continued from the provider's stored copy, which still holds it;
-      // rebuilt from the app's own copy, which leaves it out or refuses.
-      ...(rt.log.chatState && !unchained && !this.attachmentGone(rt.log.list(), user.id)
-        ? { state: rt.log.chatState }
-        : {}),
+      ...(rt.log.chatState && !unchained ? { state: rt.log.chatState } : {}),
       resumable: settings.advanced.resumableChats
     }
     if (mode === 'none' && imageInfo?.image && send.mode !== 'general')

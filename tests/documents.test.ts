@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { describeFile, MAX_PDF_BYTES, MAX_TEXT_FILE_BYTES } from '../src/shared/documents'
-import { decodeText, pdfPages, sniffDocument } from '../src/main/edits/documents'
+import { decodeText, sniffDocument } from '../src/main/edits/documents'
 import { UploadError, UploadStore, type AttachedDoc } from '../src/main/edits/uploads'
 import { ImageStore } from '../src/main/chat/image-store'
 import { Database } from '../src/main/services/db'
@@ -14,19 +14,12 @@ import { runQuery } from '../src/main/gallery/query'
 import { pdf, utf16be, utf16le, utf8 } from './doc-fixtures'
 
 describe('sniffing documents', () => {
-  it('a PDF by its header, pages counted only when plain', () => {
+  it('a PDF by its header (its pages aren’t counted)', () => {
     expect(sniffDocument(pdf(3), 'whatever.bin')).toEqual({
       kind: 'pdf',
       mime: 'application/pdf',
-      bytes: pdf(3).byteLength,
-      pages: 3
+      bytes: pdf(3).byteLength
     })
-    // "/Type /Pages" (the page tree) isn't a page.
-    expect(pdfPages(pdf(1))).toBe(1)
-    // Compressed object streams could hold more pages: unknown, nothing decompressed.
-    const hidden = sniffDocument(pdf(4, { objStm: true }), 'a.pdf')!
-    expect(hidden.kind).toBe('pdf')
-    expect(hidden.pages).toBeUndefined()
   })
 
   it('text by its extension and its bytes', () => {
@@ -63,7 +56,7 @@ describe('sniffing documents', () => {
   })
 
   it('describes a file for its chip', () => {
-    expect(describeFile({ kind: 'pdf', bytes: 2048, pages: 1 })).toBe('PDF, 1 page, 2 KB')
+    expect(describeFile({ kind: 'pdf', bytes: 2048 })).toBe('PDF, 2 KB')
     expect(describeFile({ kind: 'pdf', bytes: 3 * 1024 * 1024 })).toBe('PDF, 3.0 MB')
     expect(describeFile({ kind: 'text', bytes: 10 })).toBe('Text, 1 KB')
   })
@@ -88,7 +81,7 @@ describe('the upload store and the image store', () => {
     const src = join(dir, 'Report 2026.pdf')
     await writeFile(src, pdf(2))
     const r = (await store.addFromPath(src)) as AttachedDoc
-    expect(r.doc).toMatchObject({ kind: 'pdf', pages: 2 })
+    expect(r.doc).toEqual({ kind: 'pdf', mime: 'application/pdf', bytes: pdf(2).byteLength })
     expect(r.asset).toMatchObject({
       media: 'document',
       source: 'upload',

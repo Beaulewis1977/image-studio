@@ -196,19 +196,12 @@ export function Composer({
           continue
         }
         if (r.doc) {
-          if (filesRef.current.length >= MAX_FILES_PER_MESSAGE) {
-            toast.error(`${r.asset.originalName ?? r.asset.name} wasn’t attached`, {
-              description: `At most ${MAX_FILES_PER_MESSAGE} files per message.`
-            })
-            continue
-          }
           const doc = r.doc
           const f: MessageFile = {
             assetId: r.asset.id,
             name: r.asset.originalName ?? r.asset.name,
             kind: doc.kind,
             bytes: doc.bytes,
-            ...(doc.pages ? { pages: doc.pages } : {}),
             ...(doc.chars !== undefined ? { chars: doc.chars } : {})
           }
           setFiles((cur) => (cur.some((x) => x.assetId === f.assetId) ? cur : [...cur, f]))
@@ -550,7 +543,12 @@ export function Composer({
   }
   const attachPicked = async (kind: 'images' | 'files' = 'images'): Promise<void> => {
     try {
-      addResults(await api.attachFiles(kind))
+      addResults(
+        await api.attachFiles(
+          kind,
+          kind === 'files' ? MAX_FILES_PER_MESSAGE - filesRef.current.length : undefined
+        )
+      )
     } catch (e) {
       toast.error(kind === 'files' ? 'Files weren’t attached' : 'Images weren’t attached', {
         description: errorMessage(e)
@@ -586,12 +584,15 @@ export function Composer({
     e.preventDefault()
     // Dropped files go in as their bytes (the window never sends a path to read).
     void (async () => {
-      for (const f of files.slice(0, 16))
-        if (
-          f.type.startsWith('image/') ||
-          /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name) ||
-          DOC_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? '')
-        ) {
+      for (const f of files.slice(0, 16)) {
+        // Documents attach only through Attach a file (the picker's safe open).
+        if (DOC_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? '')) {
+          toast.error(`${f.name} wasn’t attached`, {
+            description: 'Use Attach a file for documents.'
+          })
+          continue
+        }
+        if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name)) {
           // Its size is checked before it's read.
           if (f.size > uploadLimit(f.name)) {
             toast.error(`${f.name} wasn’t attached`, {
@@ -601,6 +602,7 @@ export function Composer({
           }
           addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
         }
+      }
     })().catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
   }
 

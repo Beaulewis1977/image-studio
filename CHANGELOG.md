@@ -19,9 +19,11 @@ more providers of Phase 10. Checked against OpenAI's and Google's docs on
   new chats is in Settings → Generation defaults (and a project's defaults).
 - **Attach a file** (Chat and General mode, never Direct): text files (TXT,
   Markdown, CSV, TSV, JSON, XML, HTML, CSS and code) up to 1 MB, and PDFs up
-  to 10 MB, 10 a message, on the PC and the phone. Each is checked by its
-  bytes and copied into the app's uploads (your file is only read); the same
-  file twice is one copy.
+  to 10 MB, 10 a message, on the PC and the phone. On the PC, files attach
+  only through this button (drag and drop and paste take images). Each is
+  checked by its bytes and copied into the app's uploads (your file is only
+  read); the same file twice is one copy, and before each send the copy is
+  checked to still be those bytes.
   - Text goes to the model as text the app reads itself, the same for every
     provider.
   - A PDF goes as the provider's documented PDF input: OpenAI's `input_file`
@@ -32,12 +34,10 @@ more providers of Phase 10. Checked against OpenAI's and Google's docs on
   - Your message shows its files; branching from it brings them back.
   - Files show in the gallery only under **Uploaded**, as a file icon (the app
     never shows their contents), and go to the Trash like any upload.
-- **Estimates for PDFs**: Gemini at about 560 tokens a page (Google's
-  figure); OpenAI at about 1,500 a page (OpenAI doesn't say; an estimate).
-  The daily cap holds a request with a PDF at the most it can cost: the
-  model's whole input limit, at the long-context price. When a PDF's pages
-  can't be counted (a compressed PDF), the estimate is that amount, shown as
-  "at most $X", and it asks only when that's over your per-request limit.
+- **A PDF's cost is shown as "at most $X"**: the most the request can cost,
+  the model's whole input limit (at the long-context price) and its longest
+  reply. The daily cap holds it at that amount, and it asks only when that's
+  over your per-request limit. Real usage replaces it once the reply ends.
 
 ### Known limits
 

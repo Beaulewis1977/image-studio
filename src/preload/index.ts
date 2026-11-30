@@ -96,7 +96,7 @@ const api: StudioApi = {
   markSeen: (sessionId) => invoke('chat:seen', sessionId),
 
   getAsset: (id) => invoke('assets:get', id),
-  attachFiles: (kind?: 'images' | 'files') => invoke('attach:pick', kind),
+  attachFiles: (kind?: 'images' | 'files', left?: number) => invoke('attach:pick', kind, left),
   attachBytes: (bytes, name) => invoke('attach:bytes', bytes, name),
   noLocationCopy: (id) => invoke('attach:noLocation', id),
   addImageCopy: (id, bytes, changes) => invoke('attach:copy', id, bytes, changes),

@@ -1,13 +1,19 @@
 // Review of PR #31 (Codex on c3321af): each test fails without its fix.
 // Fake servers and temp folders only: no real API is called.
 
-import { mkdir, open, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '../src/shared/chat'
 import { readPickedFile } from '../src/main/core/picked-file'
-import { pdfPages } from '../src/main/edits/documents'
-import { UploadError, type AttachedDoc } from '../src/main/edits/uploads'
+import {
+  UploadError,
+  USE_ATTACH_FILE,
+  type Attached,
+  type AttachedDoc
+} from '../src/main/edits/uploads'
+import { tooManyFiles } from '../src/shared/documents'
+import { photo } from './edit-fixtures'
 import { fitRequest, toInput, bodyBytes } from '../src/main/providers/gemini/interactions'
 import { requestSize } from '../src/main/chat/service'
 import type { ContextItem } from '../src/main/providers/types'
@@ -116,10 +122,10 @@ describe('P1-3: queued files and later steps are counted', () => {
 })
 
 describe('P1-4: "at most" includes the most the reply can cost', () => {
-  it('uncounted pages: the model’s output limit (or the request’s max_output_tokens)', async () => {
+  it('with a PDF: the model’s output limit (or the request’s max_output_tokens)', async () => {
     h = await chatHarness('p11-atmost')
     const s = h.chat.createSession()
-    const id = await attach(h, pdf(2, { objStm: true }), 'x.pdf')
+    const id = await attach(h, pdf(2), 'x.pdf')
     const e = await h.chat.estimate(s.id, h.draft('hi', { ...GEMINI, files: [id] }))
     expect(e.atMost).toBe(true)
     const out = e.cost.lines.find((l) => l.unit === 'output_token')!
@@ -134,31 +140,8 @@ describe('P1-4: "at most" includes the most the reply can cost', () => {
           m?: number
         ) => { lines: { unit: string; quantity: number }[] }
       }
-    ).chatLines(GEMINI_CHAT, 0, 0, { chars: 0, pages: 0, pdfs: 1, unknownPages: true }, 1234)
+    ).chatLines(GEMINI_CHAT, 0, 0, { chars: 0, pdfs: 1 }, 1234)
     expect(lines.lines.find((l) => l.unit === 'output_token')!.quantity).toBe(1234)
-  })
-})
-
-describe('P1-5: a page count is trusted only when it equals the page tree’s /Count', () => {
-  it('a comment between tokens (or a page-like comment) makes it unknown', () => {
-    const doc = (pages: string[]): Uint8Array =>
-      utf8(
-        [
-          '%PDF-1.7',
-          '1 0 obj << /Pages 2 0 R /Type /Catalog >> endobj',
-          `2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj`,
-          ...pages,
-          '%%EOF'
-        ].join('\n')
-      )
-    const plain = '3 0 obj << /Type /Page /Parent 2 0 R >> endobj'
-    expect(pdfPages(doc([plain, '4 0 obj << /Type /Page /Parent 2 0 R >> endobj']))).toBe(2)
-    // "/Type %c" then "/Page" on the next line: one page not counted.
-    expect(pdfPages(doc([plain, '4 0 obj << /Type %c\n/Page /Parent 2 0 R >> endobj']))).toBeNull()
-    // A comment that looks like a page: one too many.
-    expect(
-      pdfPages(doc([plain, '% /Type /Page', '4 0 obj << /Type /Page /Parent 2 0 R >> endobj']))
-    ).toBeNull()
   })
 })
 
@@ -178,7 +161,20 @@ describe('P2-1: limits before reading', () => {
   })
 })
 
-describe('P2-2: an attachment gone from the chat: no chained request', () => {
+describe('a chat with a file is never chained (review 2, item 3)', () => {
+  it('the next OpenAI request is whole (no previous_response_id), the file sent again', async () => {
+    h = await chatHarness('p11-nochain')
+    const s = h.chat.createSession()
+    const id = await attach(h, utf8('hello there'), 'a.txt')
+    await h.chat.send(s.id, h.draft('read', { mode: 'general', files: [id] }))
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    await h.chat.send(s.id, h.draft('again', { mode: 'general' }))
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    const second = posts(h)[1]
+    expect(second.previous_response_id).toBeUndefined()
+    expect(JSON.stringify(second.input)).toMatch(/\[File: a\.txt\]\\nhello there/)
+  })
+
   it('in the Trash: the next OpenAI request isn’t chained, and is refused before sending', async () => {
     h = await chatHarness('p11-chain')
     const s = h.chat.createSession()
@@ -241,5 +237,49 @@ describe('P2-3: Gemini drops whole older images until the real body fits', () =>
     expect(sent).not.toMatch(/"type":"image"/)
     expect(sent).toMatch(/\[Image img_1/)
     expect((sent.match(/"type":"document"/g) ?? []).length).toBe(1)
+  })
+})
+
+describe('review 2: documents only through the picker on the PC', () => {
+  it('pasted or dropped bytes that are a document are refused on the PC (the phone still takes them)', async () => {
+    h = await chatHarness('p11-bytes')
+    await expect(h.uploads.add(pdf(1), 'a.pdf', false)).rejects.toThrow(USE_ATTACH_FILE)
+    await expect(h.uploads.add(utf8('x'), 'a.txt', false)).rejects.toThrow(USE_ATTACH_FILE)
+    expect(h.db.assets.list().some((a) => a.media === 'document')).toBe(false)
+    // Images still go; the phone's route (documents allowed) still takes a file.
+    expect(((await h.uploads.add(photo(4, 4), 'p.png', false)) as Attached).facts.width).toBe(4)
+    expect(((await h.uploads.add(pdf(1), 'a.pdf')) as AttachedDoc).doc.kind).toBe('pdf')
+  })
+})
+
+describe('review 2: the 10-file limit counts files already attached', () => {
+  it('a selection bigger than the room left is refused (nothing read)', () => {
+    expect(tooManyFiles(3, 8)).toBeNull()
+    expect(tooManyFiles(8, 8)).toBeNull()
+    expect(tooManyFiles(9, 8)).toMatch(/room for 8 more files/)
+    expect(tooManyFiles(1, 0)).toMatch(/already has 10 files/)
+  })
+})
+
+describe('review 2: a damaged copy is never reused on attach', () => {
+  it('a document whose stored copy changed: a new copy, new id; the old file untouched', async () => {
+    h = await chatHarness('p11-dedupe')
+    const first = (await h.uploads.add(pdf(1), 'a.pdf')) as AttachedDoc
+    await writeFile(first.asset.path, 'damaged')
+    const again = (await h.uploads.add(pdf(1), 'a.pdf')) as AttachedDoc
+    expect(again.asset.id).not.toBe(first.asset.id)
+    expect(again.asset.path).not.toBe(first.asset.path)
+    expect(await readFile(first.asset.path, 'utf8')).toBe('damaged')
+    expect(Buffer.compare(await readFile(again.asset.path), Buffer.from(pdf(1)))).toBe(0)
+  })
+
+  it('an image whose stored copy changed: the same', async () => {
+    h = await chatHarness('p11-dedupe-img')
+    const bytes = photo(6, 6)
+    const first = (await h.uploads.add(bytes, 'p.png')) as Attached
+    await writeFile(first.asset.path, 'damaged')
+    const again = (await h.uploads.add(bytes, 'p.png')) as Attached
+    expect(again.asset.id).not.toBe(first.asset.id)
+    expect(await readFile(first.asset.path, 'utf8')).toBe('damaged')
   })
 })

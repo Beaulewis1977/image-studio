@@ -386,7 +386,8 @@ export interface StudioApi {
   getAsset(id: string): Promise<Asset | null>
   /** Pick images to attach (a file dialog). Each is copied into the app's data folder; your files are only read. */
   /** Pick images (or, with 'files', text files and PDFs to discuss: Phase 11) to attach. */
-  attachFiles(kind?: 'images' | 'files'): Promise<AttachResult[]>
+  /** `left`: how many more files this message has room for (of its 10). */
+  attachFiles(kind?: 'images' | 'files', left?: number): Promise<AttachResult[]>
   /**
    * Attach a pasted or dropped image, as its bytes (the window never hands
    * the main process a path to read: only the file dialog does).

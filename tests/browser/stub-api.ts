@@ -596,7 +596,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       kind: pdf ? ('pdf' as const) : ('text' as const),
       mime: pdf ? 'application/pdf' : 'text/plain',
       bytes: 2048,
-      ...(pdf ? { pages: 3 } : { chars: 2000 })
+      ...(pdf ? {} : { chars: 2000 })
     }
     const asset: Asset = {
       id,
@@ -1173,8 +1173,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
                 assetId: id,
                 name: a.originalName ?? a.name,
                 kind: a.doc.kind,
-                bytes: a.doc.bytes,
-                ...(a.doc.pages ? { pages: a.doc.pages } : {})
+                bytes: a.doc.bytes
               }
             ]
           : []
@@ -1330,8 +1329,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           : {})
       }
     },
-    attachFiles: async (kind) => {
-      log('attachFiles', kind ?? 'images')
+    attachFiles: async (kind, left) => {
+      log('attachFiles', kind ?? 'images', left)
       return state.nextAttach.splice(0).map(kind === 'files' ? stubDoc : stubAttach)
     },
     attachBytes: async (bytes, name) => {

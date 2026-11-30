@@ -13,7 +13,13 @@ import type { ChatChange, PartialPreview } from '@shared/chat'
 import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 import type { PhoneEvent, PhoneMe } from '@shared/phone'
 import type { AppInfo } from '@shared/types'
-import { DOC_EXTENSIONS, MAX_FILES_PER_MESSAGE, tooLargeText, uploadLimit } from '@shared/documents'
+import {
+  DOC_EXTENSIONS,
+  MAX_FILES_PER_MESSAGE,
+  tooLargeText,
+  tooManyFiles,
+  uploadLimit
+} from '@shared/documents'
 import { clearSwToken, saveSwToken } from './token'
 
 const TOKEN_KEY = 'studio.phone.token'
@@ -550,19 +556,19 @@ export const phoneApi: StudioApi = {
   markSeen: (sid) => rpc('markSeen', sid),
 
   getAsset: (id) => rpc('getAsset', id),
-  attachFiles: async (kind) => {
+  attachFiles: async (kind, left = MAX_FILES_PER_MESSAGE) => {
     const out: AttachResult[] = []
     const picked = await pickFiles(kind === 'files' ? PHONE_DOC_ACCEPT : PHONE_ACCEPT)
-    // Files to discuss: at most 10 at a time; each one's size checked before it's read.
-    const most = kind === 'files' ? MAX_FILES_PER_MESSAGE : 16
-    for (const f of picked.slice(0, most))
+    // Files to discuss: more than the message's room is refused before any is read.
+    const many = kind === 'files' ? tooManyFiles(picked.length, left) : null
+    if (many) return [{ ok: false, name: `${picked.length} files`, error: many }]
+    // Each one's size is checked before it's read.
+    for (const f of picked.slice(0, 16))
       out.push(
         f.size > uploadLimit(f.name)
           ? { ok: false, name: f.name, error: tooLargeText(f.size, uploadLimit(f.name)) }
           : await upload(new Uint8Array(await f.arrayBuffer()), f.name)
       )
-    for (const f of picked.slice(most))
-      out.push({ ok: false, name: f.name, error: `At most ${most} files at a time.` })
     return out
   },
   attachBytes: (bytes, name) => upload(bytes, name ?? 'Pasted image'),

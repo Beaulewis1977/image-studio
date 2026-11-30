@@ -39,7 +39,6 @@ function contextFile(f: MessageFile, loader: ImageLoader): ContextFile {
     mime: f.kind === 'pdf' ? 'application/pdf' : 'text/plain',
     bytes: f.bytes,
     ...(f.chars !== undefined ? { chars: f.chars } : {}),
-    ...(f.pages ? { pages: f.pages } : {}),
     load: async () => {
       const b = await loader.documentOf?.(f.assetId)
       if (b === 'changed') throw new FileUnavailable('changed')

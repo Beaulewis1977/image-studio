@@ -310,7 +310,7 @@ export interface Estimate {
   /** Chat mode with images: the estimate includes one image (the model may make none, or more). */
   includesImage?: boolean
   /**
-   * A PDF's pages couldn't be counted (Phase 11): the cost shown is the most
+   * A PDF goes (Phase 11): the cost shown is the most
    * the request's input can cost (the model's input limit), "at most $X".
    */
   atMost?: boolean
