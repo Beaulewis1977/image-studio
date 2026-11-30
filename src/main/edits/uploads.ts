@@ -28,6 +28,8 @@ import { extFor } from '../chat/image-store'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
+import { sniffDocument } from './documents'
+import type { DocFacts } from '@shared/documents'
 
 export const UPLOADS_DIR = 'uploads'
 export const LAYERS_DIR = 'layers'
@@ -49,6 +51,12 @@ export interface UploadDeps {
 export interface Attached {
   asset: Asset
   facts: ImageFacts
+}
+
+/** A file attached to discuss (Phase 11: text or a PDF). */
+export interface AttachedDoc {
+  asset: Asset
+  doc: DocFacts
 }
 
 function typeName(mime: string): string {
@@ -94,7 +102,7 @@ export class UploadStore {
   }
 
   /** Read a file you chose or dropped (only read), and attach a copy. */
-  async addFromPath(path: string): Promise<Attached> {
+  async addFromPath(path: string): Promise<Attached | AttachedDoc> {
     let size: number
     try {
       const s = await stat(path)
@@ -118,7 +126,11 @@ export class UploadStore {
   }
 
   /** Attach a copy of these bytes (a pasted image, or a file's contents). */
-  async add(bytes: Uint8Array, name?: string): Promise<Attached> {
+  async add(bytes: Uint8Array, name?: string): Promise<Attached | AttachedDoc> {
+    if (bytes.byteLength === 0) throw new UploadError('The file is empty.')
+    // A file to discuss (Phase 11), when its bytes are one: checked the same way.
+    const doc = sniffDocument(bytes, name)
+    if (doc) return this.addDocument(bytes, displayName(name), doc)
     const facts = this.check(bytes)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     // The same file attached again: the copy the app already has.
@@ -143,6 +155,41 @@ export class UploadStore {
     })
     log.info(`Attached an image (${typeName(facts.mime)}, ${facts.width}×${facts.height})`)
     return { asset, facts }
+  }
+
+  /** A document: copied in like an image (the same file twice is one copy). */
+  private async addDocument(bytes: Uint8Array, name: string, doc: DocFacts): Promise<AttachedDoc> {
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const had = this.d.db.assets
+      .list()
+      .find((a) => a.source === 'upload' && a.media === 'document' && a.sha256 === sha256)
+    if (had && (await stat(had.path).catch(() => null))?.isFile()) return { asset: had, doc }
+    const id = randomUUID()
+    // Saved as .pdf or .txt (backup copies uploads by a 2–5 letter extension);
+    // the file's own type stays in `mime`, its name in `originalName`.
+    const ext = doc.kind === 'pdf' ? 'pdf' : 'txt'
+    const path = join(this.d.dataDir, UPLOADS_DIR, `${id}.${ext}`)
+    await writeFileAtomic(path, bytes, [this.d.dataDir])
+    const ext0 = extname(name)
+    const stem = (ext0 ? name.slice(0, -ext0.length) : name) || 'file'
+    const asset: Asset = {
+      id,
+      path,
+      name: stem.slice(0, 80),
+      bytes: bytes.byteLength,
+      format: ext,
+      mime: doc.mime,
+      media: 'document',
+      doc,
+      createdAt: this.now(),
+      source: 'upload',
+      originalName: name,
+      sha256
+    }
+    this.d.db.assets.put(asset)
+    await this.d.db.assets.flush()
+    log.info(`Attached a file (${doc.kind}, ${doc.bytes} bytes)`)
+    return { asset, doc }
   }
 
   private async write(

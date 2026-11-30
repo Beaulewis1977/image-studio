@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { inspectImage, sniffType } from '../src/main/edits/inspect'
 import { removeLocation } from '../src/main/edits/location'
 import { pngAlpha, pngChunk } from '../src/main/edits/png'
-import { UploadError, UploadStore } from '../src/main/edits/uploads'
+import { UploadError, UploadStore, type Attached } from '../src/main/edits/uploads'
 import { Database } from '../src/main/services/db'
 import { encodePng } from '../src/main/fixtures/png'
 
@@ -230,7 +230,7 @@ describe('uploads', () => {
     const src = join(dir, 'Holiday photo.jpg')
     const bytes = jpeg({ gps: true })
     await writeFile(src, bytes)
-    const { asset, facts } = await store.addFromPath(src)
+    const { asset, facts } = (await store.addFromPath(src)) as Attached
     expect(asset.source).toBe('upload')
     expect(asset.originalName).toBe('Holiday photo.jpg')
     expect(asset.name).toBe('Holiday photo')

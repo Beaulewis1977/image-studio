@@ -44,7 +44,7 @@ interface Entry {
   size: string
   tags: string[]
   tagsLower: string[]
-  media: 'image' | 'video' | 'audio'
+  media: 'image' | 'video' | 'audio' | 'document'
   addon: string | null
   version: string
   modelId: string
@@ -185,11 +185,13 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
     states.set(a.id, state)
     const inCollections = a.collectionIds ?? []
     let fail = 0
-    // Audio files you added (Phase 9b) are only ever under Uploads, never in All.
+    // Audio files you added (Phase 9b) and files to discuss (Phase 11) are
+    // only ever under Uploads, never in All.
     if (
       origins
         ? !origins.has(e.origin)
-        : e.origin === 'upload' && (!f.includeUploads || e.media === 'audio')
+        : e.origin === 'upload' &&
+          (!f.includeUploads || e.media === 'audio' || e.media === 'document')
     )
       fail |= B.origins
     if (projects && !projects.has(project)) fail |= B.projectIds

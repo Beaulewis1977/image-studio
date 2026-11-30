@@ -33,7 +33,7 @@ export const ASSET_DRAG = 'application/x-studio-asset'
 
 /** A tray item from an attach result (null when it failed). */
 export function fromResult(r: AttachResult, role: 'edit' | 'reference'): TrayItem | null {
-  if (!r.ok) return null
+  if (!r.ok || r.doc) return null
   return {
     assetId: r.asset.id,
     role,

@@ -3,7 +3,7 @@
 // double-click to fit, and the image's versions beside it when it has any.
 
 import { useEffect, useRef, useState } from 'react'
-import { Columns2, Film, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { Columns2, FileText, Film, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Dialog as D } from 'radix-ui'
 import type { Asset } from '@shared/entities'
 import type { LineageTree as Tree } from '@shared/edits'
@@ -204,6 +204,14 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
         aria-label={asset.name}
         className="absolute top-1/2 left-1/2 w-[min(480px,90%)] -translate-x-1/2 -translate-y-1/2"
       />
+    )
+  // A file you attached to discuss (Phase 11): never shown in the app.
+  if (asset.media === 'document')
+    return (
+      <div className="absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2 text-muted-foreground">
+        <FileText className="size-10" />
+        <span className="text-[13px]">{asset.originalName ?? asset.name}</span>
+      </div>
     )
   if (!isMoving(asset))
     return (

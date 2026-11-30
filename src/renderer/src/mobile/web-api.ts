@@ -13,6 +13,7 @@ import type { ChatChange, PartialPreview } from '@shared/chat'
 import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 import type { PhoneEvent, PhoneMe } from '@shared/phone'
 import type { AppInfo } from '@shared/types'
+import { DOC_EXTENSIONS } from '@shared/documents'
 import { clearSwToken, saveSwToken } from './token'
 
 const TOKEN_KEY = 'studio.phone.token'
@@ -378,11 +379,14 @@ if (typeof document !== 'undefined')
 /** iPhone's picker converts HEIC to JPEG when only these are asked for (HEIC is still refused if it comes). */
 export const PHONE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif'
 
-function pickFiles(): Promise<File[]> {
+/** Text files and PDFs to discuss (Phase 11): a picker of their own, so the photo picker keeps PHONE_ACCEPT. */
+export const PHONE_DOC_ACCEPT = DOC_EXTENSIONS.map((e) => `.${e}`).join(',')
+
+function pickFiles(accept = PHONE_ACCEPT): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.accept = PHONE_ACCEPT
+    input.accept = accept
     input.multiple = true
     input.style.display = 'none'
     input.addEventListener('change', () => {
@@ -546,9 +550,12 @@ export const phoneApi: StudioApi = {
   markSeen: (sid) => rpc('markSeen', sid),
 
   getAsset: (id) => rpc('getAsset', id),
-  attachFiles: async () => {
+  attachFiles: async (kind) => {
     const out: AttachResult[] = []
-    for (const f of (await pickFiles()).slice(0, 16))
+    for (const f of (await pickFiles(kind === 'files' ? PHONE_DOC_ACCEPT : PHONE_ACCEPT)).slice(
+      0,
+      16
+    ))
       out.push(await upload(new Uint8Array(await f.arrayBuffer()), f.name))
     return out
   },

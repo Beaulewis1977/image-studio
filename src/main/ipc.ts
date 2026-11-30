@@ -21,7 +21,8 @@ import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/type
 import { providerSpending } from '@shared/types'
 import type { ChatService } from './chat/service'
 import { lineageTree } from './edits/lineage'
-import { UploadError, type UploadStore } from './edits/uploads'
+import { UploadError, type Attached, type AttachedDoc, type UploadStore } from './edits/uploads'
+import { DOC_EXTENSIONS } from '@shared/documents'
 import { isInside } from './core/safe-paths'
 import {
   checkDraft,
@@ -376,10 +377,13 @@ export function registerIpc(d: IpcDeps): void {
   // ─── Attachments (Phase 3): copies in the app's data folder; your files are only read ───
   const attached = async (
     name: string,
-    get: () => Promise<{ asset: Asset; facts: Asset['facts'] & object }>
+    get: () => Promise<Attached | AttachedDoc>
   ): Promise<AttachResult> => {
     try {
-      const { asset, facts } = await get()
+      const r = await get()
+      // A text file or PDF to discuss (Phase 11).
+      if ('doc' in r) return { ok: true, asset: r.asset, doc: r.doc }
+      const { asset, facts } = r
       let noLocation: Asset | undefined
       if (facts.location && d.settings.value.edits.removeLocation)
         noLocation = (await d.uploads.withoutLocation(asset.id))?.asset
@@ -401,13 +405,16 @@ export function registerIpc(d: IpcDeps): void {
       })
     return attached(p, () => d.uploads.addFromPath(p))
   }
-  handle('attach:pick', async () => {
+  handle('attach:pick', async (_e, kind: unknown) => {
     const win = d.window()
+    const files = kind === 'files'
     const opts = {
-      title: 'Attach images',
+      title: files ? 'Attach files' : 'Attach images',
       properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[],
       filters: [
-        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif'] }
+        files
+          ? { name: 'Text files and PDFs', extensions: DOC_EXTENSIONS }
+          : { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif'] }
       ]
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
