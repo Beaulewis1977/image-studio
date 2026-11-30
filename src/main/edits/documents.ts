@@ -27,12 +27,27 @@ export function isPdf(b: Uint8Array): boolean {
   )
 }
 
-/** Pages, when every page object can be read as is; null otherwise. */
+/**
+ * Pages, only when the page objects counted as plain text equal the /Count of
+ * the page tree's root (the catalog's /Pages object, found without
+ * decompressing anything); null (unknown) otherwise: a comment between
+ * tokens, a page in a compressed stream or an incremental update all show up
+ * as a mismatch.
+ */
 export function pdfPages(b: Uint8Array): number | null {
   const s = Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('latin1')
   if (/\/Type\s*\/ObjStm\b/.test(s)) return null
   const n = s.match(/\/Type\s*\/Page(?![A-Za-z0-9])/g)?.length ?? 0
-  return n > 0 ? n : null
+  if (!n) return null
+  // Every plain object's body by its number (a later one, from an update, wins).
+  const bodies = new Map<string, string>()
+  for (const m of s.matchAll(/(?<![0-9])(\d+)\s+(\d+)\s+obj\b([^]*?)\bendobj\b/g))
+    bodies.set(`${m[1]} ${m[2]}`, m[3])
+  // The catalog (the last one) names the page tree's root.
+  const catalog = [...bodies.values()].filter((v) => /\/Type\s*\/Catalog\b/.test(v)).at(-1)
+  const root = /\/Pages\s+(\d+)\s+(\d+)\s+R\b/.exec(catalog ?? '')
+  const count = /\/Count\s+(\d+)\b/.exec((root && bodies.get(`${root[1]} ${root[2]}`)) ?? '')
+  return count && Number(count[1]) === n ? n : null
 }
 
 /** The file's text (throws an UploadError when it isn't text the app can read). */

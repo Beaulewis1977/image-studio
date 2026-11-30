@@ -567,7 +567,7 @@ describe('review fixes (PR #27)', () => {
     ]
     const { fitRequest, bodyBytes } = await import('../src/main/providers/gemini/interactions')
     const body = await fitRequest(
-      (budget) => toInput(items, {}, budget).then((input) => ({ input })),
+      (drops) => toInput(items, {}, undefined, drops).then((input) => ({ input })),
       1_400_000
     )
     expect(bodyBytes(body)).toBeLessThanOrEqual(1_400_000)
@@ -575,7 +575,10 @@ describe('review fixes (PR #27)', () => {
     expect(sent).toMatch(/\[Image img_1/) // the older one went as a line
     expect((sent.match(/"type":"image"/g) ?? []).length).toBe(1)
     await expect(
-      fitRequest((budget) => toInput(items, {}, budget).then((input) => ({ input })), 500_000)
+      fitRequest(
+        (drops) => toInput(items, {}, undefined, drops).then((input) => ({ input })),
+        500_000
+      )
     ).rejects.toThrow(/20 MB/)
   })
 

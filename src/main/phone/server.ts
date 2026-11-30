@@ -10,6 +10,7 @@
 // a URL, never logged). Every answer is scrubbed (scrub.ts): no path on this
 // PC, no key.
 
+import { uploadLimit } from '@shared/documents'
 import { randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
@@ -741,7 +742,14 @@ export class PhoneServer {
       case '/api/copy': {
         this.writable(d, this.uploadLimiter)
         const q = new URL(req.url ?? '/', 'http://x').searchParams
-        const bytes = await readBody(req, MAX_UPLOAD_BYTES)
+        // An upload's limit by its name (a PDF 10 MB, a text file 1 MB):
+        // Content-Length checked first, reading stopped past it.
+        const bytes = await readBody(
+          req,
+          path === '/api/upload'
+            ? uploadLimit((q.get('name') ?? 'Photo').slice(0, 200))
+            : MAX_UPLOAD_BYTES
+        )
         this.stillPaired(d)
         // The body may take a while: read-only may have been turned on meanwhile.
         if (this.deps.flags().readOnly) throw new HttpError(403, READ_ONLY)

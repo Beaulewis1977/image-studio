@@ -7,6 +7,7 @@ import type { Message } from '@shared/chat'
 import type { MessageFile } from '@shared/documents'
 import type { Asset } from '@shared/entities'
 import type { ContextFile, ContextImage, ContextItem } from '../providers/types'
+import { FileUnavailable } from '../providers/context-files'
 import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 
 export interface ImageLoader {
@@ -14,8 +15,8 @@ export interface ImageLoader {
   mimeOf(assetId: string): string | undefined
   /** What the chat model is told about it (imageFacts), when its record is known. */
   factsOf?(assetId: string): string | undefined
-  /** A file you attached to discuss (Phase 11): its bytes, from the app's uploads only. */
-  documentOf?(assetId: string): Promise<Uint8Array | null>
+  /** A file you attached to discuss (Phase 11): its bytes, from the app's uploads only ('changed': not the bytes it was attached with). */
+  documentOf?(assetId: string): Promise<Uint8Array | 'changed' | null>
 }
 
 /** The files you attached in a chat (Phase 11), in order: every one goes with every message. */
@@ -41,7 +42,8 @@ function contextFile(f: MessageFile, loader: ImageLoader): ContextFile {
     ...(f.pages ? { pages: f.pages } : {}),
     load: async () => {
       const b = await loader.documentOf?.(f.assetId)
-      if (!b) throw new Error(`${f.name} isn’t available any more.`)
+      if (b === 'changed') throw new FileUnavailable('changed')
+      if (!b) throw new FileUnavailable('missing')
       return b
     }
   }

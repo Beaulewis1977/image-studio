@@ -450,16 +450,28 @@ export class ImageStore {
     return { path: a.path, mime: a.mime ?? `image/${a.format === 'jpg' ? 'jpeg' : a.format}` }
   }
 
-  /** A document you attached (Phase 11): its bytes, from the app's own uploads only. */
-  async documentBytes(id: string): Promise<Uint8Array | null> {
+  /**
+   * A document you attached (Phase 11): its bytes, from the app's own uploads
+   * only, and only while they're the bytes it was attached with (the size and
+   * SHA-256 on its record): 'changed' otherwise, null when it's gone.
+   */
+  async documentBytes(id: string): Promise<Uint8Array | 'changed' | null> {
     const a = this.d.db.assets.get(id)
     if (!a || a.media !== 'document' || a.source !== 'upload') return null
+    let bytes: Uint8Array
     try {
       await assertRealInside(a.path, this.roots())
-      return new Uint8Array(await readFile(a.path))
+      bytes = new Uint8Array(await readFile(a.path))
     } catch {
       return null
     }
+    if (
+      bytes.byteLength !== a.bytes ||
+      !a.sha256 ||
+      createHash('sha256').update(bytes).digest('hex') !== a.sha256
+    )
+      return 'changed'
+    return bytes
   }
 
   /** The bytes of an image the app has (to send it back to a provider). */

@@ -65,6 +65,22 @@ describe('General mode', () => {
     }
   })
 
+  it('at most 10 files a message, from the picker too', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await nextAttach(
+        page,
+        Array.from({ length: 11 }, (_, i) => `f${i}.txt`)
+      )
+      await page.locator('[data-attach-file]').click()
+      await expect.poll(() => page.getByText('At most 10 files per message.').count()).toBe(1)
+      expect(await page.locator('[data-file-tray] [data-file-chip]').count()).toBe(10)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Direct mode has no file button', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

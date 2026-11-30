@@ -29,7 +29,8 @@ import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
 import { sniffDocument } from './documents'
-import type { DocFacts } from '@shared/documents'
+import { tooLargeText, uploadLimit, type DocFacts } from '@shared/documents'
+import { readPickedFile } from '../core/picked-file'
 
 export const UPLOADS_DIR = 'uploads'
 export const LAYERS_DIR = 'layers'
@@ -101,27 +102,20 @@ export class UploadStore {
     return facts
   }
 
-  /** Read a file you chose or dropped (only read), and attach a copy. */
+  /**
+   * Read a file you chose (only read), and attach a copy: with the pickers'
+   * shared helper (core/picked-file.ts): the real place looked up once, the
+   * app's data folder refused there, its size limit (by type) checked before
+   * anything is read, and one handle.
+   */
   async addFromPath(path: string): Promise<Attached | AttachedDoc> {
-    let size: number
-    try {
-      const s = await stat(path)
-      if (!s.isFile()) throw new UploadError('That isn’t a file.')
-      size = s.size
-    } catch (err) {
-      if (err instanceof UploadError) throw err
-      throw new UploadError('The file couldn’t be read.')
-    }
-    if (size > MAX_UPLOAD_BYTES)
-      throw new UploadError(
-        `The file is too large (${Math.round(size / 1e6)} MB; at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB).`
-      )
-    let bytes: Uint8Array
-    try {
-      bytes = new Uint8Array(await readFile(path))
-    } catch {
-      throw new UploadError('The file couldn’t be read.')
-    }
+    const { bytes } = await readPickedFile(path, {
+      dataDir: this.d.dataDir,
+      fail: (m) => new UploadError(m),
+      refused: 'That file can’t be attached.',
+      maxBytes: (real) => uploadLimit(basename(real)),
+      tooLarge: tooLargeText
+    })
     return this.add(bytes, basename(path))
   }
 

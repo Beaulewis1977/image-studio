@@ -6,6 +6,8 @@
 //   https://developers.openai.com/api/docs/guides/file-inputs
 //   https://aistudio.google.com/docs/document-processing
 
+import { MAX_UPLOAD_BYTES } from './edits'
+
 export type DocKind = 'text' | 'pdf'
 
 /** What the app found in an attached file (from its bytes). */
@@ -104,6 +106,23 @@ export const TEXT_TYPES: Record<string, string> = {
   ini: 'text/x-ini',
   srt: 'text/plain',
   vtt: 'text/vtt'
+}
+
+/**
+ * The most bytes taken for a file by its name, checked before it's read (the
+ * PC's picker and drop, the phone's upload): a PDF 10 MB, a text file 1 MB,
+ * anything else the image limit. Its bytes are checked again once read.
+ */
+export function uploadLimit(name: string): number {
+  const ext = /\.([A-Za-z0-9]+)$/.exec(name)?.[1]?.toLowerCase() ?? ''
+  if (ext === 'pdf') return MAX_PDF_BYTES
+  if (TEXT_TYPES[ext]) return MAX_TEXT_FILE_BYTES
+  return MAX_UPLOAD_BYTES
+}
+
+/** "The file is too large (12 MB; at most 10 MB)." */
+export function tooLargeText(size: number, max: number): string {
+  return `The file is too large (${Math.max(1, Math.round(size / 1e6))} MB; at most ${max / 1024 / 1024} MB).`
 }
 
 /** Extensions for the file dialog (and the phone's picker). */

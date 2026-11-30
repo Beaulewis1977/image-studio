@@ -22,7 +22,7 @@ import { providerSpending } from '@shared/types'
 import type { ChatService } from './chat/service'
 import { lineageTree } from './edits/lineage'
 import { UploadError, type Attached, type AttachedDoc, type UploadStore } from './edits/uploads'
-import { DOC_EXTENSIONS } from '@shared/documents'
+import { DOC_EXTENSIONS, MAX_FILES_PER_MESSAGE } from '@shared/documents'
 import { isInside } from './core/safe-paths'
 import {
   checkDraft,
@@ -420,7 +420,11 @@ export function registerIpc(d: IpcDeps): void {
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     if (r.canceled) return []
     const out: AttachResult[] = []
-    for (const p of r.filePaths.slice(0, 32)) out.push(await fromPath(p))
+    // Files to discuss: at most 10 a message, the rest never read.
+    const most = files ? MAX_FILES_PER_MESSAGE : 32
+    for (const p of r.filePaths.slice(0, most)) out.push(await fromPath(p))
+    for (const p of r.filePaths.slice(most))
+      out.push({ ok: false, name: basename(p), error: `At most ${most} files at a time.` })
     return out
   })
   handle('attach:bytes', (_e, bytes: unknown, name: unknown) => {

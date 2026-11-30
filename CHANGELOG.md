@@ -49,7 +49,9 @@ more providers of Phase 10. Checked against OpenAI's and Google's docs on
   start a new chat.
 - A file moved to the Trash stops its chat being sent (restore it, or start
   a new chat).
-- If you go back to 1.2, chats set to General mode act as Chat mode there.
+- If you go back to 1.2.x: files attached in 1.3 appear as uploads there and
+  can be saved from a paired phone; chats or projects set to General need
+  switching to Chat before sending.
 
 ### Behind the scenes
 

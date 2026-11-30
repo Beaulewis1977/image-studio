@@ -24,7 +24,13 @@ import {
   X,
   FileText
 } from 'lucide-react'
-import { DOC_EXTENSIONS, type MessageFile } from '@shared/documents'
+import {
+  DOC_EXTENSIONS,
+  MAX_FILES_PER_MESSAGE,
+  tooLargeText,
+  uploadLimit,
+  type MessageFile
+} from '@shared/documents'
 import { FileTray } from './FileTray'
 import { useAnimateInbox, type AnimatePick } from '@/lib/animate'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
@@ -190,6 +196,12 @@ export function Composer({
           continue
         }
         if (r.doc) {
+          if (filesRef.current.length >= MAX_FILES_PER_MESSAGE) {
+            toast.error(`${r.asset.originalName ?? r.asset.name} wasn’t attached`, {
+              description: `At most ${MAX_FILES_PER_MESSAGE} files per message.`
+            })
+            continue
+          }
           const doc = r.doc
           const f: MessageFile = {
             assetId: r.asset.id,
@@ -579,8 +591,16 @@ export function Composer({
           f.type.startsWith('image/') ||
           /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name) ||
           DOC_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? '')
-        )
+        ) {
+          // Its size is checked before it's read.
+          if (f.size > uploadLimit(f.name)) {
+            toast.error(`${f.name} wasn’t attached`, {
+              description: tooLargeText(f.size, uploadLimit(f.name))
+            })
+            continue
+          }
           addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
+        }
     })().catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
   }
 

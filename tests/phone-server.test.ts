@@ -516,6 +516,25 @@ describe('the server', () => {
       (await up(Buffer.alloc(1), 'x', { 'Content-Length': String(65 * 1024 * 1024) })).status
     ).toBe(413)
   })
+
+  it('a file to discuss is held to its own limit by its name, before its body is read (Phase 11)', async () => {
+    const token = await pair()
+    const up = (name: string, length: number) =>
+      raw('POST', `/api/upload?name=${encodeURIComponent(name)}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(length),
+          // Refused before its body is read: the server closes that connection.
+          Connection: 'close'
+        },
+        body: Buffer.alloc(1)
+      })
+    // A text file: 1 MB; a PDF: 10 MB (the image limit is 64 MB).
+    expect((await up('notes.txt', 2 * 1024 * 1024)).status).toBe(413)
+    expect((await up('report.pdf', 11 * 1024 * 1024)).status).toBe(413)
+    expect(h.db.assets.list().some((a) => a.media === 'document')).toBe(false)
+  })
 })
 
 describe('read-only mode and what only the PC can OK', () => {

@@ -13,6 +13,7 @@
 //   to the image model.
 // Only the common provider interface is used here: no provider's own types.
 
+import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type {
   ChatChange,
@@ -992,6 +993,24 @@ export class ChatService {
     return this.d.phonePolicy?.() ?? { confirmOnPc: this.d.settings().phone?.confirmOnPc !== false }
   }
 
+  /** An image or file you attached in this chat (up to `upTo`) is in the Trash or its file is missing. */
+  private attachmentGone(messages: Message[], upTo: string): boolean {
+    for (const m of messages) {
+      if (m.role === 'user')
+        for (const id of [
+          ...(m.attachments ?? []).flatMap((a) =>
+            [a.assetId, a.sendAssetId, a.maskId, a.markupId].filter((x): x is string => !!x)
+          ),
+          ...(m.files ?? []).map((f) => f.assetId)
+        ]) {
+          const a = this.d.db.assets.get(id)
+          if (!a || !existsSync(a.path)) return true
+        }
+      if (m.id === upTo) break
+    }
+    return false
+  }
+
   /** A draft's files (Phase 11) as their message snapshots: only documents you attached. */
   private draftFiles(ids: string[] | undefined): MessageFile[] {
     return (ids ?? []).flatMap((id) => {
@@ -1038,28 +1057,27 @@ export class ChatService {
 
   /**
    * A chat request's estimate lines. With a PDF whose pages can’t be
-   * counted, its input is the model's input limit (the bound) and the cost
-   * shows as "at most" (approved 2026-11-30); null: no price.
+   * counted, it's the most the request can cost (approved 2026-11-30): its
+   * input at the model's input limit and its reply at `maxOut` (the
+   * request's max_output_tokens) or else the model's output limit, shown as
+   * "at most". Null: no price (or no reply limit to bound it by).
    */
   private chatLines(
     ref: ModelRef,
     chars: number,
     images: number,
-    files: FileSize
+    files: FileSize,
+    maxOut?: number
   ): { lines: UsageLine[] | null; atMost: boolean } {
     const est = this.d.registry.get(ref.provider)?.estimate
     const lines = est?.chat?.(ref.model, chars, images, files.pages) ?? null
     if (!lines || !files.unknownPages) return { lines, atMost: false }
     const bound = est?.chatBound?.(ref.model, { bytes: 0, items: 0, images: [], pdfs: files.pdfs })
-    if (!bound) return { lines: null, atMost: true }
-    const context = bound.find((l) => l.contextTokens)?.contextTokens
+    const reply = maxOut ?? this.d.registry.model(ref)?.chat?.maxOutputTokens
+    const out = bound?.find((l) => l.unit === 'output_token')
+    if (!bound || !reply || !out) return { lines: null, atMost: true }
     return {
-      lines: [
-        ...bound.filter((l) => l.unit !== 'output_token'),
-        ...lines
-          .filter((l) => l.unit === 'output_token')
-          .map((l) => (context ? { ...l, contextTokens: context } : l))
-      ],
+      lines: [...bound.filter((l) => l !== out), { ...out, quantity: reply }],
       atMost: true
     }
   }
@@ -1688,12 +1706,14 @@ export class ChatService {
     }
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
+    // Its files too (Phase 11): queued, they aren't in the chat's files yet.
     const est = await this.estimate(
       sid,
       {
         ...next.send!,
         text: next.text,
         attachments: next.attachments,
+        ...(next.files?.length ? { files: next.files.map((f) => f.assetId) } : {}),
         ...(next.animate ? { animate: next.animate } : {})
       },
       next.origin
@@ -2086,7 +2106,13 @@ export class ChatService {
     animate = false
   ): Cost {
     const size = requestSize(req)
-    const raw = this.chatLines(send.chatModel, size.chars + 2000, size.images, size.files).lines
+    const raw = this.chatLines(
+      send.chatModel,
+      size.chars + 2000,
+      size.images,
+      size.files,
+      req.maxOutputTokens
+    ).lines
     // "Animate SVG": the whole SVG may come back as output tokens (its worst case).
     const lines = raw && animate ? animateWorst(raw) : raw
     let cost: Cost = lines
@@ -2559,7 +2585,12 @@ export class ChatService {
       tools,
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
       ...(native ? { nativeImage: { model: send.imageModel.model, options: opts } } : {}),
-      ...(rt.log.chatState && !unchained ? { state: rt.log.chatState } : {}),
+      // An attachment gone from the chat (in the Trash, or its file missing):
+      // never continued from the provider's stored copy, which still holds it;
+      // rebuilt from the app's own copy, which leaves it out or refuses.
+      ...(rt.log.chatState && !unchained && !this.attachmentGone(rt.log.list(), user.id)
+        ? { state: rt.log.chatState }
+        : {}),
       resumable: settings.advanced.resumableChats
     }
     if (mode === 'none' && imageInfo?.image && send.mode !== 'general')
@@ -4363,6 +4394,9 @@ export function requestSize(req: ChatRequest): {
   for (const c of req.context) {
     images += c.images.length
     if (c.role === 'user') all.push(...(c.files ?? []))
+    // Text files are text in the request (Phase 11).
+    if (c.role === 'user')
+      for (const f of c.files ?? []) if (f.kind === 'text') chars += f.chars ?? f.bytes
     if (c.role === 'tool') chars += c.name.length + c.output.length
     else chars += c.text.length
     if (c.role === 'assistant') chars += JSON.stringify(c.toolCalls).length
