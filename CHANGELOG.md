@@ -3,6 +3,63 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.3.0: General chat mode (Phase 11)
+
+A text chat with any chat model, and files to discuss. Built before the
+more providers of Phase 10. Checked against OpenAI's and Google's docs on
+2026-11-30.
+
+### Added
+
+- **General mode**, next to Chat and Direct: a text chat with any chat model
+  you have a key for (OpenAI or Gemini), with no tool at all: no image or
+  video tool, no built-in image tool, no conversions. It costs only the
+  chat's tokens, with the usual estimate, budgets, daily cap and phone rules,
+  and works from the phone too. Switch modes for any message; the mode for
+  new chats is in Settings → Generation defaults (and a project's defaults).
+- **Attach a file** (Chat and General mode, never Direct): text files (TXT,
+  Markdown, CSV, TSV, JSON, XML, HTML, CSS and code) up to 1 MB, and PDFs up
+  to 10 MB, 10 a message, on the PC and the phone. Each is checked by its
+  bytes and copied into the app's uploads (your file is only read); the same
+  file twice is one copy.
+  - Text goes to the model as text the app reads itself, the same for every
+    provider.
+  - A PDF goes as the provider's documented PDF input: OpenAI's `input_file`
+    (its text and page images), Gemini's `document` block. Every OpenAI and
+    Gemini chat model the app lists reads PDFs.
+  - Files go with every later message in the chat (switching provider mid-chat
+    too), and the estimate counts them each time.
+  - Your message shows its files; branching from it brings them back.
+  - Files show in the gallery only under **Uploaded**, as a file icon (the app
+    never shows their contents), and go to the Trash like any upload.
+- **Estimates for PDFs**: Gemini at about 560 tokens a page (Google's
+  figure); OpenAI at about 1,500 a page (OpenAI doesn't say; an estimate).
+  The daily cap holds a request with a PDF at the most it can cost: the
+  model's whole input limit, at the long-context price. When a PDF's pages
+  can't be counted (a compressed PDF), the estimate is that amount, shown as
+  "at most $X", and it asks only when that's over your per-request limit.
+
+### Known limits
+
+- No Office files (Word, Excel, PowerPoint) yet: save them as PDF or CSV.
+- A PDF goes as it is, its own metadata (author, title) included.
+- Every file goes with every message in its chat: a long chat about a big
+  PDF costs more each time (the estimate shows it). Over OpenAI's 50 MB of
+  files in one request, or Google's 20 MB request limit, nothing is sent:
+  start a new chat.
+- A file moved to the Trash stops its chat being sent (restore it, or start
+  a new chat).
+- If you go back to 1.2, chats set to General mode act as Chat mode there.
+
+### Behind the scenes
+
+- No new network host: files go inline to `api.openai.com` and
+  `generativelanguage.googleapis.com/v1beta` (no Files API).
+- An attached file is never served to a window or the phone (a text file can
+  be HTML); it's only read to send it.
+- A tool add-on can mark itself for General mode (none does yet: room for
+  the PC file tools of Phase 12).
+
 ## 1.2.1: A fix for the first save into a new folder
 
 ### Fixed
