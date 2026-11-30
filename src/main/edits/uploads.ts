@@ -11,7 +11,7 @@
 // they're for.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import {
@@ -111,7 +111,11 @@ export class UploadStore {
    * app's data folder refused there, its size limit (by type) checked before
    * anything is read, and one handle.
    */
-  async addFromPath(path: string): Promise<Attached | AttachedDoc> {
+  async addFromPath(
+    path: string,
+    /** false: "Attach images" (a document picked there is refused). */
+    documents = true
+  ): Promise<Attached | AttachedDoc> {
     const { bytes } = await readPickedFile(path, {
       dataDir: this.d.dataDir,
       fail: (m) => new UploadError(m),
@@ -119,7 +123,7 @@ export class UploadStore {
       maxBytes: (real) => uploadLimit(basename(real)),
       tooLarge: tooLargeText
     })
-    return this.add(bytes, basename(path))
+    return this.add(bytes, basename(path), documents)
   }
 
   /** Attach a copy of these bytes (a pasted image, or a file's contents). */
@@ -136,11 +140,13 @@ export class UploadStore {
     if (doc) return this.addDocument(bytes, displayName(name), doc)
     const facts = this.check(bytes)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    // The same file attached again: the copy the app already has, when its
-    // file is still those bytes (otherwise a new upload with a new id:
+    // The same file attached again: the copy the app already has.
+    const had = this.d.db.assets
+      .list()
+      .find((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom)
+    // The copy the app has, when its file is there (otherwise a new upload:
     // nothing is ever written over a file).
-    const had = await this.sameCopy(sha256, (a) => !a.derivedFrom)
-    if (had) {
+    if (had && (await stat(had.path).catch(() => null))?.isFile()) {
       // Its record gets today's findings (location found by a newer check, say).
       if (JSON.stringify(had.facts) !== JSON.stringify(facts)) {
         const fresh = { ...had, facts }
@@ -159,23 +165,11 @@ export class UploadStore {
   }
 
   /**
-   * An upload the app already has with these bytes: only one whose file still
-   * hashes to them (a changed or missing one is never reused).
+   * A document: every attach is a fresh copy with a new id (nothing in the
+   * uploads folder is read or compared; its SHA-256 is checked before each send).
    */
-  private async sameCopy(sha256: string, match: (a: Asset) => boolean): Promise<Asset | undefined> {
-    for (const a of this.d.db.assets.list()) {
-      if (a.source !== 'upload' || a.sha256 !== sha256 || !match(a)) continue
-      const b = await readFile(a.path).catch(() => null)
-      if (b && createHash('sha256').update(b).digest('hex') === sha256) return a
-    }
-    return undefined
-  }
-
-  /** A document: copied in like an image (the same file twice is one copy). */
   private async addDocument(bytes: Uint8Array, name: string, doc: DocFacts): Promise<AttachedDoc> {
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const had = await this.sameCopy(sha256, (a) => a.media === 'document')
-    if (had) return { asset: had, doc }
     const id = randomUUID()
     // Saved as .pdf or .txt (backup copies uploads by a 2–5 letter extension);
     // the file's own type stays in `mime`, its name in `originalName`.

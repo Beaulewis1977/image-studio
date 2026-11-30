@@ -395,7 +395,7 @@ export function registerIpc(d: IpcDeps): void {
     }
   }
   // Only paths the native file dialog returned (never one from the window).
-  const fromPath = (p: string): Promise<AttachResult> => {
+  const fromPath = (p: string, documents: boolean): Promise<AttachResult> => {
     // Never the app's own data (keys, records).
     if (!isAbsolute(p) || isInside(p, d.dataDir))
       return Promise.resolve({
@@ -403,7 +403,7 @@ export function registerIpc(d: IpcDeps): void {
         name: basename(p),
         error: 'That file can’t be attached.'
       })
-    return attached(p, () => d.uploads.addFromPath(p))
+    return attached(p, () => d.uploads.addFromPath(p, documents))
   }
   handle('attach:pick', async (_e, kind: unknown, left: unknown) => {
     const win = d.window()
@@ -419,16 +419,17 @@ export function registerIpc(d: IpcDeps): void {
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     if (r.canceled) return []
-    // Files to discuss: a selection bigger than the message's room (of its
-    // 10, counting those already attached) is refused before any is read.
+    // A selection bigger than the message's room (of its 10, counting those
+    // already attached) is refused before any is read, in either picker.
     const room =
       typeof left === 'number' && Number.isInteger(left)
         ? Math.max(0, Math.min(left, MAX_FILES_PER_MESSAGE))
         : MAX_FILES_PER_MESSAGE
-    const many = files ? tooManyFiles(r.filePaths.length, room) : null
+    const many = tooManyFiles(r.filePaths.length, room)
     if (many) return [{ ok: false, name: `${r.filePaths.length} files`, error: many }]
+    // "Attach images" takes images only (checked by their bytes).
     const out: AttachResult[] = []
-    for (const p of r.filePaths.slice(0, 32)) out.push(await fromPath(p))
+    for (const p of r.filePaths) out.push(await fromPath(p, files))
     return out
   })
   // Pasted or dropped on the PC: images only (documents go through Attach a

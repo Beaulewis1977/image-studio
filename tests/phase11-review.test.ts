@@ -1,7 +1,7 @@
 // Review of PR #31 (Codex on c3321af): each test fails without its fix.
 // Fake servers and temp folders only: no real API is called.
 
-import { mkdir, open, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '../src/shared/chat'
@@ -261,25 +261,18 @@ describe('review 2: the 10-file limit counts files already attached', () => {
   })
 })
 
-describe('review 2: a damaged copy is never reused on attach', () => {
-  it('a document whose stored copy changed: a new copy, new id; the old file untouched', async () => {
-    h = await chatHarness('p11-dedupe')
-    const first = (await h.uploads.add(pdf(1), 'a.pdf')) as AttachedDoc
-    await writeFile(first.asset.path, 'damaged')
-    const again = (await h.uploads.add(pdf(1), 'a.pdf')) as AttachedDoc
-    expect(again.asset.id).not.toBe(first.asset.id)
-    expect(again.asset.path).not.toBe(first.asset.path)
-    expect(await readFile(first.asset.path, 'utf8')).toBe('damaged')
-    expect(Buffer.compare(await readFile(again.asset.path), Buffer.from(pdf(1)))).toBe(0)
-  })
-
-  it('an image whose stored copy changed: the same', async () => {
-    h = await chatHarness('p11-dedupe-img')
-    const bytes = photo(6, 6)
-    const first = (await h.uploads.add(bytes, 'p.png')) as Attached
-    await writeFile(first.asset.path, 'damaged')
-    const again = (await h.uploads.add(bytes, 'p.png')) as Attached
-    expect(again.asset.id).not.toBe(first.asset.id)
-    expect(await readFile(first.asset.path, 'utf8')).toBe('damaged')
+describe('review 3: "Attach images" takes images only', () => {
+  it('a document picked there is refused by its bytes; nothing is added', async () => {
+    h = await chatHarness('p11-images-only')
+    dir = await makeTemp('p11-images-only-src')
+    const p = join(dir, 'looks-like.png')
+    await writeFile(p, pdf(1))
+    await expect(h.uploads.addFromPath(p, false)).rejects.toThrow(USE_ATTACH_FILE)
+    const t = join(dir, 'notes.txt')
+    await writeFile(t, 'hello')
+    await expect(h.uploads.addFromPath(t, false)).rejects.toThrow(USE_ATTACH_FILE)
+    expect(h.db.assets.list().some((a) => a.media === 'document')).toBe(false)
+    // Attach a file still takes it.
+    expect(((await h.uploads.addFromPath(t)) as AttachedDoc).doc.kind).toBe('text')
   })
 })

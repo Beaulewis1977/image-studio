@@ -83,6 +83,50 @@ describe('General mode', () => {
     }
   })
 
+  it('Attach images is told its room too (of 10)', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await nextAttach(page, ['a.png', 'b.png'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(2)
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(async () => (await calls(page, 'attachFiles')).length).toBe(2)
+      expect((await calls(page, 'attachFiles')).map((c) => c.args)).toEqual([
+        ['images', 10],
+        ['images', 8]
+      ])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('both attach buttons wait while a pick is under way', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    type Hold = { stub: { attachHold: (() => void)[] | null } }
+    try {
+      await page.evaluate(() => {
+        ;(globalThis as unknown as Hold).stub.attachHold = []
+      })
+      const images = page.getByRole('button', { name: 'Attach images' })
+      const file = page.locator('[data-attach-file]')
+      await file.click()
+      await expect.poll(() => file.isDisabled()).toBe(true)
+      expect(await images.isDisabled()).toBe(true)
+      await page.evaluate(() => {
+        const s = (globalThis as unknown as Hold).stub
+        for (const r of s.attachHold ?? []) r()
+        s.attachHold = null
+      })
+      await expect.poll(() => file.isDisabled()).toBe(false)
+      expect(await images.isDisabled()).toBe(false)
+      expect(await calls(page, 'attachFiles')).toHaveLength(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('a dropped document is refused: “Use Attach a file for documents.”', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

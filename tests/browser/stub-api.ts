@@ -137,6 +137,8 @@ export interface StubState {
   nextAttach: string[]
   /** While set, estimateImageAction waits here until the test lets it through. */
   estimateHold: (() => void)[] | null
+  /** Picks wait (unanswered) until the test releases them. */
+  attachHold: (() => void)[] | null
   /**
    * With startRefreshing: the models refresh at start stays under way until
    * the test ends it here (no timer, so a check that it's under way can't race it).
@@ -334,6 +336,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     calls: [],
     nextAttach: [],
     estimateHold: null,
+    attachHold: null,
     endModelsRefresh: () => undefined,
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
@@ -1331,6 +1334,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     attachFiles: async (kind, left) => {
       log('attachFiles', kind ?? 'images', left)
+      if (state.attachHold) await new Promise<void>((r) => state.attachHold!.push(r))
       return state.nextAttach.splice(0).map(kind === 'files' ? stubDoc : stubAttach)
     },
     attachBytes: async (bytes, name) => {

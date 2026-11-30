@@ -77,7 +77,7 @@ describe('the upload store and the image store', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  it('copies a PDF in (the original only read); the same file twice is one copy', async () => {
+  it('copies a PDF in (the original only read)', async () => {
     const src = join(dir, 'Report 2026.pdf')
     await writeFile(src, pdf(2))
     const r = (await store.addFromPath(src)) as AttachedDoc
@@ -93,8 +93,6 @@ describe('the upload store and the image store', () => {
     expect(basename(r.asset.path)).toBe(`${r.asset.id}.pdf`)
     expect(r.asset.path.startsWith(join(dir, 'data', 'uploads'))).toBe(true)
     expect(Buffer.compare(await readFile(src), Buffer.from(pdf(2)))).toBe(0)
-    const again = (await store.add(pdf(2), 'copy.pdf')) as AttachedDoc
-    expect(again.asset.id).toBe(r.asset.id)
   })
 
   it('a text file is saved as .txt, its type and name kept', async () => {

@@ -560,7 +560,7 @@ export const phoneApi: StudioApi = {
     const out: AttachResult[] = []
     const picked = await pickFiles(kind === 'files' ? PHONE_DOC_ACCEPT : PHONE_ACCEPT)
     // Files to discuss: more than the message's room is refused before any is read.
-    const many = kind === 'files' ? tooManyFiles(picked.length, left) : null
+    const many = tooManyFiles(picked.length, left)
     if (many) return [{ ok: false, name: `${picked.length} files`, error: many }]
     // Each one's size is checked before it's read.
     for (const f of picked.slice(0, 16))

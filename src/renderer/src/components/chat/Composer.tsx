@@ -171,6 +171,9 @@ export function Composer({
   }>(null)
   const sendingRef = useRef(false)
   const [dragging, setDragging] = useState(false)
+  /** A pick or copy is under way: both attach buttons wait, so two never overlap. */
+  const attachingRef = useRef(false)
+  const [attaching, setAttaching] = useState(false)
   /** The image whose mask or markup you're painting. */
   const [painting, setPainting] = useState<null | { assetId: string; kind: 'mask' | 'markup' }>(
     null
@@ -541,30 +544,37 @@ export function Composer({
         cur.map((x) => (x.assetId === id ? { ...x, maskId: undefined, markupId: undefined } : x))
       )
   }
-  const attachPicked = async (kind: 'images' | 'files' = 'images'): Promise<void> => {
+  const whileAttaching = async (work: () => Promise<void>): Promise<void> => {
+    if (attachingRef.current) return
+    attachingRef.current = true
+    setAttaching(true)
     try {
-      addResults(
-        await api.attachFiles(
-          kind,
-          kind === 'files' ? MAX_FILES_PER_MESSAGE - filesRef.current.length : undefined
-        )
-      )
-    } catch (e) {
-      toast.error(kind === 'files' ? 'Files weren’t attached' : 'Images weren’t attached', {
-        description: errorMessage(e)
-      })
+      await work()
+    } finally {
+      attachingRef.current = false
+      setAttaching(false)
     }
   }
+  const attachPicked = (kind: 'images' | 'files' = 'images'): Promise<void> =>
+    whileAttaching(async () => {
+      try {
+        // The picker refuses a selection bigger than the room left (of 10).
+        const used = kind === 'files' ? filesRef.current.length : itemsRef.current.length
+        addResults(await api.attachFiles(kind, MAX_FILES_PER_MESSAGE - used))
+      } catch (e) {
+        toast.error(kind === 'files' ? 'Files weren’t attached' : 'Images weren’t attached', {
+          description: errorMessage(e)
+        })
+      }
+    })
   const onPaste = (e: React.ClipboardEvent): void => {
     const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
     if (!files.length) return
     e.preventDefault()
-    void (async () => {
+    void whileAttaching(async () => {
       for (const f of files.slice(0, 16))
         addResults([await api.attachBytes(await fileBytes(f), f.name || 'Pasted image')])
-    })().catch((err) =>
-      toast.error('The image wasn’t attached', { description: errorMessage(err) })
-    )
+    }).catch((err) => toast.error('The image wasn’t attached', { description: errorMessage(err) }))
   }
   const onDrop = (e: React.DragEvent): void => {
     setDragging(false)
@@ -583,7 +593,7 @@ export function Composer({
     if (!files.length) return
     e.preventDefault()
     // Dropped files go in as their bytes (the window never sends a path to read).
-    void (async () => {
+    void whileAttaching(async () => {
       for (const f of files.slice(0, 16)) {
         // Documents attach only through Attach a file (the picker's safe open).
         if (DOC_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? '')) {
@@ -603,7 +613,7 @@ export function Composer({
           addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
         }
       }
-    })().catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
+    }).catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
   }
 
   return (
@@ -775,6 +785,7 @@ export function Composer({
             size="icon-sm"
             variant="ghost"
             aria-label="Attach images"
+            disabled={attaching}
             onClick={() => void attachPicked()}
           >
             <Paperclip />
@@ -786,6 +797,7 @@ export function Composer({
               size="icon-sm"
               variant="ghost"
               aria-label="Attach a file"
+              disabled={attaching}
               onClick={() => void attachPicked('files')}
               data-attach-file
             >

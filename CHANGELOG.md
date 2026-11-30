@@ -22,8 +22,8 @@ more providers of Phase 10. Checked against OpenAI's and Google's docs on
   to 10 MB, 10 a message, on the PC and the phone. On the PC, files attach
   only through this button (drag and drop and paste take images). Each is
   checked by its bytes and copied into the app's uploads (your file is only
-  read); the same file twice is one copy, and before each send the copy is
-  checked to still be those bytes.
+  read); each attach is its own copy, checked before each send to still be
+  those bytes.
   - Text goes to the model as text the app reads itself, the same for every
     provider.
   - A PDF goes as the provider's documented PDF input: OpenAI's `input_file`
