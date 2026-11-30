@@ -29,7 +29,7 @@ import { CostsService } from './providers/openai/costs'
 import { hideHome, log, setLogDir } from './core/logger'
 import { noSpellcheck } from './core/spellcheck'
 import { closeWrites } from './core/write-guard'
-import { quitApp } from './quit'
+import { quitApp, VideoQuitGuard } from './quit'
 import { onSecondInstance, QuitGate, tieToMainWindow } from './app-windows'
 import { devServerUrl, isDevServerUrl } from './core/app-url'
 import { installAppMenu } from './app-menu'
@@ -438,6 +438,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   await costs.load()
   costs.start()
   const chat = new ChatService({
+    // A provider's video, once it's saved (Phase 9b): facts and a poster with ffmpeg.
+    describeVideo: (id) => convert.describeVideo(id),
     // The chat's media tools (Phase 7b): convert_media and animate_svg. The
     // conversion service is made below; the tools only use it when called.
     tools: mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),
@@ -865,9 +867,33 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     .catch((err: unknown) => log.warn(`Recovering jobs: ${(err as Error).message}`))
   void images.retryPending().catch(() => undefined)
 
+  // While a clip is being made, closing the window or quitting asks first.
+  const videoQuit = new VideoQuitGuard(
+    () => chat.videoBusy(),
+    async (message) => {
+      const opts = {
+        type: 'warning' as const,
+        buttons: ['Quit anyway', 'Keep the app open'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        message
+      }
+      const w = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+      const r = w ? await dialog.showMessageBox(w, opts) : await dialog.showMessageBox(opts)
+      return r.response === 0
+    },
+    () => app.quit()
+  )
+
   // The first quit request runs the steps below; others while they run (the
   // last window closing, a second start) wait for them (app-windows.ts).
   app.on('before-quit', (e) => {
+    // A clip being made is lost if the app quits (Phase 9b): it asks first.
+    if (!quitGate.quitting && !videoQuit.allow()) {
+      e.preventDefault()
+      return
+    }
     if (!quitGate.beforeQuit(e)) return
     // Nothing new is sent from this moment (before the phone or anything else closes).
     chat.beginClose()
@@ -955,6 +981,10 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       }
     })
     mainWindow = win
+    // Closing the window while a clip is being made asks first (it quits the app).
+    win.on('close', (e) => {
+      if (!quitGate.quitting && !videoQuit.allow()) e.preventDefault()
+    })
     // This window is the app: once it closes, the hidden thumbnail and SVG
     // windows close too and the app quits (neither may keep it running).
     tieToMainWindow(

@@ -16,6 +16,7 @@
 
 import type { Message } from '@shared/chat'
 import { refusedFormat } from '@shared/options'
+import { coerceVideoOptions, videoInputProblem, videoMaxInputs } from '@shared/video-options'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
 import type { InputTokenMemory } from '../edits/input-memory'
@@ -26,6 +27,7 @@ import type {
   ImageOptions,
   ImageOutcome,
   Provider,
+  VideoOptions,
   VideoOutcome
 } from '../providers/types'
 import type { ProviderRegistry } from '../providers/registry'
@@ -55,7 +57,15 @@ export interface ImageToolDeps {
     promptChars: number,
     inputs: number | ImageDims[]
   ): Cost
-  videoEstimate(ref: ModelRef): Cost
+  videoEstimate(ref: ModelRef, options: VideoOptions, promptChars: number, inputs: number): Cost
+  /** The most a video can cost (held while it's made; the video budget's stop). */
+  videoBound(
+    ref: ModelRef,
+    options: VideoOptions,
+    promptBytes: number,
+    inputs: number,
+    estimate: Cost
+  ): Cost
   imageBound(
     ref: ModelRef,
     opts: ImageOptions,
@@ -92,8 +102,15 @@ export function parseArgs(
     if (!ids.length) return { error: 'No image ids were given (use img_N).' }
     return { prompt, imageIds: ids }
   }
-  if (name === CREATE_VIDEO)
-    return { prompt, imageIds: typeof a.image_id === 'string' && a.image_id ? [a.image_id] : [] }
+  if (name === CREATE_VIDEO) {
+    // image_ids (Phase 9b; up to the model's limit) or image_id (one, as before).
+    const ids = Array.isArray(a.image_ids)
+      ? a.image_ids.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 32)
+      : typeof a.image_id === 'string' && a.image_id
+        ? [a.image_id]
+        : []
+    return { prompt, imageIds: ids }
+  }
   return { error: `There’s no tool called ${name}.` }
 }
 
@@ -132,6 +149,8 @@ export interface ImageArgs {
   layer?: ContextImage
   layerKind?: 'mask' | 'markup'
   opts?: ImageOptions
+  /** A video's options (your choices, fitted to the model; never the chat model's). */
+  vopts?: VideoOptions
   inDims: ImageDims[]
   lineage?: Lineage
 }
@@ -222,8 +241,8 @@ async function checkImageCall(
   const card = { prompt, inputs: inputs.map((i) => i.assetId) }
   // What the image model takes as inputs (checked here: Chat mode plans
   // attachments for the chat model, which may take more).
-  const limits = info?.image?.inputs
-  if (limits && !video) {
+  const limits = video ? info?.video?.inputs : info?.image?.inputs
+  if (limits) {
     for (const i of inputs) {
       // The file that goes, as resolved once above (validated, priced and sent the same).
       const a = d.db.assets.get(i.sendId ?? i.assetId)
@@ -271,6 +290,22 @@ async function checkImageCall(
       `Not done: ${refused} Tell the user; don't try again with another format yourself.`,
       card
     )
+  // A video: your length, resolution and aspect ratio, fitted to the model.
+  // Too many images, or two over the model's limit for them: refused here,
+  // before anything is sent (so it costs nothing).
+  let vopts: VideoOptions | undefined
+  if (video) {
+    const v = coerceVideoOptions(turn.send.video, info.video)
+    vopts = { ...v, extras: {} }
+    const why = videoInputProblem(info.label, info.video, inputs.length, v.duration)
+    if (why)
+      return reject(
+        'refused',
+        `${why} Nothing was sent.`,
+        `Not done: ${why} Nothing was sent. Tell the user.`,
+        card
+      )
+  }
   const opts = video ? undefined : d.imageOptions(turn.send, info, name === EDIT_IMAGE)
   if (opts && parsed.count) opts.count = Math.min(parsed.count, info.image?.maxCount ?? 1)
   const inDims = [
@@ -278,17 +313,24 @@ async function checkImageCall(
     ...(layer ? [d.dims(layer.assetId)] : [])
   ]
   const lineage: Lineage | undefined =
-    name === EDIT_IMAGE && inputs.length
+    video && inputs.length
       ? {
-          kind: layerKind ?? 'edit',
+          kind: 'video',
           parentId: inputs[0].assetId,
           inputIds: inputs.map((i) => i.assetId),
-          // The files that really went, in order (copies without location…).
-          sentIds: inputs.map((i) => i.sendId ?? i.assetId),
-          ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
-          ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
+          sentIds: inputs.map((i) => i.sendId ?? i.assetId)
         }
-      : undefined
+      : name === EDIT_IMAGE && inputs.length
+        ? {
+            kind: layerKind ?? 'edit',
+            parentId: inputs[0].assetId,
+            inputIds: inputs.map((i) => i.assetId),
+            // The files that really went, in order (copies without location…).
+            sentIds: inputs.map((i) => i.sendId ?? i.assetId),
+            ...(layer && layerKind === 'mask' ? { maskId: layer.assetId } : {}),
+            ...(layer && layerKind === 'markup' ? { markupId: layer.assetId } : {})
+          }
+        : undefined
   return {
     name,
     video,
@@ -300,6 +342,7 @@ async function checkImageCall(
     ...(layer ? { layer } : {}),
     ...(layerKind ? { layerKind } : {}),
     ...(opts ? { opts } : {}),
+    ...(vopts ? { vopts } : {}),
     inDims,
     ...(lineage ? { lineage } : {})
   }
@@ -318,6 +361,9 @@ function imagePlugin(
     // unknown price, video), exactly as before the registry.
     approval: 'never',
     imageTool: true,
+    // create_video (Phase 9b): offered with the provider's own image tool too,
+    // and it returns once the provider has the job (the clip finishes in its card).
+    ...(video ? { videoTool: true, detach: true } : {}),
     runsWith: (turn) => (video ? (turn.send.videoModel ?? undefined) : turn.send.imageModel),
     async check(args, ctx) {
       const r = await checkImageCall(d, spec.name, args, ctx)
@@ -329,7 +375,20 @@ function imagePlugin(
       }
     },
     estimate(a) {
-      if (a.video) return { estimate: d.videoEstimate(a.ref), video: true }
+      if (a.video) {
+        const estimate = d.videoEstimate(a.ref, a.vopts!, a.prompt.length, a.inputs.length)
+        return {
+          estimate,
+          bound: d.videoBound(
+            a.ref,
+            a.vopts!,
+            Buffer.byteLength(a.prompt),
+            a.inputs.length,
+            estimate
+          ),
+          video: true
+        }
+      }
       const estimate = d.imageEstimate(a.ref, a.opts!, a.prompt.length, a.inDims)
       return {
         estimate,
@@ -341,12 +400,13 @@ function imagePlugin(
       provider: a.provider.info.id,
       model: a.ref.model,
       prompt: a.prompt,
-      ...(a.lineage ? { lineage: a.lineage } : {})
+      ...(a.lineage ? { lineage: a.lineage } : {}),
+      ...(a.vopts ? { videoOptions: clipOptions(a.vopts) } : {})
     }),
     async run(a, ctx) {
       const outcome: ImageOutcome | VideoOutcome = a.video
         ? await a.provider.video!.run(
-            { model: a.ref.model, prompt: a.prompt, options: { extras: {} }, inputs: a.inputs },
+            { model: a.ref.model, prompt: a.prompt, options: a.vopts!, inputs: a.inputs },
             ctx
           )
         : await a.provider.image!.run(
@@ -362,6 +422,7 @@ function imagePlugin(
           )
       return {
         usage: outcome.usage,
+        ...(a.video ? { results: outcome.results } : {}),
         // Paid: from here a failure leaves its journal entry open (picked up after a restart).
         finish: async () => {
           const { ids: saved, failed } = await ctx.saveResults(outcome.results, {
@@ -388,6 +449,19 @@ function imagePlugin(
         }
       }
     }
+  }
+}
+
+/** A clip's length, resolution and aspect ratio, as the gallery keeps them. */
+export function clipOptions(o: VideoOptions): {
+  duration?: number
+  resolution?: string
+  aspectRatio?: string
+} {
+  return {
+    ...(o.duration !== undefined ? { duration: o.duration } : {}),
+    ...(o.resolution ? { resolution: o.resolution } : {}),
+    ...(o.aspectRatio ? { aspectRatio: o.aspectRatio } : {})
   }
 }
 
@@ -465,18 +539,34 @@ export function imageTools(d: ImageToolDeps): AnyTool[] {
         !!turn.videoInfo?.video &&
         !!turn.send.videoModel &&
         !!d.registry.get(turn.send.videoModel.provider)?.video,
-      description: (turn) =>
-        `Create a video with ${turn.videoInfo!.label} (the video model the user chose). Video is expensive: the user confirms each one.`,
-      parameters: () => ({
+      description: (turn) => {
+        const v = coerceVideoOptions(turn.send.video, turn.videoInfo!.video)
+        const max = videoMaxInputs(turn.videoInfo!.video)
+        return [
+          `Create one video with ${turn.videoInfo!.label} (the video model the user chose): ${v.duration} s, ${v.resolution}, ${v.aspectRatio} (the user’s settings; you can’t change them).`,
+          turn.videoInfo!.video?.audio
+            ? 'It makes sound too: describe the sound, music or dialogue you want (or “no dialogue”).'
+            : '',
+          'Video is expensive: the user confirms each one.',
+          'It’s made in the background: this returns once it has started, and the video appears in its card when it’s done (don’t call it again for the same video).',
+          max
+            ? `You may give up to ${max} image${max === 1 ? '' : 's'} (img_N) to start from or keep consistent.`
+            : ''
+        ]
+          .filter(Boolean)
+          .join(' ')
+      },
+      parameters: (turn) => ({
         type: 'object',
         properties: {
           prompt: { type: 'string', description: 'The full video prompt.' },
-          image_id: {
-            type: ['string', 'null'],
-            description: 'An image to animate (img_N), or null for text to video.'
+          image_ids: {
+            type: ['array', 'null'],
+            items: { type: 'string' },
+            description: `Images to start from or use as references (img_N; at most ${Math.max(1, videoMaxInputs(turn.videoInfo?.video))}), or null for text to video.`
           }
         },
-        required: ['prompt', 'image_id'],
+        required: ['prompt', 'image_ids'],
         additionalProperties: false
       })
     })

@@ -80,7 +80,8 @@ describe('the Billing summary', () => {
       { id: 'p2', name: 'Book', usd: 0.75 }
     ])
     expect(sum.credits).toEqual([])
-    expect(sum.budgets).toEqual([])
+    // Only the video budget, which is on by default (Phase 9b).
+    expect(sum.budgets.map((b) => b.scope)).toEqual(['video'])
   })
 
   it('Image Studio’s OpenAI project: the credit period (no OpenAI budget needed) and the app’s own number for it', async () => {
@@ -137,7 +138,7 @@ describe('the Billing summary', () => {
       costs: { status: () => status, refresh: async () => status, reportedForDay: () => undefined },
       now
     })
-    expect(sum.budgets.map((b) => b.scope)).toEqual(['overall'])
+    expect(sum.budgets.map((b) => b.scope)).toEqual(['overall', 'video'])
     expect(sum.projectSince).toBe(day(startOfDay(2026, 11, 15, CHI)))
     expect(sum.projectReported).toBeCloseTo(3.2, 9)
     expect(sum.projectLocal).toBe(3)

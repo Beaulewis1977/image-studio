@@ -40,6 +40,7 @@ export interface AnimatedMediaProps {
   alt: string
   /** Shown while paused when the frame can't be drawn (e.g. the thumbnail). */
   still: string
+  /** A video: always with the player's own controls (play, sound, seek; it starts muted). */
   video?: boolean
   className?: string
   style?: React.CSSProperties
@@ -68,6 +69,7 @@ export function AnimatedMedia(p: AnimatedMediaProps) {
         muted
         loop
         playsInline
+        controls
         autoPlay={playing}
         preload="metadata"
         poster={p.still}

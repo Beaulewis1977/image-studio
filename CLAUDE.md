@@ -24,7 +24,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - Shown masked in the UI.
 3. **Network:** only these, plus the opt-in local phone companion (localhost or my Tailscale tailnet only):
    - `https://api.openai.com`;
-   - from Phase 9a, the Gemini API: exactly `https://generativelanguage.googleapis.com/v1beta` (the Interactions API and the models list; checked 2026-11-24). Images come back inline; a result URI is never downloaded in 9a. Phase 9b checks Google's docs for where generated videos download from and adds only those hosts;
+   - from Phase 9a, the Gemini API: exactly `https://generativelanguage.googleapis.com/v1beta` (the Interactions API and the models list; checked 2026-11-24). Images come back inline; a result URI is never downloaded in 9a. Phase 9b (checked 2026-11-28): Gemini Omni videos come back inline too (360p and 720p only), in the same streamed request (`store: false`; nothing is checked again later), so no other Google host is added: no Files API, no download URL, and the key goes only to that base;
    - from Phase 10, the API hosts of Runway Dev, Atlas Cloud and my own Microsoft Foundry resource (its address is specific to my Azure account, so I enter it in Settings). Check each provider's docs for the exact hosts;
    - **custom endpoints** (Phase 10): only hosts I add myself in Settings, HTTPS only, shown in a list I can review and remove. Never `http://` except `localhost` (for a local model server, if I add one);
    - **result downloads:** generated images and videos are often served from a provider's storage or CDN. The app may download a result only from an HTTPS URL that the provider returned for my own job, and never sends my API key to that URL.
@@ -117,7 +117,7 @@ My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\clau
 - **One provider interface.** OpenAI is the first implementation. Gemini and the Phase 10 providers must plug in later without rewriting chat, sessions, the gallery, billing or the phone companion. No OpenAI-specific types outside the OpenAI provider.
 - **Planned providers** (check each one's current docs, models, prices and terms when its phase starts; never invent details):
   - **OpenAI** (Phase 2): chat, images.
-  - **Google Gemini** (Phase 9a: chat, images; Phase 9b: Omni and Veo video).
+  - **Google Gemini** (Phase 9a: chat, images; Phase 9b: Gemini Omni video. Every Veo model in the Gemini API was shut down by 2026-10-22).
   - **Runway Dev** (Phase 10), Runway's developer API: Runway's own image and video models plus third-party models it offers (e.g. Kling, Seedance). Pay-as-you-go developer credits, separate from any Runway app subscription.
   - **Atlas Cloud** (Phase 10): one key for hundreds of image, video and chat models (e.g. Seedance, Seedream, Kling, Wan). Its chat is OpenAI-compatible; check whether its image/video calls are too, or need their own adapter.
   - **Microsoft Foundry** (Phase 10): Microsoft's MAI models (e.g. MAI-Image, and MAI chat models if available) through my own Azure Foundry resource: I enter its endpoint, my deployment names and an API key.
@@ -148,7 +148,7 @@ Make it feel like generating images in ChatGPT.
   - A chat model talks with me, decides when to create or edit an image, improves my prompt, and keeps the conversation's context. So follow-ups like "make the sky darker", "same character, now at night" or "remove the text" edit the right image.
   - Stream the text replies.
   - Show partial image previews while generating, if the API supports them.
-- **Mix and match:** the chat model and the image/video model are chosen separately and can come from different providers (e.g. GPT chat with a Seedream, MAI or Gemini image model, or with Kling, Seedance or Veo video).
+- **Mix and match:** the chat model and the image/video model are chosen separately and can come from different providers (e.g. GPT chat with a Seedream, MAI or Gemini image model, or with Kling, Seedance or Gemini Omni video).
   - When the chat model and the image model are both OpenAI, use OpenAI's built-in image tool (best context and partial previews).
   - Otherwise the app gives the chat model **its own tools** ("create image", "edit image", "create video"). The chat model writes the prompt and picks which earlier image to edit; the app runs it with the image or video model I selected, and sends the reference images that model needs.
   - The chat model can't switch to a different image/video model on its own; it uses the ones I selected. Each tool call shows its cost estimate, and the budget guard applies.
@@ -298,11 +298,14 @@ Make it feel like generating images in ChatGPT.
   - **MP4 is H.264 by Windows' own encoder (`h264_mf`)**; no x264/x265/OpenH264. Windows "N" editions need the Media Feature Pack for MP4 (WebM still works);
   - a conversion is an allow-listed **recipe** (data) built into a fixed argument list: never a raw command line from me or the AI. No shell, `-protocol_whitelist file,pipe` on every input, inputs only the app's assets, outputs new assets through the never-overwrite path (lineage `convert`), a timeout, progress and Cancel, no network.
 - **Phase 7b (0.7.1), the ffmpeg toolkit:** more recipe operations and outputs on the same safety rules: APNG, still PNG/JPEG/WebP/AVIF; resize, crop with aspect presets, rotate, flip, letterbox; trim, speed, reverse, boomerang, loop, fps, frame interpolation, fade; brightness/contrast/saturation, grayscale, sharpen, blur; text caption and watermark from the gallery; join clips, slideshow with crossfades, side-by-side/grid; extract frames as stills, poster frame, contact sheet; "fit under N MB" and GIF quality/dithering; a quick low-res preview before the full render; SVG → PNG/JPEG/WebP at any size; animated SVG (a chat model writes CSS/SMIL animation into an SVG, from a prompt or a gallery SVG, sanitized, a new asset with lineage `animate`, text-model cost only) → GIF/WebP/MP4/WebM, rendered frame by frame in the app's hidden window and encoded with ffmpeg; one `convert_media` registry tool so the chat can request recipes. Audio waits for Phase 9.
-- **Video with Google Veo (Phase 9b):** through the Gemini API with my Gemini key.
-  - When Phase 9b starts, check the current Veo models, options (length, resolution, aspect ratio, audio, image-to-video), prices and retirement dates. Google retires preview models often.
-  - Video is expensive. Always show the estimated cost and ask before each run, even under the budget.
-  - Videos are generated in the background (show progress), saved to the library and shown in the gallery with their prompt, model, options and cost.
-- **More video models (Phase 10):** Runway Dev (Runway's models, Kling, Seedance and others) and Atlas Cloud (Seedance, Kling, Wan and others), with the same rules as Veo: a cost estimate and a confirmation before each run, background progress, and results saved to the library and gallery.
+- **Video with Google Gemini Omni (Phase 9b, checked 2026-11-28):** through the Gemini API with my Gemini key.
+  - **No Veo:** every Veo model in the Gemini API was shut down (the 3.1 previews on 2026-10-22, 3.0 and 2.0 on 2026-06-30). Google's GA Veo is only on the Gemini Enterprise Agent Platform (Google Cloud sign-in, another host), so it's out.
+  - **`gemini-omni-1.2-flash` only** (stable, no shutdown date; `gemini-omni-1.1-flash` routes to it on 2026-12-03 and isn't offered): 3–15 s, 360p or 720p (1080p and 4K need the Files API download and wait), 16:9 or 9:16, audio always made, up to 6 input images (a start image or references). Defaults 5 s, 720p, 16:9; the length is always sent.
+  - **Requests (the simple design, approved 2026-11-28, round 3):** `store: false` and `stream: true`, like chat and images: Google doesn't keep the request as a stored interaction (nothing can be checked or picked up later), though its abuse-monitoring logs of prompts and responses are still kept (55 days on the paid tier), as for any request. A clip is one streamed request while the app runs; the chat isn't blocked (the clip finishes in its card). If the stream ends without a clip (the app closed, the network, too big, any error after Google accepted it), the clip is over as "may have been charged", its bound held until the end of the calendar month, and nothing is ever sent again or checked; a 4xx/5xx before the stream starts is "not charged". At the next start, a video job that didn't finish is marked the same way. One clip at a time (the lock is in memory only, freed whenever the clip's stream ends). The final gate check at the clip's bound is the last step right before the POST, after every journal write (a limit changed since your OK: nothing is held or sent, "Your limits changed; ask again"). A clip with no usage reported counts its bound. A saved clip passes an MP4 check (its top-level box sizes add up to the file's length); a library write that fails keeps it through the pending-asset path, as for images. Quitting while a clip is being made asks first ("A video is still being made. If you quit now it's lost and may still be charged. Quit anyway?"). Google can't cancel an Omni clip: Stop ends it (it may still be charged).
+  - Video is expensive. Always show the estimated cost and ask before each run, even under the budget. The OK is always given on the PC (the phone can start a clip and see its price).
+  - **Video budget:** its own monthly budget (on by default, $5, hard stop), on top of the per-provider and overall budgets. Video isn't counted or blocked by the daily cap; Today shows it as its own line.
+  - Videos are generated in the background (show progress); `create_video` returns once Google has the job and the clip finishes in its card. They're saved to the library and shown in the gallery with their prompt, model, options and cost. Every Omni video carries Google's invisible SynthID watermark.
+- **More video models (Phase 10):** Runway Dev (Runway's models, Kling, Seedance and others) and Atlas Cloud (Seedance, Kling, Wan and others), with the same rules as Omni: a cost estimate and a confirmation before each run, background progress, and results saved to the library and gallery.
 - Decide the details when each phase starts (plan first, as always).
 - If OpenAI adds a video API again, research it first (models, prices, whether the monthly API credit covers it) and label anything not covered **"billed to card"**.
 
@@ -331,7 +334,7 @@ Make it feel like generating images in ChatGPT.
   - **File access** (Phase 12): approved folders (add/remove), read-only or "may suggest writes" per folder, the app's output folder for written files, and the file-access log.
   - **Gallery:** default view and size.
   - **Phone & remote:** the wizard, paired devices, push, read-only mode, confirm on PC.
-  - **Video & animation:** says OpenAI video isn't available (shut down); ffmpeg (download / my own / remove), conversion defaults, GIF defaults (Phase 7); Veo video options in Phase 9b.
+  - **Video & animation:** says OpenAI video isn't available (shut down); ffmpeg (download / my own / remove), conversion defaults, GIF defaults (Phase 7); Google video options (Phase 9b): model, length, resolution, aspect ratio, what Google keeps.
   - **Data:** backup/export and import, Trash retention (never auto-empty unless I enable it), storage usage.
   - **Advanced:** logs, cache, about.
 - `Ctrl+,` opens Settings.
@@ -375,7 +378,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
-**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0). Next: Phase 9a.
+**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0) and 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0). Next: Phase 9b.
 
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 
@@ -416,9 +419,9 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
      - the Nano Banana image models for generation and edits;
      - the gallery's provider filter, a Google price table, Google credit tracking (the Google AI Pro monthly credit, "billed to card" past it), a fake Gemini server and provider contract tests, the allow-list update;
      - API keys only, never a Google sign-in.
-   - **9b (release 1.2): Google video and audio.**
-     - Gemini Omni and **Veo** video (text-to-video and image-to-video), with cost preview and confirmation, background progress, saved to the library and gallery;
-     - audio in conversions.
+   - **9b (release 1.2): Google video and audio** (two PRs; approved 2026-11-28).
+     - **PR A** (`feat/phase-9b-video`, no version bump): Gemini Omni 1.2 Flash video (text-to-video and image-to-video, see Animated images & video), with cost preview and confirmation, the video budget, background progress, resume after a restart, saved to the library and gallery; `create_video` from any chat and Direct mode; Settings → Video & animation.
+     - **PR B** (`feat/phase-9b-audio`, after PR A merges): audio in conversions (mute, volume, add an audio track from a file I pick; a clip keeps its sound with trim and fade), and release 1.2.0.
 10. **More providers & custom endpoints (release 1.3):**
     - **Runway Dev**, **Atlas Cloud** and **Microsoft Foundry (MAI)** providers: keys, models, capability maps, price tables, fake servers, allow-list hosts;
     - their image and video models (e.g. Kling, Seedance, Seedream, MAI-Image), using the long-running job support;

@@ -221,7 +221,8 @@ describe('the spend log', () => {
     await again.load()
     expect(again.spentIn(monthRange(now, CHI))).toBe(3)
     s = settings()
-    expect(again.budgets()).toEqual([])
+    // Only the video budget, which is on by default (Phase 9b).
+    expect(again.budgets().map((b) => b.scope)).toEqual(['video'])
   })
 })
 

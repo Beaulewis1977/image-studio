@@ -43,6 +43,12 @@ export interface GeminiRequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
   maxBytes?: number
+  /**
+   * Called synchronously as the very last step before a streamed request is
+   * sent, once its key is read (a video's final spending check, Phase 9b):
+   * it throws to send nothing.
+   */
+  beforeSend?: () => void
 }
 
 /** The models list; an interaction with images passes its own cap. */
@@ -147,6 +153,10 @@ export class GeminiClient {
     const sf = this.opts.streamFetcher
     if (!sf) throw new ProviderError(geminiTransport('blocked', 'Streaming isn’t set up.'))
     const { url, headers } = await this.prepare(path, o, 'text/event-stream')
+    // Stopped while its key was read: nothing has left the PC (not charged).
+    if (o.signal?.aborted) throw new ProviderError(geminiTransport('cancelled'), 'no')
+    // Nothing is awaited from here to the POST.
+    o.beforeSend?.()
     const stop = new AbortController()
     const signal = o.signal ? AbortSignal.any([o.signal, stop.signal]) : stop.signal
     const startTimer = setTimeout(() => stop.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 60_000)
@@ -162,13 +172,15 @@ export class GeminiClient {
       clearTimeout(startTimer)
       throw this.wrap(err, o.signal, stop.signal, true)
     }
-    clearTimeout(startTimer)
     if (!res.ok || res.status >= 300) {
       let text = ''
       try {
-        text = await readBounded(res.body, 256 * 1024)
+        // The request's timeout (and Stop) covers its error body too.
+        text = await untilAborted(readBounded(res.body, 256 * 1024), signal)
       } catch {
-        // Too large or cut off: classify by status alone.
+        // Too large, cut off, stalled or stopped: classify by status alone.
+      } finally {
+        clearTimeout(startTimer)
       }
       let parsed: unknown = text
       try {
@@ -178,6 +190,7 @@ export class GeminiClient {
       }
       throw new ProviderError(classifyGeminiError(res.status, parsed), 'no')
     }
+    clearTimeout(startTimer)
     return { res, done: () => stop.abort() }
   }
 
@@ -232,6 +245,17 @@ export class GeminiClient {
     }
     return out
   }
+}
+
+/** `p`, or a rejection as soon as `signal` aborts (whichever comes first). */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('aborted'))
+  let onAbort = (): void => undefined
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error('aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  return Promise.race([p, aborted]).finally(() => signal.removeEventListener('abort', onAbort))
 }
 
 /** A model's id from the models list (`models/gemini-x` → `gemini-x`). */

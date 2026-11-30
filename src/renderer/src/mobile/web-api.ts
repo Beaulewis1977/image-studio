@@ -535,6 +535,7 @@ export const phoneApi: StudioApi = {
   estimate: (sid, draft) => rpc('estimate', sid, draft),
   send: (sid, draft) => rpc('send', sid, draft),
   stop: (sid) => rpc('stop', sid),
+  stopClip: (sid, mid, key) => rpc('stopClip', sid, mid, key),
   stopAndSendNow: (sid, mid) => rpc('stopAndSendNow', sid, mid),
   editQueued: (sid, mid, text) => rpc('editQueued', sid, mid, text),
   removeQueued: (sid, mid) => rpc('removeQueued', sid, mid),
@@ -615,6 +616,8 @@ export const phoneApi: StudioApi = {
     if (/^https:\/\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer')
   },
   copyText: (text) => navigator.clipboard.writeText(text),
+  // The phone's page is a browser tab: nothing of the PC's to close.
+  closeWindow: async () => undefined,
 
   phoneStatus: onPc('Phone & remote'),
   phoneUpdate: onPc('Phone & remote'),

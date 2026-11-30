@@ -66,3 +66,43 @@ export async function quitApp(
   s.exit(forced)
   return forced ? 'forced' : 'clean'
 }
+
+/** What the app asks before quitting while a clip is being made (Phase 9b). */
+export const VIDEO_QUIT_MESSAGE =
+  'A video is still being made. If you quit now it’s lost and may still be charged. Quit anyway?'
+
+/**
+ * Before the window closes or the app quits: while a video is being made it
+ * asks first (once per quit), and quits itself on a yes. A clip can't be
+ * picked up after a restart (Google keeps nothing), so quitting loses it.
+ */
+export class VideoQuitGuard {
+  private okd = false
+  private asking = false
+
+  constructor(
+    private readonly busy: () => boolean,
+    private readonly ask: (message: string) => Promise<boolean>,
+    private readonly quit: () => void
+  ) {}
+
+  /** True: go on now. False: held (it asks; on a yes it quits again itself). */
+  allow(): boolean {
+    if (this.okd || !this.busy()) return true
+    if (!this.asking) {
+      this.asking = true
+      void this.ask(VIDEO_QUIT_MESSAGE).then(
+        (yes) => {
+          this.asking = false
+          if (!yes) return
+          this.okd = true
+          this.quit()
+        },
+        () => {
+          this.asking = false
+        }
+      )
+    }
+    return false
+  }
+}

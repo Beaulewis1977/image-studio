@@ -107,7 +107,7 @@ export class ToolRegistry {
    */
   offered(turn: TurnInfo): AnyTool[] {
     return this.all().filter((t) =>
-      t.imageTool
+      t.imageTool && !t.videoTool
         ? turn.imagePath === 'tools' && t.offered(turn)
         : !!turn.chatInfo?.chat?.functionTools && t.offered(turn)
     )

@@ -423,7 +423,36 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           text: 'Here’s a warm, quiet nook with',
           replyTo: 'm-u1',
           items: []
-        }
+        },
+        ...(opts.clipCard
+          ? [
+              {
+                id: 'm-a2',
+                sessionId: 's-3',
+                role: 'assistant' as const,
+                createdAt: NOW - H + 2,
+                updatedAt: NOW - H + 2,
+                status: 'done' as const,
+                text: 'Your video is on its way.',
+                replyTo: 'm-u1',
+                items: [
+                  {
+                    type: 'tool' as const,
+                    key: 'fc9',
+                    at: 0,
+                    name: 'create_video',
+                    label: 'Create video',
+                    icon: 'clapperboard' as const,
+                    status: 'running' as const,
+                    detached: true,
+                    startedAt: Date.now() - 65_000,
+                    model: { provider: 'google', model: 'gemini-omni-1.2-flash' },
+                    prompt: 'A paper boat on a pond'
+                  }
+                ]
+              }
+            ]
+          : [])
       ]
     }
   }
@@ -1137,6 +1166,18 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       stopNow(sid)
       emit(sid, [])
     },
+    stopClip: async (sid, mid, key) => {
+      log('stopClip', sid, mid, key)
+      const m = msgs(sid).find((x) => x.id === mid)
+      const item = m?.items?.find((i) => i.key === key)
+      if (!m || item?.type !== 'tool' || item.status !== 'running') return false
+      put(sid, {
+        ...m,
+        items: m.items!.map((i) => (i.key === key ? { ...item, status: 'cancelled' } : i))
+      })
+      emit(sid, [])
+      return true
+    },
     stopAndSendNow: async (sid, id) => {
       log('stopAndSendNow', sid, id)
       const m = msgs(sid).find((x) => x.id === id)!
@@ -1407,6 +1448,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }),
     openExternal: async (url) => log('openExternal', url),
     copyText: async () => undefined,
+    closeWindow: async () => undefined,
     ffmpegStatus: async () => ffmpeg.status,
     ffmpegCheck: async () => ffmpeg.status,
     ffmpegInstall: async () => {

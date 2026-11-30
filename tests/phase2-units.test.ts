@@ -23,7 +23,7 @@ import {
 } from '../src/main/providers/openai/prices'
 import { SettingsService } from '../src/main/services/settings'
 import { SessionLog, messagesPath } from '../src/main/chat/session-log'
-import type { Provider } from '../src/main/providers/types'
+import type { OpContext, Provider } from '../src/main/providers/types'
 import {
   startFakeco,
   FakecoProvider,
@@ -465,6 +465,8 @@ function contract(
     close(): Promise<void>
     chatModel: string
     imageModel: string
+    /** Its video model (absent: it makes no video, e.g. OpenAI). */
+    videoModel?: string
   }>
 ) {
   describe(`provider contract: ${name}`, () => {
@@ -533,6 +535,48 @@ function contract(
       )
       expect(lines?.length).toBeGreaterThan(0)
     })
+    it('makes a video: its job id first, then the clip, priced; checked again by its id where the provider keeps it', async () => {
+      if (!p.videoModel) return
+      const m = p.provider.models().find((x) => x.ref.model === p.videoModel)!
+      expect(m.video).toBeTruthy()
+      const options = {
+        duration: m.video!.defaultDuration ?? m.video!.durations[0],
+        resolution: m.video!.resolutions[0],
+        aspectRatio: m.video!.aspectRatios[0],
+        extras: {}
+      }
+      expect(p.provider.estimate.video?.(p.videoModel, options, 20, 0)?.length).toBeGreaterThan(0)
+      const order: string[] = []
+      let handle: Parameters<OpContext['onJob']>[0] | undefined
+      const out = await p.provider.video!.run(
+        { model: p.videoModel, prompt: 'a red fox running', options, inputs: [] },
+        {
+          signal: new AbortController().signal,
+          onJob: async (h) => {
+            handle = h
+            order.push('job')
+          }
+        }
+      )
+      order.push('result')
+      expect(order).toEqual(['job', 'result'])
+      expect(out.results).toHaveLength(1)
+      const cost = costOf(out.usage, { [p.provider.info.id]: p.provider.prices() })
+      expect(cost.unknown).toBe(false)
+      expect(cost.usd).toBeGreaterThan(0)
+      expect(out.usage.every((l) => l.category === 'video')).toBe(true)
+      // Picked up again by its id (nothing is sent again), where the provider
+      // keeps its jobs; Gemini keeps nothing for video (store: false, Phase 9b).
+      if (p.provider.info.id === 'google') expect(p.provider.video!.resume).toBeUndefined()
+      else {
+        expect(p.provider.video!.resume).toBeTruthy()
+        const again = await p.provider.video!.resume!(handle!, {
+          signal: new AbortController().signal,
+          onJob: async () => undefined
+        })
+        expect(again.results).toHaveLength(1)
+      }
+    })
   })
 }
 
@@ -552,15 +596,17 @@ contract('Fakeco (the fake second provider)', async () => {
     provider: new FakecoProvider({ base: server.base, key: FAKECO_KEY }),
     chatModel: 'fakeco-chat-1',
     imageModel: 'fakeco-image-pro',
+    videoModel: 'fakeco-video-1',
     close: () => server.close()
   }
 })
-contract('Google Gemini (Phase 9a)', async () => {
+contract('Google Gemini (Phase 9a; video 9b)', async () => {
   ch = await chatHarness('contract-gemini')
   return {
     provider: ch.registry.get('google')!,
     chatModel: 'gemini-3.5-flash-lite',
     imageModel: 'gemini-3.1-flash-lite-image',
+    videoModel: 'gemini-omni-1.2-flash',
     close: async () => ch!.close()
   }
 })

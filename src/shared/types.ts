@@ -51,6 +51,29 @@ export interface GenerationDefaults {
   partialImages: number
   /** The model's own options by id (e.g. OpenAI's compression, moderation, complexity). */
   extras: Record<string, OptionValue>
+  /** The video model's options (Phase 9b); each model takes only what its capability map allows. */
+  video: VideoOptionValues
+}
+
+/**
+ * A video's options (Phase 9b): its length (always sent, so the estimate is
+ * the price), resolution and aspect ratio. A model that doesn't have a value
+ * gets the nearest one it has.
+ */
+export interface VideoOptionValues {
+  /** Seconds. */
+  duration: number
+  /** e.g. `720p`. */
+  resolution: string
+  /** e.g. `16:9`. */
+  aspectRatio: string
+}
+
+/** Phase 9b's defaults (approved 2026-11-28): 5 s, 720p, 16:9. */
+export const DEFAULT_VIDEO_OPTIONS: VideoOptionValues = {
+  duration: 5,
+  resolution: '720p',
+  aspectRatio: '16:9'
 }
 
 export interface ChatModelSettings {
@@ -140,6 +163,12 @@ export interface SpendingSettings {
   /** All providers together, per calendar month. */
   overall: BudgetLimit
   /**
+   * Video from every provider, per calendar month (Phase 9b): on top of the
+   * overall and provider budgets. Video isn't counted or blocked by the daily
+   * cap; this is its stop (on by default, $5, hard stop).
+   */
+  video: BudgetLimit
+  /**
    * Per provider (by id). Its budget follows its credit's period when the
    * credit is on, else the calendar month.
    */
@@ -172,6 +201,9 @@ export const DEFAULT_GOOGLE_SPENDING: ProviderSpending = {
   ...DEFAULT_PROVIDER_SPENDING,
   credit: { ...DEFAULT_CREDIT, monthlyUsd: 10, rollsOver: true, paidFallback: true }
 }
+
+/** The video budget's default (Phase 9b, approved 2026-11-28): on, $5 a month, hard stop. */
+export const DEFAULT_VIDEO_BUDGET: BudgetLimit = { enabled: true, usd: 5, hardStop: true }
 
 /** A provider's spending settings (the defaults for one not set up yet). */
 export function providerSpending(s: SpendingSettings, provider: string): ProviderSpending {
@@ -283,7 +315,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     mode: 'chat',
     stream: true,
     partialImages: 2,
-    extras: { compression: 100, moderation: 'auto', complexity: 'high' }
+    extras: { compression: 100, moderation: 'auto', complexity: 'high' },
+    video: { ...DEFAULT_VIDEO_OPTIONS }
   },
   chat: {
     model: DEFAULT_CHAT_MODEL,
@@ -296,6 +329,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     timeZone: null,
     warnAt: [75, 90],
     overall: { enabled: false, usd: 100, hardStop: false },
+    video: { ...DEFAULT_VIDEO_BUDGET },
     providers: { openai: DEFAULT_PROVIDER_SPENDING, google: DEFAULT_GOOGLE_SPENDING }
   },
   advanced: { resumableChats: true },

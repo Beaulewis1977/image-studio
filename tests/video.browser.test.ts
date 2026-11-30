@@ -1,0 +1,87 @@
+// Browser test (Phase 9b): Settings → Video & animation → Google video (the
+// length, resolution and aspect ratio the composer starts with, and what
+// Google keeps), the video budget in Billing & budget, and a clip's card
+// while Google makes it (how long it's been, Stop). Stub API only: no key,
+// no network. Each step waits for what the page shows (no timers).
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+beforeAll(async () => {
+  h = await startApp('video-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+const calls = async (page: Page, name: string): Promise<unknown[][]> =>
+  (
+    await page.evaluate(
+      () =>
+        (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } }).stub
+          .calls
+    )
+  )
+    .filter((c) => c.name === name)
+    .map((c) => c.args)
+
+const side = (page: Page) => page.locator('[data-main-sidebar]')
+
+describe('Google video', () => {
+  it('Settings: the video options are saved; what Google keeps is said; the video budget is there', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByRole('button', { name: 'Settings' }).click()
+      const block = page.locator('[data-google-video]')
+      await block.waitFor()
+      await expect.poll(() => block.locator('[data-video-notes]').textContent()).toMatch(/SynthID/)
+      expect(await block.textContent()).toMatch(/store: false/)
+      expect(await block.textContent()).toMatch(/abuse-monitoring logs/)
+      expect(await block.textContent()).not.toMatch(/keeps nothing/)
+      expect(await block.textContent()).not.toMatch(/Logs retention/)
+      await block.getByRole('radio', { name: '360p' }).click()
+      await expect
+        .poll(async () => {
+          const last = (await calls(page, 'updateSettings')).at(-1)?.[0] as
+            { generation?: { video?: { resolution?: string } } } | undefined
+          return last?.generation?.video?.resolution
+        })
+        .toBe('360p')
+      await page.locator('[data-video-budget]').waitFor()
+      expect(await page.locator('[data-video-budget]').textContent()).toMatch(/Video budget/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a clip’s card while Google makes it: how long it’s been, and Stop (it’s still checked)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { clipCard: true })
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      const card = page.locator('[data-tool-card="running"]')
+      await card.waitFor()
+      await expect
+        .poll(() => card.locator('[data-elapsed]').textContent())
+        .toMatch(/^[1-9]\d*:\d\d$/)
+      expect(await card.textContent()).toMatch(/Making the video/)
+      await card.getByRole('button', { name: 'Stop this video' }).click()
+      await expect
+        .poll(async () => (await calls(page, 'stopClip')).at(-1))
+        .toEqual(['s-3', 'm-a2', 'fc9'])
+      await expect
+        .poll(() => page.locator('[data-tool-card]').first().textContent())
+        .toMatch(/Stopped/)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

@@ -3,6 +3,13 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## Unreleased (1.2.0, Phase 9b)
+
+### Known limits
+
+- A video still being made when the app closes is lost and may be charged;
+  the app asks before quitting.
+
 ## 1.1.0: Google Gemini, chat and images (Phase 9a)
 
 A second provider: Google's Gemini chat models and its Nano Banana image

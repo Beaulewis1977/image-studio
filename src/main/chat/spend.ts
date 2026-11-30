@@ -4,6 +4,10 @@
 // under way reserve their estimate, so several sessions running at once
 // can't go past a cap or a budget together. Days, months and credit periods
 // follow your time zone (Settings → Billing & budget; the PC's by default).
+//
+// Video (Phase 9b, approved 2026-11-28) isn't counted or held against the
+// daily cap: it has its own monthly budget (spending.video), on top of the
+// overall and provider budgets, which count it as usual.
 
 import { join } from 'node:path'
 import {
@@ -31,6 +35,8 @@ interface Held {
   usd: number
   /** Split by provider (absent: it counts against every provider). */
   by?: Record<string, number>
+  /** A video's hold: not against the daily cap (the video budget has it). */
+  video?: boolean
 }
 
 /** The kinds of spend a credit covers. */
@@ -131,22 +137,45 @@ export class SpendLedger {
    * Held for one day only (a calendar day): paid work that may have been
    * charged, closed after a restart. It counts as reserved on that day.
    */
-  private dayHolds = new Map<string, Held & { day: string }>()
+  private dayHolds = new Map<string, Held & { day: string; until?: number }>()
 
-  /** What's held right now (requests under way, and today's holds), in all or for one provider. */
-  heldNow(provider?: string): number {
+  /**
+   * What's held right now (requests under way, and today's holds), in all or
+   * for one provider. `kind`: only video holds, or none of them (the daily cap).
+   */
+  heldNow(provider?: string, kind?: 'video' | 'not-video'): number {
     const day = this.dayOf(this.now())
-    const part = (h: Held): number =>
-      provider === undefined ? h.usd : h.by ? (h.by[provider] ?? 0) : h.usd
+    const part = (h: Held): number => {
+      if (kind === 'video' ? !h.video : kind === 'not-video' && h.video) return 0
+      return provider === undefined ? h.usd : h.by ? (h.by[provider] ?? 0) : h.usd
+    }
     let reserved = 0
     for (const v of this.reserved.values()) reserved += part(v)
-    for (const h of this.dayHolds.values()) if (h.day === day) reserved += part(h)
+    const now = this.now()
+    for (const h of this.dayHolds.values())
+      if (h.until !== undefined ? now < h.until : h.day === day) reserved += part(h)
     return reserved
   }
 
-  /** Spent today (known prices), plus what requests under way (and work that may have been charged) hold. */
+  /**
+   * Today against the daily cap: spent (known prices) and held by requests
+   * under way (and work that may have been charged), video left out (it has
+   * its own budget, approved 2026-11-28).
+   */
   today(): { spent: number; reserved: number } {
-    return { spent: this.spentIn(dayRange(this.now(), this.timeZone())), reserved: this.heldNow() }
+    const range = dayRange(this.now(), this.timeZone())
+    return {
+      spent: this.spentIn(range) - this.spentIn(range, undefined, ['video']),
+      reserved: this.heldNow(undefined, 'not-video')
+    }
+  }
+
+  /** Today's video (its own line on the Billing page): spent, and held by clips under way. */
+  todayVideo(): { spent: number; reserved: number } {
+    return {
+      spent: this.spentIn(dayRange(this.now(), this.timeZone()), undefined, ['video']),
+      reserved: this.heldNow(undefined, 'video')
+    }
   }
 
   /**
@@ -157,8 +186,11 @@ export class SpendLedger {
     let sum = 0
     for (const row of this.rows) {
       if (row.at < r.start || row.at >= r.end) continue
-      if (!provider) sum += row.usd
-      else if (kinds && row.split) {
+      if (!provider) {
+        // Only some kinds across providers: from the row's kinds (older rows had no video).
+        if (kinds) for (const k of kinds) sum += row.byCategory?.[k] ?? 0
+        else sum += row.usd
+      } else if (kinds && row.split) {
         const p = row.split[provider]
         for (const k of kinds) sum += p?.[k] ?? 0
       } else sum += row.byProvider?.[provider] ?? 0
@@ -171,14 +203,33 @@ export class SpendLedger {
     return this.rows.filter((row) => row.at >= r.start && row.at < r.end)
   }
 
-  /** Hold `usd` for a request under way (`by`: its split by provider). */
-  reserve(key: string, usd: number, by?: Record<string, number>): void {
-    if (usd > 0) this.reserved.set(key, { usd, ...(by ? { by } : {}) })
+  /**
+   * Hold `usd` for a request under way (`by`: its split by provider; `video`:
+   * a video's, not against the daily cap).
+   */
+  reserve(key: string, usd: number, by?: Record<string, number>, video?: boolean): void {
+    if (usd > 0) this.reserved.set(key, { usd, ...(by ? { by } : {}), ...(video ? { video } : {}) })
   }
 
-  /** Hold `usd` against one day's cap (work that may have been charged that day). */
+  /** Hold `usd` against one day (work that may have been charged that day). */
   holdForDay(key: string, day: string, usd: number, by?: Record<string, number>): void {
     if (usd > 0) this.dayHolds.set(key, { day, usd, ...(by ? { by } : {}) })
+  }
+
+  /**
+   * Hold `usd` until the end of the calendar month `at` is in (a video that
+   * may have been charged, or is gone at Google: Phase 9b). It counts against
+   * the month's budgets (never the daily cap) until then.
+   */
+  holdForMonth(key: string, at: number, usd: number, by?: Record<string, number>): void {
+    if (usd > 0)
+      this.dayHolds.set(key, {
+        day: '',
+        until: monthRange(at, this.timeZone()).end,
+        usd,
+        video: true,
+        ...(by ? { by } : {})
+      })
   }
 
   release(key: string): void {
@@ -254,6 +305,18 @@ export class SpendLedger {
       )
       if (line) out.push(line)
     }
+    // Video from every provider, per calendar month (Phase 9b), after the others.
+    const video = s.video
+      ? budgetLine(
+          s.video,
+          'video',
+          'Video',
+          month,
+          this.spentIn(month, undefined, ['video']),
+          this.heldNow(undefined, 'video')
+        )
+      : null
+    if (video) out.push(video)
     return out
   }
 

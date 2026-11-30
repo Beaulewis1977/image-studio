@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { Draft, SendOptionsPatch } from '@shared/chat'
 import type { PresetInput, ProjectPatch } from '@shared/api'
 import type { ModelRef } from '@shared/providers/types'
-import { modelRef } from '@shared/settings-schema'
+import { modelRef, videoOptionsSchema } from '@shared/settings-schema'
 
 const word = z.string().regex(/^[a-z0-9][a-z0-9_:-]{0,30}$/)
 const size = z.string().regex(/^(auto|\d{2,5}x\d{2,5}|\d{1,2}:\d{1,2})$/)
@@ -27,6 +27,8 @@ const sendOptions = z.object({
   imageModel: modelRef,
   videoModel: modelRef.nullable(),
   image: imageOptions,
+  video: videoOptionsSchema.optional(),
+  directVideo: z.boolean().optional(),
   reasoningEffort: z.union([z.literal('default'), word]),
   stream: z.boolean()
 })

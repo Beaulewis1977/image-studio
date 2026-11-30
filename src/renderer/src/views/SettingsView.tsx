@@ -64,6 +64,7 @@ import {
 } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FfmpegRow } from '@/components/settings/FfmpegSettings'
+import { GoogleVideoNotes, VideoOptionsFields } from '@/components/settings/VideoSettings'
 import { ConvertControls } from '@/components/media/ConvertControls'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
@@ -97,14 +98,7 @@ import {
   QualityControl,
   SizeControl
 } from '@/components/settings/GenerationControls'
-import {
-  LaterNote,
-  Row,
-  SeeAlso,
-  SettingItem,
-  SettingsSection,
-  SettingsSub
-} from '@/components/settings/page'
+import { Row, SeeAlso, SettingItem, SettingsSection, SettingsSub } from '@/components/settings/page'
 import { SettingsSearchField } from '@/components/settings/SettingsMenu'
 
 // ─── Scrolling ───────────────────────────────────────────────────────────
@@ -155,6 +149,7 @@ export function SettingsView() {
   const set = useApp((s) => s.set)
   const sidebarOpen = useApp((s) => s.sidebarOpen)
   const catalog = useApp((s) => s.models.catalog)
+  const keys = useApp((s) => s.keys)
   const trashCount = useApp((s) => s.trashCount)
   const query = useSettingsUi((s) => s.query)
   const [showTop, setShowTop] = useState(false)
@@ -344,8 +339,14 @@ export function SettingsView() {
         <div ref={pageRef} className="mx-auto max-w-[780px] px-10 pt-8 pb-[40vh]">
           <h1 className="text-[20px] font-semibold tracking-[-0.015em]">Settings</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            Everything stays on this PC. The app only talks to the providers you add (now:
-            api.openai.com), each with its own key.
+            Everything stays on this PC. The app only talks to the providers you add (now:{' '}
+            {[
+              'api.openai.com',
+              ...(keys?.providers.google?.active
+                ? ['generativelanguage.googleapis.com/v1beta']
+                : [])
+            ].join(', ')}
+            ), each with its own key.
           </p>
           {!sidebarOpen && (
             <div className="mt-4 max-w-sm">
@@ -1007,12 +1008,18 @@ export function SettingsView() {
             <SettingItem id="video.status">
               <Row
                 stack
-                label="Video generation"
-                hint="OpenAI shut down the Sora 2 models and the Videos API on September 24, 2026, with no replacement, so the app can’t generate video with OpenAI."
+                label="Google video (Gemini Omni)"
+                hint="Videos with Gemini Omni 1.2 Flash and your Gemini key: what the composer starts with (each chat and project can change it)."
               >
-                <LaterNote>
-                  Video with Google Veo arrives with the Gemini provider (Phase 9).
-                </LaterNote>
+                <div className="space-y-3" data-google-video>
+                  <VideoOptionsFields
+                    value={gen.video}
+                    model={videoInfo?.video ? videoInfo : undefined}
+                    offer={catalog?.models.find((m) => m.video && m.priceHint)}
+                    onChange={(video) => updateGen({ video })}
+                  />
+                  <GoogleVideoNotes />
+                </div>
               </Row>
             </SettingItem>
             <FfmpegRow />

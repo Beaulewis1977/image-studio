@@ -4,6 +4,8 @@ import type { RenameEffect } from '../../src/shared/gallery'
 export interface StubOptions {
   /** Start without a key (the first-run setup). */
   noKey?: boolean
+  /** “Cozy reading nook” has a video still being made in the background (Phase 9b). */
+  clipCard?: boolean
   onboarded?: boolean
   /** The main process is refreshing the models list at start; it ends after ~2 s. */
   startRefreshing?: boolean

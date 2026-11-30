@@ -53,6 +53,10 @@ export interface HarnessExtras {
   phonePolicy?: () => PhonePolicy
   /** Shorter waits for stopping and quitting. */
   timing?: Partial<StopTiming>
+  /** A provider's video once it's saved (Phase 9b: facts and a poster with ffmpeg). */
+  describeVideo?: (assetId: string) => Promise<void>
+  /** How long a clip's stream may go quiet (default 10 s). */
+  videoTiming?: { idleMs: number; maxAnswerBytes?: number }
 }
 
 export interface ChatHarness {
@@ -104,6 +108,7 @@ export const FAKECO_CHAT = { provider: 'fakeco', model: 'fakeco-chat-1' }
 export const FAKECO_IMAGE = { provider: 'fakeco', model: 'fakeco-image-pro' }
 export const FAKECO_LITE = { provider: 'fakeco', model: 'fakeco-image-lite' }
 export const FAKECO_VIDEO = { provider: 'fakeco', model: 'fakeco-video-1' }
+export const GEMINI_VIDEO = { provider: 'google', model: 'gemini-omni-1.2-flash' }
 
 /** Settings for a test: the spending group may be given in part (the rest are the defaults). */
 export type HarnessSettings = Omit<Partial<AppSettings>, 'spending'> & {
@@ -215,7 +220,8 @@ export async function chatHarness(
     const google = new GeminiProvider({
       client: () => geminiClient,
       models: geminiModels,
-      hasKey: () => !!geminiKey.value
+      hasKey: () => !!geminiKey.value,
+      videoTiming: extras.videoTiming ?? { idleMs: 10_000 }
     })
     const registry = new ProviderRegistry([openai, fc, google])
     const db = new Database(dataDir, roots())

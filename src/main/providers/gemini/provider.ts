@@ -3,9 +3,14 @@
 // Everything Gemini-specific stays in this folder; the rest of the app sees
 // only the common types.
 //
-// No resume after a restart (approved 2026-11-24): with `store: false`
-// Google keeps nothing to pick up, so an interrupted reply shows Retry, and a
-// request cut off counts as maybe charged (its hold stays).
+// No resume after a restart for chat and images (approved 2026-11-24): with
+// `store: false` Google keeps nothing to pick up, so an interrupted reply
+// shows Retry, and a request cut off counts as maybe charged (its hold stays).
+//
+// Video (Phase 9b, approved 2026-11-28, round 3): a Gemini Omni clip is one
+// streamed request with `store: false`, like chat and images: Google keeps
+// nothing, and nothing is checked or sent again (no resume). Google can't
+// cancel an Omni clip (no cancel).
 
 import type { ModelInfo } from '@shared/providers/types'
 import type { PriceTable } from '@shared/pricing'
@@ -15,7 +20,9 @@ import type {
   ChatRequest,
   ImageContext,
   ImageRequest,
-  Provider
+  OpContext,
+  Provider,
+  VideoRequest
 } from '../types'
 import { GEMINI_ID, mappedIds, modelInfo } from './capabilities'
 import type { GeminiClient } from './client'
@@ -24,17 +31,22 @@ import type { GeminiModels } from './models'
 import {
   boundChat,
   boundImage,
+  boundVideo,
   chatHint,
   estimateChat,
   estimateImage,
+  estimateVideo,
   geminiPrices
 } from './prices'
+import { runVideo, VIDEO_TIMING, type VideoTiming } from './video'
 
 export interface GeminiProviderDeps {
   client: () => GeminiClient
   models: GeminiModels
   hasKey: () => boolean
   now?: () => Date
+  /** How long a clip's stream may go quiet, and its size limit (tests make them small). */
+  videoTiming?: VideoTiming
 }
 
 export class GeminiProvider implements Provider {
@@ -110,6 +122,8 @@ export class GeminiProvider implements Provider {
     chatBound: boundChat,
     image: estimateImage,
     imageBound: boundImage,
+    video: estimateVideo,
+    videoBound: boundVideo,
     fixedInputImageTokens: true
   }
 
@@ -120,5 +134,10 @@ export class GeminiProvider implements Provider {
 
   readonly image = {
     run: (req: ImageRequest, ctx: ImageContext) => runImages(this.d.client(), req, ctx)
+  }
+
+  readonly video = {
+    run: (req: VideoRequest, ctx: OpContext) =>
+      runVideo(this.d.client(), req, ctx, this.d.videoTiming ?? VIDEO_TIMING)
   }
 }

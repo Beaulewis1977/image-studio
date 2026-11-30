@@ -52,6 +52,7 @@ import {
 } from '@shared/gate'
 import { approve, approvedFor, forget } from './runtime'
 import { appliedExtras, coerceEffort, coerceImageOptions, refusedFormat } from '@shared/options'
+import { coerceVideoOptions, videoInputProblem } from '@shared/video-options'
 import {
   addCosts,
   byProvider as costByProvider,
@@ -88,7 +89,8 @@ import {
   type ImageOutcome,
   type Provider,
   type RequestSize,
-  type ResultRef
+  type ResultRef,
+  type VideoOptions
 } from '../providers/types'
 import type { Database } from '../services/db'
 import {
@@ -116,12 +118,14 @@ import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
 import { holdKey, maybeKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
-import { EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
+import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
 import { sanitizeSvg } from '../media/svg-safe'
+import { isMp4 } from '../media/video-info'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
+import { ClipRunner } from './clips'
 
 /** How many requests one reply may make with tools before the app stops it (image chats). */
 export const MAX_TOOL_ROUNDS = 6
@@ -146,6 +150,11 @@ export class PcOnlyError extends Error {
 }
 
 export interface ChatServiceDeps {
+  /**
+   * A video a provider made, once it's saved (Phase 9b): its facts and a
+   * poster, with the app's ffmpeg when there is one (the conversion service).
+   */
+  describeVideo?: (assetId: string) => Promise<void>
   dataDir: string
   roots: () => readonly string[]
   db: Database
@@ -190,6 +199,22 @@ export const STOP_TIMING: StopTiming = {
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
 
+/** The card key of a Direct video (Phase 9b): its clip is saved as `direct-video#0`. */
+const DIRECT_VIDEO = 'direct-video'
+
+/** A clip that may have been charged isn't sent again (Phase 9b): a new message makes another. */
+export const VIDEO_NO_RETRY =
+  'This clip may already have been charged, so it isn’t sent again. Send a new message to make another clip (it asks first).'
+
+/** A clip's limits changed between your OK and its sending (Phase 9b): it asks again. */
+export const LIMITS_CHANGED = 'Your limits changed'
+const LIMITS_CHANGED_MORE =
+  'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
+
+/** One clip at a time, in every chat (Phase 9b). */
+export const VIDEO_BUSY = 'A video is already being made'
+const VIDEO_BUSY_MORE = 'Nothing was sent.'
+
 export class ChatService {
   private readonly rts = new Map<string, Runtime>()
   private readonly opening = new Map<string, Promise<Runtime>>()
@@ -212,6 +237,8 @@ export class ChatService {
   private readonly tools: ToolRegistry
   /** Runs every tool call (the gate, approval, the journal, never twice). */
   private readonly runner: ToolRunner
+  /** Finishes videos in the background (Phase 9b). */
+  private readonly clips: ClipRunner
 
   constructor(private readonly d: ChatServiceDeps) {
     this.timing = { ...STOP_TIMING, ...d.timing }
@@ -242,7 +269,8 @@ export class ChatService {
           verifiedSend: (a) => this.verifiedSend(a),
           imageOptions: (send, info, forEdit) => this.imageOptions(send, info, forEdit),
           imageEstimate: (ref, o, chars, inputs) => this.imageEstimate(ref, o, chars, inputs),
-          videoEstimate: (ref) => this.videoEstimate(ref),
+          videoEstimate: (ref, o, chars, inputs) => this.videoEstimate(ref, o, chars, inputs),
+          videoBound: (ref, o, bytes, inputs, est) => this.videoBound(ref, o, bytes, inputs, est),
           imageBound: (ref, o, bytes, inputs, est) => this.imageBound(ref, o, bytes, inputs, est),
           dims: (id) => this.dims(id)
         }),
@@ -250,7 +278,18 @@ export class ChatService {
       ],
       d.approvals
     )
+    this.clips = new ClipRunner({
+      jobs: d.jobs,
+      paid: this.paid,
+      registry: d.registry,
+      chat: async (sid) => (this.d.db.sessions.get(sid) ? this.open(sid) : null),
+      patchItem: (sid, rt, id, key, fn, sync) =>
+        this.patchItem(sid, rt, id, key, (i) => fn(i as ReplyTool), sync),
+      saveClip: (job, rt, results, cost) => this.saveClip(job, rt, results, cost),
+      setActivity: (sid, a) => this.setActivity(sid, a)
+    })
     this.runner = new ToolRunner({
+      clips: this.clips,
       tools: this.tools,
       registry: d.registry,
       jobs: d.jobs,
@@ -703,9 +742,20 @@ export class ChatService {
   /** A reply whose paid background job can be picked up (so it isn't marked interrupted). */
   private resumable(m: Message): boolean {
     if (m.role !== 'assistant') return false
-    return this.d.jobs
-      .forMessage(m.id)
-      .some((j) => j.state === 'running' && !!j.handle && !j.stopRequested && this.canResume(j))
+    return (
+      this.d.jobs
+        .forMessage(m.id)
+        // A clip finishing in the background (Phase 9b) doesn't keep its reply
+        // open: the clip runner finishes it, whatever the reply was doing.
+        .some(
+          (j) =>
+            j.state === 'running' &&
+            !!j.handle &&
+            !j.stopRequested &&
+            j.op !== 'video' &&
+            this.canResume(j)
+        )
+    )
   }
 
   /** Its provider can pick this request up again by its id. */
@@ -806,8 +856,9 @@ export class ChatService {
     // Direct: the image model gets them. Chat: the chat model looks at them
     // (vision limits); a mask or markup goes only with the image model's edit,
     // so its limits apply then. Other edits are checked when the tool runs.
+    const directVideo = send.mode === 'direct' && !!send.directVideo && !!send.videoModel
     const toImages =
-      send.mode === 'direct' ||
+      (send.mode === 'direct' && !directVideo) ||
       (!!imageInfo?.image &&
         attachments.some((a) => a.maskId || a.markupId) &&
         (!!chatInfo?.chat?.functionTools || this.nativeTool(send, chatInfo)))
@@ -818,7 +869,9 @@ export class ChatService {
       caps: toImages ? imageInfo?.image : undefined,
       label: toImages
         ? (imageInfo?.label ?? send.imageModel.model)
-        : (chatInfo?.label ?? send.chatModel.model),
+        : directVideo
+          ? (this.d.registry.model(send.videoModel!)?.label ?? send.videoModel!.model)
+          : (chatInfo?.label ?? send.chatModel.model),
       format: opts?.format,
       edits: this.d.settings().edits
     })
@@ -830,11 +883,37 @@ export class ChatService {
     return requestInputs(attachments, (id) => this.d.db.assets.get(id), this.loader).dims
   }
 
-  private videoEstimate(ref: ModelRef): Cost {
+  private videoEstimate(
+    ref: ModelRef,
+    options: VideoOptions = { extras: {} },
+    promptChars = 0,
+    inputs = 0
+  ): Cost {
     const p = this.d.registry.get(ref.provider)
-    const lines = p?.estimate.video?.(ref.model, { extras: {} })
+    const lines = p?.estimate.video?.(ref.model, options, promptChars, inputs)
     if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
+  }
+
+  /** The most a video can cost (what's held while it's made; the video budget's stop). Absent: its estimate. */
+  private videoBound(
+    ref: ModelRef,
+    options: VideoOptions,
+    promptBytes: number,
+    inputs: number,
+    estimate: Cost
+  ): Cost {
+    const p = this.d.registry.get(ref.provider)
+    const lines = p?.estimate.videoBound?.(ref.model, options, promptBytes, inputs)
+    if (!lines) return estimate
+    const bound = costOf(lines, this.d.registry.prices(), true)
+    return bound.usd >= estimate.usd ? bound : estimate
+  }
+
+  /** A message's video options for its video model (your choices, fitted to the model). */
+  private videoOptions(send: SendOptions): VideoOptions {
+    const info = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
+    return { ...coerceVideoOptions(send.video, info?.video), extras: {} }
   }
 
   /**
@@ -920,7 +999,27 @@ export class ChatService {
     let cost: Cost
     let includesImage = false
     let animateProblem: string | undefined
-    if (send.mode === 'direct')
+    let video: { bound: Cost; label: string; problem: string | null } | undefined
+    if (send.mode === 'direct' && send.directVideo && send.videoModel) {
+      // Direct video (Phase 9b): your exact prompt to the video model, its images as inputs.
+      const vinfo = this.d.registry.model(send.videoModel)
+      const vopts = this.videoOptions(send)
+      const label = vinfo?.label ?? send.videoModel.model
+      cost = this.videoEstimate(send.videoModel, vopts, draft.text.length, attachments.length)
+      video = {
+        bound: this.videoBound(
+          send.videoModel,
+          vopts,
+          Buffer.byteLength(draft.text),
+          attachments.length,
+          cost
+        ),
+        label,
+        problem: vinfo?.video
+          ? videoInputProblem(label, vinfo.video, attachments.length, vopts.duration ?? 0)
+          : `${label} can’t make videos.`
+      }
+    } else if (send.mode === 'direct')
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
       const p = this.d.registry.get(send.chatModel.provider)
@@ -969,21 +1068,27 @@ export class ChatService {
       }
     }
     const settings = this.d.settings()
-    const snap = this.d.spend.snapshot(cost)
+    // A video is checked at its bound (the most it can cost) everywhere.
+    const checked = video?.bound ?? cost
+    const snap = this.d.spend.snapshot(checked)
     const today = snap.today
     const need = gate({
       estimate: cost,
       spending: settings.spending,
       ...snap,
+      ...(video ? { video: true, bound: video.bound } : {}),
       ...this.from(origin)
     })
-    const warnings = spendWarnings(cost, snap.budgets, snap.card, settings.spending.warnAt)
+    const warnings = spendWarnings(checked, snap.budgets, snap.card, settings.spending.warnAt)
     return {
       cost,
       ...(need ? { confirm: need } : {}),
       ...(warnings.length ? { warnings } : {}),
-      models:
-        send.mode === 'direct'
+      ...(video ? { video: { boundUsd: video.bound.usd } } : {}),
+      ...(video?.problem ? { inputProblem: video.problem } : {}),
+      models: video
+        ? `Direct: ${video.label}`
+        : send.mode === 'direct'
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
           : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
       ...(includesImage ? { includesImage: true } : {}),
@@ -1081,7 +1186,15 @@ export class ChatService {
         ...(role === 'edit' && markupId ? { markupId } : {})
       }
     }
-    const draft: Draft = { ...base, mode: 'direct', image: { ...base.image }, text: '', action }
+    // An image action is always an image request: never Direct video.
+    const draft: Draft = {
+      ...base,
+      mode: 'direct',
+      directVideo: false,
+      image: { ...base.image },
+      text: '',
+      action
+    }
     if (action.kind === 'variation') {
       draft.text = [
         'Make a variation of this image. Keep its subject, style and composition, and vary the details.',
@@ -1210,13 +1323,19 @@ export class ChatService {
     if (!draft.text.trim()) throw new Error('Write something first.')
     if (draft.text.length > 100_000) throw new Error('That message is too long.')
     const chat = this.d.registry.get(draft.chatModel.provider)
-    const image = this.d.registry.get(draft.imageModel.provider)
+    // Direct video (Phase 9b) goes to the video model's provider, never the image model's.
+    const directVideo = draft.mode === 'direct' && !!draft.directVideo && !!draft.videoModel
+    const direct = directVideo
+      ? this.d.registry.get(draft.videoModel!.provider)
+      : this.d.registry.get(draft.imageModel.provider)
     if (draft.mode === 'chat' && !chat?.chat) throw new Error('Pick a chat model.')
-    if (draft.mode === 'direct' && !image?.image) throw new Error('Pick an image model.')
+    if (directVideo && !direct?.video) throw new Error('Pick a video model.')
+    if (draft.mode === 'direct' && !directVideo && !direct?.image)
+      throw new Error('Pick an image model.')
     if (draft.mode === 'chat' && !chat?.hasKey())
       throw new Error(`Add a ${chat?.info.label ?? ''} key in Settings first.`)
-    if (draft.mode === 'direct' && !image?.hasKey())
-      throw new Error(`Add a ${image?.info.label ?? ''} key in Settings first.`)
+    if (draft.mode === 'direct' && !direct?.hasKey())
+      throw new Error(`Add a ${direct?.info.label ?? ''} key in Settings first.`)
     // Attached images go only as they'll really be sent: nothing is converted
     // or made smaller here (the window makes those copies, with your OK).
     if (draft.attachments?.length) {
@@ -1315,6 +1434,20 @@ export class ChatService {
       }
     this.touch(sid)
     void this.pump(sid)
+  }
+
+  /**
+   * Stop on a video's card (Phase 9b): its stream closes and the clip is
+   * over. Google can't cancel an Omni clip, so it may still be charged (its
+   * bound stays held until the end of the month). False: no clip is under way there.
+   */
+  async stopClip(sid: string, messageId: string, key: string): Promise<boolean> {
+    return this.clips.stop(sid, messageId, key)
+  }
+
+  /** A video is being made right now (Phase 9b): quitting asks first. */
+  videoBusy(): boolean {
+    return this.clips.busy()
   }
 
   /** Stop the reply under way (its text so far is kept). */
@@ -1463,7 +1596,7 @@ export class ChatService {
     // An OK covers the reasons it was shown: a new one (another chat filled a
     // budget meanwhile, part of it would now be billed to card) asks again.
     const need =
-      this.paid.capBlock(est.cost) ??
+      this.paid.capBlock(est.cost, !!est.video) ??
       (est.confirm &&
       !est.confirm.blocked &&
       uncovered(est.confirm, approvedFor(rt, next.id)).length
@@ -1484,7 +1617,7 @@ export class ChatService {
     }
     if (rt.live) return
     forget(rt, next.id)
-    await this.startTurn(sid, rt, next, est.cost)
+    await this.startTurn(sid, rt, next, est)
   }
 
   /** Retry a reply that stopped, failed or was interrupted. A paid background reply is resumed first (free). */
@@ -1513,7 +1646,9 @@ export class ChatService {
       .forMessage(a.id)
       .find(
         (j) =>
-          j.settle && (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
+          j.op !== 'video' &&
+          j.settle &&
+          (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
       )
     if (settled) {
       await this.finishSettled(settled)
@@ -1524,6 +1659,7 @@ export class ChatService {
       .forMessage(a.id)
       .filter(
         (j) =>
+          j.op !== 'video' &&
           j.handle &&
           // One you stopped is never picked up again (Retry sends a new request).
           !j.stopRequested &&
@@ -1535,19 +1671,29 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    const est = await this.estimate(sid, {
-      ...user.send,
-      text: user.text,
-      attachments: user.attachments,
-      ...(user.animate ? { animate: user.animate } : {})
-    })
-    const need = gate({
-      estimate: est.cost,
-      spending: this.d.settings().spending,
-      ...this.d.spend.snapshot(est.cost),
-      mayChargeAgain: a.charged === 'maybe',
-      ...this.from(origin)
-    })
+    const est = await this.estimate(
+      sid,
+      {
+        ...user.send,
+        text: user.text,
+        attachments: user.attachments,
+        ...(user.animate ? { animate: user.animate } : {})
+      },
+      origin
+    )
+    // A Direct video that may have been charged is never sent again: you send
+    // a new message for another clip (it asks first, on the PC).
+    if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
+    // A video asks as any new clip does (at its bound, on the PC).
+    const need = est.video
+      ? (est.confirm ?? null)
+      : gate({
+          estimate: est.cost,
+          spending: this.d.settings().spending,
+          ...this.d.spend.snapshot(est.cost),
+          mayChargeAgain: a.charged === 'maybe',
+          ...this.from(origin)
+        })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
@@ -1555,7 +1701,7 @@ export class ChatService {
     }
     forget(rt, `retry:${a.id}`)
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
-    await this.startTurn(sid, rt, user, est.cost)
+    await this.startTurn(sid, rt, user, est)
   }
 
   /** "Retry anyway" after the retry's warning. */
@@ -1584,7 +1730,8 @@ export class ChatService {
 
   // ─── A turn ─────────────────────────────────────────────────────────
 
-  private async startTurn(sid: string, rt: Runtime, user: Message, estimate: Cost): Promise<void> {
+  private async startTurn(sid: string, rt: Runtime, user: Message, est: Estimate): Promise<void> {
+    const estimate = est.cost
     const t = this.now()
     // A message that waited in the queue takes its place in the chat when it's sent.
     const wasQueued = user.status === 'queued' || user.status === 'waiting'
@@ -1613,10 +1760,14 @@ export class ChatService {
     const live: Live = {
       abort: new AbortController(),
       userId: user.id,
-      assistantId: asst.id
+      assistantId: asst.id,
+      // What your OK covered (it was given, or nothing needed one, to get here).
+      okd: est.confirm ? needItems(est.confirm) : []
     }
     rt.live = live
-    this.d.spend.reserve(asst.id, estimate.usd, shareByProvider(estimate, estimate.usd))
+    // A Direct video holds its bound, as video, from here (never against the daily cap).
+    const held = est.video ? est.video.boundUsd : estimate.usd
+    this.d.spend.reserve(asst.id, held, shareByProvider(estimate, held), !!est.video)
     this.touch(sid, user.id, asst.id)
     this.setActivity(sid, 'busy')
     await rt.log.flush().catch(() => undefined)
@@ -2578,6 +2729,10 @@ export class ChatService {
       }
       req = {
         ...req,
+        // A tool you declined (Skip) isn't offered again in this reply.
+        tools: live.declined?.size
+          ? req.tools.filter((t) => !live.declined!.has(t.name))
+          : req.tools,
         // Made to call the edit tool once (the masked edit); free after that.
         toolChoice: undefined,
         context: [
@@ -2760,7 +2915,9 @@ export class ChatService {
       chatRef?: ModelRef
       prompt: string
       parentId?: string | null
-      options?: ImageOptions
+      options?: ImageOptions | NonNullable<JobRecord['videoOptions']>
+      /** What it cost (a clip: its actual price, in the gallery record). */
+      cost?: Cost
       /** Made with the app's own tool because the daily cap is on (said on the image card). */
       capTool?: boolean
       /** Made with the app's own tool because it's a GIF (said on the image card). */
@@ -2818,11 +2975,14 @@ export class ChatService {
           imageRef: meta.ref,
           chatRef: meta.chatRef,
           options: meta.options ? { ...meta.options } : undefined,
+          ...(meta.cost ? { cost: meta.cost } : {}),
           parentId: meta.parentId ?? null,
           ...(meta.lineage ? { lineage: meta.lineage } : {}),
           ...(meta.tool ? { tool: meta.tool } : {})
         })
         ids.push(asset.id)
+        // A video (Phase 9b): its facts and poster, read with ffmpeg when you have it.
+        if (asset.media === 'video') void this.d.describeVideo?.(asset.id)
         this.patchItem(sid, rt, asstId, key, (it) => ({
           ...(it as ReplyImage),
           status: 'done',
@@ -2842,6 +3002,76 @@ export class ChatService {
     return { ids, failed }
   }
 
+  /**
+   * A clip that's back (Phase 9b): checked to be a real MP4 first (nothing is
+   * saved otherwise, so its provider's copy is kept), then saved into its card
+   * and the library with its options and actual price, or, when its chat is
+   * gone (deleted, or in the Trash), into the library alone (no chat, no
+   * project) with its prompt and lineage, so restoring the chat is never
+   * needed to keep it.
+   */
+  private async saveClip(
+    job: JobRecord,
+    rt: Runtime | null,
+    results: ResultRef[],
+    cost: Cost
+  ): Promise<{ ids: string[]; failed: number }> {
+    const key = job.key ?? DIRECT_VIDEO
+    const problem = !results.length
+      ? 'Google sent no clip.'
+      : results.some((r) => r.kind !== 'bytes')
+        ? 'Google sent the clip as a link, which the app doesn’t download.'
+        : results.some((r) => r.kind === 'bytes' && !isMp4(r.image.bytes))
+          ? 'What came back isn’t a playable MP4.'
+          : null
+    if (problem) {
+      log.warn(`Clip ${job.id} wasn’t saved: ${problem}`)
+      return { ids: [], failed: Math.max(1, results.length) }
+    }
+    const a = rt?.log.get(job.messageId)
+    const user = a?.replyTo ? rt?.log.get(a.replyTo) : undefined
+    const ref = { provider: job.provider, model: job.model }
+    const meta = {
+      ref,
+      ...(user?.send?.chatModel && key !== DIRECT_VIDEO ? { chatRef: user.send.chatModel } : {}),
+      prompt: job.prompt ?? user?.text ?? '',
+      ...(job.videoOptions ? { options: { ...job.videoOptions } } : {}),
+      cost,
+      ...(job.lineage ? { parentId: job.lineage.parentId, lineage: job.lineage } : {}),
+      ...(key !== DIRECT_VIDEO
+        ? { tool: { name: 'create_video', source: { kind: 'app' as const }, callId: key } }
+        : {})
+    }
+    if (rt)
+      try {
+        return await this.saveResults(job.sessionId, rt, job.messageId, key, results, meta)
+      } catch (err) {
+        // Its chat went (to the Trash) as it was saved: the library alone, below.
+        log.warn(`Clip ${job.id} is saved to the library alone: ${(err as Error).message}`)
+      }
+    const ids: string[] = []
+    for (const r of results) {
+      if (r.kind !== 'bytes') continue
+      const asset = await this.d.images.save({
+        bytes: r.image.bytes,
+        mime: r.image.mime,
+        sessionId: null,
+        messageId: null,
+        n: ids.length + 1,
+        prompt: meta.prompt,
+        imageRef: ref,
+        ...(meta.options ? { options: meta.options } : {}),
+        cost,
+        parentId: job.lineage?.parentId ?? null,
+        ...(job.lineage ? { lineage: job.lineage } : {}),
+        ...(meta.tool ? { tool: meta.tool } : {})
+      })
+      ids.push(asset.id)
+      void this.d.describeVideo?.(asset.id)
+    }
+    return { ids, failed: 0 }
+  }
+
   /** Direct mode: your exact prompt to the image model. */
   private async runDirect(
     sid: string,
@@ -2851,6 +3081,7 @@ export class ChatService {
     live: Live
   ): Promise<TurnResult> {
     const send = user.send!
+    if (send.directVideo && send.videoModel) return this.runDirectVideo(sid, rt, user, asstId, live)
     const provider = this.d.registry.of(send.imageModel)
     if (!provider.image)
       throw new ProviderError(
@@ -2981,6 +3212,226 @@ export class ChatService {
     return { text: '', usage: outcome.usage, cost }
   }
 
+  /**
+   * Direct video (Phase 9b): your exact prompt (and the message's images) to
+   * the video model, one clip. Held at its bound (the video budget's stop;
+   * never against the daily cap), written down first, and handed to the clip
+   * runner once the provider has its id: the reply is done ("started"), and
+   * the clip finishes in its card.
+   */
+  private async runDirectVideo(
+    sid: string,
+    rt: Runtime,
+    user: Message,
+    asstId: string,
+    live: Live
+  ): Promise<TurnResult> {
+    const send = user.send!
+    const ref = send.videoModel!
+    const provider = this.d.registry.of(ref)
+    const info = this.d.registry.model(ref)
+    if (!provider.video || !info?.video)
+      throw new ProviderError(
+        appError('bad_request', 'Not a video model', `${ref.model} can’t make videos.`),
+        'no'
+      )
+    live.provider = provider
+    const get = (id: string) => this.d.db.assets.get(id)
+    const ri = requestInputs(user.attachments ?? [], get, this.loader, imageHandles(rt.log.list()))
+    const inputs = ri.inputs
+    const vopts = this.videoOptions(send)
+    // Checked before anything is sent (a refusal costs nothing).
+    const why =
+      videoInputProblem(info.label, info.video, inputs.length, vopts.duration ?? 0) ??
+      inputs
+        .map((i) => {
+          const a = get(i.sendId ?? i.assetId)
+          const limits = info.video!.inputs
+          if (!limits || !a) return null
+          const mime = a.facts?.mime ?? a.mime ?? ''
+          if (!limits.types.includes(mime))
+            return `${info.label} can’t take ${i.handle} as it is (its type).`
+          if ((a.facts?.bytes ?? a.bytes ?? 0) > limits.maxBytes)
+            return `${i.handle} is too large for ${info.label}.`
+          return null
+        })
+        .find((x) => !!x) ??
+      null
+    if (why) throw new ProviderError(appError('bad_request', 'The video can’t be sent', why), 'no')
+    const est = this.videoEstimate(ref, vopts, user.text.length, inputs.length)
+    const bound = this.videoBound(ref, vopts, Buffer.byteLength(user.text), inputs.length, est)
+    const lineage: Lineage | undefined = inputs.length
+      ? {
+          kind: 'video',
+          parentId: inputs[0].assetId,
+          inputIds: inputs.map((i) => i.assetId),
+          sentIds: inputs.map((i) => i.sendId ?? i.assetId)
+        }
+      : undefined
+    // One clip at a time, in every chat: the lock (memory only) is taken with
+    // the claim, and let go on every way out unless the clip runner has it.
+    let handedOver = false
+    try {
+      let job: JobRecord
+      for (;;) {
+        const stamp = this.paid.capStamp()
+        this.d.spend.release(asstId)
+        if (!this.clips.lock(asstId))
+          throw new ProviderError(appError('bad_request', VIDEO_BUSY, VIDEO_BUSY_MORE), 'no')
+        const block = this.paid.claim(asstId, bound, true)
+        if (block) throw this.capError(block)
+        this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
+        job = await this.writeClip({
+          sessionId: sid,
+          messageId: asstId,
+          key: DIRECT_VIDEO,
+          op: 'video',
+          provider: provider.info.id,
+          model: ref.model,
+          prompt: user.text,
+          ...(lineage ? { lineage } : {}),
+          videoOptions: clipOptions(vopts),
+          ...(bound.usd > 0 ? { hold: bound.usd } : {})
+        })
+        if (this.paid.capStamp() === stamp) break
+        await this.d.jobs.end(job.id, 'cancelled')
+        this.d.spend.release(asstId)
+      }
+      await this.quitIfClosing(live, job.id, asstId)
+      live.current = { jobId: job.id, hold: bound.usd }
+      this.patch(sid, rt, asstId, (m) => ({ ...m, jobId: job.id }))
+      this.addItem(sid, rt, asstId, {
+        type: 'tool',
+        key: DIRECT_VIDEO,
+        at: 0,
+        name: 'create_video',
+        label: 'Create video',
+        icon: 'clapperboard',
+        status: 'running',
+        model: ref,
+        prompt: user.text,
+        ...(inputs.length ? { inputs: inputs.map((i) => i.assetId) } : {}),
+        estimate: est
+      })
+      // Its own stop once it's handed over (the reply's Stop reaches it until then).
+      const own = new AbortController()
+      const onTurnStop = (): void => {
+        if (!handedOver) own.abort()
+      }
+      live.abort.signal.addEventListener('abort', onTurnStop, { once: true })
+      let gotHandle: () => void = () => undefined
+      const handled = new Promise<'handle'>((r) => (gotHandle = () => r('handle')))
+      const running = provider.video.run(
+        { model: ref.model, prompt: user.text, options: vopts, inputs },
+        {
+          signal: own.signal,
+          // The whole gate again at its bound, as the last step before the
+          // POST (after every journal write): one that now needs an OK you
+          // didn't give isn't held or sent.
+          beforeSend: () => {
+            this.d.spend.release(asstId)
+            // Stopped while it was written down: nothing is held or sent (not charged).
+            if (live.abort.signal.aborted) {
+              own.abort()
+              throw new ProviderError(
+                appError('cancelled', 'Stopped', 'The video was stopped. Nothing was sent.'),
+                'no'
+              )
+            }
+            if (this.limitsChanged(est, bound, user.origin, live.okd))
+              throw new ProviderError(
+                appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
+                'no'
+              )
+            this.d.spend.reserve(asstId, bound.usd, shareByProvider(bound, bound.usd), true)
+          },
+          onJob: async (h) => {
+            live.handle = h
+            try {
+              await this.d.jobs.attach(job.id, h)
+            } finally {
+              gotHandle()
+            }
+          }
+        }
+      )
+      try {
+        await Promise.race([running, handled])
+      } catch (err) {
+        live.abort.signal.removeEventListener('abort', onTurnStop)
+        // If it may have been charged, its bound stays held until the end of the month.
+        await this.paid.endPaid(
+          job,
+          own.signal.aborted ? 'cancelled' : 'failed',
+          job.hold ?? 0,
+          err
+        )
+        this.patchItem(sid, rt, asstId, DIRECT_VIDEO, (i) => ({
+          ...(i as ReplyTool),
+          status: own.signal.aborted ? 'cancelled' : 'failed',
+          ...(own.signal.aborted ? {} : { error: toErrorInfo(err) }),
+          ...(err instanceof ProviderError && err.charged === 'no'
+            ? { charged: 'no' as const }
+            : {})
+        }))
+        throw err
+      }
+      // Google has it (or it's back already): the clip runner waits for it in
+      // its card, and this reply is done.
+      handedOver = true
+      live.abort.signal.removeEventListener('abort', onTurnStop)
+      this.patchItem(sid, rt, asstId, DIRECT_VIDEO, (i) => ({
+        ...(i as ReplyTool),
+        detached: true,
+        startedAt: this.now()
+      }))
+      this.paid.keepHold(job.id, bound.usd)
+      this.d.spend.release(asstId)
+      this.clips.adopt({ job: this.d.jobs.get(job.id) ?? job, running, abort: own, lock: asstId })
+      return { text: '', usage: [], cost: ZERO_COST }
+    } finally {
+      if (!handedOver) this.clips.unlock(asstId)
+    }
+  }
+
+  /**
+   * The whole gate again for a clip at its bound, right before its money is
+   * held (Phase 9b): true when it now needs an OK you didn't give (a budget
+   * lowered, a hard stop reached, the cap) — then nothing is held or sent.
+   */
+  private limitsChanged(
+    estimate: Cost,
+    bound: Cost,
+    origin: RequestOrigin | undefined,
+    okd: readonly string[] | undefined
+  ): boolean {
+    const need = gate({
+      estimate,
+      bound,
+      video: true,
+      spending: this.d.settings().spending,
+      ...this.d.spend.snapshot(bound),
+      ...this.from(origin)
+    })
+    return !!need && (!!need.blocked || uncovered(need, new Set(okd ?? [])).length > 0)
+  }
+
+  /** A clip written down before it's sent: if that fails, nothing is sent (not charged). */
+  private async writeClip(j: Parameters<JobJournal['begin']>[0]): Promise<JobRecord> {
+    try {
+      return await this.d.jobs.begin(j)
+    } catch (err) {
+      throw new ProviderError(
+        appError(
+          'unknown',
+          'Couldn’t write the clip down',
+          `It couldn’t be written down before sending (${(err as Error).message}), so nothing was sent.`
+        ),
+        'no'
+      )
+    }
+  }
+
   private assignDirectCosts(rt: Runtime, asstId: string, cost: Cost): void {
     const imgs = (rt.log.get(asstId)?.items ?? []).filter(
       (i): i is ReplyImage => i.type === 'image' && i.status === 'done' && !!i.assetId
@@ -3027,6 +3478,13 @@ export class ChatService {
     for (const j of open) latest.set(j.messageId, j)
     const bySession = new Map<string, JobRecord[]>()
     for (const job of open) {
+      // A video (Phase 9b) that was being made when the app closed: it's lost,
+      // "may have been charged" (its bound held until the end of the month),
+      // and never sent again or checked (Google keeps nothing).
+      if (job.op === 'video') {
+        await this.clips.lostAtClose(job)
+        continue
+      }
       // Its chat or its message isn't here (records restored from a backup
       // made before it, or the chat is gone): counted and closed, never
       // picked up or sent again.
@@ -3082,11 +3540,17 @@ export class ChatService {
   holdOpen(): void {
     for (const j of this.d.jobs.open()) {
       // May still be running: what was held for it is held again.
-      if (j.hold && !j.settle) this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold })
+      if (j.hold && !j.settle)
+        this.d.spend.reserve(holdKey(j.id), j.hold, { [j.provider]: j.hold }, j.op === 'video')
       // Completed but not counted yet: its cost is held until it is (the hold
       // goes when the job closes).
       else if (j.settle && !this.d.spend.hasCounted(j.id))
-        this.d.spend.reserve(holdKey(j.id), j.settle.cost.usd, costByProvider(j.settle.cost))
+        this.d.spend.reserve(
+          holdKey(j.id),
+          j.settle.cost.usd,
+          costByProvider(j.settle.cost),
+          j.op === 'video'
+        )
     }
     // Paid work that may have been charged (it was under way when the app
     // closed, with no provider id to ask): what was held for it keeps counting
@@ -3129,7 +3593,7 @@ export class ChatService {
       return
     }
     const stopped = !!job.stopRequested
-    if (!stopped && (job.op === 'image' || job.op === 'video')) {
+    if (!stopped && job.op === 'image') {
       await this.paid.chargeHeld(job)
       await this.d.jobs.end(job.id, 'failed')
       return
@@ -3218,8 +3682,8 @@ export class ChatService {
       await live.done
       return
     }
-    // An image or video job (Direct mode or an app tool): check it and download its result.
-    const ops = job.op === 'video' ? provider.video : provider.image
+    // An image job (Direct mode or an app tool): check it and download its result.
+    const ops = provider.image
     if (!ops?.resume || !job.handle) return
     const live: Live = {
       abort: new AbortController(),
@@ -3415,6 +3879,9 @@ export class ChatService {
 
   async close(): Promise<void> {
     this.closing = true
+    // Clips under way stay open (journaled with their ids) and are checked by
+    // their ids at the next start (never sent again).
+    this.clips.close()
     const quits: Promise<unknown>[] = []
     const waits: Promise<unknown>[] = []
     for (const rt of this.rts.values()) {
@@ -3459,6 +3926,8 @@ export class ChatService {
       quits.push(this.d.jobs.progress(r.jobId, p).catch(() => undefined))
     }
     await Promise.all(quits)
+    // Clips stop waiting (they stay open and are checked at the next start).
+    waits.push(this.clips.settled())
     // One limit for all of them.
     let timer: NodeJS.Timeout | undefined
     await Promise.race([

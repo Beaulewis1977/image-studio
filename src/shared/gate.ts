@@ -9,7 +9,9 @@
 //   - it's a video,
 //   - or it's a Retry of something that may already have been charged.
 // The daily cap (off by default) is a hard stop: above it nothing is sent,
-// and it can't be confirmed past (the phone can't either). Pure functions.
+// and it can't be confirmed past (the phone can't either). Video isn't counted
+// or blocked by it (Phase 9b, approved 2026-11-28): the video budget is its
+// stop, and every video asks first. Pure functions.
 //
 // From the phone (Phase 6) the same reasons ask, and the card says when only
 // the PC can OK it (pcOnly): a budget's hard stop, a card charge, video and
@@ -51,6 +53,12 @@ export interface GateInput {
   /** With origin 'phone': Settings → Phone & remote (missing: Confirm on PC is on). */
   phone?: PhonePolicy
   video?: boolean
+  /**
+   * A video: the most it can cost. When given, it's what every check counts
+   * (the daily cap, each budget, the card, your per-request limit, the 75/90%
+   * warnings); the estimate is only said with it ("about …, at most …").
+   */
+  bound?: Cost
   /** A Retry of a request that may already have been charged. */
   mayChargeAgain?: boolean
 }
@@ -59,9 +67,27 @@ function usd(n: number): string {
   return n >= 10 ? `$${n.toFixed(0)}` : n >= 0.1 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`
 }
 
-/** A budget's share of this request (the whole of it for the overall budget). */
+/** A budget's share of this request (the whole of it for the overall budget; its video for the video budget). */
 function partOf(b: BudgetLine, estimate: Cost): number {
-  return b.scope === 'overall' ? estimate.usd : (byProvider(estimate)[b.scope] ?? 0)
+  if (b.scope === 'overall') return estimate.usd
+  if (b.scope === 'video') return videoPart(estimate)
+  return byProvider(estimate)[b.scope] ?? 0
+}
+
+/** The video part of an estimate (USD of its known prices). */
+export function videoPart(estimate: Cost): number {
+  return (estimate.lines ?? []).reduce((s, l) => s + (l.category === 'video' ? (l.usd ?? 0) : 0), 0)
+}
+
+/**
+ * What of an estimate the daily cap counts: everything but video. Unknown
+ * when a price it counts isn't known (a video's unknown price is the video
+ * budget's, and every video asks anyway).
+ */
+export function capPart(estimate: Cost, video?: boolean): { usd: number; unknown: boolean } {
+  const lines = estimate.lines ?? []
+  if (video && !lines.some((l) => l.category !== 'video')) return { usd: 0, unknown: false }
+  return { usd: estimate.usd - videoPart(estimate), unknown: estimate.unknown }
 }
 
 /**
@@ -71,9 +97,12 @@ function partOf(b: BudgetLine, estimate: Cost): number {
  * this one waited) asks again.
  */
 export function gateAll(i: GateInput): ConfirmNeed[] {
-  const est = i.estimate.usd
+  // What's checked: a video's bound (the most it can cost), else the estimate.
+  const chk = i.bound ?? i.estimate
+  const est = chk.usd
   const cap = i.spending.dailyCap
-  if (cap.enabled && i.estimate.unknown)
+  const forCap = capPart(chk, i.video)
+  if (cap.enabled && forCap.unknown)
     return [
       {
         reason: 'daily-cap',
@@ -83,8 +112,8 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
         message: `Part of the price isn’t known, so your daily cap of ${usd(cap.usd)} couldn’t hold this request (it’s a hard stop). Pick a model whose price is known, or turn the cap off in Settings → Billing & budget.`
       }
     ]
-  if (cap.enabled) {
-    const after = i.today.spent + i.today.reserved + est
+  if (cap.enabled && (forCap.usd > 0 || !i.video)) {
+    const after = i.today.spent + i.today.reserved + forCap.usd
     if (after > cap.usd)
       return [
         {
@@ -98,11 +127,12 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
   }
   const out: ConfirmNeed[] = []
   for (const b of i.budgets ?? []) {
-    const part = partOf(b, i.estimate)
-    if (b.scope !== 'overall' && !(part > 0) && !i.estimate.unknown) continue
+    const part = partOf(b, chk)
+    if (b.scope === 'video' && !(part > 0) && !i.video) continue
+    if (b.scope !== 'overall' && !(part > 0) && !chk.unknown) continue
     const used = b.spentUsd + b.reservedUsd
     if (!b.hardStop || used + part <= b.limitUsd) continue
-    const what = `your ${b.scope === 'overall' ? 'overall' : b.label} budget of ${usd(b.limitUsd)} (used: ${usd(used)}, this: about ${usd(part)})`
+    const what = `your ${b.scope === 'overall' ? 'overall' : b.scope === 'video' ? 'video' : b.label} budget of ${usd(b.limitUsd)} (used: ${usd(used)}, this: about ${usd(part)})`
     out.push({
       reason: 'budget',
       item: `budget:${b.scope}`,
@@ -126,13 +156,16 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
       message:
         `About ${usd(i.card.cardUsd)} of this is billed to your card. ${i.card.notes.join(' ')}`.trim()
     })
-  if (i.video)
+  if (i.video) {
+    // Its card says the budgets its bound takes past 75% or 90% (a clip always has a bound).
+    const warned = i.bound ? spendWarnings(chk, i.budgets ?? [], undefined, i.spending.warnAt) : []
     out.push({
       reason: 'video',
       estimateUsd: est,
-      message: `Video is expensive: about ${usd(est)}${i.estimate.unknown ? ' (some of it unknown)' : ''}.`
+      message: `Video is expensive: about ${usd(i.estimate.usd)}${est > i.estimate.usd + 0.0005 ? `, at most ${usd(est)}` : ''}${chk.unknown ? ' (some of it unknown)' : ''}.${warned.map((w) => ` ${w.message}`).join('')}`
     })
-  if (i.estimate.unknown)
+  }
+  if (chk.unknown)
     out.push({
       reason: 'unknown-price',
       estimateUsd: est,

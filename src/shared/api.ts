@@ -181,7 +181,10 @@ export interface BillingSummary {
   month: Range
   totals: {
     month: number
+    /** Today against the daily cap (video left out: it has its own budget). */
     today: number
+    /** Today's video, its own line (Phase 9b): spent, and held by clips under way. */
+    todayVideo: { spent: number; reserved: number }
     byProvider: Record<string, number>
     /** `unsplit`: rows from before 0.5.0 (no split by kind). */
     byCategory: { chat: number; image: number; video: number; unsplit: number }
@@ -362,6 +365,8 @@ export interface StudioApi {
   estimate(sessionId: string | null, draft: Draft): Promise<Estimate>
   send(sessionId: string, draft: Draft): Promise<Message>
   stop(sessionId: string): Promise<void>
+  /** Stop waiting for a video (its card's Stop; Phase 9b). False: no clip is under way there. */
+  stopClip(sessionId: string, messageId: string, key: string): Promise<boolean>
   stopAndSendNow(sessionId: string, messageId: string): Promise<void>
   editQueued(sessionId: string, messageId: string, text: string): Promise<void>
   removeQueued(sessionId: string, messageId: string): Promise<void>
@@ -494,6 +499,11 @@ export interface StudioApi {
 
   openExternal(url: string): Promise<void>
   copyText(text: string): Promise<void>
+  /**
+   * Close the window the way its title-bar X does (Phase 9b): the page's own
+   * window.close() comes here, so a clip being made still asks first.
+   */
+  closeWindow(): Promise<void>
 
   // ─── Phone & remote (Phase 6): the PC's window only, never on the phone's allow-list ───
   phoneStatus(): Promise<PhoneStatus>

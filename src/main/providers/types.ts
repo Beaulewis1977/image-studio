@@ -204,6 +204,11 @@ export interface OpContext {
   onCursor?(cursor: string): void
   /** Progress of a long job (0–1, or null when the provider doesn't say). */
   onProgress?(fraction: number | null, label?: string): void
+  /**
+   * Called synchronously as the last step before the request is sent (a
+   * video's final spending check, Phase 9b): it throws to send nothing.
+   */
+  beforeSend?(): void
 }
 
 export interface ChatContext extends OpContext {
@@ -318,7 +323,23 @@ export interface Estimator {
     promptChars: number,
     inputs: number | ImageDims[]
   ): UsageLine[] | null
-  video?(model: string, options: VideoOptions): UsageLine[] | null
+  /** `inputs`: how many input images go (a start image or references). */
+  video?(
+    model: string,
+    options: VideoOptions,
+    promptChars?: number,
+    inputs?: number
+  ): UsageLine[] | null
+  /**
+   * The most a video can cost (the video budget's hard stop, and what's held
+   * while it's made). Absent: its estimate.
+   */
+  videoBound?(
+    model: string,
+    options: VideoOptions,
+    promptBytes: number,
+    inputs: number
+  ): UsageLine[] | null
   /**
    * Input images are billed by the provider's own per-image count (Gemini:
    * 1,120 tokens each, whatever the size), so `image()`'s count is kept: the

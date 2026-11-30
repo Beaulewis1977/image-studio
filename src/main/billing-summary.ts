@@ -119,6 +119,7 @@ export function billingSummary(o: {
     totals: {
       month: rows.reduce((s, r) => s + r.usd, 0),
       today: ledger.today().spent,
+      todayVideo: ledger.todayVideo(),
       byProvider,
       byCategory
     },

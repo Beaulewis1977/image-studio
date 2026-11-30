@@ -74,6 +74,8 @@ export type LineageKind =
   | 'convert'
   /** An animated SVG the chat model wrote (Phase 7b), from an SVG or a prompt. */
   | 'animate'
+  /** A video made from images (a start image or references; Phase 9b). */
+  | 'video'
 
 export const LINEAGE_LABEL: Record<LineageKind, string> = {
   edit: 'Edit',
@@ -84,7 +86,8 @@ export const LINEAGE_LABEL: Record<LineageKind, string> = {
   background: 'Background removed',
   reference: 'From references',
   convert: 'Converted',
-  animate: 'Animated'
+  animate: 'Animated',
+  video: 'Video from'
 }
 
 /** How an image was made from earlier ones (the edit's inputs, as sent). */

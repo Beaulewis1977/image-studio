@@ -126,11 +126,15 @@ export interface JobRecord {
    * OpenAI, and its record is kept (never dropped as old).
    */
   resolvedAt?: number
+  /** A video's length, resolution and aspect ratio (Phase 9b): kept with its clip in the gallery. */
+  videoOptions?: { duration?: number; resolution?: string; aspectRatio?: string }
   createdAt: number
   updatedAt: number
 }
 
 const KEEP_FINISHED_MS = 7 * 86_400_000
+/** A month and a day: a maybe-charged video's hold lasts until its calendar month ends. */
+const KEEP_MAYBE_VIDEO_MS = 32 * 86_400_000
 
 /**
  * A finished job that's still owed something: a stopped one whose cancel
@@ -206,7 +210,9 @@ export class JobJournal {
         !['done', 'failed', 'cancelled'].includes(j.state) ||
         stillOwed(j) ||
         !!j.resolvedAt ||
-        this.now() - j.updatedAt < KEEP_FINISHED_MS
+        this.now() - j.updatedAt < KEEP_FINISHED_MS ||
+        // A video that may have been charged holds against its month's budgets until it's over.
+        (j.op === 'video' && !!j.maybeCharged && this.now() - j.createdAt < KEEP_MAYBE_VIDEO_MS)
     )
     this.jobs = new Map(keep.map((j) => [j.id, j]))
     for (const j of this.jobs.values()) {
@@ -287,7 +293,13 @@ export class JobJournal {
       updatedAt: t
     }
     this.jobs.set(rec.id, rec)
-    await this.write(rec, true)
+    try {
+      await this.write(rec, true)
+    } catch (err) {
+      // Not written: nothing is sent, and it isn't left "submitting" in memory.
+      this.jobs.delete(rec.id)
+      throw err
+    }
     return rec
   }
 

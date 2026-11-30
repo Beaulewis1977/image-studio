@@ -10,6 +10,19 @@
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503)
 //   midstream (an error event after some text)
+// Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
+// refuses `store: true`, `background`, `task` and a missing duration), the
+// clip inline in the stream; nothing is kept, and there's nothing to GET by
+// id. Video scenarios:
+//   drop (the stream ends after interaction.created) · videofail (the
+//   interaction fails) · uri (the clip comes back as a link only) · cutoff
+//   (the stream ends before interaction.created) · badclip (the clip isn't an
+//   MP4) · bigclip (a valid MP4 of about 200 KB) · nousage (the clip comes
+//   back with no usage) · fatstream (about 200 KB of keep-alive comments on
+//   the stream after interaction.created) · resetafter (the connection is
+//   reset right after interaction.completed)
+// holdVideo()/releaseVideo(): a clip stays in progress (after its id was
+// sent) until released, for race-free tests.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -28,6 +41,8 @@ export const FAKE_GEMINI_MODELS = [
   'gemini-nano-banana-2.1',
   'gemini-3.1-flash-lite-image',
   'gemini-3-pro-image',
+  'gemini-omni-1.2-flash',
+  'gemini-omni-1.1-flash',
   'gemini-3.1-pro-preview',
   'gemini-3.8-flash-tts'
 ]
@@ -43,17 +58,48 @@ export interface FakeGeminiCall {
   at: number
 }
 
+/** A video interaction the fake made (for tests; nothing is kept for the app). */
+export interface FakeVideoInteraction {
+  id: string
+  model: string
+  status: 'in_progress' | 'completed' | 'failed'
+  steps: Json[]
+  usage?: Json
+  scenario: string
+}
+
 export interface FakeGemini {
   base: string
   calls: FakeGeminiCall[]
   /** Interaction request bodies (for tests). */
   bodies: Json[]
+  /** Video interactions, by id (for tests). */
+  videos: Map<string, FakeVideoInteraction>
   setScenario(s: string): void
   /** Hold every interaction until release() (race-free tests). */
   hold(): void
   release(): void
+  /** Keep clips in progress (after their id is sent) until releaseVideo(). */
+  holdVideo(): void
+  releaseVideo(): void
   close(): Promise<void>
 }
+
+/**
+ * A few bytes shaped like an MP4 (an ftyp box, then the seed in an mdat box):
+ * enough for the app's type checks, not a playable video.
+ */
+export function fakeMp4(seed: string): Buffer {
+  const ftyp = Buffer.from('00000018667479706d703432000000006d7034316973366d', 'hex')
+  const data = Buffer.from(`fake-omni:${seed}`, 'utf8')
+  const head = Buffer.alloc(8)
+  head.writeUInt32BE(8 + data.length, 0)
+  head.write('mdat', 4, 'ascii')
+  return Buffer.concat([ftyp, head, data])
+}
+
+/** Omni's video tokens per second (pricing.md): 360p and 720p. */
+const VIDEO_TPS: Record<string, number> = { '360p': 1931, '720p': 5792 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)
@@ -81,7 +127,9 @@ function readBody(req: IncomingMessage): Promise<Json | null> {
 const err = (res: ServerResponse, status: number, code: string, message: string): void =>
   json(res, status, { error: { code, message } })
 
-const IMAGE_WORDS = /\b(image|picture|draw|photo|make|create|edit|change|darker)\w*/i
+const IMAGE_WORDS = /\b(image|picture|draw|photo|make|create|edit|change|darker|video|clip)\w*/i
+/** Asked for a video: it calls create_video (when it's offered), with img_N it's given. */
+const VIDEO_WORDS = /\b(video|clip|animate)\w*/i
 
 /** The last user_input's text (its first text part). */
 function lastUserText(input: Json[]): string {
@@ -101,6 +149,10 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
   const bodies: Json[] = []
   let held: (() => void)[] | null = null
   let n = 0
+  const videos = new Map<string, FakeVideoInteraction>()
+  let videoHeld: (() => void)[] | null = null
+  const videoGate = (): Promise<void> =>
+    videoHeld ? new Promise<void>((r) => videoHeld!.push(r)) : Promise.resolve()
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const key = String(req.headers['x-goog-api-key'] ?? '')
@@ -139,6 +191,9 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         return err(res, 404, 'not_found', `No such endpoint: ${req.method} ${url.pathname}`)
       const b = body ?? {}
       bodies.push(b)
+      const format = (b.response_format ?? {}) as Json
+      if (format.type === 'video' || String(b.model ?? '').startsWith('gemini-omni'))
+        return video(b, scenario, res)
       if (b.store !== false)
         return err(res, 400, 'invalid_request', 'The fake only takes store: false (stateless).')
       if (scenario === 'payment')
@@ -232,8 +287,14 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       })
       send({ event_type: 'step.stop', index })
       index++
-      const wantsTool = !afterTool && (IMAGE_WORDS.test(prompt) || !!forced?.length)
-      const reply = afterTool ? 'All done. ' : wantsTool ? 'On it. ' : `Gemini heard: ${prompt}`
+      // "again": a model that asks for the video again after each answer
+      // (even when create_video is no longer offered), at most 3 times.
+      const again =
+        scenario === 'again' &&
+        VIDEO_WORDS.test(prompt) &&
+        input.filter((s) => s.type === 'function_result').length < 3
+      const wantsTool = (!afterTool || again) && (IMAGE_WORDS.test(prompt) || !!forced?.length)
+      const reply = wantsTool ? 'On it. ' : afterTool ? 'All done. ' : `Gemini heard: ${prompt}`
       send({ event_type: 'step.start', index, step: { type: 'model_output' } })
       for (const w of reply.match(/\S+\s*/g) ?? [])
         send({ event_type: 'step.delta', index, delta: { type: 'text', text: w } })
@@ -252,14 +313,24 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         const edit =
           (forced?.includes('edit_image') || /\b(edit|change|darker)\b/i.test(prompt)) &&
           tools.includes('edit_image')
+        const video = again || (VIDEO_WORDS.test(prompt) && tools.includes('create_video'))
         const tool =
           forced?.[0] ??
-          (edit ? 'edit_image' : tools.includes('create_image') ? 'create_image' : null)
+          (video
+            ? 'create_video'
+            : edit
+              ? 'edit_image'
+              : tools.includes('create_image')
+                ? 'create_image'
+                : null)
         if (tool) {
+          const ids = prompt.match(/img_\d+/g)
           const args =
-            tool === 'edit_image'
-              ? { prompt: `Edit: ${prompt}`, image_ids: ['img_1'] }
-              : { prompt: `Gemini picture: ${prompt}` }
+            tool === 'create_video'
+              ? { prompt: `Gemini clip: ${prompt}`, image_ids: ids ?? null }
+              : tool === 'edit_image'
+                ? { prompt: `Edit: ${prompt}`, image_ids: ['img_1'] }
+                : { prompt: `Gemini picture: ${prompt}` }
           const callId = `fc${n}`
           send({
             event_type: 'step.start',
@@ -300,6 +371,131 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       res.end()
     })()
   })
+  /** A clip is done at "Google" (or it failed there). */
+  function finishVideo(v: FakeVideoInteraction): void {
+    v.status = v.scenario === 'videofail' ? 'failed' : 'completed'
+  }
+
+  async function video(b: Json, scenario: string, res: ServerResponse): Promise<void> {
+    const f = (b.response_format ?? {}) as Json
+    const model = String(b.model ?? '')
+    if (b.store !== false || b.stream !== true)
+      return err(
+        res,
+        400,
+        'invalid_request',
+        'The fake takes video only with store: false and stream: true.'
+      )
+    if ('background' in b)
+      return err(res, 400, 'invalid_request', 'background isn’t sent for Omni.')
+    if ((b.generation_config as Json | undefined)?.video_config)
+      return err(res, 400, 'invalid_request', 'task isn’t sent (the docs say prompt first).')
+    const m = /^(\d+)s$/.exec(String(f.duration ?? ''))
+    const seconds = m ? Number(m[1]) : NaN
+    if (!(seconds >= 3 && seconds <= 15))
+      return err(res, 400, 'invalid_request', 'duration must be "3s" to "15s".')
+    const tps = VIDEO_TPS[String(f.resolution ?? '')]
+    if (!tps) return err(res, 400, 'invalid_request', 'resolution must be 360p or 720p here.')
+    if (f.aspect_ratio !== undefined && f.aspect_ratio !== '16:9' && f.aspect_ratio !== '9:16')
+      return err(res, 400, 'invalid_request', 'aspect_ratio must be 16:9 or 9:16.')
+    if (scenario === 'payment')
+      return err(res, 402, 'payment_required', 'Your Prepay credit balance is depleted.')
+    if (scenario === 'rate') return err(res, 429, 'rate_limit_exceeded', 'Resource exhausted.')
+    if (scenario === 'blocked')
+      return err(res, 400, 'safety', 'Safety violations blocked the request.')
+    const input = Array.isArray(b.input) ? (b.input as Json[]) : []
+    const images = input.flatMap((s) =>
+      Array.isArray(s.content) ? (s.content as Json[]).filter((c) => c.type === 'image') : []
+    )
+    if (images.length === 2 && seconds > 10)
+      return err(res, 400, 'invalid_request', 'First and last frame: 3 to 10 seconds.')
+    const id = `v1_omni${++n}`
+    const clip =
+      scenario === 'badclip'
+        ? Buffer.from('not an mp4 at all, just some bytes', 'utf8')
+        : scenario === 'bigclip'
+          ? fakeMp4(`big:${n}:${'x'.repeat(200 * 1024)}`)
+          : fakeMp4(`${lastUserText(input)}:${seconds}:${String(f.resolution)}:${n}`)
+    const videoPart: Json =
+      scenario === 'uri'
+        ? {
+            type: 'video',
+            mime_type: 'video/mp4',
+            uri: 'https://generativelanguage.googleapis.com/v1beta/files/x:download?alt=media'
+          }
+        : { type: 'video', mime_type: 'video/mp4', data: clip.toString('base64') }
+    const v: FakeVideoInteraction = {
+      id,
+      model,
+      status: 'in_progress',
+      steps: [
+        { type: 'thought', signature: SIGNATURE },
+        { type: 'model_output', content: [videoPart] }
+      ],
+      usage: {
+        total_input_tokens: 20 + images.length * 1120,
+        input_tokens_by_modality: [
+          { modality: 'text', tokens: 20 },
+          ...(images.length ? [{ modality: 'image', tokens: images.length * 1120 }] : [])
+        ],
+        total_output_tokens: tps * seconds,
+        output_tokens_by_modality: [{ modality: 'video', tokens: tps * seconds }],
+        total_thought_tokens: 400
+      },
+      scenario
+    }
+    videos.set(id, v)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    // Accepted, but cut off before its id was sent (it may have been charged).
+    if (scenario === 'cutoff') {
+      res.write(': keep-alive\n\n')
+      setTimeout(() => res.destroy(), 20)
+      return
+    }
+    const send = (data: Json): void => {
+      if (!res.destroyed)
+        res.write(`event: ${String(data.event_type)}\ndata: ${JSON.stringify(data)}\n\n`)
+    }
+    send({ event_type: 'interaction.created', interaction: { id, model, status: 'in_progress' } })
+    send({ event_type: 'interaction.status_update', interaction_id: id, status: 'in_progress' })
+    if (scenario === 'fatstream')
+      res.write(`:${' '.repeat(200 * 1024)}` + String.fromCharCode(10, 10))
+    if (scenario === 'drop') {
+      // Sent, then cut off: the clip is lost (it may have been charged).
+      setTimeout(() => res.destroy(), 20)
+      return
+    }
+    await videoGate()
+    // The app stopped waiting (closed the stream): the clip still finishes here.
+    if (res.destroyed || res.writableEnded) {
+      if (v.status === 'in_progress') finishVideo(v)
+      return
+    }
+    finishVideo(v)
+    if (v.status === 'failed') {
+      send({ event_type: 'interaction.completed', interaction: { id, model, status: 'failed' } })
+      res.end()
+      return
+    }
+    send({ event_type: 'step.start', index: 0, step: { type: 'thought' } })
+    send({ event_type: 'step.stop', index: 0 })
+    send({ event_type: 'step.start', index: 1, step: { type: 'model_output' } })
+    send({ event_type: 'step.delta', index: 1, delta: videoPart })
+    send({ event_type: 'step.stop', index: 1 })
+    send({
+      event_type: 'interaction.completed',
+      interaction: {
+        id,
+        model,
+        status: 'completed',
+        ...(scenario === 'nousage' ? {} : { usage: v.usage })
+      }
+    })
+    // Everything came, then the connection is reset (not closed cleanly).
+    if (scenario === 'resetafter') setTimeout(() => res.destroy(), 20)
+    else res.end()
+  }
+
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => resolve())
@@ -309,6 +505,15 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     base: `http://127.0.0.1:${port}/v1beta`,
     calls,
     bodies,
+    videos,
+    holdVideo: () => {
+      videoHeld ??= []
+    },
+    releaseVideo: () => {
+      const waiting = videoHeld ?? []
+      videoHeld = null
+      for (const r of waiting) r()
+    },
     setScenario: (s) => {
       current = s
     },

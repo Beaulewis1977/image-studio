@@ -6,7 +6,7 @@
 import type { AttachmentRole, CopyChange, MessageAttachment, MetadataFact } from './edits'
 import type { ImageOptionValues } from './options'
 import type { Cost, ErrorInfo, ModelRef } from './providers/types'
-import type { GenerationMode } from './types'
+import type { GenerationMode, VideoOptionValues } from './types'
 import type { SpendWarning } from './gate'
 
 /**
@@ -29,6 +29,13 @@ export interface SendOptions {
   imageModel: ModelRef
   videoModel: ModelRef | null
   image: ImageOptionValues
+  /** The video model's options (Phase 9b; messages from before it have none). */
+  video?: VideoOptionValues
+  /**
+   * Direct mode sends the prompt to the video model instead of the image
+   * model (Phase 9b: the composer's Image / Video switch).
+   */
+  directVideo?: boolean
   reasoningEffort: string
   /** Stream partial previews. */
   stream: boolean
@@ -171,6 +178,14 @@ export interface ReplyTool {
   note?: string
   /** Progress of a long job (0–1). */
   progress?: number | null
+  /**
+   * A video that finishes in the background (Phase 9b): the chat model was
+   * told it started, and the clip arrives in this card. Stop on the card stops
+   * waiting (Google can't cancel it; a clip it still finishes is saved).
+   */
+  detached?: boolean
+  /** When it was sent (the card shows how long it's been). */
+  startedAt?: number
 }
 
 export type ReplyItem = ReplyImage | ReplyTool
@@ -289,6 +304,8 @@ export interface Estimate {
   models: string
   /** Chat mode with images: the estimate includes one image (the model may make none, or more). */
   includesImage?: boolean
+  /** A Direct video (Phase 9b): it always asks, and this is the most it can cost. */
+  video?: { boundUsd: number }
   /** Today's spend so far and the cap, when the daily cap is on. */
   today?: { usd: number; capUsd: number }
   /** Budgets past 75% / 90%, and credit notes (they don't ask). */
@@ -324,6 +341,7 @@ export function layerOptions(
     out = {
       ...out,
       ...rest,
+      ...(out.video || rest.video ? { video: { ...out.video!, ...(rest.video ?? {}) } } : {}),
       image: {
         ...out.image,
         ...(image ?? {}),
@@ -340,6 +358,7 @@ export function sendOptionsFrom(s: {
     mode: GenerationMode
     imageModel: ModelRef
     videoModel: ModelRef | null
+    video?: VideoOptionValues
     size: string
     quality: string
     count: number
@@ -357,6 +376,7 @@ export function sendOptionsFrom(s: {
     chatModel: s.chat.model,
     imageModel: g.imageModel,
     videoModel: g.videoModel,
+    ...(g.video ? { video: { ...g.video } } : {}),
     image: {
       size: g.size,
       quality: g.quality,
@@ -405,10 +425,13 @@ export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatc
     'chatModel',
     'imageModel',
     'videoModel',
+    'video',
+    'directVideo',
     'reasoningEffort',
     'stream'
   ] as const)
-    if (JSON.stringify(d[k]) !== JSON.stringify(base[k])) (out as Record<string, unknown>)[k] = d[k]
+    if (d[k] !== undefined && JSON.stringify(d[k]) !== JSON.stringify(base[k]))
+      (out as Record<string, unknown>)[k] = d[k]
   const image: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(d.image))
     if (

@@ -104,9 +104,13 @@ export class PaidWork {
    * cap's upper bound for it. The cap is a hard stop, and the charge isn't
    * known, so the bound stays until the day is over.
    */
-  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'provider'>): void {
+  holdMaybe(job: Pick<JobRecord, 'id' | 'createdAt' | 'hold' | 'provider' | 'op'>): void {
     const usd = job.hold ?? 0
-    if (usd > 0)
+    // A video's counts against the monthly budgets until its month is over
+    // (the video budget is monthly; the daily cap never counts it).
+    if (usd > 0 && job.op === 'video')
+      this.d.spend.holdForMonth(maybeKey(job.id), job.createdAt, usd, { [job.provider]: usd })
+    else if (usd > 0)
       this.d.spend.holdForDay(maybeKey(job.id), this.d.spend.dayOf(job.createdAt), usd, {
         [job.provider]: usd
       })
@@ -127,9 +131,10 @@ export class PaidWork {
    * synchronously just before a request reserves its estimate, so an earlier
    * OK (or another chat's spending meanwhile) can never get past the cap.
    */
-  capBlock(cost: Cost): ConfirmNeed | null {
+  capBlock(cost: Cost, video = false): ConfirmNeed | null {
     const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
-    if (spending.dailyCap.enabled && this.d.spend.unreadable)
+    // Video isn't counted by the daily cap (its own budget is its stop).
+    if (spending.dailyCap.enabled && this.d.spend.unreadable && !video)
       return {
         reason: 'daily-cap',
         estimateUsd: cost.usd,
@@ -139,7 +144,7 @@ export class PaidWork {
           'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
       }
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
-    const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost) })
+    const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost), video })
     return n?.blocked ? n : null
   }
 
@@ -165,7 +170,7 @@ export class PaidWork {
     const j = this.d.jobs.get(jobId)
     if (!j || j.settle || !(hold > 0)) return
     if (j.state === 'running' || j.state === 'unknown' || j.state === 'submitting')
-      this.d.spend.reserve(holdKey(jobId), hold, { [j.provider]: hold })
+      this.d.spend.reserve(holdKey(jobId), hold, { [j.provider]: hold }, j.op === 'video')
   }
 
   /**
@@ -174,10 +179,10 @@ export class PaidWork {
    * each request's own), and nothing awaits in between, so another chat can't
    * slip past the cap at the same moment. Returns the block when the cap stops it.
    */
-  claim(key: string, cost: Cost): ConfirmNeed | null {
+  claim(key: string, cost: Cost, video = false): ConfirmNeed | null {
     this.d.spend.release(key)
-    const block = this.capBlock(cost)
-    if (!block) this.d.spend.reserve(key, cost.usd, shareByProvider(cost, cost.usd))
+    const block = this.capBlock(cost, video)
+    if (!block) this.d.spend.reserve(key, cost.usd, shareByProvider(cost, cost.usd), video)
     return block
   }
 
@@ -213,25 +218,8 @@ export class PaidWork {
    * it was sent. Nothing is counted when its price isn't known (no hold).
    */
   async chargeHeld(job: JobRecord): Promise<void> {
-    const usd = job.hold ?? 0
-    if (!(usd > 0)) return
-    if (job.op !== 'image' && job.op !== 'video') return
-    const category = job.op
-    const cost: Cost = {
-      lines: [
-        {
-          category,
-          model: { provider: job.provider, model: job.model },
-          unit: 'output_token',
-          quantity: 0,
-          estimated: true,
-          usd
-        }
-      ],
-      usd,
-      unknown: false,
-      estimated: true
-    }
+    const cost = heldCost(job)
+    if (!cost) return
     await this.locked(`charge:${job.id}`, () =>
       this.recordCost(job.sessionId, job.messageId, cost, job.id, job.createdAt)
     )
@@ -402,6 +390,31 @@ export function stoppedHold(
 
 /** Below this many output tokens a reply isn't worth sending (the cap stops it instead). */
 const MIN_OUTPUT_TOKENS = 1_000
+
+/**
+ * What was held for an image or video job (its listed price, or a clip's
+ * bound), as a cost estimate: counted for one whose provider reports no usage,
+ * so it's never $0. Null when nothing was held (its price isn't known).
+ */
+export function heldCost(job: Pick<JobRecord, 'hold' | 'op' | 'provider' | 'model'>): Cost | null {
+  const usd = job.hold ?? 0
+  if (!(usd > 0) || (job.op !== 'image' && job.op !== 'video')) return null
+  return {
+    lines: [
+      {
+        category: job.op,
+        model: { provider: job.provider, model: job.model },
+        unit: 'output_token',
+        quantity: 0,
+        estimated: true,
+        usd
+      }
+    ],
+    usd,
+    unknown: false,
+    estimated: true
+  }
+}
 
 /** The spend ledger's key for what's held for a job. */
 export function holdKey(jobId: string): string {

@@ -1,6 +1,7 @@
 // What each Google Gemini model can do, checked against Google's docs on
-// 2026-11-24 (Phase 9a). Only stable models are mapped; previews and models
-// that aren't chat or image models (TTS, Live, embeddings…) aren't offered.
+// 2026-11-24 (Phase 9a; video on 2026-11-28, Phase 9b). Only stable models
+// are mapped; previews and models that aren't chat, image or video models
+// (TTS, Live, embeddings…) aren't offered.
 // The Gemini models list (GET /v1beta/models) says which of these the key can
 // use; it doesn't describe image options or tools, so they're written here.
 //
@@ -11,8 +12,9 @@
 //   https://aistudio.google.com/docs/thinking.md (thinking levels per model)
 //   https://aistudio.google.com/docs/deprecations.md (shutdown dates)
 //   https://aistudio.google.com/api-reference/interactions-api.md (ResponseFormat)
+//   https://aistudio.google.com/docs/omni.md and docs/models/gemini-omni-flash.md (video)
 
-import type { ImageCaps, ModelInfo, OptionSpec } from '@shared/providers/types'
+import type { ImageCaps, ModelInfo, OptionSpec, VideoCaps } from '@shared/providers/types'
 
 export const GEMINI_ID = 'google'
 export const CAPABILITIES_CHECKED = '2026-11-24'
@@ -202,6 +204,84 @@ const IMAGE_ROWS: ImageRow[] = [
   }
 ]
 
+/**
+ * Video models (Phase 9b, checked 2026-11-28). No Veo: every Veo model in
+ * the Gemini API was shut down (the 3.1 previews on 2026-10-22, 3.0 and 2.0
+ * on 2026-06-30; deprecations.md). Gemini Omni 1.1 Flash isn't offered: it
+ * routes to 1.2 on 2026-12-03 and costs more until then.
+ */
+interface VideoRow {
+  id: string
+  label: string
+  blurb: string
+  /** Whole seconds it takes (`response_format.duration`, "3s" to "15s"). */
+  minSeconds: number
+  maxSeconds: number
+  /**
+   * Resolutions offered, with the video output tokens a second is billed as
+   * (pricing.md). 1080p and 4K aren't offered: Google says to fetch videos
+   * over 4 MB (">720p") through the Files API, which the app doesn't use.
+   */
+  tokensPerSecond: Record<string, number>
+  ratios: string[]
+  maxInputs: number
+  /** With a first and last frame (two images): at most this long (omni.md). */
+  twoImageMax: number
+  /** The model's output token limit (models/gemini-omni-flash.md). */
+  maxOutput: number
+}
+
+const VIDEO_ROWS: VideoRow[] = [
+  {
+    id: 'gemini-omni-1.2-flash',
+    label: 'Gemini Omni 1.2 Flash',
+    blurb: 'Google’s video model: 3–15 s clips with sound, from text or images',
+    minSeconds: 3,
+    maxSeconds: 15,
+    tokensPerSecond: { '360p': 1931, '720p': 5792 },
+    ratios: ['16:9', '9:16'],
+    maxInputs: 6,
+    twoImageMax: 10,
+    maxOutput: 65_536
+  }
+]
+
+export function videoRow(id: string): VideoRow | undefined {
+  return VIDEO_ROWS.find((r) => r.id === id)
+}
+
+/** USD per 1M video output tokens (pricing.md, checked 2026-11-28): only for the picker's hint. */
+export const VIDEO_RATE: Record<string, number> = { 'gemini-omni-1.2-flash': 12 }
+
+function videoCaps(r: VideoRow): VideoCaps {
+  const durations: number[] = []
+  for (let s = r.minSeconds; s <= r.maxSeconds; s++) durations.push(s)
+  return {
+    durations,
+    // Google's own default is 10 s; the app always sends a length (5 s by default).
+    defaultDuration: 5,
+    resolutions: Object.keys(r.tokensPerSecond),
+    aspectRatios: r.ratios,
+    // Omni always makes sound (there's no switch): describe it in the prompt.
+    audio: true,
+    imageToVideo: true,
+    maxInputImages: r.maxInputs,
+    inputs: { types: INPUT_TYPES, maxBytes: INPUT_MAX_BYTES },
+    twoImageMaxDuration: r.twoImageMax,
+    extras: [],
+    unconfirmed: [
+      'Google doesn’t say how many thinking tokens a video uses: the estimate leaves them out, and the most it can cost counts the model’s whole output limit.'
+    ]
+  }
+}
+
+/** The video output tokens a second at this resolution is billed as (null: not offered). */
+export function videoTokensPerSecond(id: string, resolution: string | undefined): number | null {
+  const r = videoRow(id)
+  if (!r) return null
+  return r.tokensPerSecond[resolution ?? ''] ?? null
+}
+
 export function chatRow(id: string): ChatRow | undefined {
   return CHAT_ROWS.find((r) => r.id === id)
 }
@@ -210,9 +290,13 @@ export function imageRow(id: string): ImageRow | undefined {
   return IMAGE_ROWS.find((r) => r.id === id)
 }
 
-/** The ids of every mapped model (chat and image). */
+/** The ids of every mapped model (chat, image and video). */
 export function mappedIds(): string[] {
-  return [...CHAT_ROWS.map((r) => r.id), ...IMAGE_ROWS.map((r) => r.id)]
+  return [
+    ...CHAT_ROWS.map((r) => r.id),
+    ...IMAGE_ROWS.map((r) => r.id),
+    ...VIDEO_ROWS.map((r) => r.id)
+  ]
 }
 
 const LEVEL_LABEL: Record<string, string> = {
@@ -329,6 +413,16 @@ export function modelInfo(
       ...(hint ? { priceHint: hint } : {})
     }
   }
+  const v = videoRow(id)
+  if (v)
+    return {
+      ref,
+      label: v.label,
+      blurb: v.blurb,
+      known: true,
+      video: videoCaps(v),
+      priceHint: `≈ $${((v.tokensPerSecond['720p'] * VIDEO_RATE[v.id]) / 1_000_000).toFixed(3)} / s at 720p · $${((v.tokensPerSecond['360p'] * VIDEO_RATE[v.id]) / 1_000_000).toFixed(3)} / s at 360p`
+    }
   const r = imageRow(id)
   if (!r) return null
   return {

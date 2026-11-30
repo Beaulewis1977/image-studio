@@ -82,7 +82,8 @@ describe('GIF options', () => {
       expect(await gif.getByRole('slider', { name: 'Frames' }).count()).toBe(1)
       expect(await gif.locator('[data-gif-note]').textContent()).toMatch(/1\.8 s per loop/)
       expect(await page.locator('[data-setting-id="video.status"]').textContent()).toMatch(
-        /September 24, 2026.*Veo.*Phase 9/s
+        // Phase 9b: Google video (Gemini Omni); no Veo, and no OpenAI video.
+        /Gemini Omni.*No Veo.*OpenAI shut down its video API in September 2026/s
       )
     } finally {
       await closePage(page)

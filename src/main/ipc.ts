@@ -339,6 +339,12 @@ export function registerIpc(d: IpcDeps): void {
     d.chat.send(checkId(sid), checkDraft(draft), originOf(e))
   )
   handle('chat:stop', (_e, sid: unknown) => d.chat.stop(checkId(sid)))
+  // Stop a video (Phase 9b): its stream closes and it's over (it may still be charged).
+  handle('chat:stopClip', (_e, sid: unknown, messageId: unknown, key: unknown) => {
+    const k = checkKey(key)
+    if (!k) throw new Error('Invalid item')
+    return d.chat.stopClip(checkId(sid), checkId(messageId, 'message'), k)
+  })
   handle('chat:stopAndSend', (_e, sid: unknown, mid: unknown) =>
     d.chat.stopAndSendNow(checkId(sid), checkId(mid, 'message'))
   )
@@ -588,5 +594,11 @@ export function registerIpc(d: IpcDeps): void {
   })
   handle('clipboard:write', async (_e, text: unknown) => {
     await clipboard.writeText(str(text, 'text', 100_000))
+  })
+  // The page's window.close(): closed like the X, so the window's close
+  // event (the video quit question) runs first.
+  handle('window:close', () => {
+    const w = d.window()
+    if (w && !w.isDestroyed()) w.close()
   })
 }

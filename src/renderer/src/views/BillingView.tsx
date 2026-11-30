@@ -506,6 +506,14 @@ export function BillingView() {
           <Card title={`This month: ${usd(sum.totals.month)}`}>
             <div className="mb-3 flex flex-wrap gap-x-6 gap-y-1 text-[12.5px]" data-month-totals>
               <span>Today: {usd(sum.totals.today)}</span>
+              {(sum.totals.todayVideo?.spent ?? 0) + (sum.totals.todayVideo?.reserved ?? 0) > 0 && (
+                <span data-today-video>
+                  Video today: {usd(sum.totals.todayVideo!.spent)}
+                  {sum.totals.todayVideo!.reserved > 0
+                    ? ` (+${usd(sum.totals.todayVideo!.reserved)} held for clips under way)`
+                    : ''}
+                </span>
+              )}
               {Object.entries(sum.totals.byProvider).map(([p, v]) => (
                 <span key={p}>
                   {`${sum.credits.find((c) => c.provider === p)?.label ?? (p === 'openai' ? 'OpenAI' : p === 'google' ? 'Google Gemini' : p)}: ${usd(v)}`}

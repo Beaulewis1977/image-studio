@@ -214,3 +214,12 @@ describe('reading an older video: quitting and Stop end it', () => {
     await c.convert.close()
   })
 })
+
+describe('a video’s sound (Phase 9b)', () => {
+  it('a sound track is noted; a silent video has none', () => {
+    const head = `Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':\n  Duration: 00:00:05.00, start: 0.000000, bitrate: 900 kb/s\n  Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 1280x720, 24 fps, 24 tbr\n`
+    const sound = `${head}  Stream #0:1[0x2](und): Audio: aac (LC), 48000 Hz, stereo, fltp\n`
+    expect(parseVideoInfo('frame=120\n', sound)?.audio).toBe(true)
+    expect(parseVideoInfo('frame=120\n', head)?.audio).toBeUndefined()
+  })
+})

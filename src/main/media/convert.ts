@@ -339,6 +339,48 @@ export class ConvertService {
     return r && r.code === 0 ? parseVideoInfo(r.stdout, r.stderr) : null
   }
 
+  /**
+   * A video a provider made (Phase 9b), once it's saved: its size, length,
+   * rate and sound read with the app's ffmpeg, and a poster frame for its
+   * thumbnail. Without ffmpeg nothing happens (a plain video tile). Never
+   * throws.
+   */
+  async describeVideo(id: string): Promise<void> {
+    try {
+      await this.ensureVideoFacts([id])
+      if (this.closing || this.d.ffmpeg.status().state !== 'ready') return
+      if (await this.posterOf(id)) return
+      const exe = await this.d.ffmpeg.exe()
+      const f = await this.d.images.fileOf(id)
+      if (!exe || !f) return
+      const sniffed = await sniffFile(f.path).catch(() => null)
+      if (sniffed?.demuxer !== 'mov' && sniffed?.demuxer !== 'matroska') return
+      const work = join(this.tmp, `poster-${randomUUID()}`)
+      await mkdir(work, { recursive: true })
+      try {
+        const png = join(work, 'poster.png')
+        const p = await this.track(
+          runFfmpeg(exe, posterArgs(f.path, png, sniffed.demuxer === 'mov' ? 'mp4' : 'webm-vp9'), {
+            cwd: work,
+            timeoutMs: 60_000,
+            signal: this.readStop.signal
+          })
+        ).catch(() => null)
+        const bytes = p?.code === 0 ? await readFile(png).catch(() => null) : null
+        if (bytes?.byteLength) {
+          await mkdir(join(this.d.dataDir, POSTERS_DIR), { recursive: true })
+          await writeFileAtomic(join(this.d.dataDir, POSTERS_DIR, `${id}.png`), bytes, [
+            this.d.dataDir
+          ])
+        }
+      } finally {
+        await rm(work, { recursive: true, force: true }).catch(() => undefined)
+      }
+    } catch (err) {
+      log.warn(`Couldn’t describe video ${id}: ${(err as Error).message}`)
+    }
+  }
+
   /** A video's poster frame (its thumbnail), when the app made one. */
   async posterOf(id: string): Promise<string | null> {
     const p = join(this.d.dataDir, POSTERS_DIR, `${id}.png`)
