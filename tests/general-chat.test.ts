@@ -84,6 +84,16 @@ describe('General mode', () => {
     expect(a.notices ?? []).toEqual([])
   })
 
+  it('from the phone: General goes the same way (no tools), through the same gate', async () => {
+    h = await chatHarness('general-phone', {}, { tools: [fakeTool().tool] })
+    const s = h.chat.createSession()
+    const m = await h.chat.send(s.id, h.draft('Draw a cat', { mode: 'general' }), 'phone')
+    expect(m.origin).toBe('phone')
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect((posts(h)[0].tools as unknown[] | undefined) ?? []).toEqual([])
+  })
+
   it('a painted mask needs Chat or Direct mode', async () => {
     h = await chatHarness('general-mask')
     const s = h.chat.createSession()

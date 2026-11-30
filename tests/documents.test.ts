@@ -10,6 +10,7 @@ import { decodeText, pdfPages, sniffDocument } from '../src/main/edits/documents
 import { UploadError, UploadStore, type AttachedDoc } from '../src/main/edits/uploads'
 import { ImageStore } from '../src/main/chat/image-store'
 import { Database } from '../src/main/services/db'
+import { runQuery } from '../src/main/gallery/query'
 import { pdf, utf16be, utf16le, utf8 } from './doc-fixtures'
 
 describe('sniffing documents', () => {
@@ -107,6 +108,25 @@ describe('the upload store and the image store', () => {
     const r = (await store.add(utf8('fn main() {}'), 'main.rs')) as AttachedDoc
     expect(basename(r.asset.path)).toBe(`${r.asset.id}.txt`)
     expect(r.asset).toMatchObject({ mime: 'text/x-rust', originalName: 'main.rs' })
+  })
+
+  it('the gallery shows documents only under Uploaded, never in All', async () => {
+    const r = (await store.add(pdf(1), 'a.pdf')) as AttachedDoc
+    const q = (filters: Record<string, unknown>): string[] =>
+      runQuery(
+        {
+          assets: db.assets.list(),
+          sessions: new Map(),
+          projects: new Map(),
+          collections: [],
+          fileState: () => 'ok'
+        },
+        { filters }
+      ).cards.map((x) => x.id)
+    expect(q({})).not.toContain(r.asset.id)
+    expect(q({ includeUploads: true })).not.toContain(r.asset.id)
+    expect(q({ origins: ['upload'] })).toContain(r.asset.id)
+    expect(q({ origins: ['upload'], media: ['document'] })).toEqual([r.asset.id])
   })
 
   it('a document is never served (fileOf), only read to send it', async () => {
