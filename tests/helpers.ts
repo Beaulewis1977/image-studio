@@ -6,9 +6,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { KeyBox } from '../src/main/services/secrets'
+import { TEST_TEMP_PREFIX } from './test-run'
 
 export async function makeTemp(name: string): Promise<string> {
-  return mkdtemp(join(tmpdir(), `studio-test-${name}-`))
+  // studio-test-<run id>-<name>-…: the checks after the run count this run's only.
+  return mkdtemp(join(tmpdir(), `${TEST_TEMP_PREFIX}${name}-`))
 }
 
 export async function removeTemp(dir: string | undefined): Promise<void> {

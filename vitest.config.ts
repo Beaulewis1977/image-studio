@@ -17,7 +17,8 @@ export default defineConfig({
     environment: 'node',
     // Tests never call the real API: the network allow-list's tests and the
     // OpenAI client's tests only ever talk to the local fake server.
-    env: { STUDIO_TEST: '1' },
+    // STUDIO_TEST_RUN: this run's id in its temp folders' names (tests/test-run.ts).
+    env: { STUDIO_TEST: '1', STUDIO_TEST_RUN: String(process.pid) },
     projects: [
       {
         extends: true,

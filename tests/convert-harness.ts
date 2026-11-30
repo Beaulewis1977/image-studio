@@ -69,6 +69,17 @@ export async function convertHarness(
     caption: captions,
     timeoutMs: 10_000
   })
+  // Every conversion still under way when a test ends (one it started and
+  // didn't wait for) is stopped and waited for until it has really ended, as
+  // the app does when it quits, so none writes after the folder is removed
+  // (a late one left a studio-test-*-audio-convert-* folder behind).
+  const closeChat = h.close
+  h.close = async () => {
+    const runs = (convert as unknown as { runs: Set<Promise<unknown>> }).runs
+    await convert.close()
+    await Promise.allSettled([...runs])
+    await closeChat()
+  }
   return { h, gif, still1, still2, ffmpeg, convert, captions, save }
 }
 

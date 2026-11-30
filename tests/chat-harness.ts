@@ -276,7 +276,23 @@ export async function chatHarness(
   await build()
   h.restart = async (o = {}) => {
     await h.chat.close()
-    if (o.kill) h.chat.killForTests()
+    if (o.kill) {
+      h.chat.killForTests()
+      // A killed app writes nothing more. Its journal's resume position saved
+      // every 2 s: a stream event that came while close() was flushing armed
+      // it again, and it wrote a "running" record after the test had removed
+      // its folder (a studio-test-*-ds-late-id-* folder holding only
+      // jobs.ndjson). That save is dropped, and no later event arms another.
+      const dead = h.jobs as unknown as {
+        cursorTimer?: NodeJS.Timeout
+        dirtyCursors: Set<string>
+        cursor: (id: string, c: string) => void
+      }
+      clearTimeout(dead.cursorTimer)
+      dead.cursorTimer = undefined
+      dead.dirtyCursors.clear()
+      dead.cursor = () => undefined
+    }
     h.images.stop()
     // A crash (kill) loses saves still waiting; a normal quit doesn't.
     if (!o.kill) await Promise.all(memories.map((m) => m.flush()))

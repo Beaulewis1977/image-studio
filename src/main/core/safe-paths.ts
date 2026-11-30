@@ -49,11 +49,16 @@ async function realExisting(p: string): Promise<string> {
  */
 export async function assertRealInside(target: string, roots: readonly string[]): Promise<void> {
   assertInside(target, roots)
+  // The roots first, then the target's folder. A root that's being made by
+  // another write at this moment is then never seen as there for the root
+  // and not there for the target (the target's walk would end above it, and
+  // the write be refused): once a root (or the folder above it) is found,
+  // the target's walk, done later, ends at or below it.
+  const realRoots = await Promise.all(roots.map((r) => realExisting(r).catch(() => resolve(r))))
   const [dir, st] = await Promise.all([
     realExisting(dirname(target)),
     lstat(target).catch(() => undefined)
   ])
-  const realRoots = await Promise.all(roots.map((r) => realExisting(r).catch(() => resolve(r))))
   if (!realRoots.some((r) => isInside(dir, r)) || st?.isSymbolicLink()) {
     throw new UnsafeWriteError(`Refusing to touch a file outside the app’s folders: ${target}`)
   }

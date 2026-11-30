@@ -11,7 +11,8 @@
 //
 // After: removes this run's temp folder, with every Playwright profile and
 // artifacts folder in it, and fails the run if it left anything in %TEMP%:
-// a Playwright folder or a studio-test-* folder that wasn't there before.
+// a Playwright folder or one of this run's studio-test-* folders (test-run.ts:
+// another run's at the same time are its own) that wasn't there before.
 
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -20,13 +21,16 @@ import { join } from 'node:path'
 import { optimizeDeps, resolveConfig } from 'vite'
 import { harnessConfig, withCacheLock } from './browser-harness'
 import { BROWSER_TEMP, BROWSER_TEMP_PREFIX } from './browser-temp'
+import { TEST_TEMP_PREFIX } from './test-run'
 
-const LEFTOVER = /^(playwright_chromiumdev_profile-|playwright-artifacts-|studio-test-)/
+const PLAYWRIGHT = /^(playwright_chromiumdev_profile-|playwright-artifacts-)/
 const OWNER = 'owner'
 
 function leftovers(): string[] {
   return readdirSync(tmpdir(), { withFileTypes: true })
-    .filter((d) => d.isDirectory() && LEFTOVER.test(d.name))
+    .filter(
+      (d) => d.isDirectory() && (PLAYWRIGHT.test(d.name) || d.name.startsWith(TEST_TEMP_PREFIX))
+    )
     .map((d) => d.name)
     .sort()
 }

@@ -6,8 +6,9 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { strToU8, zipSync } from 'fflate'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   allowedEntry,
   applyPendingImport,
@@ -19,6 +20,29 @@ import {
   unpackBackup
 } from '../src/main/services/backup'
 import { makeTemp, removeTemp } from './helpers'
+
+/** A file whose read is held until the test releases it (backups only read files this way). */
+const reads = vi.hoisted(() => ({
+  hold: null as null | { name: string; reached: () => void; release: Promise<void> }
+}))
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...real,
+    createReadStream: ((path: string, opts?: Parameters<typeof real.createReadStream>[1]) => {
+      const h = reads.hold
+      if (!h || !String(path).endsWith(h.name)) return real.createReadStream(path, opts)
+      reads.hold = null
+      h.reached()
+      return Readable.from(
+        (async function* () {
+          await h.release
+          yield* real.createReadStream(path, opts)
+        })()
+      )
+    }) as typeof real.createReadStream
+  }
+})
 
 let dir = ''
 let data = ''
@@ -56,6 +80,7 @@ beforeEach(async () => {
   await writeFile(join(library, 'Brand kit', 'fox.png'), 'FOX-PIXELS')
 })
 afterEach(async () => {
+  reads.hold = null
   await removeTemp(dir)
 })
 
@@ -705,15 +730,25 @@ describe('after the real-data check of PR #24', () => {
   })
 
   it('the settings are read once at the start: a write to them while the backup is made doesn’t refuse it', async () => {
-    await writeFile(join(data, 'uploads', 'big.png'), Buffer.alloc(8 * 1024 * 1024, 1))
     const before = await readFile(join(data, 'settings.json'), 'utf8')
+    // The backup is held as it reads its first file, before the settings' turn
+    // (the settings were read once, at the start).
+    let release = (): void => undefined
+    const reached = new Promise<void>((reached) => {
+      reads.hold = {
+        name: join('db', 'messages', 's-1.ndjson'),
+        reached,
+        release: new Promise<void>((r) => (release = r))
+      }
+    })
     const making = make('settings-moving.zip')
+    await reached
     // As the window being moved would: the settings are written meanwhile.
-    await new Promise((r) => setTimeout(r, 5))
     await writeFile(
       join(data, 'settings.json'),
       JSON.stringify({ schemaVersion: 5, theme: 'light' })
     )
+    release()
     const zip = await making
     // The backup holds them as they were at the start, whole.
     const staging = join(dir, 'peek-settings')
