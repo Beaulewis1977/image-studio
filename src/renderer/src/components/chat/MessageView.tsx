@@ -31,6 +31,8 @@ import { Button } from '../ui/button'
 import { Tooltip } from '../ui/tooltip'
 import { ImageCard } from './ImageCard'
 import { assetUrl } from '@/lib/attachments'
+import { fileTrays } from '@/lib/composer-drafts'
+import { FileChips } from './FileTray'
 import { startDraft } from '@/lib/composer-drafts'
 import { animateInComposer } from '@/lib/animate'
 import { onlyOnPc } from '@/lib/platform'
@@ -432,6 +434,8 @@ function branchFrom(m: Message, before: boolean, set: (p: { sessions: Session[] 
     (s) => {
       if (before) {
         startDraft(s.id, m.text, m.attachments)
+        // Its files come back in the composer too (Phase 11).
+        if (m.files?.length) fileTrays.set(s.id, [...m.files])
         // An "Animate SVG" message is one again in the new chat.
         if (m.animate) animateInComposer(s.id, { sourceId: m.animate.sourceId })
       }
@@ -467,6 +471,7 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
     return (
       <div className="group flex justify-end" data-message="user" data-message-id={m.id}>
         <div className="max-w-[78%]">
+          {!!m.files?.length && <FileChips files={m.files} className="mb-1.5 justify-end" />}
           {!!m.attachments?.length && (
             <ul
               className="mb-1.5 flex flex-wrap justify-end gap-1.5"

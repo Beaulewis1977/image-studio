@@ -26,6 +26,32 @@ export interface MessageFile {
   kind: DocKind
   bytes: number
   pages?: number
+  /** Text: characters. */
+  chars?: number
+}
+
+/** What a chat's files add to a request (Phase 11): text characters and PDF pages. */
+export interface FileSize {
+  chars: number
+  /** PDF pages that could be counted. */
+  pages: number
+  pdfs: number
+  /** Some PDF's pages couldn't be counted (the estimate is then the bound). */
+  unknownPages: boolean
+}
+
+export function fileSize(
+  files: readonly Pick<MessageFile, 'kind' | 'bytes' | 'pages' | 'chars'>[]
+): FileSize {
+  const out: FileSize = { chars: 0, pages: 0, pdfs: 0, unknownPages: false }
+  for (const f of files)
+    if (f.kind === 'text') out.chars += f.chars ?? f.bytes
+    else {
+      out.pdfs++
+      if (f.pages) out.pages += f.pages
+      else out.unknownPages = true
+    }
+  return out
 }
 
 /** Limits (approved 2026-11-30): text 1 MB, a PDF 10 MB, 10 files per message. */

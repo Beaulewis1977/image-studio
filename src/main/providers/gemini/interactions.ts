@@ -23,6 +23,7 @@ import type { UsageLine } from '@shared/providers/types'
 import { usage } from '@shared/pricing'
 import { parseSse } from '../../net/sse'
 import { imageLine, pixelsToSend } from '../context-images'
+import { fileText, loadFile } from '../context-files'
 import {
   ProviderError,
   type ChatContext,
@@ -185,6 +186,15 @@ function nextNote(
 
 export const textPart = (text: string): Json => ({ type: 'text', text })
 
+/**
+ * A PDF as an Interactions document block (base64, inline). Plain text isn't
+ * one of DocumentContent's mime_type values, so text files go as text parts
+ * (create-interaction reference, checked 2026-11-30).
+ */
+export function pdfPart(bytes: Uint8Array): Json {
+  return { type: 'document', data: b64(bytes), mime_type: 'application/pdf' }
+}
+
 /** An image as an Interactions content part (base64, inline). */
 export function imagePart(mime: string, data: string): Json {
   return { type: 'image', mime_type: mime, data }
@@ -254,6 +264,9 @@ export async function toInput(
   for (const it of items) {
     if (it.role === 'user') {
       const content: Json[] = [textPart(it.text || ' ')]
+      // Files you attached (Phase 11): always sent (they count toward the 20 MB).
+      for (const f of it.files ?? [])
+        content.push(f.kind === 'text' ? textPart(await fileText(f)) : pdfPart(await loadFile(f)))
       for (const img of it.images) content.push(...shown(img, 'the user'))
       out.push({ type: 'user_input', content })
     } else if (it.role === 'assistant') {
@@ -302,7 +315,7 @@ export const tooBig = (): ProviderError =>
       kind: 'bad_request',
       title: 'Too much for one request',
       message:
-        'This request is over Google’s 20 MB limit (its images, the conversation and its steps together). Send fewer or smaller images, or start a new chat.',
+        'This request is over Google’s 20 MB limit (its images, files, the conversation and its steps together). Send fewer or smaller images, or start a new chat (every file goes with every message).',
       retryable: false
     },
     'no'

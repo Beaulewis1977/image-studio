@@ -14,6 +14,8 @@ import { usage, type PriceEntry, type PriceTable } from '@shared/pricing'
 import type { ImageDims, ImageOptions, RequestSize, VideoOptions } from '../types'
 import type { UsageLine } from '@shared/providers/types'
 import {
+  CHAT_MAX_INPUT,
+  chatRow,
   GEMINI_ID,
   imageMaxOutput,
   imageOutputTokens,
@@ -192,9 +194,24 @@ function inputImageTokens(model: string, d: ImageDims, bound: boolean): number {
 /** Tokens each item adds (roles, step markers), for the bound. */
 const ITEM_TOKENS = 16
 
+/**
+ * A PDF page on Gemini 3 and 4 at the default (medium) resolution: "about
+ * 560 tokens"; the PDF's own text is free (document-processing.md, checked
+ * 2026-11-30).
+ */
+export const PDF_PAGE_TOKENS = 560
+
 /** A chat turn (an estimate): its input, and a typical reply of ~800 output tokens. */
-export function estimateChat(model: string, inputChars: number, imageInputs: number): UsageLine[] {
-  const input = roughTokens(inputChars) + imageInputs * inputImageTokens(model, {}, false)
+export function estimateChat(
+  model: string,
+  inputChars: number,
+  imageInputs: number,
+  pdfPages = 0
+): UsageLine[] {
+  const input =
+    roughTokens(inputChars) +
+    imageInputs * inputImageTokens(model, {}, false) +
+    pdfPages * PDF_PAGE_TOKENS
   return usage(
     'chat',
     { provider: GEMINI_ID, model },
@@ -204,11 +221,16 @@ export function estimateChat(model: string, inputChars: number, imageInputs: num
 }
 
 /** The most a chat request's input can cost (a token per byte); output: per token (the app bounds how many). */
-export function boundChat(model: string, input: RequestSize): UsageLine[] {
-  const tokens =
+export function boundChat(model: string, input: RequestSize): UsageLine[] | null {
+  let tokens =
     input.bytes +
     ITEM_TOKENS * input.items +
     input.images.reduce((s, d) => s + inputImageTokens(model, d, true), 0)
+  // With a PDF: the model's input limit (approved 2026-11-30).
+  if (input.pdfs) {
+    if (!chatRow(model)) return null
+    tokens = Math.max(tokens, CHAT_MAX_INPUT)
+  }
   return usage(
     'chat',
     { provider: GEMINI_ID, model },

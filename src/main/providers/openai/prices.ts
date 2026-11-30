@@ -14,7 +14,7 @@
 // table ("Older-model pricing examples"). Each partial preview adds 100 image
 // output tokens (the guide, "Partial images cost").
 
-import { imageCapabilities } from './capabilities'
+import { imageCapabilities, maxInputTokens } from './capabilities'
 import type { ImageDims, RequestSize } from '../types'
 import type { PriceTable, PriceEntry } from '@shared/pricing'
 import { familyOf, usage } from '@shared/pricing'
@@ -340,11 +340,19 @@ const AUTO_SIZES: [number, number][] = [
  * image's bound. The output line is one token (its price; the app bounds how
  * many).
  */
-export function boundChat(model: string, input: RequestSize): UsageLine[] {
-  const tokens =
+export function boundChat(model: string, input: RequestSize): UsageLine[] | null {
+  let tokens =
     input.bytes +
     ITEM_TOKENS * input.items +
     input.images.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
+  // A PDF's tokens (its text and page images) can't be bounded from the
+  // file: the request's input is bounded by the model's input limit (at the
+  // long-context rate past 272K, from the price table). Approved 2026-11-30.
+  if (input.pdfs) {
+    const limit = maxInputTokens(model)
+    if (!limit) return null
+    tokens = Math.max(tokens, limit)
+  }
   // Every input token may be a cache write (at 1.25x) where the model charges for them.
   const unit = CACHE_WRITE_MODELS.has(familyOf(model)) ? 'cache_write_token' : 'input_token'
   return usage('chat', { provider: OPENAI_ID, model }, { [unit]: tokens, output_token: 1 }, tokens)
@@ -386,8 +394,21 @@ export function boundImage(
 }
 
 /** A chat turn (an estimate): its input, and a typical reply of ~800 output tokens. */
-export function estimateChat(model: string, inputChars: number, imageInputs: number): UsageLine[] {
-  const input = roughTokens(inputChars) + imageInputs * ROUGH_IMAGE_INPUT_TOKENS
+/**
+ * A PDF page's tokens (its text and its page image), for the estimate only.
+ * OpenAI doesn't document it (file-inputs guide, 2026-11-30): an assumption,
+ * measured in the Phase 11 real-data check.
+ */
+export const PDF_PAGE_TOKENS = 1_500
+
+export function estimateChat(
+  model: string,
+  inputChars: number,
+  imageInputs: number,
+  pdfPages = 0
+): UsageLine[] {
+  const input =
+    roughTokens(inputChars) + imageInputs * ROUGH_IMAGE_INPUT_TOKENS + pdfPages * PDF_PAGE_TOKENS
   return usage(
     'chat',
     { provider: OPENAI_ID, model },

@@ -517,6 +517,26 @@ export const CHAT_FAMILIES: ChatCapabilities[] = [
   }
 ]
 
+/**
+ * The most input tokens one request can have (Phase 11: a request with a PDF
+ * is bounded by it), from each model's page, checked 2026-11-30: "Maximum
+ * input tokens" where the page gives it, otherwise its context window (the
+ * input can't be more). Every chat model's page lists input modalities
+ * "text, image", so each reads PDFs ("PDF parsing … requires a model that
+ * accepts image inputs": guides/file-inputs).
+ */
+const INPUT_LIMITS: [RegExp, number][] = [
+  [/^gpt-(5\.6|6)(\.\d+)?-/, 922_000],
+  [/^gpt-(5|5-mini|5\.4-mini)$/, 272_000],
+  [/^gpt-(5-pro|5\.2|5\.2-pro)$/, 400_000],
+  [/^gpt-5\.(4|5)(-pro)?$/, 1_050_000]
+]
+
+export function maxInputTokens(id: string): number | undefined {
+  const f = familyOf(id)
+  return INPUT_LIMITS.find(([re]) => re.test(f))?.[1]
+}
+
 /** Every chat model's page lists 128,000 max output tokens, except GPT-5 Pro's (272,000). */
 export const DEFAULT_MAX_OUTPUT_TOKENS = 128_000
 

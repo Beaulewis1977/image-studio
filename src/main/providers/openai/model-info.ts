@@ -10,6 +10,7 @@ import {
   INPUT_TYPES,
   MARKUP_MAX_PIXELS,
   MAX_INPUT_BYTES,
+  maxInputTokens,
   STANDARD_SIZES,
   type ChatCapabilities,
   type ImageCapabilities
@@ -162,6 +163,8 @@ export function chatCaps(c: ChatCapabilities, toolImageModels: string[]): ChatCa
     maxOutputTokens: c.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     functionTools: true,
     imageInput: true,
+    pdfInput: true,
+    ...(maxInputTokens(c.family) ? { maxInputTokens: maxInputTokens(c.family) } : {}),
     efforts: {
       values: c.efforts,
       default: c.defaultEffort,

@@ -39,6 +39,7 @@ import {
   type StylePreset
 } from '@shared/entities'
 import type { Lineage, MessageAttachment } from '@shared/edits'
+import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
 import {
   gate,
@@ -96,6 +97,7 @@ import type { Database } from '../services/db'
 import {
   buildContext,
   contextImage,
+  chatFiles,
   contextSize,
   imageFacts,
   imageHandles,
@@ -251,7 +253,8 @@ export class ChatService {
       factsOf: (id) => {
         const a = d.db.assets.get(id)
         return a ? imageFacts(a) : undefined
-      }
+      },
+      documentOf: (id) => d.images.documentBytes(id)
     }
     this.paid = new PaidWork(d, {
       patch: (sid, rt, id, fn, sync) => this.patch(sid, rt, id, fn, sync),
@@ -989,15 +992,89 @@ export class ChatService {
     return this.d.phonePolicy?.() ?? { confirmOnPc: this.d.settings().phone?.confirmOnPc !== false }
   }
 
+  /** A draft's files (Phase 11) as their message snapshots: only documents you attached. */
+  private draftFiles(ids: string[] | undefined): MessageFile[] {
+    return (ids ?? []).flatMap((id) => {
+      const a = this.d.db.assets.get(id)
+      if (a?.media !== 'document' || a.source !== 'upload' || !a.doc) return []
+      return [
+        {
+          assetId: a.id,
+          name: a.originalName ?? a.name,
+          kind: a.doc.kind,
+          bytes: a.doc.bytes,
+          ...(a.doc.pages ? { pages: a.doc.pages } : {}),
+          ...(a.doc.chars !== undefined ? { chars: a.doc.chars } : {})
+        }
+      ]
+    })
+  }
+
+  /**
+   * Why a message's files can't go (null: they can). Files go to the chat
+   * model only (never Direct), at most 10 a message; a chat with a PDF in it
+   * needs a chat model that reads PDFs (every later message sends it too).
+   */
+  private fileProblem(
+    send: SendOptions,
+    ids: string[] | undefined,
+    earlier: MessageFile[]
+  ): string | null {
+    const files = this.draftFiles(ids)
+    if (ids?.length) {
+      if (send.mode === 'direct')
+        return 'Files go to the chat model: switch to Chat or General mode to send them.'
+      if (ids.length > MAX_FILES_PER_MESSAGE)
+        return `At most ${MAX_FILES_PER_MESSAGE} files per message.`
+      if (files.length < ids.length) return 'A file isn’t available any more: remove it.'
+    }
+    if (send.mode !== 'direct' && [...earlier, ...files].some((f) => f.kind === 'pdf')) {
+      const info = this.d.registry.model(send.chatModel)
+      if (!info?.chat?.pdfInput)
+        return `${info?.label ?? send.chatModel.model} can’t read PDFs, and this chat has one: pick another chat model.`
+    }
+    return null
+  }
+
+  /**
+   * A chat request's estimate lines. With a PDF whose pages can’t be
+   * counted, its input is the model's input limit (the bound) and the cost
+   * shows as "at most" (approved 2026-11-30); null: no price.
+   */
+  private chatLines(
+    ref: ModelRef,
+    chars: number,
+    images: number,
+    files: FileSize
+  ): { lines: UsageLine[] | null; atMost: boolean } {
+    const est = this.d.registry.get(ref.provider)?.estimate
+    const lines = est?.chat?.(ref.model, chars, images, files.pages) ?? null
+    if (!lines || !files.unknownPages) return { lines, atMost: false }
+    const bound = est?.chatBound?.(ref.model, { bytes: 0, items: 0, images: [], pdfs: files.pdfs })
+    if (!bound) return { lines: null, atMost: true }
+    const context = bound.find((l) => l.contextTokens)?.contextTokens
+    return {
+      lines: [
+        ...bound.filter((l) => l.unit !== 'output_token'),
+        ...lines
+          .filter((l) => l.unit === 'output_token')
+          .map((l) => (context ? { ...l, contextTokens: context } : l))
+      ],
+      atMost: true
+    }
+  }
+
   /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
     const send = draft
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
-    const ctx =
-      sid && this.d.db.sessions.get(sid)
-        ? contextSize((await this.open(sid)).log.list())
-        : { chars: 0, images: 0 }
+    const log = sid && this.d.db.sessions.get(sid) ? (await this.open(sid)).log.list() : []
+    const ctx = log.length ? contextSize(log) : { chars: 0, images: 0 }
+    // Files you attached (Phase 11): the chat's own and this message's all go.
+    const files = [...chatFiles(log), ...this.draftFiles(draft.files)]
+    const fileProblem = this.fileProblem(send, draft.files, chatFiles(log))
+    let atMost = false
     const attachments = draft.attachments ?? []
     const plan = attachments.length ? this.plan(send, attachments) : undefined
     const dims = this.inputDims(plan?.ordered)
@@ -1028,7 +1105,6 @@ export class ChatService {
     } else if (send.mode === 'direct')
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
-      const p = this.d.registry.get(send.chatModel.provider)
       const turn = this.turnFor(
         send,
         attachments.some((a) => a.maskId || a.markupId),
@@ -1039,16 +1115,20 @@ export class ChatService {
       // "Animate SVG": the SVG goes in the request as text, so it counts.
       const source = draft.animate ? await this.animateSource(draft.animate.sourceId) : null
       if (source && 'problem' in source) animateProblem = source.problem
-      const lines = p?.estimate.chat?.(
-        send.chatModel.model,
+      const fz = fileSize(files)
+      const est = this.chatLines(
+        send.chatModel,
         ctx.chars +
+          fz.chars +
           draft.text.length +
           2000 +
           this.extraToolChars(turn) +
           (source && 'svg' in source ? source.svg.length : 0),
-        ctx.images + attachments.length
+        ctx.images + attachments.length,
+        fz
       )
-      const chatLines = lines && draft.animate ? animateWorst(lines) : lines
+      atMost = est.atMost
+      const chatLines = est.lines && draft.animate ? animateWorst(est.lines) : est.lines
       cost = chatLines
         ? costOf(chatLines, this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
@@ -1111,11 +1191,14 @@ export class ChatService {
           }
         : {}),
       ...(plan ? { inputs: plan.inputs } : {}),
-      ...(plan && planBlocker(plan)
-        ? { inputProblem: planBlocker(plan)! }
-        : animateProblem && send.mode === 'chat'
-          ? { inputProblem: animateProblem }
-          : {}),
+      ...(atMost ? { atMost: true } : {}),
+      ...(fileProblem
+        ? { inputProblem: fileProblem }
+        : plan && planBlocker(plan)
+          ? { inputProblem: planBlocker(plan)! }
+          : animateProblem && send.mode === 'chat'
+            ? { inputProblem: animateProblem }
+            : {}),
       ...(settings.spending.dailyCap.enabled
         ? { today: { usd: today.spent, capUsd: settings.spending.dailyCap.usd } }
         : {})
@@ -1347,6 +1430,10 @@ export class ChatService {
       throw new Error(`Add a ${chat?.info.label ?? ''} key in Settings first.`)
     if (draft.mode === 'direct' && !direct?.hasKey())
       throw new Error(`Add a ${direct?.info.label ?? ''} key in Settings first.`)
+    if (draft.files?.length) {
+      const fp = this.fileProblem(draft, draft.files, [])
+      if (fp) throw new Error(fp)
+    }
     if (draft.mode === 'general' && draft.attachments?.some((a) => a.maskId || a.markupId))
       throw new Error('A painted mask or markup needs Chat or Direct mode.')
     // Attached images go only as they'll really be sent: nothing is converted
@@ -1364,7 +1451,11 @@ export class ChatService {
     const t = this.now()
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
-    const { text, steer, attachments, action, preset, animate, ...send } = draft
+    const { text, steer, attachments, files: fileIds, action, preset, animate, ...send } = draft
+    // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
+    const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
+    if (fp) throw new Error(fp)
+    const files = this.draftFiles(fileIds)
     const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
@@ -1382,6 +1473,7 @@ export class ChatService {
       text: text.trim(),
       send,
       ...(ordered.length ? { attachments: ordered } : {}),
+      ...(files.length ? { files } : {}),
       ...(action ? { action } : {}),
       ...(preset ? { preset } : {}),
       ...(animate && send.mode === 'chat' ? { animate } : {}),
@@ -1811,8 +1903,15 @@ export class ChatService {
   private requestBound(req: ChatRequest): RequestSize {
     let bytes = Buffer.byteLength(req.instructions) + Buffer.byteLength(JSON.stringify(req.tools))
     const images: ImageDims[] = []
+    let pdfs = 0
     for (const c of req.context) {
       for (const i of c.images) images.push(this.dims(i.assetId))
+      // Files (Phase 11): text at its size (a byte is at most a token); PDFs bound by the model.
+      if (c.role === 'user')
+        for (const f of c.files ?? []) {
+          if (f.kind === 'pdf') pdfs++
+          else bytes += f.bytes + Buffer.byteLength(f.name) * 2 + 40
+        }
       if (c.role === 'tool') bytes += Buffer.byteLength(c.name) + Buffer.byteLength(c.output)
       else bytes += Buffer.byteLength(c.text)
       if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
@@ -1824,7 +1923,7 @@ export class ChatService {
       bytes += Buffer.byteLength(JSON.stringify(req.state.data))
       items += Object.values(req.state.data).flat(2).length
     }
-    return { bytes, items, images }
+    return { bytes, items, images, ...(pdfs ? { pdfs } : {}) }
   }
 
   private dims(assetId: string): ImageDims {
@@ -1985,9 +2084,7 @@ export class ChatService {
     animate = false
   ): Cost {
     const size = requestSize(req)
-    const raw = this.d.registry
-      .get(send.chatModel.provider)
-      ?.estimate.chat?.(send.chatModel.model, size.chars + 2000, size.images)
+    const raw = this.chatLines(send.chatModel, size.chars + 2000, size.images, size.files).lines
     // "Animate SVG": the whole SVG may come back as output tokens (its worst case).
     const lines = raw && animate ? animateWorst(raw) : raw
     let cost: Cost = lines
@@ -2389,6 +2486,11 @@ export class ChatService {
         ),
         'no'
       )
+    // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
+    if (!resume) {
+      const fp = this.fileProblem(send, undefined, chatFiles(rt.log.list(), user.id))
+      if (fp) throw new ProviderError(appError('bad_request', 'The files can’t be sent', fp), 'no')
+    }
     if (user.attachments?.length && !resume) {
       const blocker = planBlocker(this.plan(send, user.attachments))
       if (blocker)
@@ -4248,16 +4350,22 @@ const UNSAVED =
   'Some images couldn’t be saved. They were paid for, so the app fetches them again (without making them again) the next time it starts.'
 
 /** How big a chat request is: everything in it, with every image (for its estimate). */
-export function requestSize(req: ChatRequest): { chars: number; images: number } {
+export function requestSize(req: ChatRequest): {
+  chars: number
+  images: number
+  files: FileSize
+} {
   let chars = req.instructions.length + JSON.stringify(req.tools).length
   let images = 0
+  const all: MessageFile[] = []
   for (const c of req.context) {
     images += c.images.length
+    if (c.role === 'user') all.push(...(c.files ?? []))
     if (c.role === 'tool') chars += c.name.length + c.output.length
     else chars += c.text.length
     if (c.role === 'assistant') chars += JSON.stringify(c.toolCalls).length
   }
-  return { chars, images }
+  return { chars, images, files: fileSize(all) }
 }
 
 /** The SVG to animate goes as text: at most this much (after cleaning). */

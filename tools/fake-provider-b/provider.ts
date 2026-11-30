@@ -8,6 +8,7 @@ import { usage } from '../../src/shared/pricing'
 import type { PriceTable } from '../../src/shared/pricing'
 import type { ErrorInfo, ModelInfo } from '../../src/shared/providers/types'
 import { parseSse } from '../../src/main/net/sse'
+import { fileText } from '../../src/main/providers/context-files'
 import {
   ProviderError,
   type ChatContext,
@@ -299,8 +300,14 @@ export class FakecoProvider implements Provider {
   private async messages(context: ContextItem[]): Promise<Json[]> {
     const out: Json[] = []
     for (const c of context) {
-      if (c.role === 'user') out.push({ who: 'user', text: c.text, images: c.images.length })
-      else if (c.role === 'assistant')
+      if (c.role === 'user') {
+        // Text files go as text, as every provider sends them (Phase 11); its
+        // models don't read PDFs, so none come here.
+        const files = await Promise.all(
+          (c.files ?? []).filter((f) => f.kind === 'text').map((f) => fileText(f))
+        )
+        out.push({ who: 'user', text: [c.text, ...files].join('\n\n'), images: c.images.length })
+      } else if (c.role === 'assistant')
         out.push({
           who: 'bot',
           text: c.text,

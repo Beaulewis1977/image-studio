@@ -7,6 +7,7 @@ import type { AttachmentRole, CopyChange, MessageAttachment, MetadataFact } from
 import type { ImageOptionValues } from './options'
 import type { Cost, ErrorInfo, ModelRef } from './providers/types'
 import type { GenerationMode, VideoOptionValues } from './types'
+import type { MessageFile } from './documents'
 import type { SpendWarning } from './gate'
 
 /**
@@ -57,6 +58,8 @@ export interface Draft extends SendOptions {
   text: string
   /** Images attached to the message (the first with role "edit" is the one changed). */
   attachments?: MessageAttachment[]
+  /** Files to discuss (Phase 11): text files and PDFs you attached, by their upload ids. */
+  files?: string[]
   /** Set by an image card action (Variations, Regenerate, Remove background). */
   action?: ImageAction
   /** The style preset picked (its text is already in `text`; recorded on the message). */
@@ -202,6 +205,8 @@ export interface Message {
   send?: SendOptions
   /** User messages: the images attached to it (copies in the app's data folder, or chat images). */
   attachments?: MessageAttachment[]
+  /** User messages: files you attached to discuss (Phase 11); they go with every later message too. */
+  files?: MessageFile[]
   /** User messages made by an image card action. */
   action?: ImageAction
   /** The style preset it was sent with (its text is already in `text`). */
@@ -304,6 +309,11 @@ export interface Estimate {
   models: string
   /** Chat mode with images: the estimate includes one image (the model may make none, or more). */
   includesImage?: boolean
+  /**
+   * A PDF's pages couldn't be counted (Phase 11): the cost shown is the most
+   * the request's input can cost (the model's input limit), "at most $X".
+   */
+  atMost?: boolean
   /** A Direct video (Phase 9b): it always asks, and this is the most it can cost. */
   video?: { boundUsd: number }
   /** Today's spend so far and the cap, when the daily cap is on. */

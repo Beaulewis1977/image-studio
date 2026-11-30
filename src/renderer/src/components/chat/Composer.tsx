@@ -21,8 +21,11 @@ import {
   Sparkles,
   Square,
   TriangleAlert,
-  X
+  X,
+  FileText
 } from 'lucide-react'
+import { DOC_EXTENSIONS, type MessageFile } from '@shared/documents'
+import { FileTray } from './FileTray'
 import { useAnimateInbox, type AnimatePick } from '@/lib/animate'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { withPreset, type SendOptionsPatch } from '@shared/chat'
@@ -44,7 +47,7 @@ import {
   useComposerInbox,
   type TrayItem
 } from '@/lib/attachments'
-import { drafts, trays } from '@/lib/composer-drafts'
+import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
 import { StylePicker } from './StylePicker'
@@ -142,6 +145,19 @@ export function Composer({
     },
     [draftKey]
   )
+  // Files attached to discuss (Phase 11): text files and PDFs.
+  const [files, setFilesState] = useState<MessageFile[]>(() => fileTrays.get(draftKey) ?? [])
+  const filesRef = useRef(files)
+  const setFiles = useCallback(
+    (fn: (cur: MessageFile[]) => MessageFile[]): void => {
+      const next = fn(filesRef.current)
+      filesRef.current = next
+      setFilesState(next)
+      if (next.length) fileTrays.set(draftKey, next)
+      else fileTrays.delete(draftKey)
+    },
+    [draftKey]
+  )
   const [copies, setCopies] = useState<null | {
     how: 'queue' | 'steer' | 'stop'
     keys: string[]
@@ -173,12 +189,25 @@ export function Composer({
           toast.error(`${r.name} wasn’t attached`, { description: r.error })
           continue
         }
+        if (r.doc) {
+          const doc = r.doc
+          const f: MessageFile = {
+            assetId: r.asset.id,
+            name: r.asset.originalName ?? r.asset.name,
+            kind: doc.kind,
+            bytes: doc.bytes,
+            ...(doc.pages ? { pages: doc.pages } : {}),
+            ...(doc.chars !== undefined ? { chars: doc.chars } : {})
+          }
+          setFiles((cur) => (cur.some((x) => x.assetId === f.assetId) ? cur : [...cur, f]))
+          continue
+        }
         const hasEdit = itemsRef.current.some((x) => x.role === 'edit')
         const it = fromResult(r, hasEdit ? 'reference' : 'edit')
         if (it) addItem(it)
       }
     },
-    [addItem]
+    [addItem, setFiles]
   )
   useComposerInbox(
     sessionId,
@@ -282,6 +311,7 @@ export function Composer({
           ...opts,
           text: withPreset(text, preset) || ' ',
           ...(items.length ? { attachments: toAttachments(items) } : {}),
+          ...(files.length ? { files: files.map((f) => f.assetId) } : {}),
           ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {})
         })
         .then(
@@ -290,7 +320,7 @@ export function Composer({
         )
     }, 300)
     return () => window.clearTimeout(t)
-  }, [opts, text, sessionId, items, preset, animate])
+  }, [opts, text, sessionId, items, files, preset, animate])
 
   if (!opts) return <div className="h-[120px]" />
 
@@ -414,6 +444,7 @@ export function Composer({
         text: withPreset(text, preset),
         ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
+        ...(filesRef.current.length ? { files: filesRef.current.map((f) => f.assetId) } : {}),
         ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
@@ -424,6 +455,7 @@ export function Composer({
       } else await onSend(draft)
       setText('')
       setItems(() => [])
+      setFiles(() => [])
       setAnimate(null)
       dropPreset()
       // The next message gets the project's "always" images again.
@@ -504,11 +536,13 @@ export function Composer({
         cur.map((x) => (x.assetId === id ? { ...x, maskId: undefined, markupId: undefined } : x))
       )
   }
-  const attachPicked = async (): Promise<void> => {
+  const attachPicked = async (kind: 'images' | 'files' = 'images'): Promise<void> => {
     try {
-      addResults(await api.attachFiles())
+      addResults(await api.attachFiles(kind))
     } catch (e) {
-      toast.error('Images weren’t attached', { description: errorMessage(e) })
+      toast.error(kind === 'files' ? 'Files weren’t attached' : 'Images weren’t attached', {
+        description: errorMessage(e)
+      })
     }
   }
   const onPaste = (e: React.ClipboardEvent): void => {
@@ -541,7 +575,11 @@ export function Composer({
     // Dropped files go in as their bytes (the window never sends a path to read).
     void (async () => {
       for (const f of files.slice(0, 16))
-        if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name))
+        if (
+          f.type.startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name) ||
+          DOC_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? '')
+        )
           addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
     })().catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
   }
@@ -621,6 +659,11 @@ export function Composer({
           </button>
         </div>
       )}
+      <FileTray
+        files={files}
+        {...(!items.length && estimate?.inputProblem ? { problem: estimate.inputProblem } : {})}
+        onRemove={(id) => setFiles((cur) => cur.filter((f) => f.assetId !== id))}
+      />
       <AttachmentTray
         items={items}
         plans={estimate?.inputs}
@@ -715,6 +758,19 @@ export function Composer({
             <Paperclip />
           </Button>
         </Tooltip>
+        {!direct && (
+          <Tooltip content="Attach a file to discuss: text, code, CSV or PDF (it goes with every later message in this chat)">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Attach a file"
+              onClick={() => void attachPicked('files')}
+              data-attach-file
+            >
+              <FileText />
+            </Button>
+          </Tooltip>
+        )}
         {opts.mode === 'chat' && (
           <Tooltip content="Animate SVG: the chat writes an animated SVG (text tokens only; its worst case is in the estimate)">
             <Button
@@ -941,7 +997,7 @@ export function Composer({
             {!estimate ? <Loader2 className="size-3 animate-spin" /> : null}
             {confirm && <TriangleAlert className="size-3" />}
             {estimate
-              ? `≈ ${formatCost(estimate.cost)}${
+              ? `${estimate.atMost ? 'at most ' : '≈ '}${formatCost(estimate.cost)}${
                   confirm
                     ? confirm.blocked
                       ? confirm.reason === 'budget'

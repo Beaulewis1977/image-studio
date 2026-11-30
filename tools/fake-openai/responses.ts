@@ -515,6 +515,25 @@ export async function handleResponses(
       (t) => t.type === 'image_generation'
     )
     const effort = (b.reasoning as Json | undefined)?.effort
+    // input_file as the file-inputs guide shows it (Phase 11): a filename and
+    // a PDF as a base64 data URL; anything else is refused, as a check.
+    const files = (Array.isArray(b.input) ? (b.input as Json[]) : []).flatMap((m) =>
+      Array.isArray(m.content) ? (m.content as Json[]).filter((c) => c.type === 'input_file') : []
+    )
+    const badFile = files.find(
+      (f) =>
+        typeof f.filename !== 'string' ||
+        !f.filename ||
+        !String(f.file_data ?? '').startsWith('data:application/pdf;base64,')
+    )
+    if (badFile) {
+      json(
+        res,
+        400,
+        apiErr('Invalid input_file.', 'invalid_request_error', 'invalid_value', 'input')
+      )
+      return true
+    }
     if (
       scenario === 'effort_refuse' &&
       typeof effort === 'string' &&

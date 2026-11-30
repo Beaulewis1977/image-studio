@@ -131,6 +131,9 @@ const IMAGE_WORDS = /\b(image|picture|draw|photo|make|create|edit|change|darker|
 /** Asked for a video: it calls create_video (when it's offered), with img_N it's given. */
 const VIDEO_WORDS = /\b(video|clip|animate)\w*/i
 
+/** DocumentContent's mime_type values the fake checks for (PDF and CSV are enough here). */
+const DOCUMENT_MIMES = ['application/pdf', 'text/csv']
+
 /** The last user_input's text (its first text part). */
 function lastUserText(input: Json[]): string {
   const u = [...input].reverse().find((s) => s.type === 'user_input')
@@ -196,6 +199,13 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         return video(b, scenario, res)
       if (b.store !== false)
         return err(res, 400, 'invalid_request', 'The fake only takes store: false (stateless).')
+      // A document block takes only DocumentContent's mime_type values (the
+      // reference, checked 2026-11-30): plain text isn't one (Phase 11).
+      const docs = (Array.isArray(b.input) ? (b.input as Json[]) : []).flatMap((s) =>
+        Array.isArray(s.content) ? (s.content as Json[]).filter((c) => c.type === 'document') : []
+      )
+      if (docs.some((d) => !DOCUMENT_MIMES.includes(String(d.mime_type)) || !d.data))
+        return err(res, 400, 'invalid_argument', 'Unsupported document mime_type.')
       if (scenario === 'payment')
         return err(res, 402, 'payment_required', 'Your Prepay credit balance is depleted.')
       if (scenario === 'permission')

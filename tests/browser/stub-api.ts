@@ -588,6 +588,30 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   // ─── Attachments (Phase 3) ─────────────────────────────────────────
   const stubAssets = new Map<string, Asset>()
   /** A file name → an attach result: "heic" refused; "gps" has location; "big" needs a smaller copy; "gif" a PNG copy. */
+  /** A text file or PDF attached to discuss (Phase 11). */
+  const stubDoc = (name: string): AttachResult => {
+    const id = `doc${++n}`
+    const pdf = /\.pdf$/i.test(name)
+    const doc = {
+      kind: pdf ? ('pdf' as const) : ('text' as const),
+      mime: pdf ? 'application/pdf' : 'text/plain',
+      bytes: 2048,
+      ...(pdf ? { pages: 3 } : { chars: 2000 })
+    }
+    const asset: Asset = {
+      id,
+      path: `C:\\Users\\alex\\AppData\\Roaming\\ImageStudio\\uploads\\${id}.${pdf ? 'pdf' : 'txt'}`,
+      name: name.replace(/\.[a-z]+$/i, ''),
+      originalName: name,
+      format: pdf ? 'pdf' : 'txt',
+      media: 'document',
+      doc,
+      createdAt: Date.now(),
+      source: 'upload'
+    }
+    stubAssets.set(id, asset)
+    return { ok: true, asset, doc }
+  }
   const stubAttach = (name: string): AttachResult => {
     if (/heic/i.test(name))
       return {
@@ -1104,7 +1128,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         unknown: false,
         estimated: true
       },
-      models: draft.mode === 'direct' ? 'Direct' : 'Chat · Create',
+      models:
+        draft.mode === 'direct' ? 'Direct' : draft.mode === 'general' ? 'General' : 'Chat · Create',
       // "Animate SVG" (Phase 7b): its worst case, and a cheaper chat model.
       ...(draft.animate
         ? {
@@ -1135,10 +1160,25 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         chatModel: draft.chatModel,
         image: draft.image,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
+        ...(draft.files ? { files: draft.files } : {}),
         ...(draft.preset ? { preset: draft.preset } : {}),
         ...(draft.animate ? { animate: draft.animate } : {})
       })
-      const { text, attachments, action: _x, animate: _a, ...send } = draft
+      const { text, attachments, files: fileIds, action: _x, animate: _a, ...send } = draft
+      const files = (fileIds ?? []).flatMap((id) => {
+        const a = stubAssets.get(id)
+        return a?.doc
+          ? [
+              {
+                assetId: id,
+                name: a.originalName ?? a.name,
+                kind: a.doc.kind,
+                bytes: a.doc.bytes,
+                ...(a.doc.pages ? { pages: a.doc.pages } : {})
+              }
+            ]
+          : []
+      })
       void _x
       void _a
       const order = Math.max(0, ...queued(sid).map((m) => m.queueOrder ?? 0)) + 1
@@ -1152,6 +1192,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         text,
         send,
         ...(attachments?.length ? { attachments } : {}),
+        ...(files.length ? { files } : {}),
         queueOrder: order
       }
       put(sid, m)
@@ -1289,9 +1330,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           : {})
       }
     },
-    attachFiles: async () => {
-      log('attachFiles')
-      return state.nextAttach.splice(0).map(stubAttach)
+    attachFiles: async (kind) => {
+      log('attachFiles', kind ?? 'images')
+      return state.nextAttach.splice(0).map(kind === 'files' ? stubDoc : stubAttach)
     },
     attachBytes: async (bytes, name) => {
       log('attachBytes', bytes.byteLength, name)

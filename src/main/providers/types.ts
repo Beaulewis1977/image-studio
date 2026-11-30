@@ -50,6 +50,25 @@ export interface ContextImage {
   withheld?: boolean
 }
 
+/**
+ * A file you attached to discuss (Phase 11): text the app reads and sends as
+ * text, or a PDF sent as the provider's documented file block. It goes with
+ * every later message in the chat.
+ */
+export interface ContextFile {
+  assetId: string
+  /** The name you attached it with (never a folder). */
+  name: string
+  kind: 'text' | 'pdf'
+  mime: string
+  bytes: number
+  /** Text: characters. */
+  chars?: number
+  /** PDFs: pages, when they could be counted. */
+  pages?: number
+  load: () => Promise<Uint8Array>
+}
+
 export interface ToolCall {
   /** The provider's call id (answered with the same id). */
   id: string
@@ -60,7 +79,7 @@ export interface ToolCall {
 
 /** One entry of the app's own copy of a conversation (always complete enough to rebuild it). */
 export type ContextItem =
-  | { key: string; role: 'user'; text: string; images: ContextImage[] }
+  | { key: string; role: 'user'; text: string; images: ContextImage[]; files?: ContextFile[] }
   | {
       key: string
       role: 'assistant'
@@ -299,10 +318,13 @@ export interface RequestSize {
   /** Items (messages, tool calls, tool results). */
   items: number
   images: ImageDims[]
+  /** PDFs in it (Phase 11): its input is bounded by the model's input limit. */
+  pdfs?: number
 }
 
 export interface Estimator {
-  chat?(model: string, inputChars: number, imageInputs: number): UsageLine[]
+  /** `pdfPages`: PDF pages that go (Phase 11; each counted at the provider's per-page figure). */
+  chat?(model: string, inputChars: number, imageInputs: number, pdfPages?: number): UsageLine[]
   /**
    * Upper bounds, for the daily cap's hard stop: never less than the request
    * can cost (output tokens: one, as the price per token; the app bounds how

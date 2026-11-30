@@ -3,11 +3,14 @@
 // brings your draft back. Branching from your own message (Phase 8) starts
 // the new chat with that message here, ready to change and send.
 
+import type { MessageFile } from '@shared/documents'
 import type { MessageAttachment } from '@shared/edits'
 import type { TrayItem } from './attachments'
 
 export const drafts = new Map<string, string>()
 export const trays = new Map<string, TrayItem[]>()
+/** Files attached to discuss (Phase 11), per chat. */
+export const fileTrays = new Map<string, MessageFile[]>()
 
 /** A new chat's composer starts with this text and these images. */
 export function startDraft(
