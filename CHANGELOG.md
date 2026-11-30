@@ -3,6 +3,24 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.2.1: A fix for the first save into a new folder
+
+### Fixed
+
+- **An image saved while its folder was being made** (the first images into
+  a new library folder, say) could be refused as "outside the app's
+  folders" and wait about a minute before it was moved into the library.
+  The app's write check now looks up the folder it allows writes in before
+  the file's own folder.
+- **That check is also stricter** when the allowed folder is made during the
+  check: a link made in it can't lead to a folder beside it.
+
+### Behind the scenes
+
+- The tests that failed now and then under load were fixed at their cause
+  (no test made looser), and two test runs at once on one PC no longer fail
+  each other's temp-folder checks.
+
 ## 1.2.0: Google video and sound (Phase 9b)
 
 Video with Google's Gemini Omni 1.2 Flash, through your Gemini API key, and
