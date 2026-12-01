@@ -83,7 +83,9 @@ describe('General mode', () => {
     }
   })
 
-  it('Attach images is told its room too (of 10)', async ({ skip }) => {
+  it('Attach images has no 10-file ceiling (the model’s own image limit applies)', async ({
+    skip
+  }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
@@ -92,10 +94,10 @@ describe('General mode', () => {
       await expect.poll(() => page.locator('[data-tray-item]').count()).toBe(2)
       await page.getByRole('button', { name: 'Attach images' }).click()
       await expect.poll(async () => (await calls(page, 'attachFiles')).length).toBe(2)
-      expect((await calls(page, 'attachFiles')).map((c) => c.args)).toEqual([
-        ['images', 10],
-        ['images', 8]
-      ])
+      for (const c of await calls(page, 'attachFiles')) {
+        expect(c.args[0]).toBe('images')
+        expect(c.args[1] ?? null).toBeNull()
+      }
     } finally {
       await closePage(page)
     }

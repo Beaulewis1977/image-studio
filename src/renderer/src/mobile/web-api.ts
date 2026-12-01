@@ -408,10 +408,10 @@ function pickFiles(accept = PHONE_ACCEPT): Promise<File[]> {
   })
 }
 
-async function upload(bytes: Uint8Array, name: string): Promise<AttachResult> {
+async function upload(bytes: Uint8Array, name: string, imagesOnly = false): Promise<AttachResult> {
   try {
     return await sendBytes<AttachResult>(
-      `/api/upload?name=${encodeURIComponent(name.slice(0, 200))}`,
+      `/api/upload?name=${encodeURIComponent(name.slice(0, 200))}${imagesOnly ? '&kind=images' : ''}`,
       bytes,
       'application/octet-stream'
     )
@@ -560,14 +560,14 @@ export const phoneApi: StudioApi = {
     const out: AttachResult[] = []
     const picked = await pickFiles(kind === 'files' ? PHONE_DOC_ACCEPT : PHONE_ACCEPT)
     // Files to discuss: more than the message's room is refused before any is read.
-    const many = tooManyFiles(picked.length, left)
+    const many = kind === 'files' ? tooManyFiles(picked.length, left) : null
     if (many) return [{ ok: false, name: `${picked.length} files`, error: many }]
     // Each one's size is checked before it's read.
     for (const f of picked.slice(0, 16))
       out.push(
         f.size > uploadLimit(f.name)
           ? { ok: false, name: f.name, error: tooLargeText(f.size, uploadLimit(f.name)) }
-          : await upload(new Uint8Array(await f.arrayBuffer()), f.name)
+          : await upload(new Uint8Array(await f.arrayBuffer()), f.name, kind !== 'files')
       )
     return out
   },

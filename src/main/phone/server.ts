@@ -46,8 +46,11 @@ export interface ServerDeps {
    * video): its byte ranges are streamed from the file, never read whole.
    */
   video?(id: string): Promise<{ path: string; size: number; type: string } | undefined>
-  /** An image the phone attached (the Phase 3 checks: type, size, location). */
-  upload(bytes: Uint8Array, name: string): Promise<unknown>
+  /**
+   * An image (or a file to discuss) the phone attached (the Phase 3 checks:
+   * type, size, location). `imagesOnly`: from "Attach images" (a document is refused).
+   */
+  upload(bytes: Uint8Array, name: string, imagesOnly?: boolean): Promise<unknown>
   /** A mask or markup layer painted on the phone (checked: PNG, transparency, same size). */
   layer(kind: 'mask' | 'markup', assetId: string, bytes: Uint8Array): Promise<unknown>
   /** A copy made on the phone (PNG, smaller, without location), checked as on the PC. */
@@ -758,7 +761,7 @@ export class PhoneServer {
         try {
           if (path === '/api/upload') {
             const name = (q.get('name') ?? 'Photo').slice(0, 200)
-            out = await this.deps.upload(new Uint8Array(bytes), name)
+            out = await this.deps.upload(new Uint8Array(bytes), name, q.get('kind') === 'images')
           } else if (path === '/api/copy') {
             const id = q.get('id') ?? ''
             const changes = (q.get('changes') ?? '').split(',').filter(Boolean).slice(0, 3)

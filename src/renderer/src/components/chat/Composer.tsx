@@ -558,9 +558,13 @@ export function Composer({
   const attachPicked = (kind: 'images' | 'files' = 'images'): Promise<void> =>
     whileAttaching(async () => {
       try {
-        // The picker refuses a selection bigger than the room left (of 10).
-        const used = kind === 'files' ? filesRef.current.length : itemsRef.current.length
-        addResults(await api.attachFiles(kind, MAX_FILES_PER_MESSAGE - used))
+        // Files: the picker refuses a selection bigger than the room left (of 10).
+        addResults(
+          await api.attachFiles(
+            kind,
+            kind === 'files' ? MAX_FILES_PER_MESSAGE - filesRef.current.length : undefined
+          )
+        )
       } catch (e) {
         toast.error(kind === 'files' ? 'Files weren’t attached' : 'Images weren’t attached', {
           description: errorMessage(e)

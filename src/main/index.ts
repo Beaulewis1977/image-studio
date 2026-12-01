@@ -762,7 +762,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       const st = await stat(f.path).catch(() => null)
       return st?.isFile() ? { path: f.path, size: st.size, type: f.mime } : undefined
     },
-    upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
+    upload: (bytes, name, imagesOnly) =>
+      callAsPhone('attach:bytes', [bytes, name, imagesOnly ? 'images' : undefined]),
     layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
     copy: (id, bytes, changes) => callAsPhone('attach:copy', [id, bytes, changes]),
     web: webAssets(rendererDir, appIcon),

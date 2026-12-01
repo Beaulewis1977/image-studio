@@ -419,13 +419,14 @@ export function registerIpc(d: IpcDeps): void {
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     if (r.canceled) return []
-    // A selection bigger than the message's room (of its 10, counting those
-    // already attached) is refused before any is read, in either picker.
+    // Files to discuss: a selection bigger than the message's room (of its 10,
+    // counting those already attached) is refused before any is read. Images
+    // keep the model's own limit.
     const room =
       typeof left === 'number' && Number.isInteger(left)
         ? Math.max(0, Math.min(left, MAX_FILES_PER_MESSAGE))
         : MAX_FILES_PER_MESSAGE
-    const many = tooManyFiles(r.filePaths.length, room)
+    const many = files ? tooManyFiles(r.filePaths.length, room) : null
     if (many) return [{ ok: false, name: `${r.filePaths.length} files`, error: many }]
     // "Attach images" takes images only (checked by their bytes).
     const out: AttachResult[] = []
@@ -434,9 +435,11 @@ export function registerIpc(d: IpcDeps): void {
   })
   // Pasted or dropped on the PC: images only (documents go through Attach a
   // file, the picker's safe open). The phone's uploads come here too, files included.
-  handle('attach:bytes', (e, bytes: unknown, name: unknown) => {
+  // The phone's "Attach images" says so (kind 'images'): images only there too.
+  handle('attach:bytes', (e, bytes: unknown, name: unknown, kind: unknown) => {
     const n = typeof name === 'string' ? name.slice(0, 200) : 'Pasted image'
-    return attached(n, () => d.uploads.add(bytesArg(bytes), n, originOf(e) === 'phone'))
+    const documents = originOf(e) === 'phone' && kind !== 'images'
+    return attached(n, () => d.uploads.add(bytesArg(bytes), n, documents))
   })
   handle('attach:noLocation', async (_e, id: unknown) => {
     const a = asset(id)
