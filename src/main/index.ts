@@ -59,7 +59,7 @@ import { GeminiModels } from './providers/gemini/models'
 import { GeminiProvider } from './providers/gemini/provider'
 import { CompatClient } from './providers/compat/client'
 import { CompatProvider } from './providers/compat/provider'
-import { EndpointStore } from './services/endpoints'
+import { bindEndpointKeys, EndpointStore } from './services/endpoints'
 import { fixtureEndpoint } from './fixtures/endpoint'
 import { PRICE_SOURCES } from './providers/openai/prices'
 import { CAPABILITIES_SOURCES } from './providers/openai/capabilities'
@@ -432,12 +432,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   setProviderLabels((id) => endpoints.get(id)?.name)
   // A key saved for another base than its endpoint's (a restored or imported
   // endpoint), or for a removed one, is dropped: you enter it again.
-  const bindKeys = async (): Promise<void> => {
-    for (const e of endpoints.all())
-      await secrets
-        .dropUnbound(e.id, e.removed ? null : e.base)
-        .catch((err: unknown) => log.warn(`Checking ${e.id}'s keys: ${(err as Error).message}`))
-  }
+  const bindKeys = (): Promise<void> => bindEndpointKeys(endpoints, secrets)
   await bindKeys()
   const providers: Provider[] = [openai, gemini, ...endpoints.all().map((e) => compatOf(e.id))]
   if (FAKE_PROVIDERS) {

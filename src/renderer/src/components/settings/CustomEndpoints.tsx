@@ -148,18 +148,24 @@ function EndpointCard({
   }, [e])
   const [saving, setSaving] = useState(false)
 
-  const save = async (patch: (cur: Endpoint) => EndpointPatch): Promise<void> => {
-    setSaving(true)
-    try {
-      const next = await api.updateEndpoint(e.id, patch(latest.current))
-      latest.current = next
-      onChanged(next)
-      await refreshModels()
-    } catch (err) {
-      toast.error('That wasn’t saved', { description: errorMessage(err) })
-    } finally {
-      setSaving(false)
-    }
+  // Saves (a price, a new model, any field) wait for the one before them.
+  const queue = useRef<Promise<void>>(Promise.resolve())
+  const save = (patch: (cur: Endpoint) => EndpointPatch): Promise<void> => {
+    const run = queue.current.then(async () => {
+      setSaving(true)
+      try {
+        const next = await api.updateEndpoint(e.id, patch(latest.current))
+        latest.current = next
+        onChanged(next)
+        await refreshModels()
+      } catch (err) {
+        toast.error('That wasn’t saved', { description: errorMessage(err) })
+      } finally {
+        setSaving(false)
+      }
+    })
+    queue.current = run
+    return run
   }
   const setModels = (fn: (models: EndpointModel[]) => EndpointModel[]): Promise<void> =>
     save((cur) => ({ models: fn(cur.models) }))

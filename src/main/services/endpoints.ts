@@ -7,6 +7,7 @@
 
 import { randomBytes } from 'node:crypto'
 import {
+  isEndpointId,
   endpointPatchSchema,
   endpointSchema,
   MAX_ENDPOINTS,
@@ -16,6 +17,7 @@ import {
 import { JsonStore } from '../core/json-store'
 import { checkEndpointBase } from '../core/net-guard'
 import { log } from '../core/logger'
+import type { SecretsService } from './secrets'
 
 interface EndpointsFile {
   version: 1
@@ -61,6 +63,14 @@ export class EndpointStore {
    * removal is even written).
    */
   private committed: Endpoint[] = []
+  /** Saves run one at a time, each from the state the one before it left. */
+  private queue: Promise<unknown> = Promise.resolve()
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn)
+    this.queue = run.catch(() => undefined)
+    return run
+  }
 
   constructor(
     path: string,
@@ -130,7 +140,11 @@ export class EndpointStore {
     for (const l of this.listeners) l()
   }
 
-  async add(input: { name: unknown; base: unknown }): Promise<Endpoint> {
+  add(input: { name: unknown; base: unknown }): Promise<Endpoint> {
+    return this.serial(() => this.addNow(input))
+  }
+
+  private async addNow(input: { name: unknown; base: unknown }): Promise<Endpoint> {
     const name = endpointSchema.shape.name.parse(
       typeof input.name === 'string' ? input.name.replace(/\s+/g, ' ').trim() : input.name
     )
@@ -162,7 +176,11 @@ export class EndpointStore {
     return e
   }
 
-  async update(id: string, raw: unknown): Promise<Endpoint> {
+  update(id: string, raw: unknown): Promise<Endpoint> {
+    return this.serial(() => this.updateNow(id, raw))
+  }
+
+  private async updateNow(id: string, raw: unknown): Promise<Endpoint> {
     const patch: EndpointPatch = endpointPatchSchema.parse(raw)
     const cur = this.get(id)
     if (!cur || cur.removed) throw new Error('That endpoint isn’t there any more.')
@@ -188,10 +206,15 @@ export class EndpointStore {
 
   /** Hidden from now on (its host is blocked at once); the caller deletes its keys. */
   async remove(id: string): Promise<void> {
-    const cur = this.get(id)
-    if (!cur || cur.removed) return
+    if (!this.get(id) || this.get(id)!.removed) return
     // Blocked at once, before the removal is written (and for good, even if it can't be).
     this.committed = this.committed.map((e) => (e.id === id ? { ...e, removed: true } : e))
+    await this.serial(() => this.removeNow(id))
+  }
+
+  private async removeNow(id: string): Promise<void> {
+    const cur = this.get(id)
+    if (!cur || cur.removed) return
     await this.save((d) => {
       d.endpoints = d.endpoints.map((e) => (e.id === id ? { ...e, removed: true } : e))
     })
@@ -199,7 +222,11 @@ export class EndpointStore {
   }
 
   /** Fixtures mode: the fake endpoint, at this run's address (its port changes each run). */
-  async seedFixture(e: Omit<Endpoint, 'createdAt' | 'removed' | 'pricesSaved'>): Promise<void> {
+  seedFixture(e: Omit<Endpoint, 'createdAt' | 'removed' | 'pricesSaved'>): Promise<void> {
+    return this.serial(() => this.seedNow(e))
+  }
+
+  private async seedNow(e: Omit<Endpoint, 'createdAt' | 'removed' | 'pricesSaved'>): Promise<void> {
     const base = checkEndpointBase(e.base, this.fake)
     const cur = this.get(e.id)
     // A removed endpoint is never reached again (fixtures too).
@@ -214,5 +241,26 @@ export class EndpointStore {
     await this.save((d) => {
       d.endpoints = [...d.endpoints.filter((x) => x.id !== e.id), next]
     })
+  }
+}
+
+/**
+ * Each custom endpoint's keys match it: a key saved for another base, a
+ * removed endpoint's, or one for an endpoint that isn't there at all (an
+ * older backup restored without it) is dropped; you enter it again.
+ */
+export async function bindEndpointKeys(
+  store: EndpointStore,
+  secrets: Pick<SecretsService, 'dropUnbound' | 'status'>
+): Promise<void> {
+  const ids = new Set([
+    ...store.all().map((e) => e.id),
+    ...Object.keys(secrets.status().providers).filter(isEndpointId)
+  ])
+  for (const id of ids) {
+    const e = store.get(id)
+    await secrets
+      .dropUnbound(id, e && !e.removed ? e.base : null)
+      .catch((err: unknown) => log.warn(`Checking ${id}'s keys: ${(err as Error).message}`))
   }
 }

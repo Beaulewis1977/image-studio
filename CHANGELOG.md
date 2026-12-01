@@ -43,7 +43,8 @@ docs on 2026-11-30.
 
 - No video, image edits, references or masks with custom endpoints, and no
   PDFs (text files work).
-- One image per send.
+- One image per send: in a chat, a second image call in the same reply is
+  refused (send another message for another image).
 - Prices aren't read from the server (enter them); a paid endpoint asks
   "billed to your card" before each paid request, as Gemini does without
   its credit.

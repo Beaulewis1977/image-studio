@@ -12,6 +12,7 @@
 //   nousage (no usage, even when asked) · strict (400 for stream_options) ·
 //   midstream (an `error` inside the 200 stream, after some text) ·
 //   cutoff (the stream ends with no finish and no [DONE]) ·
+//   halfusage (usage with input tokens only) · twoimages (two create_image calls in one step) ·
 //   imglink (the image comes back as a link on this server) ·
 //   imgother (a link on another host) · imgbad (bytes that aren't an image)
 // No key at all is allowed (a local server), as `ok`.
@@ -202,6 +203,28 @@ export async function startFakeCompat(): Promise<FakeCompat> {
             ]
           })
         }
+        // twoimages: a second create_image call in the same step.
+        if (wantsImage && scenario === 'twoimages')
+          chunk({
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 1,
+                      id: `call_${++n}`,
+                      type: 'function',
+                      function: {
+                        name: 'create_image',
+                        arguments: JSON.stringify({ prompt: 'A second picture', count: null })
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          })
         chunk({
           choices: [{ index: 0, delta: {}, finish_reason: wantsImage ? 'tool_calls' : 'stop' }]
         })
@@ -211,7 +234,10 @@ export async function startFakeCompat(): Promise<FakeCompat> {
             choices: [],
             usage: {
               prompt_tokens: Math.ceil(JSON.stringify(msgs).length / 4),
-              completion_tokens: Math.ceil(reply.length / 4),
+              // halfusage: input only (no output count).
+              ...(scenario === 'halfusage'
+                ? {}
+                : { completion_tokens: Math.ceil(reply.length / 4) }),
               total_tokens: 0
             }
           })

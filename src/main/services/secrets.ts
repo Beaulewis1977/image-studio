@@ -15,7 +15,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { KeyInfo, KeyKind, KeyStatus, ProviderKeyStatus } from '@shared/types'
 import { JsonStore } from '../core/json-store'
-import { forgetSecret, log, registerSecret } from '../core/logger'
+import { log, registerSecret } from '../core/logger'
 
 export interface KeyBox {
   /** Encryption works now (checked once at startup). */
@@ -368,8 +368,8 @@ export class SecretsService {
     const k = p?.keys.find((x) => x.id === id)
     if (!k) return this.status()
     const slot = slotOf(provider, id)
-    const old = this.cache.get(slot)
-    if (old) forgetSecret(old)
+    // A removed key stays known (taken out of any error or log line) for the
+    // rest of this run: a request that used it may still answer.
     this.cache.delete(slot)
     this.unreadable.delete(slot)
     const wasActive = p!.active === id
@@ -444,8 +444,8 @@ export class SecretsService {
     const k = key.trim()
     const stored = await this.encrypt(LEGACY_PROVIDER, k)
     const slot = slotOf(LEGACY_PROVIDER, 'admin')
-    const old = this.cache.get(slot)
-    if (old) forgetSecret(old)
+    // A removed key stays known (taken out of any error or log line) for the
+    // rest of this run: a request that used it may still answer.
     await this.save(LEGACY_PROVIDER, (d) => {
       d.admin = stored
     })
@@ -461,8 +461,8 @@ export class SecretsService {
     const o = this.store.value.providers[LEGACY_PROVIDER]
     if (kind === 'api') return o?.active ? this.delete(LEGACY_PROVIDER, o.active) : this.status()
     const slot = slotOf(LEGACY_PROVIDER, 'admin')
-    const old = this.cache.get(slot)
-    if (old) forgetSecret(old)
+    // A removed key stays known (taken out of any error or log line) for the
+    // rest of this run: a request that used it may still answer.
     this.cache.delete(slot)
     this.unreadable.delete(slot)
     await this.save(LEGACY_PROVIDER, (d) => {

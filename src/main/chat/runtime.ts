@@ -15,6 +15,11 @@ export interface Live {
    * steps, and a call to one gets no new card.
    */
   declined?: Set<string>
+  /**
+   * A custom endpoint's image model made (or was asked for) an image in this
+   * reply: one image per send, so any later image call is refused (Phase 10a).
+   */
+  imageCalled?: boolean
   /** What your OK for its message covered (a Direct clip's gate runs again with it before it's sent). */
   okd?: string[]
   provider?: Provider

@@ -26,7 +26,7 @@ import { CompatProvider } from '../src/main/providers/compat/provider'
 import { runImage } from '../src/main/providers/compat/images'
 import { ProviderError } from '../src/main/providers/types'
 import { OpenAIError } from '../src/main/providers/openai/client'
-import { EndpointStore } from '../src/main/services/endpoints'
+import { bindEndpointKeys, EndpointStore } from '../src/main/services/endpoints'
 import { maskKey, SecretsService, shownMask } from '../src/main/services/secrets'
 import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpoint'
 import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
@@ -379,5 +379,106 @@ describe('8: a base at the origin root', () => {
       keyOptional: true
     })
     expect(c.url('/chat/completions')).toBe('https://llm.example.com/chat/completions')
+  })
+})
+
+// ─── Review round 2 (on 52f3b12) ────────────────────────────────────────
+
+describe('round 2: saves and keys', () => {
+  it('overlapping saves: a save that fails never leaves its endpoint allowed', async () => {
+    dir = await makeTemp('r10b-overlap')
+    const store = new EndpointStore(join(dir, 'endpoints.json'), [dir], false)
+    await store.load()
+    const inner = (store as unknown as { store: { flush(): Promise<void> } }).store
+    let fail!: () => void
+    vi.spyOn(inner, 'flush').mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (fail = () => reject(new Error('disk full'))))
+    )
+    const a = store.add({ name: 'A', base: 'https://a.example.com/v1' })
+    const b = store.add({ name: 'B', base: 'https://b.example.com/v1' })
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'))
+    fail()
+    await expect(a).rejects.toThrow(/disk full/)
+    await b
+    expect(store.bases()).toEqual(['https://b.example.com/v1'])
+    const again = new EndpointStore(join(dir, 'endpoints.json'), [dir], false)
+    await again.load()
+    expect(again.list().map((e) => e.name)).toEqual(['B'])
+  })
+
+  it('a removed key stays out of error text for the rest of the run', async () => {
+    dir = await makeTemp('r10b-removed-key')
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    const key = 'sk-custom-removed-key-000099'
+    await s.add('custom-abc', 'K', key, 'https://a.example.com/v1')
+    const id = s.status().providers['custom-abc']!.keys[0].id
+    await s.delete('custom-abc', id)
+    // A request that used it answers after it was removed.
+    const late = new ProviderError({ kind: 'invalid_key', title: 'x', message: `Bad key ${key}` })
+    expect(late.info.message).toBe('Bad key [redacted]')
+  })
+
+  it('keys of an endpoint that isn’t there (an older backup restored) are dropped', async () => {
+    dir = await makeTemp('r10b-stranded')
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    const store = new EndpointStore(join(dir, 'endpoints.json'), [dir], false)
+    await store.load()
+    const e = await store.add({ name: 'Kept', base: 'https://kept.example.com/v1' })
+    await s.add(e.id, 'K', 'sk-kept-key-0000000001', e.base)
+    await s.add('custom-gone0001', 'G', 'sk-gone-key-0000000001', 'https://gone.example.com/v1')
+    await bindEndpointKeys(store, s)
+    expect(s.has('api', 'custom-gone0001')).toBe(false)
+    expect(s.has('api', e.id)).toBe(true)
+  })
+})
+
+describe('round 2: money', () => {
+  it('partial usage (input only) settles at exactly what was held', async () => {
+    await withEndpoint('r10b-half', {
+      key: 'fake-compat-halfusage-0123456789',
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Hello', { chatModel: CHAT, imageModel: IMAGE }))
+    const a = reply(await h!.idle(s.id))
+    expect(a.status).toBe('done')
+    const hold = h!.jobs.forMessage(a.id)[0].hold!
+    expect(a.cost!.usd).toBeCloseTo(hold, 12)
+    expect(JSON.stringify(a)).toMatch(/what was held for it is counted/)
+  })
+
+  it('the notice says what’s counted, not "the most" (with the cap off)', async () => {
+    await withEndpoint('r10b-notice', { key: 'fake-compat-nousage-0123456789' })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Hello', { chatModel: CHAT, imageModel: IMAGE }))
+    const text = JSON.stringify(reply(await h!.idle(s.id)))
+    expect(text).toMatch(/what was held for it is counted/)
+    expect(text).not.toMatch(/the most it could cost/)
+  })
+
+  it('one send makes one custom image: a second image call is refused, nothing sent', async () => {
+    await withEndpoint('r10b-two', { key: 'fake-compat-twoimages-0123456789' })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Draw two kites', { chatModel: CHAT, imageModel: IMAGE }))
+    const a = reply(await h!.idle(s.id))
+    const cards = tools(a)
+    expect(cards.map((t) => t.status)).toEqual(['done', 'refused'])
+    expect(cards[1].note).toMatch(/One image per send/)
+    expect(fc!.calls.filter((c) => c.path === '/v1/images/generations')).toHaveLength(1)
+  })
+
+  it('under the cap, a model with short replies is held (and sent) for its own longest reply', async () => {
+    await withEndpoint('r10b-short', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } },
+      edit: (e) => ({ models: e.models.map((m) => ({ ...m, maxOutput: 100 })) })
+    })
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Hello', { chatModel: CHAT, imageModel: IMAGE }))
+    const a = reply(await h!.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(h!.jobs.forMessage(a.id)[0].holdParts?.tokens).toBe(100)
+    expect(chatCalls()[0].body).toMatchObject({ max_tokens: 100 })
   })
 })

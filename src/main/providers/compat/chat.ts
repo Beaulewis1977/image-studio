@@ -325,12 +325,14 @@ export async function runChat(
         })
         .filter((c) => c.name)
     : []
-  const lines = chatUsage(s.provider, req.model, u)
-  // No usage reported: it settles at exactly what was held for it (approved 2026-11-30).
-  if (!lines.length)
+  // Usage counts only when both its input and output are reported; anything
+  // less (none, or part of it) settles at exactly what was held for it.
+  const whole = typeof u?.prompt_tokens === 'number' && typeof u?.completion_tokens === 'number'
+  const lines = whole ? chatUsage(s.provider, req.model, u) : []
+  if (!whole)
     ctx.emit({
       type: 'notice',
-      text: `${client.name} didn’t report what this reply used, so the most it could cost is counted.`
+      text: `${client.name} didn’t report what this reply used, so what was held for it is counted.`
     })
   return {
     status: finish === 'length' || finish === 'content_filter' ? 'incomplete' : 'completed',
@@ -341,6 +343,6 @@ export async function runChat(
         : {}),
     toolCalls,
     usage: lines,
-    ...(lines.length ? {} : { usageMissing: true })
+    ...(whole ? {} : { usageMissing: true })
   }
 }

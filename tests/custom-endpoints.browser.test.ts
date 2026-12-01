@@ -148,6 +148,55 @@ describe('Custom endpoints in Settings', () => {
     }
   })
 
+  it('adding a model while a price is saving keeps the price (saves wait their turn)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
+      const section = page.locator('[data-custom-endpoints]')
+      const form = section.locator('[data-endpoint-add]')
+      await form.waitFor()
+      await form.getByLabel('Endpoint name').fill('Queue')
+      await form.getByLabel('Endpoint address').fill('https://queue.example.com/v1')
+      await form.getByRole('button', { name: 'Add' }).click()
+      const card = section.locator('[data-endpoint]').last()
+      await card.waitFor()
+      await card.getByLabel('Model id').fill('q1')
+      await card.getByRole('button', { name: 'Add chat model' }).click()
+      const row = card.locator('[data-endpoint-model="q1"]')
+      await row.waitFor()
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: { endpointHold: unknown[] | null } }).stub.endpointHold =
+          []
+      })
+      await row.getByLabel('Input / 1M').fill('0.25')
+      await row.getByLabel('Input / 1M').blur()
+      await expect.poll(() => card.locator('fieldset').getAttribute('data-saving')).toBe('yes')
+      // A new model while the price is still saving.
+      await card.getByLabel('Model id').fill('q2')
+      await card.getByRole('button', { name: 'Add chat model' }).click()
+      // Let every save through, as they come.
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as { stub: { endpointHold: (() => void)[] | null } })
+          .stub
+        const held = stub.endpointHold ?? []
+        stub.endpointHold = null
+        for (const r of held) r()
+      })
+      await card.locator('[data-endpoint-model="q2"]').waitFor()
+      await expect.poll(() => card.locator('fieldset').getAttribute('data-saving')).toBe('no')
+      const last = (await calls(page, 'updateEndpoint')).at(-1)!
+      expect((last[1] as { models: unknown[] }).models).toMatchObject([
+        { id: 'q1', inputUsd: 0.25 },
+        { id: 'q2' }
+      ])
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('a failed reply that may have been charged says so', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
