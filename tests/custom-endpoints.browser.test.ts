@@ -109,7 +109,7 @@ describe('Custom endpoints in Settings', () => {
     }
   })
 
-  it('prices save from the latest state: the fields wait while a save is under way', async ({
+  it('a price typed while another saves is kept: each save waits its turn, from the latest state', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -135,9 +135,12 @@ describe('Custom endpoints in Settings', () => {
       })
       await row.getByLabel('Input / 1M').fill('0.15')
       await row.getByLabel('Input / 1M').blur()
-      // Under way: the next field can't be changed from an older copy.
       await expect.poll(() => card.locator('fieldset').getAttribute('data-saving')).toBe('yes')
-      expect(await row.getByLabel('Output / 1M').isDisabled()).toBe(true)
+      // Under way: the next price still takes what you type (it isn't dropped), and
+      // its save waits for this one.
+      expect(await row.getByLabel('Output / 1M').isEnabled()).toBe(true)
+      await row.getByLabel('Output / 1M').fill('0.6')
+      await row.getByLabel('Output / 1M').blur()
       await page.evaluate(() => {
         const stub = (globalThis as unknown as { stub: { endpointHold: (() => void)[] | null } })
           .stub
@@ -145,10 +148,9 @@ describe('Custom endpoints in Settings', () => {
         stub.endpointHold = null
         for (const r of held) r()
       })
-      await expect.poll(() => row.getByLabel('Output / 1M').isDisabled()).toBe(false)
-      await row.getByLabel('Output / 1M').fill('0.6')
-      await row.getByLabel('Output / 1M').blur()
+      await expect.poll(() => card.locator('fieldset').getAttribute('data-saving')).toBe('no')
       await expect.poll(() => row.locator('[data-missing-prices]').count()).toBe(0)
+      expect(await row.getByLabel('Output / 1M').inputValue()).toBe('0.6')
       const last = (await calls(page, 'updateEndpoint')).at(-1)!
       expect((last[1] as { models: unknown[] }).models[0]).toMatchObject({
         id: 'm1',

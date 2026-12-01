@@ -142,7 +142,8 @@ function EndpointCard({
   const local = isLocal(e.base)
   const hasKey = useApp((s) => !!s.keys?.providers[e.id]?.active)
   // Every save starts from the latest saved endpoint (never an older edit's
-  // copy), one at a time: the fields are locked while one is saving.
+  // copy), one at a time. The fields stay open meanwhile, so nothing you
+  // type while a save is under way is lost: its own save waits its turn.
   const latest = useRef(e)
   useEffect(() => {
     latest.current = e
@@ -353,7 +354,6 @@ function EndpointCard({
           </div>
         )}
         <fieldset
-          disabled={saving}
           className="m-0 min-w-0 space-y-2 border-0 p-0"
           data-saving={saving ? 'yes' : 'no'}
         >
