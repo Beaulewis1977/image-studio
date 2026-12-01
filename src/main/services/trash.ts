@@ -713,10 +713,13 @@ export class TrashService {
       // Your skill: its SKILL.md moves into the Trash with its record, in the
       // same journaled move as any file (and comes back the same way).
       if (!this.o.skills) throw new Error('Skills can’t be deleted here.')
-      const r = this.o.skills.record(id)
-      const from = this.o.skills.fileOf(r.name)
+      const known = this.o.skills.record(id)
+      const from = this.o.skills.fileOf(known.name)
       const st = await lstat(from).catch(() => null)
       if (!st?.isFile() || st.isSymbolicLink()) throw new Error('That skill’s file isn’t there.')
+      // The record holds the file as it is now (it may have changed on disk
+      // since the app last read it), so a restore never brings back older text.
+      const r: SkillRecord = { ...known, text: await readFile(from, 'utf8') }
       await assertRealInside(from, this.o.roots())
       await trustedTrashDir(trashRoot, library, true)
       const to = join(trashRoot, itemId, 'SKILL.md')
@@ -936,7 +939,13 @@ export class TrashService {
         // (as a copy if its name was taken meanwhile).
         else if (e.kind === 'skill') {
           if (this.o.skills) {
-            const r = e.record as SkillRecord
+            const rec = e.record as SkillRecord
+            // The Trash's copy of its file is the latest text: it wins over the
+            // record when it's there (the record is for a backup without it).
+            // If it can't be restored, nothing is removed and it can be tried again.
+            const copy = files.find((f) => f.skill === rec.name)
+            const onDisk = copy ? await readFile(copy.to, 'utf8').catch(() => null) : null
+            const r: SkillRecord = onDisk !== null ? { ...rec, text: onDisk } : rec
             // Its name, or <name>-restored… when it's taken (and said so).
             const name = await this.o.skills.freeName(r.name)
             await this.o.skills.restore(r, name)

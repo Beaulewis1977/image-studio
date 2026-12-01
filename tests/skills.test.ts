@@ -828,6 +828,39 @@ describe('deleting your skill', () => {
     expect(trash.list()).toEqual([])
   })
 
+  it('keeps the latest text: a file changed on disk since the app read it', async () => {
+    const { s, trash, data } = await setup('skills-trash-latest')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'Saved in the app' }, 'new')
+    const file = join(data, 'skills', 'card-style', 'SKILL.md')
+    const edited = skillFile({ name: 'card-style', description: 'Cards.', body: 'Edited by hand' })
+    await writeFile(file, edited)
+    const item = await trash.trash('skill', 'card-style')
+    expect((item.entries[0].record as { text: string }).text).toBe(edited)
+    await trash.restore([item.id])
+    expect(await readFile(file, 'utf8')).toBe(edited)
+    expect(s.get('card-style')?.body).toBe('Edited by hand')
+  })
+
+  it('the Trash’s copy wins over the record when they differ', async () => {
+    const { s, trash, data } = await setup('skills-trash-copy-wins')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'Record text' }, 'new')
+    const item = await trash.trash('skill', 'card-style')
+    const newer = skillFile({ name: 'card-style', description: 'Cards.', body: 'Newer copy' })
+    await writeFile(item.files[0].to, newer)
+    await trash.restore([item.id])
+    expect(await readFile(join(data, 'skills', 'card-style', 'SKILL.md'), 'utf8')).toBe(newer)
+  })
+
+  it('a Trash copy that isn’t a skill any more is never lost: the restore fails and keeps it', async () => {
+    const { s, trash } = await setup('skills-trash-bad-copy')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'Text' }, 'new')
+    const item = await trash.trash('skill', 'card-style')
+    await writeFile(item.files[0].to, 'not a skill any more')
+    await expect(trash.restore([item.id])).rejects.toThrow()
+    expect(await readFile(item.files[0].to, 'utf8')).toBe('not a skill any more')
+    expect(trash.list().map((i) => i.id)).toEqual([item.id])
+  })
+
   it('restores from its record when the Trash’s copy is gone (a backup without the library)', async () => {
     const { s, trash, data } = await setup('skills-trash-record')
     await s.save({ name: 'card-style', description: 'Cards.', body: 'Kept in the record' }, 'new')
