@@ -49,7 +49,9 @@ export const BACKUP_ITEMS = [
   'input-tokens.json',
   'openai-options.json',
   'openai-efforts.json',
-  'openai-tool-models.json'
+  'openai-tool-models.json',
+  // Phase 10a: your custom endpoints (their keys stay in secrets.json, never backed up).
+  'endpoints.json'
 ] as const
 /** Inside those, never: caches that are made again. */
 const SKIP_INSIDE = new Set(['db/costs-cache.json'])

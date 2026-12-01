@@ -3,10 +3,10 @@
 A Windows desktop app for generating and editing images (and later animated images and video) and for general AI chat, organized like ChatGPT, Claude desktop or the Codex desktop app:
 - **projects** that hold **chat sessions**;
 - every image saved, browsable and reusable;
-- **more than one AI provider**, each with its own API key, behind one provider interface (see Providers): OpenAI and Google Gemini, then Runway Dev (Runway models plus Kling, Seedance and others), Atlas Cloud (Seedance, Seedream, Kling and many other image/video models), Microsoft Foundry (Microsoft's MAI models), and custom endpoints I add myself;
+- **more than one AI provider**, each with its own API key, behind one provider interface (see Providers): OpenAI and Google Gemini, then custom endpoints I add myself (Phase 10a); later, when funded, Atlas Cloud (Kling, Seedance, Seedream and many other image/video models). Microsoft Foundry (Microsoft's MAI models) is not planned for now, and Runway is dropped (its terms allow training on inputs and outputs);
 - usable from my phone over Tailscale.
 
-Billing goes through my **API keys**: OpenAI first, Gemini from Phase 9a, the other providers from Phase 10. So OpenAI image generation uses my monthly OpenAI API credit, not my ChatGPT plan. Using my ChatGPT and Gemini subscriptions gets researched in Phase 13 and is built only if the providers' terms allow it. API keys stay the main path.
+Billing goes through my **API keys**: OpenAI first, Gemini from Phase 9a, custom endpoints from Phase 10a. So OpenAI image generation uses my monthly OpenAI API credit, not my ChatGPT plan. Using my ChatGPT and Gemini subscriptions gets researched in Phase 13 and is built only if the providers' terms allow it. API keys stay the main path.
 
 Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11** · Owner: Beau Lewis
 
@@ -25,8 +25,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
 3. **Network:** only these, plus the opt-in local phone companion (localhost or my Tailscale tailnet only):
    - `https://api.openai.com`;
    - from Phase 9a, the Gemini API: exactly `https://generativelanguage.googleapis.com/v1beta` (the Interactions API and the models list; checked 2026-11-24). Images come back inline; a result URI is never downloaded in 9a. Phase 9b (checked 2026-11-28): Gemini Omni videos come back inline too (360p and 720p only), in the same streamed request (`store: false`; nothing is checked again later), so no other Google host is added: no Files API, no download URL, and the key goes only to that base;
-   - from Phase 10, the API hosts of Runway Dev, Atlas Cloud and my own Microsoft Foundry resource (its address is specific to my Azure account, so I enter it in Settings). Check each provider's docs for the exact hosts;
-   - **custom endpoints** (Phase 10): only hosts I add myself in Settings, HTTPS only, shown in a list I can review and remove. Never `http://` except `localhost` (for a local model server, if I add one);
+   - **custom endpoints** (Phase 10a): only hosts I add myself in Settings, HTTPS only, shown in a list I can review and remove. Never `http://` except `localhost` (for a local model server, if I add one);
    - **result downloads:** generated images and videos are often served from a provider's storage or CDN. The app may download a result only from an HTTPS URL that the provider returned for my own job, and never sends my API key to that URL.
    - **Web Push** (phone companion, Phase 6; approved 2026-11-21): the browsers' push services, only `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `push.services.mozilla.com`. HTTPS POST only, only to the push subscription endpoints a paired phone gave, checked again before each send, no redirects followed, never an API key. The alert is encrypted for the phone and holds no prompt or image.
    - No telemetry and no other services.
@@ -118,12 +117,12 @@ My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\clau
 - **Planned providers** (check each one's current docs, models, prices and terms when its phase starts; never invent details):
   - **OpenAI** (Phase 2): chat, images.
   - **Google Gemini** (Phase 9a: chat, images; Phase 9b: Gemini Omni video. Every Veo model in the Gemini API was shut down by 2026-10-22).
-  - **Runway Dev** (Phase 10), Runway's developer API: Runway's own image and video models plus third-party models it offers (e.g. Kling, Seedance). Pay-as-you-go developer credits, separate from any Runway app subscription.
-  - **Atlas Cloud** (Phase 10): one key for hundreds of image, video and chat models (e.g. Seedance, Seedream, Kling, Wan). Its chat is OpenAI-compatible; check whether its image/video calls are too, or need their own adapter.
-  - **Microsoft Foundry** (Phase 10): Microsoft's MAI models (e.g. MAI-Image, and MAI chat models if available) through my own Azure Foundry resource: I enter its endpoint, my deployment names and an API key.
-  - **Custom endpoint** (Phase 10): any **OpenAI-compatible** API that I add with a name, base URL and key (e.g. another aggregator or a local model server). The app reads its models list if it has one, otherwise I add model names myself, and I tick what each model can do (chat, image, video). Prices can't be read automatically, so I enter them, or costs show as "unknown" and the budget guard asks before each run.
+  - **Atlas Cloud** (later, when funded; it adds its API host to hard rule 3 then): one key for hundreds of image, video and chat models (e.g. Seedance, Seedream, Kling, Wan). Its chat is OpenAI-compatible; check whether its image/video calls are too, or need their own adapter.
+  - **Microsoft Foundry** (not planned for now): Microsoft's MAI models (e.g. MAI-Image, and MAI chat models if available) through my own Azure Foundry resource: I enter its endpoint, my deployment names and an API key.
+  - **Runway:** dropped (its terms allow training on inputs and outputs).
+  - **Custom endpoint** (Phase 10a): any **OpenAI-compatible** API that I add with a name, base URL and key (e.g. another aggregator or a local model server). The app reads its models list if it has one, otherwise I add model names myself, and I tick what each model can do (chat, image, video). Prices can't be read automatically, so I enter them, or costs show as "unknown" and the budget guard asks before each run.
 - **Same model, several providers:** a model like Kling or GPT Image may be available from more than one provider at different prices. The model picker groups by provider and shows the price per provider.
-- **Third-party aggregators** (Runway's third-party models, Atlas Cloud, custom endpoints) pass my prompts and images on to another company. Label them in the model picker and in Settings, with a link to their terms and privacy page.
+- **Third-party aggregators** (Atlas Cloud, custom endpoints) pass my prompts and images on to another company. Label them in the model picker and in Settings, with a link to their terms and privacy page.
 - **Each provider supplies:**
   - **auth:** its key(s) and a connection test;
   - **models:** read from the provider's API where possible, plus a **capability map** saying what each model can do: chat, streaming, image generation, image edit/mask, reference images, partial previews, video, reasoning effort (and its allowed values), sizes, qualities and formats;
@@ -255,7 +254,7 @@ Make it feel like generating images in ChatGPT.
   - Optionally, with an **OpenAI Admin API key**, pull actual spend from the official Costs API (read-only) for accuracy, plus a "Match my balance" correction from the Billing page.
   - There's no official API for the remaining balance, so don't scrape the website.
 - **Gemini (Phase 9a):** use a paid-tier key only (on the free tier Google uses prompts and images to improve its products). My Google AI Pro plan includes a **$10/month** Google Developer Program credit claimed in AI Studio; each monthly grant lasts 12 months, so unused credit carries over. There's no API for the balance (AI Studio's Billing page only), so I enter it like the OpenAI credit. Past the credit, Gemini spend is **"billed to card"** (my Prepay balance). Checked 2026-11-24: aistudio.google.com/docs/google-ai-plans and /docs/billing.
-- **Runway Dev, Atlas Cloud, Microsoft Foundry, custom endpoints (Phase 10):** check how each one bills (prepaid credits, card, Azure subscription). Where I've prepaid, I can enter the balance in Settings like the OpenAI credit; otherwise it's **"billed to card"**. Use a provider's official balance or usage API if it has one (read-only), never scrape websites.
+- **Custom endpoints (Phase 10a), later Atlas Cloud:** check how each one bills (prepaid credits, card). Where I've prepaid, I can enter the balance in Settings like the OpenAI credit; otherwise it's **"billed to card"**. Use a provider's official balance or usage API if it has one (read-only), never scrape websites.
 - **Budget guard:**
   - Settings: a monthly budget (per provider and overall), a per-request warning threshold, and a hard stop option.
   - Warn at 75% and 90%. Above the hard limit, block generation unless I confirm.
@@ -305,7 +304,7 @@ Make it feel like generating images in ChatGPT.
   - Video is expensive. Always show the estimated cost and ask before each run, even under the budget. The OK is always given on the PC (the phone can start a clip and see its price).
   - **Video budget:** its own monthly budget (on by default, $5, hard stop), on top of the per-provider and overall budgets. Video isn't counted or blocked by the daily cap; Today shows it as its own line.
   - Videos are generated in the background (show progress); `create_video` returns once Google has the job and the clip finishes in its card. They're saved to the library and shown in the gallery with their prompt, model, options and cost. Every Omni video carries Google's invisible SynthID watermark.
-- **More video models (Phase 10):** Runway Dev (Runway's models, Kling, Seedance and others) and Atlas Cloud (Seedance, Kling, Wan and others), with the same rules as Omni: a cost estimate and a confirmation before each run, background progress, and results saved to the library and gallery.
+- **More video models (later, when funded):** Atlas Cloud (Seedance, Kling, Wan and others), with the same rules as Omni: a cost estimate and a confirmation before each run, background progress, and results saved to the library and gallery.
 - Decide the details when each phase starts (plan first, as always).
 - If OpenAI adds a video API again, research it first (models, prices, whether the monthly API credit covers it) and label anything not covered **"billed to card"**.
 
@@ -323,8 +322,8 @@ Make it feel like generating images in ChatGPT.
   - **Providers & accounts:**
     - **OpenAI:** API key(s), Admin key (optional), test connection, models available;
     - **Google Gemini** (Phase 9a): API key(s), test connection, models available;
-    - **Runway Dev, Atlas Cloud, Microsoft Foundry** (Phase 10): key(s), endpoint and deployment names where needed (Foundry), test connection, models available, link to each provider's terms;
-    - **Custom endpoints** (Phase 10): add/edit/remove (name, base URL, key, models, what each model can do, prices), with a test connection button;
+    - **Atlas Cloud** (later, when funded): key(s), test connection, models available, link to its terms;
+    - **Custom endpoints** (Phase 10a): add/edit/remove (name, base URL, key, models, what each model can do, prices), with a test connection button;
     - **Subscriptions** (Phase 13, only if allowed): see Phase 13.
   - **Generation defaults:** provider and model, size, quality, count, format, background, Chat/Direct mode, streaming/partials.
   - **Chat model:** provider and model, reasoning effort if supported, system instructions.
@@ -353,7 +352,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Testing
 
-- **A fake server per provider** (local mocks: OpenAI now, Gemini from Phase 9, the Phase 10 providers and a fake OpenAI-compatible custom endpoint from Phase 10, including slow "submit, check, download" jobs) for tests and `npm run dev -- --fixtures`. Sample sessions, images, videos and costs make every screen look real **without spending anything**. Fixtures mode shows fake paths and names only.
+- **A fake server per provider** (local mocks: OpenAI now, Gemini from Phase 9, a fake OpenAI-compatible custom endpoint from Phase 10a, later Atlas Cloud, including slow "submit, check, download" jobs) for tests and `npm run dev -- --fixtures`. Sample sessions, images, videos and costs make every screen look real **without spending anything**. Fixtures mode shows fake paths and names only.
 - **Unit tests** for:
   - cost math, budget guard (per provider and overall), credit period math (month boundaries, proration, time zones);
   - **provider contract tests**: every provider passes the same tests against its fake server;
@@ -378,7 +377,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
-**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Next: Phase 11 (built before Phase 10, approved 2026-11-30), then Phase 10.
+**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Phase 11 (release 1.3.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.3.0) was built before Phase 10. Next: Phase 10a (custom endpoints, release 1.4.0); the rest of Phase 10 is on hold (below).
 
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 
@@ -422,13 +421,10 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
    - **9b (release 1.2): Google video and audio** (two PRs; approved 2026-11-28).
      - **PR A** (`feat/phase-9b-video`, no version bump): Gemini Omni 1.2 Flash video (text-to-video and image-to-video, see Animated images & video), with cost preview and confirmation, the video budget, background progress, resume after a restart, saved to the library and gallery; `create_video` from any chat and Direct mode; Settings → Video & animation.
      - **PR B** (`feat/phase-9b-audio`, after PR A merges): audio in conversions (mute, volume, add an audio track from a file I pick; a clip keeps its sound with trim and fade), and release 1.2.0.
-10. **More providers & custom endpoints (release 1.4; after Phase 11):**
-    - **Runway Dev**, **Atlas Cloud** and **Microsoft Foundry (MAI)** providers: keys, models, capability maps, price tables, fake servers, allow-list hosts;
-    - their image and video models (e.g. Kling, Seedance, Seedream, MAI-Image), using the long-running job support;
-    - **custom OpenAI-compatible endpoints** added in Settings;
-    - the model picker grouped by provider, with prices per provider and third-party labels.
-    - Research each provider's current API, models, prices and terms first, and put the findings with links in the plan. If a provider needs many models, start with a short list I pick from and add the rest later.
-11. **General chat mode (release 1.3; built before Phase 10):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
+10. **More providers & custom endpoints:** for now **10a (release 1.4.0) only** (approved 2026-11-30; research of 2026-11-30 in the plan; updated the same day):
+    - **10a (1.4.0) custom OpenAI-compatible endpoints**, `feat/phase-10a-custom`: chat (Chat Completions, streamed) and images (`/images/generations`, one image per send, each `create_image` call through the gate). Hosts you add in Settings only (HTTPS, or `http://localhost`; a base at the origin root works), allowed only once saved and only while they exist; a built-in provider's host can't be added. A key is bound to its endpoint's base (a different base drops it). Prices you enter (blank = unknown: no tools for that chat model, every request asks, and with the daily cap on it's a hard stop; $0 never asks "billed to card"); no usage reported settles at exactly what was held. An image link is downloaded only from the endpoint's own host while it exists, once, without the key, no redirects. No video, edits or PDFs.
+    - **Atlas Cloud** (Kling, Seedance, Seedream): later, when funded. **Microsoft Foundry:** not planned for now. **Runway:** dropped (its terms allow training on inputs and outputs). A later provider makes one image or clip per send; every video asks on the PC first; no restart recovery for video.
+11. ✅ **General chat mode (release 1.3; built before Phase 10):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
 12. **PC file access tools (release 1.5):**
     - Settings → File access (approved folders, read-only by default, the output folder for writes);
     - AI tools to search files and read files (text first; images and PDFs if the provider supports them), through each provider's tool/function calling;

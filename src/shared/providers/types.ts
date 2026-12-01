@@ -57,6 +57,12 @@ export interface ProviderSummary {
   fetchedAt?: number
   /** A fake provider for tests and `--fixtures --fake-providers` (never in the packaged app). */
   testOnly?: boolean
+  /** A custom endpoint you removed: its models' saved labels (by id), for old messages. */
+  removed?: RemovedProvider
+}
+
+export interface RemovedProvider {
+  labels: Record<string, string>
 }
 
 // ─── Options and capabilities ───────────────────────────────────────────

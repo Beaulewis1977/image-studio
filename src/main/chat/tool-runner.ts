@@ -54,6 +54,7 @@ import {
   type ToolCall
 } from '../providers/types'
 import { needsOk } from '../tools/approval'
+import { CREATE_IMAGE, EDIT_IMAGE } from '../tools/image-tools'
 import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { ClipRunner } from './clips'
@@ -169,6 +170,25 @@ export class ToolRunner {
       ...(plugin?.card.icon ? { icon: plugin.card.icon } : {}),
       status: 'running',
       ...(model ? { model } : {})
+    }
+    // One image per send with a custom endpoint's image model (Phase 10a): a
+    // second image call in the same reply is refused before anything runs.
+    if (
+      model &&
+      (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE) &&
+      h.registry.get(model.provider)?.info.kind === 'custom'
+    ) {
+      if (live.imageCalled) {
+        const note = 'One image per send with this model: send another message for another image.'
+        h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
+        return {
+          item: answer(
+            `Not done: ${note} Don’t call ${call.name} again in this reply; tell the user.`
+          ),
+          cost: ZERO_COST
+        }
+      }
+      live.imageCalled = true
     }
     // 2. The tool, and its arguments.
     if (!plugin) {

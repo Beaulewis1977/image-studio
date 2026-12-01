@@ -37,6 +37,7 @@
     "src/main/edits/lineage.ts",
     "tools/fake-openai/models.ts",
     "src/main/providers/types.ts",
+    "src/main/core/secret-text.ts",
     "src/main/providers/openai/ids.ts",
     "src/main/providers/openai/capabilities.ts",
     "src/main/providers/openai/catalog.ts",

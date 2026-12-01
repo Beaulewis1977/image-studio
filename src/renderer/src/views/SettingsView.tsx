@@ -78,6 +78,7 @@ import {
   WarnAtField
 } from '@/components/settings/BillingSettings'
 import { BackupFields } from '@/components/settings/BackupSettings'
+import { CustomEndpoints } from '@/components/settings/CustomEndpoints'
 import { PriceTableField } from '@/components/settings/PriceTableSettings'
 import {
   ConnectionTest,
@@ -150,6 +151,8 @@ export function SettingsView() {
   const sidebarOpen = useApp((s) => s.sidebarOpen)
   const catalog = useApp((s) => s.models.catalog)
   const keys = useApp((s) => s.keys)
+  // Your custom endpoints (Phase 10a) that you can use (a key, or a server on this PC).
+  const customProviders = (catalog?.providers ?? []).filter((p) => p.kind === 'custom' && p.hasKey)
   const trashCount = useApp((s) => s.trashCount)
   const query = useSettingsUi((s) => s.query)
   const [showTop, setShowTop] = useState(false)
@@ -346,6 +349,9 @@ export function SettingsView() {
                 ? ['generativelanguage.googleapis.com/v1beta']
                 : [])
             ].join(', ')}
+            {customProviders.length
+              ? `, and the custom endpoints you added: ${customProviders.map((p) => p.label).join(', ')}`
+              : ''}
             ), each with its own key.
           </p>
           {!sidebarOpen && (
@@ -484,6 +490,17 @@ export function SettingsView() {
                     <ProviderConnectionTest provider="google" label="Google" />
                     <ModelsAvailable provider="google" label="Google" />
                   </div>
+                </Row>
+              </SettingItem>
+            </SettingsSub>
+            <SettingsSub id="account-custom">
+              <SettingItem id="account.custom-endpoints">
+                <Row
+                  stack
+                  label="Custom endpoints"
+                  hint="OpenAI-compatible servers you add yourself: an aggregator (OpenRouter, Groq, Together…) or a model server on this PC (LM Studio, Ollama…). Chat and new images, one image per send. Your prompts and images go to that server, under its own terms. Prices can’t be read from it: enter them (blank is unknown, and the daily cap stops an unknown price)."
+                >
+                  <CustomEndpoints />
                 </Row>
               </SettingItem>
             </SettingsSub>
@@ -860,7 +877,8 @@ export function SettingsView() {
                 save={updateSpending}
                 providers={[
                   { id: 'openai', label: 'OpenAI' },
-                  { id: 'google', label: 'Google Gemini' }
+                  { id: 'google', label: 'Google Gemini' },
+                  ...customProviders.map((p) => ({ id: p.id, label: p.label }))
                 ]}
               />
             </SettingItem>

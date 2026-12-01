@@ -55,7 +55,7 @@ describe('Google Gemini in Settings', () => {
       expect(await row('Personal').getAttribute('data-key-in-use')).toBe('no')
       // Masked: never the whole key on the page.
       expect(await page.content()).not.toContain('AIzaSyFAKE-personal-0000000001')
-      expect(await row('Personal').locator('[data-key-masked]').textContent()).toBe('AIza…0001')
+      expect(await row('Personal').locator('[data-key-masked]').textContent()).toBe('••••0001')
 
       await row('Personal').getByRole('button', { name: 'Use this one' }).click()
       await expect.poll(() => row('Personal').getAttribute('data-key-in-use')).toBe('yes')

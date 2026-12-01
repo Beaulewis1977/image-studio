@@ -11,6 +11,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [First run and your API key](#first-run-and-your-api-key)
 - [Google Gemini](#google-gemini)
 - [Google video](#google-video)
+- [Custom endpoints](#custom-endpoints)
 - [Chat, Direct and General mode](#chat-direct-and-general-mode)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
@@ -35,7 +36,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - **Free tools on your PC.** Convert and edit animations, videos and stills with ffmpeg: GIF, WebP, APNG, MP4, WebM, captions, watermarks, crops, joins, sound and more.
 - **Your phone too.** Chat and browse the gallery from your phone over your own Tailscale tailnet. Keys never leave the PC.
 
-Two providers from 1.1: **OpenAI** and **Google Gemini** (Gemini chat models and the Nano Banana image models), mixed freely: a Gemini chat can make images with GPT-Image, and a GPT chat with Nano Banana. From 1.2, Google video with Gemini Omni 1.2 Flash; more providers after that; see [CLAUDE.md](CLAUDE.md) for the plan and [CHANGELOG.md](CHANGELOG.md) for what each release added.
+Two providers from 1.1: **OpenAI** and **Google Gemini** (Gemini chat models and the Nano Banana image models), mixed freely: a Gemini chat can make images with GPT-Image, and a GPT chat with Nano Banana. From 1.2, Google video with Gemini Omni 1.2 Flash; from 1.4, custom OpenAI-compatible endpoints you add yourself; more providers after that; see [CLAUDE.md](CLAUDE.md) for the plan and [CHANGELOG.md](CHANGELOG.md) for what each release added.
 
 ## Install
 
@@ -80,6 +81,17 @@ The key is encrypted with Windows (Electron `safeStorage`), shown masked and nev
 - **The video budget:** its own monthly budget, on by default at **$5 with a hard stop**, on top of the Google and overall budgets. Video isn't part of the daily cap; Billing shows "Video today".
 - **Saved** to the library and the gallery with its prompt, model, options and cost; it plays with controls (starting muted). Every clip carries Google's SynthID watermark.
 - **Nothing is kept at Google** (`store: false`): a clip is one request while the app runs. **If the app closes while a clip is being made, it's lost and may still be charged** (the app asks before quitting). Stop ends a clip in the app, but Google can't cancel it, so it may still be charged.
+
+## Custom endpoints
+
+From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregator (OpenRouter, Groq, Together…) or a model server on this PC (LM Studio, Ollama…).
+
+- **Add one** in **Settings → Providers & accounts → Custom endpoints**: a name and its base address with the version (e.g. `https://openrouter.ai/api/v1`). HTTPS only, or `http://localhost` for a server on this PC; a built-in provider's address (OpenAI, Gemini) can't be added. Then its key (none needed for a server on this PC), and its models: read its models list (free) or type a model id.
+- **For each model**, say what it can do (chat or image; for chat, whether it can use the app's tools to make images and whether it sees images, and its longest reply) and **enter its prices** ($ per 1M input and output tokens, or $ per image). Prices can't be read from the server. A blank price is unknown: **with the daily cap on, it can't be sent** (the cap can't hold an unknown price); with the cap off, every request asks first (and a chat model with a blank price gets no tools). $0 is a price (a server on this PC), and never asks "billed to your card".
+- **Chat** (Chat and General mode): replies stream; a model that can use tools makes images with any image model you picked (GPT-Image, Nano Banana or the endpoint's own). **Images:** one new image per send (no edits or references). Text files work; PDFs don't.
+- **If the server doesn't report what a reply used**, the most it could have cost (what was held for it) is counted. Turn off "Ask for usage while streaming" for a server that refuses it.
+- **Your prompts and images go to that server**, under its own terms (add its terms link in Settings): the pickers label its models "Third-party · added by you".
+- **Remove** an endpoint (it asks first): the app stops talking to it at once and deletes its keys; your chats, images and costs keep its name.
 
 ![First run](docs/screenshots/first-run.png)
 
@@ -183,14 +195,15 @@ The app connects only to these hosts, and every request is checked against an al
 | `api.openai.com`                                                                                           | Every OpenAI request (chat, images, models, the optional Costs API).                                                         |
 | `generativelanguage.googleapis.com` (`/v1beta` only)                                                       | Every Gemini request (chat, images, video, models), with a Google key in use. Images and videos come back inline.            |
 | The HTTPS address OpenAI returns for your own result                                                       | Downloading a generated result, if OpenAI serves it from storage; never with your key.                                       |
+| The custom endpoints you add (their base address only)                                                     | Every request to that endpoint, with its key; an image link only on the endpoint's own host, never with your key.            |
 | `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com`, `push.services.mozilla.com` | Only with phone push alerts on: an encrypted "something finished" alert (no prompt or image) to the address your phone gave. |
 | `github.com` and `release-assets.githubusercontent.com`                                                    | Only while the one-time ffmpeg download you agreed to runs.                                                                  |
 | `127.0.0.1` / your Tailscale tailnet                                                                       | Only with the phone companion on.                                                                                            |
 
 - No telemetry, no update checks, no other downloads. Redirects are never followed by themselves, and Chromium doesn't look for a proxy or download spelling dictionaries.
 - **Keys** are encrypted with Windows, never logged, never sent to the phone, and only ever sent to their own provider. The Admin key is only used for one read-only request (`GET /v1/organization/costs`).
-- Your prompts, images and attached files go only to the provider of the model you picked: OpenAI under its [API terms](https://openai.com/policies/), Google under the [Gemini API terms](https://aistudio.google.com/docs/terms).
-- Tests and fixtures mode (`--fixtures`) use local fake OpenAI and Gemini servers and never call a real API.
+- Your prompts, images and attached files go only to the provider of the model you picked: OpenAI under its [API terms](https://openai.com/policies/), Google under the [Gemini API terms](https://aistudio.google.com/docs/terms), a custom endpoint under its own.
+- Tests and fixtures mode (`--fixtures`) use local fake OpenAI, Gemini and OpenAI-compatible servers and never call a real API.
 
 ## Data folders and the Trash
 

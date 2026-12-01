@@ -24,7 +24,7 @@ describe('SecretsService', () => {
     const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
     await s.load()
     const status = await s.set('api', KEY)
-    expect(status.api?.masked).toBe('sk-proj-…E0fG')
+    expect(status.api?.masked).toBe('••••E0fG')
     const text = await readFile(join(dir, 'secrets.json'), 'utf8')
     expect(text).not.toContain(KEY)
     expect(text).not.toContain(KEY.slice(8, 24))
@@ -119,7 +119,8 @@ describe('several keys per provider (Phase 9a)', () => {
     ])
     expect(st.providers.openai.active).toBe('k1')
     expect(st.api?.masked).toBe(maskKey(KEY))
-    expect(st.admin?.masked).toBe('sk-…dmin')
+    // A mask saved by 1.0 shows only its last four characters (review of PR #32).
+    expect(st.admin?.masked).toBe('••••dmin')
     expect(await s.get('api')).toBe(KEY)
     expect(await s.get('admin')).toBe(`${KEY}admin`)
   })
@@ -154,7 +155,7 @@ describe('several keys per provider (Phase 9a)', () => {
     // Google's keys never become OpenAI's.
     expect(s.has('api')).toBe(false)
     expect(s.status().api).toBeNull()
-    expect(s.status().providers.google.keys[0].masked).toBe('AIza…abcd')
+    expect(s.status().providers.google.keys[0].masked).toBe('••••abcd')
   })
 
   it('removing the key in use leaves none in use: never switches to another key on its own', async () => {

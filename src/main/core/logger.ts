@@ -2,6 +2,7 @@
 // through redact() first: API keys and Authorization headers never reach the
 // log, even if an error message carries one.
 
+import { redactSecrets } from './secret-text'
 import { appendFile, mkdir, rename, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -11,13 +12,8 @@ const MAX_BYTES = 2 * 1024 * 1024
 
 let file: string | undefined
 let queue: Promise<void> = Promise.resolve()
-/** Known secrets (the saved keys): redacted wherever they appear. */
-const secrets = new Set<string>()
-
 export function redact(text: string): string {
-  let out = text
-  for (const s of secrets) if (s.length >= 8) out = out.split(s).join('[redacted]')
-  return hideHome(redactKeys(out))
+  return hideHome(redactKeys(redactSecrets(text)))
 }
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -70,14 +66,8 @@ export function hideHome(text: string, home: string = homedir()): string {
   return text.replace(new RegExp(pattern + end, 'giu'), '~')
 }
 
-/** A key the app holds: never written to the log, in any form. */
-export function registerSecret(value: string): void {
-  if (value) secrets.add(value)
-}
-
-export function forgetSecret(value: string): void {
-  secrets.delete(value)
-}
+// The saved keys (registered by the secrets service) are taken out of every line.
+export { forgetSecret, registerSecret, redactSecrets } from './secret-text'
 
 /** Where the log goes (undefined: nowhere, only the console). */
 export function setLogDir(dir: string | undefined): void {

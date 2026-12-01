@@ -118,7 +118,7 @@ import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { holdKey, maybeKey, PaidWork } from './paid-work'
+import { heldAs, holdKey, maybeKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
@@ -207,6 +207,15 @@ const DIRECT_VIDEO = 'direct-video'
 /** A clip that may have been charged isn't sent again (Phase 9b): a new message makes another. */
 export const VIDEO_NO_RETRY =
   'This clip may already have been charged, so it isn’t sent again. Send a new message to make another clip (it asks first).'
+
+/** Sending to a custom endpoint you removed (Phase 10a). */
+export const ENDPOINT_REMOVED =
+  'This endpoint was removed. Add it again in Settings → Providers & accounts.'
+
+/** Why a provider can't be used yet: removed, or no key. */
+function needsKey(p: Provider | undefined): string {
+  return p?.info.removed ? ENDPOINT_REMOVED : `Add a ${p?.info.label ?? ''} key in Settings first.`
+}
 
 /** A clip's limits changed between your OK and its sending (Phase 9b): it asks again. */
 export const LIMITS_CHANGED = 'Your limits changed'
@@ -1424,10 +1433,8 @@ export class ChatService {
     if (directVideo && !direct?.video) throw new Error('Pick a video model.')
     if (draft.mode === 'direct' && !directVideo && !direct?.image)
       throw new Error('Pick an image model.')
-    if (chatMode && !chat?.hasKey())
-      throw new Error(`Add a ${chat?.info.label ?? ''} key in Settings first.`)
-    if (draft.mode === 'direct' && !direct?.hasKey())
-      throw new Error(`Add a ${direct?.info.label ?? ''} key in Settings first.`)
+    if (chatMode && !chat?.hasKey()) throw new Error(needsKey(chat))
+    if (draft.mode === 'direct' && !direct?.hasKey()) throw new Error(needsKey(direct))
     if (draft.files?.length) {
       const fp = this.fileProblem(draft, draft.files, [])
       if (fp) throw new Error(fp)
@@ -1796,7 +1803,8 @@ export class ChatService {
           estimate: est.cost,
           spending: this.d.settings().spending,
           ...this.d.spend.snapshot(est.cost),
-          mayChargeAgain: a.charged === 'maybe',
+          // Sending again at a known $0 can't charge anything twice: no question.
+          mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
           ...this.from(origin)
         })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
@@ -2827,7 +2835,10 @@ export class ChatService {
         rt,
         asstId,
         job.id,
-        costOf(outcome.usage, this.d.registry.prices()),
+        // No usage reported: exactly what was held for it (never less).
+        outcome.usageMissing
+          ? heldAs(job.hold ?? roundHold, 'chat', send.chatModel.provider, send.chatModel.model)
+          : costOf(outcome.usage, this.d.registry.prices()),
         {
           final: last,
           live,

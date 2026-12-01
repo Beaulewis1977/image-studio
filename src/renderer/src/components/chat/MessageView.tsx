@@ -24,7 +24,7 @@ import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
-import { modelLabel, useCatalog } from '@/lib/models'
+import { modelLabel, sentModelLabel, useCatalog } from '@/lib/models'
 import { openSession, useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
@@ -365,6 +365,12 @@ function Status({ m }: { m: Message }) {
             Not charged.
           </div>
         )}
+        {m.charged === 'maybe' && (
+          <div className="mt-0.5 flex items-center gap-1 text-2xs text-warning" data-may-be-charged>
+            <AlertTriangle className="size-3" />
+            It may have been charged.
+          </div>
+        )}
         {m.error?.moderation?.categories?.length ? (
           <div className="mt-0.5 text-2xs text-muted-foreground">
             Flagged: {m.error.moderation.categories.join(', ')}
@@ -523,10 +529,10 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
             {m.send && (
               <span>
                 {m.send.mode === 'direct'
-                  ? `Direct · ${modelLabel(catalog, m.send.imageModel)}`
+                  ? `Direct · ${sentModelLabel(catalog, m.send.imageModel)}`
                   : m.send.mode === 'general'
-                    ? `General · ${modelLabel(catalog, m.send.chatModel)}`
-                    : `${modelLabel(catalog, m.send.chatModel)} · ${modelLabel(catalog, m.send.imageModel)}`}
+                    ? `General · ${sentModelLabel(catalog, m.send.chatModel)}`
+                    : `${sentModelLabel(catalog, m.send.chatModel)} · ${sentModelLabel(catalog, m.send.imageModel)}`}
               </span>
             )}
             {m.text && (

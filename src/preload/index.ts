@@ -37,6 +37,11 @@ const api: StudioApi = {
   deleteKey: (provider, id) => invoke('keys:delete', provider, id),
   testConnection: (provider) => invoke('providers:test', provider),
   lastConnection: (provider) => invoke('providers:lastConnection', provider),
+  endpoints: () => invoke('endpoints:list'),
+  addEndpoint: (input) => invoke('endpoints:add', input),
+  updateEndpoint: (id, patch) => invoke('endpoints:update', id, patch),
+  removeEndpoint: (id) => invoke('endpoints:remove', id),
+  endpointModels: (id) => invoke('endpoints:models', id),
 
   models: () => invoke('models:get'),
   refreshModels: () => invoke('models:refresh'),

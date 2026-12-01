@@ -206,8 +206,9 @@ export function ProviderKeyList({
   /** "OpenAI", "Google Gemini". */
   label: string
   placeholder: string
-  keysPage: string
-  keysPageLabel: string
+  /** Where keys are made (none for a custom endpoint: its own docs say). */
+  keysPage?: string
+  keysPageLabel?: string
   /** The key in use changed (added, switched or removed). */
   onKeyInUseChanged?: (hasKey: boolean) => void | Promise<void>
 }) {
@@ -399,14 +400,16 @@ export function ProviderKeyList({
           {error}
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={() => void api.openExternal(keysPage)}
-          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
-        >
-          {keysPageLabel}
-          <ExternalLink className="size-3" />
-        </button>
+        keysPage && (
+          <button
+            type="button"
+            onClick={() => void api.openExternal(keysPage)}
+            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+          >
+            {keysPageLabel}
+            <ExternalLink className="size-3" />
+          </button>
+        )
       )}
       <ConfirmDialog
         open={!!removing}

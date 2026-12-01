@@ -319,11 +319,14 @@ export class PaidWork {
     const t = this.d.spend.today()
     const room = cap.usd - t.spent - t.reserved - fixed
     const tokens = Math.min(modelMax ?? Number.POSITIVE_INFINITY, Math.floor(room / perToken))
-    if (!(tokens >= MIN_OUTPUT_TOKENS)) {
-      const block = this.capBlock({ ...est, usd: fixed + MIN_OUTPUT_TOKENS * perToken })
+    // The least a reply gets: never more than the model's own longest reply
+    // (a model with short replies isn't held, or sent, for more than it can make).
+    const least = Math.min(MIN_OUTPUT_TOKENS, modelMax ?? Number.POSITIVE_INFINITY)
+    if (!(tokens >= least)) {
+      const block = this.capBlock({ ...est, usd: fixed + least * perToken })
       if (block) return { block }
     }
-    const allowed = Math.max(MIN_OUTPUT_TOKENS, tokens)
+    const allowed = Math.max(least, tokens)
     this.d.spend.reserve(
       key,
       fixed + allowed * perToken,
@@ -399,11 +402,21 @@ const MIN_OUTPUT_TOKENS = 1_000
 export function heldCost(job: Pick<JobRecord, 'hold' | 'op' | 'provider' | 'model'>): Cost | null {
   const usd = job.hold ?? 0
   if (!(usd > 0) || (job.op !== 'image' && job.op !== 'video')) return null
+  return heldAs(usd, job.op, job.provider, job.model)
+}
+
+/** `usd` (what was held) as a cost of its own, marked as an estimate. */
+export function heldAs(
+  usd: number,
+  category: Cost['lines'][number]['category'],
+  provider: string,
+  model: string
+): Cost {
   return {
     lines: [
       {
-        category: job.op,
-        model: { provider: job.provider, model: job.model },
+        category,
+        model: { provider, model },
         unit: 'output_token',
         quantity: 0,
         estimated: true,

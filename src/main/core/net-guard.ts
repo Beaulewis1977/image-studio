@@ -90,6 +90,8 @@ export function outboundAllowed(url: string, apiBase: string): boolean {
   const u = parse(url)
   const b = parse(apiBase)
   if (!u || !b || u.username || u.password) return false
+  // A base at the origin's root (a custom endpoint at https://host, Phase 10a): that whole origin.
+  if (b.pathname === '/') return u.origin === b.origin
   return (
     u.origin === b.origin && (u.pathname === b.pathname || u.pathname.startsWith(`${b.pathname}/`))
   )
@@ -117,6 +119,20 @@ export function checkUserBase(url: string): string {
 }
 
 /**
+ * A custom endpoint's base (Phase 10a): checkUserBase, and never a built-in
+ * provider's host (use that provider: its key and checks are its own). In
+ * fixtures mode and tests (`fake`): the local fake servers only.
+ */
+export function checkEndpointBase(url: string, fake = false): string {
+  const clean = checkUserBase(url)
+  if (REAL_ORIGINS.includes(new URL(clean).origin))
+    throw new Error('That’s a built-in provider: use it in its own part of Settings.')
+  if (fake && !isLoopbackOrigin(clean))
+    throw new Error('Fixtures mode and tests only talk to the local fake servers.')
+  return clean
+}
+
+/**
  * One-time permissions to download a provider's result from the exact URL it
  * returned for your job (images and videos are often served from storage or a
  * CDN). Only HTTPS URLs (loopback ones too in fixtures mode and tests, for the
@@ -124,19 +140,31 @@ export function checkUserBase(url: string): string {
  */
 export class DownloadGrants {
   private readonly grants = new Map<string, number>()
+  /** Grants that last only while their source exists (a custom endpoint's image link). */
+  private readonly alive = new Map<string, () => boolean>()
 
   constructor(
     private readonly allowLoopback = false,
     private readonly now: () => number = Date.now
   ) {}
 
-  /** Allow downloading `url` for `ttlMs` (default 1 hour). Throws for a URL that can't be allowed. */
-  grant(url: string, ttlMs = 60 * 60_000): string {
+  /**
+   * Allow downloading `url` for `ttlMs` (default 1 hour). Throws for a URL
+   * that can't be allowed. `origin`: the URL must be on exactly this origin
+   * (a custom endpoint's image link, Phase 10a: only from the endpoint's own
+   * host); an endpoint on this PC (`http://localhost`) may then be http.
+   */
+  grant(url: string, ttlMs = 60 * 60_000, origin?: string, alive?: () => boolean): string {
     const u = parse(url)
     if (!u || u.username || u.password) throw new NetworkBlockedError(url)
+    if (origin !== undefined && u.origin !== origin) throw new NetworkBlockedError(url)
     const loopback = isLoopbackOrigin(u.href)
-    if (loopback ? !this.allowLoopback : u.protocol !== 'https:') throw new NetworkBlockedError(url)
+    const ownLoopback = origin !== undefined && loopback
+    if (loopback ? !(this.allowLoopback || ownLoopback) : u.protocol !== 'https:')
+      throw new NetworkBlockedError(url)
     this.grants.set(u.href, this.now() + ttlMs)
+    if (alive) this.alive.set(u.href, alive)
+    else this.alive.delete(u.href)
     return u.href
   }
 
@@ -145,8 +173,9 @@ export class DownloadGrants {
     if (!u) return false
     const until = this.grants.get(u.href)
     if (until === undefined) return false
-    if (until < this.now()) {
-      this.grants.delete(u.href)
+    // Checked at the time of each request: an endpoint removed since is never reached.
+    if (until < this.now() || this.alive.get(u.href)?.() === false) {
+      this.revoke(u.href)
       return false
     }
     return true
@@ -154,7 +183,9 @@ export class DownloadGrants {
 
   revoke(url: string): void {
     const u = parse(url)
-    if (u) this.grants.delete(u.href)
+    if (!u) return
+    this.grants.delete(u.href)
+    this.alive.delete(u.href)
   }
 }
 
@@ -217,6 +248,11 @@ export class ToolDownloads {
 export interface NetPolicy {
   /** API bases (each with its path): a URL must be under one of them. */
   bases: string[]
+  /**
+   * The custom endpoints you added (Phase 10a), read on each request: a
+   * removed endpoint is blocked at once.
+   */
+  userBases?: () => readonly string[]
   /** Exact result-download URLs a provider returned. */
   grants?: DownloadGrants
   /**
@@ -237,6 +273,7 @@ export function policyAllows(
   if (!policy) return false
   if (typeof policy === 'string') return outboundAllowed(url, policy)
   if (policy.bases.some((b) => outboundAllowed(url, b))) return true
+  if (policy.userBases?.().some((b) => outboundAllowed(url, b))) return true
   if (policy.grants?.has(url)) return true
   if (policy.tools?.has(url, method)) return true
   return (
