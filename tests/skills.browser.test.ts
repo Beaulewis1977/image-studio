@@ -198,6 +198,10 @@ describe('What was sent', () => {
         ]
       })
       await side(page).locator('[data-sidebar-row="pinned:s-4"] [data-row-main]').click()
+      // A preset picked in the draft goes when Reuse replaces it.
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-menu] [data-style-option="pr-photo"]').click()
+      await expect.poll(() => page.locator('[data-style-chip]').count()).toBe(1)
       const card = page
         .locator('[data-image-card]')
         .filter({ has: page.locator('img') })
@@ -224,6 +228,7 @@ describe('What was sent', () => {
       expect(await page.getByRole('radio', { name: 'Direct' }).getAttribute('data-state')).toBe(
         'on'
       )
+      await expect.poll(() => page.locator('[data-style-chip]').count()).toBe(0)
       expect(await calls(page, 'send')).toEqual([])
     } finally {
       await closePage(page)

@@ -128,6 +128,10 @@ export interface JobRecord {
   resolvedAt?: number
   /** A video's length, resolution and aspect ratio (Phase 9b): kept with its clip in the gallery. */
   videoOptions?: { duration?: number; resolution?: string; aspectRatio?: string }
+  /** The reply's step it was made in (Phase 14a, "What was sent"; 0 = the first). */
+  step?: number
+  /** A chat request with the built-in image tool: the format it asked for (kept with its images). */
+  format?: string
   createdAt: number
   updatedAt: number
 }

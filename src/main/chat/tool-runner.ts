@@ -92,6 +92,8 @@ export interface ToolRunnerHost {
   partial(p: PartialPreview): void
   /** Finishes videos in the background (Phase 9b). */
   clips: ClipRunner
+  /** The step a reply is in (Phase 14a: kept with each call's journal entry). */
+  stepOf?(asstId: string): number | undefined
   saveResults(
     sid: string,
     rt: Runtime,
@@ -383,6 +385,7 @@ export class ToolRunner {
             ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
             ...(spec.lineage ? { lineage: spec.lineage } : {}),
             ...(spec.videoOptions ? { videoOptions: spec.videoOptions } : {}),
+            ...(h.stepOf?.(asstId) !== undefined ? { step: h.stepOf(asstId) } : {}),
             ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
           })
           .catch((err: unknown) => {

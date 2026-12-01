@@ -871,6 +871,9 @@ export class TrashService {
     const taken = new Set<string>()
     // Plan first: every file checked, every target name chosen (never one that exists).
     for (const f of files) {
+      // A skill's SKILL.md isn't moved back: the skill is written new from its
+      // record (below), so a restore that fails leaves the Trash as it was.
+      if (f.skill) continue
       // A file that isn't there (its drive disconnected, e.g. an earlier library
       // location): the item stays in the Trash, and the caller says so.
       if (!(await trustedTrashDir(root, library, false)) || !(await exists(f.to)))
@@ -878,13 +881,7 @@ export class TrashService {
       await assertTrashFile(f.to, root, item.id)
       // A sidecar goes next to its image, with the image's name (a new one if it got one).
       const imageBack = f.sidecarFor ? newPaths.get(f.sidecarFor) : undefined
-      // A skill comes back under its name, or <name>-restored… when it's taken.
-      const want =
-        f.skill && this.o.skills
-          ? this.o.skills.fileOf(await this.o.skills.freeName(f.skill))
-          : imageBack
-            ? sidecarOf(imageBack)
-            : f.from
+      const want = imageBack ? sidecarOf(imageBack) : f.from
       // Back into the app's folders, or the library it was in (if you changed the library since).
       await assertRealInside(want, [...this.o.roots(), library])
       const dir = dirname(want)
@@ -940,8 +937,17 @@ export class TrashService {
         else if (e.kind === 'skill') {
           if (this.o.skills) {
             const r = e.record as SkillRecord
-            const back = newPaths.get(this.o.skills.fileOf(r.name))
-            await this.o.skills.restore(r, back ? basename(dirname(back)) : r.name)
+            // Its name, or <name>-restored… when it's taken (and said so).
+            const name = await this.o.skills.freeName(r.name)
+            await this.o.skills.restore(r, name)
+            if (name !== r.name) renamed.push(this.o.skills.fileOf(name))
+            // The Trash's copy of its file goes now that its text is back as the skill.
+            for (const f of files)
+              if (f.skill === r.name && (await exists(f.to))) {
+                await assertTrashFile(f.to, root, item.id)
+                await unlink(f.to)
+                await removeIfEmpty(dirname(f.to))
+              }
           }
         } else {
           const a = e.record as Asset

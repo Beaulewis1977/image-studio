@@ -227,7 +227,7 @@ export function skillTitle(name: string, body: string): string {
 
 /** A name for a copy of `name` that isn't taken: `<name>-mine`, `-mine-2`… */
 export function copyName(name: string, taken: (n: string) => boolean): string {
-  const base = `${name.slice(0, SKILL_NAME_MAX - 8)}-mine`
+  const base = `${name.slice(0, SKILL_NAME_MAX - 8).replace(/-+$/, '')}-mine`
   if (!taken(base)) return base
   for (let i = 2; i < 100; i++) if (!taken(`${base}-${i}`)) return `${base}-${i}`
   return `${base}-${Date.now() % 1000}`

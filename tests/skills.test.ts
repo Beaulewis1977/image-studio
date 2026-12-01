@@ -2,7 +2,7 @@
 // "What was sent". Everything runs against the fake servers in temp folders:
 // no real API, no cost.
 
-import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
@@ -10,6 +10,7 @@ import {
   AUTO_SKILLS,
   copyName,
   inputProblem,
+  nameProblem,
   parseSkill,
   pickSkills,
   skillFile,
@@ -656,6 +657,88 @@ describe('what was sent, kept right', () => {
   })
 })
 
+describe('review 2 of PR #33', () => {
+  it('a new skill is published without replacing a file that appeared after the check', async () => {
+    const dir = await temp('skills-publish-new')
+    const s = store(dir)
+    await s.load()
+    await mkdir(join(dir, 'skills', 'late'), { recursive: true })
+    await writeFile(join(dir, 'skills', 'late', 'SKILL.md'), 'made by another program')
+    // As if the file appeared between the check and the write.
+    ;(s as unknown as { takenOnDisk: () => Promise<boolean> }).takenOnDisk = async () => false
+    await expect(s.save({ name: 'late', description: 'd', body: 'b' }, 'new')).rejects.toThrow(
+      /already/
+    )
+    expect(await readFile(join(dir, 'skills', 'late', 'SKILL.md'), 'utf8')).toBe(
+      'made by another program'
+    )
+  })
+
+  it('restore names stay valid when a long name is cut', async () => {
+    const dir = await temp('skills-long-names')
+    const s = store(dir)
+    await s.load()
+    const long = `${'a'.repeat(51)}-${'b'.repeat(12)}`
+    expect(long).toHaveLength(64)
+    await s.save({ name: long, description: 'd', body: 'b' }, 'new')
+    const restored = await s.freeName(long)
+    expect(restored).toBe(`${'a'.repeat(51)}-restored`)
+    expect(nameProblem(restored)).toBeNull()
+    const mine = copyName(`${'a'.repeat(55)}-${'b'.repeat(8)}`, () => false)
+    expect(nameProblem(mine)).toBeNull()
+  })
+
+  it('the step of the call that made an image is kept, even when the reply moved on', async () => {
+    await chatWithSkills('skills-job-step')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a frog skill:exact-text', { appImageTools: true }))
+    const a = reply(await h!.idle(s.id))
+    const call = toolCards(a).find((t) => t.name === 'create_image' && t.status === 'done')!
+    const job = h!.jobs.forMessage(a.id).find((j) => j.key === call.key)!
+    expect(job.step).toBe(1)
+    expect(a.step).toBe(2)
+    const img = images(a)[0]
+    const bytes = await readFile(h!.db.assets.get(img.assetId!)!.path)
+    await h!.restart()
+    const chat = h!.chat as unknown as {
+      open(sid: string): Promise<unknown>
+      saveResults(
+        sid: string,
+        rt: unknown,
+        id: string,
+        callId: string,
+        results: unknown[],
+        meta: unknown
+      ): Promise<{ ids: string[] }>
+    }
+    const rt = await chat.open(s.id)
+    // Its results saved again after the restart (as a resumed call’s would be).
+    const again = await chat.saveResults(
+      s.id,
+      rt,
+      a.id,
+      call.key,
+      [{ kind: 'bytes', image: { bytes: new Uint8Array(bytes), mime: 'image/png' } }],
+      { ref: { provider: 'openai', model: 'gpt-image-2.6-sunburst' }, prompt: 'p' }
+    )
+    expect(again.ids).toHaveLength(1)
+    expect(h!.db.assets.get(again.ids[0])?.sent?.step).toBe(1)
+  })
+
+  it('a chat request with the built-in image tool keeps its format for recovery', async () => {
+    await chatWithSkills('skills-job-format')
+    const s = h!.chat.createSession()
+    await h!.chat.send(
+      s.id,
+      h!.draft('Make a frog', { image: { ...h!.draft('x').image, format: 'webp' } })
+    )
+    const a = reply(await h!.idle(s.id))
+    const chatJob = h!.jobs.forMessage(a.id).find((j) => j.op === 'chat')!
+    expect(chatJob.format).toBe('webp')
+    expect(chatJob.step).toBe(0)
+  })
+})
+
 describe('backups of skills and texts', () => {
   it('only real skills/<name>/SKILL.md and texts/<sha256>.txt; never links or other files', async () => {
     const { dataFiles, allowedEntry } = await import('../src/main/services/backup')
@@ -742,6 +825,42 @@ describe('deleting your skill', () => {
     expect(r.renamed).toEqual([])
     expect(await readFile(join(data, 'skills', 'card-style', 'SKILL.md'), 'utf8')).toBe(text)
     expect(s.get('card-style')?.body).toBe('# Cards\n\nKeep it.')
+    expect(trash.list()).toEqual([])
+  })
+
+  it('restores from its record when the Trash’s copy is gone (a backup without the library)', async () => {
+    const { s, trash, data } = await setup('skills-trash-record')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'Kept in the record' }, 'new')
+    const item = await trash.trash('skill', 'card-style')
+    await rm(item.files[0].to)
+    await trash.restore([item.id])
+    expect(s.get('card-style')?.body).toBe('Kept in the record')
+    expect(await readFile(join(data, 'skills', 'card-style', 'SKILL.md'), 'utf8')).toContain(
+      'Kept in the record'
+    )
+    expect(trash.list()).toEqual([])
+  })
+
+  it('a restore that fails leaves the Trash as it was, and can be tried again', async () => {
+    const { s, trash } = await setup('skills-trash-retry')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'Old' }, 'new')
+    const item = await trash.trash('skill', 'card-style')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'New' }, 'new')
+    const real = s.restore.bind(s)
+    let fail = true
+    s.restore = async (r, name) => {
+      if (fail) {
+        fail = false
+        throw new Error('disk full')
+      }
+      return real(r, name)
+    }
+    await expect(trash.restore([item.id])).rejects.toThrow(/disk full/)
+    expect(trash.list().map((i) => i.id)).toEqual([item.id])
+    expect(await readFile(item.files[0].to, 'utf8')).toContain('Old')
+    const r = await trash.restore([item.id])
+    expect(r.renamed).toHaveLength(1)
+    expect(s.get('card-style-restored')?.body).toBe('Old')
     expect(trash.list()).toEqual([])
   })
 

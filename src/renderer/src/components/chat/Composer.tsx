@@ -163,39 +163,6 @@ export function Composer({
   /** Whose defaults the composer has (a chat's id, '' for a new chat; undefined while they load). */
   const defaultsFor = useRef<string | undefined>(undefined)
   const pendingReuse = useRef<ReusePick | null>(null)
-  useEffect(() => {
-    reuseRef.current = (p: ReusePick) => {
-      setText(p.prompt)
-      setOpts((o) =>
-        o
-          ? {
-              ...o,
-              mode: 'direct',
-              directVideo: false,
-              ...(p.imageModel ? { imageModel: p.imageModel } : {}),
-              image: { ...o.image, ...p.image }
-            }
-          : o
-      )
-      void Promise.all(p.inputs.map((i) => api.getAsset(i.assetId))).then((assets) =>
-        setItems(() =>
-          assets.flatMap((a, k) =>
-            a
-              ? [
-                  {
-                    ...fromAsset(a, p.inputs[k].role),
-                    // The copy that went (without location, a PNG copy…), checked again when sent.
-                    ...(p.inputs[k].sendAssetId ? { sendAssetId: p.inputs[k].sendAssetId } : {}),
-                    ...(p.inputs[k].maskId ? { maskId: p.inputs[k].maskId } : {}),
-                    ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {})
-                  }
-                ]
-              : []
-          )
-        )
-      )
-    }
-  })
   const onReuse = useCallback(
     (p: ReusePick) => {
       if (defaultsFor.current === (sessionId ?? '')) reuseRef.current(p)
@@ -356,6 +323,48 @@ export function Composer({
     if (sessionId) void api.sendDefaults(sessionId).then(setOpts, () => setOpts(base))
     else setOpts(base)
   }
+  // Reuse in Direct (its refs are declared with the composer's state above).
+  useEffect(() => {
+    reuseRef.current = (p: ReusePick) => {
+      // The images first; then the whole draft is replaced at once: the
+      // prompt, the options and the images, with no preset, files, Animate or
+      // name left from before (Direct sends exactly the composer's text).
+      void Promise.all(p.inputs.map((i) => api.getAsset(i.assetId))).then((assets) => {
+        setPreset(null)
+        presetBase.current = null
+        setFiles(() => [])
+        setAnimate(null)
+        setFileName('')
+        setText(p.prompt)
+        setOpts((o) =>
+          o
+            ? {
+                ...o,
+                mode: 'direct',
+                directVideo: false,
+                ...(p.imageModel ? { imageModel: p.imageModel } : {}),
+                image: { ...o.image, ...p.image }
+              }
+            : o
+        )
+        setItems(() =>
+          assets.flatMap((a, k) =>
+            a
+              ? [
+                  {
+                    ...fromAsset(a, p.inputs[k].role),
+                    // The copy that went (without location, a PNG copy…), checked again when sent.
+                    ...(p.inputs[k].sendAssetId ? { sendAssetId: p.inputs[k].sendAssetId } : {}),
+                    ...(p.inputs[k].maskId ? { maskId: p.inputs[k].maskId } : {}),
+                    ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {})
+                  }
+                ]
+              : []
+          )
+        )
+      })
+    }
+  })
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()

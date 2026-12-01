@@ -338,6 +338,7 @@ export class ChatService {
     this.runner = new ToolRunner({
       clips: this.clips,
       tools: this.tools,
+      stepOf: (id: string) => this.replyStep.get(id),
       registry: d.registry,
       jobs: d.jobs,
       spend: d.spend,
@@ -2404,6 +2405,8 @@ export class ChatService {
       editParent?: { assetId: string; sentId: string }
       /** The format the built-in image tool was asked for (kept with its images). */
       nativeFormat?: string
+      /** The step this request is (its images record it). */
+      step?: number
     }
   ): ChatContext & { roundText: () => string } {
     let roundText = ''
@@ -2467,7 +2470,9 @@ export class ChatService {
           const given = givenName(this.nameBox(rt, asstId), undefined, imageN, imageN > 1 ? 2 : 1)
           const save = this.d.images
             .save({
-              ...nameAndSent(given, (g) => this.sentFor(rt, asstId, 'native', g)),
+              ...nameAndSent(given, (g) =>
+                this.sentFor(rt, asstId, 'native', g, undefined, req.step)
+              ),
               bytes: e.image.bytes,
               mime: e.image.mime,
               sessionId: sid,
@@ -2675,11 +2680,13 @@ export class ChatService {
     promptFrom: SentRecord['promptFrom'],
     name: { value: string; from: NameFrom } | null,
     /** The image tool's own estimate (else the message's). */
-    estimate?: Cost
+    estimate?: Cost,
+    /** The step of the request that made it (its journal entry), when known. */
+    madeIn?: number
   ): SentRecord {
     const a = rt.log.get(asstId)
     const user = a?.replyTo ? rt.log.get(a.replyTo) : undefined
-    const step = this.replyStep.get(asstId) ?? a?.step
+    const step = madeIn ?? this.replyStep.get(asstId) ?? a?.step
     const reply =
       promptFrom !== 'direct' && a?.sent
         ? {
@@ -2884,7 +2891,7 @@ export class ChatService {
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
     // A reply picked up after a restart goes on from the step it was in.
-    const stepBase = resume ? (rt.log.get(asstId)?.step ?? 0) : 0
+    const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
     for (let round = 0; round < maxRounds; round++) {
       // The step images made now are recorded with ("What was sent"), kept on
       // the reply too (a request picked up after a restart keeps its step).
@@ -3005,6 +3012,9 @@ export class ChatService {
             provider: provider.info.id,
             model: send.chatModel.model,
             chatMode: mode,
+            step,
+            // The format the built-in image tool asks for (its images keep it, after a restart too).
+            ...(native && opts.format ? { format: opts.format } : {}),
             // The built-in tool's likely edit source, fixed now (recovery uses this one).
             ...(editParent ? { editParent } : {}),
             ...(roundHold > 0 ? { hold: roundHold } : {}),
@@ -3039,6 +3049,7 @@ export class ChatService {
         // The built-in tool's images edit what you attached to edit (if anything).
         lineage: native ? lineageFor(user.attachments ?? []) : null,
         editParent,
+        step,
         ...(native && req.nativeImage?.options.format
           ? { nativeFormat: req.nativeImage.options.format }
           : {})
@@ -3391,6 +3402,10 @@ export class ChatService {
     const s = this.session(sid)
     const box = this.nameBox(rt, asstId)
     const promptFrom = !callId || callId === DIRECT_VIDEO ? 'direct' : 'tool'
+    // The step of the call that made them (after a restart too).
+    const madeIn = callId
+      ? this.d.jobs.forMessage(asstId).find((j) => j.key === callId)?.step
+      : undefined
     const ids: string[] = []
     let failed = 0
     let n = (rt.log.get(asstId)?.items ?? []).filter((i) => i.type === 'image').length
@@ -3444,7 +3459,7 @@ export class ChatService {
           ...(meta.lineage ? { lineage: meta.lineage } : {}),
           ...(meta.tool ? { tool: meta.tool } : {}),
           ...nameAndSent(givenName(box, meta.name, i + 1, results.length), (g) =>
-            this.sentFor(rt, asstId, promptFrom, g, meta.estimate)
+            this.sentFor(rt, asstId, promptFrom, g, meta.estimate, madeIn)
           )
         })
         ids.push(asset.id)
@@ -4245,7 +4260,10 @@ export class ChatService {
       // The same provenance the reply had when it ran.
       lineage: job.lineage ?? lineageFor(user.attachments ?? []),
       // The source saved when it started (older jobs: the chat up to that message).
-      editParent: job.editParent ?? this.newestImage(rt, user.id)
+      editParent: job.editParent ?? this.newestImage(rt, user.id),
+      // "What was sent": its step and format, as written down when it was sent.
+      ...(job.step !== undefined ? { step: job.step } : {}),
+      ...(job.format ? { nativeFormat: job.format } : {})
     })
     const ctx = {
       ...base,
