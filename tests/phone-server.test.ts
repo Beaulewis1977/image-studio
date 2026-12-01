@@ -369,6 +369,7 @@ describe('the server', () => {
         "searchSessions",
         "send",
         "sendDefaults",
+        "sentText",
         "sessionActivity",
         "setFavorite",
         "setSessionOptions",

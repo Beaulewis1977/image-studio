@@ -34,7 +34,8 @@ import {
   Star,
   Tags,
   Trash2,
-  Sparkles
+  Sparkles,
+  FileSearch
 } from 'lucide-react'
 import type { ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
@@ -70,6 +71,8 @@ import { animateInComposer } from '@/lib/animate'
 import { isMoving, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
 import { Conversions } from './Conversions'
+import { WhatWasSent } from './WhatWasSent'
+import { Dialog, DialogContent, DialogHeader } from '../ui/dialog'
 
 function Action({
   label,
@@ -172,6 +175,8 @@ function ImageCardInner({
   const [showRevised, setShowRevised] = useState(false)
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
   const [lineage, setLineage] = useState(false)
+  /** "What was sent" (Phase 14a). */
+  const [sentOpen, setSentOpen] = useState(false)
   const [collect, setCollect] = useState(false)
   const [tagging, setTagging] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -401,6 +406,9 @@ function ImageCardInner({
                 <Film /> Convert… (on this PC, free)
               </DropdownMenuItem>
             )}
+            <DropdownMenuItem onSelect={() => setSentOpen(true)} disabled={!asset} data-card-sent>
+              <FileSearch /> What was sent
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setLineage(true)}>
               <GitBranch /> Versions (lineage)
             </DropdownMenuItem>
@@ -527,6 +535,16 @@ function ImageCardInner({
           open
           onOpenChange={(o) => !o && setAction(null)}
         />
+      )}
+      {sentOpen && asset && (
+        <Dialog open onOpenChange={(o) => !o && setSentOpen(false)}>
+          <DialogContent className="max-w-xl" aria-label="What was sent">
+            <DialogHeader title="What was sent" description={asset.name} />
+            <div className="max-h-[70vh] overflow-auto px-5 pb-4">
+              <WhatWasSent asset={asset} readOnly={phone} onReused={() => setSentOpen(false)} />
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
       {lineage && (
         <LineageDialog assetId={item.assetId} open onOpenChange={(o) => !o && setLineage(false)} />

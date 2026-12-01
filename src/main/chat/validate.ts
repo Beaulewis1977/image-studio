@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { Draft, SendOptionsPatch } from '@shared/chat'
 import type { PresetInput, ProjectPatch } from '@shared/api'
 import type { ModelRef } from '@shared/providers/types'
-import { modelRef, videoOptionsSchema } from '@shared/settings-schema'
+import { modelRef, projectNamePattern, videoOptionsSchema } from '@shared/settings-schema'
 
 const word = z.string().regex(/^[a-z0-9][a-z0-9_:-]{0,30}$/)
 const size = z.string().regex(/^(auto|\d{2,5}x\d{2,5}|\d{1,2}:\d{1,2})$/)
@@ -30,7 +30,13 @@ const sendOptions = z.object({
   video: videoOptionsSchema.optional(),
   directVideo: z.boolean().optional(),
   reasoningEffort: z.union([z.literal('default'), word]),
-  stream: z.boolean()
+  stream: z.boolean(),
+  // Phase 14a: pinned skills (names only; turned-off or unknown ones are ignored when sent).
+  skills: z
+    .array(z.string().regex(/^[a-z0-9-]{1,64}$/))
+    .max(20)
+    .optional(),
+  appImageTools: z.boolean().optional()
 })
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
@@ -59,7 +65,9 @@ const draft = sendOptions.extend({
     .object({ id, name: z.string().max(200) })
     .strict()
     .optional(),
-  animate: z.object({ sourceId: id.nullable() }).strict().optional()
+  animate: z.object({ sourceId: id.nullable() }).strict().optional(),
+  // The Name box (Phase 14a): made safe when it's used.
+  fileName: z.string().max(200).optional()
 })
 
 export function checkDraft(v: unknown): Draft {
@@ -104,7 +112,8 @@ const projectDefaults = sendOptions
         z.object({ enabled: z.boolean().optional() }).strict()
       )
       .refine((r) => Object.keys(r).length <= 100)
-      .optional()
+      .optional(),
+    namePattern: projectNamePattern.optional()
   })
   .strict()
 

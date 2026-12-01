@@ -33,6 +33,7 @@ import {
 } from '@shared/documents'
 import { FileTray } from './FileTray'
 import { useAnimateInbox, type AnimatePick } from '@/lib/animate'
+import { useReuseInbox, type ReusePick } from '@/lib/reuse'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { withPreset, type SendOptionsPatch } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
@@ -57,6 +58,8 @@ import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
 import { StylePicker } from './StylePicker'
+import { SkillsChip } from './SkillsChip'
+import { Input } from '../ui/input'
 import { MaskEditor } from '../edit/MaskEditor'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
 import { useApp } from '@/lib/store'
@@ -134,6 +137,8 @@ export function Composer({
     else drafts.delete(draftKey)
   }
   const [opts, setOpts] = useState<SendOptions | null>(null)
+  /** The Name box (Phase 14a): this message's images' file name (wins over the chat model's). */
+  const [fileName, setFileName] = useState('')
   const [estimate, setEstimate] = useState<Estimate | null>(null)
   /** "Animate SVG" for the next message (Phase 7b): the chat writes an animated SVG. */
   const [animate, setAnimate] = useState<AnimatePick | null>(null)
@@ -151,6 +156,42 @@ export function Composer({
     },
     [draftKey]
   )
+  // "Reuse in Direct" (Phase 14a): an image's prompt, model, settings and
+  // inputs, in Direct mode. Nothing is sent until you press Send.
+  const reuseRef = useRef<(p: ReusePick) => void>(() => undefined)
+  useEffect(() => {
+    reuseRef.current = (p: ReusePick) => {
+      setText(p.prompt)
+      setOpts((o) =>
+        o
+          ? {
+              ...o,
+              mode: 'direct',
+              directVideo: false,
+              ...(p.imageModel ? { imageModel: p.imageModel } : {}),
+              image: { ...o.image, ...p.image }
+            }
+          : o
+      )
+      void Promise.all(p.inputs.map((i) => api.getAsset(i.assetId))).then((assets) =>
+        setItems(() =>
+          assets.flatMap((a, k) =>
+            a
+              ? [
+                  {
+                    ...fromAsset(a, p.inputs[k].role),
+                    ...(p.inputs[k].maskId ? { maskId: p.inputs[k].maskId } : {}),
+                    ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {})
+                  }
+                ]
+              : []
+          )
+        )
+      )
+    }
+  })
+  const onReuse = useCallback((p: ReusePick) => reuseRef.current(p), [])
+  useReuseInbox(sessionId, onReuse)
   // Files attached to discuss (Phase 11): text files and PDFs.
   const [files, setFilesState] = useState<MessageFile[]>(() => fileTrays.get(draftKey) ?? [])
   const filesRef = useRef(files)
@@ -454,6 +495,7 @@ export function Composer({
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
         ...(filesRef.current.length ? { files: filesRef.current.map((f) => f.assetId) } : {}),
         ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
+        ...(fileName.trim() ? { fileName: fileName.trim() } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
       if (how === 'stop' && sessionId && busy) {
@@ -465,6 +507,7 @@ export function Composer({
       setItems(() => [])
       setFiles(() => [])
       setAnimate(null)
+      setFileName('')
       dropPreset()
       // The next message gets the project's "always" images again.
       for (const k of [...prefilled]) if (k.startsWith(`${draftKey}|`)) prefilled.delete(k)
@@ -864,6 +907,25 @@ export function Composer({
             ]}
           />
         )}
+        {!onPhone() && (
+          <SkillsChip
+            opts={opts}
+            images={items.length}
+            layered={items.some((x) => !!x.maskId || !!x.markupId)}
+            onPin={(skills) => change({ skills })}
+          />
+        )}
+        <Tooltip content="File name for this message’s images (optional; several get _1, _2…). Wins over the chat model’s name.">
+          <Input
+            value={fileName}
+            onChange={(e) => setFileName(e.target.value)}
+            maxLength={60}
+            placeholder="Name"
+            aria-label="File name"
+            className="h-7 w-[110px] text-xs"
+            data-name-box
+          />
+        </Tooltip>
         <StylePicker
           projectId={projectId}
           picked={preset}

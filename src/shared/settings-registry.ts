@@ -18,6 +18,7 @@ export type SectionId =
   | 'generation'
   | 'chat'
   | 'presets'
+  | 'skills'
   | 'billing'
   | 'library'
   | 'gallery'
@@ -103,6 +104,14 @@ export const SECTIONS: SectionDef[] = [
     title: 'Style presets',
     description: 'Saved prompt snippets and option sets, global or per project.',
     icon: 'palette'
+  },
+  {
+    id: 'skills',
+    title: 'Skills',
+    description:
+      'Expert know-how for kinds of images (text, cutouts, edits, print…) that the chat model reads in Chat and General mode. Never added in Direct mode.',
+    icon: 'book',
+    keywords: ['skill', 'skills', 'agent skills', 'SKILL.md', 'load_skill', 'know-how']
   },
   {
     id: 'billing',
@@ -479,6 +488,14 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['prompt', 'system prompt', 'style', 'custom instructions'],
     keys: ['chat.systemInstructions']
   },
+  {
+    id: 'chat.preview',
+    section: 'chat',
+    label: 'Preview instructions',
+    description:
+      'The full instructions a new chat would get right now: your system instructions, the project’s, the app’s guidance and the skills. Free: nothing is sent.',
+    keywords: ['preview', 'instructions', 'skills', 'what is sent']
+  },
 
   // Later phases
   {
@@ -488,6 +505,15 @@ export const SETTINGS: SettingDef[] = [
     description:
       'A preset adds its text to your message (before or after your words) and can set options. Pick one with Style in the composer. A project’s own presets are on its page.',
     keywords: ['preset', 'snippet', 'style', 'product photo', 'pixel art', 'brand']
+  },
+  {
+    id: 'skills.list',
+    section: 'skills',
+    label: 'Image skills',
+    description:
+      'Built-in skills and yours: turn any off, view, duplicate to edit, or write your own. Skills are text only: they can’t change models, settings or budgets.',
+    keywords: ['skill', 'on', 'off', 'new skill', 'duplicate', 'built-in'],
+    keys: ['skills.off']
   },
   {
     id: 'billing.ask-above',

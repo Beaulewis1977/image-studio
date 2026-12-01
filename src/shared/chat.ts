@@ -9,6 +9,7 @@ import type { Cost, ErrorInfo, ModelRef } from './providers/types'
 import type { GenerationMode, VideoOptionValues } from './types'
 import type { MessageFile } from './documents'
 import type { SpendWarning } from './gate'
+import type { ReplySent } from './sent'
 
 /**
  * queued:      waiting its turn behind the reply that's streaming (kept after a
@@ -40,6 +41,15 @@ export interface SendOptions {
   reasoningEffort: string
   /** Stream partial previews. */
   stream: boolean
+  /** Skills pinned for this chat or project (Phase 14a; Chat and General modes, never Direct). */
+  skills?: string[]
+  /**
+   * Make images with the app's create_image / edit_image tools instead of the
+   * provider's built-in image tool (a project's default, Phase 14a): needed
+   * for file names from the chat model and "read the skill first"; no partial
+   * previews.
+   */
+  appImageTools?: boolean
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */
@@ -72,6 +82,8 @@ export interface Draft extends SendOptions {
   steer?: boolean
   /** "Animate SVG" (Phase 7b): the chat writes an animated SVG (from this SVG, or from the prompt). */
   animate?: AnimateRequest
+  /** The composer's Name box (Phase 14a): the file name for this message's images (wins over the chat model's). */
+  fileName?: string
 }
 
 /** "Animate SVG": the SVG to animate (null: from the prompt alone). */
@@ -148,7 +160,8 @@ export interface ReplyImage {
 }
 
 /** A tool card's icon (the window maps these; anything else gets the generic one). */
-export type ToolIcon = 'image-plus' | 'pencil' | 'clapperboard' | 'wrench' | 'sparkles'
+export type ToolIcon =
+  'image-plus' | 'pencil' | 'clapperboard' | 'wrench' | 'sparkles' | 'book-open'
 
 /**
  * A tool the chat model called (the app's own tools, and later add-ons'). Its
@@ -219,6 +232,10 @@ export interface Message {
   steer?: boolean
   /** Sent as "Animate SVG" (Phase 7b). */
   animate?: AnimateRequest
+  /** User messages: the Name box (Phase 14a). */
+  fileName?: string
+  /** Assistant messages (Chat and General mode): what the reply sent (Phase 14a). */
+  sent?: ReplySent
   /** The estimate when it was (or will be) sent. */
   estimate?: Cost
   confirm?: ConfirmNeed
@@ -346,8 +363,12 @@ export function layerOptions(
   let out = base
   for (const layer of [project, session]) {
     if (!layer) continue
-    const { image, ...rest } = layer as SendOptionsPatch & { tools?: unknown }
+    const { image, ...rest } = layer as SendOptionsPatch & {
+      tools?: unknown
+      namePattern?: unknown
+    }
     delete (rest as { tools?: unknown }).tools
+    delete (rest as { namePattern?: unknown }).namePattern
     out = {
       ...out,
       ...rest,
@@ -438,7 +459,9 @@ export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatc
     'video',
     'directVideo',
     'reasoningEffort',
-    'stream'
+    'stream',
+    'skills',
+    'appImageTools'
   ] as const)
     if (d[k] !== undefined && JSON.stringify(d[k]) !== JSON.stringify(base[k]))
       (out as Record<string, unknown>)[k] = d[k]

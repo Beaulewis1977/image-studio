@@ -519,6 +519,13 @@ export const phoneApi: StudioApi = {
   listPresets: () => rpc('listPresets'),
   savePreset: onPc('Changing a style preset'),
   trashPreset: onPc('The Trash'),
+  listSkills: onPc('Settings → Skills'),
+  saveSkill: onPc('Settings → Skills'),
+  setSkillEnabled: onPc('Settings → Skills'),
+  duplicateSkill: onPc('Settings → Skills'),
+  trashSkill: onPc('The Trash'),
+  sentText: (sha) => rpc('sentText', sha),
+  previewInstructions: onPc('Preview instructions'),
   listSessions: () => rpc('listSessions'),
   sessionActivity: () => rpc('sessionActivity'),
 

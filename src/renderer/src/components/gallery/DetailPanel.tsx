@@ -31,6 +31,7 @@ import { api, errorMessage } from '@/lib/api'
 import { costBreakdown, formatCost } from '@/lib/cost'
 import { modelLabel, providerLabel, useCatalog } from '@/lib/models'
 import { openSession, useApp } from '@/lib/store'
+import { WhatWasSent } from '../chat/WhatWasSent'
 import type { Asset } from '@shared/entities'
 import { fromAsset, imageUrl, sendToComposer } from '@/lib/attachments'
 import { reloadLists } from '@/lib/store'
@@ -437,6 +438,15 @@ export function DetailPanel({
                 </Fact>
               ))}
             </dl>
+          </details>
+        )}
+
+        {a.media !== 'document' && a.source !== 'upload' && (
+          <details className="mb-3" data-detail-sent>
+            <summary className="cursor-default text-[12px] font-medium">What was sent</summary>
+            <div className="mt-1.5">
+              <WhatWasSent asset={a} readOnly={onPhone()} />
+            </div>
           </details>
         )}
 

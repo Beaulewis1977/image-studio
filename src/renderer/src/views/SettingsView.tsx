@@ -69,6 +69,7 @@ import { ConvertControls } from '@/components/media/ConvertControls'
 import { ImportDialog } from '@/components/gallery/FileDialogs'
 import { ModelPicker } from '@/components/models/ModelPicker'
 import { PresetList } from '@/components/PresetList'
+import { PreviewInstructions, SkillsSettings } from '@/components/settings/SkillsSettings'
 import { PhoneSettingsSection } from '@/components/settings/PhoneSettings'
 import {
   BudgetFields,
@@ -146,6 +147,7 @@ function useSave(): (patch: Partial<AppSettings>, what?: string) => Promise<bool
 
 export function SettingsView() {
   const settings = useApp((s) => s.settings)
+  const projects = useApp((s) => s.projects)
   const info = useApp((s) => s.info)
   const set = useApp((s) => s.set)
   const sidebarOpen = useApp((s) => s.sidebarOpen)
@@ -834,11 +836,20 @@ export function SettingsView() {
                 onSave={(systemInstructions) => updateChat({ systemInstructions })}
               />
             </SettingItem>
+            <SettingItem id="chat.preview">
+              <PreviewInstructions projects={projects.filter((p) => !p.archived)} />
+            </SettingItem>
           </SettingsSection>
 
           <SettingsSection id="presets">
             <SettingItem id="presets.list">
               <PresetList projectId={null} />
+            </SettingItem>
+          </SettingsSection>
+
+          <SettingsSection id="skills">
+            <SettingItem id="skills.list">
+              <SkillsSettings />
             </SettingItem>
           </SettingsSection>
 

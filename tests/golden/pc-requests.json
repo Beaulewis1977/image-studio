@@ -209,7 +209,7 @@
           "input": [
             {
               "role": "developer",
-              "content": "Images in this conversation are named img_<id>, img_<id> … in order; use these names when you refer to one. Make images with the create_image tool and change earlier ones with edit_image. They use Fakeco Image Pro (the user’s choice; you can’t pick another)."
+              "content": "Images in this conversation are named img_<id>, img_<id> … in order; use these names when you refer to one. Make images with the create_image tool and change earlier ones with edit_image. They use Fakeco Image Pro (the user’s choice; you can’t pick another). Give each image a file name with the name argument. If the instructions give a naming rule, follow it exactly; otherwise give a short descriptive name."
             },
             {
               "role": "user",
@@ -242,11 +242,19 @@
                       "null"
                     ],
                     "description": "How many images (1–4); null for the user’s default."
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "A short file name for the image (no folder, no extension), following any naming rule in your instructions; null for the app’s usual naming."
                   }
                 },
                 "required": [
                   "prompt",
-                  "count"
+                  "count",
+                  "name"
                 ],
                 "additionalProperties": false
               },
@@ -269,11 +277,19 @@
                       "type": "string"
                     },
                     "description": "The ids of the images to edit or use as references (e.g. [\"img_<id>\"])."
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "A short file name for the image (no folder, no extension), following any naming rule in your instructions; null for the app’s usual naming."
                   }
                 },
                 "required": [
                   "prompt",
-                  "image_ids"
+                  "image_ids",
+                  "name"
                 ],
                 "additionalProperties": false
               },
@@ -335,11 +351,19 @@
                       "null"
                     ],
                     "description": "How many images (1–4); null for the user’s default."
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "A short file name for the image (no folder, no extension), following any naming rule in your instructions; null for the app’s usual naming."
                   }
                 },
                 "required": [
                   "prompt",
-                  "count"
+                  "count",
+                  "name"
                 ],
                 "additionalProperties": false
               },
@@ -362,11 +386,19 @@
                       "type": "string"
                     },
                     "description": "The ids of the images to edit or use as references (e.g. [\"img_<id>\"])."
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "A short file name for the image (no folder, no extension), following any naming rule in your instructions; null for the app’s usual naming."
                   }
                 },
                 "required": [
                   "prompt",
-                  "image_ids"
+                  "image_ids",
+                  "name"
                 ],
                 "additionalProperties": false
               },

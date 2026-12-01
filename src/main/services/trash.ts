@@ -37,6 +37,7 @@ import type {
   EntityKind,
   Project,
   RecipePreset,
+  SkillRecord,
   StylePreset,
   Session,
   TrashEntry,
@@ -159,6 +160,16 @@ export interface TrashOptions {
    * deleted (a chat's messages file in the data folder) is removed too.
    */
   onDeleted?: (entries: TrashEntry[]) => Promise<void>
+  /**
+   * Your skills (Phase 14a): a skill's record holds its whole SKILL.md, so
+   * its file can be removed when it goes to the Trash and written again when
+   * it's restored (as a copy if its name was taken meanwhile).
+   */
+  skills?: {
+    record(name: string): SkillRecord
+    remove(name: string): Promise<void>
+    restore(r: SkillRecord): Promise<string>
+  }
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -428,6 +439,8 @@ export class TrashService {
           db.presets.put(e.record as StylePreset)
         else if (e.kind === 'recipePreset' && !db.recipePresets.get(e.record.id))
           db.recipePresets.put(e.record as RecipePreset)
+        else if (e.kind === 'skill' && this.o.skills)
+          await this.o.skills.restore(e.record as SkillRecord)
         else if (e.kind === 'image') {
           const a = e.record as Asset
           const current = db.assets.get(a.id)
@@ -696,6 +709,14 @@ export class TrashService {
       if (!x) throw new Error('That conversion preset no longer exists.')
       entries.push({ kind, record: x })
       label = `Conversion preset “${x.name}”`
+    } else if (kind === 'skill') {
+      if (!this.o.skills) throw new Error('Skills can’t be deleted here.')
+      const r = this.o.skills.record(id)
+      entries.push({ kind, record: r })
+      const item = await this.commitTrash(itemId, entries, [], `Skill “${r.name}”`, trashRoot)
+      // Its text is in the Trash record now: its file goes.
+      await this.o.skills.remove(r.name)
+      return item
     } else if (kind === 'collection') {
       // Its record only: the images in it aren't touched (they keep its id, and it's back on restore).
       const c = db.collections.get(id)
@@ -752,6 +773,8 @@ export class TrashService {
     else if (e.kind === 'collection') db.collections.remove(e.record.id)
     else if (e.kind === 'preset') db.presets.remove(e.record.id)
     else if (e.kind === 'recipePreset') db.recipePresets.remove(e.record.id)
+    // A skill's file is removed after the move is saved (trashNow).
+    else if (e.kind === 'skill') return
     else db.assets.remove(e.record.id)
   }
 
@@ -893,7 +916,11 @@ export class TrashService {
             x.projectId && !db.projects.get(x.projectId) ? { ...x, projectId: null } : x
           )
         } else if (e.kind === 'recipePreset') db.recipePresets.put(e.record as RecipePreset)
-        else {
+        // Your skill (Phase 14a): its SKILL.md is written again from the record
+        // (as a copy if its name was taken meanwhile).
+        else if (e.kind === 'skill') {
+          if (this.o.skills) await this.o.skills.restore(e.record as SkillRecord)
+        } else {
           const a = e.record as Asset
           db.assets.put({ ...a, path: newPaths.get(a.path) ?? a.path })
         }

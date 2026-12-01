@@ -43,6 +43,7 @@ import { makeTemp, removeTemp } from './helpers'
 import type { AnyTool } from '../src/main/tools/registry'
 import type { ApprovalOverrides } from '../src/main/tools/types'
 import type { PhonePolicy } from '../src/shared/gate'
+import type { SkillStore } from '../src/main/skills/store'
 
 /** Optional extras for the chat service (Step 0's tool tests): more tools, approvals, the round limit. */
 export interface HarnessExtras {
@@ -57,6 +58,8 @@ export interface HarnessExtras {
   describeVideo?: (assetId: string) => Promise<void>
   /** How long a clip's stream may go quiet (default 10 s). */
   videoTiming?: { idleMs: number; maxAnswerBytes?: number }
+  /** The image skills (Phase 14a; absent: none). */
+  skills?: SkillStore
 }
 
 export interface ChatHarness {

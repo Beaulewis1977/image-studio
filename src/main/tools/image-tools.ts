@@ -17,6 +17,8 @@
 import type { Message } from '@shared/chat'
 import { refusedFormat } from '@shared/options'
 import { coerceVideoOptions, videoInputProblem, videoMaxInputs } from '@shared/video-options'
+import { cleanFileName } from '@shared/naming'
+import { NAME_RULE, READ_FIRST } from '../skills/instructions'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
 import type { InputTokenMemory } from '../edits/input-memory'
@@ -81,9 +83,11 @@ export function parseArgs(
   name: string,
   args: unknown,
   caps: ImageCaps | undefined
-): { prompt: string; count?: number; imageIds: string[] } | { error: string } {
+): { prompt: string; count?: number; imageIds: string[]; name?: string } | { error: string } {
   const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
   const prompt = typeof a.prompt === 'string' ? a.prompt.trim() : ''
+  // Phase 14a: an optional file name, made safe (no folders, no extension, ≤ 60 characters).
+  const fileName = name0(a.name)
   if (!prompt) return { error: 'The prompt was empty.' }
   if (prompt.length > 32_000)
     return { error: 'The prompt is too long (32,000 characters at most).' }
@@ -92,7 +96,8 @@ export function parseArgs(
     return {
       prompt,
       ...(n ? { count: Math.max(1, Math.min(caps?.maxCount ?? 1, n)) } : {}),
-      imageIds: []
+      imageIds: [],
+      ...(fileName ? { name: fileName } : {})
     }
   }
   if (name === EDIT_IMAGE) {
@@ -100,7 +105,7 @@ export function parseArgs(
       ? a.image_ids.filter((x): x is string => typeof x === 'string').slice(0, 32)
       : []
     if (!ids.length) return { error: 'No image ids were given (use img_N).' }
-    return { prompt, imageIds: ids }
+    return { prompt, imageIds: ids, ...(fileName ? { name: fileName } : {}) }
   }
   if (name === CREATE_VIDEO) {
     // image_ids (Phase 9b; up to the model's limit) or image_id (one, as before).
@@ -114,12 +119,22 @@ export function parseArgs(
   return { error: `There’s no tool called ${name}.` }
 }
 
-/** The app's guidance for the chat model about images (added to the instructions). */
+/** The model's file name, made safe (absent when there's nothing usable). */
+function name0(v: unknown): string | undefined {
+  return cleanFileName(v) || undefined
+}
+
+/**
+ * The app's guidance for the chat model about images (added to the
+ * instructions). `skillsListed`: load_skill is offered, so "read a skill
+ * first" is added (Phase 14a; not in General mode).
+ */
 export function toolGuidance(
   mode: 'native' | 'tools' | 'none',
   image: ModelInfo | undefined,
   canEdit: boolean,
-  general = false
+  general = false,
+  skillsListed = false
 ): string {
   if (general)
     return 'This is a text chat (General mode): you can’t make images or videos here. If the user asks for one, say briefly that they can switch to Chat mode to make it.'
@@ -128,13 +143,20 @@ export function toolGuidance(
   const names =
     'Images in this conversation are named img_1, img_2 … in order; use these names when you refer to one.'
   if (mode === 'native')
-    return `${names} Use the image generation tool when the user asks for an image or a change to one.`
+    return [
+      `${names} Use the image generation tool when the user asks for an image or a change to one.`,
+      skillsListed ? READ_FIRST.native : ''
+    ]
+      .filter(Boolean)
+      .join(' ')
   return [
     names,
     `Make images with the ${CREATE_IMAGE} tool${canEdit ? ` and change earlier ones with ${EDIT_IMAGE}` : ''}. They use ${image?.label ?? 'the image model'} (the user’s choice; you can’t pick another).`,
     canEdit
       ? ''
-      : `${image?.label ?? 'The selected image model'} can’t edit images: if the user asks for a change to an earlier image, make a new one from a full prompt, and say that a model that can edit would keep more of the original.`
+      : `${image?.label ?? 'The selected image model'} can’t edit images: if the user asks for a change to an earlier image, make a new one from a full prompt, and say that a model that can edit would keep more of the original.`,
+    NAME_RULE,
+    skillsListed ? READ_FIRST.tools : ''
   ]
     .filter(Boolean)
     .join(' ')
@@ -156,6 +178,8 @@ export interface ImageArgs {
   vopts?: VideoOptions
   inDims: ImageDims[]
   lineage?: Lineage
+  /** The file name the chat model gave (made safe; Phase 14a). */
+  fileName?: string
 }
 
 function reject(
@@ -347,7 +371,8 @@ async function checkImageCall(
     ...(opts ? { opts } : {}),
     ...(vopts ? { vopts } : {}),
     inDims,
-    ...(lineage ? { lineage } : {})
+    ...(lineage ? { lineage } : {}),
+    ...(parsed.name && !video ? { fileName: parsed.name } : {})
   }
 }
 
@@ -436,7 +461,8 @@ function imagePlugin(
             options: a.opts,
             capTool: ctx.turn.capTool,
             ...(ctx.turn.gifTool ? { gifTool: true } : {}),
-            ...(a.lineage ? { lineage: a.lineage } : {})
+            ...(a.lineage ? { lineage: a.lineage } : {}),
+            ...(a.fileName ? { name: a.fileName } : {})
           })
           if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)
           const answer = imageAnswer(d, ctx, ctx.messagesNow(), a, saved)
@@ -493,6 +519,13 @@ export function imageAnswer(
   return { output: `Done: made ${names} with ${a.info.label}.`, images }
 }
 
+/** The image tools' optional file name (Phase 14a). */
+const NAME_PARAM = {
+  type: ['string', 'null'],
+  description:
+    'A short file name for the image (no folder, no extension), following any naming rule in your instructions; null for the app’s usual naming.'
+}
+
 /** The three image tools, in the order they're offered. */
 export function imageTools(d: ImageToolDeps): AnyTool[] {
   return [
@@ -509,9 +542,10 @@ export function imageTools(d: ImageToolDeps): AnyTool[] {
           count: {
             type: ['integer', 'null'],
             description: `How many images (1–${turn.imageInfo!.image!.maxCount}); null for the user’s default.`
-          }
+          },
+          name: NAME_PARAM
         },
-        required: ['prompt', 'count'],
+        required: ['prompt', 'count', 'name'],
         additionalProperties: false
       })
     }),
@@ -529,9 +563,10 @@ export function imageTools(d: ImageToolDeps): AnyTool[] {
             type: 'array',
             items: { type: 'string' },
             description: 'The ids of the images to edit or use as references (e.g. ["img_2"]).'
-          }
+          },
+          name: NAME_PARAM
         },
-        required: ['prompt', 'image_ids'],
+        required: ['prompt', 'image_ids', 'name'],
         additionalProperties: false
       })
     }),

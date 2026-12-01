@@ -72,6 +72,11 @@ export interface TurnInfo {
   animate?: boolean
   /** Sent from the phone (convert_media isn't offered: the phone can't convert). */
   phone?: boolean
+  /**
+   * The skills for this turn (Phase 14a; Chat and General modes): in use (in
+   * full in the instructions) and listed (load_skill can read them).
+   */
+  skills?: { inUse: string[]; listed: string[] }
 }
 
 /** One call, as a plug-in sees it. */
@@ -154,6 +159,8 @@ export interface SaveMeta {
   lineage?: Lineage
   /** The tool that made it (added by the tool runner). */
   tool?: AssetTool
+  /** The file name the chat model gave (Phase 14a; the Name box wins over it). */
+  name?: string
 }
 
 export interface RunCtx extends ToolCallCtx {

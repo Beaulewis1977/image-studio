@@ -50,6 +50,8 @@ import { createFetcher, createStreamFetcher } from './net/http'
 import { setOutgoingFilter, toRenderer } from './outgoing'
 import { callAsPhone, setAppPage } from './ipc-guard'
 import { modelsState, registerIpc } from './ipc'
+import { SkillStore } from './skills/store'
+import { TextStore } from './skills/texts'
 import { OpenAIClient } from './providers/openai/client'
 import { ModelsService } from './providers/openai/models-service'
 import { OpenAIProvider } from './providers/openai/provider'
@@ -493,7 +495,19 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   })
   await costs.load()
   costs.start()
+  // Image skills (Phase 14a): built in, and yours in the data folder.
+  const skills = new SkillStore({
+    dataDir,
+    off: () => settings.value.skills.off,
+    setOff: (off) => {
+      settings.update({ skills: { off } })
+    }
+  })
+  await skills.load()
+  const texts = new TextStore(dataDir)
   const chat = new ChatService({
+    skills,
+    texts,
     // A provider's video, once it's saved (Phase 9b): facts and a poster with ffmpeg.
     describeVideo: (id) => convert.describeVideo(id),
     // The chat's media tools (Phase 7b): convert_media and animate_svg. The
@@ -573,6 +587,11 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     roots,
     db,
     libraryDir,
+    skills: {
+      record: (name) => skills.record(name),
+      remove: (name) => skills.remove(name),
+      restore: (r) => skills.restore(r)
+    },
     // After a permanent delete you confirmed: a deleted chat's messages file goes
     // too, and for images the app's own data (its copy of an upload or a waiting
     // image, and its thumbnails); a deleted collection leaves its images.
@@ -678,6 +697,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const devUrl = DEV_URL
   setAppPage(RENDERER_INDEX, devUrl)
   registerIpc({
+    skills,
     info,
     fixtures: FIXTURES,
     dataDir,

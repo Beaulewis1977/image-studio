@@ -125,6 +125,13 @@ import { ANIMATE_SVG } from '../tools/media-tools'
 import { sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
+import { LOAD_SKILL, skillTools } from '../tools/skill-tools'
+import { SkillStore } from '../skills/store'
+import { TextStore } from '../skills/texts'
+import { buildInstructions, inUseBlock, listBlock } from '../skills/instructions'
+import { pickSkills, type SkillInfo } from '@shared/skills'
+import type { NameFrom, ReplySent, SentRecord, SentSkill } from '@shared/sent'
+import { cleanFileName, givenName } from '@shared/naming'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
 import { ClipRunner } from './clips'
@@ -181,6 +188,10 @@ export interface ChatServiceDeps {
   phonePolicy?: () => PhonePolicy
   /** For tests: shorter waits for stopping and quitting. */
   timing?: Partial<StopTiming>
+  /** The image skills (Phase 14a). Absent (tests): no skills. */
+  skills?: SkillStore
+  /** The text store for "What was sent" (Phase 14a). Absent: one in the data folder. */
+  texts?: TextStore
 }
 
 /** How long stopping and quitting wait (ms). */
@@ -200,6 +211,14 @@ export const STOP_TIMING: StopTiming = {
 }
 
 type TurnResult = { text: string; usage: UsageLine[]; cost: Cost }
+
+/** An image's file name (when one was given) and its "What was sent" record (Phase 14a). */
+function nameAndSent(
+  given: { value: string; from: NameFrom } | null,
+  sentFor: (g: { value: string; from: NameFrom } | null) => SentRecord
+): { name?: string; sent: SentRecord } {
+  return { ...(given ? { name: given.value } : {}), sent: sentFor(given) }
+}
 
 /** The card key of a Direct video (Phase 9b): its clip is saved as `direct-video#0`. */
 const DIRECT_VIDEO = 'direct-video'
@@ -250,8 +269,23 @@ export class ChatService {
   private readonly runner: ToolRunner
   /** Finishes videos in the background (Phase 9b). */
   private readonly clips: ClipRunner
+  /** The image skills (Phase 14a). */
+  private readonly skills: SkillStore
+  /** Texts sent, kept once by their SHA-256 ("What was sent"). */
+  readonly texts: TextStore
+  /** The step a reply is in (0 = its first request), for "What was sent". */
+  private readonly replyStep = new Map<string, number>()
 
   constructor(private readonly d: ChatServiceDeps) {
+    this.skills =
+      d.skills ??
+      new SkillStore({
+        dataDir: d.dataDir,
+        off: () => [],
+        setOff: () => undefined,
+        builtins: new Map()
+      })
+    this.texts = d.texts ?? new TextStore(d.dataDir)
     this.timing = { ...STOP_TIMING, ...d.timing }
     // A job's hold goes when it's settled or ends (its cost is known, or it's over).
     d.jobs.onClose((id) => d.spend.release(holdKey(id)))
@@ -286,6 +320,7 @@ export class ChatService {
           imageBound: (ref, o, bytes, inputs, est) => this.imageBound(ref, o, bytes, inputs, est),
           dims: (id) => this.dims(id)
         }),
+        ...skillTools(this.skills),
         ...(d.tools ?? [])
       ],
       d.approvals
@@ -978,6 +1013,54 @@ export class ChatService {
   }
 
   /**
+   * The skills a turn gets (Phase 14a): in use (auto-included from your
+   * settings and the message's image attachments, then pinned; at most 4 in
+   * full) and listed (load_skill reads them, when it's offered). Direct mode
+   * gets none. `chars`: what they add to the instructions (the estimate).
+   */
+  private skillsFor(
+    turn: TurnInfo,
+    attachments: readonly MessageAttachment[] | undefined,
+    layeredEdit: boolean
+  ): {
+    turn: TurnInfo
+    inUse: (SkillInfo & { how: 'auto' | 'pinned'; rule?: string })[]
+    listed: SkillInfo[]
+    canLoad: boolean
+    chars: number
+  } {
+    const send = turn.send
+    if (send.mode === 'direct') return { turn, inUse: [], listed: [], canLoad: false, chars: 0 }
+    const pick = pickSkills(
+      this.skills.enabledNames(),
+      {
+        layered: layeredEdit,
+        background: send.image.background,
+        format: send.image.format,
+        images: attachments?.length ?? 0
+      },
+      send.skills ?? []
+    )
+    const inUse = pick.inUse.flatMap((u) => {
+      const s = this.skills.enabled(u.name)
+      return s ? [{ ...s, how: u.how, ...(u.rule ? { rule: u.rule } : {}) }] : []
+    })
+    const listed = pick.listed.flatMap((n) => {
+      const s = this.skills.enabled(n)
+      return s ? [s] : []
+    })
+    const t: TurnInfo = {
+      ...turn,
+      skills: { inUse: inUse.map((x) => x.name), listed: listed.map((x) => x.name) }
+    }
+    const canLoad = this.tools.offered(t).some((x) => x.name === LOAD_SKILL)
+    const chars =
+      inUseBlock(inUse, !canLoad && listed.length > 0).length +
+      (canLoad ? listBlock(listed).length : 0)
+    return { turn: t, inUse, listed, canLoad, chars }
+  }
+
+  /**
    * The definitions of the tools a turn offers besides the app's image tools
    * (an add-on's can be large): counted in the estimate the gate sees when a
    * message is sent, as they're in the request. The image tools' fit in the
@@ -1112,13 +1195,13 @@ export class ChatService {
     } else if (send.mode === 'direct')
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
-      const turn = this.turnFor(
-        send,
-        attachments.some((a) => a.maskId || a.markupId),
-        undefined,
-        !!draft.animate,
-        origin === 'phone'
+      const layeredDraft = attachments.some((a) => a.maskId || a.markupId)
+      const sk = this.skillsFor(
+        this.turnFor(send, layeredDraft, undefined, !!draft.animate, origin === 'phone'),
+        attachments,
+        layeredDraft
       )
+      const turn = sk.turn
       // "Animate SVG": the SVG goes in the request as text, so it counts.
       const source = draft.animate ? await this.animateSource(draft.animate.sourceId) : null
       if (source && 'problem' in source) animateProblem = source.problem
@@ -1130,6 +1213,8 @@ export class ChatService {
           draft.text.length +
           2000 +
           this.extraToolChars(turn) +
+          // Phase 14a: the skills in use (in full) and the list go in the instructions.
+          sk.chars +
           (source && 'svg' in source ? source.svg.length : 0),
         ctx.images + attachments.length,
         fz
@@ -1388,6 +1473,9 @@ export class ChatService {
     // prompt is known before each image request is sent, so its cost is
     // bounded exactly (the built-in tool's prompt, written by the chat model,
     // has no documented limit).
+    // A project set to "Use the app's image tools" (Phase 14a): file names from
+    // the chat model and "read the skill first" work there (no partial previews).
+    if (send.appImageTools && chatInfo?.chat?.functionTools) return false
     return !this.capOn() && !this.gifOut(send) && this.nativeTool(send, chatInfo)
   }
 
@@ -1456,7 +1544,19 @@ export class ChatService {
     const t = this.now()
     const queued = rt.log.list().filter((m) => m.status === 'queued' || m.status === 'waiting')
     const order = Math.max(0, ...queued.map((m) => m.queueOrder ?? 0)) + 1
-    const { text, steer, attachments, files: fileIds, action, preset, animate, ...send } = draft
+    const {
+      text,
+      steer,
+      attachments,
+      files: fileIds,
+      action,
+      preset,
+      animate,
+      fileName: rawName,
+      ...send
+    } = draft
+    // The Name box (Phase 14a): made safe now; it never reaches the prompt.
+    const fileName = cleanFileName(rawName)
     // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
     const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
     if (fp) throw new Error(fp)
@@ -1482,6 +1582,7 @@ export class ChatService {
       ...(action ? { action } : {}),
       ...(preset ? { preset } : {}),
       ...(animate && send.mode === 'chat' ? { animate } : {}),
+      ...(fileName ? { fileName } : {}),
       ...(origin === 'phone' ? { origin: 'phone' as const } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
@@ -2360,15 +2461,18 @@ export class ChatService {
               model: e.model
             })
           const s = this.session(sid)
+          const imageN = ++n
+          const given = givenName(this.nameBox(rt, asstId), undefined, imageN, imageN > 1 ? 2 : 1)
           const save = this.d.images
             .save({
+              ...nameAndSent(given, (g) => this.sentFor(rt, asstId, 'native', g)),
               bytes: e.image.bytes,
               mime: e.image.mime,
               sessionId: sid,
               messageId: asstId,
               sessionTitle: s.title,
               projectName: s.projectId ? this.d.db.projects.get(s.projectId)?.name : undefined,
-              n: ++n,
+              n: imageN,
               prompt: req.prompt,
               revisedPrompt: e.revisedPrompt,
               imageRef: e.model,
@@ -2463,6 +2567,166 @@ export class ChatService {
     if (saves) await Promise.all(saves.values())
   }
 
+  /**
+   * What a Chat- or General-mode reply sends (Phase 14a, "What was sent"),
+   * written once before its first request: the whole instructions and each
+   * skill in use (kept in the text store), the skills listed, and the files
+   * that go with it. A reply picked up after a restart keeps its record.
+   */
+  private async recordReplySent(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    instructions: string,
+    sk: ReturnType<ChatService['skillsFor']>,
+    canLoad: boolean,
+    user: Message
+  ): Promise<void> {
+    if (rt.log.get(asstId)?.sent) return
+    const skills: SentSkill[] = []
+    for (const s of sk.inUse)
+      skills.push({
+        name: s.name,
+        sha256: await this.texts.put(s.body),
+        how: s.how,
+        ...(s.rule ? { rule: s.rule } : {}),
+        builtin: s.builtin,
+        ...(s.version ? { version: s.version } : {})
+      })
+    // Listed: only their names and descriptions went.
+    if (canLoad)
+      for (const s of sk.listed)
+        skills.push({
+          name: s.name,
+          sha256: s.sha256,
+          how: 'listed',
+          builtin: s.builtin,
+          ...(s.version ? { version: s.version } : {})
+        })
+    const files = chatFiles(rt.log.list(), user.id).map((f) => {
+      const sha = this.d.db.assets.get(f.assetId)?.sha256
+      return { name: f.name, kind: f.kind, bytes: f.bytes, ...(sha ? { sha256: sha } : {}) }
+    })
+    const sent: ReplySent = {
+      instructions: await this.texts.put(instructions),
+      skills,
+      ...(files.length ? { files } : {})
+    }
+    this.patch(sid, rt, asstId, (m) => ({ ...m, sent }))
+  }
+
+  /**
+   * A skill read with load_skill (its answer starts `Skill "name" (version`):
+   * recorded with the step it was read in. An image the provider's built-in
+   * tool made in that same step gets it too, so "What was sent" shows it was
+   * read in the same step (too late for that image).
+   */
+  private async recordLoaded(
+    rt: Runtime,
+    asstId: string,
+    output: string,
+    step: number,
+    madeThisStep: readonly ContextImage[]
+  ): Promise<void> {
+    const name = /^Skill "([a-z0-9-]{1,64})" \(version /.exec(output)?.[1]
+    const s = name ? this.skills.get(name) : undefined
+    const m = rt.log.get(asstId)
+    if (!s || !m?.sent) return
+    const loaded: SentSkill = {
+      name: s.name,
+      sha256: await this.texts.put(s.body),
+      how: 'loaded',
+      step,
+      builtin: s.builtin,
+      ...(s.version ? { version: s.version } : {})
+    }
+    const sent: ReplySent = { ...m.sent, loaded: [...(m.sent.loaded ?? []), loaded] }
+    this.patch(m.sessionId, rt, asstId, (x) => ({ ...x, sent }))
+    for (const img of madeThisStep) {
+      const a = this.d.db.assets.get(img.assetId)
+      if (a?.sent?.reply)
+        this.d.db.assets.put({
+          ...a,
+          sent: {
+            ...a.sent,
+            reply: { ...a.sent.reply, loaded: [...(a.sent.reply.loaded ?? []), loaded] }
+          }
+        })
+    }
+  }
+
+  /**
+   * An image's "What was sent" record, made when it's saved: the reply's
+   * record (skills read after this image's step left out), its step, the
+   * estimate that was held, the app's notes and its file name.
+   */
+  private sentFor(
+    rt: Runtime,
+    asstId: string,
+    promptFrom: SentRecord['promptFrom'],
+    name: { value: string; from: NameFrom } | null
+  ): SentRecord {
+    const a = rt.log.get(asstId)
+    const user = a?.replyTo ? rt.log.get(a.replyTo) : undefined
+    const step = this.replyStep.get(asstId)
+    const reply =
+      promptFrom !== 'direct' && a?.sent
+        ? {
+            ...a.sent,
+            ...(a.sent.loaded
+              ? { loaded: a.sent.loaded.filter((l) => step === undefined || (l.step ?? 0) <= step) }
+              : {})
+          }
+        : undefined
+    return {
+      mode: user?.send?.mode ?? 'chat',
+      promptFrom,
+      ...(promptFrom !== 'direct' && step !== undefined ? { step } : {}),
+      ...(reply ? { reply } : {}),
+      ...(user?.estimate ? { estimate: user.estimate } : {}),
+      ...(a?.notices?.length ? { notes: [...a.notices] } : {}),
+      ...(name ? { name } : { name: { value: '', from: 'fallback' as const } })
+    }
+  }
+
+  /** The Name box of the message a reply answers (Phase 14a). */
+  private nameBox(rt: Runtime, asstId: string): string | undefined {
+    const a = rt.log.get(asstId)
+    return a?.replyTo ? rt.log.get(a.replyTo)?.fileName : undefined
+  }
+
+  /**
+   * Settings → Chat model → Preview instructions (Phase 14a): what a new Chat-
+   * mode chat (in this project) would be sent now, built the same way as a
+   * real request (no message, no attachments). Free: nothing is sent.
+   */
+  previewInstructions(projectId: string | null): string {
+    const settings = this.d.settings()
+    const project = projectId ? this.d.db.projects.get(projectId) : undefined
+    const base = layerOptions(sendOptionsFrom(settings), project?.defaults)
+    const send: SendOptions = { ...base, mode: base.mode === 'direct' ? 'chat' : base.mode }
+    const imageInfo = this.d.registry.model(send.imageModel)
+    const sk = this.skillsFor(this.turnFor(send, false), [], false)
+    const offered = new Set(this.tools.defs(sk.turn).map((t) => t.name))
+    const canLoad = offered.has(LOAD_SKILL)
+    const text = project?.instructions?.trim()
+    return buildInstructions({
+      system: settings.chat.systemInstructions,
+      project: text ? `Project instructions:\n${text}` : '',
+      guidance: toolGuidance(
+        sk.turn.imagePath,
+        imageInfo,
+        !!imageInfo?.image?.edit,
+        send.mode === 'general',
+        canLoad
+      ),
+      extra: [],
+      inUse: sk.inUse,
+      listed: sk.listed,
+      canLoad
+    })
+  }
+
   /** The chat's project's instructions (Chat mode only; Direct sends your exact words). */
   private projectInstructions(sid: string): string {
     const pid = this.d.db.sessions.get(sid)?.projectId
@@ -2517,13 +2781,18 @@ export class ChatService {
     // A format the provider refused (e.g. GIF) doesn't stop the chat: a text
     // reply goes ahead, and the images go through the app's own tool, which
     // refuses that request with why (gifOut), never the built-in tool as a PNG.
-    const turn = this.turnFor(
-      send,
-      !!forced,
-      resume?.chatMode,
-      !!user.animate,
-      user.origin === 'phone' || !!live.phone
+    const sk = this.skillsFor(
+      this.turnFor(
+        send,
+        !!forced,
+        resume?.chatMode,
+        !!user.animate,
+        user.origin === 'phone' || !!live.phone
+      ),
+      user.attachments,
+      !!layered(user)
     )
+    const turn = sk.turn
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
     // A new request is refused when its source can't go. One already sent (picked
     // up after a restart) is never stopped by it: it's read back and settled, and
@@ -2554,17 +2823,31 @@ export class ChatService {
     const offered = new Set(tools.map((t) => t.name))
     const handles = imageHandles(rt.log.list(), user.id)
     const forcedHandle = forced ? (handles.get(forced.assetId) ?? 'img') : undefined
-    const instructions = [
-      settings.chat.systemInstructions.trim(),
-      this.projectInstructions(sid),
-      toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit, send.mode === 'general'),
-      forced
-        ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
-        : '',
-      user.animate ? animateGuidance(animateSource, 'problem' in source) : ''
-    ]
-      .filter(Boolean)
-      .join('\n\n')
+    // The order of the instructions (Phase 14a): system, project, tool guidance,
+    // forced-edit or animate guidance, skills in use, the list of other skills.
+    const canLoad = offered.has(LOAD_SKILL)
+    const instructions = buildInstructions({
+      system: settings.chat.systemInstructions,
+      project: this.projectInstructions(sid),
+      guidance: toolGuidance(
+        mode,
+        imageInfo,
+        !!imageInfo?.image?.edit,
+        send.mode === 'general',
+        canLoad
+      ),
+      extra: [
+        forced
+          ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
+          : '',
+        user.animate ? animateGuidance(animateSource, 'problem' in source) : ''
+      ].filter(Boolean),
+      inUse: sk.inUse,
+      listed: sk.listed,
+      canLoad
+    })
+    // What this reply sends, written before it's sent ("What was sent").
+    await this.recordReplySent(sid, rt, asstId, instructions, sk, canLoad, user)
     let req: ChatRequest = {
       model: send.chatModel.model,
       instructions,
@@ -2590,6 +2873,8 @@ export class ChatService {
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
     for (let round = 0; round < maxRounds; round++) {
+      // The step images made now are recorded with ("What was sent").
+      this.replyStep.set(asstId, round)
       // "Send now" while this reply works: it ends here, between steps (what it
       // already did is kept), and the new message goes next with the whole chat,
       // so the model reads it before it goes on.
@@ -2870,10 +3155,16 @@ export class ChatService {
           )
         )
       const results: ContextItem[] = []
+      // A skill read in this step (Phase 14a): an image call of the app's tools
+      // in the same step is refused (free), so the image is made in the next
+      // step, with the skill read.
+      const skillStep = outcome.toolCalls.some((c) => c.name === LOAD_SKILL)
       for (const call of outcome.toolCalls) {
-        const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user)
+        const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user, skillStep)
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
+        if (call.name === LOAD_SKILL && r.item.role === 'tool')
+          await this.recordLoaded(rt, asstId, r.item.output, round, made)
       }
       req = {
         ...req,
@@ -3072,9 +3363,13 @@ export class ChatService {
       gifTool?: boolean
       lineage?: Lineage
       tool?: AssetTool
+      /** The file name the chat model gave (Phase 14a; the Name box wins). */
+      name?: string
     }
   ): Promise<{ ids: string[]; failed: number }> {
     const s = this.session(sid)
+    const box = this.nameBox(rt, asstId)
+    const promptFrom = !callId || callId === DIRECT_VIDEO ? 'direct' : 'tool'
     const ids: string[] = []
     let failed = 0
     let n = (rt.log.get(asstId)?.items ?? []).filter((i) => i.type === 'image').length
@@ -3126,7 +3421,10 @@ export class ChatService {
           ...(meta.cost ? { cost: meta.cost } : {}),
           parentId: meta.parentId ?? null,
           ...(meta.lineage ? { lineage: meta.lineage } : {}),
-          ...(meta.tool ? { tool: meta.tool } : {})
+          ...(meta.tool ? { tool: meta.tool } : {}),
+          ...nameAndSent(givenName(box, meta.name, i + 1, results.length), (g) =>
+            this.sentFor(rt, asstId, promptFrom, g)
+          )
         })
         ids.push(asset.id)
         // A video (Phase 9b): its facts and poster, read with ffmpeg when you have it.

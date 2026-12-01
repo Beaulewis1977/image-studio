@@ -161,16 +161,24 @@ export const pickersSchema = z.object({
 })
 
 /** {project}, {session}, {date}, {time}, {title}, {model}, {n}; folders with / (no .., no drive). */
-export const namePattern = z
+/**
+ * A project's own pattern (Phase 14a): the same, except {n} isn't required
+ * (e.g. just {title}): a taken name still gets a suffix, never overwriting.
+ */
+export const projectNamePattern = z
   .string()
   .min(1)
   .max(200)
   .refine((p) => !/(^|[\\/])\.\.([\\/]|$)/.test(p) && !/^[A-Za-z]:|^[\\/]/.test(p), {
     message: 'The pattern must stay inside the library folder'
   })
-  .refine((p) => p.includes('{n}') || p.includes('{time}'), {
+
+export const namePattern = projectNamePattern.refine(
+  (p) => p.includes('{n}') || p.includes('{time}'),
+  {
     message: 'Include {n} (or {time}) so names stay unique'
-  })
+  }
+)
 
 const metadataKind = z.enum(['none', 'sidecar', 'png-text'])
 
@@ -229,6 +237,7 @@ export const settingsSchema = z.object({
   data: z.object({ trashRetentionDays: z.number().int().min(0).max(3650) }),
   phone: phoneSchema,
   animation: animationSchema,
+  skills: z.object({ off: z.array(z.string().regex(/^[a-z0-9-]{1,64}$/)).max(500) }),
   onboarded: z.boolean(),
   window: z
     .object({

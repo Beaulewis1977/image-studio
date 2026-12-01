@@ -17,6 +17,7 @@ import { lstat, mkdir, readFile, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { Asset, AssetTool } from '@shared/entities'
+import type { SentRecord } from '@shared/sent'
 import type { Lineage } from '@shared/edits'
 import { renderPattern, uniqueName } from '@shared/naming'
 import type { Cost, ModelRef } from '@shared/providers/types'
@@ -127,6 +128,8 @@ export interface NewImage {
   lineage?: Lineage
   /** The tool that made it (registry tools). */
   tool?: AssetTool
+  /** What was sent for it (Phase 14a). */
+  sent?: SentRecord
 }
 
 export interface ImageStoreDeps {
@@ -200,6 +203,7 @@ export class ImageStore {
       parentId: img.parentId ?? null,
       ...(img.lineage ? { lineage: img.lineage } : {}),
       ...(img.tool ? { tool: img.tool } : {}),
+      ...(img.sent ? { sent: img.sent } : {}),
       pending: true,
       createdAt: now
     }
@@ -241,7 +245,11 @@ export class ImageStore {
       const projectId = this.d.db.sessions.get(asset.sessionId ?? '')?.projectId
       const project =
         img?.projectName ?? (projectId ? this.d.db.projects.get(projectId)?.name : undefined)
-      const rel = renderPattern(lib.namePattern, {
+      // A project's own pattern (Phase 14a) over the global one.
+      const pattern =
+        (projectId ? this.d.db.projects.get(projectId)?.defaults?.namePattern : undefined) ||
+        lib.namePattern
+      const rel = renderPattern(pattern, {
         project,
         session,
         title: asset.name,

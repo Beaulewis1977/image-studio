@@ -143,6 +143,28 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   const prompt = lastUserText(body.input)
   const wantsImage = IMAGE_WORDS.test(prompt)
   const afterTool = endsWithToolOutput(body.input)
+  // Skills (Phase 14a, tests only): a message with "skill:<name>" reads that
+  // skill with load_skill first (when it's offered) and makes the image in the
+  // next step; with "samestep" it does both in one step (the case the app
+  // refuses on its own tools' path, and records on the built-in tool's).
+  const lastInput = Array.isArray(body.input)
+    ? (body.input[body.input.length - 1] as Json | undefined)
+    : undefined
+  const rawOutput = lastInput?.output
+  const lastOutput =
+    typeof rawOutput === 'string'
+      ? rawOutput
+      : Array.isArray(rawOutput)
+        ? (rawOutput as Json[]).map((x) => String(x.text ?? '')).join(' ')
+        : ''
+  const afterSkill =
+    afterTool && (/^Skill "/.test(lastOutput) || /read the skill first/.test(lastOutput))
+  const skillName = /\bskill:([a-z0-9-]+)/.exec(prompt)?.[1]
+  const sameStep = /\bsamestep\b/.test(prompt)
+  const fileName = /\bname:(\S+)/.exec(prompt)?.[1]
+  const readSkill = !!skillName && fnNames.includes('load_skill') && !afterTool
+  // After the skill was read (or the image call waited for it), the image is made.
+  const imageNow = (wantsImage && !afterTool && (!readSkill || sameStep)) || afterSkill
   const events: Json[] = []
   let seq = 0
   const ev = (type: string, rest: Json = {}): void => {
@@ -203,7 +225,7 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   output.push(message)
   outIndex++
   let imageOutputTokens = 0
-  if (imageTool && wantsImage && !afterTool) {
+  if (imageTool && imageNow) {
     const igId = `ig_fake${seq}${Math.random().toString(36).slice(2, 6)}`
     const fmt = String(imageTool.output_format ?? 'png')
     ev('response.output_item.added', {
@@ -266,7 +288,7 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   // The image the user attached to edit, when the message says so.
   const target = /\[Attached: (img_\d+) \(to edit/.exec(prompt)?.[1] ?? 'img_1'
   const fn =
-    !afterTool && (wantsImage || forced)
+    imageNow || (!afterTool && !!forced)
       ? wantsEdit && fnNames.includes('edit_image')
         ? 'edit_image'
         : fnNames.includes('create_image')
@@ -279,7 +301,12 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     const args = JSON.stringify(
       fn === 'edit_image'
         ? { prompt: `Edit: ${prompt.trim()}`, image_ids: [target] }
-        : { prompt: `A detailed image of ${prompt.trim()}`, count: null }
+        : {
+            prompt: `A detailed image of ${prompt.trim()}`,
+            count: null,
+            // Phase 14a (tests only): a file name when the message gives one ("name:<x>").
+            ...(fileName ? { name: fileName } : {})
+          }
     )
     ev('response.output_item.added', {
       output_index: outIndex,
@@ -312,6 +339,23 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     }
     ev('response.output_item.done', { output_index: outIndex, item })
     output.push(item)
+  }
+  if (readSkill) {
+    const item = {
+      type: 'function_call',
+      id: `fc_skill${seq}`,
+      call_id: `call_skill${seq}${Math.random().toString(36).slice(2, 6)}`,
+      name: 'load_skill',
+      arguments: JSON.stringify({ name: skillName }),
+      status: 'completed'
+    }
+    ev('response.output_item.added', {
+      output_index: outIndex,
+      item: { ...item, arguments: '', status: 'in_progress' }
+    })
+    ev('response.output_item.done', { output_index: outIndex, item })
+    output.push(item)
+    outIndex++
   }
   // The test-only fake tool (Step 0, tests/fake-tool.ts): offered as a
   // function next to anything else (the built-in image tool too), it's called
