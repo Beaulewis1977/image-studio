@@ -3,6 +3,64 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.4.0: Custom endpoints (Phase 10a)
+
+Any OpenAI-compatible server you add yourself: an aggregator, or a model
+server on this PC. The first of Phase 10's four parts (Microsoft Foundry,
+Atlas Cloud and Runway come next). Checked against OpenAI's Chat Completions
+reference and eleven compatible servers' docs on 2026-11-30.
+
+### Added
+
+- **Settings → Providers & accounts → Custom endpoints:** add a server by
+  its name and base address (HTTPS, or `http://localhost` for a server on
+  this PC; a built-in provider's address can't be added), then its key
+  (none needed on this PC) and its models: read its models list (free) or
+  type an id. For each model: chat or image, whether it can use the app's
+  tools and whether it sees images, its longest reply, and **your prices**.
+  Up to 10 endpoints.
+- **Chat** with its models in Chat and General mode (streamed Chat
+  Completions). A model that can use tools makes images with any image
+  model you picked: mix and match both ways.
+- **Images** from its image models (`/images/generations`): **one new image
+  per send**, in Direct mode or through the chat's `create_image`.
+- **Prices you enter** are the endpoint's price table: estimates, the gate,
+  the daily cap, budgets (a budget per endpoint in Billing) and costs all
+  use them. A blank price is unknown: with the daily cap on, it can't be
+  sent; with the cap off, it asks first. $0 is a price.
+- **No usage reported:** the most the reply could have cost is counted (its
+  input and its longest reply), marked as an estimate, and the reply says so.
+- Its models are labelled **Third-party · added by you** in the pickers;
+  your prompts and images go to that server under its own terms.
+- **Remove** an endpoint (it asks first): the app stops talking to it at
+  once and deletes its keys; old chats, images and costs keep its name.
+
+### Known limits
+
+- No video, image edits, references or masks with custom endpoints, and no
+  PDFs (text files work).
+- One image per send.
+- Prices aren't read from the server (enter them); an endpoint with no
+  credit set up asks "billed to your card" before each paid request, as
+  Gemini does without its credit.
+- A reply can't be picked up after a restart (it shows Retry), and Stop
+  keeps its whole hold (whether a closed stream stops the charges isn't
+  known).
+- An image link is downloaded only from the endpoint's own host; a link on
+  any other host is refused (the image may still be charged).
+- If you go back to 1.3.x: custom endpoints aren't there, and chats set to
+  one of their models need another model.
+
+### Behind the scenes
+
+- The network allow-list reads your endpoints on every request: an
+  endpoint's base address (and nothing beside it) while you have it; a
+  removed one is blocked at once. Redirects are never followed.
+- The key goes only in `Authorization: Bearer`, only to that endpoint.
+- `endpoints.json` (no keys) is in backups.
+- A fake OpenAI-compatible server for tests and fixtures mode ("Local test
+  server").
+
 ## 1.3.0: General chat mode (Phase 11)
 
 A text chat with any chat model, and files to discuss. Built before the
