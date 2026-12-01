@@ -872,7 +872,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     endpointModels: async (id) => {
       log('endpointModels', id)
-      return { ok: true, ids: ['fake-chat-mini', 'fake-image-1'] }
+      return { ok: true, ids: ['fake-chat-mini', 'fake-image-1', 'glm-5.2:cloud'] }
     },
     models: async () => {
       const snapshot = models()

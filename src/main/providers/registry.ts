@@ -85,7 +85,8 @@ export class ProviderRegistry {
         ...(p.modelsError() ? { error: p.modelsError() } : {}),
         refreshing: p.refreshing(),
         ...(p.fetchedAt() ? { fetchedAt: p.fetchedAt() } : {}),
-        ...(p.info.testOnly ? { testOnly: true } : {})
+        ...(p.info.testOnly ? { testOnly: true } : {}),
+        ...(p.info.removed ? { removed: p.info.removed } : {})
       })
       models.push(...p.models())
     }

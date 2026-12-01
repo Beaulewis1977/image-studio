@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Plus, Trash2, TriangleAlert } from 'lucide-react'
 import {
+  elsewhereNote,
   MAX_ENDPOINTS,
   missingPrices,
   newEndpointModel,
@@ -324,9 +325,15 @@ function EndpointCard({
             {!remote.length && <p className="text-xs text-muted-foreground">It lists no models.</p>}
             {remote.map((id) => {
               const added = e.models.some((m) => m.id === id)
+              const elsewhere = elsewhereNote(id)
               return (
                 <div key={id} className="flex items-center gap-2 text-xs">
-                  <code className="flex-1 truncate">{id}</code>
+                  <code className="min-w-0 flex-1 truncate">{id}</code>
+                  {elsewhere && (
+                    <span className="shrink-0 text-warning" data-elsewhere>
+                      {elsewhere}
+                    </span>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"

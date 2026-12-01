@@ -42,6 +42,8 @@ type Json = Record<string, unknown>
 const NEWEST_IMAGES = 3
 /** A reply that goes quiet this long is cut off (maybe charged). */
 const IDLE_MS = 120_000
+/** The note on a reply when its message's images didn't go to the model. */
+export const IMAGE_NOT_SENT = 'Image not sent: this model can’t read images.'
 
 const text = (t: string): Json => ({ type: 'text', text: t })
 
@@ -215,6 +217,11 @@ export async function runChat(
   // A model with a price you haven't entered never gets tools: one OK, one request.
   const native = req.tools.length > 0 && s.model.tools && !missingPrices(s.model).length
   const built = await toMessages(req.instructions, req.context, s.model.vision, native)
+  // The message's own images can't reach a model that doesn't see them (with
+  // tools, the chat may still hand them to an image tool, so no note then).
+  const asked = req.context.findLast((it) => it.role === 'user')
+  if (!s.model.vision && !native && asked?.role === 'user' && asked.images.length)
+    ctx.emit({ type: 'notice', text: IMAGE_NOT_SENT })
   const maxTokens = Math.max(
     1,
     Math.min(req.maxOutputTokens ?? s.model.maxOutput, s.model.maxOutput)

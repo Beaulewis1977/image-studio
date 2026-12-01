@@ -59,6 +59,18 @@ describe('Custom endpoints in Settings', () => {
       await card.getByRole('button', { name: 'Read its models list (free)' }).click()
       const remote = card.locator('[data-remote-models]')
       await remote.waitFor()
+      // Ollama's :cloud models run on ollama.com: labelled so, and nothing is added for you.
+      const cloud = remote.locator('div', { hasText: 'glm-5.2:cloud' })
+      expect(await cloud.locator('[data-elsewhere]').textContent()).toBe(
+        'Runs on ollama.com, not this PC'
+      )
+      expect(
+        await remote
+          .locator('div', { hasText: 'fake-chat-mini' })
+          .locator('[data-elsewhere]')
+          .count()
+      ).toBe(0)
+      expect(await card.locator('[data-endpoint-model]').count()).toBe(0)
       await remote
         .locator('div', { hasText: 'fake-chat-mini' })
         .getByRole('button', { name: 'Chat' })

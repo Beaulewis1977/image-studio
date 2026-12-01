@@ -114,7 +114,10 @@ export class CompatProvider implements Provider {
         ...(e.termsUrl ? { termsUrl: e.termsUrl } : {})
       },
       ...(linkHost ? { linkHosts: [linkHost] } : {}),
-      stopEndsCharges: false
+      stopEndsCharges: false,
+      ...(e.removed
+        ? { removed: { labels: Object.fromEntries(e.models.map((m) => [m.id, m.label])) } }
+        : {})
     }
   }
 

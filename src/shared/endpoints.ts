@@ -111,3 +111,8 @@ export function missingPrices(m: EndpointModel): string[] {
 /** The answer of the models-list read (Settings → Custom endpoints → Read the models list). */
 export type EndpointModelsResult =
   { ok: true; ids: string[] } | { ok: false; title: string; message: string }
+
+/** A listed model that runs somewhere else: Ollama's `:cloud` models run on ollama.com. */
+export function elsewhereNote(id: string): string | null {
+  return id.endsWith(':cloud') ? 'Runs on ollama.com, not this PC' : null
+}

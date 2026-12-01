@@ -19,6 +19,7 @@ import type {
   ProviderHost,
   ProviderId,
   ProviderKind,
+  RemovedProvider,
   ThirdPartyInfo,
   UsageLine
 } from '@shared/providers/types'
@@ -322,6 +323,8 @@ export interface ProviderInfo {
    * cut down to what it could have made by then.
    */
   stopEndsCharges?: boolean
+  /** A custom endpoint you removed (its models' saved labels, for old messages). */
+  removed?: RemovedProvider
 }
 
 /** What a provider estimates before a request (the app prices it with the provider's table). */

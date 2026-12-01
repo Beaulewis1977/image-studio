@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { packGalleryResult, type GalleryCard, type GalleryResult } from '../src/shared/gallery'
+import type { Catalog } from '../src/shared/providers/types'
 
 const bare: GalleryCard = {
   id: 'a-2',
@@ -80,5 +81,35 @@ describe('a project’s chats in the sidebar (Phase 8, A11)', () => {
       'new',
       'old'
     ])
+  })
+})
+
+describe('a removed custom endpoint’s old messages (Phase 10a)', () => {
+  it('show the model’s saved label and the endpoint’s name, not the raw id', async () => {
+    const { modelLabel, sentModelLabel } = await import('../src/renderer/src/lib/models')
+    const catalog: Catalog = {
+      providers: [
+        {
+          id: 'custom-a1',
+          label: 'Ollama',
+          kind: 'custom',
+          hasKey: false,
+          removed: { labels: { 'gemma3:4b': 'Gemma 3 4B (local)' } }
+        },
+        { id: 'openai', label: 'OpenAI', kind: 'builtin', hasKey: true }
+      ],
+      models: []
+    }
+    const gemma = { provider: 'custom-a1', model: 'gemma3:4b' }
+    expect(modelLabel(catalog, gemma)).toBe('Gemma 3 4B (local)')
+    expect(sentModelLabel(catalog, gemma)).toBe('Gemma 3 4B (local) on Ollama')
+    // A model it has no saved label for: its id, still with the endpoint's name.
+    expect(sentModelLabel(catalog, { provider: 'custom-a1', model: 'other' })).toBe(
+      'other on Ollama'
+    )
+    // A model id that names an object property is still just its id.
+    expect(modelLabel(catalog, { provider: 'custom-a1', model: 'constructor' })).toBe('constructor')
+    // Anything else is unchanged.
+    expect(sentModelLabel(catalog, { provider: 'openai', model: 'gpt-x' })).toBe('gpt-x')
   })
 })

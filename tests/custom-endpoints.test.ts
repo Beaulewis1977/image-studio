@@ -8,12 +8,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
-import { newEndpointModel, type Endpoint } from '../src/shared/endpoints'
+import { elsewhereNote, newEndpointModel, type Endpoint } from '../src/shared/endpoints'
 import { checkEndpointBase, DownloadGrants, guardFetch } from '../src/main/core/net-guard'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { CompatClient } from '../src/main/providers/compat/client'
 import { CompatProvider } from '../src/main/providers/compat/provider'
-import { toMessages } from '../src/main/providers/compat/chat'
+import { IMAGE_NOT_SENT, toMessages } from '../src/main/providers/compat/chat'
 import { runImage } from '../src/main/providers/compat/images'
 import { compatError } from '../src/main/providers/compat/errors'
 import { ProviderError, type ContextImage, type ImageRequest } from '../src/main/providers/types'
@@ -21,7 +21,9 @@ import { EndpointStore, parseEndpoints } from '../src/main/services/endpoints'
 import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpoint'
 import { RPC } from '../src/main/phone/rpc'
 import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
+import { ENDPOINT_REMOVED } from '../src/main/chat/service'
 import { chatHarness, OPENAI_CHAT, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
+import { photo } from './edit-fixtures'
 import { makeTemp, removeTemp } from './helpers'
 
 const CHAT = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-chat-mini' }
@@ -457,5 +459,94 @@ describe('image links', () => {
   it('bytes that aren’t an image are refused', async () => {
     const { c, grants } = await client('imgbad')
     await expect(runImage(c, 'custom-x', grants, req(), ctx)).rejects.toThrow(/isn’t a PNG/)
+  })
+})
+
+describe('polish from the real-data check (2026-12-01)', () => {
+  const generalDraft = (text: string, patch: Partial<Parameters<ChatHarness['draft']>[1]> = {}) =>
+    h!.draft(text, { mode: 'general', chatModel: CHAT, imageModel: IMAGE, ...patch })
+
+  it('a removed endpoint keeps its models’ labels for old messages; sending to it says it was removed', async () => {
+    const { store } = await withEndpoint('compat-removed-send')
+    await store.remove(FIXTURE_ENDPOINT_ID)
+    const p = h!.registry.catalog().providers.find((x) => x.id === FIXTURE_ENDPOINT_ID)
+    expect(p).toMatchObject({
+      hasKey: false,
+      removed: { labels: { 'fake-chat-mini': 'Fake Chat Mini', 'fake-image-1': 'Fake Image 1' } }
+    })
+    // An endpoint you have isn't marked.
+    expect(h!.registry.catalog().providers.find((x) => x.id === 'openai')?.removed).toBeUndefined()
+    const s = h!.chat.createSession()
+    await expect(h!.chat.send(s.id, generalDraft('Hi'))).rejects.toThrow(ENDPOINT_REMOVED)
+    expect(chatCalls()).toHaveLength(0)
+  })
+
+  it('Retry of a reply that cost $0 doesn’t ask whether it may charge again; a paid one still does', async () => {
+    const free = (e: Endpoint): Partial<Endpoint> => ({
+      models: e.models.map((m) => (m.kind === 'chat' ? { ...m, inputUsd: 0, outputUsd: 0 } : m))
+    })
+    const { key, store } = await withEndpoint('compat-retry-free', { edit: free })
+    key.value = 'fake-compat-midstream-0123456789'
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, generalDraft('Hello there'))
+    const a = reply(await h!.idle(s.id))
+    expect(a).toMatchObject({ status: 'failed', charged: 'maybe' })
+    key.value = 'fake-compat-ok-0123456789'
+    await h!.chat.retry(s.id, a.id)
+    const ms = await h!.idle(s.id)
+    expect(ms.find((m) => m.id === a.id)?.confirm).toBeUndefined()
+    expect(reply(ms)).toMatchObject({ status: 'done', text: 'Fake heard: Hello there' })
+    expect(chatCalls()).toHaveLength(2)
+
+    // With prices, the same Retry asks first and sends nothing until you say so.
+    await store.update(FIXTURE_ENDPOINT_ID, {
+      models: store
+        .get(FIXTURE_ENDPOINT_ID)!
+        .models.map((m) => (m.kind === 'chat' ? { ...m, inputUsd: 0.1, outputUsd: 0.4 } : m))
+    })
+    key.value = 'fake-compat-midstream-0123456789'
+    const s2 = h!.chat.createSession()
+    await h!.chat.send(s2.id, generalDraft('Hello again'))
+    const b = reply(await h!.idle(s2.id))
+    expect(b).toMatchObject({ status: 'failed', charged: 'maybe' })
+    key.value = 'fake-compat-ok-0123456789'
+    await h!.chat.retry(s2.id, b.id)
+    expect(reply(await h!.messages(s2.id)).confirm).toMatchObject({ reason: 'may-charge-again' })
+    expect(chatCalls()).toHaveLength(3)
+  })
+
+  it('an image a model can’t read isn’t sent, and the reply says so; a model that sees images gets no note', async () => {
+    const blind = (e: Endpoint): Partial<Endpoint> => ({
+      models: e.models.map((m) => (m.kind === 'chat' ? { ...m, vision: false } : m))
+    })
+    const { store } = await withEndpoint('compat-blind', { edit: blind })
+    const pic = (await h!.uploads.add(photo(64, 64), 'dot.png')).asset
+    const withPic = { attachments: [{ assetId: pic.id, role: 'reference' as const }] }
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, generalDraft('What is this?', withPic))
+    const a = reply(await h!.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.notices).toContain(IMAGE_NOT_SENT)
+    expect(JSON.stringify(chatCalls()[0].body)).not.toContain('image_url')
+    // A later message without an image: no note.
+    await h!.chat.send(s.id, generalDraft('Thanks'))
+    expect(reply(await h!.idle(s.id)).notices ?? []).not.toContain(IMAGE_NOT_SENT)
+
+    await store.update(FIXTURE_ENDPOINT_ID, {
+      models: store
+        .get(FIXTURE_ENDPOINT_ID)!
+        .models.map((m) => (m.kind === 'chat' ? { ...m, vision: true } : m))
+    })
+    const s2 = h!.chat.createSession()
+    await h!.chat.send(s2.id, generalDraft('What is this?', withPic))
+    const b = reply(await h!.idle(s2.id))
+    expect(b.notices ?? []).not.toContain(IMAGE_NOT_SENT)
+    expect(JSON.stringify(chatCalls().at(-1)!.body)).toContain('image_url')
+  })
+
+  it('Ollama’s :cloud models are labelled as running on ollama.com', () => {
+    expect(elsewhereNote('glm-5.2:cloud')).toBe('Runs on ollama.com, not this PC')
+    expect(elsewhereNote('gemma3:4b')).toBeNull()
+    expect(elsewhereNote('cloud-model')).toBeNull()
   })
 })
