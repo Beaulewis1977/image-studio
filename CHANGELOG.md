@@ -3,6 +3,71 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.5.0: Image skills and "What was sent" (Phase 14a)
+
+The first part of the GPT Image upgrade (Phase 14, built before Phases 12
+and 13). Checked against OpenAI's Responses reference and function-calling
+guide and the Agent Skills specification on 2026-12-01.
+
+### Added
+
+- **Image skills:** twelve built-in skills (exact text, transparent
+  cutouts, precise edits, print and merch, logos and icons, photoreal and
+  product, characters and series, infographics and diagrams, sketches,
+  photo restoration, several images at once, animated GIFs) in the Agent
+  Skills `SKILL.md` format. Chat and General mode only: **Direct mode never
+  adds anything to your words.**
+  - **Added by themselves** when your settings call for them: a masked or
+    marked-up edit, Background Transparent, GIF, SVG, two or more attached
+    images (document files don't count).
+  - **Pinned** for a chat (the composer's **Skills** chip) or a project (its
+    defaults). At most 4 go in full, the automatic ones first.
+  - **Read when relevant:** in Chat mode, with a chat model that can use
+    tools, every other skill is listed by name and the chat model reads one
+    with the new free, read-only `load_skill` tool, **before** it makes the
+    image. With the app's own image tools, an image call made in the same
+    step is refused (free) and made in the next step.
+- **Settings → Skills:** turn any skill off, view it, duplicate one to change
+  it (a built-in's copy turns the built-in off), or write your own (saved in
+  the data folder as `skills\<name>\SKILL.md`; deleting moves it to the
+  Trash). Skills are text only: they can't change models, settings, budgets,
+  approvals or the network (new hard rule 10).
+- **What was sent:** for every new image (its card's ⋯ menu, and the
+  gallery's details), the exact prompt and where it came from, the settings
+  as sent, the images that went in order, the whole instructions, the
+  skills (and which step each was read in), the document files, the file
+  name and the cost. **Copy prompt**, **Reuse in Direct** (fills the composer
+  in Direct mode; nothing is sent until you press Send) and **Copy details**.
+  Read-only on the phone. Texts are kept once each in the data folder.
+- **Preview instructions** (Settings → Chat model): what a new chat (in a
+  project you pick) would be sent now. Free.
+- **File names:** the composer's **Name** box names this message's images
+  (several get `_1`, `_2`…); with the app's image tools the chat model can
+  name them too, following a naming rule in your instructions or a skill.
+  Names are made safe (no folders, no extension, at most 60 characters) and
+  never overwrite.
+- **Project defaults:** pinned skills, a project's own file name pattern
+  (e.g. just `{title}`), and **Use the app's image tools** (off by default:
+  needed for names from the chat model; no partial previews).
+
+### Known limits
+
+- Skills are text only: no importing from folders, zips or marketplaces
+  yet, and no `references/`, `assets/` or scripts.
+- With OpenAI's built-in image tool, a chat model could still read a skill
+  in the same step as it makes the image (too late for that image); "What
+  was sent" shows it.
+- A step after a skill read asks again when the message needed your OK (the
+  gate is unchanged).
+- Images made before 1.5.0 show "Not recorded" for what this release adds.
+- If you go back to 1.4.x: your skills stay in the data folder unused, and
+  the new fields are ignored.
+
+### Behind the scenes
+
+- `skills` and `texts` are in backups (no keys).
+- The fake OpenAI server can read a skill first (tests only).
+
 ## 1.4.0: Custom endpoints (Phase 10a)
 
 Any OpenAI-compatible server you add yourself: an aggregator, or a model
