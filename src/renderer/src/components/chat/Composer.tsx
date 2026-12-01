@@ -157,8 +157,12 @@ export function Composer({
     [draftKey]
   )
   // "Reuse in Direct" (Phase 14a): an image's prompt, model, settings and
-  // inputs, in Direct mode. Nothing is sent until you press Send.
+  // inputs, in Direct mode. Nothing is sent until you press Send. It's
+  // applied once this chat's defaults are in (they'd replace it otherwise).
   const reuseRef = useRef<(p: ReusePick) => void>(() => undefined)
+  /** Whose defaults the composer has (a chat's id, '' for a new chat; undefined while they load). */
+  const defaultsFor = useRef<string | undefined>(undefined)
+  const pendingReuse = useRef<ReusePick | null>(null)
   useEffect(() => {
     reuseRef.current = (p: ReusePick) => {
       setText(p.prompt)
@@ -180,6 +184,8 @@ export function Composer({
               ? [
                   {
                     ...fromAsset(a, p.inputs[k].role),
+                    // The copy that went (without location, a PNG copy…), checked again when sent.
+                    ...(p.inputs[k].sendAssetId ? { sendAssetId: p.inputs[k].sendAssetId } : {}),
                     ...(p.inputs[k].maskId ? { maskId: p.inputs[k].maskId } : {}),
                     ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {})
                   }
@@ -190,7 +196,13 @@ export function Composer({
       )
     }
   })
-  const onReuse = useCallback((p: ReusePick) => reuseRef.current(p), [])
+  const onReuse = useCallback(
+    (p: ReusePick) => {
+      if (defaultsFor.current === (sessionId ?? '')) reuseRef.current(p)
+      else pendingReuse.current = p
+    },
+    [sessionId]
+  )
   useReuseInbox(sessionId, onReuse)
   // Files attached to discuss (Phase 11): text files and PDFs.
   const [files, setFilesState] = useState<MessageFile[]>(() => fileTrays.get(draftKey) ?? [])
@@ -319,11 +331,17 @@ export function Composer({
   )
   useEffect(() => {
     let live = true
+    defaultsFor.current = undefined
     void api.sendDefaults(sessionId).then((o) => {
       if (live) {
         setOpts(o)
         setPreset(null)
         presetBase.current = null
+        defaultsFor.current = sessionId ?? ''
+        // A Reuse in Direct that came while they loaded goes on top of them.
+        const p = pendingReuse.current
+        pendingReuse.current = null
+        if (p) reuseRef.current(p)
       }
     })
     return () => {

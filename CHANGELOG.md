@@ -16,7 +16,8 @@ guide and the Agent Skills specification on 2026-12-01.
   product, characters and series, infographics and diagrams, sketches,
   photo restoration, several images at once, animated GIFs) in the Agent
   Skills `SKILL.md` format. Chat and General mode only: **Direct mode never
-  adds anything to your words.**
+  adds anything to your words** (exactly your text, apart from leading and
+  trailing whitespace, as always).
   - **Added by themselves** when your settings call for them: a masked or
     marked-up edit, Background Transparent, GIF, SVG, two or more attached
     images (document files don't count).
@@ -29,8 +30,9 @@ guide and the Agent Skills specification on 2026-12-01.
     step is refused (free) and made in the next step.
 - **Settings → Skills:** turn any skill off, view it, duplicate one to change
   it (a built-in's copy turns the built-in off), or write your own (saved in
-  the data folder as `skills\<name>\SKILL.md`; deleting moves it to the
-  Trash). Skills are text only: they can't change models, settings, budgets,
+  the data folder as `skills\<name>\SKILL.md`; deleting moves the file to the
+  Trash, and restoring never overwrites: a taken name comes back as
+  `<name>-restored`). Skills are text only: they can't change models, settings, budgets,
   approvals or the network (new hard rule 10).
 - **What was sent:** for every new image (its card's ⋯ menu, and the
   gallery's details), the exact prompt and where it came from, the settings

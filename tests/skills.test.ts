@@ -353,19 +353,53 @@ describe('the skill store', () => {
     expect(off).toEqual([])
   })
 
-  it('Trash: the record keeps the whole text; restore brings it back (a copy if the name is taken)', async () => {
-    const dir = await temp('skills-trash')
+  it('a new skill never goes over a folder or file that’s there (even one that isn’t a skill)', async () => {
+    const dir = await temp('skills-no-overwrite')
+    const s = store(dir)
+    await mkdir(join(dir, 'skills', 'cards'), { recursive: true })
+    await writeFile(join(dir, 'skills', 'cards', 'SKILL.md'), 'my own notes, not a skill')
+    await writeFile(join(dir, 'skills', 'loose'), 'a file named like a skill')
+    await s.load()
+    await expect(s.save({ name: 'cards', description: 'd', body: 'b' }, 'new')).rejects.toThrow(
+      /already/
+    )
+    await expect(s.save({ name: 'loose', description: 'd', body: 'b' }, 'new')).rejects.toThrow(
+      /already/
+    )
+    expect(await readFile(join(dir, 'skills', 'cards', 'SKILL.md'), 'utf8')).toBe(
+      'my own notes, not a skill'
+    )
+    expect(await readFile(join(dir, 'skills', 'loose'), 'utf8')).toBe('a file named like a skill')
+  })
+
+  it('restoring never writes over another file: a taken name comes back as <name>-restored', async () => {
+    const dir = await temp('skills-restore-name')
     const s = store(dir)
     await s.load()
     await s.save({ name: 'gone', description: 'd', body: 'Old text' }, 'new')
     const rec = s.record('gone')
     expect(() => s.record('exact-text')).toThrow(/can’t be deleted/)
-    await s.remove('gone')
-    expect(s.get('gone')).toBeUndefined()
-    expect(await readdir(join(dir, 'skills'))).toEqual([])
-    await s.save({ name: 'gone', description: 'd', body: 'New one' }, 'new')
-    expect(await s.restore(rec)).toBe('gone-mine')
-    expect(s.get('gone-mine')?.body).toBe('Old text')
+    expect(await s.freeName('gone')).toBe('gone-restored')
+    await mkdir(join(dir, 'skills', 'gone-restored'))
+    expect(await s.freeName('gone')).toBe('gone-restored-2')
+    expect(await s.freeName('brand-new')).toBe('brand-new')
+    // A different file where it would go is never written over.
+    await expect(s.restore(rec, 'gone')).resolves.toBe('gone')
+    await writeFile(join(dir, 'skills', 'gone', 'SKILL.md'), 'edited by hand')
+    await expect(s.restore(rec, 'gone')).rejects.toThrow(/already/)
+    expect(await readFile(join(dir, 'skills', 'gone', 'SKILL.md'), 'utf8')).toBe('edited by hand')
+  })
+
+  it('one size limit: a 20,000-character skill in any script saves and loads again', async () => {
+    const dir = await temp('skills-size')
+    const s = store(dir)
+    await s.load()
+    const body = '漢'.repeat(SKILL_BODY_MAX)
+    await s.save({ name: 'wide', description: 'Wide text.', body }, 'new')
+    const again = store(dir)
+    await again.load()
+    expect(again.list().problems).toEqual([])
+    expect(again.get('wide')?.body).toBe(body)
   })
 
   it('the text store keeps each text once, and only gives back what matches its SHA', async () => {
@@ -451,13 +485,14 @@ describe('skills in a chat', () => {
     expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
   })
 
-  it('Direct mode sends exactly your words, with skills pinned and auto-included', async () => {
+  it('Direct mode sends exactly your text (apart from leading and trailing whitespace); skills never change it', async () => {
     await chatWithSkills('skills-direct')
     const s = h!.chat.createSession()
-    const text = 'A frog sticker, exact words  with   spaces skill:exact-text'
+    const typed =
+      '  \n A frog sticker,  exact   words\n\nline two: "quotes" & <tags> 100% — café ✓ #1 skill:exact-text \t\n'
     await h!.chat.send(
       s.id,
-      h!.draft(text, {
+      h!.draft(typed, {
         mode: 'direct',
         skills: ['exact-text', 'print-and-merch'],
         image: { ...h!.draft('x').image, background: 'transparent' }
@@ -465,7 +500,7 @@ describe('skills in a chat', () => {
     )
     const a = reply(await h!.idle(s.id))
     const gen = h!.fake.responses.bodies.find((b) => b.path === '/v1/images/generations')!
-    expect(gen.body.prompt).toBe(text)
+    expect(gen.body.prompt).toBe(typed.trim())
     expect(posts(h!)).toHaveLength(0)
     const asset = h!.db.assets.get(images(a)[0].assetId!)!
     expect(asset.sent).toMatchObject({ mode: 'direct', promptFrom: 'direct' })
@@ -550,11 +585,128 @@ describe('skills in a chat', () => {
   })
 })
 
+describe('what was sent, kept right', () => {
+  it('the image’s step is kept on the reply, so it survives a restart', async () => {
+    await chatWithSkills('skills-step-restart')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a sticker of a frog skill:transparent-cutouts'))
+    const a = reply(await h!.idle(s.id))
+    expect(a.step).toBe(1)
+    await h!.restart()
+    const chat = h!.chat as unknown as {
+      open(sid: string): Promise<unknown>
+      sentFor(rt: unknown, id: string, from: string, name: null): { step?: number }
+    }
+    const rt = await chat.open(s.id)
+    expect(chat.sentFor(rt, a.id, 'tool', null).step).toBe(1)
+  })
+
+  it('records exactly the skill text load_skill returned', async () => {
+    const skills = await chatWithSkills('skills-exact-body')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a sticker of a frog skill:transparent-cutouts'))
+    const a = reply(await h!.idle(s.id))
+    const chat = h!.chat as unknown as {
+      open(sid: string): Promise<unknown>
+      recordLoaded(
+        rt: unknown,
+        id: string,
+        output: string,
+        step: number,
+        made: unknown[]
+      ): Promise<void>
+    }
+    const rt = await chat.open(s.id)
+    // The store's text changed since: what's recorded is what the tool returned.
+    await chat.recordLoaded(rt, a.id, 'Skill "exact-text" (version 1.0):\nTHE TEXT SENT', 0, [])
+    const after = reply(await h!.messages(s.id))
+    const last = after.sent!.loaded!.at(-1)!
+    expect(last.name).toBe('exact-text')
+    expect(last.sha256).toBe(sha256('THE TEXT SENT'))
+    expect(last.sha256).not.toBe(skills.get('exact-text')!.sha256)
+  })
+
+  it('the app’s image tool: the image records the call’s estimate and its cost', async () => {
+    await chatWithSkills('skills-tool-cost')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Make a frog', { appImageTools: true }))
+    const ms = await h!.idle(s.id)
+    const a = reply(ms)
+    const asset = h!.db.assets.get(images(a)[0].assetId!)!
+    expect(asset.cost?.usd).toBeGreaterThan(0)
+    const card = toolCards(a).find((t) => t.name === 'create_image')!
+    expect(card.estimate?.usd).toBeGreaterThan(0)
+    // The image tool's own estimate, not the whole message's.
+    expect(asset.sent?.estimate?.usd).toBe(card.estimate?.usd)
+    const user = ms.find((m) => m.id === a.replyTo)!
+    expect(asset.sent?.estimate?.usd).not.toBe(user.estimate?.usd)
+  })
+
+  it('the built-in image tool: the image keeps the format it was asked for', async () => {
+    await chatWithSkills('skills-native-format')
+    const s = h!.chat.createSession()
+    await h!.chat.send(
+      s.id,
+      h!.draft('Make a frog', { image: { ...h!.draft('x').image, format: 'webp' } })
+    )
+    const a = reply(await h!.idle(s.id))
+    expect(toolNames(posts(h!)[0])).toContain('image_generation')
+    const asset = h!.db.assets.get(images(a)[0].assetId!)!
+    expect(asset.options?.format).toBe('webp')
+  })
+})
+
+describe('backups of skills and texts', () => {
+  it('only real skills/<name>/SKILL.md and texts/<sha256>.txt; never links or other files', async () => {
+    const { dataFiles, allowedEntry } = await import('../src/main/services/backup')
+    const dir = await temp('skills-backup')
+    const outside = await temp('skills-backup-outside')
+    await mkdir(join(dir, 'skills', 'good'), { recursive: true })
+    await writeFile(join(dir, 'skills', 'good', 'SKILL.md'), 'x')
+    await writeFile(join(dir, 'skills', 'good', 'notes.txt'), 'not a skill file')
+    await writeFile(join(dir, 'skills', 'stray.txt'), 'stray')
+    await mkdir(join(dir, 'skills', 'Bad Name'), { recursive: true })
+    await writeFile(join(dir, 'skills', 'Bad Name', 'SKILL.md'), 'x')
+    await writeFile(join(outside, 'SKILL.md'), 'secret')
+    await writeFile(join(outside, 'secrets.json'), '{"key":"sk-xyz"}')
+    const linked = await symlink(outside, join(dir, 'skills', 'linked'), 'junction').then(
+      () => true,
+      () => false
+    )
+    const sha = 'a'.repeat(64)
+    await mkdir(join(dir, 'texts'), { recursive: true })
+    await writeFile(join(dir, 'texts', `${sha}.txt`), 'kept')
+    await writeFile(join(dir, 'texts', 'other.txt'), 'no')
+    const names = (await dataFiles(dir)).map((f) => f.name).sort()
+    expect(names).toEqual(['skills/good/SKILL.md', `texts/${sha}.txt`])
+    if (linked) expect(names.some((n) => n.includes('linked'))).toBe(false)
+    expect(allowedEntry('skills/good/SKILL.md')).toBe(true)
+    expect(allowedEntry('skills/good/notes.txt')).toBe(false)
+    expect(allowedEntry('skills/good/sub/SKILL.md')).toBe(false)
+    expect(allowedEntry(`texts/${sha}.txt`)).toBe(true)
+    expect(allowedEntry('texts/other.txt')).toBe(false)
+  })
+
+  it('a skills folder that is itself a link is never followed', async () => {
+    const { dataFiles } = await import('../src/main/services/backup')
+    const dir = await temp('skills-backup-top')
+    const outside = await temp('skills-backup-top-outside')
+    await mkdir(join(outside, 'good'), { recursive: true })
+    await writeFile(join(outside, 'good', 'SKILL.md'), 'x')
+    const linked = await symlink(outside, join(dir, 'skills'), 'junction').then(
+      () => true,
+      () => false
+    )
+    if (!linked) return
+    expect((await dataFiles(dir)).map((f) => f.name)).toEqual([])
+  })
+})
+
 describe('deleting your skill', () => {
-  it('goes to the Trash (its whole text kept) and comes back on restore', async () => {
+  async function setup(name: string) {
     const { Database } = await import('../src/main/services/db')
     const { TrashService } = await import('../src/main/services/trash')
-    const dir = await temp('skills-trash-service')
+    const dir = await temp(name)
     const data = join(dir, 'data')
     const library = join(dir, 'library')
     await mkdir(library, { recursive: true })
@@ -562,26 +714,48 @@ describe('deleting your skill', () => {
     await db.load()
     const s = store(data)
     await s.load()
-    await s.save({ name: 'card-style', description: 'Cards.', body: '# Cards\n\nKeep it.' }, 'new')
     const trash = new TrashService({
       path: join(data, 'trash.json'),
       roots: () => [data, library],
       db,
       libraryDir: () => library,
-      skills: {
-        record: (n) => s.record(n),
-        remove: (n) => s.remove(n),
-        restore: (r) => s.restore(r)
-      }
+      skills: s
     })
     await trash.load()
+    return { s, trash, data, library }
+  }
+
+  it('its SKILL.md moves into the Trash with the item, and back on restore', async () => {
+    const { s, trash, data, library } = await setup('skills-trash-move')
+    await s.save({ name: 'card-style', description: 'Cards.', body: '# Cards\n\nKeep it.' }, 'new')
+    const text = await readFile(join(data, 'skills', 'card-style', 'SKILL.md'), 'utf8')
     await expect(trash.trash('skill', 'exact-text')).rejects.toThrow(/can’t be deleted/)
     const item = await trash.trash('skill', 'card-style')
     expect(item.label).toBe('Skill “card-style”')
     expect(s.get('card-style')).toBeUndefined()
-    expect(trash.list()[0].entries[0]).toMatchObject({ kind: 'skill' })
-    await trash.restore([item.id])
+    expect(await readdir(join(data, 'skills'))).toEqual([])
+    // The file itself is in the Trash (the same bytes), not deleted.
+    expect(item.files).toHaveLength(1)
+    expect(item.files[0].to.startsWith(join(library, '.trash'))).toBe(true)
+    expect(await readFile(item.files[0].to, 'utf8')).toBe(text)
+    const r = await trash.restore([item.id])
+    expect(r.renamed).toEqual([])
+    expect(await readFile(join(data, 'skills', 'card-style', 'SKILL.md'), 'utf8')).toBe(text)
     expect(s.get('card-style')?.body).toBe('# Cards\n\nKeep it.')
     expect(trash.list()).toEqual([])
+  })
+
+  it('restored while its name is taken: it comes back as <name>-restored, and says so', async () => {
+    const { s, trash, data } = await setup('skills-trash-clash')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'Old' }, 'new')
+    const item = await trash.trash('skill', 'card-style')
+    await s.save({ name: 'card-style', description: 'Cards.', body: 'New' }, 'new')
+    const mine = await readFile(join(data, 'skills', 'card-style', 'SKILL.md'), 'utf8')
+    const r = await trash.restore([item.id])
+    expect(r.renamed).toHaveLength(1)
+    expect(s.get('card-style-restored')?.body).toBe('Old')
+    expect(s.get('card-style')?.body).toBe('New')
+    // The skill that has the name is untouched.
+    expect(await readFile(join(data, 'skills', 'card-style', 'SKILL.md'), 'utf8')).toBe(mine)
   })
 })

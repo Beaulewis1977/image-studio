@@ -286,6 +286,8 @@ export interface TrashedFile {
   bytes: number
   /** An image's sidecar .json: the image's `from` (it comes back next to the image, under its name). */
   sidecarFor?: string
+  /** One of your skills' SKILL.md (Phase 14a): the skill's name (it comes back under a free name). */
+  skill?: string
 }
 
 export interface TrashItem {

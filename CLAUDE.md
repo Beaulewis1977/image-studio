@@ -145,7 +145,7 @@ My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\clau
 **Where they are**
 
 - Built-in image skills: `skills/builtin/<name>/SKILL.md` in the repo, built into the app as text (`src/main/skills/builtin.ts`). Agent Skills format: front matter `name` (= folder name; `a-z`, `0-9`, single hyphens, ≤ 64), `description` (≤ 1,024), `metadata.version`; body ≤ 20,000 characters; no other files.
-- My own skills: `%APPDATA%\ImageStudio\skills\<name>\SKILL.md`, managed in Settings → Skills (delete → Trash, kind `skill`, the whole text in the record). Turned-off skills: `settings.skills.off`.
+- My own skills: `%APPDATA%\ImageStudio\skills\<name>\SKILL.md`, managed in Settings → Skills (a new skill never takes a name whose folder or file exists; delete moves its `SKILL.md` into the Trash, kind `skill`; restore never overwrites: a taken name comes back as `<name>-restored`). Backups hold only `skills/<name>/SKILL.md` and `texts/<sha256>.txt`, never through links. Turned-off skills: `settings.skills.off`.
 - Code: `src/shared/skills.ts` (format checks, the auto-include table, `pickSkills`), `src/main/skills/store.ts` (the store), `src/main/skills/instructions.ts` (the texts the chat model gets and the instruction order), `src/main/skills/texts.ts` (the text store for "What was sent"), `src/main/tools/skill-tools.ts` (`load_skill`). The texts are in `docs/phase-14-image-upgrade.md`.
 - App tools live in the tool registry (`src/main/tools/`). `load_skill` is a registry tool with `risk: 'read'`, no approval, no cost, **not** offered in General mode.
 
@@ -402,7 +402,7 @@ Make it feel like generating images in ChatGPT.
   - the network allow-list;
   - phone pairing and auth;
   - the file-access guard (Phase 12): outside folders, `..`, symlinks/junctions, credential files, writes only to the output folder after confirmation, and the preview matching exactly what's sent;
-  - skills (Phase 14a): Direct mode never gets skill text (the outgoing prompt equals my words byte for byte), and `load_skill` can read nothing but enabled skills.
+  - skills (Phase 14a): Direct mode never gets skill text (the outgoing prompt is exactly my text, apart from leading and trailing whitespace), and `load_skill` can read nothing but enabled skills.
 - **Skill-picking check** (Phase 14a on): a short real-data check that a real chat model reads the right skill before making the image (cases, cost limit and pass bar in `docs/phase-14-image-upgrade.md`). Never part of `npm test` or CI.
 - **Playwright** browser tests for the chat, gallery, settings and phone screens. They clean up their own temp folders.
 - Screenshots for docs: fixtures mode only, never real data.

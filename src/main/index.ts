@@ -587,11 +587,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     roots,
     db,
     libraryDir,
-    skills: {
-      record: (name) => skills.record(name),
-      remove: (name) => skills.remove(name),
-      restore: (r) => skills.restore(r)
-    },
+    skills,
     // After a permanent delete you confirmed: a deleted chat's messages file goes
     // too, and for images the app's own data (its copy of an upload or a waiting
     // image, and its thumbnails); a deleted collection leaves its images.

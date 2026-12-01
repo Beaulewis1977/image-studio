@@ -18,6 +18,7 @@ import type { Message } from '@shared/chat'
 import { refusedFormat } from '@shared/options'
 import { coerceVideoOptions, videoInputProblem, videoMaxInputs } from '@shared/video-options'
 import { cleanFileName } from '@shared/naming'
+import { costOf } from '@shared/pricing'
 import { NAME_RULE, READ_FIRST } from '../skills/instructions'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
@@ -462,7 +463,17 @@ function imagePlugin(
             capTool: ctx.turn.capTool,
             ...(ctx.turn.gifTool ? { gifTool: true } : {}),
             ...(a.lineage ? { lineage: a.lineage } : {}),
-            ...(a.fileName ? { name: a.fileName } : {})
+            ...(a.fileName ? { name: a.fileName } : {}),
+            // "What was sent": this call's estimate, and each image's share of its cost.
+            ...(a.video
+              ? {}
+              : {
+                  estimate: d.imageEstimate(a.ref, a.opts!, a.prompt.length, a.inDims),
+                  cost: shareOf(
+                    costOf(outcome.usage, d.registry.prices()),
+                    Math.max(1, outcome.results.length)
+                  )
+                })
           })
           if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)
           const answer = imageAnswer(d, ctx, ctx.messagesNow(), a, saved)
@@ -478,6 +489,20 @@ function imagePlugin(
         }
       }
     }
+  }
+}
+
+/** One image's share of a request's cost. */
+export function shareOf(cost: Cost, n: number): Cost {
+  if (n <= 1) return cost
+  return {
+    ...cost,
+    lines: cost.lines.map((l) => ({
+      ...l,
+      quantity: l.quantity / n,
+      usd: l.usd === null ? null : l.usd / n
+    })),
+    usd: cost.usd / n
   }
 }
 

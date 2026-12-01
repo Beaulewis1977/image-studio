@@ -230,3 +230,67 @@ describe('What was sent', () => {
     }
   })
 })
+
+describe('Reuse in Direct from the gallery', () => {
+  it('fills a composer that is still loading its defaults, with the copy that went', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.evaluate(() => {
+        const stub = (
+          globalThis as unknown as { stub: { gallery: { images: Record<string, unknown>[] } } }
+        ).stub
+        stub.gallery.images.unshift({
+          id: 'img-reuse',
+          path: 'C:\\Users\\alex\\Pictures\\Image Studio\\fox edit.png',
+          name: 'fox edit',
+          format: 'png',
+          mime: 'image/png',
+          width: 1024,
+          height: 1024,
+          prompt: 'Make the apron green',
+          imageRef: { provider: 'openai', model: 'gpt-image-2.6-flare' },
+          options: { size: '1024x1024', quality: 'low', format: 'png' },
+          sessionId: 's-4',
+          createdAt: Date.now() + 1000,
+          lineage: { kind: 'edit', parentId: 'img-1', inputIds: ['img-1'], sentIds: ['img-2'] },
+          sent: { mode: 'direct', promptFrom: 'direct' }
+        })
+      })
+      await side(page).getByRole('button', { name: 'Gallery' }).click()
+      await page.locator('#gallery-cell-img-reuse').click()
+      await page.keyboard.press('Enter')
+      const panel = page.locator('[data-detail-panel="img-reuse"]')
+      await panel.locator('[data-detail-sent] > summary').click()
+      await panel.locator('[data-reuse-direct]').click()
+      // The chat opens; its composer loads its defaults after the reuse came.
+      await expect
+        .poll(() => page.getByRole('textbox', { name: 'Message' }).inputValue())
+        .toBe('Make the apron green')
+      await expect
+        .poll(() => page.getByRole('radio', { name: 'Direct' }).getAttribute('data-state'))
+        .toBe('on')
+      // The image that went was a copy (img-2): that copy goes again.
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (
+                globalThis as unknown as {
+                  stub: { lastEstimate?: { mode: string; attachments?: unknown[] } }
+                }
+              ).stub.lastEstimate
+          )
+        )
+        .toMatchObject({
+          mode: 'direct',
+          attachments: [{ assetId: 'img-1', role: 'edit', sendAssetId: 'img-2' }]
+        })
+      expect(await calls(page, 'send')).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+})

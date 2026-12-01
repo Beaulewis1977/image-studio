@@ -4,7 +4,7 @@
 // (skills.off). Nothing here runs a skill, follows a link or reads any other
 // file: a skill is its SKILL.md text (CLAUDE.md hard rule 10).
 
-import { lstat, readdir, readFile, rmdir, unlink } from 'node:fs/promises'
+import { lstat, readdir, readFile, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   copyName,
@@ -68,8 +68,32 @@ export class SkillStore {
     return join(this.d.dataDir, SKILLS_DIR)
   }
 
-  private file(name: string): string {
+  /** Where a skill of yours is (or would be): skills\<name>\SKILL.md in the data folder. */
+  fileOf(name: string): string {
     return join(this.dir(), name, 'SKILL.md')
+  }
+
+  private file(name: string): string {
+    return this.fileOf(name)
+  }
+
+  /** A name is taken: a skill has it, or its folder (or anything with its name) is in skills\. */
+  private async takenOnDisk(name: string): Promise<boolean> {
+    if (this.taken(name)) return true
+    return !!(await lstat(join(this.dir(), name)).catch(() => null))
+  }
+
+  /**
+   * A free name for a skill restored from the Trash: its own, else
+   * <name>-restored, <name>-restored-2… (never one that's taken, on disk too).
+   */
+  async freeName(name: string): Promise<string> {
+    if (!(await this.takenOnDisk(name))) return name
+    const base = `${name.slice(0, 64 - '-restored-99'.length)}-restored`
+    if (!(await this.takenOnDisk(base))) return base
+    for (let i = 2; i < 100; i++)
+      if (!(await this.takenOnDisk(`${base}-${i}`))) return `${base}-${i}`
+    throw new Error('No free name for the restored skill.')
   }
 
   /** One change at a time. */
@@ -112,7 +136,7 @@ export class SkillStore {
           continue
         }
         if (st.size > SKILL_FILE_MAX) {
-          bad('Its SKILL.md is too large (32 KB at most).')
+          bad('Its SKILL.md is too large (72 KB at most).')
           continue
         }
         try {
@@ -193,9 +217,16 @@ export class SkillStore {
       if (p) throw new Error(p)
       if (this.builtin.has(s.name))
         throw new Error('A built-in skill has this name: pick another (or duplicate it to edit).')
-      if (mode === 'new' && this.mine.has(s.name))
-        throw new Error('You already have a skill with this name.')
+      // Never over anything: a new skill needs a name no skill, folder or file has.
+      if (mode === 'new' && (await this.takenOnDisk(s.name)))
+        throw new Error('You already have a skill (or a folder) with this name.')
       if (mode === 'edit' && !this.mine.has(s.name)) throw new Error('That skill no longer exists.')
+      // An edit writes only into the skill's own file (a real file, still there).
+      if (mode === 'edit') {
+        const st = await lstat(this.file(s.name)).catch(() => null)
+        if (!st?.isFile() || st.isSymbolicLink())
+          throw new Error('That skill’s file isn’t there any more.')
+      }
       const text = skillFile(s, 'You')
       const e = entry(text, s.name)
       // The written file must read back the same (never saved half-way).
@@ -246,45 +277,56 @@ export class SkillStore {
     return { id: name, name, text: m.text }
   }
 
-  /** Remove your skill's file (the Trash keeps its record). Only its SKILL.md and its then-empty folder. */
-  remove(name: string): Promise<void> {
-    return this.serial(async () => {
-      if (!this.mine.has(name)) return
-      this.mine.delete(name)
-      const path = this.file(name)
-      await assertRealInside(path, [this.d.dataDir])
-      await unlink(path).catch((err: NodeJS.ErrnoException) => {
-        if (err.code !== 'ENOENT') throw err
-      })
-      await rmdir(join(this.dir(), name)).catch(() => undefined)
-    })
+  /**
+   * Your skill went to the Trash (its SKILL.md was moved there with it): no
+   * longer used. Its folder goes only if it's empty.
+   */
+  forget(name: string): void {
+    this.mine.delete(name)
+  }
+
+  /** After a move to the Trash: the skill's folder, only if it's empty. */
+  async dropEmptyFolder(name: string): Promise<void> {
+    await rmdir(join(this.dir(), name)).catch(() => undefined)
   }
 
   /**
-   * Put a skill back from the Trash. Never over one with its name: it comes
-   * back as a copy (`<name>-mine`…) then. Returns the name it has.
+   * A skill is back from the Trash: its SKILL.md was moved back (by the Trash,
+   * to `name`, a name freeName gave). Under another name its front matter is
+   * written again, into that same file (its own, just moved there). A file
+   * that isn't there is written new from the record; a different skill's file
+   * is never written over. Returns the name it has.
    */
-  restore(r: SkillRecord): Promise<string> {
+  restore(r: SkillRecord, name = r.name): Promise<string> {
     return this.serial(async () => {
-      let name = r.name
-      let text = r.text
-      if (this.taken(name)) {
-        const p = parseSkill(text, name)
-        if (!p.ok) throw new Error(p.problem)
-        name = copyName(name, (n) => this.taken(n))
-        text = skillFile(
-          {
-            name,
-            description: p.skill.description,
-            ...(p.skill.version ? { version: p.skill.version } : {}),
-            body: p.skill.body
-          },
-          'You'
-        )
-      }
+      const p = parseSkill(r.text, r.name)
+      if (!p.ok) throw new Error(p.problem)
+      const text =
+        name === r.name
+          ? r.text
+          : skillFile(
+              {
+                name,
+                description: p.skill.description,
+                ...(p.skill.version ? { version: p.skill.version } : {}),
+                body: p.skill.body
+              },
+              'You'
+            )
+      const path = this.file(name)
+      const st = await lstat(path).catch(() => null)
+      if (st) {
+        if (!st.isFile() || st.isSymbolicLink())
+          throw new Error('The restored skill’s file isn’t a plain file.')
+        const on = await readFile(path, 'utf8')
+        // The file the Trash moved back is this skill's (the same text);
+        // anything else is never written over.
+        if (on !== r.text && on !== text)
+          throw new Error(`There’s already a skill file at ${name}.`)
+        if (on !== text) await writeFileAtomic(path, text, [this.d.dataDir])
+      } else await writeFileAtomic(path, text, [this.d.dataDir])
       const e = entry(text, name)
       if (typeof e === 'string') throw new Error(e)
-      await writeFileAtomic(this.file(name), text, [this.d.dataDir])
       this.mine.set(name, e)
       return name
     })

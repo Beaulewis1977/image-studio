@@ -15,8 +15,16 @@ export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export const SKILL_NAME_MAX = 64
 export const SKILL_DESCRIPTION_MAX = 1024
 export const SKILL_BODY_MAX = 20_000
-/** A whole SKILL.md (front matter and body), checked before it's read. */
-export const SKILL_FILE_MAX = 32 * 1024
+/**
+ * A whole SKILL.md in UTF-8 bytes (front matter and body): the one limit for
+ * saving and for reading (a 20,000-character body in any script fits).
+ */
+export const SKILL_FILE_MAX = 72 * 1024
+
+/** A SKILL.md's size in UTF-8 bytes (the same count on disk and when saved). */
+export function skillFileBytes(text: string): number {
+  return new TextEncoder().encode(text).length
+}
 /** Skills in use (auto-included, then pinned) that go in full; the rest are listed. */
 export const SKILLS_IN_FULL = 4
 /** load_skill calls per reply (a third gets a short "go ahead" answer). */
@@ -130,7 +138,8 @@ export function parseSkill(
   folder?: string
 ): { ok: true; skill: ParsedSkill } | { ok: false; problem: string } {
   const bad = (problem: string): { ok: false; problem: string } => ({ ok: false, problem })
-  if (text.length > SKILL_FILE_MAX) return bad('The SKILL.md is too large (32 KB at most).')
+  if (skillFileBytes(text) > SKILL_FILE_MAX)
+    return bad('The SKILL.md is too large (72 KB at most).')
   const src = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   if (CONTROL.test(src)) return bad('A skill is plain text: the file has control characters.')
   if (!src.startsWith('---\n')) return bad('The SKILL.md must start with front matter (---).')

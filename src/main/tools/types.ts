@@ -161,6 +161,9 @@ export interface SaveMeta {
   tool?: AssetTool
   /** The file name the chat model gave (Phase 14a; the Name box wins over it). */
   name?: string
+  /** What each image cost (its share of the call) and the call's estimate ("What was sent"). */
+  cost?: Cost
+  estimate?: Cost
 }
 
 export interface RunCtx extends ToolCallCtx {

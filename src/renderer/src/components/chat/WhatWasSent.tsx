@@ -88,6 +88,10 @@ export function WhatWasSent({
       inputs: ids.map((id, i) => ({
         assetId: id,
         role: i === 0 && a.lineage && editKinds.has(a.lineage.kind) ? 'edit' : 'reference',
+        // The copy that actually went (sentIds), when it wasn't the image itself.
+        ...(a.lineage?.sentIds?.[i] && a.lineage.sentIds[i] !== id
+          ? { sendAssetId: a.lineage.sentIds[i] }
+          : {}),
         ...(i === 0 && a.lineage?.maskId ? { maskId: a.lineage.maskId } : {}),
         ...(i === 0 && a.lineage?.markupId ? { markupId: a.lineage.markupId } : {})
       }))

@@ -167,6 +167,8 @@ export interface StubState {
   skills: SkillInfo[]
   /** Texts "What was sent" points to, by SHA. */
   texts: Record<string, string>
+  /** The last draft the composer asked an estimate for (what it would send). */
+  lastEstimate?: Draft
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -1272,7 +1274,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return defaults()
     },
     estimate: async (_sid, draft) => ({
-      ...stubInputs(draft),
+      ...((state.lastEstimate = draft), stubInputs(draft)),
       cost: {
         lines: [],
         usd: draft.mode === 'direct' ? 0.04 : 0.05,

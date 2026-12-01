@@ -236,6 +236,8 @@ export interface Message {
   fileName?: string
   /** Assistant messages (Chat and General mode): what the reply sent (Phase 14a). */
   sent?: ReplySent
+  /** Assistant messages: the step the reply is in (0 = its first request; kept for a restart). */
+  step?: number
   /** The estimate when it was (or will be) sent. */
   estimate?: Cost
   confirm?: ConfirmNeed

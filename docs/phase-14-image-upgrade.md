@@ -34,7 +34,8 @@ skill read asks again on a "Next step" card.
 
 - A skill is a folder with a `SKILL.md`: YAML front matter (`name`, `description`, `metadata.version`), then Markdown instructions. In 14a a skill is only its `SKILL.md`.
 - **Built-in:** `skills/builtin/<name>/SKILL.md` (12 skills), built into the app as text (`src/main/skills/builtin.ts`). Read-only.
-- **Yours:** `%APPDATA%\ImageStudio\skills\<name>\SKILL.md`, written by the app (atomically) from Settings → Skills. Delete moves it to the Trash (kind `skill`; the record holds the whole text, and restore writes it again, as a copy if the name was taken). In backups (no keys). A file that fails the checks is listed with its problem and never used; folder links are never followed.
+- **Yours:** `%APPDATA%\ImageStudio\skills\<name>\SKILL.md`, written by the app (atomically, only into a new file or the skill's own) from Settings → Skills. A new skill never takes a name whose folder or file is already there. Delete moves its `SKILL.md` into the Trash with the item (kind `skill`, the same journaled move as any file); restore moves it back, and if the name is taken meanwhile it comes back as `<name>-restored` (`-restored-2`…) and says so, never over another file. A file that fails the checks is listed with its problem and never used; folder links are never followed. One size limit for saving and reading: 72 KB of UTF-8 (a 20,000-character body in any script fits).
+- **Backups:** only real files named `skills/<name>/SKILL.md` and `texts/<sha256>.txt` (on export and import); links and junctions are never followed and nothing else in those folders is taken. No keys.
 - **Settings → Skills** (after Style presets): every skill with a switch, its description and version; View; New; Edit and Delete for yours; Duplicate (a built-in's copy is `<name>-mine` and the built-in is turned off). Turned-off skills are in `settings.skills.off` (Reset turns built-ins back on).
 
 ### Which skills a request gets (Chat and General modes; never Direct)
@@ -56,7 +57,7 @@ skill read asks again on a "Next step" card.
 
 - The skills block, `load_skill`'s description and the tool guidance say: read first, then make the image in the next step.
 - **The app's image tools** (`create_image` / `edit_image`): an image call in the same step as `load_skill` is refused (free, nothing sent) with "read the skill first", and made in the next step.
-- **OpenAI's built-in image tool:** it runs at OpenAI, so it can't be refused. "What was sent" records the step the skill was read in and the image's step ("the same step as the image"), and the skill-picking check counts it. If real use shows it often, the fallback (offer the built-in image tool only from the step after a `load_skill`) is decided then.
+- **OpenAI's built-in image tool:** it runs at OpenAI, so it can't be refused. "What was sent" records the step the skill was read in and the image's step ("the same step as the image"), and the skill-picking check counts it. If real use shows it often, the fallback (offer the built-in image tool only from the step after a `load_skill`) is decided later, from real use (14a doesn't try to measure it: see the real-data check).
 - The common cases don't depend on the model: they're auto-included.
 
 ### `load_skill`
@@ -127,7 +128,7 @@ Recorded when an image is saved (never rebuilt later), on the image's record
 sent (`Message.sent`). Texts are kept once by SHA-256 in `texts/<sha256>.txt`
 in the data folder (written once, never changed or deleted; backed up).
 
-- The prompt and where it came from: Direct = your exact words; the app's tool = the call's `prompt`; OpenAI's built-in tool = written by the chat model, shown as the revised prompt OpenAI returned (never a made-up one).
+- The prompt and where it came from: Direct = exactly your text, apart from leading and trailing whitespace (trimmed since Phase 2); the app's tool = the call's `prompt`; OpenAI's built-in tool = written by the chat model, shown as the revised prompt OpenAI returned (never a made-up one).
 - Settings as sent, and the app's notes about them.
 - Images sent, in order (from the lineage): mask or markup, and the copy that went.
 - The whole instructions; skills auto-included (with the rule), pinned, listed and read (with the step); document files (name, type, size, SHA-256).
@@ -157,7 +158,9 @@ store (atomic, built-in names refused, broken files, links never followed,
 duplicate, Trash and restore); the text store; backups; in a chat with the
 fake OpenAI server: read in step 1 and image in step 2 with `max_tool_calls: 1`
 on both, the same step on the built-in tool recorded, the same step on the
-app's tools refused and redone, Direct mode's prompt byte for byte, General
+app's tools refused and redone, Direct mode's prompt exactly your text apart
+from leading and trailing whitespace (inner spaces, line breaks and symbols
+kept; skills never change it), General
 mode without the list, a turned-off skill unreadable, the estimate counting
 skills, file names and the project pattern. Browser
 (`tests/skills.browser.test.ts`): Settings → Skills, Preview instructions, the
@@ -167,7 +170,7 @@ Skills chip, What was sent and Reuse in Direct.
 
 1. **The skill-picking check** (below). Estimate shown first; wait for the OK.
 2. A pinned skill with a chat model that has no function tools: its text is in the instructions, no list.
-3. Direct mode with skills on and pinned: the panel shows your exact words only.
+3. Direct mode with skills on and pinned: the panel shows exactly your text (apart from leading and trailing whitespace).
 4. Edit one of your skills, make another image: the old image shows the old text, the new one the new.
 5. Phone: What was sent opens read-only.
 6. File names: a naming rule in a project's instructions with "Use the app's image tools" on, and the Name box.
@@ -179,6 +182,14 @@ model picks the right skill from its description and reads it before making
 the image. Run it again whenever a built-in skill's description changes, a
 built-in skill is added or removed, the skills texts change, or the default
 chat model changes (only the affected cases).
+
+**What it covers:** with the daily cap on, Chat mode uses the app's image
+tools (`create_image` / `edit_image`), so this check measures skill picking
+and "read first" on **the app's tools path** (where a same-step image call
+is refused and redone). It doesn't measure how often OpenAI's built-in image
+tool makes an image in the same step as `load_skill`: that stays as it is,
+"What was sent" records "same step" when it happens, and any fallback for the
+built-in tool is decided later from real use.
 
 **Setup:** daily cap $1. Chat **GPT-6 Luna** (effort none); image **GPT Image
 2.6 Flare**, Quality Low, the smallest size, Background Auto, PNG. All
@@ -218,10 +229,10 @@ server first).
 **Pass bar:** cases 1–10, the expected (or "also OK") skill read in step 1 in
 at least 8 of 10, never an unrelated one; 11–12 no skill and no image; 13–14
 auto-included as the table says; 15 and every case run to the end read
-**before** the image; Gemini at least 3 of 4. **On a miss:** improve that
+**before** the image (on the app's tools path a same-step call shows as
+refused and redone); Gemini at least 3 of 4. **On a miss:** improve that
 skill's `description` (not its body) and re-run only the missed cases, once.
-An image in the same step as the read more than once: propose the fallback
-and wait for the OK. Report: case, model, what was read, in which step, image
+Report: case, model, what was read, in which step, image
 or not, cost; total; what changed.
 
 ## 14b and 14c (later; planned when each starts)

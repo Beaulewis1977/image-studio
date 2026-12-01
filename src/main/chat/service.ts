@@ -2402,6 +2402,8 @@ export class ChatService {
       lineage?: Lineage | null
       /** The newest image in the chat before this reply (what a built-in "edit" most likely changed). */
       editParent?: { assetId: string; sentId: string }
+      /** The format the built-in image tool was asked for (kept with its images). */
+      nativeFormat?: string
     }
   ): ChatContext & { roundText: () => string } {
     let roundText = ''
@@ -2477,7 +2479,12 @@ export class ChatService {
               revisedPrompt: e.revisedPrompt,
               imageRef: e.model,
               chatRef: req.chatModel,
-              options: { size: e.size, quality: e.quality, background: e.background },
+              options: {
+                size: e.size,
+                quality: e.quality,
+                background: e.background,
+                ...(req.nativeFormat ? { format: req.nativeFormat } : {})
+              },
               ...((): { parentId?: string | null; lineage?: Lineage } => {
                 if (req.lineage) return { parentId: req.lineage.parentId, lineage: req.lineage }
                 // The tool reports "edit" but not which image: the newest one, marked inferred.
@@ -2628,17 +2635,19 @@ export class ChatService {
     step: number,
     madeThisStep: readonly ContextImage[]
   ): Promise<void> {
-    const name = /^Skill "([a-z0-9-]{1,64})" \(version /.exec(output)?.[1]
+    const name = /^Skill "([a-z0-9-]{1,64})" \(version [^\n]*\):\n/.exec(output)?.[1]
     const s = name ? this.skills.get(name) : undefined
     const m = rt.log.get(asstId)
-    if (!s || !m?.sent) return
+    if (!name || !m?.sent) return
+    // Exactly the text the chat model was given (its answer after the first line).
+    const body = output.slice(output.indexOf('\n') + 1)
     const loaded: SentSkill = {
-      name: s.name,
-      sha256: await this.texts.put(s.body),
+      name,
+      sha256: await this.texts.put(body),
       how: 'loaded',
       step,
-      builtin: s.builtin,
-      ...(s.version ? { version: s.version } : {})
+      ...(s ? { builtin: s.builtin } : {}),
+      ...(s?.version ? { version: s.version } : {})
     }
     const sent: ReplySent = { ...m.sent, loaded: [...(m.sent.loaded ?? []), loaded] }
     this.patch(m.sessionId, rt, asstId, (x) => ({ ...x, sent }))
@@ -2664,11 +2673,13 @@ export class ChatService {
     rt: Runtime,
     asstId: string,
     promptFrom: SentRecord['promptFrom'],
-    name: { value: string; from: NameFrom } | null
+    name: { value: string; from: NameFrom } | null,
+    /** The image tool's own estimate (else the message's). */
+    estimate?: Cost
   ): SentRecord {
     const a = rt.log.get(asstId)
     const user = a?.replyTo ? rt.log.get(a.replyTo) : undefined
-    const step = this.replyStep.get(asstId)
+    const step = this.replyStep.get(asstId) ?? a?.step
     const reply =
       promptFrom !== 'direct' && a?.sent
         ? {
@@ -2683,7 +2694,7 @@ export class ChatService {
       promptFrom,
       ...(promptFrom !== 'direct' && step !== undefined ? { step } : {}),
       ...(reply ? { reply } : {}),
-      ...(user?.estimate ? { estimate: user.estimate } : {}),
+      ...(estimate ? { estimate } : user?.estimate ? { estimate: user.estimate } : {}),
       ...(a?.notices?.length ? { notes: [...a.notices] } : {}),
       ...(name ? { name } : { name: { value: '', from: 'fallback' as const } })
     }
@@ -2872,9 +2883,14 @@ export class ChatService {
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
+    // A reply picked up after a restart goes on from the step it was in.
+    const stepBase = resume ? (rt.log.get(asstId)?.step ?? 0) : 0
     for (let round = 0; round < maxRounds; round++) {
-      // The step images made now are recorded with ("What was sent").
-      this.replyStep.set(asstId, round)
+      // The step images made now are recorded with ("What was sent"), kept on
+      // the reply too (a request picked up after a restart keeps its step).
+      const step = stepBase + round
+      this.replyStep.set(asstId, step)
+      if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
       // "Send now" while this reply works: it ends here, between steps (what it
       // already did is kept), and the new message goes next with the whole chat,
       // so the model reads it before it goes on.
@@ -3022,7 +3038,10 @@ export class ChatService {
         prompt: user.text,
         // The built-in tool's images edit what you attached to edit (if anything).
         lineage: native ? lineageFor(user.attachments ?? []) : null,
-        editParent
+        editParent,
+        ...(native && req.nativeImage?.options.format
+          ? { nativeFormat: req.nativeImage.options.format }
+          : {})
       })
       let outcome: ChatOutcome
       live.round = {
@@ -3164,7 +3183,7 @@ export class ChatService {
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
         if (call.name === LOAD_SKILL && r.item.role === 'tool')
-          await this.recordLoaded(rt, asstId, r.item.output, round, made)
+          await this.recordLoaded(rt, asstId, r.item.output, step, made)
       }
       req = {
         ...req,
@@ -3365,6 +3384,8 @@ export class ChatService {
       tool?: AssetTool
       /** The file name the chat model gave (Phase 14a; the Name box wins). */
       name?: string
+      /** The image tool's estimate ("What was sent"). */
+      estimate?: Cost
     }
   ): Promise<{ ids: string[]; failed: number }> {
     const s = this.session(sid)
@@ -3423,7 +3444,7 @@ export class ChatService {
           ...(meta.lineage ? { lineage: meta.lineage } : {}),
           ...(meta.tool ? { tool: meta.tool } : {}),
           ...nameAndSent(givenName(box, meta.name, i + 1, results.length), (g) =>
-            this.sentFor(rt, asstId, promptFrom, g)
+            this.sentFor(rt, asstId, promptFrom, g, meta.estimate)
           )
         })
         ids.push(asset.id)

@@ -11,7 +11,14 @@ export interface ReusePick {
   imageModel?: ModelRef
   image?: Partial<ImageOptionValues>
   /** The images that went, in order: the first is the edited one for an edit. */
-  inputs: { assetId: string; role: 'edit' | 'reference'; maskId?: string; markupId?: string }[]
+  inputs: {
+    assetId: string
+    role: 'edit' | 'reference'
+    /** The copy that went, when it wasn't the image itself (no location, a PNG copy…). */
+    sendAssetId?: string
+    maskId?: string
+    markupId?: string
+  }[]
 }
 
 const pending = new Map<string, ReusePick>()
