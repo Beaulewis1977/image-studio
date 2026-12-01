@@ -19,12 +19,13 @@ import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ConnectionResult, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '@tools/fake-gemini/server'
+import { startFakeCompat, type FakeCompat } from '@tools/fake-compat/server'
 import { ChatService } from './chat/service'
 import { ImageStore } from './chat/image-store'
 import { UploadStore } from './edits/uploads'
 import { InputTokenMemory } from './edits/input-memory'
 import { JobJournal } from './chat/jobs'
-import { SpendLedger } from './chat/spend'
+import { setProviderLabels, SpendLedger } from './chat/spend'
 import { CostsService } from './providers/openai/costs'
 import { hideHome, log, setLogDir } from './core/logger'
 import { noSpellcheck } from './core/spellcheck'
@@ -39,10 +40,12 @@ import {
   ToolDownloads,
   installFetchGuard,
   GEMINI_BASE,
+  isLoopbackOrigin,
   OPENAI_BASE,
   rendererRequestAllowed,
   type NetPolicy
 } from './core/net-guard'
+import { toErrorInfo } from '@shared/errors'
 import { createFetcher, createStreamFetcher } from './net/http'
 import { setOutgoingFilter, toRenderer } from './outgoing'
 import { callAsPhone, setAppPage } from './ipc-guard'
@@ -54,6 +57,10 @@ import { GEMINI_ID } from './providers/gemini/capabilities'
 import { GeminiClient } from './providers/gemini/client'
 import { GeminiModels } from './providers/gemini/models'
 import { GeminiProvider } from './providers/gemini/provider'
+import { CompatClient } from './providers/compat/client'
+import { CompatProvider } from './providers/compat/provider'
+import { EndpointStore } from './services/endpoints'
+import { fixtureEndpoint } from './fixtures/endpoint'
 import { PRICE_SOURCES } from './providers/openai/prices'
 import { CAPABILITIES_SOURCES } from './providers/openai/capabilities'
 import { ToolFallback } from './providers/openai/tool-fallback'
@@ -252,6 +259,7 @@ async function main(): Promise<void> {
 
   let fake: FakeOpenAI | undefined
   let fakeGemini: FakeGemini | undefined
+  let fakeCompat: FakeCompat | undefined
   let fakeco: { close(): Promise<void> } | undefined
   let geminiBase: string
   if (layout) {
@@ -264,6 +272,8 @@ async function main(): Promise<void> {
     apiBase = checkApiBase(fake.base, true)
     fakeGemini = await startFakeGemini()
     geminiBase = checkApiBase(fakeGemini.base, true)
+    // A custom endpoint to show (Phase 10a): the fake OpenAI-compatible server.
+    fakeCompat = await startFakeCompat()
     setOutgoingFilter(
       createFixturesDisplay(fixturesDisplayRules(layout.root, appRoot, app.getPath('home')))
     )
@@ -389,7 +399,34 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     models: geminiModels,
     hasKey: () => secrets.has('api', GEMINI_ID)
   })
-  const providers: Provider[] = [openai, gemini]
+  // Your custom OpenAI-compatible endpoints (Phase 10a): one provider each,
+  // added as you add them; the allow-list reads their bases on each request.
+  const endpoints = new EndpointStore(join(dataDir, 'endpoints.json'), [dataDir], !!layout)
+  await endpoints.load()
+  if (layout && fakeCompat && process.env.STUDIO_FIXTURES_EMPTY !== '1')
+    await endpoints.seedFixture(fixtureEndpoint(fakeCompat.base))
+  const compat = new Map<string, CompatProvider>()
+  const compatOf = (id: string): CompatProvider => {
+    const first = endpoints.get(id)!
+    const p = new CompatProvider({
+      endpoint: () => endpoints.get(id) ?? first,
+      client: new CompatClient({
+        base: first.base,
+        name: () => endpoints.get(id)?.name ?? first.name,
+        fetcher: createFetcher(),
+        streamFetcher: createStreamFetcher(),
+        getKey: () => secrets.get('api', id),
+        keyOptional: isLoopbackOrigin(first.base),
+        userAgent: `ImageStudio/${app.getVersion()}`
+      }),
+      keySaved: () => secrets.has('api', id),
+      grants
+    })
+    compat.set(id, p)
+    return p
+  }
+  setProviderLabels((id) => endpoints.get(id)?.name)
+  const providers: Provider[] = [openai, gemini, ...endpoints.all().map((e) => compatOf(e.id))]
   if (FAKE_PROVIDERS) {
     // A separate chunk: the packaged app doesn't contain it (electron-builder.yml).
     const fc = await import('@tools/fake-provider-b/index')
@@ -403,6 +440,16 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     }
   }
   const registry = new ProviderRegistry(providers)
+  policy = { ...policy!, userBases: () => endpoints.bases() }
+  // An endpoint added, edited or removed: a new one joins the registry; the
+  // others tell the pickers their models (or name) changed.
+  endpoints.onChange(() => {
+    for (const e of endpoints.all()) {
+      const p = compat.get(e.id)
+      if (p) p.changed()
+      else registry.add(compatOf(e.id))
+    }
+  })
   // Your own prices, from Settings → Billing & budget (read on each use).
   registry.setPriceOverrides((id) => settings.value.spending.providers[id]?.priceOverrides)
 
@@ -629,6 +676,19 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     libraryDir,
     settings,
     secrets,
+    endpoints: {
+      store: endpoints,
+      models: async (id) => {
+        const p = compat.get(id)
+        if (!p) return { ok: false, title: 'Not found', message: 'That endpoint isn’t there.' }
+        try {
+          return { ok: true, ids: await p.listRemote() }
+        } catch (err) {
+          const info = toErrorInfo(err, 'The models list couldn’t be read')
+          return { ok: false, title: info.title, message: info.message }
+        }
+      }
+    },
     account: {
       test: (provider) =>
         provider === openai.info.id
@@ -867,6 +927,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       models.clear()
       if (secrets.has('api')) void models.refresh()
     } else if (provider === gemini.info.id) gemini.keyChanged()
+    else compat.get(provider)?.changed()
   })
   // Paid jobs that were under way when the app closed carry on; images waiting
   // for the library folder move there when it's back.
@@ -934,11 +995,13 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
           inputMemory.flush(),
           optionMemory.flush(),
           db.flush(),
-          trash.flush()
+          trash.flush(),
+          endpoints.flush()
         ]).catch(() => undefined)
         await fake?.close().catch(() => undefined)
         await fakeco?.close().catch(() => undefined)
         await fakeGemini?.close().catch(() => undefined)
+        await fakeCompat?.close().catch(() => undefined)
       },
       closeWrites,
       warn: (m) => log.warn(m),

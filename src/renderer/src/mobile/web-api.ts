@@ -482,6 +482,11 @@ export const phoneApi: StudioApi = {
   deleteKey: onPc('Keys'),
   testConnection: onPc('The connection test'),
   lastConnection: async () => null,
+  endpoints: onPc('Custom endpoints'),
+  addEndpoint: onPc('Custom endpoints'),
+  updateEndpoint: onPc('Custom endpoints'),
+  removeEndpoint: onPc('Custom endpoints'),
+  endpointModels: onPc('Custom endpoints'),
 
   models: () => rpc('models'),
   refreshModels: () => rpc('models'),

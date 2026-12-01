@@ -37,6 +37,8 @@ import {
 import { log } from './core/logger'
 import { externalAllowed } from './core/net-guard'
 import { handle, originOf } from './ipc-guard'
+import type { EndpointStore } from './services/endpoints'
+import type { EndpointModelsResult } from '@shared/endpoints'
 import type { ProviderRegistry } from './providers/registry'
 import type { Database } from './services/db'
 import { storageUsage } from './services/library'
@@ -64,6 +66,13 @@ export interface CostsReader {
   reportedForDay(t: number): number | undefined
 }
 
+/** Your custom endpoints (Phase 10a): PC only (the phone's allow-list has none of these). */
+export interface EndpointDeps {
+  store: EndpointStore
+  /** GET {base}/models (free): the model ids the endpoint lists. */
+  models: (id: string) => Promise<EndpointModelsResult>
+}
+
 export interface IpcDeps {
   info: () => AppInfo
   fixtures: boolean
@@ -73,6 +82,7 @@ export interface IpcDeps {
   settings: SettingsService
   secrets: SecretsService
   account: AccountDeps
+  endpoints: EndpointDeps
   registry: ProviderRegistry
   chat: ChatService
   db: Database
@@ -143,8 +153,16 @@ const optionalId = (v: unknown, name: string): string | null =>
 
 /** A provider this run of the app has (fake ones only when they're registered). */
 function knownProvider(d: IpcDeps, v: unknown): string {
-  if (typeof v !== 'string' || !d.registry.get(v)) throw new Error('Unknown provider')
+  if (typeof v !== 'string' || !d.registry.get(v) || d.endpoints.store.get(v)?.removed)
+    throw new Error('Unknown provider')
   return v
+}
+
+/** One of your custom endpoints (not removed). */
+function endpointId(d: IpcDeps, v: unknown): string {
+  const e = typeof v === 'string' ? d.endpoints.store.get(v) : undefined
+  if (!e || e.removed) throw new Error('That endpoint isn’t there any more.')
+  return e.id
 }
 
 export function registerIpc(d: IpcDeps): void {
@@ -201,6 +219,22 @@ export function registerIpc(d: IpcDeps): void {
   handle('providers:lastConnection', (_e, provider: unknown) =>
     d.account.last(provider === undefined ? 'openai' : knownProvider(d, provider))
   )
+  // Custom endpoints (Phase 10a). Removing one blocks its host at once, then
+  // deletes its keys (the window asks first).
+  handle('endpoints:list', () => d.endpoints.store.list())
+  handle('endpoints:add', (_e, input: unknown) =>
+    d.endpoints.store.add((input ?? {}) as { name: unknown; base: unknown })
+  )
+  handle('endpoints:update', (_e, id: unknown, patch: unknown) =>
+    d.endpoints.store.update(endpointId(d, id), patch)
+  )
+  handle('endpoints:remove', async (_e, id: unknown) => {
+    const eid = endpointId(d, id)
+    await d.endpoints.store.remove(eid)
+    for (const k of d.secrets.status().providers[eid]?.keys ?? []) await d.secrets.delete(eid, k.id)
+    return d.endpoints.store.list()
+  })
+  handle('endpoints:models', (_e, id: unknown) => d.endpoints.models(endpointId(d, id)))
   handle('models:get', (): ModelsState => modelsState(d.registry))
   handle('models:refresh', async () => {
     await Promise.all(

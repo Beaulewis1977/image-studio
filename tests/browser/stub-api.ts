@@ -7,6 +7,7 @@
 
 import { billingFixture } from './stub-billing'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
+import type { Endpoint } from '../../src/shared/endpoints'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
 import type {
   Asset,
@@ -150,6 +151,8 @@ export interface StubState {
   convertPresets: RecipePreset[]
   /** While set, a conversion preview waits here until the test lets it through. */
   previewHold: (() => void)[] | null
+  /** Your custom endpoints (Phase 10a). */
+  endpoints: Endpoint[]
 }
 
 /** A 1 × 1 PNG: what a preview shows in the stub. */
@@ -333,6 +336,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const state: StubState = {
     convertPresets: [],
     previewHold: null,
+    endpoints: [],
     calls: [],
     nextAttach: [],
     estimateHold: null,
@@ -827,6 +831,44 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return connection
     },
     lastConnection: async () => connection,
+    endpoints: async () => {
+      log('endpoints')
+      return state.endpoints.filter((e) => !e.removed)
+    },
+    addEndpoint: async (input) => {
+      log('addEndpoint', input)
+      if (!/^(https:\/\/|http:\/\/localhost)/.test(input.base))
+        throw new Error('Only https:// addresses (or http://localhost for a server on this PC).')
+      const e: Endpoint = {
+        id: `custom-${state.endpoints.length + 1}`,
+        name: input.name,
+        base: input.base.replace(/\/+$/, ''),
+        streamUsage: true,
+        maxTokensField: 'max_tokens',
+        termsUrl: null,
+        models: [],
+        pricesSaved: null,
+        removed: false,
+        createdAt: Date.now()
+      }
+      state.endpoints = [...state.endpoints, e]
+      return e
+    },
+    updateEndpoint: async (id, patch) => {
+      log('updateEndpoint', id, patch)
+      const e = { ...state.endpoints.find((x) => x.id === id)!, ...patch }
+      state.endpoints = state.endpoints.map((x) => (x.id === id ? e : x))
+      return e
+    },
+    removeEndpoint: async (id) => {
+      log('removeEndpoint', id)
+      state.endpoints = state.endpoints.map((x) => (x.id === id ? { ...x, removed: true } : x))
+      return state.endpoints.filter((e) => !e.removed)
+    },
+    endpointModels: async (id) => {
+      log('endpointModels', id)
+      return { ok: true, ids: ['fake-chat-mini', 'fake-image-1'] }
+    },
     models: async () => {
       const snapshot = models()
       // The race: the first answer was taken before the refresh ended, and arrives after its event.

@@ -4,6 +4,7 @@
 
 import type { PriceTable } from './pricing'
 import type { DocFacts } from './documents'
+import type { Endpoint, EndpointModelsResult, EndpointPatch } from './endpoints'
 import type {
   ChatChange,
   Draft,
@@ -288,6 +289,16 @@ export interface StudioApi {
   /** The provider's models list with its key in use (OpenAI when no provider is given). */
   testConnection(provider?: ProviderId): Promise<ConnectionResult>
   lastConnection(provider?: ProviderId): Promise<ConnectionResult | null>
+
+  /** Your custom OpenAI-compatible endpoints (Phase 10a; PC only). */
+  endpoints(): Promise<Endpoint[]>
+  /** Add one (its address is checked: HTTPS, or http://localhost; never a built-in provider's). */
+  addEndpoint(input: { name: string; base: string }): Promise<Endpoint>
+  updateEndpoint(id: string, patch: EndpointPatch): Promise<Endpoint>
+  /** Remove one: its host is blocked at once and its keys deleted. The renderer asks first. */
+  removeEndpoint(id: string): Promise<Endpoint[]>
+  /** Read its models list (free: GET /models). */
+  endpointModels(id: string): Promise<EndpointModelsResult>
 
   /** Every provider with a key, and their models (common types). */
   models(): Promise<ModelsState>
