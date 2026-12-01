@@ -118,7 +118,7 @@ import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { holdKey, maybeKey, PaidWork } from './paid-work'
+import { heldAs, holdKey, maybeKey, PaidWork } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
@@ -2827,7 +2827,10 @@ export class ChatService {
         rt,
         asstId,
         job.id,
-        costOf(outcome.usage, this.d.registry.prices()),
+        // No usage reported: exactly what was held for it (never less).
+        outcome.usageMissing
+          ? heldAs(job.hold ?? roundHold, 'chat', send.chatModel.provider, send.chatModel.model)
+          : costOf(outcome.usage, this.d.registry.prices()),
         {
           final: last,
           live,

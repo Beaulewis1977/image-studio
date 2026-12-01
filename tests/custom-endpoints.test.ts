@@ -88,6 +88,7 @@ async function withEndpoint(
       keyOptional: true
     }),
     keySaved: () => !!key.value,
+    live: () => store.live(FIXTURE_ENDPOINT_ID),
     grants: h.grants
   })
   h.registry.add(provider)
@@ -231,18 +232,6 @@ describe('chat', () => {
     expect((call.body!.messages as { role: string }[])[0].role).toBe('system')
     expect(a.cost?.lines.every((l) => !l.estimated && l.usd !== null)).toBe(true)
     expect(a.cost?.usd).toBeGreaterThan(0)
-  })
-
-  it('no usage reported: the request’s bound counts (an estimate), and the reply says so', async () => {
-    const { key } = await withEndpoint('compat-nousage')
-    key.value = 'fake-compat-nousage-0123456789'
-    const s = h!.chat.createSession()
-    await h!.chat.send(s.id, h!.draft('Hello', { chatModel: CHAT, imageModel: IMAGE }))
-    const a = reply(await h!.idle(s.id))
-    expect(a.status).toBe('done')
-    const out = a.cost!.lines.find((l) => l.unit === 'output_token')!
-    expect(out).toMatchObject({ quantity: 4_096, estimated: true })
-    expect(JSON.stringify(a)).toMatch(/didn’t report what this reply used/)
   })
 
   it('usage in the stream can be turned off for a server that refuses stream_options', async () => {

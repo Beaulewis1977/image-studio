@@ -22,6 +22,7 @@ import {
   type StreamResult
 } from '../../net/http'
 import { classifyApiError, transportError, type ApiErrorInfo } from './errors'
+import { cleanError } from '../types'
 import type { ApiModel, ModelListResponse } from './catalog'
 
 export const ALLOWED_PATHS = [
@@ -45,12 +46,16 @@ export function pathAllowed(path: string): path is ApiPath {
 const ADMIN_PATHS: readonly string[] = ['/organization/costs']
 
 export class OpenAIError extends Error {
+  /** OpenAI's words, with every saved key taken out. */
+  readonly info: ApiErrorInfo
   constructor(
-    readonly info: ApiErrorInfo,
+    info: ApiErrorInfo,
     /** The request may have reached OpenAI (it may have been charged). */
     readonly reached = false
   ) {
-    super(info.message)
+    const clean = cleanError(info)
+    super(clean.message)
+    this.info = clean
     this.name = 'OpenAIError'
   }
 }

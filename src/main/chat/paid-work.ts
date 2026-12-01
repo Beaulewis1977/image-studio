@@ -399,11 +399,21 @@ const MIN_OUTPUT_TOKENS = 1_000
 export function heldCost(job: Pick<JobRecord, 'hold' | 'op' | 'provider' | 'model'>): Cost | null {
   const usd = job.hold ?? 0
   if (!(usd > 0) || (job.op !== 'image' && job.op !== 'video')) return null
+  return heldAs(usd, job.op, job.provider, job.model)
+}
+
+/** `usd` (what was held) as a cost of its own, marked as an estimate. */
+export function heldAs(
+  usd: number,
+  category: Cost['lines'][number]['category'],
+  provider: string,
+  model: string
+): Cost {
   return {
     lines: [
       {
-        category: job.op,
-        model: { provider: job.provider, model: job.model },
+        category,
+        model: { provider, model },
         unit: 'output_token',
         quantity: 0,
         estimated: true,

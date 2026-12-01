@@ -153,6 +153,8 @@ export interface StubState {
   previewHold: (() => void)[] | null
   /** Your custom endpoints (Phase 10a). */
   endpoints: Endpoint[]
+  /** While set, saving an endpoint waits here until the test lets it through. */
+  endpointHold: (() => void)[] | null
 }
 
 /** A 1 × 1 PNG: what a preview shows in the stub. */
@@ -337,6 +339,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     convertPresets: [],
     previewHold: null,
     endpoints: [],
+    endpointHold: null,
     calls: [],
     nextAttach: [],
     estimateHold: null,
@@ -352,14 +355,14 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     settings: { ...structuredClone(DEFAULT_SETTINGS), onboarded: opts.onboarded ?? !opts.noKey },
     keys: {
       encryptionAvailable: true,
-      api: opts.noKey ? null : { kind: 'api', masked: 'sk-fake-…test', addedAt: NOW - H },
+      api: opts.noKey ? null : { kind: 'api', masked: '••••test', addedAt: NOW - H },
       admin: null,
       unreadable: [],
       providers: opts.noKey
         ? {}
         : {
             openai: {
-              keys: [{ id: 'k1', name: 'Key 1', masked: 'sk-fake-…test', addedAt: NOW - H }],
+              keys: [{ id: 'k1', name: 'Key 1', masked: '••••test', addedAt: NOW - H }],
               active: 'k1'
             }
           }
@@ -718,7 +721,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const addStubKey = (provider: string, name: string, key: string): KeyStatus => {
     const p = state.keys.providers[provider] ?? { keys: [], active: null }
     const id = `k${p.keys.length + 1}-${Date.now()}`
-    const masked = `${key.slice(0, 4)}…${key.slice(-4)}`
+    const masked = key.length < 12 ? '••••' : `••••${key.slice(-4)}`
     state.keys = withActive(provider, {
       keys: [...p.keys, { id, name, masked, addedAt: Date.now() }],
       active: id
@@ -782,7 +785,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (kind === 'admin') {
         state.keys = {
           ...state.keys,
-          admin: { kind, masked: `sk-…${key.slice(-4)}`, addedAt: Date.now() }
+          admin: { kind, masked: `••••${key.slice(-4)}`, addedAt: Date.now() }
         }
         return state.keys
       }
@@ -856,6 +859,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     updateEndpoint: async (id, patch) => {
       log('updateEndpoint', id, patch)
+      const hold = state.endpointHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
       const e = { ...state.endpoints.find((x) => x.id === id)!, ...patch }
       state.endpoints = state.endpoints.map((x) => (x.id === id ? e : x))
       return e

@@ -39,6 +39,12 @@ export interface StoredKey {
   masked: string
   addedAt: number
   v: number
+  /**
+   * A custom endpoint's key (Phase 10a): the base it was saved for. It's
+   * only ever sent there; if the endpoint's base differs (a restored or
+   * imported endpoint), the key is dropped and you enter it again.
+   */
+  base?: string
 }
 
 export interface NamedKey extends StoredKey {
@@ -72,11 +78,25 @@ export function keyFingerprint(key: string): string {
   return createHash('sha256').update(key, 'utf8').digest('hex')
 }
 
-/** `sk-proj-…a1B2`: the key's kind prefix and its last four characters (`AIza…a1B2` for others). */
+/** Keys shorter than this show no characters at all in their mask. */
+const MASK_MIN = 12
+
+/** `••••a1B2`: at most the last four characters; a short key (under 12) shows `••••` only. */
 export function maskKey(key: string): string {
   const k = key.trim()
-  const prefix = /^(sk-(?:proj|admin|svcacct|None)-|sk-)/.exec(k)?.[1] ?? k.slice(0, 4)
-  return `${prefix}…${k.slice(-4)}`
+  return k.length < MASK_MIN ? '••••' : `••••${k.slice(-4)}`
+}
+
+/**
+ * A saved key's mask as shown. Masks saved before 1.4 (`sk-proj-…a1B2`,
+ * `AIza…a1B2`) keep only their last four characters (those keys are 20 or
+ * more characters long); a custom endpoint's older mask shows none (its key
+ * may be short).
+ */
+export function shownMask(provider: string, masked: string): string {
+  if (masked === '••••' || masked.startsWith('••••')) return masked
+  if (provider.startsWith('custom-')) return '••••'
+  return `••••${masked.slice(-4)}`
 }
 
 /** Why a pasted value isn't a key for this provider, or null when it looks like one. */
@@ -115,7 +135,8 @@ function storedKey(k: unknown): StoredKey | null {
     fp: r.fp,
     masked: r.masked,
     addedAt: typeof r.addedAt === 'number' ? r.addedAt : 0,
-    v: typeof r.v === 'number' ? r.v : 1
+    v: typeof r.v === 'number' ? r.v : 1,
+    ...(typeof r.base === 'string' ? { base: r.base } : {})
   }
 }
 
@@ -222,7 +243,7 @@ export class SecretsService {
       keys: (p?.keys ?? []).map((k) => ({
         id: k.id,
         name: k.name,
-        masked: k.masked,
+        masked: shownMask(provider, k.masked),
         addedAt: k.addedAt,
         ...(this.unreadable.has(slotOf(provider, k.id)) ? { unreadable: true } : {})
       })),
@@ -234,7 +255,7 @@ export class SecretsService {
     const o = this.store.value.providers[LEGACY_PROVIDER]
     const active = o?.keys.find((k) => k.id === o.active)
     const info = (kind: KeyKind, k: StoredKey | undefined): KeyInfo | null =>
-      k ? { kind, masked: k.masked, addedAt: k.addedAt } : null
+      k ? { kind, masked: shownMask(LEGACY_PROVIDER, k.masked), addedAt: k.addedAt } : null
     const providers: Record<string, ProviderKeyStatus> = {}
     for (const id of Object.keys(this.store.value.providers))
       providers[id] = this.providerStatus(id)
@@ -288,11 +309,11 @@ export class SecretsService {
    * Add a named key and use it. The same key twice is refused (it's
    * recognised by its fingerprint, never by comparing the keys themselves).
    */
-  async add(provider: string, name: string, key: string): Promise<KeyStatus> {
+  async add(provider: string, name: string, key: string, base?: string): Promise<KeyStatus> {
     checkProvider(provider)
     const k = key.trim()
     const n = cleanKeyName(name)
-    const stored = await this.encrypt(provider, k)
+    const stored = { ...(await this.encrypt(provider, k)), ...(base ? { base } : {}) }
     const p = this.store.value.providers[provider]
     if (p?.keys.some((x) => x.fp === stored.fp)) throw new KeyError('That key is saved already.')
     if (p?.keys.some((x) => x.name.toLowerCase() === n.toLowerCase()))
@@ -359,6 +380,50 @@ export class SecretsService {
     log.info(`Removed the ${provider} key “${k.name}”`)
     if (wasActive) this.changed(provider)
     return this.status()
+  }
+
+  /**
+   * A custom endpoint's keys saved for another base (or for none: `base`
+   * null, a removed endpoint) are deleted: a key is only ever sent to the
+   * base it was saved for. Returns how many were dropped.
+   */
+  async dropUnbound(provider: string, base: string | null): Promise<number> {
+    const stale = (this.store.value.providers[checkProvider(provider)]?.keys ?? []).filter(
+      (k) => base === null || k.base !== base
+    )
+    for (const k of stale) await this.delete(provider, k.id)
+    if (stale.length)
+      log.warn(
+        `Dropped ${stale.length} ${provider} key(s) saved for another address; enter it again`
+      )
+    return stale.length
+  }
+
+  /** The key in use for a custom endpoint, only if it was saved for exactly this base. */
+  async getFor(provider: string, base: string): Promise<string | null> {
+    const p = this.store.value.providers[provider]
+    const saved = p?.keys.find((k) => k.id === p.active)
+    if (!saved || saved.base !== base) return null
+    return this.get('api', provider)
+  }
+
+  /**
+   * Every saved key, decrypted once at startup and kept out of the log and
+   * of provider error text (whether or not it's used this run). Keys that
+   * can't be read are skipped quietly (the usual checks say so when used).
+   */
+  async registerAll(): Promise<void> {
+    if (!this.box.available()) return
+    for (const p of Object.values(this.store.value.providers))
+      for (const saved of [...p.keys, ...(p.admin ? [p.admin] : [])]) {
+        try {
+          const out = await this.box.decrypt(Buffer.from(saved.enc, 'base64'))
+          if (typeof out?.result === 'string' && keyFingerprint(out.result) === saved.fp)
+            registerSecret(out.result)
+        } catch {
+          // unreadable: nothing to hide
+        }
+      }
   }
 
   // ─── The 1.0 calls (OpenAI) ─────────────────────────────────────────────

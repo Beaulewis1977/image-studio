@@ -5,7 +5,7 @@
 // and your prices (blank: unknown, so the daily cap stops it). Removing one
 // asks first; its host is blocked at once and its keys are deleted.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Plus, Trash2, TriangleAlert } from 'lucide-react'
 import {
@@ -139,20 +139,36 @@ function EndpointCard({
   const [reading, setReading] = useState(false)
   const [typed, setTyped] = useState('')
   const local = isLocal(e.base)
+  const hasKey = useApp((s) => !!s.keys?.providers[e.id]?.active)
+  // Every save starts from the latest saved endpoint (never an older edit's
+  // copy), one at a time: the fields are locked while one is saving.
+  const latest = useRef(e)
+  useEffect(() => {
+    latest.current = e
+  }, [e])
+  const [saving, setSaving] = useState(false)
 
-  const save = async (patch: EndpointPatch): Promise<void> => {
+  const save = async (patch: (cur: Endpoint) => EndpointPatch): Promise<void> => {
+    setSaving(true)
     try {
-      onChanged(await api.updateEndpoint(e.id, patch))
+      const next = await api.updateEndpoint(e.id, patch(latest.current))
+      latest.current = next
+      onChanged(next)
       await refreshModels()
     } catch (err) {
       toast.error('That wasn’t saved', { description: errorMessage(err) })
+    } finally {
+      setSaving(false)
     }
   }
-  const setModels = (models: EndpointModel[]): Promise<void> => save({ models })
+  const setModels = (fn: (models: EndpointModel[]) => EndpointModel[]): Promise<void> =>
+    save((cur) => ({ models: fn(cur.models) }))
   const addModel = (id: string, kind: EndpointModel['kind']): void => {
     const clean = id.trim()
-    if (!clean || e.models.some((m) => m.id === clean)) return
-    void setModels([...e.models, newEndpointModel(clean, kind)])
+    if (!clean) return
+    void setModels((ms) =>
+      ms.some((m) => m.id === clean) ? ms : [...ms, newEndpointModel(clean, kind)]
+    )
   }
 
   const read = async (): Promise<void> => {
@@ -175,7 +191,7 @@ function EndpointCard({
           defaultValue={e.name}
           onBlur={(ev) => {
             const v = ev.target.value.trim()
-            if (v && v !== e.name) void save({ name: v })
+            if (v && v !== e.name) void save(() => ({ name: v }))
           }}
           aria-label="Endpoint name"
           className="h-8 w-[180px] font-medium"
@@ -208,9 +224,15 @@ function EndpointCard({
           placeholder="Its API key"
           onKeyInUseChanged={refreshModels}
         />
+        {!local && !hasKey && (
+          <p className="flex items-center gap-1 text-xs text-warning" data-endpoint-no-key>
+            <TriangleAlert className="size-3.5" />
+            No key: enter its key to use it.
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">
           Saved encrypted with Windows; shown masked, never logged, and only ever sent to{' '}
-          {new URL(e.base).host}.
+          {new URL(e.base).host} (a key is dropped if the endpoint’s address ever differs).
         </p>
       </div>
 
@@ -218,7 +240,7 @@ function EndpointCard({
         <label className="flex items-center gap-2">
           <Switch
             checked={e.streamUsage}
-            onCheckedChange={(v) => void save({ streamUsage: v })}
+            onCheckedChange={(v) => void save(() => ({ streamUsage: v }))}
             aria-label="Ask for usage while streaming"
           />
           Ask for usage while streaming
@@ -228,7 +250,7 @@ function EndpointCard({
           <Segmented
             ariaLabel="Reply length field"
             value={e.maxTokensField}
-            onChange={(v) => void save({ maxTokensField: v })}
+            onChange={(v) => void save(() => ({ maxTokensField: v }))}
             options={[
               { value: 'max_tokens', label: 'max_tokens' },
               { value: 'max_completion_tokens', label: 'max_completion_tokens' }
@@ -239,7 +261,7 @@ function EndpointCard({
           defaultValue={e.termsUrl ?? ''}
           onBlur={(ev) => {
             const v = ev.target.value.trim() || null
-            if (v !== e.termsUrl) void save({ termsUrl: v })
+            if (v !== e.termsUrl) void save(() => ({ termsUrl: v }))
           }}
           placeholder="Its terms or privacy page (https://…)"
           aria-label="Terms link"
@@ -317,15 +339,23 @@ function EndpointCard({
             })}
           </div>
         )}
-        {e.models.map((m, i) => (
-          <ModelRow
-            key={m.id}
-            model={m}
-            capOn={!!capOn}
-            onSave={(next) => void setModels(e.models.map((x, j) => (j === i ? next : x)))}
-            onRemove={() => void setModels(e.models.filter((_, j) => j !== i))}
-          />
-        ))}
+        <fieldset
+          disabled={saving}
+          className="m-0 min-w-0 space-y-2 border-0 p-0"
+          data-saving={saving ? 'yes' : 'no'}
+        >
+          {e.models.map((m) => (
+            <ModelRow
+              key={m.id}
+              model={m}
+              capOn={!!capOn}
+              onSave={(patch) =>
+                void setModels((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...patch } : x)))
+              }
+              onRemove={() => void setModels((ms) => ms.filter((x) => x.id !== m.id))}
+            />
+          ))}
+        </fieldset>
       </div>
 
       <ConfirmDialog
@@ -388,7 +418,8 @@ function ModelRow({
 }: {
   model: EndpointModel
   capOn: boolean
-  onSave: (m: EndpointModel) => void
+  /** What changed (applied to the latest saved model). */
+  onSave: (patch: Partial<EndpointModel>) => void
   onRemove: () => void
 }) {
   const missing = missingPrices(m)
@@ -400,7 +431,7 @@ function ModelRow({
           defaultValue={m.label}
           onBlur={(ev) => {
             const v = ev.target.value.trim()
-            if (v && v !== m.label) onSave({ ...m, label: v })
+            if (v && v !== m.label) onSave({ label: v })
           }}
           aria-label="Shown name"
           className="h-7 w-[160px]"
@@ -408,7 +439,7 @@ function ModelRow({
         <Segmented
           ariaLabel="Kind"
           value={m.kind}
-          onChange={(kind) => onSave({ ...m, kind })}
+          onChange={(kind) => onSave({ kind })}
           options={[
             { value: 'chat', label: 'Chat' },
             { value: 'image', label: 'Image' }
@@ -427,17 +458,11 @@ function ModelRow({
       {m.kind === 'chat' ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
           <label className="flex items-center gap-1.5">
-            <Checkbox
-              checked={m.tools}
-              onCheckedChange={(v) => onSave({ ...m, tools: v === true })}
-            />
+            <Checkbox checked={m.tools} onCheckedChange={(v) => onSave({ tools: v === true })} />
             Can use tools (make images)
           </label>
           <label className="flex items-center gap-1.5">
-            <Checkbox
-              checked={m.vision}
-              onCheckedChange={(v) => onSave({ ...m, vision: v === true })}
-            />
+            <Checkbox checked={m.vision} onCheckedChange={(v) => onSave({ vision: v === true })} />
             Sees images
           </label>
           <label className="flex items-center gap-1">
@@ -447,7 +472,7 @@ function ModelRow({
               onBlur={(ev) => {
                 const n = Math.round(Number(ev.target.value))
                 if (Number.isFinite(n) && n >= 1 && n <= 1_000_000 && n !== m.maxOutput)
-                  onSave({ ...m, maxOutput: n })
+                  onSave({ maxOutput: n })
               }}
               aria-label="Longest reply (tokens)"
               inputMode="numeric"
@@ -458,12 +483,12 @@ function ModelRow({
           <PriceInput
             label="Input / 1M"
             value={m.inputUsd}
-            onSave={(inputUsd) => onSave({ ...m, inputUsd })}
+            onSave={(inputUsd) => onSave({ inputUsd })}
           />
           <PriceInput
             label="Output / 1M"
             value={m.outputUsd}
-            onSave={(outputUsd) => onSave({ ...m, outputUsd })}
+            onSave={(outputUsd) => onSave({ outputUsd })}
           />
         </div>
       ) : (
@@ -471,7 +496,7 @@ function ModelRow({
           <PriceInput
             label="Per image"
             value={m.imageUsd}
-            onSave={(imageUsd) => onSave({ ...m, imageUsd })}
+            onSave={(imageUsd) => onSave({ imageUsd })}
           />
           <label className="flex items-center gap-1">
             Sizes
@@ -486,7 +511,7 @@ function ModelRow({
                   sizes.every((x) => /^\d{2,5}x\d{2,5}$/.test(x)) &&
                   sizes.join() !== m.sizes.join()
                 )
-                  onSave({ ...m, sizes })
+                  onSave({ sizes })
               }}
               placeholder="1024x1024, 1536x1024 (none: not sent)"
               aria-label="Sizes"

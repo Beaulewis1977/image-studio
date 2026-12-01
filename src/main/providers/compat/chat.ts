@@ -18,7 +18,7 @@
 
 import { usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
-import type { EndpointModel } from '@shared/endpoints'
+import { missingPrices, type EndpointModel } from '@shared/endpoints'
 import { parseSse } from '../../net/sse'
 import { fileText } from '../context-files'
 import { imageLine, pixelsToSend } from '../context-images'
@@ -35,7 +35,6 @@ import {
 } from '../types'
 import type { CompatClient } from './client'
 import { compatError } from './errors'
-import { chatBoundTokens } from './prices'
 
 type Json = Record<string, unknown>
 
@@ -213,7 +212,8 @@ export async function runChat(
   req: ChatRequest,
   ctx: ChatContext
 ): Promise<ChatOutcome> {
-  const native = req.tools.length > 0 && s.model.tools
+  // A model with a price you haven't entered never gets tools: one OK, one request.
+  const native = req.tools.length > 0 && s.model.tools && !missingPrices(s.model).length
   const built = await toMessages(req.instructions, req.context, s.model.vision, native)
   const maxTokens = Math.max(
     1,
@@ -325,21 +325,13 @@ export async function runChat(
         })
         .filter((c) => c.name)
     : []
-  let lines = chatUsage(s.provider, req.model, u)
-  if (!lines.length) {
-    // No usage reported: the most it could have cost counts (approved 2026-11-30).
-    const input = chatBoundTokens(built.textBytes, built.items, built.images)
-    lines = usage(
-      'chat',
-      { provider: s.provider, model: req.model },
-      { input_token: input, output_token: maxTokens },
-      input
-    ).map((l) => ({ ...l, estimated: true }))
+  const lines = chatUsage(s.provider, req.model, u)
+  // No usage reported: it settles at exactly what was held for it (approved 2026-11-30).
+  if (!lines.length)
     ctx.emit({
       type: 'notice',
       text: `${client.name} didn’t report what this reply used, so the most it could cost is counted.`
     })
-  }
   return {
     status: finish === 'length' || finish === 'content_filter' ? 'incomplete' : 'completed',
     ...(finish === 'length'
@@ -348,6 +340,7 @@ export async function runChat(
         ? { reason: 'content_filter' }
         : {}),
     toolCalls,
-    usage: lines
+    usage: lines,
+    ...(lines.length ? {} : { usageMissing: true })
   }
 }

@@ -201,9 +201,12 @@ export function registerIpc(d: IpcDeps): void {
   handle('keys:remove', async (_e, kind: unknown) =>
     d.secrets.remove(oneOf(kind, KINDS, 'key kind'))
   )
-  handle('keys:add', async (_e, provider: unknown, name: unknown, key: unknown) =>
-    d.secrets.add(knownProvider(d, provider), str(name, 'key name', 200), str(key, 'key', 600))
-  )
+  handle('keys:add', async (_e, provider: unknown, name: unknown, key: unknown) => {
+    const p = knownProvider(d, provider)
+    // A custom endpoint's key is saved for its base, and only ever sent there.
+    const base = d.endpoints.store.get(p)?.base
+    return d.secrets.add(p, str(name, 'key name', 200), str(key, 'key', 600), base)
+  })
   handle('keys:use', async (_e, provider: unknown, id: unknown) =>
     d.secrets.use(knownProvider(d, provider), str(id, 'key id', 100))
   )

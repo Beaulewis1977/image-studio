@@ -350,6 +350,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       }
   const secrets = new SecretsService(join(dataDir, 'secrets.json'), [dataDir], keyBox)
   await secrets.load()
+  // Every saved key is kept out of the log and of providers' error text.
+  await secrets.registerAll()
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api'))
     await secrets.set('api', FIXTURES_KEY)
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('admin'))
@@ -415,17 +417,28 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         name: () => endpoints.get(id)?.name ?? first.name,
         fetcher: createFetcher(),
         streamFetcher: createStreamFetcher(),
-        getKey: () => secrets.get('api', id),
+        // Only a key saved for exactly this base (rule: never sent anywhere else).
+        getKey: () => secrets.getFor(id, first.base),
         keyOptional: isLoopbackOrigin(first.base),
         userAgent: `ImageStudio/${app.getVersion()}`
       }),
       keySaved: () => secrets.has('api', id),
+      live: () => endpoints.live(id),
       grants
     })
     compat.set(id, p)
     return p
   }
   setProviderLabels((id) => endpoints.get(id)?.name)
+  // A key saved for another base than its endpoint's (a restored or imported
+  // endpoint), or for a removed one, is dropped: you enter it again.
+  const bindKeys = async (): Promise<void> => {
+    for (const e of endpoints.all())
+      await secrets
+        .dropUnbound(e.id, e.removed ? null : e.base)
+        .catch((err: unknown) => log.warn(`Checking ${e.id}'s keys: ${(err as Error).message}`))
+  }
+  await bindKeys()
   const providers: Provider[] = [openai, gemini, ...endpoints.all().map((e) => compatOf(e.id))]
   if (FAKE_PROVIDERS) {
     // A separate chunk: the packaged app doesn't contain it (electron-builder.yml).
@@ -444,6 +457,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   // An endpoint added, edited or removed: a new one joins the registry; the
   // others tell the pickers their models (or name) changed.
   endpoints.onChange(() => {
+    void bindKeys()
     for (const e of endpoints.all()) {
       const p = compat.get(e.id)
       if (p) p.changed()

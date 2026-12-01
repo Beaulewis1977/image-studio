@@ -96,4 +96,97 @@ describe('Custom endpoints in Settings', () => {
       await closePage(page)
     }
   })
+
+  it('prices save from the latest state: the fields wait while a save is under way', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
+      const section = page.locator('[data-custom-endpoints]')
+      const form = section.locator('[data-endpoint-add]')
+      await form.waitFor()
+      await form.getByLabel('Endpoint name').fill('Prices')
+      await form.getByLabel('Endpoint address').fill('https://prices.example.com/v1')
+      await form.getByRole('button', { name: 'Add' }).click()
+      const card = section.locator('[data-endpoint]').last()
+      await card.waitFor()
+      await card.getByLabel('Model id').fill('m1')
+      await card.getByRole('button', { name: 'Add chat model' }).click()
+      const row = card.locator('[data-endpoint-model="m1"]')
+      await row.waitFor()
+      // Saves wait until the test lets them through.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: { endpointHold: unknown[] | null } }).stub.endpointHold =
+          []
+      })
+      await row.getByLabel('Input / 1M').fill('0.15')
+      await row.getByLabel('Input / 1M').blur()
+      // Under way: the next field can't be changed from an older copy.
+      await expect.poll(() => card.locator('fieldset').getAttribute('data-saving')).toBe('yes')
+      expect(await row.getByLabel('Output / 1M').isDisabled()).toBe(true)
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as { stub: { endpointHold: (() => void)[] | null } })
+          .stub
+        const held = stub.endpointHold ?? []
+        stub.endpointHold = null
+        for (const r of held) r()
+      })
+      await expect.poll(() => row.getByLabel('Output / 1M').isDisabled()).toBe(false)
+      await row.getByLabel('Output / 1M').fill('0.6')
+      await row.getByLabel('Output / 1M').blur()
+      await expect.poll(() => row.locator('[data-missing-prices]').count()).toBe(0)
+      const last = (await calls(page, 'updateEndpoint')).at(-1)!
+      expect((last[1] as { models: unknown[] }).models[0]).toMatchObject({
+        id: 'm1',
+        inputUsd: 0.15,
+        outputUsd: 0.6
+      })
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a failed reply that may have been charged says so', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.evaluate(() => {
+        const now = Date.now()
+        const stub = (globalThis as unknown as { stub: { chats: Record<string, unknown[]> } }).stub
+        stub.chats['s-4'] = [
+          {
+            id: 'u-y',
+            sessionId: 's-4',
+            role: 'user',
+            createdAt: now - 2,
+            updatedAt: now - 2,
+            status: 'done',
+            text: 'hello'
+          },
+          {
+            id: 'a-y',
+            sessionId: 's-4',
+            role: 'assistant',
+            createdAt: now - 1,
+            updatedAt: now - 1,
+            status: 'failed',
+            charged: 'maybe',
+            text: 'Hel',
+            replyTo: 'u-y',
+            error: { kind: 'server', title: 'Upstream failed', message: 'It stopped.' }
+          }
+        ]
+      })
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const failed = page.locator('[data-status="failed"]')
+      await expect
+        .poll(() => failed.locator('[data-may-be-charged]').textContent())
+        .toMatch(/may have been charged/)
+      expect(await failed.locator('[data-not-charged]').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
 })

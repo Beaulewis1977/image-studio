@@ -23,6 +23,7 @@ import type {
   UsageLine
 } from '@shared/providers/types'
 import type { PriceTable } from '@shared/pricing'
+import { redactSecrets } from '../core/secret-text'
 
 export interface ImageData {
   mime: string
@@ -205,6 +206,11 @@ export interface ChatOutcome {
   /** The app's tools the model called: the app runs them, then continues the turn. */
   toolCalls: ToolCall[]
   usage: UsageLine[]
+  /**
+   * The provider reported no usage (a custom endpoint may not): the reply
+   * settles at exactly what was held for it, never less.
+   */
+  usageMissing?: boolean
   /** The note to continue from next turn. */
   state?: ChatState
 }
@@ -273,13 +279,29 @@ export interface VideoOutcome {
 
 /** A provider error, with whether the request may already have been charged. */
 export class ProviderError extends Error {
+  /** What the provider said, with every saved key taken out (it's logged, shown and sent to the phone). */
+  readonly info: ErrorInfo
   constructor(
-    readonly info: ErrorInfo,
+    info: ErrorInfo,
     /** no: nothing was accepted. maybe: the request may have reached the provider. */
     readonly charged: 'no' | 'maybe' = 'no'
   ) {
-    super(info.message)
+    const clean = cleanError(info)
+    super(clean.message)
+    this.info = clean
     this.name = 'ProviderError'
+  }
+}
+
+/** An error's text with every saved key (any provider's) redacted. */
+export function cleanError<T extends { title?: string; message: string; code?: string }>(
+  info: T
+): T {
+  return {
+    ...info,
+    ...(info.title !== undefined ? { title: redactSecrets(info.title) } : {}),
+    message: redactSecrets(info.message),
+    ...(info.code !== undefined ? { code: redactSecrets(info.code) } : {})
   }
 }
 

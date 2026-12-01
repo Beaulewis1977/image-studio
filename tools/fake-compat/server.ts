@@ -8,7 +8,7 @@
 // `n: 1` for images, no `strict` on tools.
 //
 // Scenarios: the key `fake-compat-<scenario>-…` (or setScenario()):
-//   ok · invalid (401) · broke (402) · busy (429 with Retry-After) ·
+//   ok · invalid (401) · echo (401 with the key in its text) · broke (402) · busy (429 with Retry-After) ·
 //   nousage (no usage, even when asked) · strict (400 for stream_options) ·
 //   midstream (an `error` inside the 200 stream, after some text) ·
 //   cutoff (the stream ends with no finish and no [DONE]) ·
@@ -86,6 +86,8 @@ export async function startFakeCompat(): Promise<FakeCompat> {
       const key = authorization?.slice(7) ?? ''
       const scenario = fixed ?? (/^fake-compat-([a-z]+)-/.exec(key)?.[1] || 'ok')
       if (scenario === 'invalid') return fail(res, 401, 'Incorrect API key provided.')
+      // Some servers echo the key in their error text.
+      if (scenario === 'echo') return fail(res, 401, `Incorrect API key provided: ${key}.`)
       if (scenario === 'broke') return fail(res, 402, 'Insufficient credits.')
       if (scenario === 'busy')
         return json(res, 429, { error: { message: 'Slow down.' } }, { 'Retry-After': '3' })

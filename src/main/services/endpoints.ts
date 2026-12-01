@@ -55,6 +55,12 @@ const priceKey = (e: Pick<Endpoint, 'models'>): string =>
 export class EndpointStore {
   private readonly store: JsonStore<EndpointsFile>
   private readonly listeners = new Set<() => void>()
+  /**
+   * The endpoints the network may reach: those on disk (an added one only
+   * once its save succeeded), less any being removed (blocked before its
+   * removal is even written).
+   */
+  private committed: Endpoint[] = []
 
   constructor(
     path: string,
@@ -70,6 +76,7 @@ export class EndpointStore {
 
   async load(): Promise<void> {
     await this.store.load()
+    this.committed = structuredClone(this.all())
   }
 
   flush(): Promise<void> {
@@ -95,9 +102,14 @@ export class EndpointStore {
     return this.all().find((e) => e.id === id)
   }
 
-  /** The bases the network may reach (rule 3): the endpoints you have, nothing else. */
+  /** The bases the network may reach (rule 3): the endpoints you have, as saved; nothing else. */
   bases(): string[] {
-    return this.list().map((e) => e.base)
+    return this.committed.filter((e) => !e.removed).map((e) => e.base)
+  }
+
+  /** It's saved and not removed (checked at the time of each request it makes). */
+  live(id: string): boolean {
+    return this.committed.some((e) => e.id === id && !e.removed)
   }
 
   private async save(fn: (d: EndpointsFile) => void): Promise<void> {
@@ -110,6 +122,11 @@ export class EndpointStore {
       this.store.set(before)
       throw err
     }
+    // On disk now: what the network may reach follows it (never a removed one).
+    const removed = new Set(this.committed.filter((e) => e.removed).map((e) => e.id))
+    this.committed = structuredClone(this.all()).map((e) =>
+      removed.has(e.id) ? { ...e, removed: true } : e
+    )
     for (const l of this.listeners) l()
   }
 
@@ -173,6 +190,8 @@ export class EndpointStore {
   async remove(id: string): Promise<void> {
     const cur = this.get(id)
     if (!cur || cur.removed) return
+    // Blocked at once, before the removal is written (and for good, even if it can't be).
+    this.committed = this.committed.map((e) => (e.id === id ? { ...e, removed: true } : e))
     await this.save((d) => {
       d.endpoints = d.endpoints.map((e) => (e.id === id ? { ...e, removed: true } : e))
     })
@@ -183,7 +202,8 @@ export class EndpointStore {
   async seedFixture(e: Omit<Endpoint, 'createdAt' | 'removed' | 'pricesSaved'>): Promise<void> {
     const base = checkEndpointBase(e.base, this.fake)
     const cur = this.get(e.id)
-    if (cur && cur.base === base && !cur.removed) return
+    // A removed endpoint is never reached again (fixtures too).
+    if (cur?.removed || cur?.base === base) return
     const next = endpointSchema.parse({
       ...e,
       base,

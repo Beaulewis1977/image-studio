@@ -365,6 +365,12 @@ function Status({ m }: { m: Message }) {
             Not charged.
           </div>
         )}
+        {m.charged === 'maybe' && (
+          <div className="mt-0.5 flex items-center gap-1 text-2xs text-warning" data-may-be-charged>
+            <AlertTriangle className="size-3" />
+            It may have been charged.
+          </div>
+        )}
         {m.error?.moderation?.categories?.length ? (
           <div className="mt-0.5 text-2xs text-muted-foreground">
             Flagged: {m.error.moderation.categories.join(', ')}

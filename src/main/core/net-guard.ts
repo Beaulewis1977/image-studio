@@ -90,6 +90,8 @@ export function outboundAllowed(url: string, apiBase: string): boolean {
   const u = parse(url)
   const b = parse(apiBase)
   if (!u || !b || u.username || u.password) return false
+  // A base at the origin's root (a custom endpoint at https://host, Phase 10a): that whole origin.
+  if (b.pathname === '/') return u.origin === b.origin
   return (
     u.origin === b.origin && (u.pathname === b.pathname || u.pathname.startsWith(`${b.pathname}/`))
   )
@@ -138,6 +140,8 @@ export function checkEndpointBase(url: string, fake = false): string {
  */
 export class DownloadGrants {
   private readonly grants = new Map<string, number>()
+  /** Grants that last only while their source exists (a custom endpoint's image link). */
+  private readonly alive = new Map<string, () => boolean>()
 
   constructor(
     private readonly allowLoopback = false,
@@ -150,7 +154,7 @@ export class DownloadGrants {
    * (a custom endpoint's image link, Phase 10a: only from the endpoint's own
    * host); an endpoint on this PC (`http://localhost`) may then be http.
    */
-  grant(url: string, ttlMs = 60 * 60_000, origin?: string): string {
+  grant(url: string, ttlMs = 60 * 60_000, origin?: string, alive?: () => boolean): string {
     const u = parse(url)
     if (!u || u.username || u.password) throw new NetworkBlockedError(url)
     if (origin !== undefined && u.origin !== origin) throw new NetworkBlockedError(url)
@@ -159,6 +163,8 @@ export class DownloadGrants {
     if (loopback ? !(this.allowLoopback || ownLoopback) : u.protocol !== 'https:')
       throw new NetworkBlockedError(url)
     this.grants.set(u.href, this.now() + ttlMs)
+    if (alive) this.alive.set(u.href, alive)
+    else this.alive.delete(u.href)
     return u.href
   }
 
@@ -167,8 +173,9 @@ export class DownloadGrants {
     if (!u) return false
     const until = this.grants.get(u.href)
     if (until === undefined) return false
-    if (until < this.now()) {
-      this.grants.delete(u.href)
+    // Checked at the time of each request: an endpoint removed since is never reached.
+    if (until < this.now() || this.alive.get(u.href)?.() === false) {
+      this.revoke(u.href)
       return false
     }
     return true
@@ -176,7 +183,9 @@ export class DownloadGrants {
 
   revoke(url: string): void {
     const u = parse(url)
-    if (u) this.grants.delete(u.href)
+    if (!u) return
+    this.grants.delete(u.href)
+    this.alive.delete(u.href)
   }
 }
 

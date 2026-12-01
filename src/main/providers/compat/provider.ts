@@ -11,7 +11,7 @@
 
 import type { ModelInfo } from '@shared/providers/types'
 import type { PriceTable } from '@shared/pricing'
-import type { Endpoint, EndpointModel } from '@shared/endpoints'
+import { missingPrices, type Endpoint, type EndpointModel } from '@shared/endpoints'
 import { isLoopbackOrigin, type DownloadGrants } from '../../core/net-guard'
 import {
   ProviderError,
@@ -36,6 +36,8 @@ export interface CompatDeps {
   client: CompatClient
   /** A key is saved for it. */
   keySaved: () => boolean
+  /** It's saved and not removed (checked at the time of each image link download). */
+  live: () => boolean
   grants: DownloadGrants
 }
 
@@ -59,7 +61,8 @@ export function modelInfoOf(e: Endpoint, m: EndpointModel): ModelInfo {
       chat: {
         streaming: true,
         maxOutputTokens: m.maxOutput,
-        functionTools: m.tools,
+        // A price you haven't entered: no tools (each request asks on its own).
+        functionTools: m.tools && !missingPrices(m).length,
         imageInput: m.vision,
         pdfInput: false
       }
@@ -211,7 +214,7 @@ export class CompatProvider implements Provider {
   readonly image = {
     run: (req: ImageRequest, ctx: ImageContext) => {
       this.model(req.model, 'image')
-      return runImage(this.d.client, this.e.id, this.d.grants, req, ctx)
+      return runImage(this.d.client, this.e.id, this.d.grants, req, ctx, this.d.live)
     }
   }
 }

@@ -32,7 +32,9 @@ export async function runImage(
   provider: string,
   grants: DownloadGrants,
   req: ImageRequest,
-  ctx: ImageContext
+  ctx: ImageContext,
+  /** The endpoint still exists (checked again when the link is fetched). */
+  live: () => boolean = () => true
 ): Promise<ImageOutcome> {
   const name = client.name
   if (req.inputs.length || req.mask || req.markup)
@@ -69,7 +71,7 @@ export async function runImage(
     let url: string
     try {
       // Only on the endpoint's own host (throws for anything else).
-      url = grants.grant(item.url, 10 * 60_000, own)
+      url = grants.grant(item.url, 10 * 60_000, own, live)
     } catch {
       throw failed(
         name,

@@ -6,9 +6,9 @@ CLAUDE.md (each phase is one pull request).
 ## 1.4.0: Custom endpoints (Phase 10a)
 
 Any OpenAI-compatible server you add yourself: an aggregator, or a model
-server on this PC. The first of Phase 10's four parts (Microsoft Foundry,
-Atlas Cloud and Runway come next). Checked against OpenAI's Chat Completions
-reference and eleven compatible servers' docs on 2026-11-30.
+server on this PC (Phase 10a; Atlas Cloud may follow later). Checked
+against OpenAI's Chat Completions reference and eleven compatible servers'
+docs on 2026-11-30.
 
 ### Added
 
@@ -27,9 +27,13 @@ reference and eleven compatible servers' docs on 2026-11-30.
 - **Prices you enter** are the endpoint's price table: estimates, the gate,
   the daily cap, budgets (a budget per endpoint in Billing) and costs all
   use them. A blank price is unknown: with the daily cap on, it can't be
-  sent; with the cap off, it asks first. $0 is a price.
-- **No usage reported:** the most the reply could have cost is counted (its
-  input and its longest reply), marked as an estimate, and the reply says so.
+  sent; with the cap off, every request asks first (a chat model with a
+  blank price gets no tools, so one OK is one request). $0 is a price, and
+  never asks "billed to your card".
+- **No usage reported:** the reply counts exactly what was held for it,
+  marked as an estimate, and the reply says so.
+- **Keys are bound to their endpoint's address:** if it ever differs (a
+  restored or imported endpoint), the key is dropped and you enter it again.
 - Its models are labelled **Third-party · added by you** in the pickers;
   your prompts and images go to that server under its own terms.
 - **Remove** an endpoint (it asks first): the app stops talking to it at
@@ -40,9 +44,9 @@ reference and eleven compatible servers' docs on 2026-11-30.
 - No video, image edits, references or masks with custom endpoints, and no
   PDFs (text files work).
 - One image per send.
-- Prices aren't read from the server (enter them); an endpoint with no
-  credit set up asks "billed to your card" before each paid request, as
-  Gemini does without its credit.
+- Prices aren't read from the server (enter them); a paid endpoint asks
+  "billed to your card" before each paid request, as Gemini does without
+  its credit.
 - A reply can't be picked up after a restart (it shows Retry), and Stop
   keeps its whole hold (whether a closed stream stops the charges isn't
   known).
@@ -50,6 +54,14 @@ reference and eleven compatible servers' docs on 2026-11-30.
   any other host is refused (the image may still be charged).
 - If you go back to 1.3.x: custom endpoints aren't there, and chats set to
   one of their models need another model.
+
+### Changed
+
+- **Key masks** show at most a key's last four characters (`••••a1B2`), and
+  a key under 12 characters shows `••••` only.
+- **Every saved key is taken out of providers' error text** (any provider),
+  before it's logged, shown in the chat or sent to the phone.
+- A failed reply that may have been charged says so.
 
 ### Behind the scenes
 
