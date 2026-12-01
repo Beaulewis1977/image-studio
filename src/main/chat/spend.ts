@@ -426,7 +426,14 @@ const LABELS: Record<string, string> = {
   fakeco: 'Fakeco'
 }
 
-/** A provider's name for messages ("OpenAI", "Google Gemini"). */
+/** Names the built-in list doesn't have (custom endpoints, Phase 10a): set at startup. */
+let moreLabels: (id: string) => string | undefined = () => undefined
+
+export function setProviderLabels(fn: (id: string) => string | undefined): void {
+  moreLabels = fn
+}
+
+/** A provider's name for messages ("OpenAI", "Google Gemini", a custom endpoint's name). */
 export function providerLabel(id: string): string {
-  return LABELS[id] ?? id
+  return LABELS[id] ?? moreLabels(id) ?? id
 }

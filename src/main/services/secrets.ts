@@ -85,7 +85,9 @@ export function keyProblem(key: string, provider: string = LEGACY_PROVIDER): str
   if (!k) return 'Paste a key.'
   if (/\s/.test(k)) return 'A key has no spaces or line breaks.'
   if (provider === 'openai' && !k.startsWith('sk-')) return 'OpenAI keys start with “sk-”.'
-  if (k.length < 20 || k.length > 512) return 'That doesn’t look like a whole key.'
+  // A custom endpoint's key (Phase 10a) may be short (a local server's own).
+  const min = provider.startsWith('custom-') ? 1 : 20
+  if (k.length < min || k.length > 512) return 'That doesn’t look like a whole key.'
   return null
 }
 

@@ -2,9 +2,9 @@
 // Structure adapted from Claude Session Dashboard's provider registry (MIT,
 // Copyright (c) 2026 Beau Lewis).
 //
-// Providers are registered once at startup (OpenAI; the fake second provider
-// only in tests and `--fixtures --fake-providers`). Later phases add Gemini,
-// Runway, Atlas Cloud, Foundry and custom endpoints the same way.
+// Providers are registered at startup (OpenAI, Gemini; the fake second
+// provider only in tests and `--fixtures --fake-providers`), and custom
+// endpoints as you add them (Phase 10a).
 
 import type {
   Catalog,
@@ -33,6 +33,18 @@ export class ProviderRegistry {
       p.onModelsChanged(() => this.emit())
     }
     if (!this.byId.size) throw new Error('At least one provider is needed')
+  }
+
+  /**
+   * A provider added while the app runs (a custom endpoint you add in
+   * Settings, Phase 10a). Providers are never taken out: a removed endpoint
+   * stays, with no key and no models, so old records keep its name.
+   */
+  add(p: Provider): void {
+    if (this.byId.has(p.info.id)) throw new Error(`Provider ${p.info.id} is registered twice`)
+    this.byId.set(p.info.id, p)
+    p.onModelsChanged(() => this.emit())
+    this.emit()
   }
 
   all(): Provider[] {
