@@ -64,7 +64,8 @@ import {
   type SniffedAudio
 } from './audio-file'
 import { log } from '../core/logger'
-import { isInside, UnsafeWriteError } from '../core/safe-paths'
+import { UnsafeWriteError } from '../core/safe-paths'
+import { readPickedFile } from '../core/picked-file'
 import { imageSize, type ImageStore } from '../chat/image-store'
 import type { Database } from '../services/db'
 import type { FfmpegTool } from './ffmpeg-tool'
@@ -611,40 +612,21 @@ export class ConvertService {
    */
   async addAudio(path: string): Promise<Asset> {
     if (this.closing) throw new RecipeError('The app is closing.')
-    // Where the file really is, looked up once (links, junctions and
-    // shortcuts' targets followed): the app's own data folder (keys, records)
-    // is refused by that real place, and the file is then opened once, with
-    // every check, the read and the copy done on that one handle.
-    const real = await realpath(path).catch(() => null)
-    if (!real) throw new RecipeError('That file couldn’t be read.')
-    const data = await realpath(this.d.dataDir).catch(() => this.d.dataDir)
-    if (isInside(real, data) || isInside(real, this.d.dataDir))
-      throw new RecipeError('That file can’t be added.')
-    const ext = extname(real).slice(1).toLowerCase()
-    if (!(AUDIO_EXTS as readonly string[]).includes(ext))
-      throw new RecipeError('Pick an MP3, WAV, M4A, AAC, Ogg, Opus or FLAC file.')
-    const tooLarge = (n: number): RecipeError =>
-      new RecipeError(
-        `The file is too large (${Math.round(n / 1e6)} MB; at most ${LIMITS.audioBytes / 1024 / 1024} MB).`
-      )
-    const fh = await open(real, 'r').catch(() => null)
-    if (!fh) throw new RecipeError('That file couldn’t be read.')
-    let bytes: Uint8Array
-    try {
-      const st = await fh.stat()
-      if (!st.isFile()) throw new RecipeError('That file couldn’t be read.')
-      if (st.size === 0) throw new RecipeError('The file is empty.')
-      if (st.size > LIMITS.audioBytes) throw tooLarge(st.size)
-      bytes = await fh.readFile().then(
-        (b) => new Uint8Array(b),
-        () => {
-          throw new RecipeError('That file couldn’t be read.')
-        }
-      )
-    } finally {
-      await fh.close()
-    }
-    if (bytes.byteLength > LIMITS.audioBytes) throw tooLarge(bytes.byteLength)
+    // Read with the pickers' shared helper (core/picked-file.ts): the real
+    // place looked up once, the app's data folder refused there, one handle.
+    const { bytes } = await readPickedFile(path, {
+      dataDir: this.d.dataDir,
+      fail: (m) => new RecipeError(m),
+      refused: 'That file can’t be added.',
+      check: (real) => {
+        const ext = extname(real).slice(1).toLowerCase()
+        if (!(AUDIO_EXTS as readonly string[]).includes(ext))
+          throw new RecipeError('Pick an MP3, WAV, M4A, AAC, Ogg, Opus or FLAC file.')
+      },
+      maxBytes: () => LIMITS.audioBytes,
+      tooLarge: (n, max) =>
+        `The file is too large (${Math.round(n / 1e6)} MB; at most ${max / 1024 / 1024} MB).`
+    })
     const sniffed = sniffAudio(bytes.subarray(0, 64 * 1024))
     if (!sniffed)
       throw new RecipeError(

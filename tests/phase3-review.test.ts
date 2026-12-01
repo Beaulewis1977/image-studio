@@ -16,6 +16,7 @@ import { toInput } from '../src/main/providers/openai/responses'
 import type { ContextImage, ContextItem } from '../src/main/providers/types'
 import { chatHarness, FAKECO_CHAT, FAKECO_LITE, type ChatHarness } from './chat-harness'
 import { photo, sha12 } from './edit-fixtures'
+import type { Attached } from '../src/main/edits/uploads'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -283,7 +284,7 @@ describe('review round 2', () => {
     const bytes = photo(32, 32, { gps: true })
     const first = (await h.uploads.add(bytes, 'p.png')).asset
     h.db.assets.put({ ...first, facts: { ...first.facts!, location: false, metadata: [] } })
-    const again = await h.uploads.add(bytes, 'p.png')
+    const again = (await h.uploads.add(bytes, 'p.png')) as Attached
     expect(again.asset.id).toBe(first.id)
     expect(again.facts.location).toBe(true)
     expect(h.db.assets.get(first.id)?.facts?.location).toBe(true)

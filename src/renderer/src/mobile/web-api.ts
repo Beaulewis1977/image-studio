@@ -13,6 +13,13 @@ import type { ChatChange, PartialPreview } from '@shared/chat'
 import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 import type { PhoneEvent, PhoneMe } from '@shared/phone'
 import type { AppInfo } from '@shared/types'
+import {
+  DOC_EXTENSIONS,
+  MAX_FILES_PER_MESSAGE,
+  tooLargeText,
+  tooManyFiles,
+  uploadLimit
+} from '@shared/documents'
 import { clearSwToken, saveSwToken } from './token'
 
 const TOKEN_KEY = 'studio.phone.token'
@@ -378,11 +385,14 @@ if (typeof document !== 'undefined')
 /** iPhone's picker converts HEIC to JPEG when only these are asked for (HEIC is still refused if it comes). */
 export const PHONE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif'
 
-function pickFiles(): Promise<File[]> {
+/** Text files and PDFs to discuss (Phase 11): a picker of their own, so the photo picker keeps PHONE_ACCEPT. */
+export const PHONE_DOC_ACCEPT = DOC_EXTENSIONS.map((e) => `.${e}`).join(',')
+
+function pickFiles(accept = PHONE_ACCEPT): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.accept = PHONE_ACCEPT
+    input.accept = accept
     input.multiple = true
     input.style.display = 'none'
     input.addEventListener('change', () => {
@@ -398,10 +408,10 @@ function pickFiles(): Promise<File[]> {
   })
 }
 
-async function upload(bytes: Uint8Array, name: string): Promise<AttachResult> {
+async function upload(bytes: Uint8Array, name: string, imagesOnly = false): Promise<AttachResult> {
   try {
     return await sendBytes<AttachResult>(
-      `/api/upload?name=${encodeURIComponent(name.slice(0, 200))}`,
+      `/api/upload?name=${encodeURIComponent(name.slice(0, 200))}${imagesOnly ? '&kind=images' : ''}`,
       bytes,
       'application/octet-stream'
     )
@@ -546,10 +556,19 @@ export const phoneApi: StudioApi = {
   markSeen: (sid) => rpc('markSeen', sid),
 
   getAsset: (id) => rpc('getAsset', id),
-  attachFiles: async () => {
+  attachFiles: async (kind, left = MAX_FILES_PER_MESSAGE) => {
     const out: AttachResult[] = []
-    for (const f of (await pickFiles()).slice(0, 16))
-      out.push(await upload(new Uint8Array(await f.arrayBuffer()), f.name))
+    const picked = await pickFiles(kind === 'files' ? PHONE_DOC_ACCEPT : PHONE_ACCEPT)
+    // Files to discuss: more than the message's room is refused before any is read.
+    const many = kind === 'files' ? tooManyFiles(picked.length, left) : null
+    if (many) return [{ ok: false, name: `${picked.length} files`, error: many }]
+    // Each one's size is checked before it's read.
+    for (const f of picked.slice(0, 16))
+      out.push(
+        f.size > uploadLimit(f.name)
+          ? { ok: false, name: f.name, error: tooLargeText(f.size, uploadLimit(f.name)) }
+          : await upload(new Uint8Array(await f.arrayBuffer()), f.name, kind !== 'files')
+      )
     return out
   },
   attachBytes: (bytes, name) => upload(bytes, name ?? 'Pasted image'),

@@ -22,7 +22,7 @@ const imageOptions = z.object({
 })
 
 const sendOptions = z.object({
-  mode: z.enum(['chat', 'direct']),
+  mode: z.enum(['chat', 'direct', 'general']),
   chatModel: modelRef,
   imageModel: modelRef,
   videoModel: modelRef.nullable(),
@@ -50,6 +50,8 @@ const draft = sendOptions.extend({
   text: z.string().max(100_000),
   steer: z.boolean().optional(),
   attachments: z.array(attachment).max(32).optional(),
+  /** Files to discuss (Phase 11): their upload ids (at most 10 is checked when it's sent). */
+  files: z.array(id).max(32).optional(),
   action: z
     .object({ kind: z.enum(['variation', 'regenerate', 'background']), sourceId: id })
     .optional(),

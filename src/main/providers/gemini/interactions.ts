@@ -23,6 +23,7 @@ import type { UsageLine } from '@shared/providers/types'
 import { usage } from '@shared/pricing'
 import { parseSse } from '../../net/sse'
 import { imageLine, pixelsToSend } from '../context-images'
+import { fileText, loadFile } from '../context-files'
 import {
   ProviderError,
   type ChatContext,
@@ -185,9 +186,27 @@ function nextNote(
 
 export const textPart = (text: string): Json => ({ type: 'text', text })
 
+/**
+ * A PDF as an Interactions document block (base64, inline). Plain text isn't
+ * one of DocumentContent's mime_type values, so text files go as text parts
+ * (create-interaction reference, checked 2026-11-30).
+ */
+export function pdfPart(bytes: Uint8Array): Json {
+  return { type: 'document', data: b64(bytes), mime_type: 'application/pdf' }
+}
+
 /** An image as an Interactions content part (base64, inline). */
 export function imagePart(mime: string, data: string): Json {
   return { type: 'image', mime_type: mime, data }
+}
+
+/**
+ * An older image that may be left out to make room (fitRequest): its part,
+ * and the text line that takes its place (null: its line is already there).
+ */
+export interface Drop {
+  part: Json
+  line: Json | null
 }
 
 /**
@@ -195,11 +214,13 @@ export function imagePart(mime: string, data: string): Json {
  * all (the 20 MB request limit, less room for text); older images that don't
  * fit go as a text line. The message being answered and tool results always
  * go as pixels (or the request is refused when they alone don't fit).
+ * `drops`: collects the older images sent as pixels, oldest first.
  */
 export async function toInput(
   items: ContextItem[],
   known: Record<string, Json[]>,
-  budget = REQUEST_LIMIT_BYTES - TEXT_ROOM_BYTES
+  budget = REQUEST_LIMIT_BYTES - TEXT_ROOM_BYTES,
+  drops?: Drop[]
 ): Promise<Json[]> {
   const pixels = pixelsToSend(items, NEWEST_IMAGES, (i) => !!known[i.key])
   // Every image the privacy rules let go at all (no newest-N limit): a tool
@@ -242,10 +263,10 @@ export async function toInput(
   const shown = (img: ContextImage, who: 'you' | 'the user'): Json[] => {
     const d = data.get(img)
     if (!d) return [textPart(imageLine(img, who))]
-    return [
-      ...(img.facts || who === 'you' ? [textPart(imageLine(img, who))] : []),
-      imagePart(img.mime, d)
-    ]
+    const lined = !!img.facts || who === 'you'
+    const part = imagePart(img.mime, d)
+    if (!must.has(img)) drops?.push({ part, line: lined ? null : textPart(imageLine(img, who)) })
+    return [...(lined ? [textPart(imageLine(img, who))] : []), part]
   }
   const out: Json[] = []
   /** Calls whose steps go as Google's own function_call steps (their results go as function_result). */
@@ -254,6 +275,9 @@ export async function toInput(
   for (const it of items) {
     if (it.role === 'user') {
       const content: Json[] = [textPart(it.text || ' ')]
+      // Files you attached (Phase 11): always sent (they count toward the 20 MB).
+      for (const f of it.files ?? [])
+        content.push(f.kind === 'text' ? textPart(await fileText(f)) : pdfPart(await loadFile(f)))
       for (const img of it.images) content.push(...shown(img, 'the user'))
       out.push({ type: 'user_input', content })
     } else if (it.role === 'assistant') {
@@ -302,31 +326,36 @@ export const tooBig = (): ProviderError =>
       kind: 'bad_request',
       title: 'Too much for one request',
       message:
-        'This request is over Google’s 20 MB limit (its images, the conversation and its steps together). Send fewer or smaller images, or start a new chat.',
+        'This request is over Google’s 20 MB limit (its images, files, the conversation and its steps together). Send fewer or smaller images, or start a new chat (every file goes with every message).',
       retryable: false
     },
     'no'
   )
 
 /**
- * A chat request that fits Google's 20 MB limit as a whole: built with an
- * image budget, measured, and built again with less room for older images
- * while it's over (the message being answered and tool results always go;
- * when they alone don't fit, it's refused before anything is sent).
+ * A chat request that fits Google's 20 MB limit as a whole: built once, then
+ * older images are left out whole, oldest first (each for its text line),
+ * measured by the body's real serialized size after each, until it fits.
+ * Files, the message being answered and tool results always go; when they
+ * alone don't fit, it's refused before anything is sent.
  */
 export async function fitRequest(
-  build: (imageBudget: number) => Promise<Json>,
+  build: (drops: Drop[]) => Promise<Json>,
   limit = REQUEST_LIMIT_BYTES
 ): Promise<Json> {
-  let budget = limit
-  for (let i = 0; i < 6; i++) {
-    const body = await build(Math.max(0, budget))
-    const size = bodyBytes(body)
-    if (size <= limit) return body
-    budget -= size - limit + 64 * 1024
-    if (budget <= 0) break
+  const drops: Drop[] = []
+  const body = await build(drops)
+  while (bodyBytes(body) > limit) {
+    const d = drops.shift()
+    if (!d) throw tooBig()
+    for (const step of (body.input as Json[] | undefined) ?? [])
+      for (const key of ['content', 'result'] as const) {
+        const parts = step[key]
+        const at = Array.isArray(parts) ? parts.indexOf(d.part) : -1
+        if (at >= 0) (parts as Json[]).splice(at, 1, ...(d.line ? [d.line] : []))
+      }
   }
-  throw tooBig()
+  return body
 }
 
 // ─── Tools: the app's JSON Schemas in the subset Gemini takes ───────────
@@ -492,7 +521,9 @@ export async function runChat(
       : {}),
     ...(Object.keys(generation).length ? { generation_config: generation } : {})
   })
-  const body = await fitRequest((budget) => toInput(req.context, known, budget).then(make))
+  const body = await fitRequest((drops) =>
+    toInput(req.context, known, Number.MAX_SAFE_INTEGER, drops).then(make)
+  )
   const { res, done } = await client.stream('/interactions', {
     body,
     signal: ctx.signal,

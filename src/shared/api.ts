@@ -3,6 +3,7 @@
 // only their masked form does. Only the common provider types appear here.
 
 import type { PriceTable } from './pricing'
+import type { DocFacts } from './documents'
 import type {
   ChatChange,
   Draft,
@@ -108,7 +109,10 @@ export interface ProviderDates {
   sources: string[]
 }
 
-/** An image you attached: its copy in the app's data folder, or why it couldn't be attached. */
+/**
+ * An image (or, Phase 11, a text file or PDF) you attached: its copy in the
+ * app's data folder, or why it couldn't be attached.
+ */
 export type AttachResult =
   | {
       ok: true
@@ -116,7 +120,9 @@ export type AttachResult =
       facts: ImageFacts
       /** A copy without location, made because "Remove location before sending" is on. */
       noLocation?: Asset
+      doc?: undefined
     }
+  | { ok: true; asset: Asset; doc: DocFacts; facts?: undefined; noLocation?: undefined }
   | { ok: false; name: string; error: string }
 
 /** What a project's page can change (anything left out stays as it is; '' clears a text). */
@@ -379,7 +385,9 @@ export interface StudioApi {
 
   getAsset(id: string): Promise<Asset | null>
   /** Pick images to attach (a file dialog). Each is copied into the app's data folder; your files are only read. */
-  attachFiles(): Promise<AttachResult[]>
+  /** Pick images (or, with 'files', text files and PDFs to discuss: Phase 11) to attach. */
+  /** `left`: how many more files this message has room for (of its 10). */
+  attachFiles(kind?: 'images' | 'files', left?: number): Promise<AttachResult[]>
   /**
    * Attach a pasted or dropped image, as its bytes (the window never hands
    * the main process a path to read: only the file dialog does).

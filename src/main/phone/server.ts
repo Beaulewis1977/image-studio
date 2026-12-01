@@ -10,6 +10,7 @@
 // a URL, never logged). Every answer is scrubbed (scrub.ts): no path on this
 // PC, no key.
 
+import { uploadLimit } from '@shared/documents'
 import { randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
@@ -45,8 +46,11 @@ export interface ServerDeps {
    * video): its byte ranges are streamed from the file, never read whole.
    */
   video?(id: string): Promise<{ path: string; size: number; type: string } | undefined>
-  /** An image the phone attached (the Phase 3 checks: type, size, location). */
-  upload(bytes: Uint8Array, name: string): Promise<unknown>
+  /**
+   * An image (or a file to discuss) the phone attached (the Phase 3 checks:
+   * type, size, location). `imagesOnly`: from "Attach images" (a document is refused).
+   */
+  upload(bytes: Uint8Array, name: string, imagesOnly?: boolean): Promise<unknown>
   /** A mask or markup layer painted on the phone (checked: PNG, transparency, same size). */
   layer(kind: 'mask' | 'markup', assetId: string, bytes: Uint8Array): Promise<unknown>
   /** A copy made on the phone (PNG, smaller, without location), checked as on the PC. */
@@ -741,7 +745,14 @@ export class PhoneServer {
       case '/api/copy': {
         this.writable(d, this.uploadLimiter)
         const q = new URL(req.url ?? '/', 'http://x').searchParams
-        const bytes = await readBody(req, MAX_UPLOAD_BYTES)
+        // An upload's limit by its name (a PDF 10 MB, a text file 1 MB):
+        // Content-Length checked first, reading stopped past it.
+        const bytes = await readBody(
+          req,
+          path === '/api/upload'
+            ? uploadLimit((q.get('name') ?? 'Photo').slice(0, 200))
+            : MAX_UPLOAD_BYTES
+        )
         this.stillPaired(d)
         // The body may take a while: read-only may have been turned on meanwhile.
         if (this.deps.flags().readOnly) throw new HttpError(403, READ_ONLY)
@@ -750,7 +761,7 @@ export class PhoneServer {
         try {
           if (path === '/api/upload') {
             const name = (q.get('name') ?? 'Photo').slice(0, 200)
-            out = await this.deps.upload(new Uint8Array(bytes), name)
+            out = await this.deps.upload(new Uint8Array(bytes), name, q.get('kind') === 'images')
           } else if (path === '/api/copy') {
             const id = q.get('id') ?? ''
             const changes = (q.get('changes') ?? '').split(',').filter(Boolean).slice(0, 3)

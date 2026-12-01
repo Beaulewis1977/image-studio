@@ -232,6 +232,11 @@ export interface ToolPlugin<A = unknown> {
    * other call.
    */
   detach?: boolean
+  /**
+   * Offered in General mode too (Phase 11 offers no tool there; Phase 12's
+   * file tools will set this). Absent: never offered in General mode.
+   */
+  general?: boolean
   /** Offered in this turn (e.g. edit only when the image model can edit). */
   offered(turn: TurnInfo): boolean
   /** The model it runs with, for its card (before its arguments are checked). */

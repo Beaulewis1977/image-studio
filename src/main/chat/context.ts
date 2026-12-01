@@ -4,8 +4,10 @@
 // short handle (img_1, img_2 …) so the chat model can say which one to edit.
 
 import type { Message } from '@shared/chat'
+import type { MessageFile } from '@shared/documents'
 import type { Asset } from '@shared/entities'
-import type { ContextImage, ContextItem } from '../providers/types'
+import type { ContextFile, ContextImage, ContextItem } from '../providers/types'
+import { FileUnavailable } from '../providers/context-files'
 import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 
 export interface ImageLoader {
@@ -13,6 +15,37 @@ export interface ImageLoader {
   mimeOf(assetId: string): string | undefined
   /** What the chat model is told about it (imageFacts), when its record is known. */
   factsOf?(assetId: string): string | undefined
+  /** A file you attached to discuss (Phase 11): its bytes, from the app's uploads only ('changed': not the bytes it was attached with). */
+  documentOf?(assetId: string): Promise<Uint8Array | 'changed' | null>
+}
+
+/** The files you attached in a chat (Phase 11), in order: every one goes with every message. */
+export function chatFiles(messages: Message[], upTo?: string): MessageFile[] {
+  const out: MessageFile[] = []
+  for (const m of messages) {
+    if (m.role !== 'user') continue
+    if ((m.status === 'queued' || m.status === 'waiting') && m.id !== upTo) continue
+    out.push(...(m.files ?? []))
+    if (m.id === upTo) break
+  }
+  return out
+}
+
+function contextFile(f: MessageFile, loader: ImageLoader): ContextFile {
+  return {
+    assetId: f.assetId,
+    name: f.name,
+    kind: f.kind,
+    mime: f.kind === 'pdf' ? 'application/pdf' : 'text/plain',
+    bytes: f.bytes,
+    ...(f.chars !== undefined ? { chars: f.chars } : {}),
+    load: async () => {
+      const b = await loader.documentOf?.(f.assetId)
+      if (b === 'changed') throw new FileUnavailable('changed')
+      if (!b) throw new FileUnavailable('missing')
+      return b
+    }
+  }
 }
 
 const FORMAT_LABEL: Record<string, string> = {
@@ -162,7 +195,8 @@ export function buildContext(
         key: m.id,
         role: 'user',
         text: [m.text, line, ...notes].filter(Boolean).join('\n\n'),
-        images: images.filter((i) => !clips.includes(i))
+        images: images.filter((i) => !clips.includes(i)),
+        ...(m.files?.length ? { files: m.files.map((f) => contextFile(f, loader)) } : {})
       })
     } else {
       const images: ContextImage[] = []

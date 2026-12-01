@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   Copy,
   Download,
+  FileText,
   Heart,
   Maximize2,
   MessageSquare,
@@ -89,6 +90,12 @@ export function ImageScreen({
               aria-label={a.name}
               className="my-8 w-[90%]"
             />
+          ) : a?.media === 'document' ? (
+            // A file attached to discuss (Phase 11): never shown.
+            <div className="my-8 flex flex-col items-center gap-2 text-muted-foreground">
+              <FileText className="size-8" />
+              <span className="text-[13px]">{a.originalName ?? a.name}</span>
+            </div>
           ) : isMoving(a) ? (
             <>
               <AnimatedMedia
@@ -112,12 +119,16 @@ export function ImageScreen({
         {a && (
           <div className="space-y-4 p-4">
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={() => window.open(imageUrl(id), '_blank')}>
-                <Maximize2 /> Full size
-              </Button>
-              <Button variant="outline" onClick={() => run(api.saveImageCopy(id))}>
-                <Download /> Save to phone
-              </Button>
+              {a.media !== 'document' && (
+                <>
+                  <Button variant="outline" onClick={() => window.open(imageUrl(id), '_blank')}>
+                    <Maximize2 /> Full size
+                  </Button>
+                  <Button variant="outline" onClick={() => run(api.saveImageCopy(id))}>
+                    <Download /> Save to phone
+                  </Button>
+                </>
+              )}
               {!readOnly && (
                 <Button variant="outline" onClick={() => setRenaming(true)}>
                   <PencilLine /> Rename

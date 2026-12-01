@@ -28,8 +28,14 @@ import { extFor } from '../chat/image-store'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
+import { sniffDocument } from './documents'
+import { tooLargeText, uploadLimit, type DocFacts } from '@shared/documents'
+import { readPickedFile } from '../core/picked-file'
 
 export const UPLOADS_DIR = 'uploads'
+
+/** A document dropped or pasted on the PC (they attach only through the file picker). */
+export const USE_ATTACH_FILE = 'Use Attach a file for documents.'
 export const LAYERS_DIR = 'layers'
 
 /** Why a file can't be attached (shown as it is). */
@@ -49,6 +55,12 @@ export interface UploadDeps {
 export interface Attached {
   asset: Asset
   facts: ImageFacts
+}
+
+/** A file attached to discuss (Phase 11: text or a PDF). */
+export interface AttachedDoc {
+  asset: Asset
+  doc: DocFacts
 }
 
 function typeName(mime: string): string {
@@ -93,32 +105,39 @@ export class UploadStore {
     return facts
   }
 
-  /** Read a file you chose or dropped (only read), and attach a copy. */
-  async addFromPath(path: string): Promise<Attached> {
-    let size: number
-    try {
-      const s = await stat(path)
-      if (!s.isFile()) throw new UploadError('That isn’t a file.')
-      size = s.size
-    } catch (err) {
-      if (err instanceof UploadError) throw err
-      throw new UploadError('The file couldn’t be read.')
-    }
-    if (size > MAX_UPLOAD_BYTES)
-      throw new UploadError(
-        `The file is too large (${Math.round(size / 1e6)} MB; at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB).`
-      )
-    let bytes: Uint8Array
-    try {
-      bytes = new Uint8Array(await readFile(path))
-    } catch {
-      throw new UploadError('The file couldn’t be read.')
-    }
-    return this.add(bytes, basename(path))
+  /**
+   * Read a file you chose (only read), and attach a copy: with the pickers'
+   * shared helper (core/picked-file.ts): the real place looked up once, the
+   * app's data folder refused there, its size limit (by type) checked before
+   * anything is read, and one handle.
+   */
+  async addFromPath(
+    path: string,
+    /** false: "Attach images" (a document picked there is refused). */
+    documents = true
+  ): Promise<Attached | AttachedDoc> {
+    const { bytes } = await readPickedFile(path, {
+      dataDir: this.d.dataDir,
+      fail: (m) => new UploadError(m),
+      refused: 'That file can’t be attached.',
+      maxBytes: (real) => uploadLimit(basename(real)),
+      tooLarge: tooLargeText
+    })
+    return this.add(bytes, basename(path), documents)
   }
 
   /** Attach a copy of these bytes (a pasted image, or a file's contents). */
-  async add(bytes: Uint8Array, name?: string): Promise<Attached> {
+  async add(
+    bytes: Uint8Array,
+    name?: string,
+    /** false: images only (the PC's paste and drop; files go through Attach a file). */
+    documents = true
+  ): Promise<Attached | AttachedDoc> {
+    if (bytes.byteLength === 0) throw new UploadError('The file is empty.')
+    // A file to discuss (Phase 11), when its bytes are one: checked the same way.
+    const doc = sniffDocument(bytes, name)
+    if (doc && !documents) throw new UploadError(USE_ATTACH_FILE)
+    if (doc) return this.addDocument(bytes, displayName(name), doc)
     const facts = this.check(bytes)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     // The same file attached again: the copy the app already has.
@@ -143,6 +162,40 @@ export class UploadStore {
     })
     log.info(`Attached an image (${typeName(facts.mime)}, ${facts.width}×${facts.height})`)
     return { asset, facts }
+  }
+
+  /**
+   * A document: every attach is a fresh copy with a new id (nothing in the
+   * uploads folder is read or compared; its SHA-256 is checked before each send).
+   */
+  private async addDocument(bytes: Uint8Array, name: string, doc: DocFacts): Promise<AttachedDoc> {
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const id = randomUUID()
+    // Saved as .pdf or .txt (backup copies uploads by a 2–5 letter extension);
+    // the file's own type stays in `mime`, its name in `originalName`.
+    const ext = doc.kind === 'pdf' ? 'pdf' : 'txt'
+    const path = join(this.d.dataDir, UPLOADS_DIR, `${id}.${ext}`)
+    await writeFileAtomic(path, bytes, [this.d.dataDir])
+    const ext0 = extname(name)
+    const stem = (ext0 ? name.slice(0, -ext0.length) : name) || 'file'
+    const asset: Asset = {
+      id,
+      path,
+      name: stem.slice(0, 80),
+      bytes: bytes.byteLength,
+      format: ext,
+      mime: doc.mime,
+      media: 'document',
+      doc,
+      createdAt: this.now(),
+      source: 'upload',
+      originalName: name,
+      sha256
+    }
+    this.d.db.assets.put(asset)
+    await this.d.db.assets.flush()
+    log.info(`Attached a file (${doc.kind}, ${doc.bytes} bytes)`)
+    return { asset, doc }
   }
 
   private async write(

@@ -21,8 +21,17 @@ import {
   Sparkles,
   Square,
   TriangleAlert,
-  X
+  X,
+  FileText
 } from 'lucide-react'
+import {
+  DOC_EXTENSIONS,
+  MAX_FILES_PER_MESSAGE,
+  tooLargeText,
+  uploadLimit,
+  type MessageFile
+} from '@shared/documents'
+import { FileTray } from './FileTray'
 import { useAnimateInbox, type AnimatePick } from '@/lib/animate'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
 import { withPreset, type SendOptionsPatch } from '@shared/chat'
@@ -44,7 +53,7 @@ import {
   useComposerInbox,
   type TrayItem
 } from '@/lib/attachments'
-import { drafts, trays } from '@/lib/composer-drafts'
+import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
 import { StylePicker } from './StylePicker'
@@ -142,6 +151,19 @@ export function Composer({
     },
     [draftKey]
   )
+  // Files attached to discuss (Phase 11): text files and PDFs.
+  const [files, setFilesState] = useState<MessageFile[]>(() => fileTrays.get(draftKey) ?? [])
+  const filesRef = useRef(files)
+  const setFiles = useCallback(
+    (fn: (cur: MessageFile[]) => MessageFile[]): void => {
+      const next = fn(filesRef.current)
+      filesRef.current = next
+      setFilesState(next)
+      if (next.length) fileTrays.set(draftKey, next)
+      else fileTrays.delete(draftKey)
+    },
+    [draftKey]
+  )
   const [copies, setCopies] = useState<null | {
     how: 'queue' | 'steer' | 'stop'
     keys: string[]
@@ -149,6 +171,9 @@ export function Composer({
   }>(null)
   const sendingRef = useRef(false)
   const [dragging, setDragging] = useState(false)
+  /** A pick or copy is under way: both attach buttons wait, so two never overlap. */
+  const attachingRef = useRef(false)
+  const [attaching, setAttaching] = useState(false)
   /** The image whose mask or markup you're painting. */
   const [painting, setPainting] = useState<null | { assetId: string; kind: 'mask' | 'markup' }>(
     null
@@ -173,12 +198,24 @@ export function Composer({
           toast.error(`${r.name} wasn’t attached`, { description: r.error })
           continue
         }
+        if (r.doc) {
+          const doc = r.doc
+          const f: MessageFile = {
+            assetId: r.asset.id,
+            name: r.asset.originalName ?? r.asset.name,
+            kind: doc.kind,
+            bytes: doc.bytes,
+            ...(doc.chars !== undefined ? { chars: doc.chars } : {})
+          }
+          setFiles((cur) => (cur.some((x) => x.assetId === f.assetId) ? cur : [...cur, f]))
+          continue
+        }
         const hasEdit = itemsRef.current.some((x) => x.role === 'edit')
         const it = fromResult(r, hasEdit ? 'reference' : 'edit')
         if (it) addItem(it)
       }
     },
-    [addItem]
+    [addItem, setFiles]
   )
   useComposerInbox(
     sessionId,
@@ -282,6 +319,7 @@ export function Composer({
           ...opts,
           text: withPreset(text, preset) || ' ',
           ...(items.length ? { attachments: toAttachments(items) } : {}),
+          ...(files.length ? { files: files.map((f) => f.assetId) } : {}),
           ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {})
         })
         .then(
@@ -290,7 +328,7 @@ export function Composer({
         )
     }, 300)
     return () => window.clearTimeout(t)
-  }, [opts, text, sessionId, items, preset, animate])
+  }, [opts, text, sessionId, items, files, preset, animate])
 
   if (!opts) return <div className="h-[120px]" />
 
@@ -414,6 +452,7 @@ export function Composer({
         text: withPreset(text, preset),
         ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
+        ...(filesRef.current.length ? { files: filesRef.current.map((f) => f.assetId) } : {}),
         ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
@@ -424,6 +463,7 @@ export function Composer({
       } else await onSend(draft)
       setText('')
       setItems(() => [])
+      setFiles(() => [])
       setAnimate(null)
       dropPreset()
       // The next message gets the project's "always" images again.
@@ -439,6 +479,7 @@ export function Composer({
   }
 
   const direct = opts.mode === 'direct'
+  const general = opts.mode === 'general'
   const confirm = estimate?.confirm
   // A problem nothing can fix at Send (too many images, a model that can't
   // take them): Send waits until you change the model or remove images.
@@ -503,23 +544,41 @@ export function Composer({
         cur.map((x) => (x.assetId === id ? { ...x, maskId: undefined, markupId: undefined } : x))
       )
   }
-  const attachPicked = async (): Promise<void> => {
+  const whileAttaching = async (work: () => Promise<void>): Promise<void> => {
+    if (attachingRef.current) return
+    attachingRef.current = true
+    setAttaching(true)
     try {
-      addResults(await api.attachFiles())
-    } catch (e) {
-      toast.error('Images weren’t attached', { description: errorMessage(e) })
+      await work()
+    } finally {
+      attachingRef.current = false
+      setAttaching(false)
     }
   }
+  const attachPicked = (kind: 'images' | 'files' = 'images'): Promise<void> =>
+    whileAttaching(async () => {
+      try {
+        // Files: the picker refuses a selection bigger than the room left (of 10).
+        addResults(
+          await api.attachFiles(
+            kind,
+            kind === 'files' ? MAX_FILES_PER_MESSAGE - filesRef.current.length : undefined
+          )
+        )
+      } catch (e) {
+        toast.error(kind === 'files' ? 'Files weren’t attached' : 'Images weren’t attached', {
+          description: errorMessage(e)
+        })
+      }
+    })
   const onPaste = (e: React.ClipboardEvent): void => {
     const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
     if (!files.length) return
     e.preventDefault()
-    void (async () => {
+    void whileAttaching(async () => {
       for (const f of files.slice(0, 16))
         addResults([await api.attachBytes(await fileBytes(f), f.name || 'Pasted image')])
-    })().catch((err) =>
-      toast.error('The image wasn’t attached', { description: errorMessage(err) })
-    )
+    }).catch((err) => toast.error('The image wasn’t attached', { description: errorMessage(err) }))
   }
   const onDrop = (e: React.DragEvent): void => {
     setDragging(false)
@@ -538,11 +597,27 @@ export function Composer({
     if (!files.length) return
     e.preventDefault()
     // Dropped files go in as their bytes (the window never sends a path to read).
-    void (async () => {
-      for (const f of files.slice(0, 16))
-        if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name))
+    void whileAttaching(async () => {
+      for (const f of files.slice(0, 16)) {
+        // Documents attach only through Attach a file (the picker's safe open).
+        if (DOC_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? '')) {
+          toast.error(`${f.name} wasn’t attached`, {
+            description: 'Use Attach a file for documents.'
+          })
+          continue
+        }
+        if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name)) {
+          // Its size is checked before it's read.
+          if (f.size > uploadLimit(f.name)) {
+            toast.error(`${f.name} wasn’t attached`, {
+              description: tooLargeText(f.size, uploadLimit(f.name))
+            })
+            continue
+          }
           addResults([await api.attachBytes(await fileBytes(f), f.name || 'Dropped image')])
-    })().catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
+        }
+      }
+    }).catch((err) => toast.error('Images weren’t attached', { description: errorMessage(err) }))
   }
 
   return (
@@ -620,6 +695,11 @@ export function Composer({
           </button>
         </div>
       )}
+      <FileTray
+        files={files}
+        {...(!items.length && estimate?.inputProblem ? { problem: estimate.inputProblem } : {})}
+        onRemove={(id) => setFiles((cur) => cur.filter((f) => f.assetId !== id))}
+      />
       <AttachmentTray
         items={items}
         plans={estimate?.inputs}
@@ -696,7 +776,9 @@ export function Composer({
             ? 'Your exact prompt goes to the image model…'
             : busy
               ? 'Keep typing: it’s sent when the reply finishes…'
-              : 'Describe an image, or ask for a change…'
+              : general
+                ? 'Ask anything…'
+                : 'Describe an image, or ask for a change…'
         }
         aria-label="Message"
         className="block max-h-[40vh] min-h-[72px] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] outline-none placeholder:text-subtle-foreground"
@@ -707,11 +789,26 @@ export function Composer({
             size="icon-sm"
             variant="ghost"
             aria-label="Attach images"
+            disabled={attaching}
             onClick={() => void attachPicked()}
           >
             <Paperclip />
           </Button>
         </Tooltip>
+        {!direct && (
+          <Tooltip content="Attach a file to discuss: text, code, CSV or PDF (it goes with every later message in this chat)">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Attach a file"
+              disabled={attaching}
+              onClick={() => void attachPicked('files')}
+              data-attach-file
+            >
+              <FileText />
+            </Button>
+          </Tooltip>
+        )}
         {opts.mode === 'chat' && (
           <Tooltip content="Animate SVG: the chat writes an animated SVG (text tokens only; its worst case is in the estimate)">
             <Button
@@ -736,7 +833,16 @@ export function Composer({
               label: 'Chat',
               title: 'The chat model talks with you and makes images'
             },
-            { value: 'direct', label: 'Direct', title: 'Your exact prompt goes to the image model' }
+            {
+              value: 'direct',
+              label: 'Direct',
+              title: 'Your exact prompt goes to the image model'
+            },
+            {
+              value: 'general',
+              label: 'General',
+              title: 'A text chat with the chat model: no images or videos are made'
+            }
           ]}
         />
         {direct && videoInfo?.video && (
@@ -798,114 +904,121 @@ export function Composer({
             trigger={undefined}
           />
         )}
-        <ModelPicker
-          kinds={['image', 'video']}
-          ariaLabel="Create model"
-          value={{ image: opts.imageModel, video: opts.videoModel }}
-          onPick={pick}
-          className="h-7 max-w-[240px] border-transparent bg-secondary text-[12.5px] shadow-none"
-        />
-        <Popover>
-          <Tooltip content="Options">
-            <PopoverTrigger asChild>
-              <Button size="icon-sm" variant="ghost" aria-label="Options">
-                <SlidersHorizontal />
-              </Button>
-            </PopoverTrigger>
-          </Tooltip>
-          <PopoverContent className="w-[420px]" align="start" data-options-popover>
-            <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-              {imageLabel}
-            </div>
-            <OptionRow label="Size">
-              <SizeControl
-                key={opts.imageModel.model}
-                value={opts.image.size}
-                caps={imageCaps}
-                label={imageLabel}
-                width={220}
-                onChange={(size) => change({ image: { ...opts.image, size } })}
-              />
-            </OptionRow>
-            {imageCaps.qualities.length > 0 && (
-              <OptionRow label="Quality">
-                <QualityControl
-                  value={opts.image.quality}
-                  caps={imageCaps}
-                  label={imageLabel}
-                  onChange={(quality) => change({ image: { ...opts.image, quality } })}
-                />
-              </OptionRow>
-            )}
-            <OptionRow label="Images">
-              <CountControl
-                value={opts.image.count}
-                max={
-                  imageCaps.singleImageFormats?.includes(opts.image.format) ? 1 : imageCaps.maxCount
-                }
-                onChange={(count) => change({ image: { ...opts.image, count } })}
-              />
-            </OptionRow>
-            {imageCaps.formats.length > 1 && (
-              <OptionRow label="Format">
-                <FormatControl
-                  value={opts.image.format}
-                  caps={imageCaps}
-                  label={imageLabel}
-                  onChange={(format) => change({ image: { ...opts.image, format } })}
-                />
-              </OptionRow>
-            )}
-            {imageCaps.backgrounds.length > 1 && (
-              <OptionRow label="Background">
-                <BackgroundControl
-                  value={opts.image.background}
-                  format={opts.image.format}
-                  caps={imageCaps}
-                  label={imageLabel}
-                  onChange={(background) => change({ image: { ...opts.image, background } })}
-                />
-              </OptionRow>
-            )}
-            {imageCaps.maxPartialImages > 0 && (
-              <OptionRow label="Previews">
-                <PartialsControl
-                  value={opts.stream ? opts.image.partialImages : 0}
-                  caps={imageCaps}
-                  format={opts.image.format}
-                  onChange={(n) =>
-                    change({ stream: n > 0, image: { ...opts.image, partialImages: n } })
-                  }
-                />
-              </OptionRow>
-            )}
-            <ExtrasControls
-              values={opts.image}
-              caps={imageCaps}
-              onChange={(id, v) =>
-                change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
-              }
-              row={(spec, control) => (
-                <OptionRow key={spec.id} label={spec.label}>
-                  {control}
-                </OptionRow>
-              )}
+        {/* General mode (Phase 11) makes nothing: no Create model, no image options. */}
+        {!general && (
+          <>
+            <ModelPicker
+              kinds={['image', 'video']}
+              ariaLabel="Create model"
+              value={{ image: opts.imageModel, video: opts.videoModel }}
+              onPick={pick}
+              className="h-7 max-w-[240px] border-transparent bg-secondary text-[12.5px] shadow-none"
             />
-            <GifNote values={opts.image} caps={imageCaps} />
-            {videoInfo?.video && (
-              <div className="mt-3 border-t pt-2" data-video-popover>
+            <Popover>
+              <Tooltip content="Options">
+                <PopoverTrigger asChild>
+                  <Button size="icon-sm" variant="ghost" aria-label="Options">
+                    <SlidersHorizontal />
+                  </Button>
+                </PopoverTrigger>
+              </Tooltip>
+              <PopoverContent className="w-[420px]" align="start" data-options-popover>
                 <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-                  Video
+                  {imageLabel}
                 </div>
-                <VideoOptionsFields
-                  value={opts.video}
-                  model={videoInfo}
-                  onChange={(video) => change({ video })}
+                <OptionRow label="Size">
+                  <SizeControl
+                    key={opts.imageModel.model}
+                    value={opts.image.size}
+                    caps={imageCaps}
+                    label={imageLabel}
+                    width={220}
+                    onChange={(size) => change({ image: { ...opts.image, size } })}
+                  />
+                </OptionRow>
+                {imageCaps.qualities.length > 0 && (
+                  <OptionRow label="Quality">
+                    <QualityControl
+                      value={opts.image.quality}
+                      caps={imageCaps}
+                      label={imageLabel}
+                      onChange={(quality) => change({ image: { ...opts.image, quality } })}
+                    />
+                  </OptionRow>
+                )}
+                <OptionRow label="Images">
+                  <CountControl
+                    value={opts.image.count}
+                    max={
+                      imageCaps.singleImageFormats?.includes(opts.image.format)
+                        ? 1
+                        : imageCaps.maxCount
+                    }
+                    onChange={(count) => change({ image: { ...opts.image, count } })}
+                  />
+                </OptionRow>
+                {imageCaps.formats.length > 1 && (
+                  <OptionRow label="Format">
+                    <FormatControl
+                      value={opts.image.format}
+                      caps={imageCaps}
+                      label={imageLabel}
+                      onChange={(format) => change({ image: { ...opts.image, format } })}
+                    />
+                  </OptionRow>
+                )}
+                {imageCaps.backgrounds.length > 1 && (
+                  <OptionRow label="Background">
+                    <BackgroundControl
+                      value={opts.image.background}
+                      format={opts.image.format}
+                      caps={imageCaps}
+                      label={imageLabel}
+                      onChange={(background) => change({ image: { ...opts.image, background } })}
+                    />
+                  </OptionRow>
+                )}
+                {imageCaps.maxPartialImages > 0 && (
+                  <OptionRow label="Previews">
+                    <PartialsControl
+                      value={opts.stream ? opts.image.partialImages : 0}
+                      caps={imageCaps}
+                      format={opts.image.format}
+                      onChange={(n) =>
+                        change({ stream: n > 0, image: { ...opts.image, partialImages: n } })
+                      }
+                    />
+                  </OptionRow>
+                )}
+                <ExtrasControls
+                  values={opts.image}
+                  caps={imageCaps}
+                  onChange={(id, v) =>
+                    change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
+                  }
+                  row={(spec, control) => (
+                    <OptionRow key={spec.id} label={spec.label}>
+                      {control}
+                    </OptionRow>
+                  )}
                 />
-              </div>
-            )}
-          </PopoverContent>
-        </Popover>
+                <GifNote values={opts.image} caps={imageCaps} />
+                {videoInfo?.video && (
+                  <div className="mt-3 border-t pt-2" data-video-popover>
+                    <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
+                      Video
+                    </div>
+                    <VideoOptionsFields
+                      value={opts.video}
+                      model={videoInfo}
+                      onChange={(video) => change({ video })}
+                    />
+                  </div>
+                )}
+              </PopoverContent>
+            </Popover>
+          </>
+        )}
         <div className="ml-auto flex items-center gap-2">
           <span
             className={cn(
@@ -922,7 +1035,7 @@ export function Composer({
             {!estimate ? <Loader2 className="size-3 animate-spin" /> : null}
             {confirm && <TriangleAlert className="size-3" />}
             {estimate
-              ? `≈ ${formatCost(estimate.cost)}${
+              ? `${estimate.atMost ? 'at most ' : '≈ '}${formatCost(estimate.cost)}${
                   confirm
                     ? confirm.blocked
                       ? confirm.reason === 'budget'

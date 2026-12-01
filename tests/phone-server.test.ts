@@ -7,6 +7,7 @@
 // WebSocket, and turning it off removes only the app's own serve rule.
 // No real API, no real Tailscale, no real push service.
 
+import { pdf } from './doc-fixtures'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -190,7 +191,8 @@ async function start(spending?: Parameters<typeof chatHarness>[1]): Promise<void
       const { stat } = await import('node:fs/promises')
       return { path: f.path, size: (await stat(f.path)).size, type: f.mime }
     },
-    upload: (bytes, name) => callAsPhone('attach:bytes', [bytes, name]),
+    upload: (bytes, name, imagesOnly) =>
+      callAsPhone('attach:bytes', [bytes, name, imagesOnly ? 'images' : undefined]),
     layer: (kind, id, bytes) => callAsPhone('attach:layer', [kind, id, bytes]),
     copy: (id, bytes, changes) => callAsPhone('attach:copy', [id, bytes, changes]),
     web,
@@ -515,6 +517,40 @@ describe('the server', () => {
     expect(
       (await up(Buffer.alloc(1), 'x', { 'Content-Length': String(65 * 1024 * 1024) })).status
     ).toBe(413)
+  })
+
+  it('the phone’s “Attach images” takes images only: a PDF named .png is refused (Phase 11)', async () => {
+    const token = await pair()
+    const up = (query: string) =>
+      raw('POST', `/api/upload?name=report.png${query}`, {
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+        body: Buffer.from(pdf(1))
+      })
+    const refused = (await up('&kind=images')).json() as { ok: boolean; error: string }
+    expect(refused).toMatchObject({ ok: false, error: 'Use Attach a file for documents.' })
+    expect(h.db.assets.list().some((a) => a.media === 'document')).toBe(false)
+    // The phone's Attach a file (no kind) still takes it.
+    const ok = (await up('')).json() as { ok: boolean; doc?: { kind: string } }
+    expect(ok).toMatchObject({ ok: true, doc: { kind: 'pdf' } })
+  })
+
+  it('a file to discuss is held to its own limit by its name, before its body is read (Phase 11)', async () => {
+    const token = await pair()
+    const up = (name: string, length: number) =>
+      raw('POST', `/api/upload?name=${encodeURIComponent(name)}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(length),
+          // Refused before its body is read: the server closes that connection.
+          Connection: 'close'
+        },
+        body: Buffer.alloc(1)
+      })
+    // A text file: 1 MB; a PDF: 10 MB (the image limit is 64 MB).
+    expect((await up('notes.txt', 2 * 1024 * 1024)).status).toBe(413)
+    expect((await up('report.pdf', 11 * 1024 * 1024)).status).toBe(413)
+    expect(h.db.assets.list().some((a) => a.media === 'document')).toBe(false)
   })
 })
 

@@ -800,7 +800,7 @@ describe('the daily cap works from upper bounds, and blocks what it can’t pric
       bytes: 4000,
       items: 3,
       images: [{ width: 1024, height: 1024 }, {}]
-    })
+    })!
     const tokens = (l: { unit: string; quantity: number }[], u: string) =>
       l.filter((x) => x.unit === u).reduce((s, x) => s + x.quantity, 0)
     // GPT-6.2 Sol charges for cache writes: the bound holds every input token at that rate.
@@ -971,14 +971,14 @@ describe('a paid result that’s gone at the provider', () => {
 
 describe('the cap’s bounds at the highest rate that can apply', () => {
   it('chat input is held at the cache-write rate where the model charges for writes (1.25x)', () => {
-    const lines = boundChat('gpt-6.2-sol', { bytes: 12_000, items: 1, images: [] })
+    const lines = boundChat('gpt-6.2-sol', { bytes: 12_000, items: 1, images: [] })!
     const cost = costOf(lines, { openai: openaiPrices() }, true)
     const input = cost.lines.find((l) => l.unit === 'cache_write_token')!
     // 12,016 tokens at $2.50 / 1M (GPT-6.2 Sol's 30-minute write), not $2.00.
     expect(input.quantity).toBe(12_016)
     expect(input.usd).toBeCloseTo(0.03004, 9)
     // A model without cache-write charges keeps the input rate.
-    expect(boundChat('gpt-5.5', { bytes: 10, items: 1, images: [] })[0].unit).toBe('input_token')
+    expect(boundChat('gpt-5.5', { bytes: 10, items: 1, images: [] })![0].unit).toBe('input_token')
   })
 
   it('an “auto” size is held at the largest size it can come back as', () => {

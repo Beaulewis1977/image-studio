@@ -21,7 +21,8 @@ import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/type
 import { providerSpending } from '@shared/types'
 import type { ChatService } from './chat/service'
 import { lineageTree } from './edits/lineage'
-import { UploadError, type UploadStore } from './edits/uploads'
+import { UploadError, type Attached, type AttachedDoc, type UploadStore } from './edits/uploads'
+import { DOC_EXTENSIONS, MAX_FILES_PER_MESSAGE, tooManyFiles } from '@shared/documents'
 import { isInside } from './core/safe-paths'
 import {
   checkDraft,
@@ -376,10 +377,13 @@ export function registerIpc(d: IpcDeps): void {
   // ─── Attachments (Phase 3): copies in the app's data folder; your files are only read ───
   const attached = async (
     name: string,
-    get: () => Promise<{ asset: Asset; facts: Asset['facts'] & object }>
+    get: () => Promise<Attached | AttachedDoc>
   ): Promise<AttachResult> => {
     try {
-      const { asset, facts } = await get()
+      const r = await get()
+      // A text file or PDF to discuss (Phase 11).
+      if ('doc' in r) return { ok: true, asset: r.asset, doc: r.doc }
+      const { asset, facts } = r
       let noLocation: Asset | undefined
       if (facts.location && d.settings.value.edits.removeLocation)
         noLocation = (await d.uploads.withoutLocation(asset.id))?.asset
@@ -391,7 +395,7 @@ export function registerIpc(d: IpcDeps): void {
     }
   }
   // Only paths the native file dialog returned (never one from the window).
-  const fromPath = (p: string): Promise<AttachResult> => {
+  const fromPath = (p: string, documents: boolean): Promise<AttachResult> => {
     // Never the app's own data (keys, records).
     if (!isAbsolute(p) || isInside(p, d.dataDir))
       return Promise.resolve({
@@ -399,26 +403,43 @@ export function registerIpc(d: IpcDeps): void {
         name: basename(p),
         error: 'That file can’t be attached.'
       })
-    return attached(p, () => d.uploads.addFromPath(p))
+    return attached(p, () => d.uploads.addFromPath(p, documents))
   }
-  handle('attach:pick', async () => {
+  handle('attach:pick', async (_e, kind: unknown, left: unknown) => {
     const win = d.window()
+    const files = kind === 'files'
     const opts = {
-      title: 'Attach images',
+      title: files ? 'Attach files' : 'Attach images',
       properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[],
       filters: [
-        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif'] }
+        files
+          ? { name: 'Text files and PDFs', extensions: DOC_EXTENSIONS }
+          : { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif'] }
       ]
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     if (r.canceled) return []
+    // Files to discuss: a selection bigger than the message's room (of its 10,
+    // counting those already attached) is refused before any is read. Images
+    // keep the model's own limit.
+    const room =
+      typeof left === 'number' && Number.isInteger(left)
+        ? Math.max(0, Math.min(left, MAX_FILES_PER_MESSAGE))
+        : MAX_FILES_PER_MESSAGE
+    const many = files ? tooManyFiles(r.filePaths.length, room) : null
+    if (many) return [{ ok: false, name: `${r.filePaths.length} files`, error: many }]
+    // "Attach images" takes images only (checked by their bytes).
     const out: AttachResult[] = []
-    for (const p of r.filePaths.slice(0, 32)) out.push(await fromPath(p))
+    for (const p of r.filePaths) out.push(await fromPath(p, files))
     return out
   })
-  handle('attach:bytes', (_e, bytes: unknown, name: unknown) => {
+  // Pasted or dropped on the PC: images only (documents go through Attach a
+  // file, the picker's safe open). The phone's uploads come here too, files included.
+  // The phone's "Attach images" says so (kind 'images'): images only there too.
+  handle('attach:bytes', (e, bytes: unknown, name: unknown, kind: unknown) => {
     const n = typeof name === 'string' ? name.slice(0, 200) : 'Pasted image'
-    return attached(n, () => d.uploads.add(bytesArg(bytes), n))
+    const documents = originOf(e) === 'phone' && kind !== 'images'
+    return attached(n, () => d.uploads.add(bytesArg(bytes), n, documents))
   })
   handle('attach:noLocation', async (_e, id: unknown) => {
     const a = asset(id)

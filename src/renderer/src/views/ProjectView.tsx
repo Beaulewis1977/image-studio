@@ -165,7 +165,8 @@ function Defaults({ project }: { project: Project }) {
           onChange={(mode) => put({ ...d, mode })}
           options={[
             { value: 'chat', label: 'Chat' },
-            { value: 'direct', label: 'Direct' }
+            { value: 'direct', label: 'Direct' },
+            { value: 'general', label: 'General' }
           ]}
         />
       </DefaultRow>
@@ -251,7 +252,7 @@ function References({ project }: { project: Project }) {
     void api.attachFiles().then((rs) => {
       for (const r of rs) if (!r.ok) toast.error(`${r.name} wasn’t added`, { description: r.error })
       // A copy without location goes when "Remove location" is on (Settings → Edits).
-      add(rs.flatMap((r) => (r.ok ? [r.noLocation?.id ?? r.asset.id] : [])))
+      add(rs.flatMap((r) => (r.ok && !r.doc ? [r.noLocation?.id ?? r.asset.id] : [])))
     })
   }
   return (

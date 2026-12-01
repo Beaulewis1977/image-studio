@@ -19,11 +19,13 @@ import {
   Trash2,
   X,
   Film,
+  FileText,
   Sparkles
 } from 'lucide-react'
 import type { ImageDetail, ImagePatch } from '@shared/api'
 import type { LineageTree as Tree } from '@shared/edits'
 import { formatBytes } from '@shared/format'
+import { describeFile } from '@shared/documents'
 import { originLabel } from '@shared/gallery'
 import { api, errorMessage } from '@/lib/api'
 import { costBreakdown, formatCost } from '@/lib/cost'
@@ -159,6 +161,17 @@ export function DetailPanel({
               An audio file for a video’s sound: pick it in Convert → Sound.
             </p>
           </div>
+        ) : a.media === 'document' ? (
+          // A file you attached to discuss (Phase 11): never shown in the app.
+          <div className="mb-3 rounded-lg border border-border p-3" data-detail-document>
+            <div className="flex items-center gap-2">
+              <FileText className="size-5 text-muted-foreground" />
+              <span className="truncate">{a.originalName ?? a.name}</span>
+            </div>
+            <p className="mt-2 text-[11.5px] text-muted-foreground">
+              {a.doc ? `${describeFile(a.doc)}. ` : ''}A file you attached to a chat.
+            </p>
+          </div>
         ) : (
           <button
             type="button"
@@ -218,7 +231,7 @@ export function DetailPanel({
             <Star className={cn(a.favorite && 'fill-amber-400 text-amber-500')} />
             {a.favorite ? 'Favorite' : 'Add to favorites'}
           </Button>
-          {a.media !== 'audio' && (
+          {a.media !== 'audio' && a.media !== 'document' && (
             <Button
               size="sm"
               variant="outline"
@@ -228,7 +241,7 @@ export function DetailPanel({
               <Maximize2 /> Full size
             </Button>
           )}
-          {!onPhone() && a.media !== 'audio' && (
+          {!onPhone() && a.media !== 'audio' && a.media !== 'document' && (
             <Button
               size="sm"
               variant="outline"
@@ -250,7 +263,7 @@ export function DetailPanel({
               <Sparkles /> Animate…
             </Button>
           )}
-          {a.media !== 'audio' && (
+          {a.media !== 'audio' && a.media !== 'document' && (
             <Button size="sm" variant="outline" onClick={() => void startChatWith(a.id)}>
               <MessageSquarePlus /> Use in a new chat
             </Button>

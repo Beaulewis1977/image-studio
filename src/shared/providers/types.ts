@@ -197,6 +197,14 @@ export interface ChatCaps {
   functionTools: boolean
   /** The model can look at images. */
   imageInput: boolean
+  /** The model reads PDFs (Phase 11: OpenAI input_file, Gemini document). */
+  pdfInput?: boolean
+  /**
+   * The most input tokens one request can have (the docs' figure, or the
+   * context window where no input limit is given): a request with a PDF is
+   * bounded by it (Phase 11).
+   */
+  maxInputTokens?: number
   /** Reasoning effort values the model accepts (absent: no effort setting). */
   efforts?: {
     values: string[]

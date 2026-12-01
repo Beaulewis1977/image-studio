@@ -25,8 +25,13 @@ export const CAPABILITIES_SOURCES = [
   'https://aistudio.google.com/docs/deprecations.md'
 ]
 
-/** Every mapped chat model: 1,048,576 input and 65,536 output tokens, function calling, image input. */
+/**
+ * Every mapped chat model: 1,048,576 input and 65,536 output tokens, function
+ * calling, and inputs "Text, Image, Video, Audio, and PDF" (each model's
+ * page, checked 2026-11-30).
+ */
 const CHAT_MAX_OUTPUT = 65_536
+export const CHAT_MAX_INPUT = 1_048_576
 
 interface ChatRow {
   id: string
@@ -402,6 +407,8 @@ export function modelInfo(
         maxOutputTokens: CHAT_MAX_OUTPUT,
         functionTools: true,
         imageInput: true,
+        pdfInput: true,
+        maxInputTokens: CHAT_MAX_INPUT,
         efforts: {
           values: c.levels,
           default: c.level,

@@ -5,6 +5,7 @@ import type { Recipe } from './recipe'
 import type { SendOptions, SendOptionsPatch } from './chat'
 import type { ImageOptionValues } from './options'
 import type { CopyChange, ImageFacts, Lineage } from './edits'
+import type { DocFacts } from './documents'
 import type { Cost, ModelRef } from './providers/types'
 import type { ToolSource } from './tool-source'
 
@@ -187,8 +188,13 @@ export interface Asset {
   lineage?: Lineage
   /** The tool that made it (required for `source: 'tool'`). */
   tool?: AssetTool
-  /** Image (absent), video (Phase 9), or an audio file you added for a video's sound (Phase 9b). */
-  media?: 'image' | 'video' | 'audio'
+  /**
+   * Image (absent), video (Phase 9), an audio file you added for a video's
+   * sound (Phase 9b), or a file you attached to discuss (Phase 11).
+   */
+  media?: 'image' | 'video' | 'audio' | 'document'
+  /** Documents: what the app found in the file (Phase 11). */
+  doc?: DocFacts
   /** A video with a sound track (read with ffmpeg; Phase 9b). */
   audio?: boolean
   /** Videos and animations: length in milliseconds (one play). */

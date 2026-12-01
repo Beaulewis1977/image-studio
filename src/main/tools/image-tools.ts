@@ -118,8 +118,11 @@ export function parseArgs(
 export function toolGuidance(
   mode: 'native' | 'tools' | 'none',
   image: ModelInfo | undefined,
-  canEdit: boolean
+  canEdit: boolean,
+  general = false
 ): string {
+  if (general)
+    return 'This is a text chat (General mode): you can’t make images or videos here. If the user asks for one, say briefly that they can switch to Chat mode to make it.'
   if (mode === 'none')
     return 'You can’t make images in this chat (the chosen chat model can’t use the image tools). If the user asks for one, say so briefly.'
   const names =

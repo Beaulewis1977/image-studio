@@ -9,7 +9,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Check, CloudOff, ImageOff, Music, Play, Star } from 'lucide-react'
+import { Check, CloudOff, FileText, ImageOff, Music, Play, Star } from 'lucide-react'
 import { formatRelative, formatUsd } from '@shared/format'
 import { ORIGIN_LABEL, type GalleryCard, type GallerySettings } from '@shared/gallery'
 import { api } from '@/lib/api'
@@ -312,6 +312,14 @@ function Thumb({ card, px, fit }: { card: GalleryCard; px: number; fit: boolean 
       <div className="flex size-full flex-col items-center justify-center gap-1 text-muted-foreground">
         <Music className="size-6" />
         <span className="text-[11px]">Audio file</span>
+      </div>
+    )
+  // A file you attached to discuss (Phase 11): never shown, a file icon.
+  if (card.media === 'document' && card.file === 'ok')
+    return (
+      <div className="flex size-full flex-col items-center justify-center gap-1 text-muted-foreground">
+        <FileText className="size-6" />
+        <span className="text-[11px]">{card.format === 'pdf' ? 'PDF' : 'Text file'}</span>
       </div>
     )
   if (card.file !== 'ok' || failed)

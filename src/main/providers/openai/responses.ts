@@ -32,6 +32,7 @@ import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
 import { parseSse } from '../../net/sse'
 import { imageLine, pixelsToSend } from '../context-images'
+import { fileText, loadFile, pdfDataUrl } from '../context-files'
 import {
   ProviderError,
   type ChatContext,
@@ -70,6 +71,18 @@ function hash(s: string): string {
   return createHash('sha256').update(s).digest('hex').slice(0, 16)
 }
 
+/**
+ * "Each file must be under 50 MB. The combined limit across all files in the
+ * request is 50 MB" (file-inputs guide, checked 2026-11-30). Text files go as
+ * text, so only PDFs count.
+ */
+export const FILES_LIMIT_BYTES = 50 * 1000 * 1000
+
+/** A PDF's name as sent (OpenAI's input_file needs a filename). */
+function pdfName(name: string): string {
+  return name.toLowerCase().endsWith('.pdf') ? name : `${name || 'document'}.pdf`
+}
+
 async function inputImage(img: ContextImage): Promise<Json> {
   return {
     type: 'input_image',
@@ -95,9 +108,36 @@ export async function toInput(
     (i) => !!o.chained && i.role === 'assistant' && i.toolCalls.length > 0
   )
   const out: Json[] = []
+  let pdfBytes = 0
   for (const it of items) {
     if (it.role === 'user') {
       const content: Json[] = [{ type: 'input_text', text: it.text || ' ' }]
+      // Files you attached (Phase 11): text as text, a PDF as input_file
+      // (detail left at its default, auto).
+      for (const f of it.files ?? []) {
+        if (f.kind === 'text') {
+          content.push({ type: 'input_text', text: await fileText(f) })
+          continue
+        }
+        const bytes = await loadFile(f)
+        pdfBytes += bytes.byteLength
+        if (pdfBytes > FILES_LIMIT_BYTES)
+          throw new ProviderError(
+            {
+              kind: 'bad_request',
+              title: 'Too many files for one request',
+              message:
+                'The PDFs in this chat are over OpenAI’s 50 MB limit for one request (every file goes with every message). Start a new chat.',
+              retryable: false
+            },
+            'no'
+          )
+        content.push({
+          type: 'input_file',
+          filename: pdfName(f.name),
+          file_data: pdfDataUrl(bytes)
+        })
+      }
       for (const img of it.images) {
         // Its facts first (the picture alone can't say it's animated, or how long).
         if (pixels.has(img) && img.facts)
@@ -180,6 +220,9 @@ export function chainValid(req: ChatRequest, now: number): boolean {
   if (s.data.stored !== true) return false
   if (s.data.instructions !== hash(req.instructions)) return false
   if (s.count < 1 || s.count > req.context.length) return false
+  // A chat with a file you attached (Phase 11) is always sent whole from the
+  // app's own copy, so each file is checked (size, SHA-256) before it goes.
+  if (req.context.some((i) => i.role === 'user' && i.files?.length)) return false
   return req.context[s.count - 1]?.key === s.lastKey
 }
 

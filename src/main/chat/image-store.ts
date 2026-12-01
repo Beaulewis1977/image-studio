@@ -438,7 +438,9 @@ export class ImageStore {
   /** An image's file and type (for the window's studio-asset:// protocol). Known assets only. */
   async fileOf(id: string): Promise<{ path: string; mime: string } | null> {
     const a = this.d.db.assets.get(id)
-    if (!a) return null
+    // A file you attached to discuss (Phase 11) is never served to a window or
+    // the phone (a text file can be HTML): only read to send it (documentBytes).
+    if (!a || a.media === 'document') return null
     try {
       // The library folder it was saved to counts too (you may have chosen another since).
       await assertRealInside(a.path, [...this.roots(), ...(a.libraryRoot ? [a.libraryRoot] : [])])
@@ -446,6 +448,30 @@ export class ImageStore {
       return null
     }
     return { path: a.path, mime: a.mime ?? `image/${a.format === 'jpg' ? 'jpeg' : a.format}` }
+  }
+
+  /**
+   * A document you attached (Phase 11): its bytes, from the app's own uploads
+   * only, and only while they're the bytes it was attached with (the size and
+   * SHA-256 on its record): 'changed' otherwise, null when it's gone.
+   */
+  async documentBytes(id: string): Promise<Uint8Array | 'changed' | null> {
+    const a = this.d.db.assets.get(id)
+    if (!a || a.media !== 'document' || a.source !== 'upload') return null
+    let bytes: Uint8Array
+    try {
+      await assertRealInside(a.path, this.roots())
+      bytes = new Uint8Array(await readFile(a.path))
+    } catch {
+      return null
+    }
+    if (
+      bytes.byteLength !== a.bytes ||
+      !a.sha256 ||
+      createHash('sha256').update(bytes).digest('hex') !== a.sha256
+    )
+      return 'changed'
+    return bytes
   }
 
   /** The bytes of an image the app has (to send it back to a provider). */

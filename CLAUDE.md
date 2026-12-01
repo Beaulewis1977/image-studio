@@ -378,7 +378,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
-**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0) and 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0). Next: Phase 9b.
+**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Next: Phase 11 (built before Phase 10, approved 2026-11-30), then Phase 10.
 
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 
@@ -412,7 +412,7 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
    - performance pass (measure on a large library);
    - cleanup;
    - `npm run dist`, install, and the GitHub Release.
-9. **Google Gemini** (two PRs):
+9. ✅ **Google Gemini** (two PRs):
    - **9a (release 1.1): chat and images.**
      - Gemini key(s) in Settings → Providers & accounts (several named keys per provider for every provider, one in use), connection test, models from the Gemini API, capability map;
      - Gemini chat models in Chat mode through the Interactions API (`store: false`), mixing with any provider's image model through the app's own tools;
@@ -422,13 +422,13 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
    - **9b (release 1.2): Google video and audio** (two PRs; approved 2026-11-28).
      - **PR A** (`feat/phase-9b-video`, no version bump): Gemini Omni 1.2 Flash video (text-to-video and image-to-video, see Animated images & video), with cost preview and confirmation, the video budget, background progress, resume after a restart, saved to the library and gallery; `create_video` from any chat and Direct mode; Settings → Video & animation.
      - **PR B** (`feat/phase-9b-audio`, after PR A merges): audio in conversions (mute, volume, add an audio track from a file I pick; a clip keeps its sound with trim and fade), and release 1.2.0.
-10. **More providers & custom endpoints (release 1.3):**
+10. **More providers & custom endpoints (release 1.4; after Phase 11):**
     - **Runway Dev**, **Atlas Cloud** and **Microsoft Foundry (MAI)** providers: keys, models, capability maps, price tables, fake servers, allow-list hosts;
     - their image and video models (e.g. Kling, Seedance, Seedream, MAI-Image), using the long-running job support;
     - **custom OpenAI-compatible endpoints** added in Settings;
     - the model picker grouped by provider, with prices per provider and third-party labels.
     - Research each provider's current API, models, prices and terms first, and put the findings with links in the plan. If a provider needs many models, start with a short list I pick from and add the rest later.
-11. **General chat mode (release 1.4):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
+11. **General chat mode (release 1.3; built before Phase 10):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
 12. **PC file access tools (release 1.5):**
     - Settings → File access (approved folders, read-only by default, the output folder for writes);
     - AI tools to search files and read files (text first; images and PDFs if the provider supports them), through each provider's tool/function calling;

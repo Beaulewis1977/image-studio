@@ -11,7 +11,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [First run and your API key](#first-run-and-your-api-key)
 - [Google Gemini](#google-gemini)
 - [Google video](#google-video)
-- [Chat and Direct mode](#chat-and-direct-mode)
+- [Chat, Direct and General mode](#chat-direct-and-general-mode)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
 - [Projects and style presets](#projects-and-style-presets)
@@ -30,6 +30,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - **Chats that make images.** Talk to a chat model (GPT-6.2 Sol by default) that writes the prompt, makes the image with GPT-Image 2.6 Sunburst (or another image model you pick) and edits the right image when you say "make the sky darker". Or send your exact prompt with Direct mode.
 - **Everything is kept.** Each image is saved to your library folder with its prompt, model, options, cost and version history, and shows in the gallery.
 - **Spending you can see.** An estimate before each request and its cost after, worked out from the usage OpenAI reports (marked as an estimate or unknown when it can't be; see [Costs](#costs-credit-budgets-and-the-price-table)), your monthly API credit, budgets with warnings and a hard stop, and a daily cap.
+- **A plain chat too.** General mode is a text chat with any chat model you have a key for (GPT or Gemini), with no image or video tool; attach images, text files, code, CSVs and PDFs to discuss them.
 - **Video with sound.** Short clips from Google's Gemini Omni 1.2 Flash (from 1.2), each with its price shown and your OK first.
 - **Free tools on your PC.** Convert and edit animations, videos and stills with ffmpeg: GIF, WebP, APNG, MP4, WebM, captions, watermarks, crops, joins, sound and more.
 - **Your phone too.** Chat and browse the gallery from your phone over your own Tailscale tailnet. Keys never leave the PC.
@@ -82,10 +83,12 @@ The key is encrypted with Windows (Electron `safeStorage`), shown masked and nev
 
 ![First run](docs/screenshots/first-run.png)
 
-## Chat and Direct mode
+## Chat, Direct and General mode
 
 - **Chat mode** (the default): the chat model talks with you and decides when to make or edit an image. Replies stream, image previews show while they're made, and the prompt it actually used is one click away ("Prompt used").
 - **Direct mode**: your exact prompt goes to OpenAI's Images API, with no rewriting.
+- **General mode** (from 1.3): a text chat with the chat model and no tools at all, so it makes no images or videos and costs only the chat's tokens. Switch modes for any message; Settings → Generation defaults picks the mode for new chats (a project can have its own).
+- **Files to discuss** (Chat and General mode): **Attach a file** takes text files (TXT, Markdown, CSV, JSON, HTML, code…) up to 1 MB and PDFs up to 10 MB, 10 a message (drag and drop takes images only). Text goes to the model as text; a PDF goes as the provider's own PDF input (its text and page images). Files go with every later message in the chat, and the estimate counts them each time. Office files aren't taken yet: save them as PDF or CSV. A request with a PDF shows "at most $X": the model's whole input limit and its longest reply.
 - **Two pickers in the composer**: **Chat** (the chat model and its reasoning effort) and **Create** (the image model). Options (size, quality, count, format, background, GIF frames) come from what the model can do; defaults from the chat, then the project, then Settings.
 - **Keep working while it works.** Messages you send during a reply wait in a queue you can edit, or use **Stop and send now**. Several chats can work at once; the sidebar shows which.
 - **Nothing gets lost.** Replies are saved as they stream. If the app closes mid-reply, the reply is kept as "interrupted" with Retry; queued messages wait for you (never sent by themselves); paid background jobs are picked up after a restart and never paid twice.
@@ -186,7 +189,7 @@ The app connects only to these hosts, and every request is checked against an al
 
 - No telemetry, no update checks, no other downloads. Redirects are never followed by themselves, and Chromium doesn't look for a proxy or download spelling dictionaries.
 - **Keys** are encrypted with Windows, never logged, never sent to the phone, and only ever sent to their own provider. The Admin key is only used for one read-only request (`GET /v1/organization/costs`).
-- Your prompts and images go only to the provider of the model you picked: OpenAI under its [API terms](https://openai.com/policies/), Google under the [Gemini API terms](https://aistudio.google.com/docs/terms).
+- Your prompts, images and attached files go only to the provider of the model you picked: OpenAI under its [API terms](https://openai.com/policies/), Google under the [Gemini API terms](https://aistudio.google.com/docs/terms).
 - Tests and fixtures mode (`--fixtures`) use local fake OpenAI and Gemini servers and never call a real API.
 
 ## Data folders and the Trash
