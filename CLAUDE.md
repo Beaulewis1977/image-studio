@@ -378,7 +378,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
-**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Next: Phase 11 (built before Phase 10, approved 2026-11-30), then Phase 10.
+**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Phase 11 (release 1.3.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.3.0) was built before Phase 10. Next: Phase 10, in four parts (10a–10d).
 
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 
@@ -428,7 +428,10 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
     - **custom OpenAI-compatible endpoints** added in Settings;
     - the model picker grouped by provider, with prices per provider and third-party labels.
     - Research each provider's current API, models, prices and terms first, and put the findings with links in the plan. If a provider needs many models, start with a short list I pick from and add the rest later.
-11. **General chat mode (release 1.3; built before Phase 10):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
+    - **Four PRs, each its own release** (approved 2026-11-30; research of 2026-11-30 in the plan):
+      - **10a (1.4.0) custom OpenAI-compatible endpoints**, `feat/phase-10a-custom`: chat (Chat Completions, streamed) and images (`/images/generations`, one image per send). Hosts you add in Settings only (HTTPS, or `http://localhost`); a built-in provider's host can't be added. Prices you enter (blank = unknown: with the daily cap on it's a hard stop); no usage reported counts the request's bound. An image link is downloaded only from the endpoint's own host, once, without the key, no redirects. No video, edits or PDFs.
+      - **10b (1.4.1) Microsoft Foundry** (MAI-Image, MAI-Thinking), **10c (1.4.2) Atlas Cloud**, **10d (1.4.3) Runway Dev** (decided when 10d starts: its terms let Runway train on inputs and outputs). New providers make one image or clip per send; every video asks on the PC first; no restart recovery for video.
+11. ✅ **General chat mode (release 1.3; built before Phase 10):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
 12. **PC file access tools (release 1.5):**
     - Settings → File access (approved folders, read-only by default, the output folder for writes);
     - AI tools to search files and read files (text first; images and PDFs if the provider supports them), through each provider's tool/function calling;
