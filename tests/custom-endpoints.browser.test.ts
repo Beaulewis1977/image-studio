@@ -1,0 +1,99 @@
+// Browser test (Phase 10a): Settings → Providers & accounts → Custom
+// endpoints: add one (a refused address says why), read its models list, add
+// a model, enter its prices (the "no price" note goes), remove the endpoint
+// after confirming. Stub API only: no real key, no network. Each step waits
+// for what the page shows (no timers), so it's race-free.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+beforeAll(async () => {
+  h = await startApp('custom-endpoints-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+const calls = async (page: Page, name: string): Promise<unknown[][]> =>
+  (
+    await page.evaluate(
+      () =>
+        (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } }).stub
+          .calls
+    )
+  )
+    .filter((c) => c.name === name)
+    .map((c) => c.args)
+
+describe('Custom endpoints in Settings', () => {
+  it('add, read the models list, add a model with prices, remove after confirming', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
+      const section = page.locator('[data-custom-endpoints]')
+      await section.waitFor()
+      const form = section.locator('[data-endpoint-add]')
+      await form.waitFor()
+
+      // An address the app doesn't allow says why, and adds nothing.
+      await form.getByLabel('Endpoint name').fill('LAN box')
+      await form.getByLabel('Endpoint address').fill('http://192.168.1.5/v1')
+      await form.getByRole('button', { name: 'Add' }).click()
+      await expect.poll(() => form.getByRole('alert').textContent()).toMatch(/https/)
+      expect(await section.locator('[data-endpoint]').count()).toBe(0)
+
+      await form.getByLabel('Endpoint address').fill('https://llm.example.com/v1')
+      await form.getByRole('button', { name: 'Add' }).click()
+      const card = section.locator('[data-endpoint="custom-1"]')
+      await card.waitFor()
+      expect(await card.textContent()).toContain('Third-party · added by you')
+      // Its own key list (the usual one).
+      await card.locator('[data-key-list="custom-1"]').waitFor()
+
+      await card.getByRole('button', { name: 'Read its models list (free)' }).click()
+      const remote = card.locator('[data-remote-models]')
+      await remote.waitFor()
+      await remote
+        .locator('div', { hasText: 'fake-chat-mini' })
+        .getByRole('button', { name: 'Chat' })
+        .click()
+      const row = card.locator('[data-endpoint-model="fake-chat-mini"]')
+      await row.waitFor()
+      // No prices yet: said so (the daily cap is off in the stub: it asks each time).
+      await expect
+        .poll(() => row.locator('[data-missing-prices]').textContent())
+        .toMatch(/No input or output price entered/)
+
+      await row.getByLabel('Input / 1M').fill('0.15')
+      await row.getByLabel('Output / 1M').fill('0.6')
+      await row.getByLabel('Output / 1M').blur()
+      await expect.poll(() => row.locator('[data-missing-prices]').count()).toBe(0)
+      const last = (await calls(page, 'updateEndpoint')).at(-1)!
+      expect(last[0]).toBe('custom-1')
+      expect((last[1] as { models: unknown[] }).models[0]).toMatchObject({
+        id: 'fake-chat-mini',
+        kind: 'chat',
+        inputUsd: 0.15,
+        outputUsd: 0.6
+      })
+
+      // Remove asks first; nothing is removed until you confirm.
+      await card.getByRole('button', { name: 'Remove LAN box' }).click()
+      const dialog = page.getByRole('alertdialog')
+      await dialog.waitFor()
+      expect(await dialog.textContent()).toMatch(/stops talking to llm\.example\.com/)
+      expect(await calls(page, 'removeEndpoint')).toHaveLength(0)
+      await dialog.getByRole('button', { name: 'Remove' }).click()
+      await expect.poll(() => section.locator('[data-endpoint]').count()).toBe(0)
+      expect((await calls(page, 'removeEndpoint')).at(-1)?.[0]).toBe('custom-1')
+    } finally {
+      await closePage(page)
+    }
+  })
+})

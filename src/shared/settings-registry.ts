@@ -61,9 +61,20 @@ export const SECTIONS: SectionDef[] = [
     subsections: [
       { id: 'account-keys', title: 'OpenAI' },
       { id: 'account-models', title: 'OpenAI models' },
-      { id: 'account-google', title: 'Google Gemini' }
+      { id: 'account-google', title: 'Google Gemini' },
+      { id: 'account-custom', title: 'Custom endpoints' }
     ],
-    keywords: ['openai', 'google', 'gemini', 'providers', 'billing', 'organization', 'api key']
+    keywords: [
+      'openai',
+      'google',
+      'gemini',
+      'providers',
+      'billing',
+      'organization',
+      'api key',
+      'custom',
+      'endpoint'
+    ]
   },
   {
     id: 'generation',
@@ -289,6 +300,31 @@ export const SETTINGS: SettingDef[] = [
       'models list',
       'test connection'
     ]
+  },
+
+  // Providers & accounts: custom OpenAI-compatible endpoints (Phase 10a)
+  {
+    id: 'account.custom-endpoints',
+    section: 'account',
+    sub: 'account-custom',
+    label: 'Custom endpoints',
+    description:
+      'OpenAI-compatible servers you add yourself (an aggregator, or a model server on this PC): their address, key, models and prices.',
+    keywords: [
+      'custom',
+      'endpoint',
+      'openai-compatible',
+      'compatible',
+      'openrouter',
+      'groq',
+      'together',
+      'lm studio',
+      'ollama',
+      'local',
+      'base url',
+      'third-party'
+    ],
+    never: 'Your endpoints are never reset: remove them here'
   },
 
   // Generation defaults
