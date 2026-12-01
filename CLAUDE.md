@@ -62,6 +62,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
    - Before any file content goes to a provider, I see a preview of exactly what will be sent and can cancel.
    - Writing is allowed only into the app's own output folder, and only after I confirm each write. The AI never deletes, overwrites, moves or renames my files.
    - Block anything outside the approved folders, including via `..`, symlinks, junctions and shortcuts. Never read key or credential files, or the app's own data folder.
+10. **Skills are instructions only** (Phase 14a). Built-in skills and my own are text the chat model reads. A skill can't change models, settings, budgets, approvals or the network allow-list. The app never runs a skill's scripts or opens its links, and `load_skill` reads only an enabled skill's `SKILL.md`. Importing skills from outside the app waits for the add-on phases.
 
 ---
 
@@ -139,6 +140,33 @@ My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\clau
 
 ---
 
+## Skills and tools (Phase 14a)
+
+**Where they are**
+
+- Built-in image skills: `skills/builtin/<name>/SKILL.md` in the repo, built into the app as text (`src/main/skills/builtin.ts`). Agent Skills format: front matter `name` (= folder name; `a-z`, `0-9`, single hyphens, ≤ 64), `description` (≤ 1,024), `metadata.version`; body ≤ 20,000 characters; no other files.
+- My own skills: `%APPDATA%\ImageStudio\skills\<name>\SKILL.md`, managed in Settings → Skills (delete → Trash, kind `skill`, the whole text in the record). Turned-off skills: `settings.skills.off`.
+- Code: `src/shared/skills.ts` (format checks, the auto-include table, `pickSkills`), `src/main/skills/store.ts` (the store), `src/main/skills/instructions.ts` (the texts the chat model gets and the instruction order), `src/main/skills/texts.ts` (the text store for "What was sent"), `src/main/tools/skill-tools.ts` (`load_skill`). The texts are in `docs/phase-14-image-upgrade.md`.
+- App tools live in the tool registry (`src/main/tools/`). `load_skill` is a registry tool with `risk: 'read'`, no approval, no cost, **not** offered in General mode.
+
+**How a request gets skills** (Chat and General modes; never Direct mode)
+
+1. Auto-included by a fixed table (masked/markup edit → precise-edits; Background Transparent → transparent-cutouts; GIF → animated-gifs; SVG → logos-and-icons; 2+ image attachments → multiple-references). Only the message's image attachments count (not document files, not a project's references).
+2. Pinned per chat or project (`SendOptions.skills`). At most 4 in full (auto first); extra pinned ones are listed.
+3. Every other enabled skill listed by name and description, only when the chat model can call tools (OpenAI, Gemini, a custom endpoint with Tools on and every price filled in) and not in General mode; the model reads one with `load_skill` **before** making the image, never in the same step. On the app's image tools' path, an image call in the same step as `load_skill` is refused (free) and made in the next step; with OpenAI's built-in image tool it can't be refused, so "What was sent" records it.
+
+**Order of the instructions:** system instructions → project instructions → tool guidance (with "read first" when skills are listed, and the file-name rule with the app's image tools) → forced-edit/animate guidance → skills in use → the list.
+
+**Rules for changes**
+
+- Skills are text only (hard rule 10). Don't give a skill or a tool more power than its `risk` says; don't add scripts.
+- The chat model controls only the prompt, the count, which images and (with the app's image tools) a file name. Settings stay mine; skills tell the model to suggest a setting in words.
+- A new app tool goes in the registry with its `risk`, approval and estimate; it goes through the gate and the never-run-twice rule like every tool. Custom endpoints get tools without `strict`, so a tool checks its own arguments.
+- The gate isn't changed by skills: skill text and `load_skill` results are counted in every estimate and bound, and a step after a skill read asks again if it needs an OK, as any later step.
+- Changing a built-in skill's description, adding or removing a built-in skill, changing the skills texts, or changing the default chat model → run the skill-picking check again (in the PR's real-data check) and bump the skill's `metadata.version`.
+
+---
+
 ## How image generation works
 
 Make it feel like generating images in ChatGPT.
@@ -178,6 +206,8 @@ Make it feel like generating images in ChatGPT.
   - parent image, if it's an edit;
   - a version history (lineage) shown as a small tree.
 - **Retry and errors:** clear messages for safety refusals, rate limits, insufficient credit or quota, and network errors. Retrying never double-charges silently.
+- **Image skills (Phase 14a):** see Settings → Skills and "Skills and tools". Chat and General modes use auto-included and pinned skills in full and (Chat mode, with a chat model that can call tools) list the rest for `load_skill`; the model reads a skill before making the image. Direct mode never adds them.
+- **File names (Phase 14a):** `create_image` and `edit_image` take an optional `name` the chat model writes (following any naming rule in my instructions or skills); the composer's Name box wins over it (several images get `_1`, `_2`…). It's made safe (no folders, no extension, ≤ 60 characters) and fills `{title}`; never-overwrite adds a suffix. A project's defaults can set its own name pattern, and "Use the app's image tools" (off by default) so its chats use `create_image`/`edit_image` instead of OpenAI's built-in tool (needed for names from the chat model; no partial previews).
 
 ---
 
@@ -222,6 +252,7 @@ Make it feel like generating images in ChatGPT.
   - Background jobs that were already paid for resume checking after a restart, and their results are downloaded (never paid twice).
 - **Style presets:** saved prompt snippets and option sets (e.g. "Product photo", "Pixel art", "Brand style"). Global or per project.
 - **Branch from any message**, to explore alternatives without losing the original.
+- **What was sent (Phase 14a):** for every image (image card ⋯ and the gallery's Detail panel), the exact prompt and where it came from, the settings as sent, the input images in order, the instructions, the skills (with the step each was read in), the files, the file name and the cost, with Copy prompt, **Reuse in Direct** (fills the composer, sends nothing) and Copy details. Read-only on the phone. Recorded when it's sent; images made before 1.5.0 say "Not recorded".
 
 ---
 
@@ -326,8 +357,9 @@ Make it feel like generating images in ChatGPT.
     - **Custom endpoints** (Phase 10a): add/edit/remove (name, base URL, key, models, what each model can do, prices), with a test connection button;
     - **Subscriptions** (Phase 13, only if allowed): see Phase 13.
   - **Generation defaults:** provider and model, size, quality, count, format, background, Chat/Direct mode, streaming/partials.
-  - **Chat model:** provider and model, reasoning effort if supported, system instructions.
+  - **Chat model:** provider and model, reasoning effort if supported, system instructions, **Preview instructions** (what a new chat would be sent now; free).
   - **Style presets.**
+  - **Skills** (Phase 14a): built-in and my own skills, on/off, view, new, edit, duplicate, delete (to Trash).
   - **Billing & budget:** per provider (credit balance, renewal day, budget, price table) and overall (budget, warning thresholds, hard stop).
   - **Library & files:** library folder, file name pattern, metadata export, auto-save.
   - **File access** (Phase 12): approved folders (add/remove), read-only or "may suggest writes" per folder, the app's output folder for written files, and the file-access log.
@@ -369,7 +401,9 @@ Make it feel like generating images in ChatGPT.
   - key storage (no plain text);
   - the network allow-list;
   - phone pairing and auth;
-  - the file-access guard (Phase 12): outside folders, `..`, symlinks/junctions, credential files, writes only to the output folder after confirmation, and the preview matching exactly what's sent.
+  - the file-access guard (Phase 12): outside folders, `..`, symlinks/junctions, credential files, writes only to the output folder after confirmation, and the preview matching exactly what's sent;
+  - skills (Phase 14a): Direct mode never gets skill text (the outgoing prompt equals my words byte for byte), and `load_skill` can read nothing but enabled skills.
+- **Skill-picking check** (Phase 14a on): a short real-data check that a real chat model reads the right skill before making the image (cases, cost limit and pass bar in `docs/phase-14-image-upgrade.md`). Never part of `npm test` or CI.
 - **Playwright** browser tests for the chat, gallery, settings and phone screens. They clean up their own temp folders.
 - Screenshots for docs: fixtures mode only, never real data.
 
@@ -377,7 +411,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
-**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Phase 11 (release 1.3.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.3.0) was built before Phase 10. Next: Phase 10a (custom endpoints, release 1.4.0); the rest of Phase 10 is on hold (below).
+**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Phase 11 (release 1.3.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.3.0) was built before Phase 10. Phase 10a (release 1.4.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.4.0); the rest of Phase 10 is on hold (below). Next: Phase 14 (GPT Image upgrade), built before 12 and 13: 14a (release 1.5.0) now.
 
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 
@@ -421,19 +455,24 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
    - **9b (release 1.2): Google video and audio** (two PRs; approved 2026-11-28).
      - **PR A** (`feat/phase-9b-video`, no version bump): Gemini Omni 1.2 Flash video (text-to-video and image-to-video, see Animated images & video), with cost preview and confirmation, the video budget, background progress, resume after a restart, saved to the library and gallery; `create_video` from any chat and Direct mode; Settings → Video & animation.
      - **PR B** (`feat/phase-9b-audio`, after PR A merges): audio in conversions (mute, volume, add an audio track from a file I pick; a clip keeps its sound with trim and fade), and release 1.2.0.
-10. **More providers & custom endpoints:** for now **10a (release 1.4.0) only** (approved 2026-11-30; research of 2026-11-30 in the plan; updated the same day):
+10. **More providers & custom endpoints:** for now **10a (release 1.4.0, ✅ published 2026-12-01) only** (approved 2026-11-30; research of 2026-11-30 in the plan; updated the same day):
     - **10a (1.4.0) custom OpenAI-compatible endpoints**, `feat/phase-10a-custom`: chat (Chat Completions, streamed) and images (`/images/generations`, one image per send, each `create_image` call through the gate). Hosts you add in Settings only (HTTPS, or `http://localhost`; a base at the origin root works), allowed only once saved and only while they exist; a built-in provider's host can't be added. A key is bound to its endpoint's base (a different base drops it). Prices you enter (blank = unknown: no tools for that chat model, every request asks, and with the daily cap on it's a hard stop; $0 never asks "billed to card"); no usage reported settles at exactly what was held. An image link is downloaded only from the endpoint's own host while it exists, once, without the key, no redirects. No video, edits or PDFs.
     - **Atlas Cloud** (Kling, Seedance, Seedream): later, when funded. **Microsoft Foundry:** not planned for now. **Runway:** dropped (its terms allow training on inputs and outputs). A later provider makes one image or clip per send; every video asks on the PC first; no restart recovery for video.
 11. ✅ **General chat mode (release 1.3; built before Phase 10):** text chat with GPT, Gemini and other providers' chat models, attachments, no image tool unless I switch modes; mode per session or per message; costs and budget as usual.
-12. **PC file access tools (release 1.5):**
+12. **PC file access tools (release 1.8; after Phase 14):**
     - Settings → File access (approved folders, read-only by default, the output folder for writes);
     - AI tools to search files and read files (text first; images and PDFs if the provider supports them), through each provider's tool/function calling;
     - a card in the chat for every file access, a preview of exactly what will be sent with Cancel, writes only to the output folder after my confirmation, and a full access log;
     - follows hard rule 9.
-13. **Subscriptions (research first; build only if allowed; release 1.6):** Research, write up the findings and the terms with links, and wait for my OK before building anything. Starting points (found 2026-11-17, re-check all of them):
+13. **Subscriptions (research first; build only if allowed; release 1.9):** Research, write up the findings and the terms with links, and wait for my OK before building anything. Starting points (found 2026-11-17, re-check all of them):
     - **OpenAI "Sign in with ChatGPT" with plan usage** (launched September 29, 2026). An official sign-in that lets apps use a Plus/Pro plan's included usage for Responses API requests. It's self-serve for open-source apps and needs approval for others. I set a per-app weekly cap in ChatGPT settings. Check: whether a private personal desktop app qualifies, which models and tools count (does the image tool?), and the developer terms.
     - **Codex CLI:** `codex exec` runs without a UI and reuses its saved ChatGPT sign-in. It's a coding agent, so check whether driving it from this app is allowed and whether it can do anything useful here (e.g. images).
     - **Gemini CLI:** Google's terms say third-party software must not use Gemini CLI's subscription sign-in to reach Google's services, and Google recommends an API key for third-party tools. Treat a Gemini subscription path as not allowed unless Google's terms clearly allow this use.
     - Only official sign-in flows or unmodified official CLIs. Never read, copy or reuse their tokens. Subscription usage is labelled in the UI, with its own limits shown. API keys stay the main path.
+14. **GPT Image upgrade** (three PRs; built after 10a, before 12; design package of 2026-12-01, the 14a parts in `docs/phase-14-image-upgrade.md`):
+    - **14a (1.5.0) skills and "What was sent"**, `feat/phase-14a-skills`: 12 built-in image skills (Agent Skills format), my own skills, `load_skill`, pinning per chat and project; the "What was sent" panel with Reuse in Direct; file names from the chat model and the Name box, a project's own name pattern and "Use the app's image tools".
+    - **14b (1.6.0) prompt helper, reference roles, presets with images, skills and templates**, `feat/phase-14b-prompt-helper`: "Write the prompt" in Direct mode (a General-mode message, through the gate); reference use and notes; presets that attach reference images, pin skills, and bring a template with a saved mask; starter presets.
+    - **14c (1.7.0) print sizes, colour to transparent and keep outside the mask**, `feat/phase-14c-keep-and-print`: print sizes in in/mm with PPI that set the generation size; Save for print (exact pixels, PPI written in, named after the image into a chosen folder); print guides; the colour-to-transparent recipe; pixel-exact masked edits with a check.
+    - No batch runs, layout, PDF or CMYK in the app: design apps do those.
 
 **Later (not scheduled):** **Genie** (Google's real-time interactive worlds, Genie 4 on the Interactions API). Research it (models, prices, terms, how a world is streamed and saved) and plan it as its own phase when I ask.
