@@ -5,9 +5,14 @@
 import { useEffect } from 'react'
 import type { ImageOptionValues } from '@shared/options'
 import type { ModelRef } from '@shared/providers/types'
+import type { RefPurpose } from '@shared/edits'
 
 export interface ReusePick {
   prompt: string
+  /** "Use in Direct" from a prompt helper reply (Phase 14b): recorded when the message is sent. */
+  promptBy?: string
+  /** Only the prompt (and Direct mode): the tray, masks and settings stay (Phase 14b's Use in Direct). */
+  textOnly?: true
   imageModel?: ModelRef
   image?: Partial<ImageOptionValues>
   /** The images that went, in order: the first is the edited one for an edit. */
@@ -18,6 +23,9 @@ export interface ReusePick {
     sendAssetId?: string
     maskId?: string
     markupId?: string
+    /** Its use and note (Phase 14b). */
+    purpose?: RefPurpose
+    note?: string
   }[]
 }
 

@@ -86,7 +86,11 @@ async function launch(opts = {}) {
   return { app, win, problems, close }
 }
 
+// SHOTS=name,name saves only those (the rest of the run still goes through).
+const only = process.env.SHOTS ? process.env.SHOTS.split(',') : null
+
 const shot = async (win, name, { keepMouse = false } = {}) => {
+  if (only && !only.includes(name)) return
   // Out of the way, so no hover highlight shows (unless the shot is of a menu under it).
   if (!keepMouse) await win.mouse.move(1435, 600)
   await win.waitForTimeout(350)
@@ -275,6 +279,14 @@ const failures = []
     await win.waitForTimeout(300)
     await shot(win, 'style-presets', { keepMouse: true })
     await win.keyboard.press('Escape')
+    // Phase 14b: Write the prompt (Direct mode) and its Prompt card.
+    await win.getByRole('radio', { name: 'Direct' }).click()
+    await win.getByRole('textbox', { name: 'Message' }).fill('frog sticker for a water bottle')
+    await win.locator('[data-write-prompt]').click()
+    await win.locator('[data-prompt-card] [data-use-in-direct]').waitFor({ timeout: 30_000 })
+    await win.waitForTimeout(600)
+    await shot(win, 'prompt-helper')
+    await win.getByRole('radio', { name: 'Chat', exact: true }).click()
     await go(win, 'settings')
     await win.evaluate(() => document.querySelector('[data-menu-item="billing"]')?.click())
     await win.waitForTimeout(900)

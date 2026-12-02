@@ -27,6 +27,8 @@ export const FAKE_COMPAT_KEY = 'fake-compat-ok-0123456789'
 export const FAKE_COMPAT_MODELS = ['fake-chat-mini', 'fake-chat-vision', 'fake-image-1']
 
 const IMAGE_WORDS = /\b(draw|image|picture|photo|paint)\b/i
+// The app's own "[Attached: Image 1 = img_…]" line (Phase 14b) isn't the user's words.
+const said = (t: string): string => t.replace(/\[Attached: [^\]]*\]/g, '')
 
 export interface FakeCompatCall {
   method: string
@@ -142,7 +144,7 @@ export async function startFakeCompat(): Promise<FakeCompat> {
         const afterTool = last?.role === 'tool' || /^\[Images from/.test(userText)
         const names = tools.map((t) => String((t.function as Json | undefined)?.name))
         const wantsImage =
-          !afterTool && IMAGE_WORDS.test(userText) && names.includes('create_image')
+          !afterTool && IMAGE_WORDS.test(said(userText)) && names.includes('create_image')
         const reply = afterTool ? 'All done.' : wantsImage ? 'On it.' : `Fake heard: ${userText}`
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const chunk = (d: Json): void => {

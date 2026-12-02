@@ -85,7 +85,7 @@ describe('presets in the chat service', () => {
     ).toThrow(/name/)
     expect(() =>
       h!.chat.savePreset({ name: 'x', projectId: null, text: ' ', position: 'after' })
-    ).toThrow(/text or options/)
+    ).toThrow(/text, options or images/)
     expect(
       h.chat.savePreset({
         name: 'Low',

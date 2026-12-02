@@ -4,7 +4,7 @@ import type { Recipe } from './recipe'
 
 import type { SendOptions, SendOptionsPatch } from './chat'
 import type { ImageOptionValues } from './options'
-import type { CopyChange, ImageFacts, Lineage } from './edits'
+import type { CopyChange, ImageFacts, Lineage, RefPurpose } from './edits'
 import type { DocFacts } from './documents'
 import type { Cost, ModelRef } from './providers/types'
 import type { ToolSource } from './tool-source'
@@ -18,6 +18,10 @@ import type { SentRecord } from './sent'
 export interface ProjectReference {
   assetId: string
   use: 'always' | 'available'
+  /** What it's for when it goes with a message (Phase 14b). */
+  purpose?: RefPurpose
+  /** A note about it (Phase 14b), at most 200 characters. */
+  note?: string
 }
 
 /** A tool's setting in a project (reserved for add-ons; no UI yet). */
@@ -62,6 +66,20 @@ export interface Project {
 }
 
 /**
+ * A preset's image (Phase 14b): put in the tray when the preset is picked
+ * (seen, numbered, removable). One that's gone (in the Trash) is left out
+ * and the preset says so; the rest still applies.
+ */
+export interface PresetReference {
+  assetId: string
+  purpose?: RefPurpose
+  note?: string
+}
+
+/** A preset brings at most this many images. */
+export const PRESET_MAX_IMAGES = 16
+
+/**
  * A style preset (Phase 5): a prompt snippet and options, global
  * (`projectId: null`) or a project's. Picked in the composer.
  */
@@ -72,8 +90,10 @@ export interface StylePreset {
   /** Added to the message's text, before or after it. Empty: options only. */
   text: string
   position: 'before' | 'after'
-  /** Options it sets (over the chat's). */
+  /** Options it sets (over the chat's). Its `skills` are added to the chat's pins (Phase 14b). */
   options?: Partial<SendOptions>
+  /** Reference images it attaches, after yours, with their use and note (Phase 14b). */
+  references?: PresetReference[]
   order: number
   createdAt: number
   updatedAt: number

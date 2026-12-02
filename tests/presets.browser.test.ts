@@ -174,3 +174,106 @@ describe('style presets', () => {
     }
   })
 })
+
+// CI run 46972223765: Ctrl+Enter right after picking a preset sent nothing.
+// Picking one left focus on the Style button (its menu gives focus back to it
+// a moment after closing), where Ctrl+Enter did nothing. And a Send while the
+// preset's images were still on their way sent the message without them.
+describe('Send right after picking a preset', () => {
+  /** The aria-label of what has focus now (null: nothing, or no label). */
+  const focused = (page: Page): Promise<string | null> =>
+    page.evaluate(
+      () =>
+        (
+          globalThis as unknown as {
+            document: { activeElement: { getAttribute: (n: string) => string | null } | null }
+          }
+        ).document.activeElement?.getAttribute('aria-label') ?? null
+    )
+  const hold = (page: Page): Promise<void> =>
+    page.evaluate(() => {
+      ;(globalThis as unknown as { stub: { assetHold: (() => void)[] | null } }).stub.assetHold = []
+    })
+  /** Let every held getAsset go, and hold nothing more. */
+  const release = (page: Page): Promise<number> =>
+    page.evaluate(() => {
+      const s = (globalThis as unknown as { stub: { assetHold: (() => void)[] | null } }).stub
+      const held = s.assetHold ?? []
+      s.assetHold = null
+      for (const r of held) r()
+      return held.length
+    })
+
+  it('focus goes to the message box and Ctrl+Enter sends; from the Style button it sends too', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      await page.getByRole('textbox', { name: 'Message' }).fill('A reading lamp')
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-option="pr-photo"]').click()
+      await expect.poll(() => focused(page)).toBe('Message')
+      // Wherever focus is now: it's the message box, so this sends.
+      await page.keyboard.press('Control+Enter')
+      await expect
+        .poll(async () => (await calls(page, 'send')).map((c) => c.slice(1)))
+        .toEqual([
+          [
+            'A reading lamp\n\nstudio lighting, white background, sharp focus',
+            expect.objectContaining({ preset: { id: 'pr-photo', name: 'Product photo' } })
+          ]
+        ])
+      // Escape gives focus back to the Style button: Ctrl+Enter there sends
+      // too (it doesn't open the menu instead).
+      await page.getByRole('textbox', { name: 'Message' }).fill('A desk lamp')
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-menu]').waitFor()
+      await page.keyboard.press('Escape')
+      await expect.poll(() => focused(page)).toBe('Style preset')
+      await page.keyboard.press('Control+Enter')
+      await expect
+        .poll(async () => (await calls(page, 'send')).map((c) => c[1]))
+        .toEqual([
+          'A reading lamp\n\nstudio lighting, white background, sharp focus',
+          'A desk lamp'
+        ])
+      expect(await page.locator('[data-style-menu]').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('its images still on their way: Send waits for them, then sends them', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { presetKit: true })
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      await page.getByRole('textbox', { name: 'Message' }).fill('A poster')
+      await hold(page)
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-menu]').getByText('Kit', { exact: true }).click()
+      await expect.poll(() => focused(page)).toBe('Message')
+      await page.keyboard.press('Control+Enter')
+      // Sending has started (Send waits), and nothing has gone without Kit's image.
+      const sendButton = page
+        .locator('[data-composer]')
+        .getByRole('button', { name: 'Send', exact: true })
+      await expect.poll(() => sendButton.isDisabled()).toBe(true)
+      expect(await calls(page, 'send')).toEqual([])
+      expect(await release(page)).toBeGreaterThan(0)
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const [, text, draft] = (await calls(page, 'send'))[0] as [
+        string,
+        string,
+        { attachments?: { assetId: string }[]; preset?: unknown }
+      ]
+      expect(text).toBe('A poster')
+      expect(draft.preset).toEqual({ id: 'pr-kit', name: 'Kit' })
+      expect(draft.attachments?.map((a) => a.assetId)).toEqual(['img-3'])
+    } finally {
+      await closePage(page)
+    }
+  })
+})

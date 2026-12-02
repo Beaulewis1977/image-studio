@@ -128,6 +128,8 @@ const err = (res: ServerResponse, status: number, code: string, message: string)
   json(res, status, { error: { code, message } })
 
 const IMAGE_WORDS = /\b(image|picture|draw|photo|make|create|edit|change|darker|video|clip)\w*/i
+// The app's own "[Attached: Image 1 = img_…]" line (Phase 14b) isn't the user's words.
+const said = (t: string): string => t.replace(/\[Attached: [^\]]*\]/g, '')
 /** Asked for a video: it calls create_video (when it's offered), with img_N it's given. */
 const VIDEO_WORDS = /\b(video|clip|animate)\w*/i
 
@@ -303,7 +305,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         scenario === 'again' &&
         VIDEO_WORDS.test(prompt) &&
         input.filter((s) => s.type === 'function_result').length < 3
-      const wantsTool = (!afterTool || again) && (IMAGE_WORDS.test(prompt) || !!forced?.length)
+      const wantsTool =
+        (!afterTool || again) && (IMAGE_WORDS.test(said(prompt)) || !!forced?.length)
       const reply = wantsTool ? 'On it. ' : afterTool ? 'All done. ' : `Gemini heard: ${prompt}`
       send({ event_type: 'step.start', index, step: { type: 'model_output' } })
       for (const w of reply.match(/\S+\s*/g) ?? [])

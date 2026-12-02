@@ -11,6 +11,7 @@ import type { Endpoint } from '../../src/shared/endpoints'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
 import type {
   Asset,
+  PresetReference,
   Project,
   RecipePreset,
   Session,
@@ -169,6 +170,12 @@ export interface StubState {
   texts: Record<string, string>
   /** The last draft the composer asked an estimate for (what it would send). */
   lastEstimate?: Draft
+  /** Images a test has "moved to the Trash": getAsset finds nothing (Phase 14b). */
+  goneAssets?: string[]
+  /** While set, send waits here (after it's logged) until the test lets it through. */
+  sendHold?: (() => void)[] | null
+  /** While set, getAsset waits here until the test lets it through. */
+  assetHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -328,6 +335,34 @@ function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
 }
 
 export function installStubApi(opts: StubOptions = {}): StubState {
+  // An older preset (a 14b build before templates moved to 14c): img-3 as its
+  // template, with a saved mask.
+  if (opts.presetFrame && !presets.some((x) => x.id === 'pr-frame'))
+    presets.push({
+      id: 'pr-frame',
+      name: 'Frame',
+      projectId: null,
+      text: '',
+      position: 'after',
+      references: [{ assetId: 'img-3', role: 'edit', maskId: 'mask-frame' } as PresetReference],
+      order: presets.length,
+      createdAt: NOW - 50 * H,
+      updatedAt: NOW - 50 * H
+    })
+  // A preset with an image and a skill (Phase 14b review).
+  if (opts.presetKit && !presets.some((x) => x.id === 'pr-kit'))
+    presets.push({
+      id: 'pr-kit',
+      name: 'Kit',
+      projectId: null,
+      text: '',
+      position: 'after',
+      options: { skills: ['exact-text'] },
+      references: [{ assetId: 'img-3', purpose: 'style' }],
+      order: presets.length,
+      createdAt: NOW - 50 * H,
+      updatedAt: NOW - 50 * H
+    })
   const convertListeners = new Set<(j: ConvertJob) => void>()
   // Conversions of the tests' animation (anim-1): its MP4 (anim-9), and any
   // a test makes with Convert… (anim-10, anim-11…).
@@ -375,7 +410,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     endpoints: [],
     endpointHold: null,
     skills: builtinSkills(),
-    texts: {},
+    texts: {
+      'sha-helper-instructions': 'You write one image prompt for the user.',
+      'sha-tc': 'Skill: transparent-cutouts'
+    },
     calls: [],
     nextAttach: [],
     estimateHold: null,
@@ -567,14 +605,26 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       status: 'streaming',
       text: '',
       replyTo: user.id,
+      ...(user.helper
+        ? {
+            helper: true as const,
+            // What the helper's request sent (Phase 14b): its instructions and skills.
+            sent: {
+              instructions: 'sha-helper-instructions',
+              skills: [{ name: 'transparent-cutouts', how: 'auto' as const, sha256: 'sha-tc' }]
+            }
+          }
+        : {}),
       items: []
     }
     put(sid, { ...user, status: 'done', queueOrder: undefined, createdAt: Date.now() - 1 })
     put(sid, a)
     const words =
-      (opts.slowReplies
-        ? 'Here is a long reply that streams slowly so the queue can be tested. '
-        : 'Here you go. '
+      (user.helper
+        ? 'A small green frog sticker, flat colours, thick outline.\nSettings: Background → Transparent, Format → PNG'
+        : opts.slowReplies
+          ? 'Here is a long reply that streams slowly so the queue can be tested. '
+          : 'Here you go. '
       ).match(/\S+\s*/g) ?? []
     let i = 0
     const job = { assistantId: a.id, timer: undefined as number | undefined }
@@ -1136,6 +1186,26 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         .join('\n')
       return `Use the image generation tool when the user asks for an image.\n\nOther image skills you can read with the load_skill tool:\n${list}`
     },
+    addStarterPresets: async () => {
+      log('addStarterPresets')
+      const added: string[] = []
+      for (const name of ['Draft', 'Final', 'Text-heavy', 'Cutout', 'Small edit'])
+        if (!presets.some((x) => x.projectId === null && x.name === name)) {
+          presets.push({
+            id: `pr-${name}`,
+            name,
+            projectId: null,
+            text: '',
+            position: 'after',
+            options: { image: { quality: 'low' } as never },
+            order: presets.length,
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+          })
+          added.push(name)
+        }
+      return { added, skipped: [] }
+    },
     savePreset: async (p) => {
       log('savePreset', p)
       const old = p.id ? presets.find((x) => x.id === p.id) : undefined
@@ -1274,7 +1344,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return defaults()
     },
     estimate: async (_sid, draft) => ({
-      ...((state.lastEstimate = draft), stubInputs(draft)),
+      // The helper's own estimate (Phase 14b) isn't what Send would send.
+      ...(draft.helper ? null : (state.lastEstimate = draft), stubInputs(draft)),
       cost: {
         lines: [],
         usd: draft.mode === 'direct' ? 0.04 : 0.05,
@@ -1315,9 +1386,30 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.files ? { files: draft.files } : {}),
         ...(draft.preset ? { preset: draft.preset } : {}),
-        ...(draft.animate ? { animate: draft.animate } : {})
+        ...(draft.animate ? { animate: draft.animate } : {}),
+        ...(draft.helper ? { helper: true } : {}),
+        ...(draft.helperLayer ? { helperLayer: draft.helperLayer } : {}),
+        ...(draft.promptBy ? { promptBy: draft.promptBy } : {}),
+        ...(draft.again ? { again: draft.again } : {}),
+        ...(draft.skills ? { skills: draft.skills } : {})
       })
-      const { text, attachments, files: fileIds, action: _x, animate: _a, ...send } = draft
+      const hold = state.sendHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      const {
+        text,
+        attachments,
+        files: fileIds,
+        action: _x,
+        animate: _a,
+        helper,
+        helperLayer,
+        promptBy: _p,
+        again: _g,
+        preset,
+        ...send
+      } = draft
+      void _p
+      void _g
       const files = (fileIds ?? []).flatMap((id) => {
         const a = stubAssets.get(id)
         return a?.doc
@@ -1345,6 +1437,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         send,
         ...(attachments?.length ? { attachments } : {}),
         ...(files.length ? { files } : {}),
+        ...(helper ? { helper: true as const } : {}),
+        ...(helper && helperLayer ? { helperLayer } : {}),
+        ...(preset ? { preset } : {}),
         queueOrder: order
       }
       put(sid, m)
@@ -1430,6 +1525,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
     getAsset: async (id) => {
+      const hold = state.assetHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      if (state.goneAssets?.includes(id)) return null
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
       // Animated GIFs in the tests' chats (Phase 7).
@@ -1641,7 +1739,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       thumbsBytes: 0
     }),
     openExternal: async (url) => log('openExternal', url),
-    copyText: async () => undefined,
+    copyText: async (text) => log('copyText', text),
     closeWindow: async () => undefined,
     ffmpegStatus: async () => ffmpeg.status,
     ffmpegCheck: async () => ffmpeg.status,

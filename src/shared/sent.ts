@@ -5,8 +5,9 @@
 // rest. Texts (the whole instructions, each skill used) are kept once by
 // their SHA-256 in the data folder's text store.
 
-import type { Cost } from './providers/types'
+import type { Cost, ModelRef } from './providers/types'
 import type { GenerationMode } from './types'
+import { cleanNote, inputOrder, type RefPurpose } from './edits'
 
 /** A skill a request used. */
 export interface SentSkill {
@@ -45,6 +46,42 @@ export interface ReplySent {
   files?: SentFile[]
 }
 
+/** An attached image's use and note as you gave them (Phase 14b). */
+export interface SentRef {
+  assetId: string
+  /** Its number on the message (Image 1, Image 2… in the order sent). */
+  n: number
+  purpose?: RefPurpose
+  note?: string
+}
+
+/** The uses and notes on a message's images, numbered as they were sent (only those with one). */
+export function sentRefs(
+  list:
+    | readonly {
+        assetId: string
+        role: 'edit' | 'reference'
+        purpose?: RefPurpose
+        note?: string
+      }[]
+    | undefined
+): SentRef[] {
+  return inputOrder(list ?? []).flatMap((a, i) => {
+    const purpose = a.role === 'reference' ? a.purpose : undefined
+    const note = cleanNote(a.note)
+    return purpose || note
+      ? [
+          {
+            assetId: a.assetId,
+            n: i + 1,
+            ...(purpose ? { purpose } : {}),
+            ...(note ? { note } : {})
+          }
+        ]
+      : []
+  })
+}
+
 /** What an image's record adds (images from 1.5.0 on). */
 export interface SentRecord {
   mode: GenerationMode
@@ -60,4 +97,10 @@ export interface SentRecord {
   notes?: string[]
   /** The file name it was given, and where it came from. */
   name?: { value: string; from: NameFrom }
+  /** The uses and notes you gave the message's images (Phase 14b; only those with one). */
+  refs?: SentRef[]
+  /** The style preset the message was sent with (Phase 14b). */
+  preset?: { id: string; name: string }
+  /** Direct: the prompt was written by the prompt helper (Phase 14b). */
+  helper?: { messageId: string; chatModel: ModelRef; edited: boolean }
 }

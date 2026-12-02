@@ -229,6 +229,8 @@ export interface PresetInput {
   text: string
   position: 'before' | 'after'
   options?: StylePreset['options']
+  /** Phase 14b. */
+  references?: StylePreset['references']
 }
 
 /** What a backup would hold (Settings → Data). */
@@ -353,6 +355,8 @@ export interface StudioApi {
   listPresets(): Promise<StylePreset[]>
   /** Make a preset (no id) or change one. */
   savePreset(p: PresetInput): Promise<StylePreset>
+  /** Settings → Style presets → Add starter presets (Phase 14b): only names not in use. */
+  addStarterPresets(): Promise<{ added: string[]; skipped: string[] }>
   /** Move a preset to the Trash. */
   trashPreset(id: string): Promise<TrashItem>
   /** Settings → Skills (Phase 14a): every skill, built-in and yours (your files read again). */

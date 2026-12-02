@@ -41,6 +41,7 @@ import { coerceEffort, coerceImageOptions, optionLabel } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import type { AttachResult } from '@shared/api'
+import { cleanNote, hasRole, imageNotesBlock } from '@shared/edits'
 import {
   ASSET_DRAG,
   assetUrl,
@@ -49,6 +50,7 @@ import {
   fromAsset,
   fromResult,
   makeCopy,
+  roleOf,
   setEditTarget,
   toAttachments,
   useComposerInbox,
@@ -115,6 +117,21 @@ function seenWarning(key: string): boolean {
 
 /** Drafts that already got their project's "always" reference images (until they're sent). */
 const prefilled = new Set<string>()
+
+/**
+ * "Write the prompt"'s images (Phase 14b): never a mask or markup (General
+ * mode never carries one); only a flag saying Image 1 has one, for its words.
+ */
+function helperImages(tray: TrayItem[]): Pick<Draft, 'attachments' | 'helperLayer'> {
+  const edit = tray.find((x) => x.role === 'edit')
+  const layer = edit?.maskId ? 'mask' : edit?.markupId ? 'markup' : undefined
+  return {
+    ...(tray.length
+      ? { attachments: toAttachments(tray).map(({ maskId: _m, markupId: _k, ...a }) => a) }
+      : {}),
+    ...(layer ? { helperLayer: layer } : {})
+  }
+}
 
 export function Composer({
   sessionId,
@@ -188,7 +205,13 @@ export function Composer({
     how: 'queue' | 'steer' | 'stop'
     keys: string[]
     lines: string[]
+    /** "Write the prompt" (Phase 14b). */
+    helper?: boolean
   }>(null)
+  /** The prompt helper's estimate (Phase 14b; Direct image mode). */
+  const [helperEst, setHelperEst] = useState<Estimate | null>(null)
+  /** "Use in Direct" (Phase 14b): the helper reply the text came from (recorded when sent). */
+  const [promptBy, setPromptBy] = useState<string | null>(null)
   const sendingRef = useRef(false)
   const [dragging, setDragging] = useState(false)
   /** A pick or copy is under way: both attach buttons wait, so two never overlap. */
@@ -260,6 +283,13 @@ export function Composer({
   const presetBase = useRef<SendOptions | null>(null)
   /** The style preset picked for this message (its text goes with it; cleared after Send). */
   const [preset, setPreset] = useState<StylePreset | null>(null)
+  /**
+   * Moves on whenever the preset is picked or let go: a preset's images that
+   * arrive after that are let go too (never another preset's, Phase 14b).
+   */
+  const presetTurn = useRef(0)
+  /** A preset's images on their way (Phase 14b): a Send meanwhile waits for them, then sends them. */
+  const presetLoad = useRef<{ turn: number; done: Promise<void> } | null>(null)
   useEffect(() => {
     // Images another project put in the tray go when the chat moves (or the
     // project's images change); this project's "always" ones come in, once per message.
@@ -276,7 +306,8 @@ export function Composer({
     let live = true
     void Promise.all(always.map((r) => api.getAsset(r.assetId))).then((assets) => {
       if (!live) return
-      for (const a of assets) if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
+      for (const [k, a] of assets.entries())
+        if (a) addItem({ ...fromAsset(a, 'reference'), ...roleOf(always[k]), fromProject: true })
     })
     return () => {
       live = false
@@ -286,8 +317,9 @@ export function Composer({
     (r) => r.use === 'available' && !items.some((x) => x.assetId === r.assetId)
   )
   const addAvailable = (id: string): void => {
+    const r = projectRefs?.find((x) => x.assetId === id)
     void api.getAsset(id).then((a) => {
-      if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
+      if (a) addItem({ ...fromAsset(a, 'reference'), ...roleOf(r), fromProject: true })
     })
   }
 
@@ -303,6 +335,7 @@ export function Composer({
       if (live) {
         setOpts(o)
         setPreset(null)
+        presetTurn.current++
         presetBase.current = null
         defaultsFor.current = sessionId ?? ''
         // A Reuse in Direct that came while they loaded goes on top of them.
@@ -317,25 +350,73 @@ export function Composer({
   }, [sessionId, projectId, projectDefaults])
   const dropPreset = (): void => {
     setPreset(null)
+    presetTurn.current++
+    // Its images go with it (Phase 14b).
+    if (itemsRef.current.some((x) => x.fromPreset))
+      setItems((cur) => cur.filter((x) => !x.fromPreset))
     const base = presetBase.current
     presetBase.current = null
     if (!base) return
     if (sessionId) void api.sendDefaults(sessionId).then(setOpts, () => setOpts(base))
     else setOpts(base)
   }
+  /**
+   * A preset's images (Phase 14b) into the tray after yours, with their use
+   * and note (another preset's go). One that's gone is left out, and says so.
+   */
+  const presetImages = (p: StylePreset): Promise<void> => {
+    const turn = ++presetTurn.current
+    const done = loadPresetImages(p, turn).catch(() => undefined)
+    presetLoad.current = { turn, done }
+    return done
+  }
+  const loadPresetImages = async (p: StylePreset, turn: number): Promise<void> => {
+    // Every image a preset brings is a reference (an older preset's template too).
+    const refs = p.references ?? []
+    const assets = await Promise.all(refs.map((r) => api.getAsset(r.assetId).catch(() => null)))
+    if (turn !== presetTurn.current) return
+    setItems((cur) => {
+      const mine = cur.filter((x) => !x.fromPreset)
+      const add = refs.flatMap((r, k) => {
+        const a = assets[k]
+        return a && !mine.some((x) => x.assetId === a.id)
+          ? [{ ...fromAsset(a, 'reference'), ...roleOf(r), fromPreset: p.id }]
+          : []
+      })
+      return [...mine, ...add]
+    })
+    const missing = assets.filter((a) => !a).length
+    if (missing)
+      toast.warning(
+        `“${p.name}”: ${missing === 1 ? '1 image is' : `${missing} images are`} missing`,
+        {
+          description: 'Moved to the Trash or deleted. The rest of the preset applies.'
+        }
+      )
+  }
   // Reuse in Direct (its refs are declared with the composer's state above).
   useEffect(() => {
     reuseRef.current = (p: ReusePick) => {
+      // A prompt helper's "Use in Direct" (Phase 14b): only the prompt goes in
+      // (Direct mode); your images, masks and settings stay as they are.
+      if (p.textOnly) {
+        setText(p.prompt)
+        setPromptBy(p.promptBy ?? null)
+        setOpts((o) => (o ? { ...o, mode: 'direct', directVideo: false } : o))
+        return
+      }
       // The images first; then the whole draft is replaced at once: the
       // prompt, the options and the images, with no preset, files, Animate or
       // name left from before (Direct sends exactly the composer's text).
       void Promise.all(p.inputs.map((i) => api.getAsset(i.assetId))).then((assets) => {
         setPreset(null)
+        presetTurn.current++
         presetBase.current = null
         setFiles(() => [])
         setAnimate(null)
         setFileName('')
         setText(p.prompt)
+        setPromptBy(p.promptBy ?? null)
         setOpts((o) =>
           o
             ? {
@@ -356,7 +437,8 @@ export function Composer({
                     // The copy that went (without location, a PNG copy…), checked again when sent.
                     ...(p.inputs[k].sendAssetId ? { sendAssetId: p.inputs[k].sendAssetId } : {}),
                     ...(p.inputs[k].maskId ? { maskId: p.inputs[k].maskId } : {}),
-                    ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {})
+                    ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {}),
+                    ...roleOf(p.inputs[k])
                   }
                 ]
               : []
@@ -378,6 +460,24 @@ export function Composer({
     }
   }, [estimate?.warnings])
 
+  /**
+   * "Write the prompt" (Phase 14b): your words (with a preset's text) and
+   * images as a General-mode helper message to the chat model, with your
+   * Direct settings (it writes for them). Never a mask or markup: only that
+   * Image 1 has one.
+   */
+  const helperDraft = (tray: TrayItem[]): Draft => ({
+    ...opts!,
+    mode: 'general',
+    directVideo: false,
+    helper: true,
+    reasoningEffort: coerceEffort(opts!.reasoningEffort, modelInfo(catalog, opts!.chatModel)?.chat)
+      .value,
+    text: withPreset(text, preset),
+    ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
+    ...helperImages(tray)
+  })
+
   // The estimate follows what you type and choose (debounced).
   useEffect(() => {
     if (!opts) return
@@ -394,6 +494,22 @@ export function Composer({
           (e) => setEstimate(e),
           () => undefined
         )
+      // "Write the prompt" (Phase 14b): its own estimate, shown on its button.
+      if (opts.mode === 'direct' && !opts.directVideo && text.trim())
+        api
+          .estimate(sessionId, {
+            ...opts,
+            mode: 'general',
+            directVideo: false,
+            helper: true,
+            text: withPreset(text, preset),
+            ...helperImages(items)
+          })
+          .then(
+            (e) => setHelperEst(e),
+            () => setHelperEst(null)
+          )
+      else setHelperEst(null)
     }, 300)
     return () => window.clearTimeout(t)
   }, [opts, text, sessionId, items, files, preset, animate])
@@ -477,7 +593,9 @@ export function Composer({
   const send = async (
     how: 'queue' | 'steer' | 'stop' = 'queue',
     /** The copies you OK'd (anything else, or another size, asks again). */
-    approved: string[] = []
+    approved: string[] = [],
+    /** "Write the prompt" (Phase 14b): a General-mode helper message; the composer stays as it is. */
+    helper = false
   ): Promise<void> => {
     // Taken at once, before anything is awaited: a second Send (or Ctrl+Enter)
     // while this one works never sends the draft twice.
@@ -485,19 +603,25 @@ export function Composer({
     sendingRef.current = true
     setSending(true)
     try {
+      // A preset picked a moment ago may still be bringing its images: they go
+      // with this message, so Send waits for them (a let-go preset's don't count).
+      const loading = presetLoad.current
+      if (loading && loading.turn === presetTurn.current) await loading.done
       let tray = itemsRef.current
       for (let round = 0; round < 4 && tray.length; round++) {
-        const est = await api.estimate(sessionId, {
-          ...opts,
-          text: withPreset(text, preset),
-          attachments: toAttachments(tray)
-        })
+        const est = await api.estimate(
+          sessionId,
+          helper
+            ? helperDraft(tray)
+            : { ...opts, text: withPreset(text, preset), attachments: toAttachments(tray) }
+        )
         const left = est.inputs?.filter((p) => p.needs.length) ?? []
         if (!left.length) break
         if (left.some((p) => needKeys(p).some((k) => !approved.includes(k)))) {
           setItems(() => tray)
           setCopies({
             how,
+            helper,
             keys: [...approved, ...left.flatMap(needKeys)],
             lines: left.map((p) => {
               const it = tray.find((x) => x.assetId === p.assetId)
@@ -514,9 +638,15 @@ export function Composer({
         }
         setItems(() => tray)
       }
+      if (helper) {
+        // The composer keeps your words, images and settings (Use in Direct fills it later).
+        await onSend(helperDraft(tray))
+        return
+      }
       const draft = {
         ...opts,
         reasoningEffort: effort,
+        ...(promptBy && opts.mode === 'direct' && !opts.directVideo ? { promptBy } : {}),
         text: withPreset(text, preset),
         ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
@@ -535,6 +665,7 @@ export function Composer({
       setFiles(() => [])
       setAnimate(null)
       setFileName('')
+      setPromptBy(null)
       dropPreset()
       // The next message gets the project's "always" images again.
       for (const k of [...prefilled]) if (k.startsWith(`${draftKey}|`)) prefilled.delete(k)
@@ -550,11 +681,14 @@ export function Composer({
 
   const direct = opts.mode === 'direct'
   const general = opts.mode === 'general'
-  const confirm = estimate?.confirm
   // A problem nothing can fix at Send (too many images, a model that can't
-  // take them): Send waits until you change the model or remove images.
-  const inputBlocked =
-    !!estimate?.inputProblem && !(estimate.inputs ?? []).some((p) => p.needs.length)
+  // take them): Send waits until you change the model or remove images. A copy
+  // still to make isn't one: Send (and Write the prompt) asks for it.
+  const blocks = (e: Estimate | null): boolean =>
+    !!e?.inputProblem && !(e.inputs ?? []).some((p) => p.needs.length)
+  const canHelp = direct && !opts.directVideo && !!text.trim() && !sending && !blocks(helperEst)
+  const confirm = estimate?.confirm
+  const inputBlocked = blocks(estimate)
   const canSend = !!text.trim() && !sending && !inputBlocked
   const trayActions: TrayActions = {
     remove: (id) => setItems((cur) => cur.filter((x) => x.assetId !== id)),
@@ -612,8 +746,32 @@ export function Composer({
     clearLayer: (id) =>
       setItems((cur) =>
         cur.map((x) => (x.assetId === id ? { ...x, maskId: undefined, markupId: undefined } : x))
-      )
+      ),
+    setPurpose: (id, purpose) =>
+      setItems((cur) =>
+        cur.map((x) => (x.assetId === id ? { ...x, purpose: purpose ?? undefined } : x))
+      ),
+    setNote: (id, note) =>
+      setItems((cur) => cur.map((x) => (x.assetId === id ? { ...x, note: cleanNote(note) } : x)))
   }
+  // Direct mode (Phase 14b): the notes block goes into your text only when you
+  // add it, where you see it; it's never added at Send.
+  const notesBlock = direct && items.length ? imageNotesBlock(toAttachments(items)) : ''
+  const trayNotes = notesBlock
+    ? {
+        add: () => {
+          if (!text.includes(notesBlock))
+            setText(
+              text.trim()
+                ? `${text.trimEnd()}
+
+${notesBlock}`
+                : notesBlock
+            )
+        },
+        missing: items.some(hasRole) && !text.includes(notesBlock)
+      }
+    : undefined
   const whileAttaching = async (work: () => Promise<void>): Promise<void> => {
     if (attachingRef.current) return
     attachingRef.current = true
@@ -697,6 +855,21 @@ export function Composer({
         dragging ? 'border-primary ring-2 ring-primary/30' : 'border-border'
       )}
       data-composer
+      onKeyDown={(e) => {
+        // Ctrl+Enter sends from the message box, the Name box and the
+        // composer's buttons and chips (the Style button its menu gives focus
+        // back to, too): never dropped there. Not from a note field (Enter
+        // saves it) or from a menu or dialog the composer opened (they're
+        // outside it on the page).
+        if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+        const target = e.target as HTMLElement
+        if (!e.currentTarget.contains(target)) return
+        const field = target.closest('input, textarea, select, [contenteditable]')
+        if (field && field !== ref.current && !field.hasAttribute('data-name-box')) return
+        e.preventDefault()
+        // While busy: queued (sent when the reply finishes); never stops it.
+        void send('queue')
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files') || e.dataTransfer.types.includes(ASSET_DRAG)) {
           e.preventDefault()
@@ -781,6 +954,7 @@ export function Composer({
           ? { layerBlock: `not with ${optionLabel(opts.image.format)} output` }
           : {})}
         actions={trayActions}
+        {...(trayNotes ? { notes: trayNotes } : {})}
       />
       {painting && (
         <MaskEditor
@@ -818,8 +992,9 @@ export function Composer({
         onConfirm={async () => {
           const how = copies?.how ?? 'queue'
           const keys = copies?.keys ?? []
+          const helper = !!copies?.helper
           setCopies(null)
-          await send(how, keys)
+          await send(how, keys, helper)
         }}
       >
         <ul className="list-disc space-y-1 pl-4" data-copies-list>
@@ -833,13 +1008,7 @@ export function Composer({
         value={text}
         onChange={(e) => setText(e.target.value)}
         onPaste={onPaste}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault()
-            // While busy: queued (sent when the reply finishes); never stops it.
-            void send('queue')
-          }
-        }}
+        // Ctrl+Enter: the composer's own handler (it works from its buttons too).
         rows={3}
         placeholder={
           direct
@@ -939,7 +1108,17 @@ export function Composer({
             opts={opts}
             images={items.length}
             layered={items.some((x) => !!x.maskId || !!x.markupId)}
-            onPin={(skills) => change({ skills })}
+            onPin={(skills) => {
+              // A preset's skills are for this message only (Phase 14b): your
+              // own pins are saved, its stay pinned until it goes.
+              const base = presetBase.current
+              const own = base?.skills ?? []
+              const its = base
+                ? (preset?.options?.skills ?? []).filter((k) => !own.includes(k))
+                : []
+              change({ skills: skills.filter((k) => !its.includes(k)) })
+              if (its.length) setOpts((o) => (o ? { ...o, skills } : o))
+            }}
           />
         )}
         <Tooltip content="File name for this message’s images (optional; several get _1, _2…). Wins over the chat model’s name.">
@@ -957,6 +1136,9 @@ export function Composer({
           projectId={projectId}
           picked={preset}
           current={opts}
+          tray={items}
+          // After a pick the message box is next (Ctrl+Enter sends from there).
+          afterPick={() => ref.current?.focus()}
           onPick={(p) => {
             if (!p) return dropPreset()
             // A preset's options are for this message only: never saved as the chat's choices.
@@ -965,18 +1147,27 @@ export function Composer({
             setPreset(p)
             setOpts(
               p.options
-                ? { ...base, ...p.options, image: { ...base.image, ...(p.options.image ?? {}) } }
+                ? {
+                    ...base,
+                    ...p.options,
+                    image: { ...base.image, ...(p.options.image ?? {}) },
+                    // Its skills are added to the chat's pins (Phase 14b).
+                    ...(p.options.skills
+                      ? { skills: [...new Set([...(base.skills ?? []), ...p.options.skills])] }
+                      : {})
+                  }
                 : base
             )
+            void presetImages(p)
           }}
         />
         {direct ? (
           <span
             className="text-2xs text-muted-foreground"
             data-direct-hint
-            title="Direct mode sends your exact prompt to the image model: no chat model, so no reasoning effort"
+            title="Direct mode sends your exact prompt to the image model; the chat model is used only by Write the prompt"
           >
-            Chat &amp; reasoning: not used in Direct mode
+            Chat &amp; reasoning: only for Write the prompt
           </span>
         ) : (
           <ModelPicker
@@ -1109,6 +1300,30 @@ export function Composer({
           </>
         )}
         <div className="ml-auto flex items-center gap-2">
+          {direct && !opts.directVideo && (
+            <Tooltip
+              content={`${modelInfo(catalog, opts.chatModel)?.label ?? opts.chatModel.model} writes the prompt from your words and images, as a General-mode message${helperEst?.confirm ? ' (it asks first)' : ''}. Nothing goes to the image model until you press Send.`}
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!canHelp}
+                onClick={() => void send('queue', [], true)}
+                data-write-prompt
+              >
+                <Sparkles />
+                Write the prompt
+                {helperEst && (
+                  <span
+                    className="text-2xs text-muted-foreground tabular-nums"
+                    data-helper-estimate
+                  >
+                    ≈ {formatCost(helperEst.cost)}
+                  </span>
+                )}
+              </Button>
+            </Tooltip>
+          )}
           <span
             className={cn(
               'flex items-center gap-1 text-2xs tabular-nums',

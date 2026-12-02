@@ -3,6 +3,93 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.6.0: Prompt helper, image roles, and presets with images (Phase 14b)
+
+The second part of the GPT Image upgrade. Checked against OpenAI's Images
+API and Responses references and its image prompting and image generation
+guides on 2026-12-01: no API has a role or label for each input image (the
+guide says to number the images and give each a purpose in the prompt), so
+roles reach a model only as words you can see.
+
+### Added
+
+- **Write the prompt** (Direct mode): your rough idea and images go to your
+  chat model as a General-mode message, with your Direct settings as facts,
+  and it writes one image prompt. Its own estimate shows on the button first;
+  it goes through the gate, the daily cap, the queue and restart recovery
+  like any message (from the phone, only the PC can OK it). It gets the
+  skills in use (added by your settings and images, and pinned; the Skills
+  chip pins them in Direct mode) and no tools. It never gets a mask or
+  markup: when Image 1 has one, the helper is only told so in words.
+  - The reply is a **Prompt card**: the prompt, and a last "Settings:" line
+    shown as a note (it's never applied). **Use in Direct** puts only the
+    prompt in the composer, in Direct mode; **Edit** puts your request back;
+    **Try again** sends the request again as it was stored (one at a time;
+    after one that was cut off and may have been charged, use its Retry,
+    which asks first). None of them
+    sends anything to an image model: only your Send does, with exactly the
+    composer's text.
+    **Copy** copies the prompt without the "Settings:" note, and **What was
+    sent** under the card shows the helper's instructions and skills.
+  - What was sent says "prompt written by" the chat model (and whether you
+    changed it, also while it waited in the queue), with a link to the
+    helper's reply.
+- **Image uses and notes:** the tray numbers each image in the order it's
+  sent (Image 1 is the one to edit). A reference can have a **Use** (style,
+  subject or character, an item to copy, layout or pose, colours,
+  background, other) and any image a **Note** (at most 200 characters).
+  Project reference images get them too.
+  - Chat and General mode tell the chat model each image's number, use and
+    note.
+  - Direct mode sends exactly your words: **Add image notes to prompt** adds a
+    block to the end of your text, where you see and can change it; a hint
+    says when uses or notes aren't in it. Nothing is added when you send.
+  - What was sent records them; Reuse in Direct brings them back.
+- **Presets with images and skills:** a style preset can attach reference
+  images (with their use and note) and pin skills for the message it's
+  picked for (pinning another skill then saves only yours). Its images go in
+  the tray after yours (seen, numbered, removable); one that's in the Trash
+  is left out with a note, and the rest applies. **Save current as preset…**
+  takes your images. What was sent records the preset.
+- **Add starter presets** (Settings → Style presets): Draft, Final,
+  Text-heavy, Cutout and Small edit, fitted to the models you have, only under
+  names you don't use yet, and only when you press it.
+
+### Known limits
+
+- **Use in Direct** fills only the prompt: the images, mask and settings in
+  your composer stay as they are (put back the ones the prompt was written
+  for if you changed them).
+- The helper's prompt is a suggestion: images from it can still differ. Each
+  helper request is a small paid chat request (its estimate shows first); a
+  long chat costs more, since the whole chat goes with it.
+- The helper doesn't read other skills by itself (General mode has no
+  tools): pin the ones you want.
+- Uses and notes are words in the request, not a field the image model
+  reads; in Direct mode they go only if you add the notes block.
+- **Template presets** (a fixed image with a saved mask for the part that
+  changes) move to 1.7.0 (Phase 14c), together with keeping everything
+  outside the mask exactly. A preset saved with a template by a 1.6.0 test
+  build keeps its image, as a reference (its mask isn't kept).
+- If you go back to 1.5.x: the new fields are ignored, and presets keep their
+  text and options.
+
+### Fixed
+
+- **Ctrl+Enter right after picking a style preset** sent nothing: focus went
+  back to the Style button, and Ctrl+Enter worked only in the message box.
+  Picking a preset now puts focus in the message box, and Ctrl+Enter also
+  sends from the composer's buttons and chips (not from a note field, where
+  Enter saves the note).
+- **A Send right after picking a preset with images** could go without them
+  while they were still loading. Send now waits for them, then sends them.
+
+### Behind the scenes
+
+- The fake servers read the new attachment line, and the fake OpenAI server
+  answers the prompt helper (tests and fixtures only).
+- `npm run screenshots` takes `SHOTS=name,…` to save only some shots.
+
 ## 1.5.0: Image skills and "What was sent" (Phase 14a)
 
 The first part of the GPT Image upgrade (Phase 14, built before Phases 12

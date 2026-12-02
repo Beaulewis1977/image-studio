@@ -2,10 +2,29 @@
 // global ones in Settings → Style presets, a project's on its page.
 
 import { useMemo } from 'react'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
+import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { api, errorMessage } from '@/lib/api'
 import { editPreset, trashPreset } from '@/lib/presets'
-import { useApp } from '@/lib/store'
+import { reloadLists, useApp } from '@/lib/store'
 import { Button } from './ui/button'
+
+/** Settings → Style presets → Add starter presets (Phase 14b): only when you press it. */
+function addStarters(): void {
+  api.addStarterPresets().then(
+    (r) => {
+      void reloadLists()
+      if (r.added.length)
+        toast.success(`Added ${r.added.join(', ')}`, {
+          description: r.skipped.length
+            ? `Not added: ${r.skipped.join(', ')} (the name is in use, or your models can’t use it).`
+            : 'Change or remove them like any preset.'
+        })
+      else toast('Nothing to add', { description: 'You already have presets with those names.' })
+    },
+    (e: unknown) => toast.error('Not added', { description: errorMessage(e) })
+  )
+}
 
 export function PresetList({ projectId }: { projectId: string | null }) {
   const all = useApp((s) => s.presets)
@@ -30,6 +49,10 @@ export function PresetList({ projectId }: { projectId: string | null }) {
                     ? `${p.position === 'before' ? 'Before' : 'After'}: ${p.text}`
                     : 'No text'}
                   {p.options ? ' · sets options' : ''}
+                  {p.references?.length
+                    ? ` · ${p.references.length} image${p.references.length === 1 ? '' : 's'}`
+                    : ''}
+                  {p.options?.skills?.length ? ` · pins ${p.options.skills.join(', ')}` : ''}
                 </div>
               </div>
               <Button
@@ -43,7 +66,8 @@ export function PresetList({ projectId }: { projectId: string | null }) {
                     text: p.text,
                     position: p.position,
                     projectId: p.projectId,
-                    ...(p.options ? { options: p.options } : {})
+                    ...(p.options ? { options: p.options } : {}),
+                    ...(p.references ? { references: p.references } : {})
                   })
                 }
               >
@@ -61,14 +85,26 @@ export function PresetList({ projectId }: { projectId: string | null }) {
           ))}
         </ul>
       )}
-      <Button
-        size="sm"
-        variant="secondary"
-        className="mt-2"
-        onClick={() => editPreset({ name: '', text: '', position: 'after', projectId })}
-      >
-        <Plus /> New preset
-      </Button>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => editPreset({ name: '', text: '', position: 'after', projectId })}
+        >
+          <Plus /> New preset
+        </Button>
+        {projectId === null && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={addStarters}
+            title="Draft, Final, Text-heavy, Cutout and Small edit, fitted to your models. Only names you don't use yet; yours are never changed."
+            data-add-starters
+          >
+            <Sparkles /> Add starter presets
+          </Button>
+        )}
+      </div>
     </div>
   )
 }

@@ -2,7 +2,7 @@
 // in full (auto-included from your settings and the message's images, then
 // the ones pinned for this chat), and pinning. At most 4 go in full; extra
 // pinned ones are listed instead (the chip says so). Direct mode never adds
-// skills (your exact words), so the chip is off there.
+// skills (your exact words): there they go only to "Write the prompt" (14b).
 
 import { useEffect, useState } from 'react'
 import { BookOpen } from 'lucide-react'
@@ -14,7 +14,6 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
-import { Tooltip } from '../ui/tooltip'
 
 export function SkillsChip({
   opts,
@@ -51,17 +50,10 @@ export function SkillsChip({
     pinned
   )
   const title = (n: string): string => skills.find((s) => s.name === n)?.title ?? n
-  if (direct)
-    return (
-      <Tooltip content="Direct mode sends your exact words: no skills are added">
-        <span className="text-2xs text-muted-foreground" data-skills-chip="direct">
-          Skills: not used in Direct mode
-        </span>
-      </Tooltip>
-    )
-  const label = pick.inUse.length
-    ? `Skills: ${pick.inUse.map((u) => title(u.name)).join(', ')}`
-    : 'Skills'
+  // Direct mode sends your exact words: skills go only to "Write the prompt" (Phase 14b).
+  const label = `${direct ? 'Skills for Write the prompt' : 'Skills'}${
+    pick.inUse.length ? `: ${pick.inUse.map((u) => title(u.name)).join(', ')}` : ''
+  }`
   const toggle = (name: string, on: boolean): void =>
     onPin(on ? [...pinned.filter((p) => p !== name), name] : pinned.filter((p) => p !== name))
   return (
@@ -72,7 +64,12 @@ export function SkillsChip({
           variant={pick.inUse.length ? 'secondary' : 'ghost'}
           className="max-w-[260px]"
           aria-label="Skills"
-          data-skills-chip
+          title={
+            direct
+              ? 'Direct mode sends your exact words: these skills go only to Write the prompt'
+              : undefined
+          }
+          data-skills-chip={direct ? 'direct' : ''}
         >
           <BookOpen />
           <span className="truncate">{label}</span>
@@ -83,8 +80,9 @@ export function SkillsChip({
       </PopoverTrigger>
       <PopoverContent className="w-[340px] p-0" align="start">
         <div className="border-b border-border px-3 py-2 text-2xs text-muted-foreground">
-          In full for this chat: auto-included skills first, then pinned ones (at most{' '}
-          {SKILLS_IN_FULL}). The chat model can read the others with load_skill.
+          {direct
+            ? `Only for Write the prompt (Direct sends your exact words): auto-included skills first, then pinned ones (at most ${SKILLS_IN_FULL}).`
+            : `In full for this chat: auto-included skills first, then pinned ones (at most ${SKILLS_IN_FULL}). The chat model can read the others with load_skill.`}
         </div>
         <ul className="max-h-[320px] overflow-auto py-1" data-skills-pins>
           {pick.inUse

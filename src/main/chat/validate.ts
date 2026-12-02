@@ -39,6 +39,7 @@ const sendOptions = z.object({
   appImageTools: z.boolean().optional()
 })
 
+const refPurpose = z.enum(['style', 'subject', 'item', 'layout', 'colours', 'background', 'other'])
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
 const attachment = z.object({
   assetId: id,
@@ -49,7 +50,10 @@ const attachment = z.object({
     .max(3)
     .optional(),
   maskId: id.optional(),
-  markupId: id.optional()
+  markupId: id.optional(),
+  // Phase 14b: what a reference is for, and a note (cleaned when it's kept).
+  purpose: refPurpose.optional(),
+  note: z.string().max(1000).optional()
 })
 
 const draft = sendOptions.extend({
@@ -67,7 +71,12 @@ const draft = sendOptions.extend({
     .optional(),
   animate: z.object({ sourceId: id.nullable() }).strict().optional(),
   // The Name box (Phase 14a): made safe when it's used.
-  fileName: z.string().max(200).optional()
+  fileName: z.string().max(200).optional(),
+  // Phase 14b: "Write the prompt", and a Direct prompt that came from it.
+  helper: z.boolean().optional(),
+  helperLayer: z.enum(['mask', 'markup']).optional(),
+  promptBy: id.optional(),
+  again: id.optional()
 })
 
 export function checkDraft(v: unknown): Draft {
@@ -126,7 +135,16 @@ const projectPatch = z
     instructions: z.string().max(20_000),
     defaults: projectDefaults,
     references: z
-      .array(z.object({ assetId: id, use: z.enum(['always', 'available']) }).strict())
+      .array(
+        z
+          .object({
+            assetId: id,
+            use: z.enum(['always', 'available']),
+            purpose: refPurpose.optional(),
+            note: z.string().max(1000).optional()
+          })
+          .strict()
+      )
       .max(16)
   })
   .partial()
@@ -147,7 +165,21 @@ const presetInput = z
     projectId: id.nullable(),
     text: z.string().max(10_000),
     position: z.enum(['before', 'after']),
-    options: sendOptions.partial().optional()
+    // The image options it sets may be some of them (a starter preset's, Phase 14b).
+    options: sendOptions.extend({ image: imageOptions.partial() }).partial().optional(),
+    // Phase 14b: reference images it attaches (cleaned when it's saved). An
+    // older preset's template fields (role, maskId, sendAssetId: templates
+    // come in 14c) are dropped, never the image.
+    references: z
+      .array(
+        z.object({
+          assetId: id,
+          purpose: refPurpose.optional(),
+          note: z.string().max(1000).optional()
+        })
+      )
+      .max(16)
+      .optional()
   })
   .strict()
 

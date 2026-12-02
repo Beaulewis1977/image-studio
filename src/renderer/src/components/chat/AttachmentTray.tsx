@@ -6,6 +6,7 @@
 // a copy, and the other metadata it carries.
 
 import { useState } from 'react'
+import { NotebookPen } from 'lucide-react'
 import {
   Brush,
   ChevronDown,
@@ -17,9 +18,15 @@ import {
   X
 } from 'lucide-react'
 import type { InputPlan } from '@shared/chat'
-import { COPY_CHANGE_LABEL } from '@shared/edits'
+import {
+  COPY_CHANGE_LABEL,
+  NOTE_MAX,
+  PURPOSE_LABEL,
+  REF_PURPOSES,
+  type RefPurpose
+} from '@shared/edits'
 import { formatBytes } from '@shared/format'
-import { assetUrl, type TrayItem } from '@/lib/attachments'
+import { assetUrl, trayNumbers, type TrayItem } from '@/lib/attachments'
 import { cn } from '@/lib/utils'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
@@ -27,6 +34,9 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '../ui/dropdown-menu'
@@ -47,6 +57,20 @@ export interface TrayActions {
   setLocation(assetId: string, remove: boolean): void
   paint(assetId: string, kind: 'mask' | 'markup'): void
   clearLayer(assetId: string): void
+  /** Phase 14b: what a reference is for (null: not set) and its note. */
+  setPurpose(assetId: string, purpose: RefPurpose | null): void
+  setNote(assetId: string, note: string): void
+}
+
+/** The tray's short word for a reference's use. */
+const SHORT: Record<RefPurpose, string> = {
+  style: 'Style',
+  subject: 'Subject',
+  item: 'Item',
+  layout: 'Layout',
+  colours: 'Colours',
+  background: 'Bkgd',
+  other: 'Other'
 }
 
 export function AttachmentTray({
@@ -57,7 +81,8 @@ export function AttachmentTray({
   canMask,
   canMarkup,
   layerBlock,
-  actions
+  actions,
+  notes
 }: {
   items: TrayItem[]
   /** From the estimate: how each will be sent (by asset id). */
@@ -70,9 +95,27 @@ export function AttachmentTray({
   /** Why no mask or markup can go with these options (e.g. "not with GIF output"). */
   layerBlock?: string
   actions: TrayActions
+  /**
+   * Direct mode (Phase 14b): "Add image notes to prompt" puts the notes block
+   * at the end of your text, where you see it; `missing`: uses or notes are
+   * set but the block isn't in your text (the image model won't see them).
+   */
+  notes?: { add(): void; missing: boolean }
 }) {
   const [details, setDetails] = useState(false)
+  /** The image whose note is being written. */
+  const [noteFor, setNoteFor] = useState<string | null>(null)
+  const [noteText, setNoteText] = useState('')
   if (!items.length) return null
+  const numbers = trayNumbers(items)
+  const openNote = (it: TrayItem): void => {
+    setNoteFor(it.assetId)
+    setNoteText(it.note ?? '')
+  }
+  const saveNote = (): void => {
+    if (noteFor) actions.setNote(noteFor, noteText)
+    setNoteFor(null)
+  }
   const planOf = (id: string): InputPlan | undefined => plans?.find((p) => p.assetId === id)
   return (
     <div className="border-b border-border px-3 pt-2.5 pb-2" data-attachment-tray>
@@ -130,8 +173,18 @@ export function AttachmentTray({
                       : 'bg-background/85 text-foreground'
                   )}
                 >
-                  {it.role === 'edit' ? 'Edit' : 'Ref'}
+                  {numbers.get(it.assetId)} ·{' '}
+                  {it.role === 'edit' ? 'Edit' : it.purpose ? SHORT[it.purpose] : 'Ref'}
                 </span>
+                {it.note && (
+                  <span
+                    className="absolute bottom-0.5 left-1/2 -translate-x-1/2 rounded bg-background/85 p-0.5"
+                    title={`Note: ${it.note}`}
+                    data-tray-note-icon
+                  >
+                    <NotebookPen className="size-3" />
+                  </span>
+                )}
                 {(it.maskId || it.markupId) && (
                   <span
                     className="absolute bottom-0.5 left-0.5 rounded bg-background/85 p-0.5"
@@ -176,6 +229,28 @@ export function AttachmentTray({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start">
+                    {it.role === 'reference' && (
+                      <>
+                        <DropdownMenuLabel>Use</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={it.purpose ?? ''}
+                          onValueChange={(v) =>
+                            actions.setPurpose(it.assetId, (v || null) as RefPurpose | null)
+                          }
+                        >
+                          {REF_PURPOSES.map((u) => (
+                            <DropdownMenuRadioItem key={u} value={u} data-tray-use={u}>
+                              {PURPOSE_LABEL[u]}
+                            </DropdownMenuRadioItem>
+                          ))}
+                          <DropdownMenuRadioItem value="">Not set</DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                        <DropdownMenuSeparator />
+                      </>
+                    )}
+                    <DropdownMenuItem onSelect={() => openNote(it)} data-tray-note-open>
+                      {it.note ? 'Change the note…' : 'Add a note…'}
+                    </DropdownMenuItem>
                     {it.role !== 'edit' ? (
                       <DropdownMenuItem onSelect={() => actions.makeEdit(it.assetId)}>
                         Edit this one
@@ -252,6 +327,38 @@ export function AttachmentTray({
           )
         })}
       </ul>
+      {noteFor && (
+        <form
+          className="mt-1.5 flex items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault()
+            saveNote()
+          }}
+          data-tray-note-form
+        >
+          <label className="text-2xs text-muted-foreground" htmlFor="tray-note">
+            Image {numbers.get(noteFor)} note
+          </label>
+          <input
+            id="tray-note"
+            autoFocus
+            value={noteText}
+            maxLength={NOTE_MAX}
+            onChange={(e) => setNoteText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setNoteFor(null)
+              }
+            }}
+            placeholder="e.g. copy only the necklace"
+            className="h-7 min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          <Button size="sm" variant="outline" className="h-7" type="submit">
+            Save
+          </Button>
+        </form>
+      )}
       <div className="mt-1.5 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
         <span data-tray-count>
           {items.length}
@@ -285,6 +392,22 @@ export function AttachmentTray({
         >
           Details {details ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
         </button>
+        {notes && (
+          <button
+            type="button"
+            className="rounded px-1 text-foreground hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            onClick={notes.add}
+            title="Adds a block about each image to the end of your text, where you can see and change it"
+            data-add-image-notes
+          >
+            Add image notes to prompt
+          </button>
+        )}
+        {notes?.missing && (
+          <span className="text-warning" data-image-notes-hint>
+            The image model won’t see your images’ uses and notes unless you add them.
+          </span>
+        )}
       </div>
       {problem && (
         <p className="mt-1 text-2xs text-destructive" role="alert" data-tray-problem>
@@ -298,9 +421,16 @@ export function AttachmentTray({
             return (
               <li key={it.assetId} className="rounded-md bg-secondary/60 px-2 py-1.5">
                 <div className="font-medium text-foreground">
-                  {it.name} · {it.role === 'edit' ? 'the image to edit' : 'reference'}
+                  Image {numbers.get(it.assetId)}: {it.name} ·{' '}
+                  {it.role === 'edit'
+                    ? 'the image to edit'
+                    : it.purpose
+                      ? `reference (${PURPOSE_LABEL[it.purpose]})`
+                      : 'reference'}
                   {it.fromProject ? ' · from the project' : ''}
+                  {it.fromPreset ? ' · from the preset' : ''}
                 </div>
+                {it.note && <div className="text-muted-foreground">Note: {it.note}</div>}
                 {p ? (
                   <>
                     <div className="text-muted-foreground">

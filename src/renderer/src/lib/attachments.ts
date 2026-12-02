@@ -8,7 +8,13 @@ import { useEffect } from 'react'
 import type { AttachResult } from '@shared/api'
 import type { InputPlan } from '@shared/chat'
 import type { Asset } from '@shared/entities'
-import type { CopyChange, ImageFacts, MessageAttachment } from '@shared/edits'
+import {
+  inputOrder,
+  withRole,
+  type CopyChange,
+  type ImageFacts,
+  type MessageAttachment
+} from '@shared/edits'
 import { api } from './api'
 import { imageUrl } from './image-url'
 
@@ -22,6 +28,8 @@ export interface TrayItem extends MessageAttachment {
   keepLocation?: boolean
   /** One of the chat's project's reference images (put in by the project; remove it for this message). */
   fromProject?: boolean
+  /** Put in by this style preset (Phase 14b; it goes when the preset is let go). */
+  fromPreset?: string
 }
 
 export { imageUrl, type ImageSize } from './image-url'
@@ -50,18 +58,30 @@ export function fromAsset(a: Asset, role: 'edit' | 'reference'): TrayItem {
 
 /** The attachments to send (the tray's extra fields left out), the one being edited first. */
 export function toAttachments(items: TrayItem[]): MessageAttachment[] {
-  const ordered = [
-    ...items.filter((i) => i.role === 'edit'),
-    ...items.filter((i) => i.role !== 'edit')
-  ]
-  return ordered.map((i) => ({
-    assetId: i.assetId,
-    role: i.role,
-    ...(i.sendAssetId ? { sendAssetId: i.sendAssetId } : {}),
-    ...(i.changes?.length ? { changes: i.changes } : {}),
-    ...(i.maskId ? { maskId: i.maskId } : {}),
-    ...(i.markupId ? { markupId: i.markupId } : {})
-  }))
+  return inputOrder(items)
+    .map((x) => withRole(x))
+    .map((i) => ({
+      assetId: i.assetId,
+      role: i.role,
+      ...(i.sendAssetId ? { sendAssetId: i.sendAssetId } : {}),
+      ...(i.changes?.length ? { changes: i.changes } : {}),
+      ...(i.maskId ? { maskId: i.maskId } : {}),
+      ...(i.markupId ? { markupId: i.markupId } : {}),
+      ...(i.purpose ? { purpose: i.purpose } : {}),
+      ...(i.note ? { note: i.note } : {})
+    }))
+}
+
+/** A project's (or preset's) reference image's use and note, for its tray item. */
+export function roleOf(
+  r: { purpose?: MessageAttachment['purpose']; note?: string } | undefined
+): Pick<TrayItem, 'purpose' | 'note'> {
+  return { ...(r?.purpose ? { purpose: r.purpose } : {}), ...(r?.note ? { note: r.note } : {}) }
+}
+
+/** Each tray image's number (Image 1, Image 2…): the order they're sent in. */
+export function trayNumbers(items: TrayItem[]): Map<string, number> {
+  return new Map(inputOrder(items).map((x, i) => [x.assetId, i + 1]))
 }
 
 /** One image may be the one edited: making another one "edit" makes the rest references. */

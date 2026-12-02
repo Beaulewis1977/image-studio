@@ -30,15 +30,17 @@ import type {
   SessionView
 } from '@shared/chat'
 import { ANIMATE_OUTPUT_TOKENS, layerOptions, mergeOverrides, sendOptionsFrom } from '@shared/chat'
-import type { SendOptionsPatch } from '@shared/chat'
+import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
+  PRESET_MAX_IMAGES,
   type AssetTool,
   type Project,
   type Session,
   type StylePreset
 } from '@shared/entities'
-import type { Lineage, MessageAttachment } from '@shared/edits'
+import { withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
 import {
@@ -52,7 +54,15 @@ import {
   type RequestOrigin
 } from '@shared/gate'
 import { approve, approvedFor, forget } from './runtime'
-import { appliedExtras, coerceEffort, coerceImageOptions, refusedFormat } from '@shared/options'
+import {
+  appliedExtras,
+  coerceEffort,
+  coerceExtra,
+  coerceImageOptions,
+  refusedFormat,
+  type ImageOptionValues
+} from '@shared/options'
+import { STARTER_PRESETS } from '@shared/starter-presets'
 import { coerceVideoOptions, videoInputProblem } from '@shared/video-options'
 import {
   addCosts,
@@ -65,6 +75,7 @@ import {
   sameRef,
   ZERO_COST,
   type Cost,
+  type OptionValue,
   type ModelInfo,
   type ModelRef,
   type UsageLine
@@ -99,6 +110,7 @@ import {
   contextImage,
   chatFiles,
   contextSize,
+  draftLine,
   imageFacts,
   imageHandles,
   type ImageLoader
@@ -130,7 +142,13 @@ import { SkillStore } from '../skills/store'
 import { TextStore } from '../skills/texts'
 import { buildInstructions, inUseBlock, listBlock } from '../skills/instructions'
 import { pickSkills, type SkillInfo } from '@shared/skills'
-import type { NameFrom, ReplySent, SentRecord, SentSkill } from '@shared/sent'
+import {
+  sentRefs,
+  type NameFrom,
+  type ReplySent,
+  type SentRecord,
+  type SentSkill
+} from '@shared/sent'
 import { cleanFileName, givenName } from '@shared/naming'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
@@ -218,6 +236,26 @@ function nameAndSent(
   sentFor: (g: { value: string; from: NameFrom } | null) => SentRecord
 ): { name?: string; sent: SentRecord } {
   return { ...(given ? { name: given.value } : {}), sent: sentFor(given) }
+}
+
+/**
+ * A message as the draft it was sent as, for its estimate when it's actually
+ * sent (the queue) or sent again (Retry): the same estimate as the composer's,
+ * never less. The prompt helper's instructions and every chat image it sends
+ * count (Phase 14b); "Animate SVG" too. Queued, its files aren't in the chat's
+ * files yet, so they're its own (Phase 11).
+ */
+function draftOf(m: Message): Draft {
+  const queued = m.status === 'queued' || m.status === 'waiting'
+  return {
+    ...m.send!,
+    text: m.text,
+    attachments: m.attachments,
+    ...(m.helper ? { helper: true } : {}),
+    ...(m.helperLayer ? { helperLayer: m.helperLayer } : {}),
+    ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
+    ...(m.animate ? { animate: m.animate } : {})
+  }
 }
 
 /** The card key of a Direct video (Phase 9b): its clip is saved as `direct-video#0`. */
@@ -622,11 +660,14 @@ export class ChatService {
     }
     if (patch.references) {
       const seen = new Set<string>()
-      const refs = patch.references.filter((r) => {
-        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
-        seen.add(r.assetId)
-        return true
-      })
+      const refs = patch.references
+        .filter((r) => {
+          if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
+          seen.add(r.assetId)
+          return true
+        })
+        .map((r) => withRole({ ...r, role: 'reference' as const }))
+        .map(({ role: _role, ...r }) => r)
       if (refs.length) next.references = refs
       else delete next.references
     }
@@ -645,21 +686,113 @@ export class ChatService {
     const old = input.id ? this.d.db.presets.get(input.id) : undefined
     if (input.id && !old) throw new Error('That preset no longer exists.')
     const all = this.d.db.presets.list()
+    // A save never drops what it didn't change: a field it doesn't send keeps
+    // the stored one (an edit of the skills keeps the other options and vice
+    // versa), and an image the preset already has stays while it's missing
+    // (in the Trash, say) until you remove it.
+    const had = new Set((old?.references ?? []).map((r) => r.assetId))
+    const sent =
+      input.options === undefined
+        ? old?.options
+        : {
+            ...input.options,
+            ...(input.options.skills === undefined && old?.options?.skills
+              ? { skills: old.options.skills }
+              : {})
+          }
+    // An empty skills list is none pinned.
+    const { skills: pins, ...others } = sent ?? {}
+    const options = pins?.length ? { ...others, skills: pins } : others
+    // Its images (Phase 14b): each once, new ones only if they're in the app
+    // now, use and note cleaned. Every one is a reference (an older preset's
+    // template too: templates come in 14c).
+    const seen = new Set<string>()
+    const refs = (input.references ?? old?.references ?? [])
+      .filter((r) => {
+        if (seen.has(r.assetId) || (!had.has(r.assetId) && !this.d.db.assets.get(r.assetId)))
+          return false
+        seen.add(r.assetId)
+        return true
+      })
+      .slice(0, PRESET_MAX_IMAGES)
+      .map((r) => withRole({ ...r, role: 'reference' as const }))
+      .map(({ role: _role, ...r }) => r)
     const p: StylePreset = {
       id: old?.id ?? randomUUID(),
       name,
       projectId: input.projectId,
       text: input.text.trim().slice(0, 10_000),
       position: input.position,
-      ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
+      ...(Object.keys(options).length ? { options } : {}),
+      ...(refs.length ? { references: refs } : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
       updatedAt: t
     }
-    if (!p.text && !p.options) throw new Error('A preset needs a text or options.')
+    if (!p.text && !p.options && !p.references)
+      throw new Error('A preset needs a text, options or images.')
     this.d.db.presets.put(p)
     this.emitSessions()
     return p
+  }
+
+  /**
+   * Settings → Style presets → "Add starter presets" (Phase 14b): the starters
+   * as presets for every chat, only under names not in use (never changing
+   * yours), fitted to the models you have now: a model you can't use isn't
+   * set, and an option the model can't take is left out; one with nothing
+   * left isn't added. Only when you press the button.
+   */
+  addStarterPresets(): { added: string[]; skipped: string[] } {
+    const taken = new Set(
+      this.d.db.presets
+        .list()
+        .filter((p) => p.projectId === null)
+        .map((p) => p.name.toLowerCase())
+    )
+    const settings = this.d.settings()
+    const added: string[] = []
+    const skipped: string[] = []
+    for (const st of STARTER_PRESETS) {
+      if (taken.has(st.name.toLowerCase())) {
+        skipped.push(st.name)
+        continue
+      }
+      const usable = (ref: ModelRef | undefined) => {
+        const info = ref ? this.d.registry.model(ref) : undefined
+        return info?.image && this.d.registry.get(ref!.provider)?.hasKey() ? info : undefined
+      }
+      const own = usable(st.imageModel)
+      const info = own ?? usable(settings.generation.imageModel)
+      const caps = info?.image
+      const image: Partial<ImageOptionValues> = {}
+      if (caps) {
+        const base = sendOptionsFrom(settings).image
+        const want = { ...base, ...st.image, extras: { ...base.extras, ...(st.extras ?? {}) } }
+        const c = coerceImageOptions(want, caps, info.label).value
+        for (const [k, v] of Object.entries(st.image))
+          if ((c as unknown as Record<string, unknown>)[k] === v)
+            (image as Record<string, unknown>)[k] = v
+        const extras: Record<string, OptionValue> = {}
+        for (const [k, v] of Object.entries(st.extras ?? {})) {
+          const spec = caps.extras.find((e) => e.id === k && !e.unavailable)
+          if (spec && coerceExtra(spec, v) === v) extras[k] = v
+        }
+        if (Object.keys(extras).length) image.extras = extras
+      }
+      const options: Partial<SendOptions> = {
+        ...(own ? { imageModel: st.imageModel } : {}),
+        ...(Object.keys(image).length ? { image: image as ImageOptionValues } : {})
+      }
+      if (!Object.keys(options).length) {
+        skipped.push(st.name)
+        continue
+      }
+      this.savePreset({ name: st.name, projectId: null, text: '', position: 'after', options })
+      taken.add(st.name.toLowerCase())
+      added.push(st.name)
+    }
+    return { added, skipped }
   }
 
   /** The sidebar order: these projects first, in this order (any others after them, as they were). */
@@ -1076,12 +1209,19 @@ export class ChatService {
    * The gate's input for where a request comes from: nothing for the PC (the
    * gate runs exactly as before), origin and policy for the phone.
    */
-  private from(origin: RequestOrigin | undefined): Pick<GateInput, 'origin' | 'phone'> {
-    return origin === 'phone' ? { origin: 'phone', phone: this.phonePolicy() } : {}
+  private from(
+    origin: RequestOrigin | undefined,
+    helper?: boolean
+  ): Pick<GateInput, 'origin' | 'phone'> {
+    return origin === 'phone' ? { origin: 'phone', phone: this.phonePolicy(helper) } : {}
   }
 
-  /** Settings → Phone & remote (a test may set it directly); unreadable: every OK comes from the PC. */
-  private phonePolicy(): PhonePolicy {
+  /**
+   * Settings → Phone & remote (a test may set it directly); unreadable: every
+   * OK comes from the PC. The prompt helper's (Phase 14b) always does.
+   */
+  private phonePolicy(helper?: boolean): PhonePolicy {
+    if (helper) return { confirmOnPc: true }
     return this.d.phonePolicy?.() ?? { confirmOnPc: this.d.settings().phone?.confirmOnPc !== false }
   }
 
@@ -1161,7 +1301,8 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const log = sid && this.d.db.sessions.get(sid) ? (await this.open(sid)).log.list() : []
-    const ctx = log.length ? contextSize(log) : { chars: 0, images: 0 }
+    // The prompt helper (Phase 14b) counts every image in the chat it sends.
+    const ctx = log.length ? contextSize(log, !!draft.helper) : { chars: 0, images: 0 }
     // Files you attached (Phase 11): the chat's own and this message's all go.
     const files = [...chatFiles(log), ...this.draftFiles(draft.files)]
     const fileProblem = this.fileProblem(send, draft.files, chatFiles(log))
@@ -1196,7 +1337,7 @@ export class ChatService {
     } else if (send.mode === 'direct')
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
-      const layeredDraft = attachments.some((a) => a.maskId || a.markupId)
+      const layeredDraft = attachments.some((a) => a.maskId || a.markupId) || !!draft.helperLayer
       const sk = this.skillsFor(
         this.turnFor(send, layeredDraft, undefined, !!draft.animate, origin === 'phone'),
         attachments,
@@ -1212,10 +1353,16 @@ export class ChatService {
         ctx.chars +
           fz.chars +
           draft.text.length +
+          // Its attachment line (uses and notes), as the request makes it.
+          draftLine(log, attachments).length +
           2000 +
           this.extraToolChars(turn) +
           // Phase 14a: the skills in use (in full) and the list go in the instructions.
           sk.chars +
+          // Phase 14b: the prompt helper's instructions.
+          (draft.helper
+            ? this.helperText(send, attachments, draft.helperLayer, sk.inUse.length > 0).length
+            : 0) +
           (source && 'svg' in source ? source.svg.length : 0),
         ctx.images + attachments.length,
         fz
@@ -1258,7 +1405,7 @@ export class ChatService {
       spending: settings.spending,
       ...snap,
       ...(video ? { video: true, bound: video.bound } : {}),
-      ...this.from(origin)
+      ...this.from(origin, draft.helper)
     })
     const warnings = spendWarnings(checked, snap.budgets, snap.card, settings.spending.warnAt)
     return {
@@ -1511,6 +1658,15 @@ export class ChatService {
   private checkDraft(draft: Draft): void {
     if (!draft.text.trim()) throw new Error('Write something first.')
     if (draft.text.length > 100_000) throw new Error('That message is too long.')
+    // "Write the prompt" (Phase 14b) is a General-mode message with images only.
+    if (draft.helper) {
+      if (draft.mode !== 'general') throw new Error('The prompt helper is a General-mode message.')
+      if (draft.files?.length || draft.animate || draft.action || draft.steer)
+        throw new Error('The prompt helper takes your words and images only.')
+    }
+    if (draft.promptBy && (draft.mode !== 'direct' || draft.directVideo))
+      throw new Error('A prompt from the helper is sent in Direct mode.')
+    if (draft.again && !draft.helper) throw new Error('Try again sends a prompt helper message.')
     const chat = this.d.registry.get(draft.chatModel.provider)
     // Direct video (Phase 9b) goes to the video model's provider, never the image model's.
     const directVideo = draft.mode === 'direct' && !!draft.directVideo && !!draft.videoModel
@@ -1528,8 +1684,12 @@ export class ChatService {
       const fp = this.fileProblem(draft, draft.files, [])
       if (fp) throw new Error(fp)
     }
+    // General mode never carries a mask or markup (the prompt helper neither:
+    // it only says Image 1 has one, Phase 14b).
     if (draft.mode === 'general' && draft.attachments?.some((a) => a.maskId || a.markupId))
       throw new Error('A painted mask or markup needs Chat or Direct mode.')
+    if (draft.helperLayer && !draft.helper)
+      throw new Error('Only the prompt helper is told about a mask without one.')
     // Attached images go only as they'll really be sent: nothing is converted
     // or made smaller here (the window makes those copies, with your OK).
     if (draft.attachments?.length) {
@@ -1554,6 +1714,10 @@ export class ChatService {
       preset,
       animate,
       fileName: rawName,
+      helper,
+      helperLayer,
+      promptBy: helperReply,
+      again,
       ...send
     } = draft
     // The Name box (Phase 14a): made safe now; it never reaches the prompt.
@@ -1567,8 +1731,35 @@ export class ChatService {
     // later turns know which file is the one without location.
     const ordered = (plan?.ordered ?? []).map((a, i) => {
       const ch = plan!.inputs[i]?.changes
-      return ch?.length ? { ...a, changes: ch } : a
+      return withRole(ch?.length ? { ...a, changes: ch } : a)
     })
+    const by = helperReply ? this.promptBy(rt, helperReply, text) : undefined
+    // "Try again" (Phase 14b): one at a time per helper reply (a double-click
+    // never pays twice). Checked and queued with nothing awaited in between.
+    // One that stopped before it finished and may have been charged (cut off
+    // by a restart, say) is sent again only with its own Retry, which asks.
+    if (again) {
+      const all = rt.log.list()
+      const mine = all.filter((x) => x.again === again)
+      if (
+        mine.some(
+          (x) => x.status === 'queued' || x.status === 'waiting' || x.id === rt.live?.userId
+        )
+      )
+        throw new Error('That prompt is already being written again.')
+      if (
+        all.some(
+          (r) =>
+            r.role === 'assistant' &&
+            r.status !== 'done' &&
+            r.charged === 'maybe' &&
+            mine.some((x) => x.id === r.replyTo)
+        )
+      )
+        throw new Error(
+          'The last Try again didn’t finish and may have been charged: use Retry on it (it asks first).'
+        )
+    }
     const m: Message = {
       id: randomUUID(),
       sessionId: sid,
@@ -1584,6 +1775,10 @@ export class ChatService {
       ...(preset ? { preset } : {}),
       ...(animate && send.mode === 'chat' ? { animate } : {}),
       ...(fileName ? { fileName } : {}),
+      ...(helper ? { helper: true as const } : {}),
+      ...(helper && helperLayer ? { helperLayer } : {}),
+      ...(helper && again ? { again } : {}),
+      ...(by ? { promptBy: by } : {}),
       ...(origin === 'phone' ? { origin: 'phone' as const } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
@@ -1606,6 +1801,23 @@ export class ChatService {
     return rt.log.get(m.id) ?? m
   }
 
+  /**
+   * "Use in Direct" (Phase 14b): the helper reply a Direct message's prompt
+   * came from, checked (a finished helper reply in this chat), and whether you
+   * changed it. Anything else isn't recorded (the message still goes as typed).
+   */
+  private promptBy(rt: Runtime, replyId: string, text: string): PromptBy | undefined {
+    const r = rt.log.get(replyId)
+    const u =
+      r?.role === 'assistant' && r.status === 'done' ? rt.log.get(r.replyTo ?? '') : undefined
+    if (!r || !u?.helper || !u.send) return undefined
+    return {
+      messageId: r.id,
+      chatModel: u.send.chatModel,
+      edited: text.trim() !== splitHelperReply(r.text).prompt
+    }
+  }
+
   /** Change a queued message's text. */
   async editQueued(sid: string, id: string, text: string): Promise<void> {
     const rt = await this.open(sid)
@@ -1613,7 +1825,9 @@ export class ChatService {
     if (!m || (m.status !== 'queued' && m.status !== 'waiting'))
       throw new Error('Only waiting messages can be changed.')
     if (!text.trim()) throw new Error('Write something first.')
-    rt.log.put({ ...m, text: text.trim(), updatedAt: this.now() })
+    // A prompt from the helper (Phase 14b) is checked again: you may have changed it.
+    const by = m.promptBy ? this.promptBy(rt, m.promptBy.messageId, text) : undefined
+    rt.log.put({ ...m, text: text.trim(), promptBy: by, updatedAt: this.now() })
     forget(rt, id)
     this.touch(sid, id)
   }
@@ -1743,14 +1957,17 @@ export class ChatService {
       // From the phone, an OK only for what the phone may OK (Skip always).
       if (ok && origin === 'phone') {
         const item = rt.log.get(messageId)?.items?.find((i) => i.key === key)
-        this.phoneMayOk(item?.type === 'tool' ? item.confirm : undefined)
+        this.phoneMayOk(
+          item?.type === 'tool' ? item.confirm : undefined,
+          rt.log.get(messageId)?.helper
+        )
       }
       w(ok)
       return
     }
     const m = rt.log.get(messageId)
     if (!m || m.status !== 'waiting') return
-    if (ok && origin === 'phone') this.phoneMayOk(m.confirm)
+    if (ok && origin === 'phone') this.phoneMayOk(m.confirm, m.helper)
     if (!ok) {
       await this.removeQueued(sid, messageId)
       return
@@ -1767,13 +1984,16 @@ export class ChatService {
     void this.pump(sid)
   }
 
-  /** Throws unless the phone may give this OK (Settings → Phone & remote; never a hard stop, budget, card, video or approval). */
-  private phoneMayOk(need: ConfirmNeed | undefined): void {
+  /**
+   * Throws unless the phone may give this OK (Settings → Phone & remote; never
+   * a hard stop, budget, card, video or approval; never the prompt helper's).
+   */
+  private phoneMayOk(need: ConfirmNeed | undefined, helper?: boolean): void {
     if (need?.blocked)
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    if (!phoneMayConfirm(need, this.phonePolicy())) throw new PcOnlyError()
+    if (!phoneMayConfirm(need, this.phonePolicy(helper))) throw new PcOnlyError()
   }
 
   /** Start the next queued message, if the chat is free and the queue moves. */
@@ -1796,17 +2016,7 @@ export class ChatService {
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
-    const est = await this.estimate(
-      sid,
-      {
-        ...next.send!,
-        text: next.text,
-        attachments: next.attachments,
-        ...(next.files?.length ? { files: next.files.map((f) => f.assetId) } : {}),
-        ...(next.animate ? { animate: next.animate } : {})
-      },
-      next.origin
-    )
+    const est = await this.estimate(sid, draftOf(next), next.origin)
     // An OK covers the reasons it was shown: a new one (another chat filled a
     // budget meanwhile, part of it would now be billed to card) asks again.
     const need =
@@ -1885,16 +2095,7 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    const est = await this.estimate(
-      sid,
-      {
-        ...user.send,
-        text: user.text,
-        attachments: user.attachments,
-        ...(user.animate ? { animate: user.animate } : {})
-      },
-      origin
-    )
+    const est = await this.estimate(sid, draftOf(user), origin)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
@@ -1907,7 +2108,7 @@ export class ChatService {
           ...this.d.spend.snapshot(est.cost),
           // Sending again at a known $0 can't charge anything twice: no question.
           mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
-          ...this.from(origin)
+          ...this.from(origin, user.helper)
         })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
@@ -1939,7 +2140,7 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    if (origin === 'phone') this.phoneMayOk(a.confirm)
+    if (origin === 'phone') this.phoneMayOk(a.confirm, a.helper)
     approve(rt, `retry:${a.id}`, a.confirm)
     await this.retry(sid, assistantId, origin)
   }
@@ -1976,6 +2177,8 @@ export class ChatService {
       status: 'sending',
       text: '',
       replyTo: user.id,
+      // The prompt helper's reply shows as a Prompt card (Phase 14b).
+      ...(user.helper ? { helper: true as const } : {}),
       items: []
     }
     rt.log.put(asst)
@@ -2696,9 +2899,13 @@ export class ChatService {
               : {})
           }
         : undefined
+    const refs = sentRefs(user?.attachments)
     return {
       mode: user?.send?.mode ?? 'chat',
       promptFrom,
+      ...(refs.length ? { refs } : {}),
+      ...(user?.preset ? { preset: { ...user.preset } } : {}),
+      ...(promptFrom === 'direct' && user?.promptBy ? { helper: { ...user.promptBy } } : {}),
       ...(promptFrom !== 'direct' && step !== undefined ? { step } : {}),
       ...(reply ? { reply } : {}),
       ...(estimate ? { estimate } : user?.estimate ? { estimate: user.estimate } : {}),
@@ -2711,6 +2918,29 @@ export class ChatService {
   private nameBox(rt: Runtime, asstId: string): string | undefined {
     const a = rt.log.get(asstId)
     return a?.replyTo ? rt.log.get(a.replyTo)?.fileName : undefined
+  }
+
+  /** The prompt helper's instructions for a message (Phase 14b): its Direct settings as facts. */
+  private helperText(
+    send: SendOptions,
+    attachments: readonly MessageAttachment[],
+    /** Image 1 has a mask or markup (the helper's message never carries it). */
+    layer: 'mask' | 'markup' | undefined,
+    skills: boolean
+  ): string {
+    const info = this.d.registry.model(send.imageModel)
+    const o = this.imageOptions(send, info, attachments.length > 0)
+    return helperInstructions({
+      imageLabel: info?.label ?? send.imageModel.model,
+      size: o.size ?? 'auto',
+      ...(o.quality ? { quality: o.quality } : {}),
+      ...(o.background ? { background: o.background } : {}),
+      ...(o.format ? { format: o.format } : {}),
+      extras: o.extras,
+      images: attachments,
+      ...(layer ? { layer } : {}),
+      skills
+    })
   }
 
   /**
@@ -2808,7 +3038,7 @@ export class ChatService {
         user.origin === 'phone' || !!live.phone
       ),
       user.attachments,
-      !!layered(user)
+      !!layered(user) || !!user.helperLayer
     )
     const turn = sk.turn
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
@@ -2847,13 +3077,10 @@ export class ChatService {
     const instructions = buildInstructions({
       system: settings.chat.systemInstructions,
       project: this.projectInstructions(sid),
-      guidance: toolGuidance(
-        mode,
-        imageInfo,
-        !!imageInfo?.image?.edit,
-        send.mode === 'general',
-        canLoad
-      ),
+      // "Write the prompt" (Phase 14b): the helper's instructions in the guidance's place.
+      guidance: user.helper
+        ? this.helperText(send, user.attachments ?? [], user.helperLayer, sk.inUse.length > 0)
+        : toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit, send.mode === 'general', canLoad),
       extra: [
         forced
           ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
@@ -3282,7 +3509,7 @@ export class ChatService {
       estimate,
       spending: this.d.settings().spending,
       ...this.d.spend.snapshot(estimate),
-      ...this.from(user.origin)
+      ...this.from(user.origin, user.helper)
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return true
@@ -3295,7 +3522,7 @@ export class ChatService {
         estimate: { ...estimate, unknown: false },
         spending: this.d.settings().spending,
         ...this.d.spend.snapshot(estimate),
-        ...this.from(user.origin)
+        ...this.from(user.origin, user.helper)
       })
       if (!known || known.blocked) return true
       need = {
@@ -3335,7 +3562,7 @@ export class ChatService {
         estimate,
         spending: this.d.settings().spending,
         ...this.d.spend.snapshot(estimate),
-        ...this.from(user.origin)
+        ...this.from(user.origin, user.helper)
       })
       if (!again || again.blocked || !uncovered(again, approved).length) break
       for (const r of needItems(again)) approved.add(r)

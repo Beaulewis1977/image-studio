@@ -46,6 +46,60 @@ export const COPY_CHANGE_LABEL: Record<CopyChange, string> = {
 /** An attached image's job in the request. */
 export type AttachmentRole = 'edit' | 'reference'
 
+/**
+ * What a reference image is for (Phase 14b, "Use" in the tray). OpenAI's
+ * image prompting guide: "Identify each input by number and purpose". No API
+ * has a field for it, so it reaches a model only as words: in the chat's
+ * context (Chat and General modes) or, in Direct mode, through the notes
+ * block you add to your text yourself.
+ */
+export type RefPurpose =
+  'style' | 'subject' | 'item' | 'layout' | 'colours' | 'background' | 'other'
+
+export const REF_PURPOSES: readonly RefPurpose[] = [
+  'style',
+  'subject',
+  'item',
+  'layout',
+  'colours',
+  'background',
+  'other'
+]
+
+export const PURPOSE_LABEL: Record<RefPurpose, string> = {
+  style: 'Style',
+  subject: 'Subject or character',
+  item: 'Copy an item',
+  layout: 'Layout or pose',
+  colours: 'Colours',
+  background: 'Background',
+  other: 'Other'
+}
+
+/** "a reference for {…}" (the words the models get). */
+const PURPOSE_FOR: Record<RefPurpose, string> = {
+  style: 'its style',
+  subject: 'the subject or character',
+  item: 'an item to copy',
+  layout: 'its layout or pose',
+  colours: 'its colours',
+  background: 'its background',
+  other: ''
+}
+
+/** A note on an image is at most this long. */
+export const NOTE_MAX = 200
+
+/** A note as it's kept: one line, no control characters, at most NOTE_MAX (empty: none). */
+export function cleanNote(v: string | undefined | null): string | undefined {
+  const t = (v ?? '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return t ? [...t].slice(0, NOTE_MAX).join('') : undefined
+}
+
 /** An image attached to a message (an upload, or an image from the chat or gallery). */
 export interface MessageAttachment {
   /** The image (an upload copy, or a generated image). */
@@ -59,6 +113,67 @@ export interface MessageAttachment {
   maskId?: string
   /** A markup layer (on the image being edited). Never with a mask. */
   markupId?: string
+  /** What a reference is for (Phase 14b; never on the image being edited). */
+  purpose?: RefPurpose
+  /** A note about it (Phase 14b), at most NOTE_MAX characters. */
+  note?: string
+}
+
+/**
+ * The order images are sent in (and numbered: Image 1, Image 2…): the first
+ * image to edit, then any other "edit" one as a reference, then the
+ * references in the order you put them.
+ */
+export function inputOrder<T extends { role: AttachmentRole }>(list: readonly T[]): T[] {
+  const edits = list.filter((a) => a.role === 'edit')
+  return [
+    ...edits.slice(0, 1),
+    ...edits.slice(1).map((a) => ({ ...a, role: 'reference' as const })),
+    ...list.filter((a) => a.role === 'reference')
+  ]
+}
+
+/**
+ * An image's use and note as they're kept: a use only on a reference (and
+ * only a known one), the note cleaned (none when empty).
+ */
+export function withRole<T extends { role: AttachmentRole; purpose?: RefPurpose; note?: string }>(
+  a: T
+): T {
+  const { purpose, note, ...rest } = a
+  const n = cleanNote(note)
+  const p =
+    a.role === 'reference' && purpose && REF_PURPOSES.includes(purpose) ? purpose : undefined
+  return { ...rest, ...(p ? { purpose: p } : {}), ...(n ? { note: n } : {}) } as T
+}
+
+type Described = Pick<MessageAttachment, 'role' | 'purpose' | 'note' | 'maskId' | 'markupId'>
+
+/** What an image is for, in words ("the image to edit", "a reference for its style"). */
+export function describeInput(a: Described): string {
+  if (a.role === 'edit') return 'the image to edit'
+  const what = a.purpose ? PURPOSE_FOR[a.purpose] : ''
+  return what ? `a reference for ${what}` : 'a reference'
+}
+
+/** An image has a use or a note (something the notes block would say). */
+export const hasRole = (a: Described): boolean =>
+  (a.role === 'reference' && !!a.purpose) || !!cleanNote(a.note)
+
+/**
+ * "Add image notes to prompt" (Direct mode): the block added to the end of
+ * your text, where you see and can change it. Nothing like it is ever added
+ * when a message is sent.
+ */
+export function imageNotesBlock(list: readonly Described[]): string {
+  return inputOrder(list)
+    .map((a, i) => {
+      const note = cleanNote(a.note)
+      const end = note ? `: ${note}` : ''
+      const line = `Image ${i + 1} is ${describeInput(a)}${end}`
+      return /[.!?]$/.test(line) ? line : `${line}.`
+    })
+    .join('\n')
 }
 
 /** How an image came from another. */

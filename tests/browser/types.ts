@@ -34,4 +34,8 @@ export interface StubOptions {
   tailscale?: 'missing' | 'signed-out' | 'ready'
   /** Settings → Video & animation: ffmpeg set up already (default: not). */
   ffmpeg?: 'none' | 'ready'
+  /** A global preset "Kit" that pins exact-text and brings img-3 for its style (Phase 14b). */
+  presetKit?: boolean
+  /** An older global preset "Frame" with a template (img-3, a saved mask): templates moved to 14c. */
+  presetFrame?: boolean
 }

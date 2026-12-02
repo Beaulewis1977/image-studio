@@ -1,8 +1,9 @@
 // "What was sent" (Phase 14a): the words the panel and Copy details use.
 
 import type { Asset } from '@shared/entities'
-import type { SentSkill } from '@shared/sent'
+import type { SentRef, SentSkill } from '@shared/sent'
 import { formatCost } from './cost'
+import { PURPOSE_LABEL } from '@shared/edits'
 
 export const NOT_RECORDED = 'Not recorded (made before 1.5.0)'
 
@@ -19,6 +20,11 @@ export const stepWord = (n: number | undefined): string => (n === undefined ? ''
 /** The prompt that went, and where it came from. */
 export function sentPrompt(a: Asset): { text: string | null; from: string } {
   const s = a.sent
+  if (s?.promptFrom === 'direct' && s.helper)
+    return {
+      text: a.prompt ?? null,
+      from: `Your exact words (Direct): prompt written by ${s.helper.chatModel.model} (the prompt helper)${s.helper.edited ? ', changed by you' : ''}`
+    }
   if (s?.promptFrom === 'direct')
     return { text: a.prompt ?? null, from: 'Your exact words (Direct)' }
   if (s?.promptFrom === 'tool')
@@ -33,10 +39,23 @@ export function sentPrompt(a: Asset): { text: string | null; from: string } {
   return { text: a.revisedPrompt ?? a.prompt ?? null, from: NOT_RECORDED }
 }
 
+/**
+ * The uses and notes (Phase 14b) of the images the request sent, numbered as
+ * they went (the "Images sent" order): an image it didn't send has none here.
+ */
+export function sentUses(a: Asset): SentRef[] {
+  const refs = a.sent?.refs ?? []
+  return (a.lineage?.inputIds ?? []).flatMap((id, i) => {
+    const r = refs.find((x) => x.assetId === id)
+    return r ? [{ ...r, n: i + 1 }] : []
+  })
+}
+
 /** Plain-text details (Copy details): never keys, never paths. */
 export function sentDetails(a: Asset): string {
   const s = a.sent
   const p = sentPrompt(a)
+  const uses = sentUses(a)
   const lines = [
     `Image: ${a.name}`,
     `Prompt (${p.from}): ${p.text ?? '—'}`,
@@ -53,8 +72,19 @@ export function sentDetails(a: Asset): string {
             .join(', ')}`
         ]
       : []),
+    ...(s?.preset ? [`Style preset: ${s.preset.name}`] : []),
     ...(s?.notes?.length ? [`Notes: ${s.notes.join(' · ')}`] : []),
     ...(a.lineage?.inputIds.length ? [`Images sent: ${a.lineage.inputIds.length}`] : []),
+    ...(uses.length
+      ? [
+          `Image uses and notes: ${uses
+            .map(
+              (r) =>
+                `Image ${r.n}${r.purpose ? ` (${PURPOSE_LABEL[r.purpose]})` : ''}${r.note ? `: ${r.note}` : ''}`
+            )
+            .join('; ')}`
+        ]
+      : []),
     ...(s?.reply
       ? [
           `Skills: ${

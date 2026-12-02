@@ -9,6 +9,7 @@ import type { Asset } from '@shared/entities'
 import type { ContextFile, ContextImage, ContextItem } from '../providers/types'
 import { FileUnavailable } from '../providers/context-files'
 import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
+import { cleanNote, describeInput, inputOrder } from '@shared/edits'
 
 export interface ImageLoader {
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
@@ -106,15 +107,23 @@ export function imageHandles(messages: Message[], upTo?: string): Map<string, st
   return out
 }
 
-/** "[Attached: img_4 (to edit, with a mask), img_5 (reference)]" for the chat model. */
+/**
+ * The images a message has, numbered in the order they're sent, with what
+ * each is for and its note (Phase 14b), for the chat model:
+ * "[Attached: Image 1 = img_4 (the image to edit, with a mask the user
+ * painted), Image 2 = img_5 (a reference for its style; note: "…")]".
+ */
 export function attachmentLine(m: Message, handles: Map<string, string>): string {
-  const parts = (m.attachments ?? []).map((a) => {
+  const parts = inputOrder(m.attachments ?? []).map((a, i) => {
     const h = handles.get(a.assetId) ?? 'img'
-    const what =
-      a.role === 'edit'
-        ? `to edit${a.maskId ? ', with a mask the user painted' : a.markupId ? ', with the user’s markup' : ''}`
-        : 'reference'
-    return `${h} (${what})`
+    const layer =
+      a.role === 'edit' && a.maskId
+        ? ', with a mask the user painted'
+        : a.role === 'edit' && a.markupId
+          ? ', with the user’s markup'
+          : ''
+    const note = cleanNote(a.note)
+    return `Image ${i + 1} = ${h} (${describeInput(a)}${layer}${note ? `; note: "${note}"` : ''})`
   })
   return parts.length ? `[Attached: ${parts.join(', ')}]` : ''
 }
@@ -254,6 +263,16 @@ export function clipNote(handle: string, prompt: string | undefined): string {
   return `[video clip ${handle}${p ? `: ${p}` : ''}]`
 }
 
+/**
+ * The attachment line a message being sent gets (Phase 14b), as the request
+ * makes it (attachmentLine): for its estimate, before it's in the chat.
+ */
+export function draftLine(messages: Message[], attachments: Message['attachments']): string {
+  if (!attachments?.length) return ''
+  const m = { id: '(draft)', role: 'user', status: 'queued', attachments } as Message
+  return attachmentLine(m, imageHandles([...messages, m], m.id))
+}
+
 /** Find an image by its handle (img_3) or asset id. */
 export function resolveImage(
   messages: Message[],
@@ -266,15 +285,25 @@ export function resolveImage(
   return null
 }
 
-/** Characters and images in the context (for an estimate). */
-export function contextSize(messages: Message[]): { chars: number; images: number } {
+/**
+ * Characters and images in the context (for an estimate). `allImages`: count
+ * every image (the prompt helper's estimate, Phase 14b), not at most three.
+ * A message's text counts as it's sent: with its attachment line (each
+ * image's number, use and note), made by the same attachmentLine.
+ */
+export function contextSize(
+  messages: Message[],
+  allImages = false
+): { chars: number; images: number } {
   let chars = 0
   let images = 0
+  const handles = imageHandles(messages)
   for (const m of messages) {
     if (m.status === 'queued' || m.status === 'waiting') continue
     chars += m.text.length
+    if (m.role === 'user') chars += attachmentLine(m, handles).length
     images += (m.items ?? []).filter((i) => i.type === 'image' && i.status === 'done').length
     images += m.attachments?.length ?? 0
   }
-  return { chars, images: Math.min(images, 3) }
+  return { chars, images: allImages ? images : Math.min(images, 3) }
 }

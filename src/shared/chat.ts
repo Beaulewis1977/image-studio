@@ -84,6 +84,27 @@ export interface Draft extends SendOptions {
   animate?: AnimateRequest
   /** The composer's Name box (Phase 14a): the file name for this message's images (wins over the chat model's). */
   fileName?: string
+  /**
+   * "Write the prompt" (Phase 14b): a General-mode message whose reply is an
+   * image prompt (the helper's instructions; no tools). It never carries a
+   * mask or markup (General mode doesn't): only `helperLayer` says there is one.
+   */
+  helper?: boolean
+  /** The helper's words only: Image 1 has a mask or markup in Direct (never sent with it). */
+  helperLayer?: 'mask' | 'markup'
+  /** A Direct message whose text came from this helper reply ("Use in Direct"; Phase 14b). */
+  promptBy?: string
+  /** "Try again" on this helper reply (Phase 14b): one at a time per reply. */
+  again?: string
+}
+
+/** Where a Direct message's prompt came from (Phase 14b): a prompt helper reply. */
+export interface PromptBy {
+  /** The helper's reply. */
+  messageId: string
+  chatModel: ModelRef
+  /** You changed the prompt before sending it. */
+  edited: boolean
 }
 
 /** "Animate SVG": the SVG to animate (null: from the prompt alone). */
@@ -234,6 +255,14 @@ export interface Message {
   animate?: AnimateRequest
   /** User messages: the Name box (Phase 14a). */
   fileName?: string
+  /** Sent with "Write the prompt" (Phase 14b); on its reply too (shown as a Prompt card). */
+  helper?: true
+  /** A helper message: Image 1 has a mask or markup (words for the helper only, Phase 14b). */
+  helperLayer?: 'mask' | 'markup'
+  /** User messages (Direct): the prompt came from a helper reply (Phase 14b). */
+  promptBy?: PromptBy
+  /** User messages: "Try again" on this helper reply (Phase 14b). */
+  again?: string
   /** Assistant messages (Chat and General mode): what the reply sent (Phase 14a). */
   sent?: ReplySent
   /** Assistant messages: the step the reply is in (0 = its first request; kept for a restart). */

@@ -224,7 +224,7 @@ describe('Chat mode edits', () => {
     const lastUser = [...input].reverse().find((i) => i.role === 'user')!
     expect(lastUser.content?.some((c) => c.type === 'input_image')).toBe(true)
     expect(lastUser.content?.find((c) => c.type === 'input_text')?.text).toContain(
-      '[Attached: img_1 (to edit)]'
+      '[Attached: Image 1 = img_1 (the image to edit)]'
     )
     expect((body.tools as { type: string }[]).some((t) => t.type === 'image_generation')).toBe(true)
     const result = h.db.assets.get(images(a)[0].assetId!)!
@@ -260,7 +260,7 @@ describe('Chat mode edits', () => {
     )
     expect(
       String((forced.input as { role?: string }[])[0] && JSON.stringify(forced.input))
-    ).toContain('img_2 (to edit, with a mask')
+    ).toContain('img_2 (the image to edit, with a mask')
     // The follow-up isn't forced again.
     expect(rs[rs.length - 1].tool_choice).toBe('auto')
     const sent = seen(edits(h)[0])
