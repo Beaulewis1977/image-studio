@@ -14,6 +14,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [Custom endpoints](#custom-endpoints)
 - [Chat, Direct and General mode](#chat-direct-and-general-mode)
 - [Image skills and "What was sent"](#image-skills-and-what-was-sent)
+- [Prompt helper, image roles and presets with images](#prompt-helper-image-roles-and-presets-with-images)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
 - [Projects and style presets](#projects-and-style-presets)
@@ -99,7 +100,7 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 ## Chat, Direct and General mode
 
 - **Chat mode** (the default): the chat model talks with you and decides when to make or edit an image. Replies stream, image previews show while they're made, and the prompt it actually used is one click away ("Prompt used").
-- **Direct mode**: your exact prompt goes to OpenAI's Images API, with no rewriting.
+- **Direct mode**: your exact prompt goes to OpenAI's Images API, with no rewriting. **Write the prompt** (from 1.6) can draft it for you first: see [Prompt helper](#prompt-helper-image-roles-and-presets-with-images).
 - **General mode** (from 1.3): a text chat with the chat model and no tools at all, so it makes no images or videos and costs only the chat's tokens. Switch modes for any message; Settings → Generation defaults picks the mode for new chats (a project can have its own).
 - **Files to discuss** (Chat and General mode): **Attach a file** takes text files (TXT, Markdown, CSV, JSON, HTML, code…) up to 1 MB and PDFs up to 10 MB, 10 a message (drag and drop takes images only). Text goes to the model as text; a PDF goes as the provider's own PDF input (its text and page images). Files go with every later message in the chat, and the estimate counts them each time. Office files aren't taken yet: save them as PDF or CSV. A request with a PDF shows "at most $X": the model's whole input limit and its longest reply.
 - **Two pickers in the composer**: **Chat** (the chat model and its reasoning effort) and **Create** (the image model). Options (size, quality, count, format, background, GIF frames) come from what the model can do; defaults from the chat, then the project, then Settings.
@@ -119,6 +120,16 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 |                                                            |                                                      |
 | ---------------------------------------------------------- | ---------------------------------------------------- |
 | ![Settings → Skills](docs/screenshots/settings-skills.png) | ![What was sent](docs/screenshots/what-was-sent.png) |
+
+## Prompt helper, image roles and presets with images
+
+- **Write the prompt** (from 1.6, Direct mode): type a rough idea, attach images if you like, and press **Write the prompt**. Your chat model writes one image prompt for your Direct settings, as a General-mode message (its estimate shows on the button first; it goes through your limits like any message). The reply is a **Prompt card**: **Use in Direct** puts the prompt and your images in the composer, **Edit** puts your request back, **Try again** asks again. A last "Settings:" line (e.g. Background → Transparent) is shown as a suggestion and never applied. Nothing goes to the image model until you press **Send**, with exactly the words in the box; "What was sent" says the helper wrote the prompt.
+- **Image uses and notes**: the tray numbers your images (Image 1 is the one to edit). Give a reference a **Use** (style, subject, an item to copy, layout or pose, colours, background) and any image a **Note** ("copy only the hat") from its ⋯ menu; project images can have them too. Chat mode and the helper tell the chat model; in Direct mode, **Add image notes to prompt** adds them to your text where you can see them (no image API has a field for them).
+- **Presets with images and skills**: a style preset can attach reference images (with their uses and notes) and pin skills. **Save current as preset…** takes your images; the preset editor adds, removes and describes them. A preset whose image is in the Trash says so and still works.
+- **Templates**: a preset can bring a fixed image (a card frame, a label) as the image to edit, with a saved mask for the part that changes. Picking it attaches both, exactly like painting the mask yourself. A mask that no longer fits is never sent.
+- **Starter presets**: Settings → Style presets → **Add starter presets** adds Draft, Final, Text-heavy, Cutout and Small edit, fitted to your models (never over a preset of yours).
+
+![Write the prompt and its Prompt card](docs/screenshots/prompt-helper.png)
 
 ## Edits, masks and references
 
@@ -148,7 +159,7 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 ## Projects and style presets
 
 - **Projects** group chats, with a color, icon, description, instructions (style, brand or character notes added to every request), default options and reference images. Drag chats between projects; pin, archive and reorder.
-- **Style presets** are saved prompt snippets with options ("Product photo", "Pixel art"), global or per project, picked from **Style** in the composer.
+- **Style presets** are saved prompt snippets with options ("Product photo", "Pixel art"), global or per project, picked from **Style** in the composer. From 1.6 they can also attach images, pin skills and bring a template ([more](#prompt-helper-image-roles-and-presets-with-images)).
 
 |                                            |                                                      |
 | ------------------------------------------ | ---------------------------------------------------- |

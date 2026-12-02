@@ -149,10 +149,10 @@ My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\clau
 - Code: `src/shared/skills.ts` (format checks, the auto-include table, `pickSkills`), `src/main/skills/store.ts` (the store), `src/main/skills/instructions.ts` (the texts the chat model gets and the instruction order), `src/main/skills/texts.ts` (the text store for "What was sent"), `src/main/tools/skill-tools.ts` (`load_skill`). The texts are in `docs/phase-14-image-upgrade.md`.
 - App tools live in the tool registry (`src/main/tools/`). `load_skill` is a registry tool with `risk: 'read'`, no approval, no cost, **not** offered in General mode.
 
-**How a request gets skills** (Chat and General modes; never Direct mode)
+**How a request gets skills** (Chat and General modes, and the prompt helper; never Direct mode)
 
 1. Auto-included by a fixed table (masked/markup edit → precise-edits; Background Transparent → transparent-cutouts; GIF → animated-gifs; SVG → logos-and-icons; 2+ image attachments → multiple-references). Only the message's image attachments count (not document files, not a project's references).
-2. Pinned per chat or project (`SendOptions.skills`). At most 4 in full (auto first); extra pinned ones are listed.
+2. Pinned per chat or project (`SendOptions.skills`), or by a style preset for the message it's picked for (its `options.skills`, added to the chat's pins; 14b). At most 4 in full (auto first); extra pinned ones are listed. The prompt helper (14b, a General-mode message) gets only 1 and 2: no list, no `load_skill`.
 3. Every other enabled skill listed by name and description, only when the chat model can call tools (OpenAI, Gemini, a custom endpoint with Tools on and every price filled in) and not in General mode; the model reads one with `load_skill` **before** making the image, never in the same step. On the app's image tools' path, an image call in the same step as `load_skill` is refused (free) and made in the next step; with OpenAI's built-in image tool it can't be refused, so "What was sent" records it.
 
 **Order of the instructions:** system instructions → project instructions → tool guidance (with "read first" when skills are listed, and the file-name rule with the app's image tools) → forced-edit/animate guidance → skills in use → the list.
@@ -207,6 +207,9 @@ Make it feel like generating images in ChatGPT.
   - a version history (lineage) shown as a small tree.
 - **Retry and errors:** clear messages for safety refusals, rate limits, insufficient credit or quota, and network errors. Retrying never double-charges silently.
 - **Image skills (Phase 14a):** see Settings → Skills and "Skills and tools". Chat and General modes use auto-included and pinned skills in full and (Chat mode, with a chat model that can call tools) list the rest for `load_skill`; the model reads a skill before making the image. Direct mode never adds them.
+- **Prompt helper (Phase 14b):** in Direct mode, "Write the prompt" sends my words and images as a General-mode message (`Draft.helper`; its own estimate first, through the gate) with the helper's instructions (system → project → helper → skills in use; `src/shared/prompt-helper.ts`). The reply is a Prompt card: Use in Direct / Edit / Try again; a last "Settings:" line is shown, never applied. Nothing goes to an image model until I press Send, and Direct still sends exactly the composer's text (`promptBy` records the helper reply for "What was sent"). Only a helper message may carry a mask or markup in General mode, and it's never sent to any provider.
+- **Image uses and notes (Phase 14b):** each attached image is numbered in send order (Image 1 = the one to edit) and a reference can have a use (style, subject, item to copy, layout or pose, colours, background, other) and any image a note (≤ 200 characters); project references too. No image API has a field for them (checked 2026-12-01), so Chat and General mode name them in the attachment line, and Direct gets them only through the "Add image notes to prompt" block I insert and can see.
+- **Presets with images, skills and templates (Phase 14b):** a style preset can attach reference images (use and note), pin skills, and bring one template: a fixed image as "Edit this one" with a saved mask, through the existing masked-edit path (never two edit targets; a mask that doesn't fit is never sent; a missing image doesn't break the preset). Starter presets are added only from Settings → Style presets → Add starter presets.
 - **File names (Phase 14a):** `create_image` and `edit_image` take an optional `name` the chat model writes (following any naming rule in my instructions or skills); the composer's Name box wins over it (several images get `_1`, `_2`…). It's made safe (no folders, no extension, ≤ 60 characters) and fills `{title}`; never-overwrite adds a suffix. A project's defaults can set its own name pattern, and "Use the app's image tools" (off by default) so its chats use `create_image`/`edit_image` instead of OpenAI's built-in tool (needed for names from the chat model; no partial previews).
 
 ---
@@ -250,7 +253,7 @@ Make it feel like generating images in ChatGPT.
   - Every message, reply, image and video is saved as it arrives (text while it streams, files as soon as they're downloaded). Chats, images and videos are still there after closing and reopening the app.
   - If the app closes or crashes mid-reply, the partial reply is kept and marked "interrupted", with a Retry button. Queued messages are kept too, and wait for me to resume them; they're never sent automatically after a restart.
   - Background jobs that were already paid for resume checking after a restart, and their results are downloaded (never paid twice).
-- **Style presets:** saved prompt snippets and option sets (e.g. "Product photo", "Pixel art", "Brand style"). Global or per project.
+- **Style presets:** saved prompt snippets and option sets (e.g. "Product photo", "Pixel art", "Brand style"). Global or per project. From 14b they can also attach images, pin skills and bring a template.
 - **Branch from any message**, to explore alternatives without losing the original.
 - **What was sent (Phase 14a):** for every image (image card ⋯ and the gallery's Detail panel), the exact prompt and where it came from, the settings as sent, the input images in order, the instructions, the skills (with the step each was read in), the files, the file name and the cost, with Copy prompt, **Reuse in Direct** (fills the composer, sends nothing) and Copy details. Read-only on the phone. Recorded when it's sent; images made before 1.5.0 say "Not recorded".
 
@@ -402,7 +405,8 @@ Make it feel like generating images in ChatGPT.
   - the network allow-list;
   - phone pairing and auth;
   - the file-access guard (Phase 12): outside folders, `..`, symlinks/junctions, credential files, writes only to the output folder after confirmation, and the preview matching exactly what's sent;
-  - skills (Phase 14a): Direct mode never gets skill text (the outgoing prompt is exactly my text, apart from leading and trailing whitespace), and `load_skill` can read nothing but enabled skills.
+  - skills (Phase 14a): Direct mode never gets skill text (the outgoing prompt is exactly my text, apart from leading and trailing whitespace), and `load_skill` can read nothing but enabled skills;
+  - the prompt helper (Phase 14b): it never sends anything to an image model, a helper message's mask or markup is never sent, and image notes reach Direct only through the block I insert.
 - **Skill-picking check** (Phase 14a on): a short real-data check that a real chat model reads the right skill before making the image (cases, cost limit and pass bar in `docs/phase-14-image-upgrade.md`). Never part of `npm test` or CI.
 - **Playwright** browser tests for the chat, gallery, settings and phone screens. They clean up their own temp folders.
 - Screenshots for docs: fixtures mode only, never real data.
@@ -411,7 +415,7 @@ Make it feel like generating images in ChatGPT.
 
 ## Phases (one PR each; plan first, then wait for my OK before building)
 
-**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Phase 11 (release 1.3.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.3.0) was built before Phase 10. Phase 10a (release 1.4.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.4.0); the rest of Phase 10 is on hold (below). Next: Phase 14 (GPT Image upgrade), built before 12 and 13: 14a (release 1.5.0) now.
+**Done:** Phases 1–8 (release 1.0.0, published 2026-11-24: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.0.0), 9a (release 1.1.0, published 2026-11-28: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.1.0) and 9b (release 1.2.0, published 2026-11-30: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.2.0; fix release 1.2.1 the same day). Phase 11 (release 1.3.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.3.0) was built before Phase 10. Phase 10a (release 1.4.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.4.0); the rest of Phase 10 is on hold (below). Phase 14a (release 1.5.0, published 2026-12-01: https://github.com/Beaulewis1977/image-studio/releases/tag/v1.5.0). Next: the rest of Phase 14 (GPT Image upgrade), built before 12 and 13: 14b (release 1.6.0) now.
 
 Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-addons.md) (add-ons after 1.0; Step 0 built before Phase 4).
 

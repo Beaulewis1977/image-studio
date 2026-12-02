@@ -185,11 +185,15 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   ev('response.in_progress', { response: { ...base } })
   const output: Json[] = []
   let outIndex = 0
-  const text = afterTool
-    ? 'Done — here it is. Want any changes?'
-    : wantsImage
-      ? `Sure, here’s ${prompt.length > 60 ? 'your image' : `“${prompt.trim()}”`}.`
-      : `You said: ${prompt.trim() || 'nothing'}. How can I help with images today?`
+  // The prompt helper (Phase 14b, tests and fixtures only): one prompt and a Settings line.
+  const helper = JSON.stringify(body.input ?? '').includes('You write one image prompt')
+  const text = helper
+    ? `A cheerful cartoon ${prompt.replace(/\[Attached: [^\]]*\]/g, '').trim() || 'frog'}: thick white outline, flat bright colours, centred, no text.\nSettings: Background → Transparent, Format → PNG`
+    : afterTool
+      ? 'Done — here it is. Want any changes?'
+      : wantsImage
+        ? `Sure, here’s ${prompt.length > 60 ? 'your image' : `“${prompt.trim()}”`}.`
+        : `You said: ${prompt.trim() || 'nothing'}. How can I help with images today?`
   // The message.
   const msgId = `msg_fake${seq}`
   ev('response.output_item.added', {
