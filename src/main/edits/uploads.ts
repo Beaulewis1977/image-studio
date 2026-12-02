@@ -27,7 +27,6 @@ import type { Database } from '../services/db'
 import { extFor } from '../chat/image-store'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
-import { isLayer } from './plan'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
 import { sniffDocument } from './documents'
 import { tooLargeText, uploadLimit, type DocFacts } from '@shared/documents'
@@ -266,7 +265,6 @@ export class UploadStore {
   async withoutLocation(assetId: string): Promise<Attached | null> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
-    this.notLayer(a)
     // A copy made before (newest first), checked again: one an older check
     // made may still hold location it didn't know about; then a new one is made.
     const made = this.d.db.assets
@@ -291,11 +289,6 @@ export class UploadStore {
       derivedFrom: { assetId, changes: ['no-location'], removed: r.removed }
     })
     return { asset, facts }
-  }
-
-  /** A mask or markup is never copied as an image (Phase 14b): its copies can't exist. */
-  private notLayer(a: Asset): void {
-    if (isLayer(a)) throw new UploadError('A mask or markup can’t be copied as an image.')
   }
 
   /** A copy the app already made of this image with these changes. */
@@ -323,7 +316,6 @@ export class UploadStore {
   ): Promise<Attached> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
-    this.notLayer(a)
     const facts = this.check(bytes)
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(facts.mime))
       throw new UploadError('The copy isn’t a PNG, JPEG or WebP image.')

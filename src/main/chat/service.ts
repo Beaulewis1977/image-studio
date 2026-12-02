@@ -34,14 +34,12 @@ import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
   PRESET_MAX_IMAGES,
-  type Asset,
   type AssetTool,
   type Project,
-  type PresetReference,
   type Session,
   type StylePreset
 } from '@shared/entities'
-import { cleanNote, withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import { withRole, type Lineage, type MessageAttachment } from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
@@ -125,7 +123,7 @@ import {
   type RoundProgress
 } from './jobs'
 import { foldRows, messagesPath, SessionLog } from './session-log'
-import { isCopyOf, isMyImage, planBlocker, planInputs, type Plan } from '../edits/plan'
+import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
@@ -687,51 +685,19 @@ export class ChatService {
     const old = input.id ? this.d.db.presets.get(input.id) : undefined
     if (input.id && !old) throw new Error('That preset no longer exists.')
     const all = this.d.db.presets.list()
-    // Its images (Phase 14b): each once, only ones in the app now, use and note cleaned.
+    // Its images (Phase 14b): each once, only ones in the app now, use and
+    // note cleaned. Every one is a reference (an older preset's template too:
+    // templates come in 14c).
     const seen = new Set<string>()
     const refs = (input.references ?? [])
       .filter((r) => {
-        // Only your own images (never a mask, markup or app copy).
-        if (seen.has(r.assetId) || !isMyImage(this.d.db.assets.get(r.assetId))) return false
+        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
         seen.add(r.assetId)
         return true
       })
       .slice(0, PRESET_MAX_IMAGES)
-    // A template (Phase 14b): the first "edit" one only, first: your image,
-    // with the copy that goes for it (a smaller or PNG copy the app made of
-    // it) and its mask if it's a mask layer painted on the image or on that
-    // copy, so the mask stays with the pixels it fits. Whether it still fits
-    // is checked when it's sent (the usual masked edit): one that doesn't is
-    // never sent.
-    const template = refs.find((r) => r.role === 'edit')
-    const get = (x: string): Asset | undefined => this.d.db.assets.get(x)
-    const copy = template?.sendAssetId ? get(template.sendAssetId) : undefined
-    const sendCopy = template && copy && isCopyOf(copy, template.assetId, get) ? copy : undefined
-    const mask = template?.maskId ? get(template.maskId) : undefined
-    const fits =
-      !!template &&
-      mask?.source === 'mask' &&
-      (mask.layerFor === template.assetId || (!!sendCopy && mask.layerFor === sendCopy.id))
-    const note = cleanNote(template?.note)
-    const cleanRefs: PresetReference[] = [
-      ...(template
-        ? [
-            {
-              assetId: template.assetId,
-              role: 'edit' as const,
-              ...(sendCopy ? { sendAssetId: sendCopy.id } : {}),
-              ...(fits ? { maskId: mask.id } : {}),
-              ...(note ? { note } : {})
-            }
-          ]
-        : []),
-      ...refs
-        .filter((r) => r !== template)
-        .map(({ role: _r, maskId: _m, sendAssetId: _s, ...r }) =>
-          withRole({ ...r, role: 'reference' as const })
-        )
-        .map(({ role: _role, ...r }) => r)
-    ]
+      .map((r) => withRole({ ...r, role: 'reference' as const }))
+      .map(({ role: _role, ...r }) => r)
     const p: StylePreset = {
       id: old?.id ?? randomUUID(),
       name,
@@ -739,7 +705,7 @@ export class ChatService {
       text: input.text.trim().slice(0, 10_000),
       position: input.position,
       ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
-      ...(cleanRefs.length ? { references: cleanRefs } : {}),
+      ...(refs.length ? { references: refs } : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
       updatedAt: t
@@ -2194,22 +2160,6 @@ export class ChatService {
       ...(user.helper ? { helper: true as const } : {}),
       items: []
     }
-    // Every image the chat sends is one of yours (Phase 14b): checked here,
-    // before anything is held or written to the journal (refused, it holds nothing).
-    const refused = this.chatImagesProblem(rt.log.list(), user.id)
-    if (refused) {
-      rt.log.put({
-        ...asst,
-        status: 'failed',
-        charged: 'no',
-        error: appError('bad_request', 'The images can’t be sent', refused)
-      })
-      this.touch(sid, user.id, asst.id)
-      this.setActivity(sid, 'failed')
-      await rt.log.flush().catch(() => undefined)
-      void this.pump(sid)
-      return
-    }
     rt.log.put(asst)
     const live: Live = {
       abort: new AbortController(),
@@ -2229,27 +2179,6 @@ export class ChatService {
     live.done = this.runTurn(sid, rt, user, asst.id, live).catch((err: unknown) =>
       log.warn(`Reply ended with an error: ${(err as Error)?.message ?? String(err)}`)
     )
-  }
-
-  /**
-   * The chat's images that can't go (Phase 14b), in words: every image a
-   * request sends comes from the messages up to this one, and each must be
-   * one of your images, going as itself or as a copy the app made of it.
-   */
-  private chatImagesProblem(messages: Message[], upTo: string): string | undefined {
-    const get = (id: string) => this.d.db.assets.get(id)
-    for (const m of messages) {
-      const inChat = m.id === upTo || (m.status !== 'queued' && m.status !== 'waiting')
-      if (m.role === 'user' && inChat)
-        for (const a of m.attachments ?? []) {
-          const asset = get(a.assetId)
-          const sent = a.sendAssetId ? get(a.sendAssetId) : undefined
-          if ((asset && !isMyImage(asset)) || (asset && sent && !isCopyOf(sent, asset.id, get)))
-            return 'An image in this chat isn’t one of your images (a mask or markup, say), so nothing was sent.'
-        }
-      if (m.id === upTo) break
-    }
-    return undefined
   }
 
   /** A "Send now" message is waiting to go in at the next step. */

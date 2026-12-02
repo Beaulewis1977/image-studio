@@ -167,20 +167,16 @@ const presetInput = z
     position: z.enum(['before', 'after']),
     // The image options it sets may be some of them (a starter preset's, Phase 14b).
     options: sendOptions.extend({ image: imageOptions.partial() }).partial().optional(),
-    // Phase 14b: reference images it attaches (cleaned when it's saved).
+    // Phase 14b: reference images it attaches (cleaned when it's saved). An
+    // older preset's template fields (role, maskId, sendAssetId: templates
+    // come in 14c) are dropped, never the image.
     references: z
       .array(
-        z
-          .object({
-            assetId: id,
-            // Phase 14b templates: the image to edit, with its saved mask.
-            role: z.enum(['edit', 'reference']).optional(),
-            sendAssetId: id.optional(),
-            maskId: id.optional(),
-            purpose: refPurpose.optional(),
-            note: z.string().max(1000).optional()
-          })
-          .strict()
+        z.object({
+          assetId: id,
+          purpose: refPurpose.optional(),
+          note: z.string().max(1000).optional()
+        })
       )
       .max(16)
       .optional()

@@ -126,7 +126,6 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 - **Write the prompt** (from 1.6, Direct mode): type a rough idea, attach images if you like, and press **Write the prompt**. Your chat model writes one image prompt for your Direct settings, as a General-mode message (its estimate shows on the button first; it goes through your limits like any message). The reply is a **Prompt card**: **Use in Direct** puts the prompt in the composer (your images and settings stay as they are), **Edit** puts your request back, **Try again** asks again. A last "Settings:" line (e.g. Background → Transparent) is shown as a suggestion and never applied. Nothing goes to the image model until you press **Send**, with exactly the words in the box; "What was sent" says the helper wrote the prompt.
 - **Image uses and notes**: the tray numbers your images (Image 1 is the one to edit). Give a reference a **Use** (style, subject, an item to copy, layout or pose, colours, background) and any image a **Note** ("copy only the hat") from its ⋯ menu; project images can have them too. Chat mode and the helper tell the chat model; in Direct mode, **Add image notes to prompt** adds them to your text where you can see them (no image API has a field for them).
 - **Presets with images and skills**: a style preset can attach reference images (with their uses and notes) and pin skills. **Save current as preset…** takes your images; the preset editor adds, removes and describes them. A preset whose image is in the Trash says so and still works.
-- **Templates**: a preset can bring a fixed image (a card frame, a label) as the image to edit, with a saved mask for the part that changes. Picking it attaches both, exactly like painting the mask yourself. A mask that no longer fits is never sent.
 - **Starter presets**: Settings → Style presets → **Add starter presets** adds Draft, Final, Text-heavy, Cutout and Small edit, fitted to your models (never over a preset of yours).
 
 ![Write the prompt and its Prompt card](docs/screenshots/prompt-helper.png)
@@ -159,7 +158,7 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 ## Projects and style presets
 
 - **Projects** group chats, with a color, icon, description, instructions (style, brand or character notes added to every request), default options and reference images. Drag chats between projects; pin, archive and reorder.
-- **Style presets** are saved prompt snippets with options ("Product photo", "Pixel art"), global or per project, picked from **Style** in the composer. From 1.6 they can also attach images, pin skills and bring a template ([more](#prompt-helper-image-roles-and-presets-with-images)).
+- **Style presets** are saved prompt snippets with options ("Product photo", "Pixel art"), global or per project, picked from **Style** in the composer. From 1.6 they can also attach images and pin skills ([more](#prompt-helper-image-roles-and-presets-with-images)).
 
 |                                            |                                                      |
 | ------------------------------------------ | ---------------------------------------------------- |

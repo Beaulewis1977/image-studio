@@ -11,6 +11,7 @@ import type { Endpoint } from '../../src/shared/endpoints'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
 import type {
   Asset,
+  PresetReference,
   Project,
   RecipePreset,
   Session,
@@ -334,7 +335,8 @@ function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
 }
 
 export function installStubApi(opts: StubOptions = {}): StubState {
-  // A template preset: img-3 to edit, with a saved mask (Phase 14b review, round 3).
+  // An older preset (a 14b build before templates moved to 14c): img-3 as its
+  // template, with a saved mask.
   if (opts.presetFrame && !presets.some((x) => x.id === 'pr-frame'))
     presets.push({
       id: 'pr-frame',
@@ -342,7 +344,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       projectId: null,
       text: '',
       position: 'after',
-      references: [{ assetId: 'img-3', role: 'edit', maskId: 'mask-frame' }],
+      references: [{ assetId: 'img-3', role: 'edit', maskId: 'mask-frame' } as PresetReference],
       order: presets.length,
       createdAt: NOW - 50 * H,
       updatedAt: NOW - 50 * H

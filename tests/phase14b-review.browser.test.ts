@@ -173,16 +173,28 @@ describe('round 3: the helper never carries a mask', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await openApp(h, { presetFrame: true })
+    const page = await openApp(h)
     try {
       await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
       await page.getByRole('radio', { name: 'Direct' }).click()
-      // A template: img-3 to edit, with its mask.
-      await page.locator('[data-style-picker]').click()
-      await page.locator('[data-style-menu]').getByText('Frame', { exact: true }).click()
+      // Your image to edit, with a mask you paint.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: Stub }).stub.nextAttach = ['photo.png']
+      })
+      await page.getByRole('button', { name: 'Attach images' }).click()
       const items = page.locator('[data-tray-item]')
       await expect.poll(() => items.count()).toBe(1)
+      await items.first().hover()
+      await page.getByRole('button', { name: /Options for photo/ }).click()
+      await page.getByRole('menuitem', { name: /Paint a mask/ }).click()
+      const editor = page.locator('[data-mask-editor="mask"]')
+      await expect.poll(() => editor.getAttribute('data-ready')).toBe('true')
+      await page.keyboard.press('r')
+      await page.keyboard.press('Enter')
+      await editor.locator('[data-save-layer]').click()
+      await expect.poll(() => editor.count()).toBe(0)
       await items.first().locator('[title="Has a mask"]').waitFor()
+      const photo = await items.first().getAttribute('data-tray-item')
       const box = page.getByRole('textbox', { name: 'Message' })
       await box.fill('frog sticker')
       await page.locator('[data-helper-estimate]').waitFor()
@@ -194,7 +206,7 @@ describe('round 3: the helper never carries a mask', () => {
         attachments: Record<string, unknown>[]
       }
       expect(first).toMatchObject({ helper: true, helperLayer: 'mask' })
-      expect(first.attachments).toEqual([{ assetId: 'img-3', role: 'edit' }])
+      expect(first.attachments).toEqual([{ assetId: photo, role: 'edit' }])
       const card = page.locator('[data-prompt-card]').last()
       await expect.poll(() => card.locator('[data-helper-prompt]').textContent()).toBe(PROMPT)
       // Use in Direct: only the prompt; your image and its mask stay in the tray.
@@ -202,7 +214,7 @@ describe('round 3: the helper never carries a mask', () => {
       await card.locator('[data-use-in-direct]').click()
       await expect.poll(() => box.inputValue()).toBe(PROMPT)
       expect(await items.count()).toBe(1)
-      expect(await items.first().getAttribute('data-tray-item')).toBe('img-3')
+      expect(await items.first().getAttribute('data-tray-item')).toBe(photo)
       expect(await items.first().locator('[title="Has a mask"]').count()).toBe(1)
       expect(await calls(page, 'send')).toHaveLength(1)
       // Try again: the helper message as it was stored (no mask, the flag).
@@ -213,7 +225,43 @@ describe('round 3: the helper never carries a mask', () => {
         attachments: Record<string, unknown>[]
       }
       expect(again).toMatchObject({ helper: true, helperLayer: 'mask' })
-      expect(again.attachments).toEqual([{ assetId: 'img-3', role: 'edit' }])
+      expect(again.attachments).toEqual([{ assetId: photo, role: 'edit' }])
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
+describe('round 4: templates move to 14c', () => {
+  it('an older preset’s template comes in as a reference (no mask, never the image to edit)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { presetFrame: true })
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await page.getByRole('radio', { name: 'Direct' }).click()
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-menu]').getByText('Frame', { exact: true }).click()
+      const items = page.locator('[data-tray-item]')
+      await expect.poll(() => items.count()).toBe(1)
+      expect(await items.first().getAttribute('data-tray-item')).toBe('img-3')
+      expect(await items.first().textContent()).toContain('1 · Ref')
+      expect(await items.first().locator('[title="Has a mask"]').count()).toBe(0)
+      expect(await page.locator('[data-template-ask]').count()).toBe(0)
+      // Your image to edit too. Save current as preset takes your references
+      // only: never a template or a mask.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: Stub }).stub.nextAttach = ['photo.png']
+      })
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      await expect.poll(() => items.count()).toBe(2)
+      await page.locator('[data-style-picker]').click()
+      await page.getByRole('button', { name: /Save current as preset/ }).click()
+      const editor = page.locator('[data-preset-editor]')
+      await editor.waitFor({ state: 'visible' })
+      await expect.poll(() => editor.locator('[data-preset-image]').count()).toBe(1)
+      expect(await editor.locator('[data-preset-paint-mask]').count()).toBe(0)
     } finally {
       await closePage(page)
     }

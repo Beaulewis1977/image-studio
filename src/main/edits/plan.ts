@@ -6,13 +6,8 @@
 // isn't ready (nothing is converted or resized silently).
 
 import type { InputPlan } from '@shared/chat'
-import { assetSource, type Asset, type AssetSource } from '@shared/entities'
-import {
-  inputOrder,
-  type EditSettings,
-  type ImageFacts,
-  type MessageAttachment
-} from '@shared/edits'
+import type { Asset } from '@shared/entities'
+import type { EditSettings, ImageFacts, MessageAttachment } from '@shared/edits'
 import type { ImageCaps } from '@shared/providers/types'
 
 /** Conservative limits when the receiving model doesn't give its own (a chat model looking at images). */
@@ -60,24 +55,6 @@ export function factsOf(a: Asset): ImageFacts {
   }
 }
 
-/** What an attachment may be (Phase 14b): your uploads and the library's images. */
-const MY_IMAGES: ReadonlySet<AssetSource> = new Set(['upload', 'generated', 'tool', 'imported'])
-
-/**
- * One of your images (an upload or a library image): the only thing an
- * attachment may be (Phase 14b). Never a mask or markup (a layer goes only
- * with the image it was painted on) and never a copy the app made (a copy
- * goes only as an image's sendAssetId: a copy of that image, isCopyOf).
- */
-export function isMyImage(a: Asset | undefined): boolean {
-  return !!a && MY_IMAGES.has(assetSource(a)) && !a.derivedFrom
-}
-
-/** A painted mask or markup layer: never copied as an image. */
-export function isLayer(a: Asset): boolean {
-  return a.source === 'mask' || a.source === 'markup'
-}
-
 /** Is `copy` a copy the app made of `of` (directly, or a copy of its copy)? */
 export function isCopyOf(copy: Asset, of: string, get: (id: string) => Asset | undefined): boolean {
   let cur: Asset | undefined = copy
@@ -105,7 +82,14 @@ function changesOf(send: Asset, get: (id: string) => Asset | undefined): Set<str
 }
 
 export function planInputs(p: PlanInput): Plan {
-  const ordered = inputOrder(p.attachments)
+  const ordered = [
+    ...p.attachments.filter((a) => a.role === 'edit').slice(0, 1),
+    ...p.attachments
+      .filter((a) => a.role === 'edit')
+      .slice(1)
+      .map((a) => ({ ...a, role: 'reference' as const })),
+    ...p.attachments.filter((a) => a.role === 'reference')
+  ]
   const caps = p.caps
   const limits = caps?.inputs ?? DEFAULT_LIMITS
   const inputs: InputPlan[] = []
@@ -124,19 +108,6 @@ export function planInputs(p: PlanInput): Plan {
         send: { assetId: a.assetId, mime: '', width: 0, height: 0, bytes: 0 },
         needs: [],
         problem: 'This image isn’t available any more: remove it.',
-        metadata: []
-      })
-      continue
-    }
-    // Only your own images (Phase 14b): never a mask or markup, never an
-    // app copy; the file that goes is the image or a copy of it (just below).
-    if (!isMyImage(asset)) {
-      inputs.push({
-        assetId: a.assetId,
-        role: a.role,
-        send: { assetId: a.assetId, mime: '', width: 0, height: 0, bytes: 0 },
-        needs: [],
-        problem: 'Only your own images can be attached (never a mask or markup): remove this one.',
         metadata: []
       })
       continue

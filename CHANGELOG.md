@@ -51,18 +51,6 @@ roles reach a model only as words you can see.
   the tray after yours (seen, numbered, removable); one that's in the Trash
   is left out with a note, and the rest applies. **Save current as preset…**
   takes your images. What was sent records the preset.
-- **Template presets:** a preset can bring one fixed image as the image to
-  edit, with a saved mask for the part that changes, through the same masked
-  edit as painting it yourself. If your message already has an image to
-  edit, you choose which one (never two). A mask that doesn't fit the image
-  is never sent ("paint it again"). Saved from an edit whose mask was painted
-  on a smaller or PNG copy, the template keeps your image and that copy (the
-  file that goes), with its mask.
-- An attached image is always one of your uploads or library images: never
-  a mask, markup or a copy the app made (a copy only goes as your image's
-  file). No copy is ever made of a mask or markup. A chat holding anything
-  else is refused before anything is sent, held against your limits or
-  written to the journal.
 - **Add starter presets** (Settings → Style presets): Draft, Final,
   Text-heavy, Cutout and Small edit, fitted to the models you have, only under
   names you don't use yet, and only when you press it.
@@ -79,10 +67,10 @@ roles reach a model only as words you can see.
   tools): pin the ones you want.
 - Uses and notes are words in the request, not a field the image model
   reads; in Direct mode they go only if you add the notes block.
-- Keeping every pixel outside a template's mask exactly comes in 1.7.0
-  (Phase 14c); until then the model may change pixels outside the mask.
-- Letting a template preset go after "Use the template" leaves your image
-  as a reference (make it the one to edit again in the tray).
+- **Template presets** (a fixed image with a saved mask for the part that
+  changes) move to 1.7.0 (Phase 14c), together with keeping everything
+  outside the mask exactly. A preset saved with a template by a 1.6.0 test
+  build keeps its image, as a reference (its mask isn't kept).
 - If you go back to 1.5.x: the new fields are ignored, and presets keep their
   text and options.
 

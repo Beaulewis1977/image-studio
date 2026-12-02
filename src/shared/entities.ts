@@ -72,19 +72,6 @@ export interface Project {
  */
 export interface PresetReference {
   assetId: string
-  /**
-   * "edit": a template (Phase 14b): a fixed image put in the tray first, as the
-   * image to edit, with its saved mask (through the existing masked-edit
-   * path). At most one per preset; it has no use.
-   */
-  role?: 'edit'
-  /**
-   * A template's copy that goes (a smaller or PNG copy the app made of it):
-   * kept when its mask was painted on that copy (Phase 14b).
-   */
-  sendAssetId?: string
-  /** A template's saved mask (a mask layer painted on that image, or on its sendAssetId copy). */
-  maskId?: string
   purpose?: RefPurpose
   note?: string
 }

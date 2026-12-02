@@ -8,7 +8,7 @@ or from current docs, `main` and the docs won; those places are listed under
 | Part    | Branch                          | What                                                                                                                | Release |
 | ------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------- |
 | **14a** | `feat/phase-14a-skills`         | Built-in and your own image skills, `load_skill`, pinning; "What was sent"; file names; "Use the app's image tools" | 1.5.0   |
-| **14b** | `feat/phase-14b-prompt-helper`  | Prompt helper for Direct mode; reference roles and notes; presets with images, skills and templates                 | 1.6.0   |
+| **14b** | `feat/phase-14b-prompt-helper`  | Prompt helper for Direct mode; reference roles and notes; presets with images and skills (templates moved to 14c)   | 1.6.0   |
 | **14c** | `feat/phase-14c-keep-and-print` | Print sizes and Save for print; print guides; colour to transparent; keep outside the mask                          | 1.7.0   |
 
 Phase 12 (PC file access) moves to 1.8 and Phase 13 (subscriptions) to 1.9.
@@ -235,10 +235,12 @@ skill's `description` (not its body) and re-run only the missed cases, once.
 Report: case, model, what was read, in which step, image
 or not, cost; total; what changed.
 
-## 14b: prompt helper, image roles, presets with images, skills and templates (1.6.0)
+## 14b: prompt helper, image roles, presets with images and skills (1.6.0)
 
 Plan approved 2026-12-01. Built on `feat/phase-14b-prompt-helper` in six
 commits (roles · helper · presets · templates, separable · starters · docs).
+Review round 4 moved templates to 14c (they come back with keeping
+everything outside the mask).
 
 ### Docs checked for 14b (2026-12-01)
 
@@ -257,7 +259,7 @@ reach every chat model as text.
 - **Write the prompt** (Direct image mode only, the phone too): your text (with a preset's text), images and Direct settings as a **General-mode message** with `helper: true`. Its own estimate shows on the button first (it counts the helper's instructions, its images and every image in the chat); it goes through the gate, daily cap, queue, journal and restart recovery like any General message, and the queue and Retry gate it at that same estimate (`draftOf`). From the phone only the PC can OK it, whatever "Confirm on PC" says.
 - **Instructions:** your system instructions → the project's → the helper's (`helperInstructions` in `src/shared/prompt-helper.ts`, in the tool guidance's place) → the skills in use (auto-included by the 14a table from the Direct settings and images, then pinned; "(Skills listed elsewhere aren't available in this chat.)" when others exist). No list, no `load_skill`, no tools.
 - **The helper's text** is the package's `prompts/prompt-helper.md` with three changes: no "read it with load_skill" sentence (General mode has no tools); "to {image model} as its prompt" instead of "through the Images API" (any provider); lines that don't apply are left out (edit, several images, GIF, SVG; "Follow the skills in use below" only with skills). Image lines say each image's number, use and note; a masked edit says "only inside the mask the user painted".
-- **Masks:** a helper message never carries a mask or markup (General mode never does, round 3 of the review): when Image 1 has one in Direct, the composer sends only `helperLayer` ('mask' | 'markup'), which the helper's words use ("only inside the mask the user painted") and the auto-include table reads. **What an attachment may be** (round 3, an allow-list): one of your images, an upload or a library image (`isMyImage`: source upload, generated, tool or imported, and not an app copy); its `sendAssetId` must be a copy the app made of it (`isCopyOf`). A mask or markup goes only as the layer of the image it was painted on, and no copy is made of one (the copy paths refuse it), so neither it nor a copy of it can ever resolve as an attachment. `planInputs` checks every draft (PC, phone, image actions) before it's queued; `startTurn` checks the whole chat's images before anything is held or journaled (a turn refused there holds nothing). A normal General message with one is still refused; `helper` works only in General mode, without files, Animate, actions or Send now (window and phone alike).
+- **Masks:** a helper message never carries a mask or markup (General mode never does, round 3 of the review): when Image 1 has one in Direct, the composer sends only `helperLayer` ('mask' | 'markup'), which the helper's words use ("only inside the mask the user painted") and the auto-include table reads. The attachment and image-input checks are 1.5.0's (review round 4 removed the round-2/3 guards: the allow-list, the copy-chain walk and the whole-chat check before each turn); a General message with a mask or markup is refused before it's queued, as in 1.5.0. `helper` works only in General mode, without files, Animate, actions or Send now (window and phone alike).
 - **Prompt card** (the reply, `helper: true` on it too): `splitHelperReply` takes off only a last non-empty line starting with "Settings:" (shown as a note, never applied); nothing else is read. **Use in Direct** puts only the prompt in the composer and switches to Direct mode (the tray, masks and settings stay as they are; `ReusePick.textOnly`); **Edit** puts the request back (its images; it has no mask); **Try again** sends the request as it was stored as a new helper message (`again`: the reply's id; one at a time per reply, refused in the main process while one waits or runs, or while one stopped unfinished and may have been charged: its own Retry, which asks, sends that one again; the button waits for its send). None of them sends anything to an image model. **Copy** copies the prompt without the Settings line; **What was sent** under the card shows the helper's instructions and skills (`ReplySections`).
 - **"What was sent":** a Direct message sent from Use in Direct carries `promptBy` (the reply id); the server records it only for a finished helper reply in the same chat, with `edited` (your text differs from the prompt). The panel says "prompt written by {chat model} (the prompt helper)", with a link.
 
@@ -267,9 +269,8 @@ reach every chat model as text.
 
 ### Presets
 
-- `StylePreset.references` (≤ 16: asset, use, note; one may be the template, `role: 'edit'`, with `maskId`) and `options.skills` (added to the chat's pins for that message only). Picking a preset puts its images in the tray after yours (`fromPreset`; letting it go takes them out); a missing one is left out with a note.
-- **Templates:** the template goes first as the image to edit with its mask (the existing masked-edit path). Its image is always your own (`isMyImage`); a mask painted on the copy that went keeps that copy as the template's `sendAssetId` (a copy of the image, `isCopyOf`), so the mask fits the file that goes and the edit's lineage points at your image. With your own image to edit already there: "Use the template" (yours becomes a reference) or "Keep my image". A mask that doesn't fit is refused by the existing check and the editor says "paint it again". Saved: the first edit only, first; a mask only if it's a mask layer painted on that image.
-- **Save current as preset…** takes your images (the image to edit and its mask as the template); the editor lists images (use, note, template, paint mask, missing) and the skills it pins.
+- `StylePreset.references` (≤ 16: asset, use, note; every one a reference) and `options.skills` (added to the chat's pins for that message only). Picking a preset puts its images in the tray after yours (`fromPreset`; letting it go takes them out); a missing one is left out with a note.
+- **Save current as preset…** takes your reference images (with use and note); the editor lists images (use, note, missing) and the skills it pins. An older preset (a 1.6.0 test build) with a template keeps its image as a reference: the old template fields (`role`, `maskId`, `sendAssetId`) are dropped when it's saved, never the image or a skill.
 - **No naming fields:** a naming rule in a preset's text works in Chat mode with the app's image tools; Direct uses the Name box (a preset's text goes into a Direct prompt).
 - **Starter presets** (`src/shared/starter-presets.ts`): only from the button; only names not in use; a model you can't use isn't set, options the model can't take are left out.
 
@@ -285,7 +286,7 @@ reach every chat model as text.
 
 ### Tests (14b)
 
-Unit: `tests/roles.test.ts`, `tests/prompt-helper.test.ts` (order, gate, phone, the mask rules, no image request, the estimate's images, `promptBy` and Direct exactness, Gemini and a custom endpoint), `tests/preset-images.test.ts`, `tests/templates.test.ts`, `tests/starter-presets.test.ts`. Browser: `tests/prompt-helper.browser.test.ts` (tray, helper flow, presets with images, starters) and `tests/templates.browser.test.ts`. PR #34's review: `tests/phase14b-review.test.ts` and `tests/phase14b-review.browser.test.ts`.
+Unit: `tests/roles.test.ts`, `tests/prompt-helper.test.ts` (order, gate, phone, the mask rules, no image request, the estimate's images, `promptBy` and Direct exactness, Gemini and a custom endpoint), `tests/preset-images.test.ts`, `tests/starter-presets.test.ts`. Browser: `tests/prompt-helper.browser.test.ts` (tray, helper flow, presets with images, starters). (The template tests were removed with templates; 14c brings them back from commit `ab1a0fd`.) PR #34's review: `tests/phase14b-review.test.ts` and `tests/phase14b-review.browser.test.ts`.
 
 ### Real-data check (14b; daily cap $1, stop near $0.15; your settings restored after)
 
@@ -295,11 +296,10 @@ Chat **GPT-6 Luna**, image **2.6 Flare**, Quality Low, the smallest size. Estima
 2. A two-image edit in Direct (Image 1 edit, Image 2 "copy only the hat") with the inserted notes: the request is exactly the composer text.
 3. The same two images in Chat mode: `edit_image` lists the edited image first; What was sent shows the roles.
 4. A preset with one reference ("Layout or pose") and a pinned **built-in** skill: one image; What was sent shows the reference, its use, the skill and the preset.
-5. A template preset made from a test image made during the check, with a mask painted then (never your card files): one masked edit.
-6. (Optional, under $0.01) one helper call on Gemini 3.5 Flash-Lite.
+5. (Optional, under $0.01) one helper call on Gemini 3.5 Flash-Lite.
 
 Test images stay in the library for the cleanup afterwards.
 
 ## 14c (later; planned when it starts)
 
-- **14c:** print sizes in inches or mm at a PPI that set the generation size (never added to the prompt); Save for print (PNG at exact pixels with the PPI in `pHYs`, named after the image, into a folder you pick, never overwriting; Show in folder and Open); print guides; colour to transparent (one ffmpeg recipe with fixed arguments); keep everything outside the mask exactly (composited and checked); and the two skill-text additions (`precise-edits` and `print-and-merch` to version 1.1).
+- **14c:** template presets (a fixed image with a saved mask, through the masked-edit path; moved from 14b, commit `ab1a0fd`); print sizes in inches or mm at a PPI that set the generation size (never added to the prompt); Save for print (PNG at exact pixels with the PPI in `pHYs`, named after the image, into a folder you pick, never overwriting; Show in folder and Open); print guides; colour to transparent (one ffmpeg recipe with fixed arguments); keep everything outside the mask exactly (composited and checked); and the two skill-text additions (`precise-edits` and `print-and-merch` to version 1.1).

@@ -12,7 +12,6 @@ import type { SkillInfo } from '@shared/skills'
 import { api } from '@/lib/api'
 import { ASSET_DRAG, assetUrl } from '@/lib/attachments'
 import { RoleFields } from './chat/RoleFields'
-import { MaskEditor } from './edit/MaskEditor'
 import type { PresetDraft } from '@/lib/presets'
 import { savePreset, usePresetEditor } from '@/lib/presets'
 import { useApp } from '@/lib/store'
@@ -56,47 +55,6 @@ function Form({ draft }: { draft: PresetDraft }) {
       live = false
     }
   }, [refKey])
-  // A template (one image to edit, with its saved mask): Phase 14b.
-  const [painting, setPainting] = useState<string | null>(null)
-  const template = refs.find((r) => r.role === 'edit')
-  const [maskProblem, setMaskProblem] = useState<string | null>(null)
-  // The mask fits the file that goes: the copy its mask was painted on, or the image.
-  const maskKey = template?.maskId
-    ? `${template.sendAssetId ?? template.assetId}|${template.maskId}`
-    : ''
-  useEffect(() => {
-    let live = true
-    const [imageId, maskId] = maskKey ? maskKey.split('|') : []
-    if (!maskId) {
-      void Promise.resolve().then(() => live && setMaskProblem(null))
-      return
-    }
-    void Promise.all([api.getAsset(imageId), api.getAsset(maskId)]).then(([img, m]) => {
-      if (!live) return
-      setMaskProblem(
-        !img || !m
-          ? 'The mask isn’t there any more: paint it again.'
-          : m.layerFor !== img.id || m.width !== img.width || m.height !== img.height
-            ? 'The mask doesn’t fit this image: paint it again (it isn’t sent until then).'
-            : null
-      )
-    })
-    return () => {
-      live = false
-    }
-  }, [maskKey])
-  /** One template at most: making one the template makes the others references. */
-  const setTemplate = (id: string, on: boolean): void =>
-    setRefs(
-      refs.map((x) => {
-        const { role: _r, maskId: _m, sendAssetId: _s, ...rest } = x
-        if (x.assetId === id && on) {
-          const { purpose: _p, ...noUse } = rest
-          return { ...noUse, role: 'edit' as const }
-        }
-        return x.assetId === id || x.role === 'edit' ? rest : x
-      })
-    )
   const project = projects.find((p) => p.id === (draft.projectId ?? projectId))
   const kept = keepOptions ? (draft.current ?? draft.options) : undefined
   const { skills: _skills, ...rest } = kept ?? {}
@@ -222,46 +180,16 @@ function Form({ draft }: { draft: PresetDraft }) {
                     <X className="size-3" />
                   </button>
                 </div>
-                <label className="mt-1 flex items-center gap-1.5 text-2xs">
-                  <Checkbox
-                    checked={r.role === 'edit'}
-                    onCheckedChange={(v) => setTemplate(r.assetId, v === true)}
-                    aria-label={`Image ${i + 1} is the template to edit`}
-                  />
-                  Template: edit this one
-                </label>
-                {r.role === 'edit' && (
-                  <div className="mt-1 space-y-0.5 text-2xs" data-preset-template>
-                    <button
-                      type="button"
-                      className="underline hover:text-foreground"
-                      onClick={() => setPainting(r.assetId)}
-                      disabled={missing.has(r.assetId)}
-                      data-preset-paint-mask
-                    >
-                      {r.maskId ? 'Change the mask…' : 'Paint a mask…'}
-                    </button>
-                    {maskProblem && (
-                      <div className="text-warning" data-preset-mask-problem>
-                        {maskProblem}
-                      </div>
-                    )}
-                  </div>
-                )}
                 <RoleFields
                   purpose={r.purpose}
                   note={r.note}
-                  noPurpose={r.role === 'edit'}
                   onChange={({ purpose, note }) =>
                     setRefs(
                       refs.map((x) =>
                         x.assetId === r.assetId
                           ? {
                               assetId: x.assetId,
-                              ...(x.role ? { role: x.role } : {}),
-                              ...(x.sendAssetId ? { sendAssetId: x.sendAssetId } : {}),
-                              ...(x.maskId ? { maskId: x.maskId } : {}),
-                              ...(purpose && !x.role ? { purpose } : {}),
+                              ...(purpose ? { purpose } : {}),
                               ...(note ? { note } : {})
                             }
                           : x
@@ -285,23 +213,6 @@ function Form({ draft }: { draft: PresetDraft }) {
             drag an image here from a chat.
           </p>
         </div>
-        {painting && (
-          <MaskEditor
-            open
-            // On the file that goes (the copy its mask was painted on, if any).
-            assetId={template?.assetId === painting ? (template.sendAssetId ?? painting) : painting}
-            kind="mask"
-            {...(template?.assetId === painting && template.maskId
-              ? { layerId: template.maskId }
-              : {})}
-            name="the template"
-            onClose={() => setPainting(null)}
-            onSaved={(layerId) => {
-              setRefs(refs.map((x) => (x.assetId === painting ? { ...x, maskId: layerId } : x)))
-              setPainting(null)
-            }}
-          />
-        )}
         {allSkills.length > 0 && (
           <div data-preset-skills>
             <span className="mb-1 block font-medium">Skills it pins</span>
