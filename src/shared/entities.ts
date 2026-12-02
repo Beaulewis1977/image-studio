@@ -78,7 +78,12 @@ export interface PresetReference {
    * path). At most one per preset; it has no use.
    */
   role?: 'edit'
-  /** A template's saved mask (a mask layer painted on that image). */
+  /**
+   * A template's copy that goes (a smaller or PNG copy the app made of it):
+   * kept when its mask was painted on that copy (Phase 14b).
+   */
+  sendAssetId?: string
+  /** A template's saved mask (a mask layer painted on that image, or on its sendAssetId copy). */
   maskId?: string
   purpose?: RefPurpose
   note?: string

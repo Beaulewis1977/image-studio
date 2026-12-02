@@ -119,6 +119,21 @@ function seenWarning(key: string): boolean {
 /** Drafts that already got their project's "always" reference images (until they're sent). */
 const prefilled = new Set<string>()
 
+/**
+ * "Write the prompt"'s images (Phase 14b): never a mask or markup (General
+ * mode never carries one); only a flag saying Image 1 has one, for its words.
+ */
+function helperImages(tray: TrayItem[]): Pick<Draft, 'attachments' | 'helperLayer'> {
+  const edit = tray.find((x) => x.role === 'edit')
+  const layer = edit?.maskId ? 'mask' : edit?.markupId ? 'markup' : undefined
+  return {
+    ...(tray.length
+      ? { attachments: toAttachments(tray).map(({ maskId: _m, markupId: _k, ...a }) => a) }
+      : {}),
+    ...(layer ? { helperLayer: layer } : {})
+  }
+}
+
 export function Composer({
   sessionId,
   busy,
@@ -380,6 +395,8 @@ export function Composer({
       // The template first, as the image to edit (yours becomes a reference).
       const template: TrayItem = {
         ...fromAsset(ta, 'edit'),
+        // The copy its mask was painted on (checked again when it's sent).
+        ...(tr.sendAssetId ? { sendAssetId: tr.sendAssetId } : {}),
         ...(tr.maskId ? { maskId: tr.maskId } : {}),
         ...(tr.note ? { note: tr.note } : {}),
         fromPreset: p.id
@@ -408,6 +425,14 @@ export function Composer({
   // Reuse in Direct (its refs are declared with the composer's state above).
   useEffect(() => {
     reuseRef.current = (p: ReusePick) => {
+      // A prompt helper's "Use in Direct" (Phase 14b): only the prompt goes in
+      // (Direct mode); your images, masks and settings stay as they are.
+      if (p.textOnly) {
+        setText(p.prompt)
+        setPromptBy(p.promptBy ?? null)
+        setOpts((o) => (o ? { ...o, mode: 'direct', directVideo: false } : o))
+        return
+      }
       // The images first; then the whole draft is replaced at once: the
       // prompt, the options and the images, with no preset, files, Animate or
       // name left from before (Direct sends exactly the composer's text).
@@ -466,8 +491,8 @@ export function Composer({
   /**
    * "Write the prompt" (Phase 14b): your words (with a preset's text) and
    * images as a General-mode helper message to the chat model, with your
-   * Direct settings (it writes for them). Its mask or markup is kept for Use
-   * in Direct and never sent.
+   * Direct settings (it writes for them). Never a mask or markup: only that
+   * Image 1 has one.
    */
   const helperDraft = (tray: TrayItem[]): Draft => ({
     ...opts!,
@@ -478,7 +503,7 @@ export function Composer({
       .value,
     text: withPreset(text, preset),
     ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
-    ...(tray.length ? { attachments: toAttachments(tray) } : {})
+    ...helperImages(tray)
   })
 
   // The estimate follows what you type and choose (debounced).
@@ -506,7 +531,7 @@ export function Composer({
             directVideo: false,
             helper: true,
             text: withPreset(text, preset),
-            ...(items.length ? { attachments: toAttachments(items) } : {})
+            ...helperImages(items)
           })
           .then(
             (e) => setHelperEst(e),

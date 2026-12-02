@@ -74,6 +74,7 @@ const draft = sendOptions.extend({
   fileName: z.string().max(200).optional(),
   // Phase 14b: "Write the prompt", and a Direct prompt that came from it.
   helper: z.boolean().optional(),
+  helperLayer: z.enum(['mask', 'markup']).optional(),
   promptBy: id.optional(),
   again: id.optional()
 })
@@ -174,6 +175,7 @@ const presetInput = z
             assetId: id,
             // Phase 14b templates: the image to edit, with its saved mask.
             role: z.enum(['edit', 'reference']).optional(),
+            sendAssetId: id.optional(),
             maskId: id.optional(),
             purpose: refPurpose.optional(),
             note: z.string().max(1000).optional()

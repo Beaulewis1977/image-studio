@@ -123,6 +123,8 @@ export function StylePicker({
                         {
                           assetId: edit.assetId,
                           role: 'edit' as const,
+                          // The copy that goes (its mask may be painted on it).
+                          ...(edit.sendAssetId ? { sendAssetId: edit.sendAssetId } : {}),
                           ...(edit.maskId ? { maskId: edit.maskId } : {}),
                           ...(edit.note ? { note: edit.note } : {})
                         }

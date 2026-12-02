@@ -6,7 +6,7 @@
 // isn't ready (nothing is converted or resized silently).
 
 import type { InputPlan } from '@shared/chat'
-import type { Asset } from '@shared/entities'
+import { assetSource, type Asset, type AssetSource } from '@shared/entities'
 import {
   inputOrder,
   type EditSettings,
@@ -60,19 +60,22 @@ export function factsOf(a: Asset): ImageFacts {
   }
 }
 
+/** What an attachment may be (Phase 14b): your uploads and the library's images. */
+const MY_IMAGES: ReadonlySet<AssetSource> = new Set(['upload', 'generated', 'tool', 'imported'])
+
 /**
- * A painted mask or markup layer, or a copy the app made of one (Phase 14b):
- * never an image of its own. It's read only as the layer of the image it was
- * painted on (ImageStore.layerBytesOf); it's never attached, copied or sent
- * as an image.
+ * One of your images (an upload or a library image): the only thing an
+ * attachment may be (Phase 14b). Never a mask or markup (a layer goes only
+ * with the image it was painted on) and never a copy the app made (a copy
+ * goes only as an image's sendAssetId: a copy of that image, isCopyOf).
  */
-export function isLayerFile(a: Asset | undefined, get: (id: string) => Asset | undefined): boolean {
-  let cur = a
-  for (let i = 0; i < 5 && cur; i++) {
-    if (cur.source === 'mask' || cur.source === 'markup') return true
-    cur = cur.derivedFrom ? get(cur.derivedFrom.assetId) : undefined
-  }
-  return false
+export function isMyImage(a: Asset | undefined): boolean {
+  return !!a && MY_IMAGES.has(assetSource(a)) && !a.derivedFrom
+}
+
+/** A painted mask or markup layer: never copied as an image. */
+export function isLayer(a: Asset): boolean {
+  return a.source === 'mask' || a.source === 'markup'
 }
 
 /** Is `copy` a copy the app made of `of` (directly, or a copy of its copy)? */
@@ -125,15 +128,15 @@ export function planInputs(p: PlanInput): Plan {
       })
       continue
     }
-    // A mask or markup is a layer of the image it was painted on, never an
-    // image of its own: one attached as an image is never sent (Phase 14b).
-    if (isLayerFile(asset, p.get) || isLayerFile(sendAsset, p.get)) {
+    // Only your own images (Phase 14b): never a mask or markup, never an
+    // app copy; the file that goes is the image or a copy of it (just below).
+    if (!isMyImage(asset)) {
       inputs.push({
         assetId: a.assetId,
         role: a.role,
         send: { assetId: a.assetId, mime: '', width: 0, height: 0, bytes: 0 },
         needs: [],
-        problem: 'A mask or markup can’t be attached as an image: remove it.',
+        problem: 'Only your own images can be attached (never a mask or markup): remove this one.',
         metadata: []
       })
       continue

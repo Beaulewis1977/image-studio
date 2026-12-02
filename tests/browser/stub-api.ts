@@ -334,6 +334,19 @@ function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
 }
 
 export function installStubApi(opts: StubOptions = {}): StubState {
+  // A template preset: img-3 to edit, with a saved mask (Phase 14b review, round 3).
+  if (opts.presetFrame && !presets.some((x) => x.id === 'pr-frame'))
+    presets.push({
+      id: 'pr-frame',
+      name: 'Frame',
+      projectId: null,
+      text: '',
+      position: 'after',
+      references: [{ assetId: 'img-3', role: 'edit', maskId: 'mask-frame' }],
+      order: presets.length,
+      createdAt: NOW - 50 * H,
+      updatedAt: NOW - 50 * H
+    })
   // A preset with an image and a skill (Phase 14b review).
   if (opts.presetKit && !presets.some((x) => x.id === 'pr-kit'))
     presets.push({
@@ -1373,6 +1386,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(draft.preset ? { preset: draft.preset } : {}),
         ...(draft.animate ? { animate: draft.animate } : {}),
         ...(draft.helper ? { helper: true } : {}),
+        ...(draft.helperLayer ? { helperLayer: draft.helperLayer } : {}),
         ...(draft.promptBy ? { promptBy: draft.promptBy } : {}),
         ...(draft.again ? { again: draft.again } : {}),
         ...(draft.skills ? { skills: draft.skills } : {})
@@ -1386,6 +1400,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         action: _x,
         animate: _a,
         helper,
+        helperLayer,
         promptBy: _p,
         again: _g,
         preset,
@@ -1421,6 +1436,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(attachments?.length ? { attachments } : {}),
         ...(files.length ? { files } : {}),
         ...(helper ? { helper: true as const } : {}),
+        ...(helper && helperLayer ? { helperLayer } : {}),
         ...(preset ? { preset } : {}),
         queueOrder: order
       }

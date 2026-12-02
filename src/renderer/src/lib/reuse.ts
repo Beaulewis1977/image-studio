@@ -11,6 +11,8 @@ export interface ReusePick {
   prompt: string
   /** "Use in Direct" from a prompt helper reply (Phase 14b): recorded when the message is sent. */
   promptBy?: string
+  /** Only the prompt (and Direct mode): the tray, masks and settings stay (Phase 14b's Use in Direct). */
+  textOnly?: true
   imageModel?: ModelRef
   image?: Partial<ImageOptionValues>
   /** The images that went, in order: the first is the edited one for an edit. */

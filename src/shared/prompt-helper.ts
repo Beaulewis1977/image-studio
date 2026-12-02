@@ -21,7 +21,9 @@ export interface HelperFacts {
   /** The model's other options as they'd be sent ("complexity" → "high", "frame_count" → 4). */
   extras?: Record<string, string | number | boolean>
   /** The images, as they'll be sent (the one to edit first). */
-  images: readonly Pick<MessageAttachment, 'role' | 'purpose' | 'note' | 'maskId' | 'markupId'>[]
+  images: readonly Pick<MessageAttachment, 'role' | 'purpose' | 'note'>[]
+  /** Image 1 (the one to edit) has a mask or markup: words only, the helper never gets it. */
+  layer?: 'mask' | 'markup'
   /** Skills in use follow these instructions. */
   skills: boolean
 }
@@ -37,7 +39,7 @@ export function helperInstructions(f: HelperFacts): string {
   const images = inputOrder(f.images)
   const edit = images[0]?.role === 'edit' ? images[0] : undefined
   const operation = edit
-    ? `edit of Image 1${edit.maskId ? ', only inside the mask the user painted' : edit.markupId ? ', as the user’s markup shows' : ''}`
+    ? `edit of Image 1${f.layer === 'mask' ? ', only inside the mask the user painted' : f.layer === 'markup' ? ', as the user’s markup shows' : ''}`
     : 'new image'
   const extras = Object.entries(f.extras ?? {})
     .filter(([, v]) => v !== '' && v !== undefined)

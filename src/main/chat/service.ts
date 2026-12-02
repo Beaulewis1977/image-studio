@@ -41,13 +41,7 @@ import {
   type Session,
   type StylePreset
 } from '@shared/entities'
-import {
-  cleanNote,
-  inputOrder,
-  withRole,
-  type Lineage,
-  type MessageAttachment
-} from '@shared/edits'
+import { cleanNote, withRole, type Lineage, type MessageAttachment } from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
@@ -131,7 +125,7 @@ import {
   type RoundProgress
 } from './jobs'
 import { foldRows, messagesPath, SessionLog } from './session-log'
-import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
+import { isCopyOf, isMyImage, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
 import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
@@ -246,18 +240,6 @@ function nameAndSent(
 }
 
 /**
- * What a message's images send to a model. A prompt helper message's mask or
- * markup is kept (for "Use in Direct") but never goes anywhere (Phase 14b).
- */
-function toModel(
-  atts: readonly MessageAttachment[] | undefined,
-  helper: boolean | undefined
-): MessageAttachment[] {
-  const list = [...(atts ?? [])]
-  return helper ? list.map(({ maskId: _m, markupId: _k, ...a }) => a) : list
-}
-
-/**
  * A message as the draft it was sent as, for its estimate when it's actually
  * sent (the queue) or sent again (Retry): the same estimate as the composer's,
  * never less. The prompt helper's instructions and every chat image it sends
@@ -271,6 +253,7 @@ function draftOf(m: Message): Draft {
     text: m.text,
     attachments: m.attachments,
     ...(m.helper ? { helper: true } : {}),
+    ...(m.helperLayer ? { helperLayer: m.helperLayer } : {}),
     ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
     ...(m.animate ? { animate: m.animate } : {})
   }
@@ -348,7 +331,6 @@ export class ChatService {
     this.now = d.now ?? Date.now
     this.loader = {
       bytesOf: (id) => d.images.bytesOf(id),
-      layerBytesOf: (id) => d.images.layerBytesOf(id),
       mimeOf: (id) => d.db.assets.get(id)?.mime,
       factsOf: (id) => {
         const a = d.db.assets.get(id)
@@ -536,14 +518,9 @@ export class ChatService {
       : undefined
   }
 
-  /** An image's bytes (the mask editor, copies made in the window); a mask or markup as a layer. */
+  /** An image's bytes (the mask editor, copies made in the window). */
   async imageBytes(assetId: string): Promise<Uint8Array | null> {
-    const s = this.d.db.assets.get(assetId)?.source
-    const layer = s === 'mask' || s === 'markup'
-    return (
-      (await (layer ? this.d.images.layerBytesOf(assetId) : this.d.images.bytesOf(assetId)))
-        ?.bytes ?? null
-    )
+    return (await this.d.images.bytesOf(assetId))?.bytes ?? null
   }
 
   /** You opened the session: "finished" and "failed" marks go. */
@@ -714,37 +691,45 @@ export class ChatService {
     const seen = new Set<string>()
     const refs = (input.references ?? [])
       .filter((r) => {
-        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
+        // Only your own images (never a mask, markup or app copy).
+        if (seen.has(r.assetId) || !isMyImage(this.d.db.assets.get(r.assetId))) return false
         seen.add(r.assetId)
         return true
       })
       .slice(0, PRESET_MAX_IMAGES)
-    // A template (Phase 14b): the first "edit" one only, first, with its mask
-    // if it's a mask layer painted on that image (whether it still fits is
-    // checked when it's sent: one that doesn't is never sent). A mask painted
-    // on the copy that went (a smaller or PNG copy) keeps that copy as the
-    // template's image: the mask always stays with the image it fits.
+    // A template (Phase 14b): the first "edit" one only, first: your image,
+    // with the copy that goes for it (a smaller or PNG copy the app made of
+    // it) and its mask if it's a mask layer painted on the image or on that
+    // copy, so the mask stays with the pixels it fits. Whether it still fits
+    // is checked when it's sent (the usual masked edit): one that doesn't is
+    // never sent.
     const template = refs.find((r) => r.role === 'edit')
     const get = (x: string): Asset | undefined => this.d.db.assets.get(x)
+    const copy = template?.sendAssetId ? get(template.sendAssetId) : undefined
+    const sendCopy = template && copy && isCopyOf(copy, template.assetId, get) ? copy : undefined
     const mask = template?.maskId ? get(template.maskId) : undefined
-    const on = mask?.source === 'mask' && mask.layerFor ? get(mask.layerFor) : undefined
     const fits =
-      !!template && !!on && (on.id === template.assetId || isCopyOf(on, template.assetId, get))
+      !!template &&
+      mask?.source === 'mask' &&
+      (mask.layerFor === template.assetId || (!!sendCopy && mask.layerFor === sendCopy.id))
     const note = cleanNote(template?.note)
     const cleanRefs: PresetReference[] = [
       ...(template
         ? [
             {
-              assetId: fits ? on!.id : template.assetId,
+              assetId: template.assetId,
               role: 'edit' as const,
-              ...(fits ? { maskId: mask!.id } : {}),
+              ...(sendCopy ? { sendAssetId: sendCopy.id } : {}),
+              ...(fits ? { maskId: mask.id } : {}),
               ...(note ? { note } : {})
             }
           ]
         : []),
       ...refs
         .filter((r) => r !== template)
-        .map(({ role: _r, maskId: _m, ...r }) => withRole({ ...r, role: 'reference' as const }))
+        .map(({ role: _r, maskId: _m, sendAssetId: _s, ...r }) =>
+          withRole({ ...r, role: 'reference' as const })
+        )
         .map(({ role: _role, ...r }) => r)
     ]
     const p: StylePreset = {
@@ -1338,9 +1323,7 @@ export class ChatService {
     const fileProblem = this.fileProblem(send, draft.files, chatFiles(log))
     let atMost = false
     const attachments = draft.attachments ?? []
-    const plan = attachments.length
-      ? this.plan(send, toModel(attachments, draft.helper))
-      : undefined
+    const plan = attachments.length ? this.plan(send, attachments) : undefined
     const dims = this.inputDims(plan?.ordered)
     const opts = this.imageOptions(send, imageInfo, attachments.length > 0)
     let cost: Cost
@@ -1369,7 +1352,7 @@ export class ChatService {
     } else if (send.mode === 'direct')
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
-      const layeredDraft = attachments.some((a) => a.maskId || a.markupId)
+      const layeredDraft = attachments.some((a) => a.maskId || a.markupId) || !!draft.helperLayer
       const sk = this.skillsFor(
         this.turnFor(send, layeredDraft, undefined, !!draft.animate, origin === 'phone'),
         attachments,
@@ -1390,7 +1373,9 @@ export class ChatService {
           // Phase 14a: the skills in use (in full) and the list go in the instructions.
           sk.chars +
           // Phase 14b: the prompt helper's instructions.
-          (draft.helper ? this.helperText(send, attachments, sk.inUse.length > 0).length : 0) +
+          (draft.helper
+            ? this.helperText(send, attachments, draft.helperLayer, sk.inUse.length > 0).length
+            : 0) +
           (source && 'svg' in source ? source.svg.length : 0),
         ctx.images + attachments.length,
         fz
@@ -1712,17 +1697,16 @@ export class ChatService {
       const fp = this.fileProblem(draft, draft.files, [])
       if (fp) throw new Error(fp)
     }
-    // Only a helper message may carry a mask or markup in General mode (never sent).
-    if (
-      draft.mode === 'general' &&
-      !draft.helper &&
-      draft.attachments?.some((a) => a.maskId || a.markupId)
-    )
+    // General mode never carries a mask or markup (the prompt helper neither:
+    // it only says Image 1 has one, Phase 14b).
+    if (draft.mode === 'general' && draft.attachments?.some((a) => a.maskId || a.markupId))
       throw new Error('A painted mask or markup needs Chat or Direct mode.')
+    if (draft.helperLayer && !draft.helper)
+      throw new Error('Only the prompt helper is told about a mask without one.')
     // Attached images go only as they'll really be sent: nothing is converted
     // or made smaller here (the window makes those copies, with your OK).
     if (draft.attachments?.length) {
-      const blocker = planBlocker(this.plan(draft, toModel(draft.attachments, draft.helper)))
+      const blocker = planBlocker(this.plan(draft, draft.attachments))
       if (blocker) throw new Error(blocker)
     }
   }
@@ -1744,6 +1728,7 @@ export class ChatService {
       animate,
       fileName: rawName,
       helper,
+      helperLayer,
       promptBy: helperReply,
       again,
       ...send
@@ -1754,19 +1739,12 @@ export class ChatService {
     const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
     if (fp) throw new Error(fp)
     const files = this.draftFiles(fileIds)
-    const plan = attachments?.length ? this.plan(send, toModel(attachments, helper)) : undefined
-    // A helper message keeps its image's mask or markup (never sent) for "Use in Direct".
-    const layers = helper ? inputOrder(attachments ?? []) : []
+    const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
     const ordered = (plan?.ordered ?? []).map((a, i) => {
       const ch = plan!.inputs[i]?.changes
-      const l = i === 0 && a.role === 'edit' ? layers[0] : undefined
-      return withRole({
-        ...a,
-        ...(ch?.length ? { changes: ch } : {}),
-        ...(l?.maskId ? { maskId: l.maskId } : l?.markupId ? { markupId: l.markupId } : {})
-      })
+      return withRole(ch?.length ? { ...a, changes: ch } : a)
     })
     const by = helperReply ? this.promptBy(rt, helperReply, text) : undefined
     // "Try again" (Phase 14b): one at a time per helper reply (a double-click
@@ -1811,6 +1789,7 @@ export class ChatService {
       ...(animate && send.mode === 'chat' ? { animate } : {}),
       ...(fileName ? { fileName } : {}),
       ...(helper ? { helper: true as const } : {}),
+      ...(helper && helperLayer ? { helperLayer } : {}),
       ...(helper && again ? { again } : {}),
       ...(by ? { promptBy: by } : {}),
       ...(origin === 'phone' ? { origin: 'phone' as const } : {}),
@@ -2215,6 +2194,22 @@ export class ChatService {
       ...(user.helper ? { helper: true as const } : {}),
       items: []
     }
+    // Every image the chat sends is one of yours (Phase 14b): checked here,
+    // before anything is held or written to the journal (refused, it holds nothing).
+    const refused = this.chatImagesProblem(rt.log.list(), user.id)
+    if (refused) {
+      rt.log.put({
+        ...asst,
+        status: 'failed',
+        charged: 'no',
+        error: appError('bad_request', 'The images can’t be sent', refused)
+      })
+      this.touch(sid, user.id, asst.id)
+      this.setActivity(sid, 'failed')
+      await rt.log.flush().catch(() => undefined)
+      void this.pump(sid)
+      return
+    }
     rt.log.put(asst)
     const live: Live = {
       abort: new AbortController(),
@@ -2234,6 +2229,27 @@ export class ChatService {
     live.done = this.runTurn(sid, rt, user, asst.id, live).catch((err: unknown) =>
       log.warn(`Reply ended with an error: ${(err as Error)?.message ?? String(err)}`)
     )
+  }
+
+  /**
+   * The chat's images that can't go (Phase 14b), in words: every image a
+   * request sends comes from the messages up to this one, and each must be
+   * one of your images, going as itself or as a copy the app made of it.
+   */
+  private chatImagesProblem(messages: Message[], upTo: string): string | undefined {
+    const get = (id: string) => this.d.db.assets.get(id)
+    for (const m of messages) {
+      const inChat = m.id === upTo || (m.status !== 'queued' && m.status !== 'waiting')
+      if (m.role === 'user' && inChat)
+        for (const a of m.attachments ?? []) {
+          const asset = get(a.assetId)
+          const sent = a.sendAssetId ? get(a.sendAssetId) : undefined
+          if ((asset && !isMyImage(asset)) || (asset && sent && !isCopyOf(sent, asset.id, get)))
+            return 'An image in this chat isn’t one of your images (a mask or markup, say), so nothing was sent.'
+        }
+      if (m.id === upTo) break
+    }
+    return undefined
   }
 
   /** A "Send now" message is waiting to go in at the next step. */
@@ -2958,6 +2974,8 @@ export class ChatService {
   private helperText(
     send: SendOptions,
     attachments: readonly MessageAttachment[],
+    /** Image 1 has a mask or markup (the helper's message never carries it). */
+    layer: 'mask' | 'markup' | undefined,
     skills: boolean
   ): string {
     const info = this.d.registry.model(send.imageModel)
@@ -2970,6 +2988,7 @@ export class ChatService {
       ...(o.format ? { format: o.format } : {}),
       extras: o.extras,
       images: attachments,
+      ...(layer ? { layer } : {}),
       skills
     })
   }
@@ -3051,7 +3070,7 @@ export class ChatService {
       if (fp) throw new ProviderError(appError('bad_request', 'The files can’t be sent', fp), 'no')
     }
     if (user.attachments?.length && !resume) {
-      const blocker = planBlocker(this.plan(send, toModel(user.attachments, user.helper)))
+      const blocker = planBlocker(this.plan(send, user.attachments))
       if (blocker)
         throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
     }
@@ -3069,7 +3088,7 @@ export class ChatService {
         user.origin === 'phone' || !!live.phone
       ),
       user.attachments,
-      !!layered(user)
+      !!layered(user) || !!user.helperLayer
     )
     const turn = sk.turn
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
@@ -3110,7 +3129,7 @@ export class ChatService {
       project: this.projectInstructions(sid),
       // "Write the prompt" (Phase 14b): the helper's instructions in the guidance's place.
       guidance: user.helper
-        ? this.helperText(send, user.attachments ?? [], sk.inUse.length > 0)
+        ? this.helperText(send, user.attachments ?? [], user.helperLayer, sk.inUse.length > 0)
         : toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit, send.mode === 'general', canLoad),
       extra: [
         forced

@@ -3,15 +3,14 @@
 //    (as shown): its instructions and every chat image;
 //  - a helper message's OK is given on the PC only, whatever Settings → Phone
 //    & remote says;
-//  - a mask or markup file is never attached (or sent) as an image;
 //  - one Try again per helper reply at a time (the app refuses a second);
-//  - a template keeps its mask when it was painted on the copy that went;
+//  - a template keeps its mask when it was painted on the copy that went
+//    (round 3: your image stays the template's, with that copy);
 //  - changing a queued "Use in Direct" prompt records it as changed.
-// Round 2:
-//  - a mask or markup, or a copy of one, is never copied, attached or loaded
-//    as an image (a layer already in a chat's history included);
-//  - a Try again that stopped unfinished and may have been charged is sent
-//    again only with its own Retry (which asks).
+// Round 2: a Try again that stopped unfinished and may have been charged is
+// sent again only with its own Retry (which asks).
+// Round 3: an attachment is only ever one of your images (an allow-list; a
+// layer already in a chat's history refuses the turn before anything is held).
 // (What was sent's numbering of uses and notes: tests/renderer-lib.test.ts.)
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -147,34 +146,72 @@ describe('a helper message’s OK', () => {
   })
 })
 
-describe('a mask or markup file', () => {
-  it('is never attached as an image: refused (PC and phone, any mode), nothing sent', async () => {
-    h = await chatHarness('r14b-layers')
+describe('what an attachment may be (round 3: an allow-list)', () => {
+  it('only your uploads and library images: never a mask, markup or app copy, from the PC or the phone, in any mode; nothing held', async () => {
+    h = await chatHarness('r14b-allow', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
     h.key.value = OK_KEY
     const s = h.chat.createSession()
     const up = (await h.uploads.add(photo(64, 48), 'p.png')).asset
     const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
     const markup = await h.uploads.saveLayer('markup', up.id, markupPng(64, 48))
-    const tries: Draft[] = [
-      helper(h, 'a frog', { attachments: [{ assetId: markup.id, role: 'reference' }] }),
-      helper(h, 'a frog', { attachments: [{ assetId: mask.id, role: 'edit' }] }),
-      helper(h, 'a frog', {
-        attachments: [{ assetId: up.id, role: 'reference', sendAssetId: markup.id }]
-      }),
-      h.draft('a frog', { attachments: [{ assetId: markup.id, role: 'reference' }] }),
-      h.draft('a frog', {
-        mode: 'direct',
-        attachments: [{ assetId: mask.id, role: 'reference' }]
+    const small = (await h.uploads.addCopy(up.id, photo(32, 24, { seed: 3 }), ['smaller'])).asset
+    // Copies an older build could make of a mask: six ordinary upload records deep.
+    let prev = mask.id
+    for (let k = 1; k <= 6; k++) {
+      h.db.assets.put({
+        ...up,
+        id: `legacy-${k}`,
+        path: mask.path,
+        derivedFrom: { assetId: prev, changes: ['png'] }
       })
-    ]
-    for (const d of tries) {
-      expect((await h.chat.estimate(s.id, d)).inputProblem).toMatch(/mask or markup/)
-      for (const origin of [undefined, 'phone'] as const)
-        await expect(h.chat.send(s.id, d, origin)).rejects.toThrow(/mask or markup/)
+      prev = `legacy-${k}`
     }
+    const ref = (assetId: string, sendAssetId?: string) => [
+      { assetId, role: 'reference' as const, ...(sendAssetId ? { sendAssetId } : {}) }
+    ]
+    const notMine = /Only your own images/
+    const notACopy = /isn’t a copy of this image/
+    const tries: [Draft, RegExp][] = [
+      [helper(h, 'a frog', { attachments: ref(markup.id) }), notMine],
+      [helper(h, 'a frog', { attachments: [{ assetId: mask.id, role: 'edit' }] }), notMine],
+      [helper(h, 'a frog', { attachments: ref(small.id) }), notMine],
+      [helper(h, 'a frog', { attachments: ref('legacy-6') }), notMine],
+      [helper(h, 'a frog', { attachments: ref(up.id, markup.id) }), notACopy],
+      [helper(h, 'a frog', { attachments: ref(up.id, 'legacy-6') }), notACopy],
+      [h.draft('a frog', { attachments: ref(markup.id) }), notMine],
+      [h.draft('a frog', { mode: 'direct', attachments: ref(mask.id) }), notMine],
+      [h.draft('a frog', { mode: 'direct', attachments: ref('legacy-3') }), notMine]
+    ]
+    const before = h.spend.today()
+    for (const [d, why] of tries) {
+      expect((await h.chat.estimate(s.id, d)).inputProblem).toMatch(why)
+      for (const origin of [undefined, 'phone'] as const)
+        await expect(h.chat.send(s.id, d, origin)).rejects.toThrow(why)
+    }
+    // A refused draft holds nothing: the daily allowance is unchanged.
+    expect(h.spend.today()).toEqual(before)
     expect(await h.messages(s.id)).toEqual([])
     expect(posts(h)).toEqual([])
     expect(h.fake.responses.bodies.filter((b) => b.path.startsWith('/v1/images'))).toEqual([])
+    // Your image, going as a copy the app made of it: fine.
+    await h.chat.send(
+      s.id,
+      h.draft('a frog', { mode: 'general', attachments: ref(up.id, small.id) })
+    )
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+  })
+
+  it('copies are never made of a mask or markup (the PC’s and the phone’s copy paths)', async () => {
+    h = await chatHarness('r14b-no-copies')
+    const up = (await h.uploads.add(photo(64, 48), 'p.png')).asset
+    const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
+    const markup = await h.uploads.saveLayer('markup', up.id, markupPng(64, 48))
+    await expect(h.uploads.addCopy(mask.id, maskPng(64, 48), ['png'])).rejects.toThrow(
+      /can’t be copied/
+    )
+    await expect(h.uploads.withoutLocation(markup.id)).rejects.toThrow(/can’t be copied/)
   })
 })
 
@@ -208,8 +245,9 @@ describe('Try again on a Prompt card', () => {
 })
 
 describe('a template saved from the composer', () => {
-  it('keeps a mask painted on the copy that went, with that copy as its image', async () => {
+  it('keeps your image, the copy its mask was painted on, and the mask: sent through the usual masked edit', async () => {
     h = await chatHarness('r14b-template')
+    h.key.value = OK_KEY
     const up = (await h.uploads.add(photo(64, 48), 'p.png')).asset
     const small = (await h.uploads.addCopy(up.id, photo(32, 24, { seed: 3 }), ['smaller'])).asset
     const mask = await h.uploads.saveLayer('mask', small.id, maskPng(32, 24))
@@ -218,29 +256,50 @@ describe('a template saved from the composer', () => {
       text: '',
       position: 'after',
       projectId: null,
-      references: [{ assetId: up.id, role: 'edit', maskId: mask.id }]
+      references: [{ assetId: up.id, role: 'edit', sendAssetId: small.id, maskId: mask.id }]
     })
-    expect(p.references).toEqual([{ assetId: small.id, role: 'edit', maskId: mask.id }])
-    // Painted on the image itself: unchanged.
+    const t = { assetId: up.id, role: 'edit' as const, sendAssetId: small.id, maskId: mask.id }
+    expect(p.references).toEqual([t])
+    // Your original file is untouched.
+    expect(h.db.assets.get(up.id)).toEqual(up)
+    // Sent as the preset puts it in the tray: the copy goes, with the mask that fits it.
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a gecko', { mode: 'direct', attachments: [t] }))
+    const ms = await h.idle(s.id)
+    expect(reply(ms).status).toBe('done')
+    const edit = h.fake.responses.bodies.find((b) => b.path === '/v1/images/edits')!.body.edit as {
+      images: { width: number; height: number }[]
+      mask?: { width: number }
+    }
+    expect(edit.images.map((i) => [i.width, i.height])).toEqual([[32, 24]])
+    expect(edit.mask?.width).toBe(32)
+    // The history tree links the edit to your image.
+    const img = reply(ms).items!.find((i) => i.type === 'image') as { assetId: string }
+    expect(h.db.assets.get(img.assetId)!.lineage).toMatchObject({
+      kind: 'mask',
+      parentId: up.id,
+      maskId: mask.id
+    })
+    // Painted on the image itself: no copy kept. A copy of another image isn't kept.
     const own = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
+    const other = (await h.uploads.add(photo(64, 48, { seed: 9 }), 'o.png')).asset
     const q = h.chat.savePreset({
       name: 'Own',
       text: '',
       position: 'after',
       projectId: null,
-      references: [{ assetId: up.id, role: 'edit', maskId: own.id }]
+      references: [{ assetId: other.id, role: 'edit', sendAssetId: small.id, maskId: own.id }]
     })
-    expect(q.references).toEqual([{ assetId: up.id, role: 'edit', maskId: own.id }])
-    // Another image's mask isn't kept.
-    const other = (await h.uploads.add(photo(64, 48, { seed: 9 }), 'o.png')).asset
+    expect(q.references).toEqual([{ assetId: other.id, role: 'edit' }])
+    // A mask, markup or app copy is never a preset's image.
     const r = h.chat.savePreset({
-      name: 'Other',
-      text: '',
+      name: 'Layers',
+      text: 'x',
       position: 'after',
       projectId: null,
-      references: [{ assetId: other.id, role: 'edit', maskId: own.id }]
+      references: [{ assetId: own.id }, { assetId: small.id }]
     })
-    expect(r.references).toEqual([{ assetId: other.id, role: 'edit' }])
+    expect(r.references).toBeUndefined()
   })
 })
 
@@ -274,44 +333,11 @@ describe('a queued prompt from the helper', () => {
   })
 })
 
-describe('round 2: a mask or markup is only ever a layer', () => {
-  it('is never copied, and a copy made before is never attached or loaded as an image', async () => {
-    h = await chatHarness('r14b2-copies')
-    h.key.value = OK_KEY
-    const s = h.chat.createSession()
-    const up = (await h.uploads.add(photo(64, 48), 'p.png')).asset
-    const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
-    const markup = await h.uploads.saveLayer('markup', up.id, markupPng(64, 48))
-    // The PC's and the phone's copy paths refuse a layer as their source.
-    await expect(h.uploads.addCopy(mask.id, maskPng(64, 48), ['png'])).rejects.toThrow(
-      /can’t be copied/
-    )
-    await expect(h.uploads.withoutLocation(markup.id)).rejects.toThrow(/can’t be copied/)
-    // A copy an older build made: an ordinary upload record, made from the mask.
-    h.db.assets.put({
-      ...up,
-      id: 'legacy-copy',
-      path: mask.path,
-      source: 'upload',
-      derivedFrom: { assetId: mask.id, changes: ['png'] }
+describe('a layer already in a chat’s history (round 3)', () => {
+  it('is never sent: the turn is refused before anything is held or written to the journal', async () => {
+    h = await chatHarness('r14b-history', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
-    for (const d of [
-      helper(h, 'a frog', { attachments: [{ assetId: 'legacy-copy', role: 'reference' }] }),
-      h.draft('a frog', { attachments: [{ assetId: 'legacy-copy', role: 'reference' }] })
-    ])
-      for (const origin of [undefined, 'phone'] as const)
-        await expect(h.chat.send(s.id, d, origin)).rejects.toThrow(/mask or markup/)
-    // Every image a request loads comes through bytesOf: never a layer, nor a copy of one.
-    for (const id of [mask.id, markup.id, 'legacy-copy'])
-      await expect(h.images.bytesOf(id)).rejects.toThrow(/never sent as an image/)
-    // As the layer of the edit it goes with (and the mask editor), it's read.
-    expect((await h.images.layerBytesOf(mask.id))?.bytes.length).toBeGreaterThan(0)
-    await expect(h.images.layerBytesOf(up.id)).rejects.toThrow(/isn’t a mask or markup/)
-    expect(posts(h)).toEqual([])
-  })
-
-  it('a layer already in a chat’s history is never sent (the helper’s request fails first)', async () => {
-    h = await chatHarness('r14b2-history')
     h.key.value = OK_KEY
     const s = h.chat.createSession()
     const up = (await h.uploads.add(photo(32, 32, { seed: 7 }), 'old.png')).asset
@@ -323,15 +349,21 @@ describe('round 2: a mask or markup is only ever a layer', () => {
     // As if an older build had saved a markup layer as that ordinary attachment.
     const other = (await h.uploads.add(photo(32, 32, { seed: 8 }), 'o.png')).asset
     h.db.assets.put({ ...up, source: 'markup', layerFor: other.id })
-    const layer = Buffer.from((await h.images.layerBytesOf(up.id))!.bytes).toString('base64')
-    const before = posts(h).length
+    const before = { today: h.spend.today(), posts: posts(h).length }
     await h.chat.send(s.id, helper(h, 'a frog sticker'))
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('failed')
-    expect(a.error?.message ?? '').toMatch(/never sent as an image/)
-    expect(posts(h).length).toBe(before)
-    // (The first message sent it while it was still an ordinary image.)
-    expect(JSON.stringify(posts(h).slice(before))).not.toContain(layer.slice(0, 200))
+    expect(a.charged).toBe('no')
+    expect(a.error?.message ?? '').toMatch(/isn’t one of your images/)
+    expect(posts(h).length).toBe(before.posts)
+    // Nothing held, nothing journaled: the daily allowance is as it was.
+    expect(h.spend.today()).toEqual(before.today)
+    expect(h.jobs.forMessage(a.id)).toEqual([])
+    // Retry: refused the same way, still holding nothing.
+    await h.chat.retry(s.id, a.id)
+    await h.idle(s.id)
+    expect(h.spend.today()).toEqual(before.today)
+    expect(posts(h).length).toBe(before.posts)
   })
 })
 

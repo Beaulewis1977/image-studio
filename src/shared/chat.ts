@@ -86,10 +86,12 @@ export interface Draft extends SendOptions {
   fileName?: string
   /**
    * "Write the prompt" (Phase 14b): a General-mode message whose reply is an
-   * image prompt (the helper's instructions; no tools). Its images' masks and
-   * markup are kept for "Use in Direct" and never sent anywhere.
+   * image prompt (the helper's instructions; no tools). It never carries a
+   * mask or markup (General mode doesn't): only `helperLayer` says there is one.
    */
   helper?: boolean
+  /** The helper's words only: Image 1 has a mask or markup in Direct (never sent with it). */
+  helperLayer?: 'mask' | 'markup'
   /** A Direct message whose text came from this helper reply ("Use in Direct"; Phase 14b). */
   promptBy?: string
   /** "Try again" on this helper reply (Phase 14b): one at a time per reply. */
@@ -255,6 +257,8 @@ export interface Message {
   fileName?: string
   /** Sent with "Write the prompt" (Phase 14b); on its reply too (shown as a Prompt card). */
   helper?: true
+  /** A helper message: Image 1 has a mask or markup (words for the helper only, Phase 14b). */
+  helperLayer?: 'mask' | 'markup'
   /** User messages (Direct): the prompt came from a helper reply (Phase 14b). */
   promptBy?: PromptBy
   /** User messages: "Try again" on this helper reply (Phase 14b). */

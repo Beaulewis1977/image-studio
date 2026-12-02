@@ -19,12 +19,14 @@ roles reach a model only as words you can see.
   it goes through the gate, the daily cap, the queue and restart recovery
   like any message (from the phone, only the PC can OK it). It gets the
   skills in use (added by your settings and images, and pinned; the Skills
-  chip pins them in Direct mode) and no tools.
+  chip pins them in Direct mode) and no tools. It never gets a mask or
+  markup: when Image 1 has one, the helper is only told so in words.
   - The reply is a **Prompt card**: the prompt, and a last "Settings:" line
-    shown as a note (it's never applied). **Use in Direct** puts the prompt,
-    images and settings in the composer; **Edit** puts your request back;
-    **Try again** asks again (one at a time; after one that was cut off and
-    may have been charged, use its Retry, which asks first). None of them
+    shown as a note (it's never applied). **Use in Direct** puts only the
+    prompt in the composer, in Direct mode; **Edit** puts your request back;
+    **Try again** sends the request again as it was stored (one at a time;
+    after one that was cut off and may have been charged, use its Retry,
+    which asks first). None of them
     sends anything to an image model: only your Send does, with exactly the
     composer's text.
     **Copy** copies the prompt without the "Settings:" note, and **What was
@@ -54,16 +56,22 @@ roles reach a model only as words you can see.
   edit as painting it yourself. If your message already has an image to
   edit, you choose which one (never two). A mask that doesn't fit the image
   is never sent ("paint it again"). Saved from an edit whose mask was painted
-  on a smaller or PNG copy, the template is that copy, with its mask.
-- A mask or markup file is never attached, copied or sent as an image of its
-  own (in any mode, a copy of one or one already in a chat's history
-  included); only the image it was painted on carries it.
+  on a smaller or PNG copy, the template keeps your image and that copy (the
+  file that goes), with its mask.
+- An attached image is always one of your uploads or library images: never
+  a mask, markup or a copy the app made (a copy only goes as your image's
+  file). No copy is ever made of a mask or markup. A chat holding anything
+  else is refused before anything is sent, held against your limits or
+  written to the journal.
 - **Add starter presets** (Settings → Style presets): Draft, Final,
   Text-heavy, Cutout and Small edit, fitted to the models you have, only under
   names you don't use yet, and only when you press it.
 
 ### Known limits
 
+- **Use in Direct** fills only the prompt: the images, mask and settings in
+  your composer stay as they are (put back the ones the prompt was written
+  for if you changed them).
 - The helper's prompt is a suggestion: images from it can still differ. Each
   helper request is a small paid chat request (its estimate shows first); a
   long chat costs more, since the whole chat goes with it.

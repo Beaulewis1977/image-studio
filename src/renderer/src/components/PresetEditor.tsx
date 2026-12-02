@@ -60,7 +60,10 @@ function Form({ draft }: { draft: PresetDraft }) {
   const [painting, setPainting] = useState<string | null>(null)
   const template = refs.find((r) => r.role === 'edit')
   const [maskProblem, setMaskProblem] = useState<string | null>(null)
-  const maskKey = template?.maskId ? `${template.assetId}|${template.maskId}` : ''
+  // The mask fits the file that goes: the copy its mask was painted on, or the image.
+  const maskKey = template?.maskId
+    ? `${template.sendAssetId ?? template.assetId}|${template.maskId}`
+    : ''
   useEffect(() => {
     let live = true
     const [imageId, maskId] = maskKey ? maskKey.split('|') : []
@@ -86,7 +89,7 @@ function Form({ draft }: { draft: PresetDraft }) {
   const setTemplate = (id: string, on: boolean): void =>
     setRefs(
       refs.map((x) => {
-        const { role: _r, maskId: _m, ...rest } = x
+        const { role: _r, maskId: _m, sendAssetId: _s, ...rest } = x
         if (x.assetId === id && on) {
           const { purpose: _p, ...noUse } = rest
           return { ...noUse, role: 'edit' as const }
@@ -256,6 +259,7 @@ function Form({ draft }: { draft: PresetDraft }) {
                           ? {
                               assetId: x.assetId,
                               ...(x.role ? { role: x.role } : {}),
+                              ...(x.sendAssetId ? { sendAssetId: x.sendAssetId } : {}),
                               ...(x.maskId ? { maskId: x.maskId } : {}),
                               ...(purpose && !x.role ? { purpose } : {}),
                               ...(note ? { note } : {})
@@ -284,7 +288,8 @@ function Form({ draft }: { draft: PresetDraft }) {
         {painting && (
           <MaskEditor
             open
-            assetId={painting}
+            // On the file that goes (the copy its mask was painted on, if any).
+            assetId={template?.assetId === painting ? (template.sendAssetId ?? painting) : painting}
             kind="mask"
             {...(template?.assetId === painting && template.maskId
               ? { layerId: template.maskId }

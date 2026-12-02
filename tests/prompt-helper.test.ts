@@ -2,8 +2,9 @@
 // fake servers only (never a real API):
 //  - a General-mode message with the helper's instructions (system →
 //    project → helper → skills in use; no list, no tools), through the gate;
-//  - only a helper message may carry a mask or markup in General mode, and
-//    it's never sent to any provider; the phone can't skip a check with it;
+//  - a helper message never carries a mask or markup (General mode doesn't):
+//    only a flag says Image 1 has one, for its words; the phone can't skip a
+//    check with it;
 //  - nothing goes to an image model from the helper;
 //  - its estimate counts its images and every image in the chat;
 //  - "Use in Direct": the Direct prompt is exactly your text, and the image
@@ -84,10 +85,8 @@ describe('the helper’s texts', () => {
       background: 'transparent',
       format: 'png',
       extras: { complexity: 'high' },
-      images: [
-        { role: 'reference', purpose: 'item', note: 'only the hat' },
-        { role: 'edit', maskId: 'm1' }
-      ],
+      images: [{ role: 'reference', purpose: 'item', note: 'only the hat' }, { role: 'edit' }],
+      layer: 'mask',
       skills: true
     })
     expect(t).toContain('to GPT-Image 2.6 Flare as its prompt')
@@ -168,17 +167,25 @@ describe('Write the prompt', () => {
     expect(posts(h)).toEqual([])
   })
 
-  it('only a helper message may carry a mask in General mode; it’s kept and never sent', async () => {
+  it('never carries a mask (General mode doesn’t): only its words say Image 1 has one', async () => {
     h = await chatHarness('helper-mask')
     const s = h.chat.createSession()
     const up = (await h.uploads.add(photo(64, 48), 'p.png')).asset
     const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
     const att = [{ assetId: up.id, role: 'edit' as const, maskId: mask.id }]
-    // A normal General message with a mask or markup is still refused (from the phone too).
-    for (const origin of [undefined, 'phone'] as const)
+    // A General message with a mask or markup is refused, the helper's too (from the phone too).
+    for (const origin of [undefined, 'phone'] as const) {
       await expect(
         h.chat.send(s.id, h.draft('hi', { mode: 'general', attachments: att }), origin)
       ).rejects.toThrow(/needs Chat or Direct mode/)
+      await expect(
+        h.chat.send(s.id, helper(h, 'hi', { attachments: att }), origin)
+      ).rejects.toThrow(/needs Chat or Direct mode/)
+    }
+    // The flag alone is only the helper's.
+    await expect(
+      h.chat.send(s.id, h.draft('hi', { mode: 'general', helperLayer: 'mask' }))
+    ).rejects.toThrow(/prompt helper/)
     // The helper flag can't turn another mode into a helper message.
     await expect(
       h.chat.send(s.id, h.draft('hi', { mode: 'chat', helper: true, attachments: att }), 'phone')
@@ -189,11 +196,17 @@ describe('Write the prompt', () => {
     await expect(h.chat.send(s.id, helper(h, 'hi', { files: [up.id] }), 'phone')).rejects.toThrow(
       /words and images only/
     )
-    // A helper message: allowed, the mask kept on it, never sent.
-    await h.chat.send(s.id, helper(h, 'put a boat in the masked area', { attachments: att }))
+    // The helper: the image, and a flag saying it has a mask (its words only).
+    const plain = [{ assetId: up.id, role: 'edit' as const }]
+    await h.chat.send(
+      s.id,
+      helper(h, 'put a boat in the masked area', { attachments: plain, helperLayer: 'mask' })
+    )
     const ms = await h.idle(s.id)
     expect(reply(ms).status).toBe('done')
-    expect(ms.find((m) => m.role === 'user')!.attachments).toEqual(att)
+    const user = ms.find((m) => m.role === 'user')!
+    expect(user.attachments).toEqual(plain)
+    expect(user.helperLayer).toBe('mask')
     const body = posts(h)[0]
     const json = JSON.stringify(body)
     const images = (body.input as Json[]).flatMap((i) =>
@@ -203,11 +216,10 @@ describe('Write the prompt', () => {
     )
     expect(images).toHaveLength(1)
     expect(json).toContain('only inside the mask the user painted')
-    expect(json).toContain('(the image to edit, with a mask the user painted)')
     expect(imageCalls(h)).toEqual([])
     expect(body.tools ?? []).toEqual([])
     // The mask's own file was never sent anywhere.
-    const maskBytes = (await h.images.layerBytesOf(mask.id))!.bytes
+    const maskBytes = (await h.images.bytesOf(mask.id))!.bytes
     expect(json).not.toContain(Buffer.from(maskBytes).toString('base64').slice(0, 200))
   })
 

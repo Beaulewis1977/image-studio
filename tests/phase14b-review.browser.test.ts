@@ -167,3 +167,55 @@ describe('a preset’s skills and images', () => {
     }
   })
 })
+
+describe('round 3: the helper never carries a mask', () => {
+  it('Write the prompt sends no mask (only that Image 1 has one); Use in Direct fills only the prompt; Try again resends it as stored', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { presetFrame: true })
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await page.getByRole('radio', { name: 'Direct' }).click()
+      // A template: img-3 to edit, with its mask.
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-menu]').getByText('Frame', { exact: true }).click()
+      const items = page.locator('[data-tray-item]')
+      await expect.poll(() => items.count()).toBe(1)
+      await items.first().locator('[title="Has a mask"]').waitFor()
+      const box = page.getByRole('textbox', { name: 'Message' })
+      await box.fill('frog sticker')
+      await page.locator('[data-helper-estimate]').waitFor()
+      await page.locator('[data-write-prompt]').click()
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const first = (await calls(page, 'send'))[0].args[2] as {
+        helper?: boolean
+        helperLayer?: string
+        attachments: Record<string, unknown>[]
+      }
+      expect(first).toMatchObject({ helper: true, helperLayer: 'mask' })
+      expect(first.attachments).toEqual([{ assetId: 'img-3', role: 'edit' }])
+      const card = page.locator('[data-prompt-card]').last()
+      await expect.poll(() => card.locator('[data-helper-prompt]').textContent()).toBe(PROMPT)
+      // Use in Direct: only the prompt; your image and its mask stay in the tray.
+      await box.fill('something else')
+      await card.locator('[data-use-in-direct]').click()
+      await expect.poll(() => box.inputValue()).toBe(PROMPT)
+      expect(await items.count()).toBe(1)
+      expect(await items.first().getAttribute('data-tray-item')).toBe('img-3')
+      expect(await items.first().locator('[title="Has a mask"]').count()).toBe(1)
+      expect(await calls(page, 'send')).toHaveLength(1)
+      // Try again: the helper message as it was stored (no mask, the flag).
+      await card.locator('[data-helper-again]').click()
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(2)
+      const again = (await calls(page, 'send'))[1].args[2] as {
+        helperLayer?: string
+        attachments: Record<string, unknown>[]
+      }
+      expect(again).toMatchObject({ helper: true, helperLayer: 'mask' })
+      expect(again.attachments).toEqual([{ assetId: 'img-3', role: 'edit' }])
+    } finally {
+      await closePage(page)
+    }
+  })
+})

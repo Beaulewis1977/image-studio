@@ -27,7 +27,7 @@ import type { Database } from '../services/db'
 import { extFor } from '../chat/image-store'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
-import { isLayerFile } from './plan'
+import { isLayer } from './plan'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
 import { sniffDocument } from './documents'
 import { tooLargeText, uploadLimit, type DocFacts } from '@shared/documents'
@@ -293,10 +293,9 @@ export class UploadStore {
     return { asset, facts }
   }
 
-  /** A mask or markup (or a copy of one) is never copied as an image (Phase 14b). */
+  /** A mask or markup is never copied as an image (Phase 14b): its copies can't exist. */
   private notLayer(a: Asset): void {
-    if (isLayerFile(a, (x) => this.d.db.assets.get(x)))
-      throw new UploadError('A mask or markup can’t be copied as an image.')
+    if (isLayer(a)) throw new UploadError('A mask or markup can’t be copied as an image.')
   }
 
   /** A copy the app already made of this image with these changes. */

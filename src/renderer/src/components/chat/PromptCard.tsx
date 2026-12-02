@@ -1,13 +1,13 @@
 // The prompt helper's reply (Phase 14b): the prompt in a box, any
 // "Settings:" line as a note under it (shown, never applied), and
-//  - Use in Direct: the prompt into the composer in Direct mode, with the
-//    request's images, uses, notes, mask and settings (nothing is sent until
+//  - Use in Direct: only the prompt into the composer, in Direct mode (your
+//    images, masks and settings there stay as they are; nothing is sent until
 //    you press Send; the image records that the helper wrote it);
 //  - Edit: your rough request and its images back in the composer, to change
 //    and write again;
-//  - Try again: the same request again, as a new helper message (through the
-//    gate like any message; one at a time). Neither sends anything to the
-//    image model.
+//  - Try again: the same request again, as it was stored, as a new helper
+//    message (through the gate like any message; one at a time). Neither
+//    sends anything to the image model.
 // "What was sent" under it shows the helper's instructions and skills.
 
 import { useState } from 'react'
@@ -22,14 +22,12 @@ import { modelInfo, useCatalog } from '@/lib/models'
 import { Button } from '../ui/button'
 import { ReplySections } from './WhatWasSent'
 
-/** The request's images as the composer takes them back. */
+/** The request's images as the composer takes them back (a helper message never has a mask). */
 function inputsOf(asked: Message): ReusePick['inputs'] {
   return (asked.attachments ?? []).map((a) => ({
     assetId: a.assetId,
     role: a.role,
     ...(a.sendAssetId ? { sendAssetId: a.sendAssetId } : {}),
-    ...(a.maskId ? { maskId: a.maskId } : {}),
-    ...(a.markupId ? { markupId: a.markupId } : {}),
     ...roleOf(a)
   }))
 }
@@ -47,17 +45,7 @@ export function PromptCard({ m, asked }: { m: Message; asked?: Message }) {
     toast(`${what} (Direct mode): nothing is sent until you press Send`)
   }
   const useIt = (): void => {
-    if (!asked || !send) return
-    fill(
-      {
-        prompt,
-        promptBy: m.id,
-        imageModel: send.imageModel,
-        image: send.image,
-        inputs: inputsOf(asked)
-      },
-      'The prompt is in the composer'
-    )
+    fill({ prompt, promptBy: m.id, textOnly: true, inputs: [] }, 'The prompt is in the composer')
   }
   const edit = (): void => {
     if (!asked || !send) return
@@ -82,6 +70,7 @@ export function PromptCard({ m, asked }: { m: Message; asked?: Message }) {
         again: m.id,
         text: asked.text,
         ...(asked.attachments?.length ? { attachments: asked.attachments } : {}),
+        ...(asked.helperLayer ? { helperLayer: asked.helperLayer } : {}),
         ...(asked.preset ? { preset: asked.preset } : {})
       })
       .catch((e: unknown) => toast.error('Not sent', { description: errorMessage(e) }))

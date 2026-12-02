@@ -23,9 +23,7 @@ function image(
   sendId: string,
   handle: string,
   get: (id: string) => Asset | undefined,
-  loader: ImageLoader,
-  /** The edit's mask or markup: read as a layer (an image never is one). */
-  layer = false
+  loader: ImageLoader
 ): ContextImage {
   return {
     assetId,
@@ -33,10 +31,7 @@ function image(
     sendId,
     mime: loader.mimeOf(sendId) ?? get(sendId)?.mime ?? 'image/png',
     load: async () => {
-      const b =
-        layer && loader.layerBytesOf
-          ? await loader.layerBytesOf(sendId)
-          : await loader.bytesOf(sendId)
+      const b = await loader.bytesOf(sendId)
       if (!b) throw new Error(`Image ${handle} isn’t available any more.`)
       return b.bytes
     }
@@ -68,10 +63,10 @@ export function requestInputs(
   const first = ordered[0]
   const out: RequestInputs = { inputs, dims }
   if (first?.role === 'edit' && first.maskId) {
-    out.mask = image(first.maskId, first.maskId, 'mask', get, loader, true)
+    out.mask = image(first.maskId, first.maskId, 'mask', get, loader)
     out.dims.push(dimsOf(get(first.maskId)))
   } else if (first?.role === 'edit' && first.markupId) {
-    out.markup = image(first.markupId, first.markupId, 'markup', get, loader, true)
+    out.markup = image(first.markupId, first.markupId, 'markup', get, loader)
     out.dims.push(dimsOf(get(first.markupId)))
   }
   return out

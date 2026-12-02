@@ -36,4 +36,6 @@ export interface StubOptions {
   ffmpeg?: 'none' | 'ready'
   /** A global preset "Kit" that pins exact-text and brings img-3 for its style (Phase 14b). */
   presetKit?: boolean
+  /** A global template preset "Frame": img-3 to edit, with a saved mask (Phase 14b). */
+  presetFrame?: boolean
 }
