@@ -82,6 +82,8 @@ function readBody(req: IncomingMessage): Promise<Json | null> {
 }
 
 const IMAGE_WORDS = /\b(image|picture|draw|photo|make|create|edit|change|darker|video|animate)\w*/i
+// The app's own "[Attached: Image 1 = img_…]" line (Phase 14b) isn't the user's words.
+const said = (t: string): string => t.replace(/\[Attached: [^\]]*\]/g, '')
 
 export async function startFakeco(opts: { scenario?: string } = {}): Promise<FakecoServer> {
   let current = opts.scenario ?? 'ok'
@@ -140,17 +142,17 @@ export async function startFakeco(opts: { scenario?: string } = {}): Promise<Fak
         const afterTool = last?.who === 'tool'
         const reply = afterTool
           ? 'All done. '
-          : IMAGE_WORDS.test(prompt)
+          : IMAGE_WORDS.test(said(prompt))
             ? 'On it. '
             : `Fakeco heard: ${prompt}`
         for (const w of reply.match(/\S+\s*/g) ?? []) send('token', { t: w })
-        if (!afterTool && IMAGE_WORDS.test(prompt)) {
+        if (!afterTool && IMAGE_WORDS.test(said(prompt))) {
           const video = /\bvideo|animate\b/i.test(prompt) && tools.includes('create_video')
           const edit =
             (b.force === 'edit_image' || /\b(edit|change|darker)\b/i.test(prompt)) &&
             tools.includes('edit_image')
           // The image the user attached to edit, when the message says so.
-          const target = /\[Attached: (img_\d+) \(to edit/.exec(prompt)?.[1] ?? 'img_1'
+          const target = /= (img_\d+) \(the image to edit/.exec(prompt)?.[1] ?? 'img_1'
           const tool = video
             ? 'create_video'
             : edit

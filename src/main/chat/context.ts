@@ -9,6 +9,7 @@ import type { Asset } from '@shared/entities'
 import type { ContextFile, ContextImage, ContextItem } from '../providers/types'
 import { FileUnavailable } from '../providers/context-files'
 import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
+import { cleanNote, describeInput, inputOrder } from '@shared/edits'
 
 export interface ImageLoader {
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
@@ -106,15 +107,23 @@ export function imageHandles(messages: Message[], upTo?: string): Map<string, st
   return out
 }
 
-/** "[Attached: img_4 (to edit, with a mask), img_5 (reference)]" for the chat model. */
+/**
+ * The images a message has, numbered in the order they're sent, with what
+ * each is for and its note (Phase 14b), for the chat model:
+ * "[Attached: Image 1 = img_4 (the image to edit, with a mask the user
+ * painted), Image 2 = img_5 (a reference for its style; note: "…")]".
+ */
 export function attachmentLine(m: Message, handles: Map<string, string>): string {
-  const parts = (m.attachments ?? []).map((a) => {
+  const parts = inputOrder(m.attachments ?? []).map((a, i) => {
     const h = handles.get(a.assetId) ?? 'img'
-    const what =
-      a.role === 'edit'
-        ? `to edit${a.maskId ? ', with a mask the user painted' : a.markupId ? ', with the user’s markup' : ''}`
-        : 'reference'
-    return `${h} (${what})`
+    const layer =
+      a.role === 'edit' && a.maskId
+        ? ', with a mask the user painted'
+        : a.role === 'edit' && a.markupId
+          ? ', with the user’s markup'
+          : ''
+    const note = cleanNote(a.note)
+    return `Image ${i + 1} = ${h} (${describeInput(a)}${layer}${note ? `; note: "${note}"` : ''})`
   })
   return parts.length ? `[Attached: ${parts.join(', ')}]` : ''
 }

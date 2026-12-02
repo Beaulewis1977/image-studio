@@ -41,6 +41,7 @@ import { coerceEffort, coerceImageOptions, optionLabel } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import type { AttachResult } from '@shared/api'
+import { cleanNote, hasRole, imageNotesBlock } from '@shared/edits'
 import {
   ASSET_DRAG,
   assetUrl,
@@ -49,6 +50,7 @@ import {
   fromAsset,
   fromResult,
   makeCopy,
+  roleOf,
   setEditTarget,
   toAttachments,
   useComposerInbox,
@@ -276,7 +278,8 @@ export function Composer({
     let live = true
     void Promise.all(always.map((r) => api.getAsset(r.assetId))).then((assets) => {
       if (!live) return
-      for (const a of assets) if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
+      for (const [k, a] of assets.entries())
+        if (a) addItem({ ...fromAsset(a, 'reference'), ...roleOf(always[k]), fromProject: true })
     })
     return () => {
       live = false
@@ -286,8 +289,9 @@ export function Composer({
     (r) => r.use === 'available' && !items.some((x) => x.assetId === r.assetId)
   )
   const addAvailable = (id: string): void => {
+    const r = projectRefs?.find((x) => x.assetId === id)
     void api.getAsset(id).then((a) => {
-      if (a) addItem({ ...fromAsset(a, 'reference'), fromProject: true })
+      if (a) addItem({ ...fromAsset(a, 'reference'), ...roleOf(r), fromProject: true })
     })
   }
 
@@ -356,7 +360,8 @@ export function Composer({
                     // The copy that went (without location, a PNG copy…), checked again when sent.
                     ...(p.inputs[k].sendAssetId ? { sendAssetId: p.inputs[k].sendAssetId } : {}),
                     ...(p.inputs[k].maskId ? { maskId: p.inputs[k].maskId } : {}),
-                    ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {})
+                    ...(p.inputs[k].markupId ? { markupId: p.inputs[k].markupId } : {}),
+                    ...roleOf(p.inputs[k])
                   }
                 ]
               : []
@@ -612,8 +617,32 @@ export function Composer({
     clearLayer: (id) =>
       setItems((cur) =>
         cur.map((x) => (x.assetId === id ? { ...x, maskId: undefined, markupId: undefined } : x))
-      )
+      ),
+    setPurpose: (id, purpose) =>
+      setItems((cur) =>
+        cur.map((x) => (x.assetId === id ? { ...x, purpose: purpose ?? undefined } : x))
+      ),
+    setNote: (id, note) =>
+      setItems((cur) => cur.map((x) => (x.assetId === id ? { ...x, note: cleanNote(note) } : x)))
   }
+  // Direct mode (Phase 14b): the notes block goes into your text only when you
+  // add it, where you see it; it's never added at Send.
+  const notesBlock = direct && items.length ? imageNotesBlock(toAttachments(items)) : ''
+  const trayNotes = notesBlock
+    ? {
+        add: () => {
+          if (!text.includes(notesBlock))
+            setText(
+              text.trim()
+                ? `${text.trimEnd()}
+
+${notesBlock}`
+                : notesBlock
+            )
+        },
+        missing: items.some(hasRole) && !text.includes(notesBlock)
+      }
+    : undefined
   const whileAttaching = async (work: () => Promise<void>): Promise<void> => {
     if (attachingRef.current) return
     attachingRef.current = true
@@ -781,6 +810,7 @@ export function Composer({
           ? { layerBlock: `not with ${optionLabel(opts.image.format)} output` }
           : {})}
         actions={trayActions}
+        {...(trayNotes ? { notes: trayNotes } : {})}
       />
       {painting && (
         <MaskEditor

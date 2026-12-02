@@ -141,7 +141,8 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   const imageTool = tools.find((t) => t.type === 'image_generation')
   const fnNames = tools.filter((t) => t.type === 'function').map((t) => String(t.name))
   const prompt = lastUserText(body.input)
-  const wantsImage = IMAGE_WORDS.test(prompt)
+  // The app's own "[Attached: Image 1 = img_…]" line (Phase 14b) isn't the user's words.
+  const wantsImage = IMAGE_WORDS.test(prompt.replace(/\[Attached: [^\]]*\]/g, ''))
   const afterTool = endsWithToolOutput(body.input)
   // Skills (Phase 14a, tests only): a message with "skill:<name>" reads that
   // skill with load_skill first (when it's offered) and makes the image in the
@@ -286,7 +287,7 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   const wantsEdit =
     forced === 'edit_image' || /\b(edit|change|darker|brighter|remove|same)\b/i.test(prompt)
   // The image the user attached to edit, when the message says so.
-  const target = /\[Attached: (img_\d+) \(to edit/.exec(prompt)?.[1] ?? 'img_1'
+  const target = /= (img_\d+) \(the image to edit/.exec(prompt)?.[1] ?? 'img_1'
   const fn =
     imageNow || (!afterTool && !!forced)
       ? wantsEdit && fnNames.includes('edit_image')

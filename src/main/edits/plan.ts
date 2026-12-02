@@ -7,7 +7,12 @@
 
 import type { InputPlan } from '@shared/chat'
 import type { Asset } from '@shared/entities'
-import type { EditSettings, ImageFacts, MessageAttachment } from '@shared/edits'
+import {
+  inputOrder,
+  type EditSettings,
+  type ImageFacts,
+  type MessageAttachment
+} from '@shared/edits'
 import type { ImageCaps } from '@shared/providers/types'
 
 /** Conservative limits when the receiving model doesn't give its own (a chat model looking at images). */
@@ -82,14 +87,7 @@ function changesOf(send: Asset, get: (id: string) => Asset | undefined): Set<str
 }
 
 export function planInputs(p: PlanInput): Plan {
-  const ordered = [
-    ...p.attachments.filter((a) => a.role === 'edit').slice(0, 1),
-    ...p.attachments
-      .filter((a) => a.role === 'edit')
-      .slice(1)
-      .map((a) => ({ ...a, role: 'reference' as const })),
-    ...p.attachments.filter((a) => a.role === 'reference')
-  ]
+  const ordered = inputOrder(p.attachments)
   const caps = p.caps
   const limits = caps?.inputs ?? DEFAULT_LIMITS
   const inputs: InputPlan[] = []

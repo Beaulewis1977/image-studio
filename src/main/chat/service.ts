@@ -38,7 +38,7 @@ import {
   type Session,
   type StylePreset
 } from '@shared/entities'
-import type { Lineage, MessageAttachment } from '@shared/edits'
+import { withRole, type Lineage, type MessageAttachment } from '@shared/edits'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
 import {
@@ -130,7 +130,13 @@ import { SkillStore } from '../skills/store'
 import { TextStore } from '../skills/texts'
 import { buildInstructions, inUseBlock, listBlock } from '../skills/instructions'
 import { pickSkills, type SkillInfo } from '@shared/skills'
-import type { NameFrom, ReplySent, SentRecord, SentSkill } from '@shared/sent'
+import {
+  sentRefs,
+  type NameFrom,
+  type ReplySent,
+  type SentRecord,
+  type SentSkill
+} from '@shared/sent'
 import { cleanFileName, givenName } from '@shared/naming'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
@@ -622,11 +628,14 @@ export class ChatService {
     }
     if (patch.references) {
       const seen = new Set<string>()
-      const refs = patch.references.filter((r) => {
-        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
-        seen.add(r.assetId)
-        return true
-      })
+      const refs = patch.references
+        .filter((r) => {
+          if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
+          seen.add(r.assetId)
+          return true
+        })
+        .map((r) => withRole({ ...r, role: 'reference' as const }))
+        .map(({ role: _role, ...r }) => r)
       if (refs.length) next.references = refs
       else delete next.references
     }
@@ -1567,7 +1576,7 @@ export class ChatService {
     // later turns know which file is the one without location.
     const ordered = (plan?.ordered ?? []).map((a, i) => {
       const ch = plan!.inputs[i]?.changes
-      return ch?.length ? { ...a, changes: ch } : a
+      return withRole(ch?.length ? { ...a, changes: ch } : a)
     })
     const m: Message = {
       id: randomUUID(),
@@ -2696,9 +2705,11 @@ export class ChatService {
               : {})
           }
         : undefined
+    const refs = sentRefs(user?.attachments)
     return {
       mode: user?.send?.mode ?? 'chat',
       promptFrom,
+      ...(refs.length ? { refs } : {}),
       ...(promptFrom !== 'direct' && step !== undefined ? { step } : {}),
       ...(reply ? { reply } : {}),
       ...(estimate ? { estimate } : user?.estimate ? { estimate: user.estimate } : {}),

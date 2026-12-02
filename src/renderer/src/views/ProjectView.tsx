@@ -30,6 +30,7 @@ import { Segmented } from '@/components/ui/segmented'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { SkillsChip } from '@/components/chat/SkillsChip'
+import { RoleFields } from '@/components/chat/RoleFields'
 import { projectNamePattern } from '@shared/settings-schema'
 
 function save(id: string, patch: ProjectPatch): Promise<void> {
@@ -389,6 +390,19 @@ function References({ project }: { project: Project }) {
                 }
               ]}
               className="mt-1.5"
+            />
+            <RoleFields
+              purpose={r.purpose}
+              note={r.note}
+              onChange={({ purpose, note }) =>
+                put(
+                  refs.map((x) => {
+                    if (x.assetId !== r.assetId) return x
+                    const { purpose: _p, note: _n, ...rest } = x
+                    return { ...rest, ...(purpose ? { purpose } : {}), ...(note ? { note } : {}) }
+                  })
+                )
+              }
             />
           </div>
         ))}

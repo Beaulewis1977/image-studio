@@ -13,6 +13,8 @@ import { api, errorMessage } from '@/lib/api'
 import { imageUrl } from '@/lib/image-url'
 import { formatCost } from '@/lib/cost'
 import { imageOptionsOf, reuseInComposer } from '@/lib/reuse'
+import { roleOf } from '@/lib/attachments'
+import { PURPOSE_LABEL } from '@shared/edits'
 import { HOW, NOT_RECORDED, sentDetails, sentPrompt, stepWord } from '@/lib/sent'
 import { openSession } from '@/lib/store'
 import { Button } from '../ui/button'
@@ -93,7 +95,9 @@ export function WhatWasSent({
           ? { sendAssetId: a.lineage.sentIds[i] }
           : {}),
         ...(i === 0 && a.lineage?.maskId ? { maskId: a.lineage.maskId } : {}),
-        ...(i === 0 && a.lineage?.markupId ? { markupId: a.lineage.markupId } : {})
+        ...(i === 0 && a.lineage?.markupId ? { markupId: a.lineage.markupId } : {}),
+        // The use and note you gave it (Phase 14b).
+        ...roleOf(s?.refs?.find((r) => r.assetId === id))
       }))
     })
     onReused?.()
@@ -162,6 +166,17 @@ export function WhatWasSent({
         ) : (
           <span className="text-muted-foreground">None</span>
         )}
+        {s?.refs?.length ? (
+          <ul className="mt-1.5 space-y-0.5 text-2xs" data-sent-refs>
+            {s.refs.map((r) => (
+              <li key={`${r.assetId}-${r.n}`}>
+                Image {r.n}
+                {r.purpose ? `: ${PURPOSE_LABEL[r.purpose]}` : ''}
+                {r.note ? <span className="text-muted-foreground"> · note: {r.note}</span> : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </Section>
       {s?.reply && (
         <Section title="Instructions">

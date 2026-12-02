@@ -39,6 +39,7 @@ const sendOptions = z.object({
   appImageTools: z.boolean().optional()
 })
 
+const refPurpose = z.enum(['style', 'subject', 'item', 'layout', 'colours', 'background', 'other'])
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
 const attachment = z.object({
   assetId: id,
@@ -49,7 +50,10 @@ const attachment = z.object({
     .max(3)
     .optional(),
   maskId: id.optional(),
-  markupId: id.optional()
+  markupId: id.optional(),
+  // Phase 14b: what a reference is for, and a note (cleaned when it's kept).
+  purpose: refPurpose.optional(),
+  note: z.string().max(1000).optional()
 })
 
 const draft = sendOptions.extend({
@@ -126,7 +130,16 @@ const projectPatch = z
     instructions: z.string().max(20_000),
     defaults: projectDefaults,
     references: z
-      .array(z.object({ assetId: id, use: z.enum(['always', 'available']) }).strict())
+      .array(
+        z
+          .object({
+            assetId: id,
+            use: z.enum(['always', 'available']),
+            purpose: refPurpose.optional(),
+            note: z.string().max(1000).optional()
+          })
+          .strict()
+      )
       .max(16)
   })
   .partial()

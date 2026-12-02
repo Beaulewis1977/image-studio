@@ -3,6 +3,7 @@
 import type { Asset } from '@shared/entities'
 import type { SentSkill } from '@shared/sent'
 import { formatCost } from './cost'
+import { PURPOSE_LABEL } from '@shared/edits'
 
 export const NOT_RECORDED = 'Not recorded (made before 1.5.0)'
 
@@ -55,6 +56,16 @@ export function sentDetails(a: Asset): string {
       : []),
     ...(s?.notes?.length ? [`Notes: ${s.notes.join(' · ')}`] : []),
     ...(a.lineage?.inputIds.length ? [`Images sent: ${a.lineage.inputIds.length}`] : []),
+    ...(s?.refs?.length
+      ? [
+          `Image uses and notes: ${s.refs
+            .map(
+              (r) =>
+                `Image ${r.n}${r.purpose ? ` (${PURPOSE_LABEL[r.purpose]})` : ''}${r.note ? `: ${r.note}` : ''}`
+            )
+            .join('; ')}`
+        ]
+      : []),
     ...(s?.reply
       ? [
           `Skills: ${

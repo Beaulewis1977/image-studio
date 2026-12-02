@@ -5,6 +5,7 @@
 import { useEffect } from 'react'
 import type { ImageOptionValues } from '@shared/options'
 import type { ModelRef } from '@shared/providers/types'
+import type { RefPurpose } from '@shared/edits'
 
 export interface ReusePick {
   prompt: string
@@ -18,6 +19,9 @@ export interface ReusePick {
     sendAssetId?: string
     maskId?: string
     markupId?: string
+    /** Its use and note (Phase 14b). */
+    purpose?: RefPurpose
+    note?: string
   }[]
 }
 
