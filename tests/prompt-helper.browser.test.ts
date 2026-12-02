@@ -157,3 +157,69 @@ describe('Write the prompt', () => {
     }
   })
 })
+
+describe('presets with images and skills', () => {
+  it('Save current as preset takes the tray’s references; picking it brings them and its skill; a missing one is said', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await page.getByRole('radio', { name: 'Chat', exact: true }).click()
+      await nextAttach(page, ['photo.png', 'ref.png'])
+      await page.getByRole('button', { name: 'Attach images' }).click()
+      const items = page.locator('[data-tray-item]')
+      await expect.poll(() => items.count()).toBe(2)
+      const ids = await items.evaluateAll((els) =>
+        els.map((e) => e.getAttribute('data-tray-item')!)
+      )
+      // Both as references; the second for its style.
+      await items.first().hover()
+      await page.getByRole('button', { name: 'Options for photo.png' }).click()
+      await page.getByRole('menuitem', { name: 'Use as a reference only' }).click()
+      await items.nth(1).hover()
+      await page.getByRole('button', { name: 'Options for ref.png' }).click()
+      await page.getByRole('menuitemradio', { name: 'Style' }).click()
+      // Save current as preset: the images come along, with their use.
+      await page.locator('[data-style-picker]').click()
+      await page.getByRole('button', { name: /Save current as preset/ }).click({ timeout: 15_000 })
+      const editor = page.locator('[data-preset-editor]')
+      await editor.waitFor({ state: 'visible', timeout: 15_000 })
+      await expect.poll(() => editor.locator('[data-preset-image]').count()).toBe(2)
+      await editor.getByLabel('Preset name').fill('Kit')
+      await editor.getByRole('checkbox', { name: 'Preset pins exact-text' }).click()
+      await editor.getByRole('button', { name: 'Make preset' }).click()
+      await expect.poll(async () => (await calls(page, 'savePreset')).length).toBe(1)
+      const saved = (await calls(page, 'savePreset'))[0].args[0] as {
+        references: { assetId: string; purpose?: string }[]
+        options: { skills?: string[] }
+      }
+      expect(saved.references).toEqual([{ assetId: ids[0] }, { assetId: ids[1], purpose: 'style' }])
+      expect(saved.options.skills).toEqual(['exact-text'])
+      // Empty the tray; the first image is now "in the Trash".
+      for (const name of ['photo.png', 'ref.png'])
+        await page.getByRole('button', { name: `Remove ${name}` }).click({ force: true })
+      await expect.poll(() => items.count()).toBe(0)
+      await page.evaluate((id) => {
+        ;(globalThis as unknown as { stub: { goneAssets: string[] } }).stub.goneAssets = [id]
+      }, ids[0])
+      // Pick it: the image that's there comes in, numbered, with its use; the skill is pinned.
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-menu]').getByText('Kit', { exact: true }).click()
+      await expect.poll(() => items.count()).toBe(1)
+      expect(await items.first().textContent()).toContain('1 · Style')
+      await expect
+        .poll(() => page.locator('[data-sonner-toast]').first().textContent())
+        .toContain('1 image is missing')
+      await expect
+        .poll(() => page.locator('[data-skills-chip]').textContent())
+        .toContain('Exact text in images')
+      // Let it go: its image goes with it.
+      await page.getByRole('button', { name: 'Remove the Kit style' }).click()
+      await expect.poll(() => items.count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

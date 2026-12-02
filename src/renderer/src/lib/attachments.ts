@@ -28,6 +28,8 @@ export interface TrayItem extends MessageAttachment {
   keepLocation?: boolean
   /** One of the chat's project's reference images (put in by the project; remove it for this message). */
   fromProject?: boolean
+  /** Put in by this style preset (Phase 14b; it goes when the preset is let go). */
+  fromPreset?: string
 }
 
 export { imageUrl, type ImageSize } from './image-url'

@@ -229,6 +229,8 @@ export interface PresetInput {
   text: string
   position: 'before' | 'after'
   options?: StylePreset['options']
+  /** Phase 14b. */
+  references?: StylePreset['references']
 }
 
 /** What a backup would hold (Settings → Data). */

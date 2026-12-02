@@ -169,6 +169,8 @@ export interface StubState {
   texts: Record<string, string>
   /** The last draft the composer asked an estimate for (what it would send). */
   lastEstimate?: Draft
+  /** Images a test has "moved to the Trash": getAsset finds nothing (Phase 14b). */
+  goneAssets?: string[]
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -1450,6 +1452,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
     getAsset: async (id) => {
+      if (state.goneAssets?.includes(id)) return null
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
       // Animated GIFs in the tests' chats (Phase 7).

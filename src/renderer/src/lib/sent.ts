@@ -59,6 +59,7 @@ export function sentDetails(a: Asset): string {
             .join(', ')}`
         ]
       : []),
+    ...(s?.preset ? [`Style preset: ${s.preset.name}`] : []),
     ...(s?.notes?.length ? [`Notes: ${s.notes.join(' · ')}`] : []),
     ...(a.lineage?.inputIds.length ? [`Images sent: ${a.lineage.inputIds.length}`] : []),
     ...(s?.refs?.length

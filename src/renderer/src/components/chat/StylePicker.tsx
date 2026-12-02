@@ -7,6 +7,7 @@ import { Check, Palette, Plus, X } from 'lucide-react'
 import type { SendOptions } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
 import { editPreset } from '@/lib/presets'
+import { roleOf, type TrayItem } from '@/lib/attachments'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
@@ -16,12 +17,15 @@ export function StylePicker({
   projectId,
   picked,
   current,
+  tray,
   onPick
 }: {
   projectId: string | null
   picked: StylePreset | null
   /** The composer's options now (for "Save current as preset…"). */
   current: SendOptions
+  /** The composer's images now: its references can go with a new preset (Phase 14b). */
+  tray?: TrayItem[]
   onPick: (p: StylePreset | null) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -109,7 +113,18 @@ export function StylePicker({
               type="button"
               onClick={() => {
                 setOpen(false)
-                editPreset({ name: '', text: '', position: 'after', projectId, current })
+                // Your own reference images (not the project's) with their use and note.
+                const references = (tray ?? [])
+                  .filter((x) => x.role === 'reference' && !x.fromProject)
+                  .map((x) => ({ assetId: x.assetId, ...roleOf(x) }))
+                editPreset({
+                  name: '',
+                  text: '',
+                  position: 'after',
+                  projectId,
+                  current,
+                  ...(references.length ? { references } : {})
+                })
               }}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover"
             >

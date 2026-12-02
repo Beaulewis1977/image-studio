@@ -327,11 +327,40 @@ export function Composer({
   }, [sessionId, projectId, projectDefaults])
   const dropPreset = (): void => {
     setPreset(null)
+    // Its images go with it (Phase 14b).
+    if (itemsRef.current.some((x) => x.fromPreset))
+      setItems((cur) => cur.filter((x) => !x.fromPreset))
     const base = presetBase.current
     presetBase.current = null
     if (!base) return
     if (sessionId) void api.sendDefaults(sessionId).then(setOpts, () => setOpts(base))
     else setOpts(base)
+  }
+  /**
+   * A preset's images (Phase 14b) into the tray after yours, with their use
+   * and note (another preset's go). One that's gone is left out, and says so.
+   */
+  const presetImages = async (p: StylePreset): Promise<void> => {
+    const refs = p.references ?? []
+    const assets = await Promise.all(refs.map((r) => api.getAsset(r.assetId).catch(() => null)))
+    setItems((cur) => {
+      const mine = cur.filter((x) => !x.fromPreset)
+      const add = refs.flatMap((r, k) => {
+        const a = assets[k]
+        return a && !mine.some((x) => x.assetId === a.id)
+          ? [{ ...fromAsset(a, 'reference'), ...roleOf(r), fromPreset: p.id }]
+          : []
+      })
+      return [...mine, ...add]
+    })
+    const missing = assets.filter((a) => !a).length
+    if (missing)
+      toast.warning(
+        `“${p.name}”: ${missing === 1 ? '1 image is' : `${missing} images are`} missing`,
+        {
+          description: 'Moved to the Trash or deleted. The rest of the preset applies.'
+        }
+      )
   }
   // Reuse in Direct (its refs are declared with the composer's state above).
   useEffect(() => {
@@ -1042,6 +1071,7 @@ ${notesBlock}`
           projectId={projectId}
           picked={preset}
           current={opts}
+          tray={items}
           onPick={(p) => {
             if (!p) return dropPreset()
             // A preset's options are for this message only: never saved as the chat's choices.
@@ -1050,9 +1080,18 @@ ${notesBlock}`
             setPreset(p)
             setOpts(
               p.options
-                ? { ...base, ...p.options, image: { ...base.image, ...(p.options.image ?? {}) } }
+                ? {
+                    ...base,
+                    ...p.options,
+                    image: { ...base.image, ...(p.options.image ?? {}) },
+                    // Its skills are added to the chat's pins (Phase 14b).
+                    ...(p.options.skills
+                      ? { skills: [...new Set([...(base.skills ?? []), ...p.options.skills])] }
+                      : {})
+                  }
                 : base
             )
+            void presetImages(p)
           }}
         />
         {direct ? (

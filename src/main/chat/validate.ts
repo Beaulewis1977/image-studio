@@ -163,7 +163,20 @@ const presetInput = z
     projectId: id.nullable(),
     text: z.string().max(10_000),
     position: z.enum(['before', 'after']),
-    options: sendOptions.partial().optional()
+    options: sendOptions.partial().optional(),
+    // Phase 14b: reference images it attaches (cleaned when it's saved).
+    references: z
+      .array(
+        z
+          .object({
+            assetId: id,
+            purpose: refPurpose.optional(),
+            note: z.string().max(1000).optional()
+          })
+          .strict()
+      )
+      .max(16)
+      .optional()
   })
   .strict()
 

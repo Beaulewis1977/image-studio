@@ -428,6 +428,7 @@ export function AttachmentTray({
                       ? `reference (${PURPOSE_LABEL[it.purpose]})`
                       : 'reference'}
                   {it.fromProject ? ' · from the project' : ''}
+                  {it.fromPreset ? ' · from the preset' : ''}
                 </div>
                 {it.note && <div className="text-muted-foreground">Note: {it.note}</div>}
                 {p ? (

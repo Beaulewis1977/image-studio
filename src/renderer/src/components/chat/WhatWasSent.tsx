@@ -154,6 +154,11 @@ export function WhatWasSent({
               </span>
             ))}
         </dl>
+        {s?.preset && (
+          <div className="mt-1 text-2xs" data-sent-preset>
+            Style preset: {s.preset.name}
+          </div>
+        )}
         {s?.notes?.length ? (
           <ul className="mt-1 list-disc pl-4 text-2xs text-muted-foreground">
             {s.notes.map((n) => (

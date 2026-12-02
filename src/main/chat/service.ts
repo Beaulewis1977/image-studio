@@ -33,6 +33,7 @@ import { ANIMATE_OUTPUT_TOKENS, layerOptions, mergeOverrides, sendOptionsFrom } 
 import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
+  PRESET_MAX_IMAGES,
   type AssetTool,
   type Project,
   type Session,
@@ -667,6 +668,17 @@ export class ChatService {
     const old = input.id ? this.d.db.presets.get(input.id) : undefined
     if (input.id && !old) throw new Error('That preset no longer exists.')
     const all = this.d.db.presets.list()
+    // Its images (Phase 14b): each once, only ones in the app now, use and note cleaned.
+    const seen = new Set<string>()
+    const refs = (input.references ?? [])
+      .filter((r) => {
+        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
+        seen.add(r.assetId)
+        return true
+      })
+      .slice(0, PRESET_MAX_IMAGES)
+      .map((r) => withRole({ ...r, role: 'reference' as const }))
+      .map(({ role: _role, ...r }) => r)
     const p: StylePreset = {
       id: old?.id ?? randomUUID(),
       name,
@@ -674,11 +686,13 @@ export class ChatService {
       text: input.text.trim().slice(0, 10_000),
       position: input.position,
       ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
+      ...(refs.length ? { references: refs } : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
       updatedAt: t
     }
-    if (!p.text && !p.options) throw new Error('A preset needs a text or options.')
+    if (!p.text && !p.options && !p.references)
+      throw new Error('A preset needs a text, options or images.')
     this.d.db.presets.put(p)
     this.emitSessions()
     return p
@@ -2772,6 +2786,7 @@ export class ChatService {
       mode: user?.send?.mode ?? 'chat',
       promptFrom,
       ...(refs.length ? { refs } : {}),
+      ...(user?.preset ? { preset: { ...user.preset } } : {}),
       ...(promptFrom === 'direct' && user?.promptBy ? { helper: { ...user.promptBy } } : {}),
       ...(promptFrom !== 'direct' && step !== undefined ? { step } : {}),
       ...(reply ? { reply } : {}),

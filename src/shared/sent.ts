@@ -99,6 +99,8 @@ export interface SentRecord {
   name?: { value: string; from: NameFrom }
   /** The uses and notes you gave the message's images (Phase 14b; only those with one). */
   refs?: SentRef[]
+  /** The style preset the message was sent with (Phase 14b). */
+  preset?: { id: string; name: string }
   /** Direct: the prompt was written by the prompt helper (Phase 14b). */
   helper?: { messageId: string; chatModel: ModelRef; edited: boolean }
 }

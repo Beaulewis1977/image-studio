@@ -30,6 +30,10 @@ export function PresetList({ projectId }: { projectId: string | null }) {
                     ? `${p.position === 'before' ? 'Before' : 'After'}: ${p.text}`
                     : 'No text'}
                   {p.options ? ' · sets options' : ''}
+                  {p.references?.length
+                    ? ` · ${p.references.length} image${p.references.length === 1 ? '' : 's'}`
+                    : ''}
+                  {p.options?.skills?.length ? ` · pins ${p.options.skills.join(', ')}` : ''}
                 </div>
               </div>
               <Button
@@ -43,7 +47,8 @@ export function PresetList({ projectId }: { projectId: string | null }) {
                     text: p.text,
                     position: p.position,
                     projectId: p.projectId,
-                    ...(p.options ? { options: p.options } : {})
+                    ...(p.options ? { options: p.options } : {}),
+                    ...(p.references ? { references: p.references } : {})
                   })
                 }
               >
