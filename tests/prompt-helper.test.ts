@@ -207,7 +207,7 @@ describe('Write the prompt', () => {
     expect(imageCalls(h)).toEqual([])
     expect(body.tools ?? []).toEqual([])
     // The mask's own file was never sent anywhere.
-    const maskBytes = (await h.images.bytesOf(mask.id))!.bytes
+    const maskBytes = (await h.images.layerBytesOf(mask.id))!.bytes
     expect(json).not.toContain(Buffer.from(maskBytes).toString('base64').slice(0, 200))
   })
 

@@ -24,6 +24,7 @@ import type { Cost, ModelRef } from '@shared/providers/types'
 import type { LibrarySettings } from '@shared/types'
 import { writeFileAtomic } from '../core/json-store'
 import { isPng } from '../edits/png'
+import { isLayerFile } from '../edits/plan'
 import { buildMeta, SAVED_FIELDS, sidecarText, withPngText } from '../gallery/metadata'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
@@ -482,8 +483,25 @@ export class ImageStore {
     return bytes
   }
 
-  /** The bytes of an image the app has (to send it back to a provider). */
+  /**
+   * The bytes of an image the app has (to send it back to a provider). Never a
+   * mask or markup layer, nor a copy of one (Phase 14b): every image any
+   * request loads comes through here, so a layer never goes as an image.
+   */
   async bytesOf(id: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
+    if (isLayerFile(this.d.db.assets.get(id), (x) => this.d.db.assets.get(x)))
+      throw new Error('A mask or markup is never sent as an image.')
+    return this.read(id)
+  }
+
+  /** A mask or markup layer's bytes: the layer of a masked or marked-up edit, or the mask editor's. */
+  async layerBytesOf(id: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
+    const s = this.d.db.assets.get(id)?.source
+    if (s !== 'mask' && s !== 'markup') throw new Error('That isn’t a mask or markup.')
+    return this.read(id)
+  }
+
+  private async read(id: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
     const f = await this.fileOf(id)
     if (!f) return null
     return { bytes: new Uint8Array(await readFile(f.path)), mime: f.mime }

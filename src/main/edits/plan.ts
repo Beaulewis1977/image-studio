@@ -60,9 +60,19 @@ export function factsOf(a: Asset): ImageFacts {
   }
 }
 
-/** A painted mask or markup layer (an asset that's never an image of its own). */
-function isLayer(a: Asset): boolean {
-  return a.source === 'mask' || a.source === 'markup'
+/**
+ * A painted mask or markup layer, or a copy the app made of one (Phase 14b):
+ * never an image of its own. It's read only as the layer of the image it was
+ * painted on (ImageStore.layerBytesOf); it's never attached, copied or sent
+ * as an image.
+ */
+export function isLayerFile(a: Asset | undefined, get: (id: string) => Asset | undefined): boolean {
+  let cur = a
+  for (let i = 0; i < 5 && cur; i++) {
+    if (cur.source === 'mask' || cur.source === 'markup') return true
+    cur = cur.derivedFrom ? get(cur.derivedFrom.assetId) : undefined
+  }
+  return false
 }
 
 /** Is `copy` a copy the app made of `of` (directly, or a copy of its copy)? */
@@ -117,7 +127,7 @@ export function planInputs(p: PlanInput): Plan {
     }
     // A mask or markup is a layer of the image it was painted on, never an
     // image of its own: one attached as an image is never sent (Phase 14b).
-    if (isLayer(asset) || isLayer(sendAsset)) {
+    if (isLayerFile(asset, p.get) || isLayerFile(sendAsset, p.get)) {
       inputs.push({
         assetId: a.assetId,
         role: a.role,

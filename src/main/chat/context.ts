@@ -13,6 +13,8 @@ import { cleanNote, describeInput, inputOrder } from '@shared/edits'
 
 export interface ImageLoader {
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
+  /** A mask or markup layer, for the edit it goes with (absent: bytesOf). */
+  layerBytesOf?(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
   mimeOf(assetId: string): string | undefined
   /** What the chat model is told about it (imageFacts), when its record is known. */
   factsOf?(assetId: string): string | undefined

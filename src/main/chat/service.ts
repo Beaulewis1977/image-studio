@@ -348,6 +348,7 @@ export class ChatService {
     this.now = d.now ?? Date.now
     this.loader = {
       bytesOf: (id) => d.images.bytesOf(id),
+      layerBytesOf: (id) => d.images.layerBytesOf(id),
       mimeOf: (id) => d.db.assets.get(id)?.mime,
       factsOf: (id) => {
         const a = d.db.assets.get(id)
@@ -535,9 +536,14 @@ export class ChatService {
       : undefined
   }
 
-  /** An image's bytes (the mask editor, copies made in the window). */
+  /** An image's bytes (the mask editor, copies made in the window); a mask or markup as a layer. */
   async imageBytes(assetId: string): Promise<Uint8Array | null> {
-    return (await this.d.images.bytesOf(assetId))?.bytes ?? null
+    const s = this.d.db.assets.get(assetId)?.source
+    const layer = s === 'mask' || s === 'markup'
+    return (
+      (await (layer ? this.d.images.layerBytesOf(assetId) : this.d.images.bytesOf(assetId)))
+        ?.bytes ?? null
+    )
   }
 
   /** You opened the session: "finished" and "failed" marks go. */
@@ -1765,17 +1771,30 @@ export class ChatService {
     const by = helperReply ? this.promptBy(rt, helperReply, text) : undefined
     // "Try again" (Phase 14b): one at a time per helper reply (a double-click
     // never pays twice). Checked and queued with nothing awaited in between.
-    if (
-      again &&
-      rt.log
-        .list()
-        .some(
-          (x) =>
-            x.again === again &&
-            (x.status === 'queued' || x.status === 'waiting' || x.id === rt.live?.userId)
+    // One that stopped before it finished and may have been charged (cut off
+    // by a restart, say) is sent again only with its own Retry, which asks.
+    if (again) {
+      const all = rt.log.list()
+      const mine = all.filter((x) => x.again === again)
+      if (
+        mine.some(
+          (x) => x.status === 'queued' || x.status === 'waiting' || x.id === rt.live?.userId
         )
-    )
-      throw new Error('That prompt is already being written again.')
+      )
+        throw new Error('That prompt is already being written again.')
+      if (
+        all.some(
+          (r) =>
+            r.role === 'assistant' &&
+            r.status !== 'done' &&
+            r.charged === 'maybe' &&
+            mine.some((x) => x.id === r.replyTo)
+        )
+      )
+        throw new Error(
+          'The last Try again didn’t finish and may have been charged: use Retry on it (it asks first).'
+        )
+    }
     const m: Message = {
       id: randomUUID(),
       sessionId: sid,

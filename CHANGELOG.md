@@ -23,8 +23,10 @@ roles reach a model only as words you can see.
   - The reply is a **Prompt card**: the prompt, and a last "Settings:" line
     shown as a note (it's never applied). **Use in Direct** puts the prompt,
     images and settings in the composer; **Edit** puts your request back;
-    **Try again** asks again (one at a time). None of them sends anything to
-    an image model: only your Send does, with exactly the composer's text.
+    **Try again** asks again (one at a time; after one that was cut off and
+    may have been charged, use its Retry, which asks first). None of them
+    sends anything to an image model: only your Send does, with exactly the
+    composer's text.
     **Copy** copies the prompt without the "Settings:" note, and **What was
     sent** under the card shows the helper's instructions and skills.
   - What was sent says "prompt written by" the chat model (and whether you
@@ -53,8 +55,9 @@ roles reach a model only as words you can see.
   edit, you choose which one (never two). A mask that doesn't fit the image
   is never sent ("paint it again"). Saved from an edit whose mask was painted
   on a smaller or PNG copy, the template is that copy, with its mask.
-- A mask or markup file is never attached as an image of its own (in any
-  mode); only the image it was painted on carries it.
+- A mask or markup file is never attached, copied or sent as an image of its
+  own (in any mode, a copy of one or one already in a chat's history
+  included); only the image it was painted on carries it.
 - **Add starter presets** (Settings → Style presets): Draft, Final,
   Text-heavy, Cutout and Small edit, fitted to the models you have, only under
   names you don't use yet, and only when you press it.
