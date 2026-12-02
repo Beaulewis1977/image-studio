@@ -223,3 +223,23 @@ describe('presets with images and skills', () => {
     }
   })
 })
+
+describe('starter presets', () => {
+  it('Add starter presets adds them only when pressed', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
+      const list = page.locator('[data-preset-list="global"]')
+      await list.waitFor()
+      const before = await list.locator('[data-preset]').count()
+      expect(await calls(page, 'addStarterPresets')).toEqual([])
+      await list.locator('[data-add-starters]').click()
+      await expect.poll(async () => (await calls(page, 'addStarterPresets')).length).toBe(1)
+      await expect.poll(() => list.locator('[data-preset]').count()).toBe(before + 5)
+      expect(await list.textContent()).toContain('Text-heavy')
+    } finally {
+      await closePage(page)
+    }
+  })
+})

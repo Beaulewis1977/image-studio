@@ -518,6 +518,7 @@ export const phoneApi: StudioApi = {
   resolvePendingCheck: onPc('Billing'),
   listPresets: () => rpc('listPresets'),
   savePreset: onPc('Changing a style preset'),
+  addStarterPresets: onPc('Changing a style preset'),
   trashPreset: onPc('The Trash'),
   listSkills: onPc('Settings → Skills'),
   saveSkill: onPc('Settings → Skills'),

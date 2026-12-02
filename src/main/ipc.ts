@@ -350,6 +350,7 @@ export function registerIpc(d: IpcDeps): void {
   })
   handle('presets:list', () => d.db.presets.list())
   handle('presets:save', (_e, v: unknown) => d.chat.savePreset(checkPresetInput(v)))
+  handle('presets:starters', () => d.chat.addStarterPresets())
   handle('presets:trash', (_e, id: unknown) => d.trash.trash('preset', checkId(id, 'preset')))
   // Settings → Skills (Phase 14a).
   handle('skills:list', async () => {

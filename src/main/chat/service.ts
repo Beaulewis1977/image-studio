@@ -61,7 +61,15 @@ import {
   type RequestOrigin
 } from '@shared/gate'
 import { approve, approvedFor, forget } from './runtime'
-import { appliedExtras, coerceEffort, coerceImageOptions, refusedFormat } from '@shared/options'
+import {
+  appliedExtras,
+  coerceEffort,
+  coerceExtra,
+  coerceImageOptions,
+  refusedFormat,
+  type ImageOptionValues
+} from '@shared/options'
+import { STARTER_PRESETS } from '@shared/starter-presets'
 import { coerceVideoOptions, videoInputProblem } from '@shared/video-options'
 import {
   addCosts,
@@ -74,6 +82,7 @@ import {
   sameRef,
   ZERO_COST,
   type Cost,
+  type OptionValue,
   type ModelInfo,
   type ModelRef,
   type UsageLine
@@ -725,6 +734,65 @@ export class ChatService {
     this.d.db.presets.put(p)
     this.emitSessions()
     return p
+  }
+
+  /**
+   * Settings → Style presets → "Add starter presets" (Phase 14b): the starters
+   * as presets for every chat, only under names not in use (never changing
+   * yours), fitted to the models you have now: a model you can't use isn't
+   * set, and an option the model can't take is left out; one with nothing
+   * left isn't added. Only when you press the button.
+   */
+  addStarterPresets(): { added: string[]; skipped: string[] } {
+    const taken = new Set(
+      this.d.db.presets
+        .list()
+        .filter((p) => p.projectId === null)
+        .map((p) => p.name.toLowerCase())
+    )
+    const settings = this.d.settings()
+    const added: string[] = []
+    const skipped: string[] = []
+    for (const st of STARTER_PRESETS) {
+      if (taken.has(st.name.toLowerCase())) {
+        skipped.push(st.name)
+        continue
+      }
+      const usable = (ref: ModelRef | undefined) => {
+        const info = ref ? this.d.registry.model(ref) : undefined
+        return info?.image && this.d.registry.get(ref!.provider)?.hasKey() ? info : undefined
+      }
+      const own = usable(st.imageModel)
+      const info = own ?? usable(settings.generation.imageModel)
+      const caps = info?.image
+      const image: Partial<ImageOptionValues> = {}
+      if (caps) {
+        const base = sendOptionsFrom(settings).image
+        const want = { ...base, ...st.image, extras: { ...base.extras, ...(st.extras ?? {}) } }
+        const c = coerceImageOptions(want, caps, info.label).value
+        for (const [k, v] of Object.entries(st.image))
+          if ((c as unknown as Record<string, unknown>)[k] === v)
+            (image as Record<string, unknown>)[k] = v
+        const extras: Record<string, OptionValue> = {}
+        for (const [k, v] of Object.entries(st.extras ?? {})) {
+          const spec = caps.extras.find((e) => e.id === k && !e.unavailable)
+          if (spec && coerceExtra(spec, v) === v) extras[k] = v
+        }
+        if (Object.keys(extras).length) image.extras = extras
+      }
+      const options: Partial<SendOptions> = {
+        ...(own ? { imageModel: st.imageModel } : {}),
+        ...(Object.keys(image).length ? { image: image as ImageOptionValues } : {})
+      }
+      if (!Object.keys(options).length) {
+        skipped.push(st.name)
+        continue
+      }
+      this.savePreset({ name: st.name, projectId: null, text: '', position: 'after', options })
+      taken.add(st.name.toLowerCase())
+      added.push(st.name)
+    }
+    return { added, skipped }
   }
 
   /** The sidebar order: these projects first, in this order (any others after them, as they were). */

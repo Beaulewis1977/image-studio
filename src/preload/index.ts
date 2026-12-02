@@ -71,6 +71,7 @@ const api: StudioApi = {
   resolvePendingCheck: (jobId) => invoke('billing:resolvePendingCheck', jobId),
   listPresets: () => invoke('presets:list'),
   savePreset: (p) => invoke('presets:save', p),
+  addStarterPresets: () => invoke('presets:starters'),
   trashPreset: (id) => invoke('presets:trash', id),
   listSkills: () => invoke('skills:list'),
   saveSkill: (s, mode) => invoke('skills:save', s, mode),

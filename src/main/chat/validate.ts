@@ -163,7 +163,8 @@ const presetInput = z
     projectId: id.nullable(),
     text: z.string().max(10_000),
     position: z.enum(['before', 'after']),
-    options: sendOptions.partial().optional(),
+    // The image options it sets may be some of them (a starter preset's, Phase 14b).
+    options: sendOptions.extend({ image: imageOptions.partial() }).partial().optional(),
     // Phase 14b: reference images it attaches (cleaned when it's saved).
     references: z
       .array(

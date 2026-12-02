@@ -1141,6 +1141,26 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         .join('\n')
       return `Use the image generation tool when the user asks for an image.\n\nOther image skills you can read with the load_skill tool:\n${list}`
     },
+    addStarterPresets: async () => {
+      log('addStarterPresets')
+      const added: string[] = []
+      for (const name of ['Draft', 'Final', 'Text-heavy', 'Cutout', 'Small edit'])
+        if (!presets.some((x) => x.projectId === null && x.name === name)) {
+          presets.push({
+            id: `pr-${name}`,
+            name,
+            projectId: null,
+            text: '',
+            position: 'after',
+            options: { image: { quality: 'low' } as never },
+            order: presets.length,
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+          })
+          added.push(name)
+        }
+      return { added, skipped: [] }
+    },
     savePreset: async (p) => {
       log('savePreset', p)
       const old = p.id ? presets.find((x) => x.id === p.id) : undefined
