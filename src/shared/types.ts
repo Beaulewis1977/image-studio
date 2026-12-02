@@ -292,6 +292,8 @@ export interface AppSettings {
   phone: PhoneSettings
   /** Settings → Video & animation: conversion defaults (Phase 7). */
   animation: AnimationSettings
+  /** Settings → Skills (Phase 14a): the skills turned off (built-ins are on until you turn them off). */
+  skills: { off: string[] }
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
   window?: WindowBounds
@@ -350,6 +352,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   data: { trashRetentionDays: 0 },
   phone: { ...DEFAULT_PHONE },
   animation: { ...DEFAULT_ANIMATION },
+  skills: { off: [] },
   onboarded: false
 }
 

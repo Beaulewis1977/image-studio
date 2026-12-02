@@ -27,6 +27,10 @@ import { PROJECT_COLOR_NAMES, PROJECT_ICONS } from '@/lib/project-style'
 import { CountControl, QualityControl, SizeControl } from '@/components/settings/GenerationControls'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { SkillsChip } from '@/components/chat/SkillsChip'
+import { projectNamePattern } from '@shared/settings-schema'
 
 function save(id: string, patch: ProjectPatch): Promise<void> {
   return api.updateProject(id, patch).then(
@@ -231,6 +235,82 @@ function Defaults({ project }: { project: Project }) {
           onChange={(count) => setImage({ count })}
         />
       </DefaultRow>
+      <DefaultRow label="Skills" set={!!d.skills?.length} onClear={() => clear('skills')}>
+        <SkillsChip
+          opts={{ ...eff, mode: eff.mode === 'direct' ? 'chat' : eff.mode }}
+          images={0}
+          layered={false}
+          onPin={(skills) => put({ ...d, skills })}
+        />
+      </DefaultRow>
+      <DefaultRow
+        label="Image tools"
+        set={d.appImageTools !== undefined}
+        onClear={() => clear('appImageTools')}
+      >
+        <label className="flex items-start gap-2 text-[13px]" data-app-image-tools>
+          <Checkbox
+            checked={!!eff.appImageTools}
+            onCheckedChange={(v) => put({ ...d, appImageTools: v === true })}
+            aria-label="Use the app’s image tools"
+          />
+          <span>
+            Use the app’s image tools
+            <span className="block text-2xs text-muted-foreground">
+              Needed for file names from the chat model; no partial previews.
+            </span>
+          </span>
+        </label>
+      </DefaultRow>
+      <DefaultRow label="File names" set={!!d.namePattern} onClear={() => clear('namePattern')}>
+        <NamePatternField
+          key={d.namePattern ?? ''}
+          value={d.namePattern ?? ''}
+          placeholder={settings.library.namePattern}
+          onSave={(namePattern) =>
+            namePattern ? put({ ...d, namePattern }) : clear('namePattern')
+          }
+        />
+      </DefaultRow>
+    </div>
+  )
+}
+
+/** A project's own library name pattern (Phase 14a): {n} isn't required (a taken name gets a suffix). */
+function NamePatternField({
+  value,
+  placeholder,
+  onSave
+}: {
+  value: string
+  placeholder: string
+  onSave: (v: string) => void
+}) {
+  const [v, setV] = useState(value)
+  const r = v.trim() ? projectNamePattern.safeParse(v.trim()) : null
+  const problem = r && !r.success ? (r.error.issues[0]?.message ?? 'Not a usable pattern') : null
+  return (
+    <div className="w-[280px]">
+      <Input
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => {
+          if (!problem && v.trim() !== value) onSave(v.trim())
+        }}
+        placeholder={placeholder}
+        aria-label="Project file name pattern"
+        className="h-8 font-mono text-xs"
+        data-project-name-pattern
+      />
+      <span
+        className={cn(
+          'mt-1 block text-2xs',
+          problem ? 'text-destructive' : 'text-muted-foreground'
+        )}
+      >
+        {problem ??
+          'Empty: Settings → Library & files. {project} {session} {date} {time} {title} {model} {n}; a taken name gets a suffix.'}
+      </span>
     </div>
   )
 }

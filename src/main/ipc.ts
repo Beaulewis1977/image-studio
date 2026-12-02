@@ -48,6 +48,8 @@ import type { TrashService } from './services/trash'
 import type { SpendLedger } from './chat/spend'
 import { billingSummary } from './billing-summary'
 import { guardWrite } from './core/write-guard'
+import type { SkillStore } from './skills/store'
+import { nameProblem, type SkillInput } from '@shared/skills'
 
 /** The providers' account parts (Settings → Providers & accounts), behind plain functions. */
 export interface AccountDeps {
@@ -88,6 +90,8 @@ export interface IpcDeps {
   db: Database
   uploads: UploadStore
   trash: TrashService
+  /** Image skills (Phase 14a). */
+  skills: SkillStore
   spend: SpendLedger
   costs: CostsReader
   window: () => BrowserWindow | undefined
@@ -120,6 +124,23 @@ function oneOf<T extends string>(v: unknown, list: readonly T[], name: string): 
 function str(v: unknown, name: string, max = 10_000): string {
   if (typeof v !== 'string' || v.length > max) throw new Error(`Invalid ${name}`)
   return v
+}
+
+function skillName(v: unknown): string {
+  if (typeof v !== 'string' || nameProblem(v)) throw new Error('Invalid skill')
+  return v
+}
+
+function checkSkillInput(v: unknown): SkillInput {
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+  const out: SkillInput = {
+    name: str(o.name, 'name', 64),
+    description: str(o.description, 'description', 1024),
+    body: str(o.body, 'instructions', 20_000)
+  }
+  if (o.version !== undefined && o.version !== null && o.version !== '')
+    out.version = str(o.version, 'version', 20)
+  return out
 }
 
 function ids(v: unknown): string[] {
@@ -330,6 +351,24 @@ export function registerIpc(d: IpcDeps): void {
   handle('presets:list', () => d.db.presets.list())
   handle('presets:save', (_e, v: unknown) => d.chat.savePreset(checkPresetInput(v)))
   handle('presets:trash', (_e, id: unknown) => d.trash.trash('preset', checkId(id, 'preset')))
+  // Settings → Skills (Phase 14a).
+  handle('skills:list', async () => {
+    await d.skills.load()
+    return d.skills.list()
+  })
+  handle('skills:save', (_e, v: unknown, mode: unknown) =>
+    d.skills.save(checkSkillInput(v), oneOf(mode, ['new', 'edit'] as const, 'mode'))
+  )
+  handle('skills:enable', (_e, name: unknown, on: unknown) => {
+    if (typeof on !== 'boolean') throw new Error('Invalid value')
+    d.skills.setEnabled(skillName(name), on)
+  })
+  handle('skills:duplicate', (_e, name: unknown) => d.skills.duplicate(skillName(name)))
+  handle('skills:trash', (_e, name: unknown) => d.trash.trash('skill', skillName(name)))
+  handle('sent:text', (_e, sha: unknown) => d.chat.texts.get(str(sha, 'text', 64)))
+  handle('chat:previewInstructions', (_e, pid: unknown) =>
+    d.chat.previewInstructions(pid === null ? null : checkId(pid, 'project'))
+  )
   handle('projects:trash', async (_e, id: unknown) => {
     const pid = checkId(id, 'project')
     // Anything running in its chats stops first (as for a chat on its own).

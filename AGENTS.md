@@ -46,3 +46,13 @@ once per review round.
 
 Report the commit SHA, what you tested locally, and which required checks
 passed, failed, or are still pending. Don't report green until verified.
+
+## Skills and tools checklist
+
+Read CLAUDE.md → "Skills and tools" before changing anything there. Then:
+
+- Skills stay text only; never add scripts, links that get fetched, or settings changes.
+- Built-in skill changed? Keep the front matter valid, bump `metadata.version`, and if the `description` changed, re-run the affected cases of the skill-picking check in the real-data check.
+- New or changed tool? Registry entry with the right `risk`, approval and estimate; it goes through the gate; a unit test for its strict schema and for what it can't do (custom endpoints send tools without `strict`: the tool checks its own arguments).
+- Direct mode must stay exact: the unit test that compares the outgoing Direct prompt with my text must keep passing.
+- In the PR description, list which skills and tools changed and the skill-picking results (if run).

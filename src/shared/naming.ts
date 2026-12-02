@@ -84,3 +84,41 @@ export function uniqueName(base: string, ext: string, taken: (name: string) => b
   }
   throw new Error(`No free file name for ${first}`)
 }
+
+/** The most a file name from the chat model or the Name box keeps (Phase 14a). */
+export const FILE_NAME_MAX = 60
+
+/**
+ * A file name you or the chat model gave (Phase 14a), made safe for {title}:
+ * no folders (only the last part of a path), no extension, no characters
+ * Windows forbids, not reserved, at most 60 characters. Empty when nothing
+ * usable is left (the usual naming is used then).
+ */
+export function cleanFileName(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const last =
+    raw
+      .split(/[\\/]+/)
+      .filter(Boolean)
+      .pop() ?? ''
+  const noExt = last.trim().replace(/\.(png|jpe?g|webp|gif|svg|avif|mp4|webm|apng)$/i, '')
+  const out = safeSegment(noExt, '', FILE_NAME_MAX)
+  return /^_?\.*$/.test(out) ? '' : out
+}
+
+/**
+ * An image's name from the Name box (wins) or the chat model, numbered
+ * `_1`, `_2`… when one request makes several. Null: the usual naming.
+ */
+export function givenName(
+  box: string | undefined,
+  model: string | undefined,
+  n: number,
+  count: number
+): { value: string; from: 'box' | 'model' } | null {
+  const b = cleanFileName(box)
+  const m = cleanFileName(model)
+  const base = b || m
+  if (!base) return null
+  return { value: count > 1 ? `${base}_${n}` : base, from: b ? 'box' : 'model' }
+}

@@ -63,6 +63,8 @@ export const RPC: Readonly<Record<string, RpcMethod>> = Object.freeze({
   estimate: read('chat:estimate', 2),
   estimateImageAction: read('chat:estimateAction', 4),
   listPresets: read('presets:list'),
+  // "What was sent" (Phase 14a): read-only on the phone.
+  sentText: read('sent:text', 1),
   getAsset: read('assets:get', 1),
   lineage: read('assets:lineage', 1),
   queryGallery: read('gallery:query', 1),

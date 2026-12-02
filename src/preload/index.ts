@@ -72,6 +72,13 @@ const api: StudioApi = {
   listPresets: () => invoke('presets:list'),
   savePreset: (p) => invoke('presets:save', p),
   trashPreset: (id) => invoke('presets:trash', id),
+  listSkills: () => invoke('skills:list'),
+  saveSkill: (s, mode) => invoke('skills:save', s, mode),
+  setSkillEnabled: (name, on) => invoke('skills:enable', name, on),
+  duplicateSkill: (name) => invoke('skills:duplicate', name),
+  trashSkill: (name) => invoke('skills:trash', name),
+  sentText: (sha) => invoke('sent:text', sha),
+  previewInstructions: (projectId) => invoke('chat:previewInstructions', projectId),
   listSessions: () => invoke('db:sessions'),
   sessionActivity: () => invoke('sessions:activity'),
 

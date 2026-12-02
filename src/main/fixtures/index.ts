@@ -10,7 +10,7 @@
 // script's temp folder); STUDIO_FIXTURES_EMPTY=1 starts without sample data
 // (the first-run setup).
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -22,6 +22,8 @@ import type { KeyBox } from '../services/secrets'
 import { encodePng, sampleImage } from './png'
 import { perfLibrary } from './perf'
 import { longChat } from './long-chat'
+import { BUILTIN_SKILL_FILES } from '../skills/builtin'
+import { parseSkill } from '@shared/skills'
 
 /** The key fixtures mode starts with (the fake server answers "ok" to it). */
 export const FIXTURES_KEY = 'sk-fake-ok-fixtures4b7Q2mZx9Lp'
@@ -195,6 +197,32 @@ export function sampleData(layout: FixturesLayout, now: number): SampleData {
   // The green apron was made from the first fox.
   assets[2].parentId = 'a-1'
   assets[2].lineage = { kind: 'edit', parentId: 'a-1', inputIds: ['a-1'] }
+  // Phase 14a: what was sent for it (its texts in the text store), with a
+  // skill read in step 1 and the image made in step 2.
+  const keep = (text: string): string => {
+    const sha = createHash('sha256').update(text, 'utf8').digest('hex')
+    files.push([join(layout.dataDir, 'texts', `${sha}.txt`), Buffer.from(text, 'utf8')])
+    return sha
+  }
+  const precise = parseSkill(BUILTIN_SKILL_FILES.get('precise-edits') ?? '', 'precise-edits')
+  assets[2].prompt = 'Change only the apron to forest green; keep the fox, pose, cup, lighting and background the same.'
+  assets[2].options = { size: '1024x1024', quality: 'medium', background: 'auto', format: 'png', count: 1 }
+  assets[2].sent = {
+    mode: 'chat',
+    promptFrom: 'tool',
+    step: 1,
+    reply: {
+      instructions: keep(
+        'Project instructions:\nBrand colors: forest green and cream. The mascot is a friendly fox in a barista apron. Flat shapes, no gradients, no text unless asked.\n\nImages in this conversation are named img_1, img_2 … in order; use these names when you refer to one.'
+      ),
+      skills: [],
+      loaded: precise.ok
+        ? [{ name: 'precise-edits', sha256: keep(precise.skill.body), how: 'loaded', step: 0, builtin: true, version: '1.0' }]
+        : []
+    },
+    estimate: { lines: [], usd: 0.05, unknown: false },
+    name: { value: 'Fox barista, green apron', from: 'model' }
+  }
 
   // Phase 3: a photo you attached (fake location data, sent as a copy
   // without it), the mask you painted on it, the masked edit, and two

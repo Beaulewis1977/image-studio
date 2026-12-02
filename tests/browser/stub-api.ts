@@ -37,6 +37,14 @@ import { FFMPEG_PIN } from '../../src/shared/ffmpeg-pin'
 import { sampleGallery, stubGalleryApi, type GalleryStubState } from './stub-gallery'
 import { lineageTree } from '../../src/main/edits/lineage'
 import { stubPhoneApi } from './stub-phone'
+import { BUILTIN_SKILL_FILES } from '../../src/main/skills/builtin'
+import {
+  copyName,
+  inputProblem,
+  parseSkill,
+  skillTitle,
+  type SkillInfo
+} from '../../src/shared/skills'
 
 /** The fake second provider's models (as tools/fake-provider-b/provider.ts describes them). */
 const FAKECO: ModelInfo[] = [
@@ -155,6 +163,32 @@ export interface StubState {
   endpoints: Endpoint[]
   /** While set, saving an endpoint waits here until the test lets it through. */
   endpointHold: (() => void)[] | null
+  /** Settings → Skills (Phase 14a): the built-in skills (from the build) and yours. */
+  skills: SkillInfo[]
+  /** Texts "What was sent" points to, by SHA. */
+  texts: Record<string, string>
+  /** The last draft the composer asked an estimate for (what it would send). */
+  lastEstimate?: Draft
+}
+
+/** The real built-in skills, as the stub lists them (Phase 14a). */
+function builtinSkills(): SkillInfo[] {
+  return [...BUILTIN_SKILL_FILES].flatMap(([name, text]) => {
+    const r = parseSkill(text, name)
+    if (!r.ok) return []
+    return [
+      {
+        name,
+        description: r.skill.description,
+        ...(r.skill.version ? { version: r.skill.version } : {}),
+        title: skillTitle(name, r.skill.body),
+        body: r.skill.body,
+        builtin: true,
+        enabled: true,
+        sha256: `sha-${name}`
+      }
+    ]
+  })
 }
 
 /** A 1 × 1 PNG: what a preview shows in the stub. */
@@ -340,6 +374,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     previewHold: null,
     endpoints: [],
     endpointHold: null,
+    skills: builtinSkills(),
+    texts: {},
     calls: [],
     nextAttach: [],
     estimateHold: null,
@@ -1033,6 +1069,73 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       pendingChecks.splice(i, 1)
     },
     listPresets: async () => presets.map((x) => ({ ...x })),
+    listSkills: async () => ({
+      skills: state.skills.map((x) => ({ ...x })),
+      problems: []
+    }),
+    saveSkill: async (s, mode) => {
+      log('saveSkill', s, mode)
+      const p = inputProblem(s)
+      if (p) throw new Error(p)
+      const old = state.skills.find((x) => x.name === s.name)
+      if (old?.builtin)
+        throw new Error('A built-in skill has this name: pick another (or duplicate it to edit).')
+      if (mode === 'new' && old) throw new Error('You already have a skill with this name.')
+      const next: SkillInfo = {
+        name: s.name,
+        description: s.description.trim(),
+        ...(s.version ? { version: s.version } : {}),
+        title: skillTitle(s.name, s.body),
+        body: s.body.trim(),
+        builtin: false,
+        enabled: old?.enabled ?? true,
+        sha256: `sha-${s.name}-${Date.now()}`
+      }
+      if (old) Object.assign(old, next)
+      else state.skills.push(next)
+      return { ...next }
+    },
+    setSkillEnabled: async (name, on) => {
+      log('setSkillEnabled', name, on)
+      const x = state.skills.find((s) => s.name === name)
+      if (x) x.enabled = on
+    },
+    duplicateSkill: async (name) => {
+      log('duplicateSkill', name)
+      const src = state.skills.find((s) => s.name === name)!
+      const copy: SkillInfo = {
+        ...src,
+        name: copyName(name, (n) => state.skills.some((s) => s.name === n)),
+        builtin: false,
+        enabled: true
+      }
+      state.skills.push(copy)
+      if (src.builtin) src.enabled = false
+      return { ...copy }
+    },
+    trashSkill: async (name) => {
+      log('trashSkill', name)
+      const i = state.skills.findIndex((s) => s.name === name)
+      const [x] = state.skills.splice(i, 1)
+      const item: TrashItem = {
+        id: `t-skill-${name}`,
+        entries: [{ kind: 'skill', record: { id: name, name, text: x.body } }],
+        files: [],
+        label: `Skill “${name}”`,
+        trashedAt: Date.now()
+      }
+      state.trash = [item, ...state.trash]
+      return item
+    },
+    sentText: async (sha) => state.texts[sha] ?? null,
+    previewInstructions: async (projectId) => {
+      log('previewInstructions', projectId)
+      const list = state.skills
+        .filter((s) => s.enabled)
+        .map((s) => `- ${s.name}: ${s.description}`)
+        .join('\n')
+      return `Use the image generation tool when the user asks for an image.\n\nOther image skills you can read with the load_skill tool:\n${list}`
+    },
     savePreset: async (p) => {
       log('savePreset', p)
       const old = p.id ? presets.find((x) => x.id === p.id) : undefined
@@ -1171,7 +1274,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return defaults()
     },
     estimate: async (_sid, draft) => ({
-      ...stubInputs(draft),
+      ...((state.lastEstimate = draft), stubInputs(draft)),
       cost: {
         lines: [],
         usd: draft.mode === 'direct' ? 0.04 : 0.05,

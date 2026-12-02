@@ -35,6 +35,7 @@
     "tests/renderer-lib.test.ts",
     "src/main/gallery/query.ts",
     "src/main/edits/lineage.ts",
+    "src/main/skills/builtin.ts",
     "tools/fake-openai/models.ts",
     "src/main/providers/types.ts",
     "src/main/core/secret-text.ts",

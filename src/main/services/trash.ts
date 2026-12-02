@@ -37,6 +37,7 @@ import type {
   EntityKind,
   Project,
   RecipePreset,
+  SkillRecord,
   StylePreset,
   Session,
   TrashEntry,
@@ -62,6 +63,7 @@ import {
   type CopyMarks
 } from '../core/file-moves'
 import type { Database } from './db'
+import type { SkillStore } from '../skills/store'
 
 // Moved to src/main/core/file-moves.ts; still importable from here.
 export {
@@ -159,6 +161,15 @@ export interface TrashOptions {
    * deleted (a chat's messages file in the data folder) is removed too.
    */
   onDeleted?: (entries: TrashEntry[]) => Promise<void>
+  /**
+   * Your skills (Phase 14a): a skill's record holds its whole SKILL.md, so
+   * its file can be removed when it goes to the Trash and written again when
+   * it's restored (as a copy if its name was taken meanwhile).
+   */
+  skills?: Pick<
+    SkillStore,
+    'record' | 'fileOf' | 'freeName' | 'forget' | 'dropEmptyFolder' | 'restore' | 'load'
+  >
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -428,6 +439,8 @@ export class TrashService {
           db.presets.put(e.record as StylePreset)
         else if (e.kind === 'recipePreset' && !db.recipePresets.get(e.record.id))
           db.recipePresets.put(e.record as RecipePreset)
+        // A skill's file is where the recovery put it: read your skills again.
+        else if (e.kind === 'skill') await this.o.skills?.load()
         else if (e.kind === 'image') {
           const a = e.record as Asset
           const current = db.assets.get(a.id)
@@ -696,6 +709,30 @@ export class TrashService {
       if (!x) throw new Error('That conversion preset no longer exists.')
       entries.push({ kind, record: x })
       label = `Conversion preset “${x.name}”`
+    } else if (kind === 'skill') {
+      // Your skill: its SKILL.md moves into the Trash with its record, in the
+      // same journaled move as any file (and comes back the same way).
+      if (!this.o.skills) throw new Error('Skills can’t be deleted here.')
+      const known = this.o.skills.record(id)
+      const from = this.o.skills.fileOf(known.name)
+      const st = await lstat(from).catch(() => null)
+      if (!st?.isFile() || st.isSymbolicLink()) throw new Error('That skill’s file isn’t there.')
+      // The record holds the file as it is now (it may have changed on disk
+      // since the app last read it), so a restore never brings back older text.
+      const r: SkillRecord = { ...known, text: await readFile(from, 'utf8') }
+      await assertRealInside(from, this.o.roots())
+      await trustedTrashDir(trashRoot, library, true)
+      const to = join(trashRoot, itemId, 'SKILL.md')
+      entries.push({ kind, record: r })
+      const item = await this.commitTrash(
+        itemId,
+        entries,
+        [{ from, to, bytes: st.size, skill: r.name }],
+        `Skill “${r.name}”`,
+        trashRoot
+      )
+      await this.o.skills.dropEmptyFolder(r.name)
+      return item
     } else if (kind === 'collection') {
       // Its record only: the images in it aren't touched (they keep its id, and it's back on restore).
       const c = db.collections.get(id)
@@ -752,6 +789,8 @@ export class TrashService {
     else if (e.kind === 'collection') db.collections.remove(e.record.id)
     else if (e.kind === 'preset') db.presets.remove(e.record.id)
     else if (e.kind === 'recipePreset') db.recipePresets.remove(e.record.id)
+    // A skill's file moved with it: it's no longer used.
+    else if (e.kind === 'skill') this.o.skills?.forget(e.record.id)
     else db.assets.remove(e.record.id)
   }
 
@@ -835,6 +874,9 @@ export class TrashService {
     const taken = new Set<string>()
     // Plan first: every file checked, every target name chosen (never one that exists).
     for (const f of files) {
+      // A skill's SKILL.md isn't moved back: the skill is written new from its
+      // record (below), so a restore that fails leaves the Trash as it was.
+      if (f.skill) continue
       // A file that isn't there (its drive disconnected, e.g. an earlier library
       // location): the item stays in the Trash, and the caller says so.
       if (!(await trustedTrashDir(root, library, false)) || !(await exists(f.to)))
@@ -893,7 +935,30 @@ export class TrashService {
             x.projectId && !db.projects.get(x.projectId) ? { ...x, projectId: null } : x
           )
         } else if (e.kind === 'recipePreset') db.recipePresets.put(e.record as RecipePreset)
-        else {
+        // Your skill (Phase 14a): its SKILL.md is written again from the record
+        // (as a copy if its name was taken meanwhile).
+        else if (e.kind === 'skill') {
+          if (this.o.skills) {
+            const rec = e.record as SkillRecord
+            // The Trash's copy of its file is the latest text: it wins over the
+            // record when it's there (the record is for a backup without it).
+            // If it can't be restored, nothing is removed and it can be tried again.
+            const copy = files.find((f) => f.skill === rec.name)
+            const onDisk = copy ? await readFile(copy.to, 'utf8').catch(() => null) : null
+            const r: SkillRecord = onDisk !== null ? { ...rec, text: onDisk } : rec
+            // Its name, or <name>-restored… when it's taken (and said so).
+            const name = await this.o.skills.freeName(r.name)
+            await this.o.skills.restore(r, name)
+            if (name !== r.name) renamed.push(this.o.skills.fileOf(name))
+            // The Trash's copy of its file goes now that its text is back as the skill.
+            for (const f of files)
+              if (f.skill === r.name && (await exists(f.to))) {
+                await assertTrashFile(f.to, root, item.id)
+                await unlink(f.to)
+                await removeIfEmpty(dirname(f.to))
+              }
+          }
+        } else {
           const a = e.record as Asset
           db.assets.put({ ...a, path: newPaths.get(a.path) ?? a.path })
         }

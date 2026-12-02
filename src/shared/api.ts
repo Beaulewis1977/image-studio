@@ -50,6 +50,7 @@ import type { BudgetLine, CreditState, Range } from './billing'
 import type { CreditSettings } from './types'
 import type { ActivityEntry, PairingInfo, PhoneSettings, PhoneStatus } from './phone'
 import type { FfmpegStatus } from './ffmpeg'
+import type { SkillInfo, SkillInput, SkillsList } from './skills'
 import type { ConvertJob, Recipe } from './recipe'
 import type {
   AppInfo,
@@ -354,6 +355,19 @@ export interface StudioApi {
   savePreset(p: PresetInput): Promise<StylePreset>
   /** Move a preset to the Trash. */
   trashPreset(id: string): Promise<TrashItem>
+  /** Settings → Skills (Phase 14a): every skill, built-in and yours (your files read again). */
+  listSkills(): Promise<SkillsList>
+  /** Save one of your skills: a new one, or an edit (its name stays). */
+  saveSkill(s: SkillInput, mode: 'new' | 'edit'): Promise<SkillInfo>
+  setSkillEnabled(name: string, on: boolean): Promise<void>
+  /** Copy a skill as yours (`<name>-mine`); a built-in is turned off. */
+  duplicateSkill(name: string): Promise<SkillInfo>
+  /** Move one of your skills to the Trash (built-ins can't be deleted). */
+  trashSkill(name: string): Promise<TrashItem>
+  /** A text "What was sent" points to, by its SHA-256 (null when it isn't kept). */
+  sentText(sha256: string): Promise<string | null>
+  /** Settings → Chat model → Preview instructions: what a new chat (in this project) would be sent now. */
+  previewInstructions(projectId: string | null): Promise<string>
   listSessions(): Promise<Session[]>
   /** Which sessions are working, waiting for you, or just finished. */
   sessionActivity(): Promise<Record<string, SessionActivity>>

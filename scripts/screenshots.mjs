@@ -256,6 +256,16 @@ const failures = []
     await shot(win, 'convert')
     await win.keyboard.press('Escape')
     await win.waitForTimeout(300)
+    // Phase 14a: What was sent (the green-apron edit has a sample record).
+    await card.getByRole('button', { name: 'More actions' }).click()
+    await win.locator('[data-card-sent]').click()
+    await win.locator('[data-what-was-sent]').waitFor()
+    for (const s of ['Prompt', 'Skills'])
+      await win.locator(`[data-sent-section="${s}"] > summary`).click()
+    await win.waitForTimeout(500)
+    await shot(win, 'what-was-sent')
+    await win.keyboard.press('Escape')
+    await win.waitForTimeout(300)
 
     await win.locator('[data-composer] [data-model-picker="image+video"]').click()
     await win.waitForTimeout(400)
@@ -269,6 +279,10 @@ const failures = []
     await win.evaluate(() => document.querySelector('[data-menu-item="billing"]')?.click())
     await win.waitForTimeout(900)
     await shot(win, 'settings-billing')
+    await win.evaluate(() => document.querySelector('[data-menu-item="skills"]')?.click())
+    await win.locator('[data-skills-settings] [data-skill]').first().waitFor()
+    await win.waitForTimeout(900)
+    await shot(win, 'settings-skills')
 
     await win.locator('[data-settings-search]').first().fill('transparent')
     await win.waitForTimeout(500)

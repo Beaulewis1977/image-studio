@@ -1,0 +1,84 @@
+// "What was sent" (Phase 14a): the words the panel and Copy details use.
+
+import type { Asset } from '@shared/entities'
+import type { SentSkill } from '@shared/sent'
+import { formatCost } from './cost'
+
+export const NOT_RECORDED = 'Not recorded (made before 1.5.0)'
+
+export const HOW: Record<SentSkill['how'], string> = {
+  auto: 'Auto-included',
+  pinned: 'Pinned',
+  listed: 'Listed',
+  loaded: 'Read'
+}
+
+/** Steps are counted from 1 for people. */
+export const stepWord = (n: number | undefined): string => (n === undefined ? '' : `step ${n + 1}`)
+
+/** The prompt that went, and where it came from. */
+export function sentPrompt(a: Asset): { text: string | null; from: string } {
+  const s = a.sent
+  if (s?.promptFrom === 'direct')
+    return { text: a.prompt ?? null, from: 'Your exact words (Direct)' }
+  if (s?.promptFrom === 'tool')
+    return { text: a.prompt ?? null, from: 'Written by the chat model (the app’s image tool)' }
+  if (s?.promptFrom === 'native')
+    return {
+      text: a.revisedPrompt ?? null,
+      from: a.revisedPrompt
+        ? 'Written by the chat model (OpenAI’s image tool); the prompt OpenAI returned'
+        : 'Written by the chat model (OpenAI’s image tool); OpenAI didn’t return it'
+    }
+  return { text: a.revisedPrompt ?? a.prompt ?? null, from: NOT_RECORDED }
+}
+
+/** Plain-text details (Copy details): never keys, never paths. */
+export function sentDetails(a: Asset): string {
+  const s = a.sent
+  const p = sentPrompt(a)
+  const lines = [
+    `Image: ${a.name}`,
+    `Prompt (${p.from}): ${p.text ?? '—'}`,
+    ...(a.revisedPrompt && p.text !== a.revisedPrompt
+      ? [`Revised prompt: ${a.revisedPrompt}`]
+      : []),
+    ...(a.imageRef ? [`Image model: ${a.imageRef.provider} · ${a.imageRef.model}`] : []),
+    ...(a.chatRef ? [`Chat model: ${a.chatRef.provider} · ${a.chatRef.model}`] : []),
+    ...(a.options
+      ? [
+          `Settings as sent: ${Object.entries(a.options)
+            .filter(([, v]) => v !== undefined && typeof v !== 'object')
+            .map(([k, v]) => `${k} ${String(v)}`)
+            .join(', ')}`
+        ]
+      : []),
+    ...(s?.notes?.length ? [`Notes: ${s.notes.join(' · ')}`] : []),
+    ...(a.lineage?.inputIds.length ? [`Images sent: ${a.lineage.inputIds.length}`] : []),
+    ...(s?.reply
+      ? [
+          `Skills: ${
+            [...s.reply.skills, ...(s.reply.loaded ?? [])]
+              .map(
+                (k) =>
+                  `${k.name} (${HOW[k.how]}${k.rule ? `: ${k.rule}` : ''}${k.step !== undefined ? `, ${stepWord(k.step)}` : ''})`
+              )
+              .join(', ') || 'none'
+          }`,
+          ...(s.step !== undefined ? [`Image made in ${stepWord(s.step)}`] : []),
+          ...(s.reply.files?.length
+            ? [
+                `Files: ${s.reply.files.map((f) => `${f.name} (${f.kind}, ${f.bytes} bytes)`).join(', ')}`
+              ]
+            : [])
+        ]
+      : []),
+    ...(s?.name?.from && s.name.from !== 'fallback'
+      ? [`File name: ${s.name.value} (${s.name.from === 'box' ? 'Name box' : 'chat model'})`]
+      : []),
+    ...(s?.estimate ? [`Estimate held: ${formatCost(s.estimate)}`] : []),
+    ...(a.cost ? [`Cost: ${formatCost(a.cost)}`] : []),
+    ...(s ? [] : [NOT_RECORDED])
+  ]
+  return lines.join('\n')
+}

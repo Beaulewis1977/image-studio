@@ -51,7 +51,10 @@ export const BACKUP_ITEMS = [
   'openai-efforts.json',
   'openai-tool-models.json',
   // Phase 10a: your custom endpoints (their keys stay in secrets.json, never backed up).
-  'endpoints.json'
+  'endpoints.json',
+  // Phase 14a: your skills (SKILL.md text) and the texts "What was sent" points to (no keys).
+  'skills',
+  'texts'
 ] as const
 /** Inside those, never: caches that are made again. */
 const SKIP_INSIDE = new Set(['db/costs-cache.json'])
@@ -170,10 +173,49 @@ async function libraryFile(name: string, siblings: Set<string>, path: string): P
   return beside && (await isOurSidecar(path))
 }
 
+/**
+ * Your skills and the sent texts (Phase 14a): only real files named
+ * skills/<name>/SKILL.md and texts/<sha256>.txt. A link or junction (the
+ * folder itself or anything in it) is never followed, and nothing else in
+ * those folders is taken.
+ */
+const SKILL_ENTRY = /^skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/SKILL\.md$/
+const TEXT_ENTRY = /^texts\/[0-9a-f]{64}\.txt$/
+
+async function skillAndTextFiles(
+  dataDir: string,
+  item: 'skills' | 'texts',
+  out: FileItem[]
+): Promise<void> {
+  const top = join(dataDir, item)
+  const st = await lstat(top).catch(() => null)
+  if (!st?.isDirectory() || st.isSymbolicLink()) return
+  for (const e of await readdir(top, { withFileTypes: true })) {
+    if (item === 'texts') {
+      const name = `texts/${e.name}`
+      if (!e.isFile() || !TEXT_ENTRY.test(name)) continue
+      const path = join(top, e.name)
+      const f = await lstat(path)
+      out.push({ name, path, size: f.size, mtime: f.mtimeMs })
+      continue
+    }
+    if (!e.isDirectory()) continue
+    const name = `skills/${e.name}/SKILL.md`
+    if (!SKILL_ENTRY.test(name)) continue
+    const path = join(top, e.name, 'SKILL.md')
+    const f = await lstat(path).catch(() => null)
+    if (f?.isFile() && !f.isSymbolicLink()) out.push({ name, path, size: f.size, mtime: f.mtimeMs })
+  }
+}
+
 /** The data folder's files a backup holds. */
 export async function dataFiles(dataDir: string): Promise<FileItem[]> {
   const out: FileItem[] = []
   for (const item of BACKUP_ITEMS) {
+    if (item === 'skills' || item === 'texts') {
+      await skillAndTextFiles(dataDir, item, out)
+      continue
+    }
     const path = join(dataDir, item)
     const s = await statOrNull(path)
     if (!s) continue
@@ -410,6 +452,9 @@ export function allowedEntry(name: string): boolean {
   if (name.startsWith(LIBRARY_PREFIX)) return parts.length > 1
   const top = parts[0]
   if (!(BACKUP_ITEMS as readonly string[]).includes(top)) return false
+  // Your skills and the sent texts: only their own files (Phase 14a).
+  if (top === 'skills') return SKILL_ENTRY.test(name)
+  if (top === 'texts') return TEXT_ENTRY.test(name)
   // A file is exactly its name; a folder has something in it (never
   // "settings.json/x", a folder where the settings file belongs).
   if (isFileItem(top) ? parts.length !== 1 : parts.length < 2) return false

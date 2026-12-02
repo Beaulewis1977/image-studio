@@ -168,6 +168,8 @@ The order is suggested and gets decided after 1.0. These phases may also be inte
 - Install from a folder, a `.zip`, a GitHub repo, a plugin, or a marketplace. Turn skills on per session, per project or globally.
 - Image Studio can also ship its own starter skills, e.g. "Product photo set", "Consistent character sheet", "Prepare for print".
 
+**First slice built in Phase 14a (release 1.5.0):** built-in image skills and my own (text-only `SKILL.md`), the read-only `load_skill` tool, pinning per chat and project, Settings → Skills. Still for this add-on phase: installing from a folder, `.zip`, GitHub, a plugin or a marketplace; `references/` and `assets/` files; scripts (shown, not run).
+
 ### Add-ons E: plugins
 
 - **Format:** the portable **Agent Plugins** layout that Codex and ChatGPT use:

@@ -92,6 +92,8 @@ export interface ToolRunnerHost {
   partial(p: PartialPreview): void
   /** Finishes videos in the background (Phase 9b). */
   clips: ClipRunner
+  /** The step a reply is in (Phase 14a: kept with each call's journal entry). */
+  stepOf?(asstId: string): number | undefined
   saveResults(
     sid: string,
     rt: Runtime,
@@ -130,7 +132,9 @@ export class ToolRunner {
     turn: TurnInfo,
     /** The tools this request offered (a call to any other is refused, never run). */
     offered: ReadonlySet<string>,
-    user?: Message
+    user?: Message,
+    /** load_skill was called in the same step (Phase 14a): an image call waits for the next step. */
+    skillStep = false
   ): Promise<{ item: ContextItem; cost: Cost }> {
     const h = this.h
     const at = rt.log.get(asstId)?.text.length ?? 0
@@ -170,6 +174,18 @@ export class ToolRunner {
       ...(plugin?.card.icon ? { icon: plugin.card.icon } : {}),
       status: 'running',
       ...(model ? { model } : {})
+    }
+    // Read the skill first (Phase 14a): an image call in the same step as
+    // load_skill is refused (free; nothing is sent), and made in the next step.
+    if (skillStep && plugin && (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE)) {
+      const note = 'Waits for the skill: made in the next step.'
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
+      return {
+        item: answer(
+          `Not done (nothing was sent): read the skill first. Call ${call.name} again in your next step, using the skill.`
+        ),
+        cost: ZERO_COST
+      }
     }
     // One image per send with a custom endpoint's image model (Phase 10a): a
     // second image call in the same reply is refused before anything runs.
@@ -369,6 +385,7 @@ export class ToolRunner {
             ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
             ...(spec.lineage ? { lineage: spec.lineage } : {}),
             ...(spec.videoOptions ? { videoOptions: spec.videoOptions } : {}),
+            ...(h.stepOf?.(asstId) !== undefined ? { step: h.stepOf(asstId) } : {}),
             ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
           })
           .catch((err: unknown) => {

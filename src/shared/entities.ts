@@ -8,6 +8,7 @@ import type { CopyChange, ImageFacts, Lineage } from './edits'
 import type { DocFacts } from './documents'
 import type { Cost, ModelRef } from './providers/types'
 import type { ToolSource } from './tool-source'
+import type { SentRecord } from './sent'
 
 /**
  * A project's reference image (Phase 5): `always` is attached to every
@@ -32,6 +33,12 @@ export type ProjectDefaults = Partial<Omit<SendOptions, 'image'>> & {
   /** Only the image options the project sets (the rest come from the global defaults). */
   image?: Partial<ImageOptionValues>
   tools?: Record<string, ProjectToolSetting>
+  /**
+   * The project's own library file name pattern (Phase 14a), over Settings →
+   * Library & files: the same placeholders and checks ({n} isn't required:
+   * a taken name still gets a suffix, never overwriting).
+   */
+  namePattern?: string
 }
 
 export interface Project {
@@ -213,6 +220,8 @@ export interface Asset {
   collectionIds?: string[]
   /** A rename in progress (see AssetRenaming). */
   renaming?: AssetRenaming
+  /** What was sent for it (Phase 14a; images made before 1.5.0 have none). */
+  sent?: SentRecord
 }
 
 export function assetSource(a: Pick<Asset, 'source'>): AssetSource {
@@ -239,6 +248,8 @@ export type EntityKind =
   | 'preset'
   /** A saved conversion recipe (Phase 7b). */
   | 'recipePreset'
+  /** One of your skills (Phase 14a). */
+  | 'skill'
 
 /**
  * A saved conversion (Phase 7b): a recipe without its images (and without a
@@ -255,7 +266,15 @@ export interface RecipePreset {
 export interface TrashEntry {
   kind: EntityKind
   /** The record as it was, so it can be put back. */
-  record: Project | Session | Asset | Collection | StylePreset | RecipePreset
+  record: Project | Session | Asset | Collection | StylePreset | RecipePreset | SkillRecord
+}
+
+/** One of your skills in the Trash (Phase 14a): its whole SKILL.md, so it can come back. */
+export interface SkillRecord {
+  /** Its name. */
+  id: string
+  name: string
+  text: string
 }
 
 /** A file moved into the Trash folder, and where it came from. */
@@ -267,6 +286,8 @@ export interface TrashedFile {
   bytes: number
   /** An image's sidecar .json: the image's `from` (it comes back next to the image, under its name). */
   sidecarFor?: string
+  /** One of your skills' SKILL.md (Phase 14a): the skill's name (it comes back under a free name). */
+  skill?: string
 }
 
 export interface TrashItem {

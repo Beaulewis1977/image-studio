@@ -13,6 +13,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [Google video](#google-video)
 - [Custom endpoints](#custom-endpoints)
 - [Chat, Direct and General mode](#chat-direct-and-general-mode)
+- [Image skills and "What was sent"](#image-skills-and-what-was-sent)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
 - [Projects and style presets](#projects-and-style-presets)
@@ -107,6 +108,17 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 - **Branch** from any message to try something else without losing the original.
 
 ![The Create picker](docs/screenshots/model-picker.png)
+
+## Image skills and "What was sent"
+
+- **Skills** (from 1.5): expert know-how for kinds of images (exact text, transparent cutouts, precise edits, print and merch, logos, photoreal and product shots, characters and series, infographics, sketches, photo restoration, several images at once, animated GIFs). Twelve are built in; write your own in **Settings → Skills** (the Agent Skills `SKILL.md` format), turn any off, or duplicate one to change it. Skills are text only: they can't change your models, settings or budgets.
+- **How a chat uses them** (Chat and General mode; never Direct mode, which sends your exact words): the ones your settings call for are added by themselves (a masked edit, a transparent background, GIF, SVG, two or more attached images), you can pin more for a chat or a project with the **Skills** chip in the composer (at most 4 in full), and in Chat mode the chat model can read any other one with `load_skill` before it makes the image. Skills cost only the few text tokens they add, and the estimate counts them.
+- **What was sent**: for any image (its card's ⋯ menu, or the gallery's details), the exact prompt and where it came from, the settings as sent, the images that went in order, the instructions, the skills (and which step each was read in), the files and the cost. **Reuse in Direct** fills the composer with it in Direct mode (nothing is sent until you press Send). Settings → Chat model → **Preview instructions** shows what a new chat would be sent.
+- **File names**: type a name in the composer's **Name** box, or let the chat model name its images (following a naming rule in your instructions or a skill) when the app's image tools make them. A project can have its own name pattern (e.g. just `{title}`) and **Use the app's image tools** (needed for names from the chat model; no partial previews). A taken name still gets a number, never an overwrite.
+
+|                                                            |                                                      |
+| ---------------------------------------------------------- | ---------------------------------------------------- |
+| ![Settings → Skills](docs/screenshots/settings-skills.png) | ![What was sent](docs/screenshots/what-was-sent.png) |
 
 ## Edits, masks and references
 
@@ -213,7 +225,7 @@ The app connects only to these hosts, and every request is checked against an al
 | Your images                                                           | the library folder, default `Pictures\Image Studio\` (change it in **Settings → Library & files**) |
 | ffmpeg, if downloaded                                                 | inside the app's data folder                                                                       |
 
-- **Deleting** a chat, project, image, collection or preset moves it to the **Trash**, where you can restore it.
+- **Deleting** a chat, project, image, collection, preset or one of your skills moves it to the **Trash**, where you can restore it.
 - **Emptying the Trash** or deleting for good always asks first, and shows what will go. The Trash is never emptied by itself unless you turn on "Empty the Trash automatically" in **Settings → Data**.
 - The app never deletes anything outside its own folders. Uninstalling leaves your data and library in place.
 
