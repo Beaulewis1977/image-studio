@@ -170,6 +170,9 @@ const presetInput = z
         z
           .object({
             assetId: id,
+            // Phase 14b templates: the image to edit, with its saved mask.
+            role: z.enum(['edit', 'reference']).optional(),
+            maskId: id.optional(),
             purpose: refPurpose.optional(),
             note: z.string().max(1000).optional()
           })

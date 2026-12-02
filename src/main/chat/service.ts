@@ -36,10 +36,17 @@ import {
   PRESET_MAX_IMAGES,
   type AssetTool,
   type Project,
+  type PresetReference,
   type Session,
   type StylePreset
 } from '@shared/entities'
-import { inputOrder, withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import {
+  cleanNote,
+  inputOrder,
+  withRole,
+  type Lineage,
+  type MessageAttachment
+} from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
@@ -677,8 +684,30 @@ export class ChatService {
         return true
       })
       .slice(0, PRESET_MAX_IMAGES)
-      .map((r) => withRole({ ...r, role: 'reference' as const }))
-      .map(({ role: _role, ...r }) => r)
+    // A template (Phase 14b): the first "edit" one only, first, with its mask
+    // if it's a mask layer painted on that image (whether it still fits is
+    // checked when it's sent: one that doesn't is never sent).
+    const template = refs.find((r) => r.role === 'edit')
+    const mask = template?.maskId ? this.d.db.assets.get(template.maskId) : undefined
+    const note = cleanNote(template?.note)
+    const cleanRefs: PresetReference[] = [
+      ...(template
+        ? [
+            {
+              assetId: template.assetId,
+              role: 'edit' as const,
+              ...(mask?.source === 'mask' && mask.layerFor === template.assetId
+                ? { maskId: mask.id }
+                : {}),
+              ...(note ? { note } : {})
+            }
+          ]
+        : []),
+      ...refs
+        .filter((r) => r !== template)
+        .map(({ role: _r, maskId: _m, ...r }) => withRole({ ...r, role: 'reference' as const }))
+        .map(({ role: _role, ...r }) => r)
+    ]
     const p: StylePreset = {
       id: old?.id ?? randomUUID(),
       name,
@@ -686,7 +715,7 @@ export class ChatService {
       text: input.text.trim().slice(0, 10_000),
       position: input.position,
       ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
-      ...(refs.length ? { references: refs } : {}),
+      ...(cleanRefs.length ? { references: cleanRefs } : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
       updatedAt: t

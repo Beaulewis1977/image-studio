@@ -113,10 +113,25 @@ export function StylePicker({
               type="button"
               onClick={() => {
                 setOpen(false)
-                // Your own reference images (not the project's) with their use and note.
-                const references = (tray ?? [])
-                  .filter((x) => x.role === 'reference' && !x.fromProject)
-                  .map((x) => ({ assetId: x.assetId, ...roleOf(x) }))
+                // Your own images (not the project's): the image to edit as a
+                // template with its mask, then the references with their use and note.
+                const mine = (tray ?? []).filter((x) => !x.fromProject)
+                const edit = mine.find((x) => x.role === 'edit')
+                const references = [
+                  ...(edit
+                    ? [
+                        {
+                          assetId: edit.assetId,
+                          role: 'edit' as const,
+                          ...(edit.maskId ? { maskId: edit.maskId } : {}),
+                          ...(edit.note ? { note: edit.note } : {})
+                        }
+                      ]
+                    : []),
+                  ...mine
+                    .filter((x) => x.role === 'reference')
+                    .map((x) => ({ assetId: x.assetId, ...roleOf(x) }))
+                ]
                 editPreset({
                   name: '',
                   text: '',
