@@ -263,6 +263,16 @@ export function clipNote(handle: string, prompt: string | undefined): string {
   return `[video clip ${handle}${p ? `: ${p}` : ''}]`
 }
 
+/**
+ * The attachment line a message being sent gets (Phase 14b), as the request
+ * makes it (attachmentLine): for its estimate, before it's in the chat.
+ */
+export function draftLine(messages: Message[], attachments: Message['attachments']): string {
+  if (!attachments?.length) return ''
+  const m = { id: '(draft)', role: 'user', status: 'queued', attachments } as Message
+  return attachmentLine(m, imageHandles([...messages, m], m.id))
+}
+
 /** Find an image by its handle (img_3) or asset id. */
 export function resolveImage(
   messages: Message[],
@@ -278,6 +288,8 @@ export function resolveImage(
 /**
  * Characters and images in the context (for an estimate). `allImages`: count
  * every image (the prompt helper's estimate, Phase 14b), not at most three.
+ * A message's text counts as it's sent: with its attachment line (each
+ * image's number, use and note), made by the same attachmentLine.
  */
 export function contextSize(
   messages: Message[],
@@ -285,9 +297,11 @@ export function contextSize(
 ): { chars: number; images: number } {
   let chars = 0
   let images = 0
+  const handles = imageHandles(messages)
   for (const m of messages) {
     if (m.status === 'queued' || m.status === 'waiting') continue
     chars += m.text.length
+    if (m.role === 'user') chars += attachmentLine(m, handles).length
     images += (m.items ?? []).filter((i) => i.type === 'image' && i.status === 'done').length
     images += m.attachments?.length ?? 0
   }

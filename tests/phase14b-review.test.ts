@@ -14,7 +14,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Draft, Message } from '../src/shared/chat'
 import type { StylePreset } from '../src/shared/entities'
-import { checkPresetInput } from '../src/main/chat/validate'
+import { checkPresetInput, type PresetInput } from '../src/main/chat/validate'
 import { splitHelperReply } from '../src/shared/prompt-helper'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
@@ -299,5 +299,85 @@ describe('round 2: Try again after one was cut off', () => {
       'may-charge-again'
     )
     expect(posts(h).length).toBe(now)
+  })
+})
+
+describe('saving a preset (final check)', () => {
+  it('never drops what the save didn’t change: rename, text, options; a missing image stays', async () => {
+    h = await chatHarness('r14b-preset-merge')
+    const a = (await h.uploads.add(photo(32, 32, { seed: 61 }), 'a.png')).asset
+    const b = (await h.uploads.add(photo(32, 32, { seed: 62 }), 'b.png')).asset
+    const base = { projectId: null, position: 'after' as const }
+    // Some of the options (as the schema takes them).
+    const some = (o: object): PresetInput['options'] => o as PresetInput['options']
+    const p0 = h.chat.savePreset({
+      ...base,
+      name: 'Kit',
+      text: 'x',
+      options: some({ image: { quality: 'high' }, skills: ['exact-text'] }),
+      references: [
+        { assetId: a.id, purpose: 'layout' },
+        { assetId: b.id, note: 'the hat' }
+      ]
+    })
+    // b is in the Trash for now (its record is gone until it's restored).
+    h.db.assets.remove(b.id)
+    // A rename that sends neither images nor options keeps both.
+    const r1 = h.chat.savePreset({ ...base, id: p0.id, name: 'Kit 2', text: 'x' })
+    expect(r1.references).toEqual(p0.references)
+    expect(r1.options).toEqual(p0.options)
+    // The editor's save (everything as shown, the missing image too), new text.
+    const r2 = h.chat.savePreset({
+      ...base,
+      id: p0.id,
+      name: 'Kit 3',
+      text: 'y',
+      options: some({ image: { quality: 'high' }, skills: ['exact-text'] }),
+      references: p0.references
+    })
+    expect(r2.references).toEqual(p0.references)
+    // New options without skills: the skills stay.
+    const r3 = h.chat.savePreset({
+      ...base,
+      id: p0.id,
+      name: 'Kit 3',
+      text: 'y',
+      options: some({ image: { quality: 'low' } })
+    })
+    expect(r3.options).toEqual({ image: { quality: 'low' }, skills: ['exact-text'] })
+    expect(r3.references).toEqual(p0.references)
+    expect(h.db.presets.get(p0.id)).toMatchObject({ name: 'Kit 3', references: p0.references })
+  })
+})
+
+describe('the estimate counts uses and notes (final check)', () => {
+  it('long notes raise the estimate, and the OK is asked at the threshold', async () => {
+    h = await chatHarness('r14b-notes')
+    h.key.value = OK_KEY
+    const s = h.chat.createSession()
+    const ups: { id: string }[] = []
+    for (let i = 0; i < 4; i++)
+      ups.push((await h.uploads.add(photo(32, 32, { seed: 70 + i }), `${i}.png`)).asset)
+    const refs = (note?: string) =>
+      ups.map((u) => ({
+        assetId: u.id,
+        role: 'reference' as const,
+        purpose: 'style' as const,
+        ...(note ? { note } : {})
+      }))
+    const draft = (note?: string) => h!.draft('look', { mode: 'general', attachments: refs(note) })
+    const plain = (await h.chat.estimate(s.id, draft())).cost.usd
+    const noted = (await h.chat.estimate(s.id, draft('n'.repeat(200)))).cost.usd
+    expect(noted).toBeGreaterThan(plain)
+    // Your limit between the two: the noted message asks first.
+    h.settings.spending.askAboveUsd = (plain + noted) / 2
+    await h.chat.send(s.id, draft('n'.repeat(200)))
+    await expect
+      .poll(async () => (await h!.messages(s.id)).find((m) => m.status === 'waiting'))
+      .toBeTruthy()
+    const waiting = (await h.messages(s.id)).find((m) => m.status === 'waiting')!
+    expect(waiting.confirm?.reason).toBe('over-limit')
+    expect(waiting.estimate!.usd).toBeGreaterThanOrEqual(noted)
+    expect(posts(h)).toEqual([])
   })
 })

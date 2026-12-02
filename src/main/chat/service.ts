@@ -110,6 +110,7 @@ import {
   contextImage,
   chatFiles,
   contextSize,
+  draftLine,
   imageFacts,
   imageHandles,
   type ImageLoader
@@ -685,13 +686,31 @@ export class ChatService {
     const old = input.id ? this.d.db.presets.get(input.id) : undefined
     if (input.id && !old) throw new Error('That preset no longer exists.')
     const all = this.d.db.presets.list()
-    // Its images (Phase 14b): each once, only ones in the app now, use and
-    // note cleaned. Every one is a reference (an older preset's template too:
-    // templates come in 14c).
+    // A save never drops what it didn't change: a field it doesn't send keeps
+    // the stored one (an edit of the skills keeps the other options and vice
+    // versa), and an image the preset already has stays while it's missing
+    // (in the Trash, say) until you remove it.
+    const had = new Set((old?.references ?? []).map((r) => r.assetId))
+    const sent =
+      input.options === undefined
+        ? old?.options
+        : {
+            ...input.options,
+            ...(input.options.skills === undefined && old?.options?.skills
+              ? { skills: old.options.skills }
+              : {})
+          }
+    // An empty skills list is none pinned.
+    const { skills: pins, ...others } = sent ?? {}
+    const options = pins?.length ? { ...others, skills: pins } : others
+    // Its images (Phase 14b): each once, new ones only if they're in the app
+    // now, use and note cleaned. Every one is a reference (an older preset's
+    // template too: templates come in 14c).
     const seen = new Set<string>()
-    const refs = (input.references ?? [])
+    const refs = (input.references ?? old?.references ?? [])
       .filter((r) => {
-        if (seen.has(r.assetId) || !this.d.db.assets.get(r.assetId)) return false
+        if (seen.has(r.assetId) || (!had.has(r.assetId) && !this.d.db.assets.get(r.assetId)))
+          return false
         seen.add(r.assetId)
         return true
       })
@@ -704,7 +723,7 @@ export class ChatService {
       projectId: input.projectId,
       text: input.text.trim().slice(0, 10_000),
       position: input.position,
-      ...(input.options && Object.keys(input.options).length ? { options: input.options } : {}),
+      ...(Object.keys(options).length ? { options } : {}),
       ...(refs.length ? { references: refs } : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
@@ -1334,6 +1353,8 @@ export class ChatService {
         ctx.chars +
           fz.chars +
           draft.text.length +
+          // Its attachment line (uses and notes), as the request makes it.
+          draftLine(log, attachments).length +
           2000 +
           this.extraToolChars(turn) +
           // Phase 14a: the skills in use (in full) and the list go in the instructions.

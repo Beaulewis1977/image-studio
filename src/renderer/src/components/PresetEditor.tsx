@@ -88,8 +88,10 @@ function Form({ draft }: { draft: PresetDraft }) {
           text,
           position,
           projectId,
-          ...(options ? { options } : {}),
-          references: refs.filter((r) => !missing.has(r.assetId))
+          // Everything it shows, as shown: an image that's missing now stays
+          // (you remove it with ×); no options or skills here means none.
+          options: { ...(options ?? {}), skills },
+          references: refs
         }).then((saved) => {
           setBusy(false)
           if (saved) close()
