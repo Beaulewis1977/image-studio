@@ -274,6 +274,11 @@ export function Composer({
   const presetBase = useRef<SendOptions | null>(null)
   /** The style preset picked for this message (its text goes with it; cleared after Send). */
   const [preset, setPreset] = useState<StylePreset | null>(null)
+  /**
+   * Moves on whenever the preset is picked or let go: a preset's images that
+   * arrive after that are let go too (never another preset's, Phase 14b).
+   */
+  const presetTurn = useRef(0)
   useEffect(() => {
     // Images another project put in the tray go when the chat moves (or the
     // project's images change); this project's "always" ones come in, once per message.
@@ -319,6 +324,7 @@ export function Composer({
       if (live) {
         setOpts(o)
         setPreset(null)
+        presetTurn.current++
         presetBase.current = null
         defaultsFor.current = sessionId ?? ''
         // A Reuse in Direct that came while they loaded goes on top of them.
@@ -333,6 +339,7 @@ export function Composer({
   }, [sessionId, projectId, projectDefaults])
   const dropPreset = (): void => {
     setPreset(null)
+    presetTurn.current++
     // Its images go with it (Phase 14b).
     if (itemsRef.current.some((x) => x.fromPreset))
       setItems((cur) => cur.filter((x) => !x.fromPreset))
@@ -347,8 +354,10 @@ export function Composer({
    * and note (another preset's go). One that's gone is left out, and says so.
    */
   const presetImages = async (p: StylePreset): Promise<void> => {
+    const turn = ++presetTurn.current
     const all = p.references ?? []
     const assets = await Promise.all(all.map((r) => api.getAsset(r.assetId).catch(() => null)))
+    if (turn !== presetTurn.current) return
     // A template (its image to edit, with its saved mask): never two images to
     // edit. When yours is already there, you choose which one.
     const t = all.findIndex((r) => r.role === 'edit')
@@ -357,6 +366,7 @@ export function Composer({
       useTemplate = await new Promise<boolean>((resolve) =>
         setTemplateAsk({ name: p.name, resolve })
       )
+    if (turn !== presetTurn.current) return
     setItems((cur) => {
       const mine = cur.filter((x) => !x.fromPreset)
       const add = all.flatMap((r, k) => {
@@ -403,6 +413,7 @@ export function Composer({
       // name left from before (Direct sends exactly the composer's text).
       void Promise.all(p.inputs.map((i) => api.getAsset(i.assetId))).then((assets) => {
         setPreset(null)
+        presetTurn.current++
         presetBase.current = null
         setFiles(() => [])
         setAnimate(null)
@@ -669,13 +680,14 @@ export function Composer({
 
   const direct = opts.mode === 'direct'
   const general = opts.mode === 'general'
-  const canHelp =
-    direct && !opts.directVideo && !!text.trim() && !sending && !helperEst?.inputProblem
-  const confirm = estimate?.confirm
   // A problem nothing can fix at Send (too many images, a model that can't
-  // take them): Send waits until you change the model or remove images.
-  const inputBlocked =
-    !!estimate?.inputProblem && !(estimate.inputs ?? []).some((p) => p.needs.length)
+  // take them): Send waits until you change the model or remove images. A copy
+  // still to make isn't one: Send (and Write the prompt) asks for it.
+  const blocks = (e: Estimate | null): boolean =>
+    !!e?.inputProblem && !(e.inputs ?? []).some((p) => p.needs.length)
+  const canHelp = direct && !opts.directVideo && !!text.trim() && !sending && !blocks(helperEst)
+  const confirm = estimate?.confirm
+  const inputBlocked = blocks(estimate)
   const canSend = !!text.trim() && !sending && !inputBlocked
   const trayActions: TrayActions = {
     remove: (id) => setItems((cur) => cur.filter((x) => x.assetId !== id)),
@@ -1121,7 +1133,17 @@ ${notesBlock}`
             opts={opts}
             images={items.length}
             layered={items.some((x) => !!x.maskId || !!x.markupId)}
-            onPin={(skills) => change({ skills })}
+            onPin={(skills) => {
+              // A preset's skills are for this message only (Phase 14b): your
+              // own pins are saved, its stay pinned until it goes.
+              const base = presetBase.current
+              const own = base?.skills ?? []
+              const its = base
+                ? (preset?.options?.skills ?? []).filter((k) => !own.includes(k))
+                : []
+              change({ skills: skills.filter((k) => !its.includes(k)) })
+              if (its.length) setOpts((o) => (o ? { ...o, skills } : o))
+            }}
           />
         )}
         <Tooltip content="File name for this message’s images (optional; several get _1, _2…). Wins over the chat model’s name.">

@@ -1,7 +1,7 @@
 // "What was sent" (Phase 14a): the words the panel and Copy details use.
 
 import type { Asset } from '@shared/entities'
-import type { SentSkill } from '@shared/sent'
+import type { SentRef, SentSkill } from '@shared/sent'
 import { formatCost } from './cost'
 import { PURPOSE_LABEL } from '@shared/edits'
 
@@ -39,10 +39,23 @@ export function sentPrompt(a: Asset): { text: string | null; from: string } {
   return { text: a.revisedPrompt ?? a.prompt ?? null, from: NOT_RECORDED }
 }
 
+/**
+ * The uses and notes (Phase 14b) of the images the request sent, numbered as
+ * they went (the "Images sent" order): an image it didn't send has none here.
+ */
+export function sentUses(a: Asset): SentRef[] {
+  const refs = a.sent?.refs ?? []
+  return (a.lineage?.inputIds ?? []).flatMap((id, i) => {
+    const r = refs.find((x) => x.assetId === id)
+    return r ? [{ ...r, n: i + 1 }] : []
+  })
+}
+
 /** Plain-text details (Copy details): never keys, never paths. */
 export function sentDetails(a: Asset): string {
   const s = a.sent
   const p = sentPrompt(a)
+  const uses = sentUses(a)
   const lines = [
     `Image: ${a.name}`,
     `Prompt (${p.from}): ${p.text ?? '—'}`,
@@ -62,9 +75,9 @@ export function sentDetails(a: Asset): string {
     ...(s?.preset ? [`Style preset: ${s.preset.name}`] : []),
     ...(s?.notes?.length ? [`Notes: ${s.notes.join(' · ')}`] : []),
     ...(a.lineage?.inputIds.length ? [`Images sent: ${a.lineage.inputIds.length}`] : []),
-    ...(s?.refs?.length
+    ...(uses.length
       ? [
-          `Image uses and notes: ${s.refs
+          `Image uses and notes: ${uses
             .map(
               (r) =>
                 `Image ${r.n}${r.purpose ? ` (${PURPOSE_LABEL[r.purpose]})` : ''}${r.note ? `: ${r.note}` : ''}`

@@ -92,6 +92,8 @@ export interface Draft extends SendOptions {
   helper?: boolean
   /** A Direct message whose text came from this helper reply ("Use in Direct"; Phase 14b). */
   promptBy?: string
+  /** "Try again" on this helper reply (Phase 14b): one at a time per reply. */
+  again?: string
 }
 
 /** Where a Direct message's prompt came from (Phase 14b): a prompt helper reply. */
@@ -255,6 +257,8 @@ export interface Message {
   helper?: true
   /** User messages (Direct): the prompt came from a helper reply (Phase 14b). */
   promptBy?: PromptBy
+  /** User messages: "Try again" on this helper reply (Phase 14b). */
+  again?: string
   /** Assistant messages (Chat and General mode): what the reply sent (Phase 14a). */
   sent?: ReplySent
   /** Assistant messages: the step the reply is in (0 = its first request; kept for a restart). */

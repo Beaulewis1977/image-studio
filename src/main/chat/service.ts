@@ -34,6 +34,7 @@ import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
   PRESET_MAX_IMAGES,
+  type Asset,
   type AssetTool,
   type Project,
   type PresetReference,
@@ -254,6 +255,25 @@ function toModel(
 ): MessageAttachment[] {
   const list = [...(atts ?? [])]
   return helper ? list.map(({ maskId: _m, markupId: _k, ...a }) => a) : list
+}
+
+/**
+ * A message as the draft it was sent as, for its estimate when it's actually
+ * sent (the queue) or sent again (Retry): the same estimate as the composer's,
+ * never less. The prompt helper's instructions and every chat image it sends
+ * count (Phase 14b); "Animate SVG" too. Queued, its files aren't in the chat's
+ * files yet, so they're its own (Phase 11).
+ */
+function draftOf(m: Message): Draft {
+  const queued = m.status === 'queued' || m.status === 'waiting'
+  return {
+    ...m.send!,
+    text: m.text,
+    attachments: m.attachments,
+    ...(m.helper ? { helper: true } : {}),
+    ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
+    ...(m.animate ? { animate: m.animate } : {})
+  }
 }
 
 /** The card key of a Direct video (Phase 9b): its clip is saved as `direct-video#0`. */
@@ -695,19 +715,23 @@ export class ChatService {
       .slice(0, PRESET_MAX_IMAGES)
     // A template (Phase 14b): the first "edit" one only, first, with its mask
     // if it's a mask layer painted on that image (whether it still fits is
-    // checked when it's sent: one that doesn't is never sent).
+    // checked when it's sent: one that doesn't is never sent). A mask painted
+    // on the copy that went (a smaller or PNG copy) keeps that copy as the
+    // template's image: the mask always stays with the image it fits.
     const template = refs.find((r) => r.role === 'edit')
-    const mask = template?.maskId ? this.d.db.assets.get(template.maskId) : undefined
+    const get = (x: string): Asset | undefined => this.d.db.assets.get(x)
+    const mask = template?.maskId ? get(template.maskId) : undefined
+    const on = mask?.source === 'mask' && mask.layerFor ? get(mask.layerFor) : undefined
+    const fits =
+      !!template && !!on && (on.id === template.assetId || isCopyOf(on, template.assetId, get))
     const note = cleanNote(template?.note)
     const cleanRefs: PresetReference[] = [
       ...(template
         ? [
             {
-              assetId: template.assetId,
+              assetId: fits ? on!.id : template.assetId,
               role: 'edit' as const,
-              ...(mask?.source === 'mask' && mask.layerFor === template.assetId
-                ? { maskId: mask.id }
-                : {}),
+              ...(fits ? { maskId: mask!.id } : {}),
               ...(note ? { note } : {})
             }
           ]
@@ -1209,12 +1233,19 @@ export class ChatService {
    * The gate's input for where a request comes from: nothing for the PC (the
    * gate runs exactly as before), origin and policy for the phone.
    */
-  private from(origin: RequestOrigin | undefined): Pick<GateInput, 'origin' | 'phone'> {
-    return origin === 'phone' ? { origin: 'phone', phone: this.phonePolicy() } : {}
+  private from(
+    origin: RequestOrigin | undefined,
+    helper?: boolean
+  ): Pick<GateInput, 'origin' | 'phone'> {
+    return origin === 'phone' ? { origin: 'phone', phone: this.phonePolicy(helper) } : {}
   }
 
-  /** Settings → Phone & remote (a test may set it directly); unreadable: every OK comes from the PC. */
-  private phonePolicy(): PhonePolicy {
+  /**
+   * Settings → Phone & remote (a test may set it directly); unreadable: every
+   * OK comes from the PC. The prompt helper's (Phase 14b) always does.
+   */
+  private phonePolicy(helper?: boolean): PhonePolicy {
+    if (helper) return { confirmOnPc: true }
     return this.d.phonePolicy?.() ?? { confirmOnPc: this.d.settings().phone?.confirmOnPc !== false }
   }
 
@@ -1396,7 +1427,7 @@ export class ChatService {
       spending: settings.spending,
       ...snap,
       ...(video ? { video: true, bound: video.bound } : {}),
-      ...this.from(origin)
+      ...this.from(origin, draft.helper)
     })
     const warnings = spendWarnings(checked, snap.budgets, snap.card, settings.spending.warnAt)
     return {
@@ -1657,6 +1688,7 @@ export class ChatService {
     }
     if (draft.promptBy && (draft.mode !== 'direct' || draft.directVideo))
       throw new Error('A prompt from the helper is sent in Direct mode.')
+    if (draft.again && !draft.helper) throw new Error('Try again sends a prompt helper message.')
     const chat = this.d.registry.get(draft.chatModel.provider)
     // Direct video (Phase 9b) goes to the video model's provider, never the image model's.
     const directVideo = draft.mode === 'direct' && !!draft.directVideo && !!draft.videoModel
@@ -1707,6 +1739,7 @@ export class ChatService {
       fileName: rawName,
       helper,
       promptBy: helperReply,
+      again,
       ...send
     } = draft
     // The Name box (Phase 14a): made safe now; it never reaches the prompt.
@@ -1730,6 +1763,19 @@ export class ChatService {
       })
     })
     const by = helperReply ? this.promptBy(rt, helperReply, text) : undefined
+    // "Try again" (Phase 14b): one at a time per helper reply (a double-click
+    // never pays twice). Checked and queued with nothing awaited in between.
+    if (
+      again &&
+      rt.log
+        .list()
+        .some(
+          (x) =>
+            x.again === again &&
+            (x.status === 'queued' || x.status === 'waiting' || x.id === rt.live?.userId)
+        )
+    )
+      throw new Error('That prompt is already being written again.')
     const m: Message = {
       id: randomUUID(),
       sessionId: sid,
@@ -1746,6 +1792,7 @@ export class ChatService {
       ...(animate && send.mode === 'chat' ? { animate } : {}),
       ...(fileName ? { fileName } : {}),
       ...(helper ? { helper: true as const } : {}),
+      ...(helper && again ? { again } : {}),
       ...(by ? { promptBy: by } : {}),
       ...(origin === 'phone' ? { origin: 'phone' as const } : {}),
       queueOrder: order,
@@ -1793,7 +1840,9 @@ export class ChatService {
     if (!m || (m.status !== 'queued' && m.status !== 'waiting'))
       throw new Error('Only waiting messages can be changed.')
     if (!text.trim()) throw new Error('Write something first.')
-    rt.log.put({ ...m, text: text.trim(), updatedAt: this.now() })
+    // A prompt from the helper (Phase 14b) is checked again: you may have changed it.
+    const by = m.promptBy ? this.promptBy(rt, m.promptBy.messageId, text) : undefined
+    rt.log.put({ ...m, text: text.trim(), promptBy: by, updatedAt: this.now() })
     forget(rt, id)
     this.touch(sid, id)
   }
@@ -1923,14 +1972,17 @@ export class ChatService {
       // From the phone, an OK only for what the phone may OK (Skip always).
       if (ok && origin === 'phone') {
         const item = rt.log.get(messageId)?.items?.find((i) => i.key === key)
-        this.phoneMayOk(item?.type === 'tool' ? item.confirm : undefined)
+        this.phoneMayOk(
+          item?.type === 'tool' ? item.confirm : undefined,
+          rt.log.get(messageId)?.helper
+        )
       }
       w(ok)
       return
     }
     const m = rt.log.get(messageId)
     if (!m || m.status !== 'waiting') return
-    if (ok && origin === 'phone') this.phoneMayOk(m.confirm)
+    if (ok && origin === 'phone') this.phoneMayOk(m.confirm, m.helper)
     if (!ok) {
       await this.removeQueued(sid, messageId)
       return
@@ -1947,13 +1999,16 @@ export class ChatService {
     void this.pump(sid)
   }
 
-  /** Throws unless the phone may give this OK (Settings → Phone & remote; never a hard stop, budget, card, video or approval). */
-  private phoneMayOk(need: ConfirmNeed | undefined): void {
+  /**
+   * Throws unless the phone may give this OK (Settings → Phone & remote; never
+   * a hard stop, budget, card, video or approval; never the prompt helper's).
+   */
+  private phoneMayOk(need: ConfirmNeed | undefined, helper?: boolean): void {
     if (need?.blocked)
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    if (!phoneMayConfirm(need, this.phonePolicy())) throw new PcOnlyError()
+    if (!phoneMayConfirm(need, this.phonePolicy(helper))) throw new PcOnlyError()
   }
 
   /** Start the next queued message, if the chat is free and the queue moves. */
@@ -1976,17 +2031,7 @@ export class ChatService {
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
-    const est = await this.estimate(
-      sid,
-      {
-        ...next.send!,
-        text: next.text,
-        attachments: next.attachments,
-        ...(next.files?.length ? { files: next.files.map((f) => f.assetId) } : {}),
-        ...(next.animate ? { animate: next.animate } : {})
-      },
-      next.origin
-    )
+    const est = await this.estimate(sid, draftOf(next), next.origin)
     // An OK covers the reasons it was shown: a new one (another chat filled a
     // budget meanwhile, part of it would now be billed to card) asks again.
     const need =
@@ -2065,16 +2110,7 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    const est = await this.estimate(
-      sid,
-      {
-        ...user.send,
-        text: user.text,
-        attachments: user.attachments,
-        ...(user.animate ? { animate: user.animate } : {})
-      },
-      origin
-    )
+    const est = await this.estimate(sid, draftOf(user), origin)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
@@ -2087,7 +2123,7 @@ export class ChatService {
           ...this.d.spend.snapshot(est.cost),
           // Sending again at a known $0 can't charge anything twice: no question.
           mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
-          ...this.from(origin)
+          ...this.from(origin, user.helper)
         })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
@@ -2119,7 +2155,7 @@ export class ChatService {
       throw new Error(
         'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
       )
-    if (origin === 'phone') this.phoneMayOk(a.confirm)
+    if (origin === 'phone') this.phoneMayOk(a.confirm, a.helper)
     approve(rt, `retry:${a.id}`, a.confirm)
     await this.retry(sid, assistantId, origin)
   }
@@ -3485,7 +3521,7 @@ export class ChatService {
       estimate,
       spending: this.d.settings().spending,
       ...this.d.spend.snapshot(estimate),
-      ...this.from(user.origin)
+      ...this.from(user.origin, user.helper)
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return true
@@ -3498,7 +3534,7 @@ export class ChatService {
         estimate: { ...estimate, unknown: false },
         spending: this.d.settings().spending,
         ...this.d.spend.snapshot(estimate),
-        ...this.from(user.origin)
+        ...this.from(user.origin, user.helper)
       })
       if (!known || known.blocked) return true
       need = {
@@ -3538,7 +3574,7 @@ export class ChatService {
         estimate,
         spending: this.d.settings().spending,
         ...this.d.spend.snapshot(estimate),
-        ...this.from(user.origin)
+        ...this.from(user.origin, user.helper)
       })
       if (!again || again.blocked || !uncovered(again, approved).length) break
       for (const r of needItems(again)) approved.add(r)

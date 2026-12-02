@@ -74,7 +74,8 @@ const draft = sendOptions.extend({
   fileName: z.string().max(200).optional(),
   // Phase 14b: "Write the prompt", and a Direct prompt that came from it.
   helper: z.boolean().optional(),
-  promptBy: id.optional()
+  promptBy: id.optional(),
+  again: id.optional()
 })
 
 export function checkDraft(v: unknown): Draft {

@@ -23,10 +23,13 @@ roles reach a model only as words you can see.
   - The reply is a **Prompt card**: the prompt, and a last "Settings:" line
     shown as a note (it's never applied). **Use in Direct** puts the prompt,
     images and settings in the composer; **Edit** puts your request back;
-    **Try again** asks again. None of them sends anything to an image model:
-    only your Send does, with exactly the composer's text.
+    **Try again** asks again (one at a time). None of them sends anything to
+    an image model: only your Send does, with exactly the composer's text.
+    **Copy** copies the prompt without the "Settings:" note, and **What was
+    sent** under the card shows the helper's instructions and skills.
   - What was sent says "prompt written by" the chat model (and whether you
-    changed it), with a link to the helper's reply.
+    changed it, also while it waited in the queue), with a link to the
+    helper's reply.
 - **Image uses and notes:** the tray numbers each image in the order it's
   sent (Image 1 is the one to edit). A reference can have a **Use** (style,
   subject or character, an item to copy, layout or pose, colours,
@@ -40,15 +43,18 @@ roles reach a model only as words you can see.
   - What was sent records them; Reuse in Direct brings them back.
 - **Presets with images and skills:** a style preset can attach reference
   images (with their use and note) and pin skills for the message it's
-  picked for. Its images go in the tray after yours (seen, numbered,
-  removable); one that's in the Trash is left out with a note, and the rest
-  applies. **Save current as preset…** takes your images. What was sent
-  records the preset.
+  picked for (pinning another skill then saves only yours). Its images go in
+  the tray after yours (seen, numbered, removable); one that's in the Trash
+  is left out with a note, and the rest applies. **Save current as preset…**
+  takes your images. What was sent records the preset.
 - **Template presets:** a preset can bring one fixed image as the image to
   edit, with a saved mask for the part that changes, through the same masked
   edit as painting it yourself. If your message already has an image to
   edit, you choose which one (never two). A mask that doesn't fit the image
-  is never sent ("paint it again").
+  is never sent ("paint it again"). Saved from an edit whose mask was painted
+  on a smaller or PNG copy, the template is that copy, with its mask.
+- A mask or markup file is never attached as an image of its own (in any
+  mode); only the image it was painted on carries it.
 - **Add starter presets** (Settings → Style presets): Draft, Final,
   Text-heavy, Cutout and Small edit, fitted to the models you have, only under
   names you don't use yet, and only when you press it.

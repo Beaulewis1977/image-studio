@@ -60,6 +60,11 @@ export function factsOf(a: Asset): ImageFacts {
   }
 }
 
+/** A painted mask or markup layer (an asset that's never an image of its own). */
+function isLayer(a: Asset): boolean {
+  return a.source === 'mask' || a.source === 'markup'
+}
+
 /** Is `copy` a copy the app made of `of` (directly, or a copy of its copy)? */
 export function isCopyOf(copy: Asset, of: string, get: (id: string) => Asset | undefined): boolean {
   let cur: Asset | undefined = copy
@@ -106,6 +111,19 @@ export function planInputs(p: PlanInput): Plan {
         send: { assetId: a.assetId, mime: '', width: 0, height: 0, bytes: 0 },
         needs: [],
         problem: 'This image isn’t available any more: remove it.',
+        metadata: []
+      })
+      continue
+    }
+    // A mask or markup is a layer of the image it was painted on, never an
+    // image of its own: one attached as an image is never sent (Phase 14b).
+    if (isLayer(asset) || isLayer(sendAsset)) {
+      inputs.push({
+        assetId: a.assetId,
+        role: a.role,
+        send: { assetId: a.assetId, mime: '', width: 0, height: 0, bytes: 0 },
+        needs: [],
+        problem: 'A mask or markup can’t be attached as an image: remove it.',
         metadata: []
       })
       continue

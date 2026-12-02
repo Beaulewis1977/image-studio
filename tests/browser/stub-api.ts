@@ -171,6 +171,10 @@ export interface StubState {
   lastEstimate?: Draft
   /** Images a test has "moved to the Trash": getAsset finds nothing (Phase 14b). */
   goneAssets?: string[]
+  /** While set, send waits here (after it's logged) until the test lets it through. */
+  sendHold?: (() => void)[] | null
+  /** While set, getAsset waits here until the test lets it through. */
+  assetHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -330,6 +334,20 @@ function ffmpegReady(source: 'download' | 'own'): FfmpegStatus {
 }
 
 export function installStubApi(opts: StubOptions = {}): StubState {
+  // A preset with an image and a skill (Phase 14b review).
+  if (opts.presetKit && !presets.some((x) => x.id === 'pr-kit'))
+    presets.push({
+      id: 'pr-kit',
+      name: 'Kit',
+      projectId: null,
+      text: '',
+      position: 'after',
+      options: { skills: ['exact-text'] },
+      references: [{ assetId: 'img-3', purpose: 'style' }],
+      order: presets.length,
+      createdAt: NOW - 50 * H,
+      updatedAt: NOW - 50 * H
+    })
   const convertListeners = new Set<(j: ConvertJob) => void>()
   // Conversions of the tests' animation (anim-1): its MP4 (anim-9), and any
   // a test makes with Convert… (anim-10, anim-11…).
@@ -377,7 +395,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     endpoints: [],
     endpointHold: null,
     skills: builtinSkills(),
-    texts: {},
+    texts: {
+      'sha-helper-instructions': 'You write one image prompt for the user.',
+      'sha-tc': 'Skill: transparent-cutouts'
+    },
     calls: [],
     nextAttach: [],
     estimateHold: null,
@@ -569,7 +590,16 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       status: 'streaming',
       text: '',
       replyTo: user.id,
-      ...(user.helper ? { helper: true as const } : {}),
+      ...(user.helper
+        ? {
+            helper: true as const,
+            // What the helper's request sent (Phase 14b): its instructions and skills.
+            sent: {
+              instructions: 'sha-helper-instructions',
+              skills: [{ name: 'transparent-cutouts', how: 'auto' as const, sha256: 'sha-tc' }]
+            }
+          }
+        : {}),
       items: []
     }
     put(sid, { ...user, status: 'done', queueOrder: undefined, createdAt: Date.now() - 1 })
@@ -1344,8 +1374,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(draft.animate ? { animate: draft.animate } : {}),
         ...(draft.helper ? { helper: true } : {}),
         ...(draft.promptBy ? { promptBy: draft.promptBy } : {}),
+        ...(draft.again ? { again: draft.again } : {}),
         ...(draft.skills ? { skills: draft.skills } : {})
       })
+      const hold = state.sendHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
       const {
         text,
         attachments,
@@ -1354,10 +1387,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         animate: _a,
         helper,
         promptBy: _p,
+        again: _g,
         preset,
         ...send
       } = draft
       void _p
+      void _g
       const files = (fileIds ?? []).flatMap((id) => {
         const a = stubAssets.get(id)
         return a?.doc
@@ -1472,6 +1507,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (activity[sid] === 'finished' || activity[sid] === 'failed') setActivity(sid, null)
     },
     getAsset: async (id) => {
+      const hold = state.assetHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
       if (state.goneAssets?.includes(id)) return null
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
@@ -1684,7 +1721,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       thumbsBytes: 0
     }),
     openExternal: async (url) => log('openExternal', url),
-    copyText: async () => undefined,
+    copyText: async (text) => log('copyText', text),
     closeWindow: async () => undefined,
     ffmpegStatus: async () => ffmpeg.status,
     ffmpegCheck: async () => ffmpeg.status,

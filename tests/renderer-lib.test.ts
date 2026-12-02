@@ -121,6 +121,8 @@ describe('What was sent (the words)', () => {
       id: 'x',
       name: 'frog',
       prompt: 'A frog.',
+      // Direct: the image to edit, then the reference (in the order they went).
+      lineage: { kind: 'edit', parentId: 'e', inputIds: ['e', 'r'] },
       sent: {
         mode: 'direct' as const,
         promptFrom: 'direct' as const,
@@ -136,5 +138,30 @@ describe('What was sent (the words)', () => {
       'Your exact words (Direct): prompt written by gpt-6-luna (the prompt helper), changed by you'
     )
     expect(sentDetails(a)).toContain('Image uses and notes: Image 2 (Style): soft light')
+  })
+})
+
+describe('What was sent: image uses and notes (PR #34 review)', () => {
+  it('are numbered as the images went, and only for images the request sent', async () => {
+    const { sentDetails, sentUses } = await import('../src/renderer/src/lib/sent')
+    // Chat mode: two references on the message; the image tool sent only the second.
+    const a = {
+      id: 'x',
+      name: 'x',
+      prompt: 'p',
+      lineage: { kind: 'edit', parentId: 'b', inputIds: ['b'] },
+      sent: {
+        mode: 'chat',
+        promptFrom: 'tool',
+        refs: [
+          { assetId: 'a', n: 1, purpose: 'style', note: 'the palette' },
+          { assetId: 'b', n: 2, purpose: 'subject', note: 'the dog' }
+        ]
+      }
+    } as unknown as Parameters<typeof sentUses>[0]
+    expect(sentUses(a)).toEqual([{ assetId: 'b', n: 1, purpose: 'subject', note: 'the dog' }])
+    const details = sentDetails(a)
+    expect(details).toContain('Image uses and notes: Image 1 (Subject or character): the dog')
+    expect(details).not.toContain('the palette')
   })
 })

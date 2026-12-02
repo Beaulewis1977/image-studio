@@ -6,8 +6,11 @@
 //  - Edit: your rough request and its images back in the composer, to change
 //    and write again;
 //  - Try again: the same request again, as a new helper message (through the
-//    gate like any message). Neither sends anything to the image model.
+//    gate like any message; one at a time). Neither sends anything to the
+//    image model.
+// "What was sent" under it shows the helper's instructions and skills.
 
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { Pencil, RotateCcw, SquareArrowOutUpRight } from 'lucide-react'
 import type { Message } from '@shared/chat'
@@ -17,6 +20,7 @@ import { roleOf } from '@/lib/attachments'
 import { reuseInComposer, type ReusePick } from '@/lib/reuse'
 import { modelInfo, useCatalog } from '@/lib/models'
 import { Button } from '../ui/button'
+import { ReplySections } from './WhatWasSent'
 
 /** The request's images as the composer takes them back. */
 function inputsOf(asked: Message): ReusePick['inputs'] {
@@ -32,6 +36,8 @@ function inputsOf(asked: Message): ReusePick['inputs'] {
 
 export function PromptCard({ m, asked }: { m: Message; asked?: Message }) {
   const catalog = useCatalog()
+  // Try again waits while its send is on its way (the app refuses a second one while one runs).
+  const [trying, setTrying] = useState(false)
   const { prompt, settings } = splitHelperReply(m.text)
   const done = m.status === 'done' && !!prompt
   const send = asked?.send
@@ -66,17 +72,20 @@ export function PromptCard({ m, asked }: { m: Message; asked?: Message }) {
     )
   }
   const again = (): void => {
-    if (!asked || !send) return
+    if (!asked || !send || trying) return
+    setTrying(true)
     api
       .send(m.sessionId, {
         ...send,
         mode: 'general',
         helper: true,
+        again: m.id,
         text: asked.text,
         ...(asked.attachments?.length ? { attachments: asked.attachments } : {}),
         ...(asked.preset ? { preset: asked.preset } : {})
       })
       .catch((e: unknown) => toast.error('Not sent', { description: errorMessage(e) }))
+      .finally(() => setTrying(false))
   }
   return (
     <div className="rounded-xl border border-border bg-card p-3" data-prompt-card>
@@ -99,10 +108,18 @@ export function PromptCard({ m, asked }: { m: Message; asked?: Message }) {
           <Button size="sm" variant="outline" onClick={edit} data-helper-edit>
             <Pencil /> Edit
           </Button>
-          <Button size="sm" variant="outline" onClick={again} data-helper-again>
+          <Button size="sm" variant="outline" onClick={again} disabled={trying} data-helper-again>
             <RotateCcw /> Try again
           </Button>
         </div>
+      )}
+      {m.sent && (
+        <details className="mt-2 text-2xs" data-helper-sent>
+          <summary className="cursor-default text-muted-foreground">What was sent</summary>
+          <div className="mt-1">
+            <ReplySections reply={m.sent} />
+          </div>
+        </details>
       )}
     </div>
   )

@@ -22,6 +22,7 @@ import type { Message, ReplyImage, ReplyItem, ReplyTool, ToolIcon } from '@share
 import type { Session } from '@shared/entities'
 import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
+import { splitHelperReply } from '@shared/prompt-helper'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
 import { modelLabel, sentModelLabel, useCatalog } from '@/lib/models'
@@ -591,7 +592,8 @@ export const MessageView = memo(function MessageView({
           <button
             type="button"
             className="hover:text-foreground"
-            onClick={() => run(api.copyText(m.text))}
+            // A Prompt card copies its prompt: never the "Settings:" note (Phase 14b).
+            onClick={() => run(api.copyText(m.helper ? splitHelperReply(m.text).prompt : m.text))}
           >
             Copy
           </button>

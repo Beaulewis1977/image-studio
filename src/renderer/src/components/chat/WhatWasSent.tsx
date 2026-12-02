@@ -9,13 +9,14 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Copy, Repeat } from 'lucide-react'
 import type { Asset } from '@shared/entities'
+import type { ReplySent } from '@shared/sent'
 import { api, errorMessage } from '@/lib/api'
 import { imageUrl } from '@/lib/image-url'
 import { formatCost } from '@/lib/cost'
 import { imageOptionsOf, reuseInComposer } from '@/lib/reuse'
 import { roleOf } from '@/lib/attachments'
 import { PURPOSE_LABEL } from '@shared/edits'
-import { HOW, NOT_RECORDED, sentDetails, sentPrompt, stepWord } from '@/lib/sent'
+import { HOW, NOT_RECORDED, sentDetails, sentPrompt, sentUses, stepWord } from '@/lib/sent'
 import { openSession } from '@/lib/store'
 import { Button } from '../ui/button'
 
@@ -61,6 +62,68 @@ function Text({ sha }: { sha: string }) {
   )
 }
 
+/**
+ * What a reply sent (Phase 14a): its instructions and skills. In an image's
+ * panel, and under a prompt helper's Prompt card (Phase 14b).
+ */
+export function ReplySections({ reply, step }: { reply: ReplySent; step?: number }) {
+  const loaded = reply.loaded ?? []
+  return (
+    <>
+      <Section title="Instructions">
+        <Text sha={reply.instructions} />
+      </Section>
+      <Section title="Skills">
+        {reply.skills.length + loaded.length === 0 ? (
+          <span className="text-muted-foreground">None</span>
+        ) : (
+          <ul className="space-y-1" data-sent-skills>
+            {[...reply.skills.filter((k) => k.how !== 'listed'), ...loaded].map((k, i) => (
+              <li key={`${k.name}-${k.how}-${i}`} data-sent-skill={`${k.how}:${k.name}`}>
+                <span className="font-medium">{k.name}</span>{' '}
+                <span className="text-muted-foreground">
+                  {HOW[k.how]}
+                  {k.rule ? ` (${k.rule})` : ''}
+                  {k.how === 'loaded' && k.step !== undefined
+                    ? ` in ${stepWord(k.step)}${step !== undefined ? (k.step === step ? ', the same step as the image (too late for it)' : `; image in ${stepWord(step)}`) : ''}`
+                    : ''}
+                  {k.version ? ` · v${k.version}` : ''}
+                </span>
+                <details className="ml-2">
+                  <summary className="cursor-default text-2xs text-muted-foreground">Text</summary>
+                  <Text sha={k.sha256} />
+                </details>
+              </li>
+            ))}
+            {reply.skills.some((k) => k.how === 'listed') && (
+              <li className="text-2xs text-muted-foreground">
+                Listed (name and description only):{' '}
+                {reply.skills
+                  .filter((k) => k.how === 'listed')
+                  .map((k) => k.name)
+                  .join(', ')}
+              </li>
+            )}
+          </ul>
+        )}
+        {reply.files?.length ? (
+          <div className="mt-2" data-sent-files>
+            <div className="text-2xs font-medium">Files</div>
+            <ul className="text-2xs text-muted-foreground">
+              {reply.files.map((f) => (
+                <li key={`${f.name}-${f.sha256 ?? f.bytes}`}>
+                  {f.name} · {f.kind.toUpperCase()} · {f.bytes.toLocaleString('en-US')} bytes
+                  {f.sha256 ? ` · SHA-256 ${f.sha256.slice(0, 12)}…` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </Section>
+    </>
+  )
+}
+
 export function WhatWasSent({
   asset: a,
   readOnly,
@@ -73,7 +136,7 @@ export function WhatWasSent({
 }) {
   const s = a.sent
   const p = sentPrompt(a)
-  const loaded = s?.reply?.loaded ?? []
+  const uses = sentUses(a)
   const copy = (text: string, what: string): void =>
     void api.copyText(text).then(
       () => toast.success(`${what} copied`),
@@ -189,9 +252,9 @@ export function WhatWasSent({
         ) : (
           <span className="text-muted-foreground">None</span>
         )}
-        {s?.refs?.length ? (
+        {uses.length ? (
           <ul className="mt-1.5 space-y-0.5 text-2xs" data-sent-refs>
-            {s.refs.map((r) => (
+            {uses.map((r) => (
               <li key={`${r.assetId}-${r.n}`}>
                 Image {r.n}
                 {r.purpose ? `: ${PURPOSE_LABEL[r.purpose]}` : ''}
@@ -201,62 +264,7 @@ export function WhatWasSent({
           </ul>
         ) : null}
       </Section>
-      {s?.reply && (
-        <Section title="Instructions">
-          <Text sha={s.reply.instructions} />
-        </Section>
-      )}
-      {s?.reply && (
-        <Section title="Skills">
-          {s.reply.skills.length + loaded.length === 0 ? (
-            <span className="text-muted-foreground">None</span>
-          ) : (
-            <ul className="space-y-1" data-sent-skills>
-              {[...s.reply.skills.filter((k) => k.how !== 'listed'), ...loaded].map((k, i) => (
-                <li key={`${k.name}-${k.how}-${i}`} data-sent-skill={`${k.how}:${k.name}`}>
-                  <span className="font-medium">{k.name}</span>{' '}
-                  <span className="text-muted-foreground">
-                    {HOW[k.how]}
-                    {k.rule ? ` (${k.rule})` : ''}
-                    {k.how === 'loaded' && k.step !== undefined
-                      ? ` in ${stepWord(k.step)}${s.step !== undefined ? (k.step === s.step ? ', the same step as the image (too late for it)' : `; image in ${stepWord(s.step)}`) : ''}`
-                      : ''}
-                    {k.version ? ` · v${k.version}` : ''}
-                  </span>
-                  <details className="ml-2">
-                    <summary className="cursor-default text-2xs text-muted-foreground">
-                      Text
-                    </summary>
-                    <Text sha={k.sha256} />
-                  </details>
-                </li>
-              ))}
-              {s.reply.skills.some((k) => k.how === 'listed') && (
-                <li className="text-2xs text-muted-foreground">
-                  Listed (name and description only):{' '}
-                  {s.reply.skills
-                    .filter((k) => k.how === 'listed')
-                    .map((k) => k.name)
-                    .join(', ')}
-                </li>
-              )}
-            </ul>
-          )}
-          {s.reply.files?.length ? (
-            <div className="mt-2" data-sent-files>
-              <div className="text-2xs font-medium">Files</div>
-              <ul className="text-2xs text-muted-foreground">
-                {s.reply.files.map((f) => (
-                  <li key={`${f.name}-${f.sha256 ?? f.bytes}`}>
-                    {f.name} · {f.kind.toUpperCase()} · {f.bytes.toLocaleString('en-US')} bytes
-                    {f.sha256 ? ` · SHA-256 ${f.sha256.slice(0, 12)}…` : ''}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </Section>
-      )}
+      {s?.reply && <ReplySections reply={s.reply} step={s.step} />}
       <Section title="Cost">
         <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1">
           <dt className="text-muted-foreground">Estimate</dt>
