@@ -161,7 +161,7 @@ describe('chat screen', () => {
       await page.getByRole('radio', { name: 'Direct' }).click()
       await expect
         .poll(() => page.locator('[data-direct-hint]').textContent())
-        .toMatch(/not used in Direct mode/)
+        .toMatch(/only for Write the prompt/)
       expect(await chat.count()).toBe(0)
     } finally {
       await closePage(page)

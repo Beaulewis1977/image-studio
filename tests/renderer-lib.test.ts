@@ -113,3 +113,28 @@ describe('a removed custom endpoint’s old messages (Phase 10a)', () => {
     expect(sentModelLabel(catalog, { provider: 'openai', model: 'gpt-x' })).toBe('gpt-x')
   })
 })
+
+describe('What was sent (the words)', () => {
+  it('says the helper wrote a Direct prompt, and whether you changed it', async () => {
+    const { sentPrompt, sentDetails } = await import('../src/renderer/src/lib/sent')
+    const a = {
+      id: 'x',
+      name: 'frog',
+      prompt: 'A frog.',
+      sent: {
+        mode: 'direct' as const,
+        promptFrom: 'direct' as const,
+        helper: {
+          messageId: 'm1',
+          chatModel: { provider: 'openai', model: 'gpt-6-luna' },
+          edited: true
+        },
+        refs: [{ assetId: 'r', n: 2, purpose: 'style' as const, note: 'soft light' }]
+      }
+    } as unknown as Parameters<typeof sentPrompt>[0]
+    expect(sentPrompt(a).from).toBe(
+      'Your exact words (Direct): prompt written by gpt-6-luna (the prompt helper), changed by you'
+    )
+    expect(sentDetails(a)).toContain('Image uses and notes: Image 2 (Style): soft light')
+  })
+})

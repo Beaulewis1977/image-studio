@@ -37,6 +37,7 @@ import { startDraft } from '@/lib/composer-drafts'
 import { animateInComposer } from '@/lib/animate'
 import { onlyOnPc } from '@/lib/platform'
 import { Markdown } from './Markdown'
+import { PromptCard } from './PromptCard'
 
 const run = (p: Promise<unknown>): void => {
   p.catch((e: unknown) => toast.error('Didn’t work', { description: errorMessage(e) }))
@@ -470,7 +471,14 @@ function BranchButton({ tip, onClick }: { tip: string; onClick: () => void }) {
 /** Replies that are finished one way or another (not still being written or waiting). */
 const BRANCHABLE = new Set<Message['status']>(['done', 'stopped', 'interrupted', 'failed'])
 
-export const MessageView = memo(function MessageView({ m }: { m: Message }) {
+export const MessageView = memo(function MessageView({
+  m,
+  asked
+}: {
+  m: Message
+  /** A prompt helper reply's request (Phase 14b). */
+  asked?: Message
+}) {
   const catalog = useCatalog()
   const set = useApp((s) => s.set)
   if (m.role === 'user')
@@ -515,6 +523,12 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
                 : m.action.kind === 'regenerate'
                   ? 'Regenerate'
                   : 'Remove background'}
+            </div>
+          )}
+          {m.helper && (
+            <div className="mb-1 text-right text-2xs text-muted-foreground" data-helper-request>
+              <Sparkles className="mr-1 inline size-3" />
+              Prompt helper
             </div>
           )}
           <div
@@ -565,7 +579,7 @@ export const MessageView = memo(function MessageView({ m }: { m: Message }) {
           <Info className="mt-px size-3.5 shrink-0" /> {n}
         </div>
       ))}
-      <Reply m={m} />
+      {m.helper && m.text ? <PromptCard m={m} asked={asked} /> : <Reply m={m} />}
       <Status m={m} />
       <div className={cn('mt-1 flex items-center gap-2 text-2xs text-subtle-foreground', FOOTER)}>
         {m.cost && (

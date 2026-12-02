@@ -5,7 +5,7 @@
 // rest. Texts (the whole instructions, each skill used) are kept once by
 // their SHA-256 in the data folder's text store.
 
-import type { Cost } from './providers/types'
+import type { Cost, ModelRef } from './providers/types'
 import type { GenerationMode } from './types'
 import { cleanNote, inputOrder, type RefPurpose } from './edits'
 
@@ -99,4 +99,6 @@ export interface SentRecord {
   name?: { value: string; from: NameFrom }
   /** The uses and notes you gave the message's images (Phase 14b; only those with one). */
   refs?: SentRef[]
+  /** Direct: the prompt was written by the prompt helper (Phase 14b). */
+  helper?: { messageId: string; chatModel: ModelRef; edited: boolean }
 }

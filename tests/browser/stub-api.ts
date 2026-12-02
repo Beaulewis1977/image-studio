@@ -567,14 +567,17 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       status: 'streaming',
       text: '',
       replyTo: user.id,
+      ...(user.helper ? { helper: true as const } : {}),
       items: []
     }
     put(sid, { ...user, status: 'done', queueOrder: undefined, createdAt: Date.now() - 1 })
     put(sid, a)
     const words =
-      (opts.slowReplies
-        ? 'Here is a long reply that streams slowly so the queue can be tested. '
-        : 'Here you go. '
+      (user.helper
+        ? 'A small green frog sticker, flat colours, thick outline.\nSettings: Background → Transparent, Format → PNG'
+        : opts.slowReplies
+          ? 'Here is a long reply that streams slowly so the queue can be tested. '
+          : 'Here you go. '
       ).match(/\S+\s*/g) ?? []
     let i = 0
     const job = { assistantId: a.id, timer: undefined as number | undefined }
@@ -1274,7 +1277,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       return defaults()
     },
     estimate: async (_sid, draft) => ({
-      ...((state.lastEstimate = draft), stubInputs(draft)),
+      // The helper's own estimate (Phase 14b) isn't what Send would send.
+      ...(draft.helper ? null : (state.lastEstimate = draft), stubInputs(draft)),
       cost: {
         lines: [],
         usd: draft.mode === 'direct' ? 0.04 : 0.05,
@@ -1315,9 +1319,23 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.files ? { files: draft.files } : {}),
         ...(draft.preset ? { preset: draft.preset } : {}),
-        ...(draft.animate ? { animate: draft.animate } : {})
+        ...(draft.animate ? { animate: draft.animate } : {}),
+        ...(draft.helper ? { helper: true } : {}),
+        ...(draft.promptBy ? { promptBy: draft.promptBy } : {}),
+        ...(draft.skills ? { skills: draft.skills } : {})
       })
-      const { text, attachments, files: fileIds, action: _x, animate: _a, ...send } = draft
+      const {
+        text,
+        attachments,
+        files: fileIds,
+        action: _x,
+        animate: _a,
+        helper,
+        promptBy: _p,
+        preset,
+        ...send
+      } = draft
+      void _p
       const files = (fileIds ?? []).flatMap((id) => {
         const a = stubAssets.get(id)
         return a?.doc
@@ -1345,6 +1363,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         send,
         ...(attachments?.length ? { attachments } : {}),
         ...(files.length ? { files } : {}),
+        ...(helper ? { helper: true as const } : {}),
+        ...(preset ? { preset } : {}),
         queueOrder: order
       }
       put(sid, m)

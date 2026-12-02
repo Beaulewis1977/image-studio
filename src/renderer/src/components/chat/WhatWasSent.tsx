@@ -108,7 +108,25 @@ export function WhatWasSent({
     <div data-what-was-sent>
       {!s && <p className="mb-2 text-2xs text-muted-foreground">{NOT_RECORDED}.</p>}
       <Section title="Prompt">
-        <div className="mb-1 text-2xs text-muted-foreground">{p.from}</div>
+        <div className="mb-1 text-2xs text-muted-foreground" data-sent-prompt-from>
+          {p.from}
+          {s?.helper && a.sessionId && (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="underline hover:text-foreground"
+                onClick={() => {
+                  onReused?.()
+                  openSession(a.sessionId!, s.helper!.messageId)
+                }}
+                data-sent-helper-link
+              >
+                Show the helper’s reply
+              </button>
+            </>
+          )}
+        </div>
         <p className="whitespace-pre-wrap" data-sent-prompt>
           {p.text ?? '—'}
         </p>

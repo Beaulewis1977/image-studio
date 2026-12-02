@@ -9,6 +9,8 @@ import type { RefPurpose } from '@shared/edits'
 
 export interface ReusePick {
   prompt: string
+  /** "Use in Direct" from a prompt helper reply (Phase 14b): recorded when the message is sent. */
+  promptBy?: string
   imageModel?: ModelRef
   image?: Partial<ImageOptionValues>
   /** The images that went, in order: the first is the edited one for an edit. */

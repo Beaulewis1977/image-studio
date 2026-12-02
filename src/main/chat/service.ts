@@ -30,7 +30,7 @@ import type {
   SessionView
 } from '@shared/chat'
 import { ANIMATE_OUTPUT_TOKENS, layerOptions, mergeOverrides, sendOptionsFrom } from '@shared/chat'
-import type { SendOptionsPatch } from '@shared/chat'
+import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
   type AssetTool,
@@ -38,7 +38,8 @@ import {
   type Session,
   type StylePreset
 } from '@shared/entities'
-import { withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import { inputOrder, withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
 import {
@@ -224,6 +225,18 @@ function nameAndSent(
   sentFor: (g: { value: string; from: NameFrom } | null) => SentRecord
 ): { name?: string; sent: SentRecord } {
   return { ...(given ? { name: given.value } : {}), sent: sentFor(given) }
+}
+
+/**
+ * What a message's images send to a model. A prompt helper message's mask or
+ * markup is kept (for "Use in Direct") but never goes anywhere (Phase 14b).
+ */
+function toModel(
+  atts: readonly MessageAttachment[] | undefined,
+  helper: boolean | undefined
+): MessageAttachment[] {
+  const list = [...(atts ?? [])]
+  return helper ? list.map(({ maskId: _m, markupId: _k, ...a }) => a) : list
 }
 
 /** The card key of a Direct video (Phase 9b): its clip is saved as `direct-video#0`. */
@@ -1170,13 +1183,16 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const log = sid && this.d.db.sessions.get(sid) ? (await this.open(sid)).log.list() : []
-    const ctx = log.length ? contextSize(log) : { chars: 0, images: 0 }
+    // The prompt helper (Phase 14b) counts every image in the chat it sends.
+    const ctx = log.length ? contextSize(log, !!draft.helper) : { chars: 0, images: 0 }
     // Files you attached (Phase 11): the chat's own and this message's all go.
     const files = [...chatFiles(log), ...this.draftFiles(draft.files)]
     const fileProblem = this.fileProblem(send, draft.files, chatFiles(log))
     let atMost = false
     const attachments = draft.attachments ?? []
-    const plan = attachments.length ? this.plan(send, attachments) : undefined
+    const plan = attachments.length
+      ? this.plan(send, toModel(attachments, draft.helper))
+      : undefined
     const dims = this.inputDims(plan?.ordered)
     const opts = this.imageOptions(send, imageInfo, attachments.length > 0)
     let cost: Cost
@@ -1225,6 +1241,8 @@ export class ChatService {
           this.extraToolChars(turn) +
           // Phase 14a: the skills in use (in full) and the list go in the instructions.
           sk.chars +
+          // Phase 14b: the prompt helper's instructions.
+          (draft.helper ? this.helperText(send, attachments, sk.inUse.length > 0).length : 0) +
           (source && 'svg' in source ? source.svg.length : 0),
         ctx.images + attachments.length,
         fz
@@ -1520,6 +1538,14 @@ export class ChatService {
   private checkDraft(draft: Draft): void {
     if (!draft.text.trim()) throw new Error('Write something first.')
     if (draft.text.length > 100_000) throw new Error('That message is too long.')
+    // "Write the prompt" (Phase 14b) is a General-mode message with images only.
+    if (draft.helper) {
+      if (draft.mode !== 'general') throw new Error('The prompt helper is a General-mode message.')
+      if (draft.files?.length || draft.animate || draft.action || draft.steer)
+        throw new Error('The prompt helper takes your words and images only.')
+    }
+    if (draft.promptBy && (draft.mode !== 'direct' || draft.directVideo))
+      throw new Error('A prompt from the helper is sent in Direct mode.')
     const chat = this.d.registry.get(draft.chatModel.provider)
     // Direct video (Phase 9b) goes to the video model's provider, never the image model's.
     const directVideo = draft.mode === 'direct' && !!draft.directVideo && !!draft.videoModel
@@ -1537,12 +1563,17 @@ export class ChatService {
       const fp = this.fileProblem(draft, draft.files, [])
       if (fp) throw new Error(fp)
     }
-    if (draft.mode === 'general' && draft.attachments?.some((a) => a.maskId || a.markupId))
+    // Only a helper message may carry a mask or markup in General mode (never sent).
+    if (
+      draft.mode === 'general' &&
+      !draft.helper &&
+      draft.attachments?.some((a) => a.maskId || a.markupId)
+    )
       throw new Error('A painted mask or markup needs Chat or Direct mode.')
     // Attached images go only as they'll really be sent: nothing is converted
     // or made smaller here (the window makes those copies, with your OK).
     if (draft.attachments?.length) {
-      const blocker = planBlocker(this.plan(draft, draft.attachments))
+      const blocker = planBlocker(this.plan(draft, toModel(draft.attachments, draft.helper)))
       if (blocker) throw new Error(blocker)
     }
   }
@@ -1563,6 +1594,8 @@ export class ChatService {
       preset,
       animate,
       fileName: rawName,
+      helper,
+      promptBy: helperReply,
       ...send
     } = draft
     // The Name box (Phase 14a): made safe now; it never reaches the prompt.
@@ -1571,13 +1604,21 @@ export class ChatService {
     const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
     if (fp) throw new Error(fp)
     const files = this.draftFiles(fileIds)
-    const plan = attachments?.length ? this.plan(send, attachments) : undefined
+    const plan = attachments?.length ? this.plan(send, toModel(attachments, helper)) : undefined
+    // A helper message keeps its image's mask or markup (never sent) for "Use in Direct".
+    const layers = helper ? inputOrder(attachments ?? []) : []
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
     const ordered = (plan?.ordered ?? []).map((a, i) => {
       const ch = plan!.inputs[i]?.changes
-      return withRole(ch?.length ? { ...a, changes: ch } : a)
+      const l = i === 0 && a.role === 'edit' ? layers[0] : undefined
+      return withRole({
+        ...a,
+        ...(ch?.length ? { changes: ch } : {}),
+        ...(l?.maskId ? { maskId: l.maskId } : l?.markupId ? { markupId: l.markupId } : {})
+      })
     })
+    const by = helperReply ? this.promptBy(rt, helperReply, text) : undefined
     const m: Message = {
       id: randomUUID(),
       sessionId: sid,
@@ -1593,6 +1634,8 @@ export class ChatService {
       ...(preset ? { preset } : {}),
       ...(animate && send.mode === 'chat' ? { animate } : {}),
       ...(fileName ? { fileName } : {}),
+      ...(helper ? { helper: true as const } : {}),
+      ...(by ? { promptBy: by } : {}),
       ...(origin === 'phone' ? { origin: 'phone' as const } : {}),
       queueOrder: order,
       // Only meaningful while a reply is under way (otherwise it's sent now anyway).
@@ -1613,6 +1656,23 @@ export class ChatService {
     await rt.log.flush()
     void this.pump(sid)
     return rt.log.get(m.id) ?? m
+  }
+
+  /**
+   * "Use in Direct" (Phase 14b): the helper reply a Direct message's prompt
+   * came from, checked (a finished helper reply in this chat), and whether you
+   * changed it. Anything else isn't recorded (the message still goes as typed).
+   */
+  private promptBy(rt: Runtime, replyId: string, text: string): PromptBy | undefined {
+    const r = rt.log.get(replyId)
+    const u =
+      r?.role === 'assistant' && r.status === 'done' ? rt.log.get(r.replyTo ?? '') : undefined
+    if (!r || !u?.helper || !u.send) return undefined
+    return {
+      messageId: r.id,
+      chatModel: u.send.chatModel,
+      edited: text.trim() !== splitHelperReply(r.text).prompt
+    }
   }
 
   /** Change a queued message's text. */
@@ -1985,6 +2045,8 @@ export class ChatService {
       status: 'sending',
       text: '',
       replyTo: user.id,
+      // The prompt helper's reply shows as a Prompt card (Phase 14b).
+      ...(user.helper ? { helper: true as const } : {}),
       items: []
     }
     rt.log.put(asst)
@@ -2710,6 +2772,7 @@ export class ChatService {
       mode: user?.send?.mode ?? 'chat',
       promptFrom,
       ...(refs.length ? { refs } : {}),
+      ...(promptFrom === 'direct' && user?.promptBy ? { helper: { ...user.promptBy } } : {}),
       ...(promptFrom !== 'direct' && step !== undefined ? { step } : {}),
       ...(reply ? { reply } : {}),
       ...(estimate ? { estimate } : user?.estimate ? { estimate: user.estimate } : {}),
@@ -2722,6 +2785,26 @@ export class ChatService {
   private nameBox(rt: Runtime, asstId: string): string | undefined {
     const a = rt.log.get(asstId)
     return a?.replyTo ? rt.log.get(a.replyTo)?.fileName : undefined
+  }
+
+  /** The prompt helper's instructions for a message (Phase 14b): its Direct settings as facts. */
+  private helperText(
+    send: SendOptions,
+    attachments: readonly MessageAttachment[],
+    skills: boolean
+  ): string {
+    const info = this.d.registry.model(send.imageModel)
+    const o = this.imageOptions(send, info, attachments.length > 0)
+    return helperInstructions({
+      imageLabel: info?.label ?? send.imageModel.model,
+      size: o.size ?? 'auto',
+      ...(o.quality ? { quality: o.quality } : {}),
+      ...(o.background ? { background: o.background } : {}),
+      ...(o.format ? { format: o.format } : {}),
+      extras: o.extras,
+      images: attachments,
+      skills
+    })
   }
 
   /**
@@ -2801,7 +2884,7 @@ export class ChatService {
       if (fp) throw new ProviderError(appError('bad_request', 'The files can’t be sent', fp), 'no')
     }
     if (user.attachments?.length && !resume) {
-      const blocker = planBlocker(this.plan(send, user.attachments))
+      const blocker = planBlocker(this.plan(send, toModel(user.attachments, user.helper)))
       if (blocker)
         throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
     }
@@ -2858,13 +2941,10 @@ export class ChatService {
     const instructions = buildInstructions({
       system: settings.chat.systemInstructions,
       project: this.projectInstructions(sid),
-      guidance: toolGuidance(
-        mode,
-        imageInfo,
-        !!imageInfo?.image?.edit,
-        send.mode === 'general',
-        canLoad
-      ),
+      // "Write the prompt" (Phase 14b): the helper's instructions in the guidance's place.
+      guidance: user.helper
+        ? this.helperText(send, user.attachments ?? [], sk.inUse.length > 0)
+        : toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit, send.mode === 'general', canLoad),
       extra: [
         forced
           ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`

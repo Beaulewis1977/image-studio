@@ -275,8 +275,14 @@ export function resolveImage(
   return null
 }
 
-/** Characters and images in the context (for an estimate). */
-export function contextSize(messages: Message[]): { chars: number; images: number } {
+/**
+ * Characters and images in the context (for an estimate). `allImages`: count
+ * every image (the prompt helper's estimate, Phase 14b), not at most three.
+ */
+export function contextSize(
+  messages: Message[],
+  allImages = false
+): { chars: number; images: number } {
   let chars = 0
   let images = 0
   for (const m of messages) {
@@ -285,5 +291,5 @@ export function contextSize(messages: Message[]): { chars: number; images: numbe
     images += (m.items ?? []).filter((i) => i.type === 'image' && i.status === 'done').length
     images += m.attachments?.length ?? 0
   }
-  return { chars, images: Math.min(images, 3) }
+  return { chars, images: allImages ? images : Math.min(images, 3) }
 }

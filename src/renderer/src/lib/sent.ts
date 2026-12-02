@@ -20,6 +20,11 @@ export const stepWord = (n: number | undefined): string => (n === undefined ? ''
 /** The prompt that went, and where it came from. */
 export function sentPrompt(a: Asset): { text: string | null; from: string } {
   const s = a.sent
+  if (s?.promptFrom === 'direct' && s.helper)
+    return {
+      text: a.prompt ?? null,
+      from: `Your exact words (Direct): prompt written by ${s.helper.chatModel.model} (the prompt helper)${s.helper.edited ? ', changed by you' : ''}`
+    }
   if (s?.promptFrom === 'direct')
     return { text: a.prompt ?? null, from: 'Your exact words (Direct)' }
   if (s?.promptFrom === 'tool')

@@ -71,7 +71,10 @@ const draft = sendOptions.extend({
     .optional(),
   animate: z.object({ sourceId: id.nullable() }).strict().optional(),
   // The Name box (Phase 14a): made safe when it's used.
-  fileName: z.string().max(200).optional()
+  fileName: z.string().max(200).optional(),
+  // Phase 14b: "Write the prompt", and a Direct prompt that came from it.
+  helper: z.boolean().optional(),
+  promptBy: id.optional()
 })
 
 export function checkDraft(v: unknown): Draft {

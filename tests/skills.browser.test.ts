@@ -115,11 +115,11 @@ describe('the composer’s Skills chip', () => {
         .toEqual(['s-4', { skills: ['exact-text'] }])
       await expect.poll(() => chip.textContent()).toContain('Exact text in images')
       await page.keyboard.press('Escape')
-      // Direct mode: no skills.
+      // Direct mode: skills only for Write the prompt (Direct adds none).
       await page.getByRole('radio', { name: 'Direct' }).click()
       await expect
         .poll(() => page.locator('[data-skills-chip="direct"]').textContent())
-        .toContain('not used in Direct mode')
+        .toContain('Skills for Write the prompt')
     } finally {
       await closePage(page)
     }

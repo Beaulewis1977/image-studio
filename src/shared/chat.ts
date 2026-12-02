@@ -84,6 +84,23 @@ export interface Draft extends SendOptions {
   animate?: AnimateRequest
   /** The composer's Name box (Phase 14a): the file name for this message's images (wins over the chat model's). */
   fileName?: string
+  /**
+   * "Write the prompt" (Phase 14b): a General-mode message whose reply is an
+   * image prompt (the helper's instructions; no tools). Its images' masks and
+   * markup are kept for "Use in Direct" and never sent anywhere.
+   */
+  helper?: boolean
+  /** A Direct message whose text came from this helper reply ("Use in Direct"; Phase 14b). */
+  promptBy?: string
+}
+
+/** Where a Direct message's prompt came from (Phase 14b): a prompt helper reply. */
+export interface PromptBy {
+  /** The helper's reply. */
+  messageId: string
+  chatModel: ModelRef
+  /** You changed the prompt before sending it. */
+  edited: boolean
 }
 
 /** "Animate SVG": the SVG to animate (null: from the prompt alone). */
@@ -234,6 +251,10 @@ export interface Message {
   animate?: AnimateRequest
   /** User messages: the Name box (Phase 14a). */
   fileName?: string
+  /** Sent with "Write the prompt" (Phase 14b); on its reply too (shown as a Prompt card). */
+  helper?: true
+  /** User messages (Direct): the prompt came from a helper reply (Phase 14b). */
+  promptBy?: PromptBy
   /** Assistant messages (Chat and General mode): what the reply sent (Phase 14a). */
   sent?: ReplySent
   /** Assistant messages: the step the reply is in (0 = its first request; kept for a restart). */

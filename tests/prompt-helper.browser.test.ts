@@ -80,3 +80,80 @@ describe('image uses and notes', () => {
     }
   })
 })
+
+describe('Write the prompt', () => {
+  it('sends a helper message, shows the Prompt card; Use in Direct, Edit and Try again never send an image', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const box = page.getByRole('textbox', { name: 'Message' })
+      // Only in Direct mode.
+      await page.getByRole('radio', { name: 'Chat', exact: true }).click()
+      expect(await page.locator('[data-write-prompt]').count()).toBe(0)
+      await page.getByRole('radio', { name: 'Direct' }).click()
+      await box.fill('frog sticker')
+      // Its own estimate shows on the button first.
+      await page.locator('[data-helper-estimate]').waitFor()
+      await page.locator('[data-write-prompt]').click()
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+      const [, words, first] = (await calls(page, 'send'))[0].args as [
+        string,
+        string,
+        { mode: string; helper?: boolean }
+      ]
+      expect(words).toBe('frog sticker')
+      expect(first).toMatchObject({ mode: 'general', helper: true })
+      // The composer keeps your words.
+      expect(await box.inputValue()).toBe('frog sticker')
+      const card = page.locator('[data-prompt-card]')
+      await expect
+        .poll(() => card.locator('[data-helper-prompt]').textContent())
+        .toBe('A small green frog sticker, flat colours, thick outline.')
+      await expect
+        .poll(() => card.locator('[data-helper-settings]').textContent())
+        .toContain('Background → Transparent, Format → PNG')
+      await page.locator('[data-helper-request]').waitFor()
+      // Use in Direct: the prompt (without the Settings line) in the composer; nothing sent.
+      await card.locator('[data-use-in-direct]').click()
+      await expect
+        .poll(() => box.inputValue())
+        .toBe('A small green frog sticker, flat colours, thick outline.')
+      expect(await calls(page, 'send')).toHaveLength(1)
+      expect(await page.getByRole('radio', { name: 'Direct' }).getAttribute('aria-checked')).toBe(
+        'true'
+      )
+      // Edit: your rough request back.
+      await card.locator('[data-helper-edit]').click()
+      await expect.poll(() => box.inputValue()).toBe('frog sticker')
+      expect(await calls(page, 'send')).toHaveLength(1)
+      // Try again: the same request as a new helper message.
+      await card.locator('[data-helper-again]').click()
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(2)
+      expect((await calls(page, 'send'))[1].args[2]).toMatchObject({
+        mode: 'general',
+        helper: true
+      })
+      await expect.poll(() => page.locator('[data-prompt-card]').count()).toBe(2)
+      // Use in Direct, change it, and Send: Direct, exactly the box's text, linked to the reply.
+      await page.locator('[data-prompt-card]').last().locator('[data-use-in-direct]').click()
+      await expect.poll(() => box.inputValue()).toContain('frog sticker,')
+      await box.fill('A small green frog sticker, flat colours.')
+      await box.press('Control+Enter')
+      await expect.poll(async () => (await calls(page, 'send')).length).toBe(3)
+      const [, text, sent] = (await calls(page, 'send'))[2].args as [
+        string,
+        string,
+        { mode: string; promptBy?: string; helper?: boolean }
+      ]
+      expect(text).toBe('A small green frog sticker, flat colours.')
+      expect(sent.mode).toBe('direct')
+      expect(sent.helper).toBeUndefined()
+      expect(sent.promptBy).toMatch(/^m-a/)
+    } finally {
+      await closePage(page)
+    }
+  })
+})

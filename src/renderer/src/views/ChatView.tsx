@@ -325,7 +325,14 @@ export function ChatView() {
                 className="absolute top-0 left-0 w-full px-3 py-3 sm:px-6"
                 style={{ transform: `translateY(${row.start}px)` }}
               >
-                <MessageView m={m} />
+                <MessageView
+                  m={m}
+                  asked={
+                    m.helper && m.role === 'assistant'
+                      ? chat?.messages.find((x) => x.id === m.replyTo)
+                      : undefined
+                  }
+                />
               </div>
             )
           })}
