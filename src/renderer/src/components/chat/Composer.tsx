@@ -288,6 +288,8 @@ export function Composer({
    * arrive after that are let go too (never another preset's, Phase 14b).
    */
   const presetTurn = useRef(0)
+  /** A preset's images on their way (Phase 14b): a Send meanwhile waits for them, then sends them. */
+  const presetLoad = useRef<{ turn: number; done: Promise<void> } | null>(null)
   useEffect(() => {
     // Images another project put in the tray go when the chat moves (or the
     // project's images change); this project's "always" ones come in, once per message.
@@ -362,8 +364,13 @@ export function Composer({
    * A preset's images (Phase 14b) into the tray after yours, with their use
    * and note (another preset's go). One that's gone is left out, and says so.
    */
-  const presetImages = async (p: StylePreset): Promise<void> => {
+  const presetImages = (p: StylePreset): Promise<void> => {
     const turn = ++presetTurn.current
+    const done = loadPresetImages(p, turn).catch(() => undefined)
+    presetLoad.current = { turn, done }
+    return done
+  }
+  const loadPresetImages = async (p: StylePreset, turn: number): Promise<void> => {
     // Every image a preset brings is a reference (an older preset's template too).
     const refs = p.references ?? []
     const assets = await Promise.all(refs.map((r) => api.getAsset(r.assetId).catch(() => null)))
@@ -596,6 +603,10 @@ export function Composer({
     sendingRef.current = true
     setSending(true)
     try {
+      // A preset picked a moment ago may still be bringing its images: they go
+      // with this message, so Send waits for them (a let-go preset's don't count).
+      const loading = presetLoad.current
+      if (loading && loading.turn === presetTurn.current) await loading.done
       let tray = itemsRef.current
       for (let round = 0; round < 4 && tray.length; round++) {
         const est = await api.estimate(
@@ -844,6 +855,21 @@ ${notesBlock}`
         dragging ? 'border-primary ring-2 ring-primary/30' : 'border-border'
       )}
       data-composer
+      onKeyDown={(e) => {
+        // Ctrl+Enter sends from the message box, the Name box and the
+        // composer's buttons and chips (the Style button its menu gives focus
+        // back to, too): never dropped there. Not from a note field (Enter
+        // saves it) or from a menu or dialog the composer opened (they're
+        // outside it on the page).
+        if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+        const target = e.target as HTMLElement
+        if (!e.currentTarget.contains(target)) return
+        const field = target.closest('input, textarea, select, [contenteditable]')
+        if (field && field !== ref.current && !field.hasAttribute('data-name-box')) return
+        e.preventDefault()
+        // While busy: queued (sent when the reply finishes); never stops it.
+        void send('queue')
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files') || e.dataTransfer.types.includes(ASSET_DRAG)) {
           e.preventDefault()
@@ -982,13 +1008,7 @@ ${notesBlock}`
         value={text}
         onChange={(e) => setText(e.target.value)}
         onPaste={onPaste}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault()
-            // While busy: queued (sent when the reply finishes); never stops it.
-            void send('queue')
-          }
-        }}
+        // Ctrl+Enter: the composer's own handler (it works from its buttons too).
         rows={3}
         placeholder={
           direct
@@ -1117,6 +1137,8 @@ ${notesBlock}`
           picked={preset}
           current={opts}
           tray={items}
+          // After a pick the message box is next (Ctrl+Enter sends from there).
+          afterPick={() => ref.current?.focus()}
           onPick={(p) => {
             if (!p) return dropPreset()
             // A preset's options are for this message only: never saved as the chat's choices.

@@ -74,6 +74,16 @@ roles reach a model only as words you can see.
 - If you go back to 1.5.x: the new fields are ignored, and presets keep their
   text and options.
 
+### Fixed
+
+- **Ctrl+Enter right after picking a style preset** sent nothing: focus went
+  back to the Style button, and Ctrl+Enter worked only in the message box.
+  Picking a preset now puts focus in the message box, and Ctrl+Enter also
+  sends from the composer's buttons and chips (not from a note field, where
+  Enter saves the note).
+- **A Send right after picking a preset with images** could go without them
+  while they were still loading. Send now waits for them, then sends them.
+
 ### Behind the scenes
 
 - The fake servers read the new attachment line, and the fake OpenAI server

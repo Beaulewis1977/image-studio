@@ -2,7 +2,7 @@
 // project's first, then everyone's), search them, or save the current
 // options and a text as a new one. The picked preset shows as a chip.
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Check, Palette, Plus, X } from 'lucide-react'
 import type { SendOptions } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
@@ -18,7 +18,8 @@ export function StylePicker({
   picked,
   current,
   tray,
-  onPick
+  onPick,
+  afterPick
 }: {
   projectId: string | null
   picked: StylePreset | null
@@ -27,8 +28,12 @@ export function StylePicker({
   /** The composer's images now: its references can go with a new preset (Phase 14b). */
   tray?: TrayItem[]
   onPick: (p: StylePreset | null) => void
+  /** Where focus goes once a preset is picked or let go (the message box), not back to Style. */
+  afterPick?: () => void
 }) {
   const [open, setOpen] = useState(false)
+  /** The menu is closing because a preset was picked (or let go) in it. */
+  const chose = useRef(false)
   const [q, setQ] = useState('')
   const all = useApp((s) => s.presets)
   const match = (p: StylePreset): boolean =>
@@ -43,13 +48,20 @@ export function StylePicker({
     { key: 'global', title: 'All chats', list: sorted.filter((p) => p.projectId === null) }
   ].filter((g) => g.list.length)
   const choose = (p: StylePreset | null): void => {
+    chose.current = true
     setOpen(false)
     setQ('')
     onPick(p)
   }
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(o) => {
+          if (o) chose.current = false
+          setOpen(o)
+        }}
+      >
         <PopoverTrigger asChild>
           <Button
             size="sm"
@@ -62,7 +74,21 @@ export function StylePicker({
             Style
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-72 p-0" data-style-menu>
+        <PopoverContent
+          align="start"
+          className="w-72 p-0"
+          data-style-menu
+          onCloseAutoFocus={(e) => {
+            if (!chose.current) return // Escape or a click elsewhere: as usual
+            chose.current = false
+            // After a pick the message box is next (Ctrl+Enter sends from
+            // there), not the Style button. Focus you've put somewhere since
+            // stays there.
+            e.preventDefault()
+            const now = document.activeElement
+            if (!now || now === document.body) afterPick?.()
+          }}
+        >
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -146,7 +172,11 @@ export function StylePicker({
           {picked.name}
           <button
             type="button"
-            onClick={() => onPick(null)}
+            onClick={() => {
+              onPick(null)
+              // This button goes with the chip: focus to the message box, not lost.
+              afterPick?.()
+            }}
             aria-label={`Remove the ${picked.name} style`}
             className="rounded p-0.5 hover:bg-hover"
           >
