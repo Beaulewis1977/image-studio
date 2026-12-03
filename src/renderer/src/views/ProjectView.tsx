@@ -216,7 +216,7 @@ function Defaults({ project }: { project: Project }) {
       </DefaultRow>
       <DefaultRow label="Print size" set={!!d.print} onClear={() => clear('print')}>
         <PrintControl
-          value={d.print}
+          value={d.print ?? undefined}
           image={eff.image}
           caps={caps}
           width={250}

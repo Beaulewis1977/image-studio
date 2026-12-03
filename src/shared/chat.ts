@@ -53,9 +53,10 @@ export interface SendOptions {
   appImageTools?: boolean
   /**
    * The print size picked (Phase 14c): a copy, kept on the images it makes.
-   * It only set `image.size`; nothing of it reaches the prompt.
+   * It only set `image.size`; nothing of it reaches the prompt. `null`: None
+   * picked (saved with the chat, so a project's default never comes back).
    */
-  print?: PrintSize
+  print?: PrintSize | null
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */

@@ -9,7 +9,7 @@
 // defaults say so. The originals are only read.
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import type { PrintItem } from '@shared/api'
@@ -24,6 +24,7 @@ import { removeLocation } from '../edits/location'
 import {
   isPng,
   physChunk,
+  pngChunk,
   pngChunks,
   pngHeader,
   joinPaced,
@@ -120,7 +121,7 @@ export class PrintSaveService {
   private readonly folders: JsonStore<{ folders: Record<string, string> }>
   /** Folders you picked (token → path) and files just saved (token → path): only these are used. */
   private readonly picked = new Map<string, string>()
-  private readonly saved = new Map<string, string>()
+  private readonly saved = new Map<string, { path: string; stamp: string }>()
   private loaded: Promise<unknown> | null = null
 
   constructor(private readonly d: PrintSaveDeps) {
@@ -180,7 +181,8 @@ export class PrintSaveService {
       return { ...base, problem: 'That print is over 40 million pixels: pick a lower PPI.' }
     const f = await this.d.fileOf(a.id)
     if (!f) return { ...base, problem: 'Its file isn’t available.' }
-    const head = new Uint8Array(await readFile(f.path))
+    // Only the header (a PNG's chunks up to the first IDAT): never the whole file.
+    const head = await readHead(f.path)
     const sniffed = sniffInput(head)
     if (a.media === 'video' || !STILLS[f.mime] || !sniffed || sniffed.moving)
       return { ...base, problem: 'Only still images (PNG, JPEG, WebP) can be saved for print.' }
@@ -230,12 +232,17 @@ export class PrintSaveService {
     this.picked.set(token, folder)
     await mkdir(folder, { recursive: true })
     const names = new Set((await readdir(folder)).map((n) => n.toLowerCase()))
-    const taken = ids
-      .map((id) => this.d.db.assets.get(id))
-      .filter((a): a is Asset => !!a)
-      .map((a) => `${safeSegment(a.name, 'image', 100)}.png`)
-      .filter((n) => names.has(n.toLowerCase()))
-    return { token, folder: basename(folder), taken }
+    // Taken: already in the folder, or the same name twice in this batch (asked the same way).
+    const seen = new Set<string>()
+    const taken = new Set<string>()
+    for (const id of ids) {
+      const a = this.d.db.assets.get(id)
+      if (!a) continue
+      const n = `${safeSegment(a.name, 'image', 100)}.png`
+      if (names.has(n.toLowerCase()) || seen.has(n.toLowerCase())) taken.add(n)
+      seen.add(n.toLowerCase())
+    }
+    return { token, folder: basename(folder), taken: [...taken] }
   }
 
   /** Save them into the folder you picked. A taken name: kept both (a suffix), or skipped. */
@@ -285,7 +292,7 @@ export class PrintSaveService {
     const f = a && (await this.d.fileOf(a.id))
     if (!a || !f) throw new Error('Its file isn’t available.')
     const p = (a.print ?? o.print)!
-    let src: Uint8Array = new Uint8Array(await readFile(f.path))
+    let src: Uint8Array = await readFile(f.path)
     // What's written is planned from these very bytes: the same size, no rotation flag.
     const size = readFacts(src)
     if (size?.rotated) throw new Error(ROTATED)
@@ -296,7 +303,7 @@ export class PrintSaveService {
     if (isPng(src)) src = await withoutText(src)
     else if (this.d.removeLocation()) {
       const r = removeLocation(src)
-      if (r.removed.length) src = new Uint8Array(r.bytes)
+      if (r.removed.length) src = r.bytes
     }
     let out: Buffer
     if (it.how === 'exact') out = await withPhys(src, p.ppi)
@@ -345,7 +352,7 @@ export class PrintSaveService {
         await writeNewFile(join(folder, sc), Buffer.from(sidecarText(meta), 'utf8'))
       }
       const token = randomUUID()
-      this.saved.set(token, target)
+      this.saved.set(token, { path: target, stamp: await fileStamp(target) })
       return { id: a.id, name, token }
     }
     throw new Error('No free name in that folder.')
@@ -382,17 +389,22 @@ export class PrintSaveService {
 
   /** Open a file Save for print just made, in Windows' default app. */
   async open(token: string): Promise<void> {
-    const path = this.saved.get(token)
-    if (!path) throw new Error('That file isn’t one this window just saved.')
-    const err = await this.d.openPath(path)
+    const err = await this.d.openPath(await this.savedPath(token))
     if (err) throw new Error(err)
   }
 
   /** Show a file Save for print just made in its folder. */
-  show(token: string): void {
-    const path = this.saved.get(token)
-    if (!path) throw new Error('That file isn’t one this window just saved.')
-    this.d.showItem(path)
+  async show(token: string): Promise<void> {
+    this.d.showItem(await this.savedPath(token))
+  }
+
+  /** A file this window just saved, still the same file (its ID, size and time). */
+  private async savedPath(token: string): Promise<string> {
+    const f = this.saved.get(token)
+    if (!f) throw new Error('That file isn’t one this window just saved.')
+    const now = await fileStamp(f.path).catch(() => null)
+    if (now !== f.stamp) throw new Error('The file changed since it was saved')
+    return f.path
   }
 
   async close(): Promise<void> {
@@ -401,6 +413,56 @@ export class PrintSaveService {
 }
 
 const ROTATED = 'This image has a rotation flag: rotate it first in Conversions'
+
+/** A file's ID, size and modified time (a rename and replace, or an edit, changes it). */
+async function fileStamp(path: string): Promise<string> {
+  const s = await stat(path, { bigint: true })
+  return `${s.ino}:${s.size}:${s.mtimeNs}`
+}
+
+/** A JPEG's or WebP's header and EXIF are in its first bytes. */
+const HEAD_BYTES = 512 * 1024
+/** A PNG's chunks planning needs (size, frames, EXIF); others are skipped unread. */
+const HEAD_CHUNKS = new Set(['IHDR', 'acTL', 'eXIf'])
+
+/**
+ * The start of an image file, in small async reads: a PNG's signature and
+ * the chunks planning needs before its first IDAT (as a tiny PNG: an empty
+ * IDAT and IEND after them); a JPEG or WebP, its first 512 KB.
+ */
+async function readHead(path: string): Promise<Uint8Array> {
+  const fh = await open(path, 'r')
+  try {
+    const sig = Buffer.alloc(8)
+    await fh.read(sig, 0, 8, 0)
+    if (!sig.equals(PNG_SIGNATURE)) {
+      const b = Buffer.alloc(HEAD_BYTES)
+      return b.subarray(0, (await fh.read(b, 0, HEAD_BYTES, 0)).bytesRead)
+    }
+    const parts: Buffer[] = [PNG_SIGNATURE]
+    let at = 8
+    for (let n = 0; n < 1000; n++) {
+      const hdr = Buffer.alloc(8)
+      if ((await fh.read(hdr, 0, 8, at)).bytesRead < 8) break
+      const len = hdr.readUInt32BE(0)
+      const type = hdr.toString('latin1', 4, 8)
+      if (type === 'IDAT' || type === 'IEND') break
+      if (HEAD_CHUNKS.has(type) && len <= 1024 * 1024) {
+        const body = Buffer.alloc(len + 4)
+        if ((await fh.read(body, 0, len + 4, at + 8)).bytesRead < len + 4) break
+        parts.push(hdr, body)
+      }
+      at += 12 + len
+    }
+    return Buffer.concat([
+      ...parts,
+      pngChunk('IDAT', Buffer.alloc(0)),
+      pngChunk('IEND', Buffer.alloc(0))
+    ])
+  } finally {
+    await fh.close()
+  }
+}
 
 /**
  * The stored pixels' size (a PNG's IHDR, a JPEG's or WebP's header), and

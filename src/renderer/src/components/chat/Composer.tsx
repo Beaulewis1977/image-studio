@@ -1297,12 +1297,13 @@ ${notesBlock}`
                 </OptionRow>
                 <OptionRow label="Print size">
                   <PrintControl
-                    value={opts.print}
+                    value={opts.print ?? undefined}
                     image={opts.image}
                     caps={imageCaps}
                     onChange={(print, size) =>
                       change({
-                        print: print ?? undefined,
+                        // None is an explicit null: saved, so a project default never comes back.
+                        print: print ?? null,
                         ...(size ? { image: { ...opts.image, size } } : {})
                       })
                     }

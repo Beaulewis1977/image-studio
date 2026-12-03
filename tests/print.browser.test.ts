@@ -136,6 +136,13 @@ describe('print sizes', () => {
       expect(text).toBe('a card frame')
       expect(sent.image.size).toBe('1632x2224')
       expect(sent.print).toMatchObject({ name: 'Trading card 63×88 mm + 3 mm bleed', ppi: 600 })
+      // None is saved with the chat as an explicit null (a project default never comes back).
+      await page.getByRole('button', { name: 'Options' }).click()
+      await page.getByRole('combobox', { name: 'Print size' }).click()
+      await page.getByRole('option', { name: 'None' }).click()
+      await expect
+        .poll(async () => (await calls(page, 'setSessionOptions')).at(-1)?.args[1])
+        .toHaveProperty('print', null)
     } finally {
       await closePage(page)
     }

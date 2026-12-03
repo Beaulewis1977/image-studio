@@ -5,7 +5,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as zlib from 'node:zlib'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import * as fsp from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '../src/shared/entities'
 import { guidesSvg, type PrintSize } from '../src/shared/print'
@@ -26,6 +27,12 @@ import { FAKE_FFMPEG } from './convert-harness'
 vi.mock('node:zlib', async (importOriginal) => {
   const m = await importOriginal<typeof import('node:zlib')>()
   return { ...m, inflateSync: vi.fn(m.inflateSync) }
+})
+
+// Whole-file reads, counted (they work as usual): planning reads only the header.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const m = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...m, readFile: vi.fn(m.readFile) }
 })
 
 const card: PrintSize = {
@@ -338,6 +345,28 @@ describe('Save for print', () => {
     expect((await s.svc.plan([huge.id]))[0].problem).toMatch(/40 million/)
   })
 
+  it('planning reads only the header (a PNG’s chunks before its first IDAT), never the whole file', async () => {
+    const s = await setup('print-head', { ffmpeg: false })
+    const a = await s.save(solid(815, 1110), 'card', card)
+    vi.mocked(fsp.readFile).mockClear()
+    expect((await s.svc.plan([a.id]))[0]).toMatchObject({
+      how: 'exact',
+      from: { width: 815, height: 1110 }
+    })
+    expect(fsp.readFile).not.toHaveBeenCalled()
+  })
+
+  it('two images with the same name in one batch: asked Keep both, then both saved', async () => {
+    const s = await setup('print-batch-names', { ffmpeg: false })
+    const a = await s.save(solid(815, 1110), 'card', card)
+    const b = await s.save(solid(815, 1110), 'card', card)
+    const f = await s.svc.chooseFolder([a.id, b.id])
+    expect(f!.taken).toEqual(['card.png'])
+    const r = await s.svc.save(f!.token, [a.id, b.id], { keepBoth: true, cropOk: false })
+    expect(r.saved.map((x) => x.name)).toHaveLength(2)
+    expect((await readdir(s.folder)).filter((n) => n.endsWith('.png'))).toHaveLength(2)
+  })
+
   it('remembers the folder per project, and opens or shows only files it just saved', async () => {
     const s = await setup('print-open', { ffmpeg: false })
     const a = await s.save(solid(816, 1120), 'card', card)
@@ -346,9 +375,21 @@ describe('Save for print', () => {
     expect(s.picks).toEqual([undefined, s.folder])
     const r = await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: false })
     await s.svc.open(r.saved[0].token)
-    s.svc.show(r.saved[0].token)
+    await s.svc.show(r.saved[0].token)
     expect(s.opened).toEqual([join(s.folder, 'card.png')])
     expect(s.shown).toEqual([join(s.folder, 'card.png')])
+    // Renamed away and another file put in its place: neither opens nor shows it.
+    const path = join(s.folder, 'card.png')
+    await rename(path, join(s.folder, 'card-old.png'))
+    await writeFile(path, solid(4, 4))
+    await expect(s.svc.open(r.saved[0].token)).rejects.toThrow(
+      'The file changed since it was saved'
+    )
+    await expect(s.svc.show(r.saved[0].token)).rejects.toThrow(
+      'The file changed since it was saved'
+    )
+    expect(s.opened).toHaveLength(1)
+    expect(s.shown).toHaveLength(1)
     await expect(s.svc.open('C:\\Windows\\notepad.exe')).rejects.toThrow()
     await expect(
       s.svc.save('not-a-token', [a.id], { keepBoth: false, cropOk: false })

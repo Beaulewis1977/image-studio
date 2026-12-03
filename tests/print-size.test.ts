@@ -23,6 +23,7 @@ import { loadSettings, printSizeSchema } from '../src/shared/settings-schema'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import type { CustomSizeRules } from '../src/shared/providers/types'
 import { chatHarness, type ChatHarness } from './chat-harness'
+import { checkOverrides } from '../src/main/chat/validate'
 
 /** GPT Image 2.5 / 2.6 (the image generation guide, checked 2026-12-03). */
 const RULES: CustomSizeRules = {
@@ -221,6 +222,17 @@ describe('an image keeps the print size it was made for', () => {
         .at(-1)!
     }
   }
+
+  it('None in a chat is an explicit null: accepted, saved, and a project default never comes back', async () => {
+    expect(checkOverrides({ print: null })).toEqual({ print: null })
+    h = await chatHarness('print-none')
+    const p = h.chat.createProject('Cards', { defaults: { print: card(300) } })
+    const s = h.chat.createSession(p.id)
+    expect(h.chat.defaults(s.id).print).toMatchObject({ name: 'Ezra card' })
+    h.chat.setOverrides(s.id, { print: null })
+    await h.restart()
+    expect(h.chat.defaults(s.id).print).toBeNull()
+  })
 
   it('sends the real size, never anything about print in the prompt, and keeps a copy', async () => {
     h = await chatHarness('print-keep')

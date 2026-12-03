@@ -37,8 +37,9 @@ and everything else runs on this PC.
   - Never stretched: a few extra pixels are trimmed evenly; another size is
     scaled evenly with ffmpeg (fixed arguments) and then trimmed; cutting off
     more than 1% (another shape) shows a preview and needs your OK.
-  - Never over a file: a name that's taken asks **Keep both** (a number is
-    added) or Cancel. A PNG's text and EXIF chunks are left out (colour
+  - Never over a file: a name that's taken (in the folder, or twice in one
+    batch) asks **Keep both** (a number is added) or Cancel. **Open** and
+    **Show in folder** refuse a file that changed since it was saved. A PNG's text and EXIF chunks are left out (colour
     chunks stay); a JPEG's or WebP's location is removed as Export does.
     Metadata is never written into the PNG: a sidecar file keeps it when
     Export is set to one.

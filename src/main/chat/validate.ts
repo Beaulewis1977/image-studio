@@ -43,7 +43,7 @@ const sendOptions = z.object({
     .optional(),
   appImageTools: z.boolean().optional(),
   // Phase 14c: the print size picked (a copy; it only set image.size).
-  print: printSizeSchema.optional()
+  print: printSizeSchema.nullable().optional()
 })
 
 const refPurpose = z.enum(['style', 'subject', 'item', 'layout', 'colours', 'background', 'other'])
