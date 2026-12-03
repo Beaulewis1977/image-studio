@@ -3,6 +3,67 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.6.1: Fixes (edit estimates, images in the Trash, mask layers, presets)
+
+A small fix release for problems found while building 1.6.0 (most were in
+1.5.x too). Checked against OpenAI's image generation and vision guides and
+its pricing page on 2026-12-02.
+
+### Fixed
+
+- **Edit estimates were too low.** In the 1.6.0 check, two-image edits with
+  GPT Image 2.6 Flare cost $0.0414 and $0.0428 against estimates of $0.0329
+  and $0.0378. The input images were the cause: OpenAI publishes no
+  input-token rule for GPT Image 2, 2.5 and 2.6, and a 512×512 input was
+  billed 1,024 tokens, more per pixel than larger ones.
+  - Every input image now counts **1,536 tokens**, the most any of your edits
+    was billed for one. **This figure comes from your own usage records, not
+    from OpenAI's docs.** A mask or markup still counts as one.
+  - Image output tokens are rounded up (824 for Flare low at 1024×1024, as
+    billed), and the prompt counts a token per character.
+  - **Edit estimates are now higher on purpose**: an estimate that's too low
+    could skip "ask me first". The daily cap's hard stop never counts an
+    input image below 1,536 tokens either.
+  - With OpenAI's built-in image tool, a follow-up that edits an earlier image
+    with nothing attached ("make the sky darker") now counts one input image.
+  - The estimate no longer learns a rate per pixel from your edits (it counted
+    small images low). Its file, `input-tokens.json`, stays in your data
+    folder unused.
+- **An image in the Trash** (in a chat's history, or one an edit names) made
+  the next request fail after it was logged, and its cost stayed held against
+  your daily cap as "may have been charged" until the end of the day. Nothing
+  was sent, so it's now **not charged** and holds nothing, on the PC and from
+  the phone: "Image img_2 can't be sent: it's in the Trash or gone. Restore
+  it, or start a new chat."
+- **A mask or markup layer** could be sent as an ordinary image (crafted input
+  or older data). It now loads only as the layer of the edit it belongs to,
+  and it can't be copied as an image.
+- **Removing a style preset and quickly picking another** could let the chat's
+  options arrive late and replace the new preset's while its chip still
+  showed, and the new preset was put over the removed one's options. Now it's
+  put over the chat's own options, and a late answer is ignored.
+
+### Known limits
+
+- The 1,536 figure is from your usage, not a published rule. If OpenAI bills
+  some input more, an estimate could still be low (the real cost is always
+  what counts).
+- With OpenAI's built-in image tool the chat model picks the images it edits:
+  the estimate counts what you attached, or one earlier image. With the daily
+  cap on, the app's own image tools are used, and each of their calls is
+  estimated from the images it really sends.
+- A chat with an image in the Trash can't go on until you restore it (or start
+  a new chat), as with files. It isn't charged.
+- **Copies made to send an image** (a PNG or smaller copy, made in the window
+  or on the phone) are checked for their type, size and shape, but not that
+  their pixels came from that image. Only your PC window and a paired phone
+  can make them, and both can attach any picture anyway.
+
+### Behind the scenes
+
+- AGENTS.md: browser tests are race-free (the stub holds async work until the
+  test releases it). The browser stub can now hold the chat's options.
+
 ## 1.6.0: Prompt helper, image roles, and presets with images (Phase 14b)
 
 The second part of the GPT Image upgrade. Checked against OpenAI's Images
