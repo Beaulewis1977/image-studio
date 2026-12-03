@@ -59,7 +59,8 @@ and everything else runs on this PC.
   attached the image and painted the mask. When your message already has an
   image to edit, it asks first: **Replace** your image to edit with the
   template (yours stays as a reference; its mask is removed) or **Cancel**
-  (nothing changes). Removing the preset or the template removes only the
+  (nothing changes). Over another preset's template it asks "Replace the
+  current template with this one?". Removing the preset or the template removes only the
   template. Never two images to edit.
   **Save current as preset…** takes your image to edit and its mask; the
   preset editor paints or changes the mask. A template in the Trash shows

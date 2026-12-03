@@ -115,6 +115,8 @@ describe('template presets', () => {
       await page.locator('[data-style-picker]').click()
       await page.locator('[data-style-menu]').getByText('Product photo', { exact: true }).click()
       await ask.waitFor()
+      expect(await ask.textContent()).toContain('Replace the current template with this one?')
+      expect(await ask.textContent()).not.toContain('reference')
       await ask.getByRole('button', { name: 'Cancel' }).click()
       await expect.poll(() => ask.count()).toBe(0)
       expect(await items.count()).toBe(2)

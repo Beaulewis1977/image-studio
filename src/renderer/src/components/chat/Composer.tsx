@@ -216,6 +216,8 @@ export function Composer({
   /** A template preset meets your own image to edit (Phase 14c): replace it, or Cancel. */
   const [templateAsk, setTemplateAsk] = useState<null | {
     name: string
+    /** The image to edit is another preset's template (not your own image). */
+    template: boolean
     resolve: (useTemplate: boolean) => void
   }>(null)
   /** "Use in Direct" (Phase 14b): the helper reply the text came from (recorded when sent). */
@@ -1030,8 +1032,16 @@ ${notesBlock}`
       >
         <DialogContent className="max-w-md" data-template-ask>
           <DialogHeader
-            title="Replace your image to edit with the template?"
-            description={`“${templateAsk?.name ?? ''}” brings a template to edit. Your image stays as a reference; its mask is removed.`}
+            title={
+              templateAsk?.template
+                ? 'Replace the current template with this one?'
+                : 'Replace your image to edit with the template?'
+            }
+            description={
+              templateAsk?.template
+                ? `“${templateAsk.name}” brings its own template to edit.`
+                : `“${templateAsk?.name ?? ''}” brings a template to edit. Your image stays as a reference; its mask is removed.`
+            }
           />
           <DialogFooter>
             <Button
@@ -1214,9 +1224,10 @@ ${notesBlock}`
             if (!p) return dropPreset()
             // A template preset when there's an image to edit (yours, or another
             // preset's template): Replace, or Cancel (nothing changes).
-            if (p.template && itemsRef.current.some((x) => x.role === 'edit')) {
+            const editing = itemsRef.current.find((x) => x.role === 'edit')
+            if (p.template && editing) {
               const replace = await new Promise<boolean>((resolve) =>
-                setTemplateAsk({ name: p.name, resolve })
+                setTemplateAsk({ name: p.name, template: !!editing.fromPreset, resolve })
               )
               if (!replace) return
             }
