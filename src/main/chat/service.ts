@@ -298,6 +298,11 @@ const LIMITS_CHANGED_MORE =
 /** Keep outside the mask waits for its reply to be finished and saved (Phase 14c). */
 export const KEEP_WAIT = 'Wait for the reply to finish'
 export const KEEP_IN_TRASH = 'Its kept version is in the Trash: restore it from there.'
+export const KEEP_BUSY = 'Keeping… try again in a moment'
+
+/** An image that went with a mask (a masked edit, its Regenerate…): Keep is offered. */
+const keepable = (a: Asset | undefined): boolean =>
+  !!a?.lineage?.maskId && a.lineage.kind !== 'keep'
 const FINISHED = new Set(['done', 'stopped', 'failed', 'interrupted'])
 
 export const VIDEO_BUSY = 'A video is already being made'
@@ -2111,6 +2116,7 @@ export class ChatService {
   }
 
   private async retryNow(sid: string, assistantId: string, origin?: RequestOrigin): Promise<void> {
+    if (this.keepingFor.has(assistantId)) throw new Error(KEEP_BUSY)
     const rt = await this.open(sid)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
@@ -3681,6 +3687,8 @@ export class ChatService {
   /** Keeps (Phase 14c): one at a time across the app, in the order asked. */
   private keepChain: Promise<unknown> = Promise.resolve()
   private readonly keepRuns = new Set<Promise<unknown>>()
+  /** Replies whose Keep is running (Retry waits for it). */
+  private readonly keepingFor = new Set<string>()
 
   /**
    * A masked edit's result (Phase 14c): whether its card offers "Keep outside
@@ -3688,8 +3696,7 @@ export class ChatService {
    * kind keep), never from a card's stored state.
    */
   keepInfo(assetId: string): KeepInfo {
-    const a = this.d.db.assets.get(assetId)
-    if (a?.lineage?.kind !== 'mask') return { masked: false }
+    if (!keepable(this.d.db.assets.get(assetId))) return { masked: false }
     const kept = this.keptOf(assetId)
     return { masked: true, ...(kept ? { keptId: kept.id, checked: kept.kept?.checked ?? 0 } : {}) }
   }
@@ -3720,16 +3727,18 @@ export class ChatService {
     if (!m) throw new Error(KEEP_WAIT)
     const it = m.items?.find((x) => x.key === key)
     const result = it?.type === 'image' && it.assetId ? this.d.db.assets.get(it.assetId) : undefined
-    if (!result || result.lineage?.kind !== 'mask')
+    if (!result || !keepable(result))
       throw new Error('Only a masked edit’s result can be kept outside the mask.')
     const run = this.keepChain.then(async (): Promise<KeepOutcome | null> => {
       if (this.closing) return null
+      // Its reply can't be retried while this runs (it'd start it again).
+      this.keepingFor.add(asstId)
       // Checked again when its turn comes (a Retry may have started the reply meanwhile).
       if (!(await this.keepReady(rt, asstId))) return { why: KEEP_WAIT }
       const had = this.keptOf(result.id)
       if (had) return { keptId: had.id, checked: had.kept?.checked ?? 0, already: true }
       if (this.keptOf(result.id, this.d.trashedAssets?.() ?? [])) return { why: KEEP_IN_TRASH }
-      return this.keepOne(sid, asstId, result, result.lineage!).catch((err: unknown) => {
+      return this.keepOne(sid, rt, asstId, result, result.lineage!).catch((err: unknown) => {
         log.warn(`Keep outside the mask failed: ${(err as Error).message}`)
         return {
           why: `Not kept: ${(err as Error).message || 'something went wrong'}. The model’s result is saved.`
@@ -3738,13 +3747,19 @@ export class ChatService {
     })
     this.keepChain = run.catch(() => undefined)
     this.keepRuns.add(run)
-    void run.finally(() => this.keepRuns.delete(run)).catch(() => undefined)
+    void run
+      .finally(() => {
+        this.keepRuns.delete(run)
+        this.keepingFor.delete(asstId)
+      })
+      .catch(() => undefined)
     return run
   }
 
   /** Keep for one result (null: the app is closing, nothing is saved). */
   private async keepOne(
     sid: string,
+    rt: Runtime,
     asstId: string,
     result: Asset,
     lin: Lineage
@@ -3764,6 +3779,8 @@ export class ChatService {
     const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
     if (sha(sent.bytes) !== lin.sentSha256 || sha(mask.bytes) !== lin.maskSha256)
       return { why: 'The original changed after sending: not kept' }
+    // Right before compositing, and again before saving: its reply is still finished.
+    if (!(await this.keepReady(rt, asstId))) return { why: KEEP_WAIT }
     const k = await (this.d.keepOutside ?? keepOutsideMask)(sent.bytes, mask.bytes, res.bytes)
     if (this.closing) return null
     if (!k.ok) return { why: `Not kept: ${k.why} Only the model’s result is saved.` }
@@ -3773,6 +3790,7 @@ export class ChatService {
       : changes.includes('png')
         ? 'png-copy'
         : 'sent'
+    if (!(await this.keepReady(rt, asstId))) return { why: KEEP_WAIT }
     const s = this.session(sid)
     const kept = await this.d.images.save({
       bytes: k.bytes,

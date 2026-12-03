@@ -46,13 +46,16 @@ function image(
   }
 }
 
-/** A masked edit's lineage with the SHA-256 of the image and the mask as they were sent. */
+/**
+ * A lineage with the SHA-256 of the image and the mask as they were sent,
+ * whenever a mask went (a masked edit, its Regenerate…).
+ */
 export function withSentHashes(
   lineage: Lineage,
   sent: ContextImage | undefined,
   mask: ContextImage | undefined
 ): Lineage {
-  if (lineage.kind !== 'mask') return lineage
+  if (!mask) return lineage
   return {
     ...lineage,
     ...(sent?.loaded?.sha256 ? { sentSha256: sent.loaded.sha256 } : {}),

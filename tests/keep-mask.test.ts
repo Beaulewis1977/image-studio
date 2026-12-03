@@ -11,7 +11,7 @@ import type { KeepOutcome, Message, ReplyImage } from '../src/shared/chat'
 import { changedOutside, keepOutsideMask, KEEP_SOFT_EDGE } from '../src/main/edits/keep'
 import { encodePng, pngChunk, pngPixels, PNG_SIGNATURE } from '../src/main/edits/png'
 import { SessionLog } from '../src/main/chat/session-log'
-import { KEEP_IN_TRASH, KEEP_WAIT } from '../src/main/chat/service'
+import { KEEP_BUSY, KEEP_IN_TRASH, KEEP_WAIT } from '../src/main/chat/service'
 import type { Asset } from '../src/shared/entities'
 import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
@@ -349,6 +349,66 @@ describe('in a chat', () => {
     h!.db.assets.remove(r.keptId)
     expect(await press()).toEqual({ why: KEEP_IN_TRASH })
     expect(keeps()).toEqual([])
+  })
+
+  it('Regenerate on a masked edit records what it sent too, so its card can keep', async () => {
+    const { s } = await maskedEdit('keep-regen')
+    const edited = imageItems(reply(await h!.messages(s.id)))[0].assetId!
+    await h!.chat.runAction(s.id, h!.chat.defaults(s.id), { kind: 'regenerate', sourceId: edited })
+    const m = reply(await h!.idle(s.id))
+    const it = imageItems(m)[0]
+    expect(it.assetId).not.toBe(edited)
+    expect(h!.db.assets.get(it.assetId!)!.lineage).toMatchObject({
+      kind: 'regenerate',
+      sentSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      maskSha256: expect.stringMatching(/^[0-9a-f]{64}$/)
+    })
+    expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true })
+    expect(await h!.chat.keepNow(s.id, m.id, it.key)).toMatchObject({ checked: 32 * 48 })
+  })
+
+  it('its reply starting again during the composite: nothing is saved ("Wait for the reply to finish")', async () => {
+    let sid = ''
+    let replyId = ''
+    const { s, ms, press } = await maskedEdit('keep-resume', {
+      extras: {
+        keepOutside: async (a, b, c) => {
+          // As Retry does, while the composite runs.
+          const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(sid)!
+          rt.log.put({ ...rt.log.get(replyId)!, status: 'streaming' }, false)
+          return keepOutsideMask(a, b, c)
+        }
+      }
+    })
+    sid = s.id
+    replyId = reply(ms).id
+    expect(await press()).toEqual({ why: KEEP_WAIT })
+    expect(keeps()).toEqual([])
+  })
+
+  it('Retry of a reply waits while its Keep runs ("Keeping… try again in a moment")', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let started!: () => void
+    const begun = new Promise<void>((r) => (started = r))
+    const { s, ms, press } = await maskedEdit('keep-retry', {
+      extras: {
+        keepOutside: async (a, b, c) => {
+          started()
+          await gate
+          return keepOutsideMask(a, b, c)
+        }
+      }
+    })
+    const m = reply(ms)
+    // A reply that can be retried (as after a crash).
+    const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(s.id)!
+    rt.log.put({ ...m, status: 'interrupted' })
+    const pressed = press()
+    await begun
+    await expect(h!.chat.retry(s.id, m.id)).rejects.toThrow(KEEP_BUSY)
+    release()
+    expect(await pressed).toMatchObject({ checked: 32 * 48 })
   })
 
   it('the app closing mid-keep: the reply stays finished, nothing runs on restart', async () => {

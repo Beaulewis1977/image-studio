@@ -74,8 +74,9 @@ and everything else runs on this PC.
   for masked edits made in Direct mode and in Chat mode (a masked edit
   always uses the app's own edit tool).
   - It only runs when you press the button, once the reply is finished and
-    saved (until then the button says "Wait for the reply to finish"). One
-    keep runs at a time. The card finds the kept version in the gallery (by
+    saved (until then the button says "Wait for the reply to finish"); a
+    Regenerate of a masked edit has the button too. One keep runs at a time,
+    and Retry of that reply waits for it. The card finds the kept version in the gallery (by
     its lineage), so pressing again, or after a restart, shows it instead of
     making a second copy.
   - It uses only the exact image and mask that were sent (their SHA-256 is
