@@ -55,7 +55,9 @@ and everything else runs on this PC.
   image to edit** with a **saved mask** (a card frame with its art window,
   say). Picking the preset puts them in the tray first, exactly as if you had
   attached the image and painted the mask. When your message already has an
-  image to edit, you choose **Use the template** or **Keep my image**.
+  image to edit, you choose **Use the template** or **Keep my image**;
+  removing the preset before sending puts your tray back as it was (your
+  image to edit and its mask).
   **Save current as preset…** takes your image to edit and its mask; the
   preset editor paints or changes the mask. A template in the Trash shows
   "image missing" and the rest of the preset still applies.
@@ -97,7 +99,7 @@ and everything else runs on this PC.
 - **Colour to transparent** removes that colour everywhere in the picture,
   not in one area (mask it first, or erase in your design app).
 - **Templates:** if the model needs a smaller copy of the template, its mask
-  no longer fits and has to be painted again (it's never sent until then).
+  is scaled down with it (hard edges kept), as for any masked image.
 
 ### Behind the scenes
 
@@ -106,6 +108,8 @@ and everything else runs on this PC.
   pictures are worked on in slices, so the app doesn't freeze.
 - The template is its own field on a preset; a save that leaves it out
   keeps it, so no save drops a template, its mask, references or skills.
+  Making a reference the template never deletes that reference (the tray
+  leaves it out while the template is used).
 - The attachment and image-input code (uploads, planInputs, inputs) is
   unchanged; the image store only passes two new fields through.
 - New tests: print maths, Save for print (with the fake ffmpeg), colour to

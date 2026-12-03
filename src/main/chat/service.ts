@@ -748,7 +748,9 @@ export class ChatService {
     const options = pins?.length ? { ...others, skills: pins } : others
     // Its images (Phase 14b): each once, new ones only if they're in the app
     // now, use and note cleaned. Every one is a reference (an older preset's
-    // template too: templates come in 14c).
+    // template too: templates come in 14c). One that's also the template
+    // stays, with its use and note (the tray leaves it out while the template
+    // is used).
     const seen = new Set<string>()
     const refs = (input.references ?? old?.references ?? [])
       .filter((r) => {
@@ -775,14 +777,11 @@ export class ChatService {
       position: input.position,
       ...(Object.keys(options).length ? { options } : {}),
       ...(template ? { template } : {}),
-      ...(refs.length
-        ? { references: template ? refs.filter((r) => r.assetId !== template.assetId) : refs }
-        : {}),
+      ...(refs.length ? { references: refs } : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
       updatedAt: t
     }
-    if (p.references && !p.references.length) delete p.references
     if (!p.text && !p.options && !p.references && !p.template)
       throw new Error('A preset needs a text, options or images.')
     this.d.db.presets.put(p)

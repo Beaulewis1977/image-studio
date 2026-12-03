@@ -26,18 +26,22 @@ const edits = (x: ChatHarness) =>
 const base = { projectId: null, text: 'Paint only the art window.', position: 'after' as const }
 
 describe('saving a template', () => {
-  it('keeps the template, its mask and a clean note; the image isn’t also a reference', async () => {
+  it('keeps the template, its mask and a clean note; a stored reference of it stays, with its use and note', async () => {
     h = await chatHarness('templates-save')
     const frame = (await h.uploads.add(photo(64, 48, { seed: 1 }), 'frame.png')).asset
     const mask = await h.uploads.saveLayer('mask', frame.id, maskPng(64, 48))
     const p = h.chat.savePreset({
       ...base,
       name: 'Base front',
-      references: [{ assetId: frame.id }],
+      references: [{ assetId: frame.id, purpose: 'layout', note: 'the frame' }],
       template: { assetId: frame.id, maskId: mask.id, note: ' window ' }
     })
     expect(p.template).toEqual({ assetId: frame.id, maskId: mask.id, note: 'window' })
-    expect(p.references).toBeUndefined()
+    // Never deleted by being the template (the tray leaves it out while the template is used).
+    expect(p.references).toEqual([{ assetId: frame.id, purpose: 'layout', note: 'the frame' }])
+    // Taking the template away later: the reference is still there, as it was.
+    const q = h.chat.savePreset({ ...base, id: p.id, name: 'Base front', template: null })
+    expect(q.references).toEqual([{ assetId: frame.id, purpose: 'layout', note: 'the frame' }])
   })
 
   it('refuses a mask painted on another image, a layer as the template, and a copy of something else', async () => {

@@ -165,3 +165,34 @@ describe('What was sent: image uses and notes (PR #34 review)', () => {
     expect(details).not.toContain('the palette')
   })
 })
+
+describe('a template preset in the tray (Phase 14c)', () => {
+  it('removing the preset before sending puts your tray back exactly (your image to edit and its mask)', async () => {
+    const { withTemplate, withoutPreset } = await import('../src/renderer/src/lib/attachments')
+    const mine = [
+      { assetId: 'mine', role: 'edit' as const, name: 'mine', maskId: 'my-mask', note: 'keep' },
+      { assetId: 'frame', role: 'reference' as const, name: 'frame', purpose: 'style' as const },
+      { assetId: 'other', role: 'reference' as const, name: 'other' }
+    ]
+    const template = {
+      assetId: 'frame',
+      role: 'edit' as const,
+      name: 'frame',
+      maskId: 'frame-mask',
+      fromPreset: 'p1'
+    }
+    const applied = [
+      ...withTemplate(mine, template),
+      { assetId: 'r', role: 'reference' as const, name: 'r', fromPreset: 'p1' }
+    ]
+    // Applied: the template is the one image to edit; yours is a reference without its mask.
+    expect(applied.filter((x) => x.role === 'edit').map((x) => x.assetId)).toEqual(['frame'])
+    expect(applied.find((x) => x.assetId === 'mine')).toMatchObject({
+      role: 'reference',
+      maskId: undefined
+    })
+    expect(withoutPreset(applied)).toEqual(mine)
+    // Another preset picked next starts from your own tray too.
+    expect(withoutPreset(withTemplate(withoutPreset(applied), template))).toEqual(mine)
+  })
+})

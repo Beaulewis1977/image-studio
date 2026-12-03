@@ -100,12 +100,11 @@ describe('template presets', () => {
       expect(await items.first().getAttribute('data-tray-item')).toBe(frame)
       expect(await items.first().textContent()).toContain('1 · Edit')
       expect(await items.nth(1).textContent()).toContain('2 · Ref')
-      // Keep my image: the template isn't attached.
+      // Removing the preset before sending: your image is the one to edit again, as before.
       await page.getByRole('button', { name: 'Remove the Frame style' }).click()
       await expect.poll(() => items.count()).toBe(1)
-      await items.first().hover()
-      await page.getByRole('button', { name: 'Options for ref.png' }).click()
-      await page.getByRole('menuitem', { name: 'Edit this one' }).click()
+      expect(await items.first().textContent()).toContain('1 · Edit')
+      // Keep my image: the template isn't attached.
       await pick()
       await ask.waitFor()
       await ask.getByRole('button', { name: 'Keep my image' }).click()

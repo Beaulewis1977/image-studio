@@ -146,7 +146,7 @@ function Form({ draft }: { draft: PresetDraft }) {
           // Everything it shows, as shown: an image that's missing now stays
           // (you remove it with ×); no options or skills here means none.
           options: { ...(options ?? {}), skills },
-          references: refs.filter((r) => r.assetId !== template?.assetId),
+          references: refs,
           // Only when changed here: a save never drops a template it didn't show.
           ...(templateTouched ? { template } : {})
         }).then((saved) => {

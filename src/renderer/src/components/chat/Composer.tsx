@@ -54,6 +54,8 @@ import {
   setEditTarget,
   toAttachments,
   useComposerInbox,
+  withTemplate,
+  withoutPreset,
   type TrayItem
 } from '@/lib/attachments'
 import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
@@ -359,9 +361,9 @@ export function Composer({
   const dropPreset = (): void => {
     setPreset(null)
     const turn = ++presetTurn.current
-    // Its images go with it (Phase 14b).
-    if (itemsRef.current.some((x) => x.fromPreset))
-      setItems((cur) => cur.filter((x) => !x.fromPreset))
+    // Its images go with it (Phase 14b), and yours come back as they were (14c).
+    if (itemsRef.current.some((x) => x.fromPreset || x.beforePreset))
+      setItems((cur) => withoutPreset(cur))
     const base = presetBase.current
     presetBase.current = null
     if (!base) return
@@ -399,17 +401,19 @@ export function Composer({
     // Its template (Phase 14c): never two images to edit. When yours is
     // already there, you choose which one.
     let useTemplate = !!t && !!ta
-    if (useTemplate && itemsRef.current.some((x) => !x.fromPreset && x.role === 'edit')) {
+    // (Your tray as it was before any preset: one picked over another asks too.)
+    if (useTemplate && withoutPreset(itemsRef.current).some((x) => x.role === 'edit')) {
       useTemplate = await new Promise<boolean>((resolve) =>
         setTemplateAsk({ name: p.name, resolve })
       )
       if (turn !== presetTurn.current) return
     }
     setItems((cur) => {
-      const mine = cur.filter((x) => !x.fromPreset)
+      const mine = withoutPreset(cur)
       const add = refs.flatMap((r, k) => {
         const a = assets[k]
-        return a && a.id !== ta?.id && !mine.some((x) => x.assetId === a.id)
+        // A reference that's also the template goes in only when the template isn't used.
+        return a && !(useTemplate && a.id === ta?.id) && !mine.some((x) => x.assetId === a.id)
           ? [{ ...fromAsset(a, 'reference'), ...roleOf(r), fromPreset: p.id }]
           : []
       })
@@ -423,17 +427,7 @@ export function Composer({
         ...(t.note ? { note: t.note } : {}),
         fromPreset: p.id
       }
-      return [
-        template,
-        ...mine
-          .filter((x) => x.assetId !== ta.id)
-          .map((x) =>
-            x.role === 'edit'
-              ? { ...x, role: 'reference' as const, maskId: undefined, markupId: undefined }
-              : x
-          ),
-        ...add
-      ]
+      return [...withTemplate(mine, template), ...add]
     })
     const missing = assets.filter((a) => !a).length + (t && !ta ? 1 : 0)
     if (missing)
