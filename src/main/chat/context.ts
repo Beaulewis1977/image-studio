@@ -8,11 +8,18 @@ import type { MessageFile } from '@shared/documents'
 import type { Asset } from '@shared/entities'
 import type { ContextFile, ContextImage, ContextItem } from '../providers/types'
 import { FileUnavailable } from '../providers/context-files'
+import { imageUnavailable } from '../providers/context-images'
 import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 import { cleanNote, describeInput, inputOrder } from '@shared/edits'
 
 export interface ImageLoader {
+  /** An image's bytes, to send it as an image (never a mask or markup layer: null then). */
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
+  /** A mask or markup layer's bytes, only when the asset is a layer of that kind (absent: none load). */
+  layerBytesOf?(
+    assetId: string,
+    kind: 'mask' | 'markup'
+  ): Promise<{ bytes: Uint8Array; mime: string } | null>
   mimeOf(assetId: string): string | undefined
   /** What the chat model is told about it (imageFacts), when its record is known. */
   factsOf?(assetId: string): string | undefined
@@ -144,7 +151,7 @@ export function contextImage(
     ...(facts ? { facts } : {}),
     load: async () => {
       const b = await loader.bytesOf(assetId)
-      if (!b) throw new Error(`Image ${handle} isn’t available any more.`)
+      if (!b) throw imageUnavailable(handle)
       return b.bytes
     },
     ...(prompt ? { prompt } : {}),
@@ -190,8 +197,7 @@ export function buildContext(
           mime: loader.mimeOf(sendId) ?? 'image/png',
           load: async () => {
             const b = await loader.bytesOf(sendId)
-            if (!b)
-              throw new Error(`Image ${handles.get(a.assetId) ?? ''} isn’t available any more.`)
+            if (!b) throw imageUnavailable(handles.get(a.assetId) ?? '')
             return b.bytes
           }
         }
@@ -291,6 +297,21 @@ export function resolveImage(
  * A message's text counts as it's sent: with its attachment line (each
  * image's number, use and note), made by the same attachmentLine.
  */
+/** The chat has an earlier image (a clip doesn't count): one OpenAI's built-in tool may edit. */
+export function hasEarlierImage(messages: Message[], loader: ImageLoader): boolean {
+  return messages.some(
+    (m) =>
+      m.status !== 'queued' &&
+      m.status !== 'waiting' &&
+      [
+        ...(m.items ?? []).flatMap((i) =>
+          i.type === 'image' && i.status === 'done' && i.assetId ? [i.assetId] : []
+        ),
+        ...(m.attachments ?? []).map((a) => a.sendAssetId ?? a.assetId)
+      ].some((id) => !isVideo(loader, id))
+  )
+}
+
 export function contextSize(
   messages: Message[],
   allImages = false

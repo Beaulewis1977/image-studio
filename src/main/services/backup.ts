@@ -46,6 +46,7 @@ export const BACKUP_ITEMS = [
   'pending',
   'posters',
   'layers',
+  // Not read or written since 1.6.1 (a learned estimate rate); yours is kept and backed up as it is.
   'input-tokens.json',
   'openai-options.json',
   'openai-efforts.json',

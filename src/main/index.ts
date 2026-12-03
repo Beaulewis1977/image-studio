@@ -23,7 +23,6 @@ import { startFakeCompat, type FakeCompat } from '@tools/fake-compat/server'
 import { ChatService } from './chat/service'
 import { ImageStore } from './chat/image-store'
 import { UploadStore } from './edits/uploads'
-import { InputTokenMemory } from './edits/input-memory'
 import { JobJournal } from './chat/jobs'
 import { setProviderLabels, SpendLedger } from './chat/spend'
 import { CostsService } from './providers/openai/costs'
@@ -473,8 +472,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     db
   })
   const uploads = new UploadStore({ dataDir, db })
-  const inputMemory = new InputTokenMemory(join(dataDir, 'input-tokens.json'), [dataDir])
-  await inputMemory.load()
   const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
   await jobs.load()
   const spend = new SpendLedger(
@@ -522,7 +519,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     jobs,
     spend,
     grants,
-    inputMemory,
     uploads
   })
   // What open paid jobs can still cost is held before anything can be sent.
@@ -1017,7 +1013,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
           models.flush(),
           fallback.flush(),
           efforts.flush(),
-          inputMemory.flush(),
           optionMemory.flush(),
           db.flush(),
           trash.flush(),

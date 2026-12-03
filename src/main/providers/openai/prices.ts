@@ -178,7 +178,9 @@ export function imageOutputTokens(
     const d = roundHalfEven(tiles / (long / short))
     const count = (width >= height ? tiles : d) * (width >= height ? d : tiles)
     const p = Math.ceil((count * (2e6 + width * height)) / 4e6)
-    return fam === 'gpt-image-2.6' ? Math.round(p * (MULT_26[quality] ?? 1)) : p
+    // Rounded up (the calculator rounds to nearest): 2.6 Flare low at
+    // 1024×1024 is billed 824, where the calculator says 823 (your usage, 2026-12-02).
+    return fam === 'gpt-image-2.6' ? Math.ceil(p * (MULT_26[quality] ?? 1)) : p
   }
   return OLD_TOKENS[quality]?.[`${width}x${height}`] ?? null
 }
@@ -239,21 +241,38 @@ export function roughTokens(chars: number): number {
 export const ROUGH_IMAGE_INPUT_TOKENS = 1_500
 
 /**
- * An input image's tokens, for an estimate (labelled so). GPT Image models
- * have no documented input rule (the vision calculator "does not estimate
- * their input or output costs", checked 2026-11-19): the vision guide's patch
- * count (32-pixel patches, times the usual 1.2) is used, or the rough figure
- * when the size isn't known. The app corrects it from your own edits.
+ * An input image's tokens for GPT Image 2, 2.5 and 2.6, whatever its size:
+ * the most any of your edits was billed for one input (2026-11-19 to
+ * 2026-12-02). This comes from your usage records, not OpenAI's docs, which
+ * give no input rule for these models (the image generation guide: inputs
+ * are always processed "at high fidelity", so input tokens "can be higher";
+ * the vision guide's calculator "does not estimate their input or output
+ * costs"; checked 2026-12-02). Billed: 512×512 → 1,024 each, 1024×768 → 768,
+ * 1254×1254 → 1,521, 2048×2048 → 1,521 (2026-12-02, Flare: 1.6.0 counted
+ * 4,916, so it asked too often for large inputs), an earlier image edited by
+ * the built-in tool → 1,536 and 1,508. Small images cost more per pixel than
+ * large ones, so the size isn't used. Also the least the daily cap's bound
+ * counts for one (boundImage).
  */
-export function estimateInputTokens(d: ImageDims): number {
+export const GPT_IMAGE_INPUT_TOKENS = 1_536
+
+/**
+ * An input image's tokens, for an estimate (labelled so): GPT Image 2.x's
+ * figure above; older models use the vision guide's patch count (32-pixel
+ * patches, times the usual 1.2), or the rough figure when the size isn't known.
+ */
+export function estimateInputTokens(model: string, d: ImageDims): number {
+  if (calculatorFamily(model)) return GPT_IMAGE_INPUT_TOKENS
   if (!d.width || !d.height) return ROUGH_IMAGE_INPUT_TOKENS
   return Math.ceil(Math.min(30_000, Math.ceil(d.width / 32) * Math.ceil(d.height / 32)) * 1.2)
 }
 
 /**
- * What one image request will use (an estimate): image output tokens per
- * image (plus partial previews), and the prompt's text tokens and any input
- * images. Returns null when the quality isn't known to the calculator.
+ * What one image request will use (an estimate, never below what it's
+ * billed): image output tokens per image (plus every partial preview asked
+ * for), the prompt's text at a token per character plus the request's
+ * framing, and every image that goes (a mask or markup counted as one).
+ * Returns null when the quality isn't known to the calculator.
  */
 export function estimateImage(
   model: string,
@@ -279,8 +298,8 @@ export function estimateImage(
   return [
     ...usage('image', ref, {
       image_output_token: (frameTokens(per, o, GIF_FRAME_ESTIMATE) + partials * 100) * count,
-      image_text_input_token: roughTokens(promptChars),
-      image_input_token: list.reduce((s, d) => s + estimateInputTokens(d), 0)
+      image_text_input_token: Math.max(0, promptChars) + ITEM_TOKENS,
+      image_input_token: list.reduce((s, d) => s + estimateInputTokens(model, d), 0)
     }),
     ...svgAuthorLines(o)
   ]
@@ -361,7 +380,9 @@ export function boundChat(model: string, input: RequestSize): UsageLine[] | null
 /**
  * The most an image request can cost: the calculator's output tokens at the
  * highest quality the model has when it's "auto" (and the largest standard
- * size for "auto"), each preview, the prompt's bytes, and each input image's bound.
+ * size for "auto"), each preview, the prompt's bytes, and each input image's
+ * bound (for GPT Image 2.x never below GPT_IMAGE_INPUT_TOKENS: a small image
+ * is billed more than its patches).
  */
 export function boundImage(
   model: string,
@@ -389,7 +410,15 @@ export function boundImage(
   return usage('image', ref, {
     image_output_token: (frameTokens(per, o, GIF_FRAME_BOUND) + partials * 100) * count,
     image_text_input_token: promptBytes + ITEM_TOKENS,
-    image_input_token: inputs.reduce((s, d) => s + imageInputTokenBound(model, d), 0)
+    image_input_token: inputs.reduce(
+      (s, d) =>
+        s +
+        Math.max(
+          imageInputTokenBound(model, d),
+          calculatorFamily(model) ? GPT_IMAGE_INPUT_TOKENS : 0
+        ),
+      0
+    )
   })
 }
 

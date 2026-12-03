@@ -97,8 +97,8 @@ describe('cost math', () => {
 
 describe('OpenAI image tokens (the guide’s calculator, read 2026-11-18)', () => {
   it('gives the calculator’s numbers', () => {
-    // 2.6: tiles 16 at 1024² → 196 × 4.2 (low)
-    expect(imageOutputTokens('gpt-image-2.6-sunburst', 1024, 1024, 'low')).toBe(823)
+    // 2.6: tiles 16 at 1024² → 196 × 4.2 (low) = 823.2, rounded up: billed 824 (1.6.1)
+    expect(imageOutputTokens('gpt-image-2.6-sunburst', 1024, 1024, 'low')).toBe(824)
     expect(imageOutputTokens('gpt-image-2.6-flare', 1024, 1024, 'high')).toBe(1756)
     expect(imageOutputTokens('gpt-image-2.5-sunburst', 1024, 1024, 'medium')).toBe(439)
     expect(imageOutputTokens('gpt-image-2', 1024, 1024, 'medium')).toBe(1756)
@@ -113,10 +113,12 @@ describe('OpenAI image tokens (the guide’s calculator, read 2026-11-18)', () =
       40,
       0
     )!
-    expect(lines.find((l) => l.unit === 'image_output_token')?.quantity).toBe((823 + 200) * 2)
+    expect(lines.find((l) => l.unit === 'image_output_token')?.quantity).toBe((824 + 200) * 2)
+    // The prompt: a token per character, plus the request's framing (16).
+    expect(lines.find((l) => l.unit === 'image_text_input_token')?.quantity).toBe(40 + 16)
     const c = costOf(lines, { openai: openaiPrices() })
     expect(c.unknown).toBe(false)
-    expect(c.usd).toBeCloseTo((2046 * 30 + 10 * 5) / 1e6, 8)
+    expect(c.usd).toBeCloseTo((2048 * 30 + 56 * 5) / 1e6, 8)
   })
   it('chat prices include the long-context tier', () => {
     const t = openaiPrices()

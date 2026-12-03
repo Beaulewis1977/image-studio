@@ -662,15 +662,7 @@ describe('one image per send (Gemini’s count is 1)', () => {
 describe('input images are counted as Google bills them (1,120 tokens each)', () => {
   it('the estimate never scales them down by pixels, and the bound stays above it', async () => {
     h = await chatHarness('gemini-input-tokens')
-    // An earlier edit taught the app a per-pixel rate (1,120 tokens for a
-    // 1408×768 image), as in the real-data check; small references must still
-    // count 1,120 each (Google billed 3,360 for three 512×512 ones).
-    h.inputMemory.record(
-      GEMINI_IMAGE,
-      [{ category: 'image', model: GEMINI_IMAGE, unit: 'image_input_token', quantity: 1120 }],
-      [{ width: 1408, height: 768 }]
-    )
-    expect(h.inputMemory.rate(GEMINI_IMAGE)).not.toBeNull()
+    // Small references count 1,120 each (Google billed 3,360 for three 512×512 ones).
     const s = h.chat.createSession()
     const refs = []
     for (const seed of [1, 2, 3])

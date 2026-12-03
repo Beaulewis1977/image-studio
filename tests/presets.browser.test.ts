@@ -277,3 +277,123 @@ describe('Send right after picking a preset', () => {
     }
   })
 })
+
+// 1.6.1: remove a preset and quickly pick another. The chat's options, read
+// again for the one removed, could arrive late and replace the new preset's
+// options while its chip still showed; and the new one was built on the
+// removed one's options meanwhile. The stub holds sendDefaults until the
+// test lets it through.
+describe('removing a preset and quickly picking another', () => {
+  const holdDefaults = (page: Page): Promise<unknown> =>
+    page.evaluate(() => {
+      ;(
+        globalThis as unknown as { stub: { defaultsHold: (() => void)[] | null } }
+      ).stub.defaultsHold = []
+    })
+  /** How many sendDefaults are held now. */
+  const heldDefaults = (page: Page): Promise<number> =>
+    page.evaluate(
+      () =>
+        (globalThis as unknown as { stub: { defaultsHold: (() => void)[] | null } }).stub
+          .defaultsHold?.length ?? 0
+    )
+  /** Let every held sendDefaults go, and hold nothing more. */
+  const releaseDefaults = (page: Page): Promise<number> =>
+    page.evaluate(() => {
+      const s = (globalThis as unknown as { stub: { defaultsHold: (() => void)[] | null } }).stub
+      const held = s.defaultsHold ?? []
+      s.defaultsHold = null
+      for (const r of held) r()
+      return held.length
+    })
+  /** Product photo (quality High) on, then removed while the chat's options are held, then Kit picked. */
+  const switchPresets = async (page: Page): Promise<void> => {
+    await side(page).getByText('Cozy reading nook').click()
+    await page.locator('[data-style-picker]').click()
+    await page.locator('[data-style-option="pr-photo"]').click()
+    expect(await page.locator('[data-style-chip]').textContent()).toContain('Product photo')
+    await holdDefaults(page)
+    await page.locator('[data-style-chip]').getByRole('button').click()
+    await expect.poll(() => heldDefaults(page)).toBe(1)
+    await page.locator('[data-style-picker]').click()
+    await page.locator('[data-style-menu]').getByText('Kit', { exact: true }).click()
+    expect(await page.locator('[data-style-chip]').textContent()).toContain('Kit')
+  }
+  /** Type, wait until the window has drawn it (after anything already queued), and send. */
+  const sendNow = async (
+    page: Page
+  ): Promise<{
+    image: { quality?: string; count?: number }
+    skills?: string[]
+    preset?: unknown
+  }> => {
+    await page.getByRole('textbox', { name: 'Message' }).fill('A poster')
+    const sendButton = page
+      .locator('[data-composer]')
+      .getByRole('button', { name: 'Send', exact: true })
+    await expect.poll(() => sendButton.isEnabled()).toBe(true)
+    await page.getByRole('textbox', { name: 'Message' }).press('Control+Enter')
+    await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
+    return (await calls(page, 'send'))[0][2] as {
+      image: { quality?: string; count?: number }
+      skills?: string[]
+      preset?: unknown
+    }
+  }
+
+  it('the chat’s options arriving late don’t replace the new preset’s', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { presetKit: true })
+    try {
+      await switchPresets(page)
+      expect(await releaseDefaults(page)).toBe(1)
+      const draft = await sendNow(page)
+      expect(await page.locator('[data-style-chip]').count()).toBe(0) // sent: let go
+      expect(draft.preset).toEqual({ id: 'pr-kit', name: 'Kit' })
+      expect(draft.skills ?? []).toContain('exact-text')
+    } finally {
+      await releaseDefaults(page).catch(() => 0)
+      await closePage(page)
+    }
+  })
+
+  it('an option changed by hand while they load isn’t replaced by them', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-option="pr-photo"]').click()
+      await holdDefaults(page)
+      await page.locator('[data-style-chip]').getByRole('button').click()
+      await expect.poll(() => heldDefaults(page)).toBe(1)
+      // No preset now: Count +1 by hand (saved for the chat).
+      await page.locator('[data-composer]').getByRole('button', { name: 'Options' }).click()
+      await page.getByRole('button', { name: 'More' }).click()
+      await expect.poll(async () => (await calls(page, 'setSessionOptions')).length).toBe(1)
+      await page.keyboard.press('Escape')
+      expect(await releaseDefaults(page)).toBe(1)
+      const draft = await sendNow(page)
+      expect(draft.preset).toBeUndefined()
+      expect(draft.image.count).toBe(2)
+    } finally {
+      await releaseDefaults(page).catch(() => 0)
+      await closePage(page)
+    }
+  })
+
+  it('the new preset is built on the chat’s options, not the removed one’s', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { presetKit: true })
+    try {
+      // The chat's options stay held: what's sent is what Kit was put over.
+      await switchPresets(page)
+      const draft = await sendNow(page)
+      expect(draft.preset).toEqual({ id: 'pr-kit', name: 'Kit' })
+      expect(draft.image.quality).toBe('auto')
+    } finally {
+      await releaseDefaults(page).catch(() => 0)
+      await closePage(page)
+    }
+  })
+})

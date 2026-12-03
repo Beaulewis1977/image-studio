@@ -27,7 +27,6 @@ import { EffortMemory } from '../src/main/providers/openai/effort-memory'
 import { ProviderRegistry } from '../src/main/providers/registry'
 import { Database } from '../src/main/services/db'
 import { UploadStore } from '../src/main/edits/uploads'
-import { InputTokenMemory } from '../src/main/edits/input-memory'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '../tools/fake-gemini/server'
 import { GeminiClient } from '../src/main/providers/gemini/client'
@@ -77,7 +76,6 @@ export interface ChatHarness {
   db: Database
   images: ImageStore
   uploads: UploadStore
-  inputMemory: InputTokenMemory
   jobs: JobJournal
   spend: SpendLedger
   chat: ChatService
@@ -236,8 +234,6 @@ export async function chatHarness(
       db
     })
     const uploads = new UploadStore({ dataDir, db })
-    const inputMemory = new InputTokenMemory(join(dataDir, 'input-tokens.json'), [dataDir])
-    await inputMemory.load()
     const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
     await jobs.load()
     const spend = new SpendLedger(
@@ -247,7 +243,7 @@ export async function chatHarness(
       () => settings.spending
     )
     await spend.load()
-    memories = [models, geminiModels, fallback, efforts, optionMemory, inputMemory]
+    memories = [models, geminiModels, fallback, efforts, optionMemory]
     const chat = new ChatService({
       dataDir,
       roots,
@@ -258,7 +254,6 @@ export async function chatHarness(
       jobs,
       spend,
       grants,
-      inputMemory,
       uploads,
       ...extras
     })
@@ -266,7 +261,6 @@ export async function chatHarness(
       db,
       images,
       uploads,
-      inputMemory,
       jobs,
       spend,
       chat,

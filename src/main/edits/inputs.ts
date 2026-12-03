@@ -8,6 +8,7 @@ import type { ImageAction, Message } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import type { Lineage, LineageKind, MessageAttachment } from '@shared/edits'
 import type { ContextImage, ImageDims } from '../providers/types'
+import { imageUnavailable } from '../providers/context-images'
 import type { ImageLoader } from '../chat/context'
 
 export interface RequestInputs {
@@ -23,7 +24,9 @@ function image(
   sendId: string,
   handle: string,
   get: (id: string) => Asset | undefined,
-  loader: ImageLoader
+  loader: ImageLoader,
+  /** A mask or markup: loaded only as a layer of that kind. */
+  layer?: 'mask' | 'markup'
 ): ContextImage {
   return {
     assetId,
@@ -31,8 +34,8 @@ function image(
     sendId,
     mime: loader.mimeOf(sendId) ?? get(sendId)?.mime ?? 'image/png',
     load: async () => {
-      const b = await loader.bytesOf(sendId)
-      if (!b) throw new Error(`Image ${handle} isn’t available any more.`)
+      const b = layer ? await loader.layerBytesOf?.(sendId, layer) : await loader.bytesOf(sendId)
+      if (!b) throw imageUnavailable(handle)
       return b.bytes
     }
   }
@@ -63,10 +66,10 @@ export function requestInputs(
   const first = ordered[0]
   const out: RequestInputs = { inputs, dims }
   if (first?.role === 'edit' && first.maskId) {
-    out.mask = image(first.maskId, first.maskId, 'mask', get, loader)
+    out.mask = image(first.maskId, first.maskId, 'mask', get, loader, 'mask')
     out.dims.push(dimsOf(get(first.maskId)))
   } else if (first?.role === 'edit' && first.markupId) {
-    out.markup = image(first.markupId, first.markupId, 'markup', get, loader)
+    out.markup = image(first.markupId, first.markupId, 'markup', get, loader, 'markup')
     out.dims.push(dimsOf(get(first.markupId)))
   }
   return out
