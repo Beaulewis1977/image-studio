@@ -316,6 +316,8 @@ export class UploadStore {
   ): Promise<Attached> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
+    if (a.source === 'mask' || a.source === 'markup')
+      throw new UploadError(`A ${a.source} can’t be copied as an image.`)
     const facts = this.check(bytes)
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(facts.mime))
       throw new UploadError('The copy isn’t a PNG, JPEG or WebP image.')

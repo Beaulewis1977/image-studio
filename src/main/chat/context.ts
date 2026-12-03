@@ -13,7 +13,13 @@ import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 import { cleanNote, describeInput, inputOrder } from '@shared/edits'
 
 export interface ImageLoader {
+  /** An image's bytes, to send it as an image (never a mask or markup layer: null then). */
   bytesOf(assetId: string): Promise<{ bytes: Uint8Array; mime: string } | null>
+  /** A mask or markup layer's bytes, only when the asset is a layer of that kind (absent: none load). */
+  layerBytesOf?(
+    assetId: string,
+    kind: 'mask' | 'markup'
+  ): Promise<{ bytes: Uint8Array; mime: string } | null>
   mimeOf(assetId: string): string | undefined
   /** What the chat model is told about it (imageFacts), when its record is known. */
   factsOf?(assetId: string): string | undefined

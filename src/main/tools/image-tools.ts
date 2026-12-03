@@ -244,7 +244,7 @@ async function checkImageCall(
       sendId,
       mime: d.db.assets.get(sendId)?.mime ?? 'image/png',
       load: async () => {
-        const b = await d.images.bytesOf(sendId)
+        const b = await d.loader.bytesOf(sendId)
         if (!b) throw imageUnavailable(r.handle)
         return b.bytes
       }

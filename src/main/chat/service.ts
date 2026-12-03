@@ -328,8 +328,17 @@ export class ChatService {
     // A job's hold goes when it's settled or ends (its cost is known, or it's over).
     d.jobs.onClose((id) => d.spend.release(holdKey(id)))
     this.now = d.now ?? Date.now
+    // A mask or markup layer never goes as an ordinary image (crafted input,
+    // older data, chat history, a resumed tool call): it loads only as the
+    // layer of the edit it's attached to.
+    const isLayer = (id: string): boolean => {
+      const s = d.db.assets.get(id)?.source
+      return s === 'mask' || s === 'markup'
+    }
     this.loader = {
-      bytesOf: (id) => d.images.bytesOf(id),
+      bytesOf: async (id) => (isLayer(id) ? null : d.images.bytesOf(id)),
+      layerBytesOf: async (id, kind) =>
+        d.db.assets.get(id)?.source === kind ? d.images.bytesOf(id) : null,
       mimeOf: (id) => d.db.assets.get(id)?.mime,
       factsOf: (id) => {
         const a = d.db.assets.get(id)
