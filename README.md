@@ -107,7 +107,7 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 - **Two pickers in the composer**: **Chat** (the chat model and its reasoning effort) and **Create** (the image model). Options (size, quality, count, format, background, GIF frames) come from what the model can do; defaults from the chat, then the project, then Settings.
 - **Keep working while it works.** Messages you send during a reply wait in a queue you can edit, or use **Stop and send now**. Several chats can work at once; the sidebar shows which.
 - **Nothing gets lost.** Replies are saved as they stream. If the app closes mid-reply, the reply is kept as "interrupted" with Retry; queued messages wait for you (never sent by themselves); paid background jobs are picked up after a restart and never paid twice.
-- **Branch** from any message to try something else without losing the original.
+- **Message actions** (always shown under each message, from 1.7.1): **Copy**, **Edit & resend** (your message back in the box, in a new chat), **Regenerate** (a reply with one image: its estimate first) and **Branch** (a new chat from there, to try something else without losing the original). Tab reaches each one; hover or focus shows what it does. On the phone: Copy, and Branch unless it's read-only.
 
 ![The Create picker](docs/screenshots/model-picker.png)
 
@@ -134,11 +134,11 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 ## Print sizes, Save for print, templates and keeping outside the mask
 
 - **Print sizes** (from 1.7): a size in mm or inches at a PPI (Settings → Library & files → Print sizes; **Add starter print sizes** adds a few). Pick one in the composer's options and the image is made at the smallest size the model allows that covers it with the same shape (a 69 × 94 mm card at 600 PPI is 1630 × 2220 px; it's made at 1632 × 2224). Nothing is added to your prompt. A project or a style preset can set one.
-- **Save for print** (an image's ⋯ menu, or the gallery): a PNG at the print's exact pixels with the PPI written in, named after the image, into a folder you pick. Never stretched (a few pixels trimmed, or scaled evenly with ffmpeg), never over a file ("Keep both" or Cancel), location removed. **Open** opens it in your default PNG app (e.g. Photoshop).
+- **Save for print** (an image's ⋯ menu, or the gallery): a PNG at the print's exact pixels with the PPI written in, named after the image, into a folder you pick. Never stretched (a few pixels trimmed, or scaled evenly with ffmpeg), never over a file ("Keep both" or Cancel), location removed, RGB when nothing is transparent (smaller files). **Open** opens it in your default PNG app (e.g. Photoshop).
 - **Print guides** in the viewer show the trim, bleed, safe area and corners (on screen only), and **backgrounds** (checkerboard, white, black, a colour) show transparent images on any colour.
 - **Colour to transparent** in Convert / Edit turns one flat colour transparent (free, on this PC).
 - **Templates**: a style preset can bring a fixed image (a card frame you cleaned in Photoshop, say) as the image to edit, with a saved mask for the part that changes.
-- **Keep outside the mask** (a button on a masked edit's result card, PC only, free): a second image keeps every pixel outside the mask exactly as it was sent, checked pixel by pixel ("Checked: 0 pixels changed outside the mask"). The model's own result is kept too. PNG results only; it runs only when you press it, once the reply is finished.
+- **Keep outside the mask** (a button on a masked edit's result card, PC only, free): a second image keeps every pixel outside the mask exactly as it was sent, checked pixel by pixel ("Checked: 0 pixels changed outside the mask"). The model's own result is kept too. PNG results only; it runs only when you press it.
 
 ## Edits, masks and references
 
