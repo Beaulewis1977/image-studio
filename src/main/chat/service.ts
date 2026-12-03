@@ -192,6 +192,8 @@ export class PcOnlyError extends Error {
 export interface ChatServiceDeps {
   /** For tests: the keep-outside-the-mask step (Phase 14c; default keepOutsideMask). */
   keepOutside?: typeof keepOutsideMask
+  /** Images in the Trash (Phase 14c: a kept version there is never made again). */
+  trashedAssets?: () => Asset[]
   /**
    * A video a provider made, once it's saved (Phase 9b): its facts and a
    * poster, with the app's ffmpeg when there is one (the conversion service).
@@ -295,6 +297,7 @@ const LIMITS_CHANGED_MORE =
 /** One clip at a time, in every chat (Phase 9b). */
 /** Keep outside the mask waits for its reply to be finished and saved (Phase 14c). */
 export const KEEP_WAIT = 'Wait for the reply to finish'
+export const KEEP_IN_TRASH = 'Its kept version is in the Trash: restore it from there.'
 const FINISHED = new Set(['done', 'stopped', 'failed', 'interrupted'])
 
 export const VIDEO_BUSY = 'A video is already being made'
@@ -3691,10 +3694,18 @@ export class ChatService {
     return { masked: true, ...(kept ? { keptId: kept.id, checked: kept.kept?.checked ?? 0 } : {}) }
   }
 
-  private keptOf(assetId: string): Asset | undefined {
-    return this.d.db.assets
-      .list()
-      .find((x) => x.lineage?.kind === 'keep' && x.lineage.parentId === assetId)
+  private keptOf(assetId: string, among: Asset[] = this.d.db.assets.list()): Asset | undefined {
+    return among.find((x) => x.lineage?.kind === 'keep' && x.lineage.parentId === assetId)
+  }
+
+  /** Its reply is finished, not running again, and written to disk (else Keep waits). */
+  private async keepReady(rt: Runtime, asstId: string): Promise<Message | null> {
+    const m = rt.log.get(asstId)
+    if (!m || !FINISHED.has(m.status) || rt.live?.assistantId === asstId) return null
+    return rt.log.flush().then(
+      () => m,
+      () => null
+    )
   }
 
   /**
@@ -3704,20 +3715,20 @@ export class ChatService {
    */
   async keepNow(sid: string, asstId: string, key: string): Promise<KeepOutcome | null> {
     const rt = await this.open(sid)
-    const m = rt.log.get(asstId)
-    if (!m || !FINISHED.has(m.status) || rt.live?.assistantId === asstId) throw new Error(KEEP_WAIT)
     // On disk: everything in memory is written first (a failed write refuses).
-    await rt.log.flush().catch(() => {
-      throw new Error(KEEP_WAIT)
-    })
+    const m = await this.keepReady(rt, asstId)
+    if (!m) throw new Error(KEEP_WAIT)
     const it = m.items?.find((x) => x.key === key)
     const result = it?.type === 'image' && it.assetId ? this.d.db.assets.get(it.assetId) : undefined
     if (!result || result.lineage?.kind !== 'mask')
       throw new Error('Only a masked edit’s result can be kept outside the mask.')
     const run = this.keepChain.then(async (): Promise<KeepOutcome | null> => {
       if (this.closing) return null
+      // Checked again when its turn comes (a Retry may have started the reply meanwhile).
+      if (!(await this.keepReady(rt, asstId))) return { why: KEEP_WAIT }
       const had = this.keptOf(result.id)
       if (had) return { keptId: had.id, checked: had.kept?.checked ?? 0, already: true }
+      if (this.keptOf(result.id, this.d.trashedAssets?.() ?? [])) return { why: KEEP_IN_TRASH }
       return this.keepOne(sid, asstId, result, result.lineage!).catch((err: unknown) => {
         log.warn(`Keep outside the mask failed: ${(err as Error).message}`)
         return {

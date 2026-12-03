@@ -61,6 +61,8 @@ export interface HarnessExtras {
   skills?: SkillStore
   /** The keep-outside-the-mask step (Phase 14c; tests can make it throw or wait). */
   keepOutside?: ChatServiceDeps['keepOutside']
+  /** Images in the Trash (Phase 14c keep). */
+  trashedAssets?: ChatServiceDeps['trashedAssets']
 }
 
 export interface ChatHarness {

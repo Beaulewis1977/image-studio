@@ -93,7 +93,9 @@ and everything else runs on this PC.
   smaller copy is kept at that smaller size (nothing is enlarged). PNG
   results only; 16-bit and interlaced PNGs, and images over 16,777,216
   pixels, can't be kept exactly (the card says so). It never runs by itself
-  (press the button); if the app closes while it runs, press it again. The
+  (press the button); if the app closes while it runs, press it again. With
+  the kept version in the Trash it makes no second one: restore it from the
+  Trash. The
   phone shows the model's result only, with no button.
 - **Print sizes** need a model that takes custom sizes (GPT Image 2.5 and
   2.6), and still formats (not GIF or SVG). Prints bigger than the model makes

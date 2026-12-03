@@ -11,7 +11,8 @@ import type { KeepOutcome, Message, ReplyImage } from '../src/shared/chat'
 import { changedOutside, keepOutsideMask, KEEP_SOFT_EDGE } from '../src/main/edits/keep'
 import { encodePng, pngChunk, pngPixels, PNG_SIGNATURE } from '../src/main/edits/png'
 import { SessionLog } from '../src/main/chat/session-log'
-import { KEEP_WAIT } from '../src/main/chat/service'
+import { KEEP_IN_TRASH, KEEP_WAIT } from '../src/main/chat/service'
+import type { Asset } from '../src/shared/entities'
 import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
 
@@ -298,6 +299,56 @@ describe('in a chat', () => {
     }
     expect(keeps()).toEqual([])
     expect(await h!.chat.keepNow(s.id, m.id, it.key)).toMatchObject({ checked: 32 * 48 })
+  })
+
+  it('a queued keep checks its reply again when its turn comes (a Retry may have started it)', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let started!: () => void
+    const begun = new Promise<void>((r) => (started = r))
+    let runs = 0
+    const first = await maskedEdit('keep-requeue', {
+      extras: {
+        keepOutside: async (a, b, c) => {
+          runs++
+          started()
+          await gate
+          return keepOutsideMask(a, b, c)
+        }
+      }
+    })
+    // A second chat with its own masked edit, in the same app.
+    const s2 = h!.chat.createSession()
+    const up = (await h!.uploads.add(photo(64, 48, { seed: 3 }), 'two.png')).asset
+    const mask = await h!.uploads.saveLayer('mask', up.id, maskPng(64, 48))
+    const d = h!.draft('a kite', {
+      mode: 'direct',
+      attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }]
+    })
+    await h!.chat.send(s2.id, { ...d, image: { ...d.image, format: 'png' } })
+    const m2 = reply(await h!.idle(s2.id))
+    const running = first.press()
+    await begun
+    const queued = h!.chat.keepNow(s2.id, m2.id, imageItems(m2)[0].key)
+    // Past its first check and waiting its turn; then its reply starts again (as Retry does).
+    await new Promise((r) => setTimeout(r, 50))
+    const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(s2.id)!
+    rt.log.put({ ...m2, status: 'streaming' }, false)
+    release()
+    expect(await running).toMatchObject({ checked: 32 * 48 })
+    expect(await queued).toEqual({ why: KEEP_WAIT })
+    expect(runs).toBe(1)
+  })
+
+  it('a kept version in the Trash: says so, never a second copy', async () => {
+    const trashed: Asset[] = []
+    const { press } = await maskedEdit('keep-trash', { extras: { trashedAssets: () => trashed } })
+    const r = (await press()) as { keptId: string }
+    // As if moved to the Trash: out of the gallery, into the Trash's records.
+    trashed.push(h!.db.assets.get(r.keptId)!)
+    h!.db.assets.remove(r.keptId)
+    expect(await press()).toEqual({ why: KEEP_IN_TRASH })
+    expect(keeps()).toEqual([])
   })
 
   it('the app closing mid-keep: the reply stays finished, nothing runs on restart', async () => {
