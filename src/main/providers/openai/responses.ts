@@ -25,6 +25,14 @@
 //   branch, the same instructions, under 29 days old: stored responses are kept
 //   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
 //   (GPT-6.2 drops reasoning items when earlier history or the model changes).
+// - A chained step sends only the new items: the tool outputs, never the
+//   continued response's own function calls or text again (1.7.1). Checked
+//   2026-12-03: the function-calling guide's previous_response_id examples
+//   send `PreviousResponseID: response.ID` with only the function_call_output
+//   in the input (https://developers.openai.com/api/docs/guides/function-calling);
+//   the "input_list += response.output" pattern is for requests without it.
+//   The conversation-state guide's chained examples send only the new input
+//   (https://developers.openai.com/api/docs/guides/conversation-state).
 
 import { complexityConfirmed, fidelityConfirmed } from './capabilities'
 import { createHash } from 'node:crypto'
@@ -101,12 +109,8 @@ export async function toInput(
 ): Promise<Json[]> {
   // Only the newest few images are sent as pixels, and always the ones you
   // attached to the message being answered (context-images.ts has the rules).
-  // (A step's own images in a chained request aren't sent: see below.)
-  const pixels = pixelsToSend(
-    items,
-    REBUILD_IMAGES,
-    (i) => !!o.chained && i.role === 'assistant' && i.toolCalls.length > 0
-  )
+  // (A chained request's assistant items aren't sent at all: see below.)
+  const pixels = pixelsToSend(items, REBUILD_IMAGES, (i) => !!o.chained && i.role === 'assistant')
   const out: Json[] = []
   let pdfBytes = 0
   for (const it of items) {
@@ -150,16 +154,22 @@ export async function toInput(
       }
       out.push({ role: 'user', content })
     } else if (it.role === 'assistant') {
+      // A chained request starts after the response it continues: an
+      // assistant item here is that response's own output (its text and
+      // function calls), which OpenAI already has. Sent again, the model saw
+      // each call twice with one result and sometimes made the call again
+      // (1.7.1: two images for one request). Only the tool outputs go, as in
+      // the function-calling guide's previous_response_id examples.
+      if (o.chained) continue
       if (it.text) out.push({ role: 'assistant', content: it.text })
       // Images it made: shown to it again (as a user message: only users send
       // images). A step's own images (an item with tool calls: what the
       // built-in tool made in that step) go before its function calls, so each
       // call stays right before its output and the request still ends with the
-      // tool results. In a chained request OpenAI already has them in its
-      // stored output, so they aren't sent again.
+      // tool results.
       const step = it.toolCalls.length > 0
       let shown: Json | undefined
-      if (it.images.length && !(step && o.chained)) {
+      if (it.images.length) {
         const content: Json[] = []
         for (const img of it.images) {
           content.push({ type: 'input_text', text: imageLine(img, 'you') })

@@ -305,16 +305,6 @@
           "model": "gpt-6.2-sol",
           "input": [
             {
-              "role": "assistant",
-              "content": "Sure, here’s “Make a picture of a boat”."
-            },
-            {
-              "type": "function_call",
-              "call_<id>": "call_<id>",
-              "name": "create_image",
-              "arguments": "{\"prompt\":\"A detailed image of Make a picture of a boat\",\"count\":null}"
-            },
-            {
               "type": "function_call_output",
               "call_<id>": "call_<id>",
               "output": [
