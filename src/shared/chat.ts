@@ -3,6 +3,7 @@
 // conversation without any provider (switching provider or model mid-session,
 // branching, or when a provider's stored state has expired).
 
+import type { PrintSize } from './print'
 import type { AttachmentRole, CopyChange, MessageAttachment, MetadataFact } from './edits'
 import type { ImageOptionValues } from './options'
 import type { Cost, ErrorInfo, ModelRef } from './providers/types'
@@ -50,6 +51,11 @@ export interface SendOptions {
    * previews.
    */
   appImageTools?: boolean
+  /**
+   * The print size picked (Phase 14c): a copy, kept on the images it makes.
+   * It only set `image.size`; nothing of it reaches the prompt.
+   */
+  print?: PrintSize
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */

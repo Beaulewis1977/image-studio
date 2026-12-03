@@ -13,6 +13,7 @@
 //   to the image model.
 // Only the common provider interface is used here: no provider's own types.
 
+import { printFits, type PrintSize } from '@shared/print'
 import { randomUUID } from 'node:crypto'
 import type {
   ChatChange,
@@ -2683,6 +2684,7 @@ export class ChatService {
               ),
               bytes: e.image.bytes,
               mime: e.image.mime,
+              ...this.printOf(rt, asstId),
               sessionId: sid,
               messageId: asstId,
               sessionTitle: s.title,
@@ -3605,6 +3607,15 @@ export class ChatService {
   }
 
   /** Save a request's results (bytes, or downloads from the URLs the provider returned, without any key). */
+  /** The print size the reply's message was sent with (Phase 14c), for its images. */
+  private printOf(rt: Runtime, asstId: string): { print?: PrintSize } {
+    const replyTo = rt.log.get(asstId)?.replyTo
+    const send = replyTo ? rt.log.get(replyTo)?.send : undefined
+    if (!send?.print) return {}
+    const rules = this.d.registry.model(send.imageModel)?.image?.sizes.custom
+    return printFits(send.print, send.image, rules) ? { print: send.print } : {}
+  }
+
   private async saveResults(
     sid: string,
     rt: Runtime,
@@ -3692,7 +3703,8 @@ export class ChatService {
           ...(meta.tool ? { tool: meta.tool } : {}),
           ...nameAndSent(givenName(box, meta.name, i + 1, results.length), (g) =>
             this.sentFor(rt, asstId, promptFrom, g, meta.estimate, madeIn)
-          )
+          ),
+          ...this.printOf(rt, asstId)
         })
         ids.push(asset.id)
         // A video (Phase 9b): its facts and poster, read with ffmpeg when you have it.

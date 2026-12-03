@@ -5,7 +5,12 @@ import { z } from 'zod'
 import type { Draft, SendOptionsPatch } from '@shared/chat'
 import type { PresetInput, ProjectPatch } from '@shared/api'
 import type { ModelRef } from '@shared/providers/types'
-import { modelRef, projectNamePattern, videoOptionsSchema } from '@shared/settings-schema'
+import {
+  modelRef,
+  printSizeSchema,
+  projectNamePattern,
+  videoOptionsSchema
+} from '@shared/settings-schema'
 
 const word = z.string().regex(/^[a-z0-9][a-z0-9_:-]{0,30}$/)
 const size = z.string().regex(/^(auto|\d{2,5}x\d{2,5}|\d{1,2}:\d{1,2})$/)
@@ -36,7 +41,9 @@ const sendOptions = z.object({
     .array(z.string().regex(/^[a-z0-9-]{1,64}$/))
     .max(20)
     .optional(),
-  appImageTools: z.boolean().optional()
+  appImageTools: z.boolean().optional(),
+  // Phase 14c: the print size picked (a copy; it only set image.size).
+  print: printSizeSchema.optional()
 })
 
 const refPurpose = z.enum(['style', 'subject', 'item', 'layout', 'colours', 'background', 'other'])

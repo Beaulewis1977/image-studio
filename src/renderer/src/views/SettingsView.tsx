@@ -35,6 +35,7 @@ import type {
 } from '@shared/types'
 import { imageCapsOf, modelInfo } from '@/lib/models'
 import { api, errorMessage } from '@/lib/api'
+import { PrintSizesSettings } from '@/components/print/PrintSizesSettings'
 import { useApp } from '@/lib/store'
 import { testConnection } from '@/lib/account'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -952,6 +953,9 @@ export function SettingsView() {
                 removeLocation={settings.edits.removeLocation}
                 onChange={(exp) => void save({ library: { ...settings.library, export: exp } })}
               />
+            </SettingItem>
+            <SettingItem id="library.print">
+              <PrintSizesSettings />
             </SettingItem>
             <SettingItem id="library.import">
               <ImportRow />

@@ -92,6 +92,7 @@ import {
   QualityControl,
   SizeControl
 } from '../settings/GenerationControls'
+import { PrintControl } from '../print/PrintControl'
 
 function OptionRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -1224,6 +1225,19 @@ ${notesBlock}`
                     label={imageLabel}
                     width={220}
                     onChange={(size) => change({ image: { ...opts.image, size } })}
+                  />
+                </OptionRow>
+                <OptionRow label="Print size">
+                  <PrintControl
+                    value={opts.print}
+                    image={opts.image}
+                    caps={imageCaps}
+                    onChange={(print, size) =>
+                      change({
+                        print: print ?? undefined,
+                        ...(size ? { image: { ...opts.image, size } } : {})
+                      })
+                    }
                   />
                 </OptionRow>
                 {imageCaps.qualities.length > 0 && (

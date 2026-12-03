@@ -25,6 +25,7 @@ import { ModelPicker } from '@/components/models/ModelPicker'
 import { ProjectDot, ProjectIcon } from '@/components/brand'
 import { PROJECT_COLOR_NAMES, PROJECT_ICONS } from '@/lib/project-style'
 import { CountControl, QualityControl, SizeControl } from '@/components/settings/GenerationControls'
+import { PrintControl } from '@/components/print/PrintControl'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -211,6 +212,18 @@ function Defaults({ project }: { project: Project }) {
           caps={caps}
           label={label}
           onChange={(size) => setImage({ size })}
+        />
+      </DefaultRow>
+      <DefaultRow label="Print size" set={!!d.print} onClear={() => clear('print')}>
+        <PrintControl
+          value={d.print}
+          image={eff.image}
+          caps={caps}
+          width={250}
+          onChange={(print, size) => {
+            if (!print) return clear('print')
+            put({ ...d, print, image: { ...(d.image ?? {}), ...(size ? { size } : {}) } })
+          }}
         />
       </DefaultRow>
       <DefaultRow

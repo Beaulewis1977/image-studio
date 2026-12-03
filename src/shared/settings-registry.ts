@@ -803,6 +803,14 @@ export const SETTINGS: SettingDef[] = [
   },
 
   {
+    id: 'library.print',
+    section: 'library',
+    label: 'Print sizes',
+    description:
+      'Sizes in mm or inches at a PPI. Pick one in the composer’s Print size to set the image size; Save for print writes a PNG at its exact pixels with the PPI in it. Never reset.',
+    keywords: ['print', 'ppi', 'dpi', 'mm', 'inches', 'card', 'sticker', 'poster', 'bleed', 'trim']
+  },
+  {
     id: 'library.import',
     section: 'library',
     label: 'Import from library folder',
@@ -899,7 +907,9 @@ export const SET_ELSEWHERE: Record<string, string> = {
   onboarded: 'The first-run setup',
   window: 'The window’s size and place (saved when you move it)',
   phone:
-    'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)'
+    'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)',
+  print:
+    'Settings → Library & files → Print sizes (your own list, never reset) and the folder Save for print last used per project'
 }
 
 export type TargetKind = 'section' | 'sub' | 'setting'

@@ -12,6 +12,7 @@
 // stays in pending/ ("waiting for your library folder"), is shown as usual,
 // and moves there later (retried every minute and at start).
 
+import type { PrintSize } from '@shared/print'
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readFile, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -130,6 +131,8 @@ export interface NewImage {
   tool?: AssetTool
   /** What was sent for it (Phase 14a). */
   sent?: SentRecord
+  /** The print size it was made for (Phase 14c; passed through to the record). */
+  print?: PrintSize
 }
 
 export interface ImageStoreDeps {
@@ -204,6 +207,7 @@ export class ImageStore {
       ...(img.lineage ? { lineage: img.lineage } : {}),
       ...(img.tool ? { tool: img.tool } : {}),
       ...(img.sent ? { sent: img.sent } : {}),
+      ...(img.print && !img.mime.startsWith('video/') ? { print: img.print } : {}),
       pending: true,
       createdAt: now
     }

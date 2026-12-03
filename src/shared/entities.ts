@@ -1,3 +1,4 @@
+import type { PrintSize } from './print'
 import type { Recipe } from './recipe'
 // The app's records: projects, sessions (chats), and image assets. A
 // session's messages live in their own file (src/main/chat/session-log.ts).
@@ -242,6 +243,8 @@ export interface Asset {
   renaming?: AssetRenaming
   /** What was sent for it (Phase 14a; images made before 1.5.0 have none). */
   sent?: SentRecord
+  /** The print size it was made for (Phase 14c; a copy: for the guides and Save for print). */
+  print?: PrintSize
 }
 
 export function assetSource(a: Pick<Asset, 'source'>): AssetSource {

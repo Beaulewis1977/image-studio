@@ -6,6 +6,7 @@ import { LIMITS } from './recipe'
 import { z } from 'zod'
 import { DEFAULT_SETTINGS, SETTINGS_VERSION, type AppSettings } from './types'
 import { EXPORT_FIELDS, GALLERY_SIZE, type ExportField } from './gallery'
+import { PRINT_LIMITS, printProblem } from './print'
 
 const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/, 'Not a model id')
 const providerId = z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,63}$/, 'Not a provider id')
@@ -182,6 +183,32 @@ export const namePattern = projectNamePattern.refine(
 
 const metadataKind = z.enum(['none', 'sidecar', 'png-text'])
 
+const thousandths = z.number().int().min(1).max(PRINT_LIMITS.length)
+const inset = z.number().int().min(0).max(PRINT_LIMITS.length)
+
+/** A print size (Phase 14c): lengths in whole thousandths of mm or inches. */
+export const printSizeSchema = z
+  .object({
+    id: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+    name: z.string().min(1).max(PRINT_LIMITS.name),
+    unit: z.enum(['mm', 'in']),
+    width: thousandths,
+    height: thousandths,
+    ppi: z.number().int().min(PRINT_LIMITS.ppi.min).max(PRINT_LIMITS.ppi.max),
+    bleed: inset.optional(),
+    safeInset: inset.optional(),
+    corner: inset.optional()
+  })
+  .strict()
+  .refine((p) => printProblem(p) === null, { message: 'Not a usable print size' })
+
+export const printSettingsSchema = z.object({
+  sizes: z.array(printSizeSchema).max(PRINT_LIMITS.sizes),
+  folders: z
+    .record(z.string().regex(/^[A-Za-z0-9_-]{1,80}$/), z.string().min(3).max(1000))
+    .refine((r) => Object.keys(r).length <= 500, { message: 'Too many folders' })
+})
+
 export const librarySchema = z.object({
   folder: z.string().min(3).max(1000).nullable(),
   namePattern,
@@ -238,6 +265,7 @@ export const settingsSchema = z.object({
   phone: phoneSchema,
   animation: animationSchema,
   skills: z.object({ off: z.array(z.string().regex(/^[a-z0-9-]{1,64}$/)).max(500) }),
+  print: printSettingsSchema,
   onboarded: z.boolean(),
   window: z
     .object({

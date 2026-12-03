@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload script and the renderer.
 // Pure types and constants: no Node, no DOM, no React.
 
+import type { PrintSize } from './print'
 import { DEFAULT_ANIMATION, type AnimationSettings } from './recipe'
 import type { ModelRef, OptionValue } from './providers/types'
 import type { PriceOverride } from './pricing'
@@ -294,6 +295,11 @@ export interface AppSettings {
   animation: AnimationSettings
   /** Settings → Skills (Phase 14a): the skills turned off (built-ins are on until you turn them off). */
   skills: { off: string[] }
+  /**
+   * Print sizes (Phase 14c): yours (starters only from their button), and the
+   * folder Save for print last used per project ('_' = no project).
+   */
+  print: { sizes: PrintSize[]; folders: Record<string, string> }
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
   window?: WindowBounds
@@ -353,6 +359,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   phone: { ...DEFAULT_PHONE },
   animation: { ...DEFAULT_ANIMATION },
   skills: { off: [] },
+  print: { sizes: [], folders: {} },
   onboarded: false
 }
 
