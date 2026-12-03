@@ -187,6 +187,8 @@ export interface StubState {
   printTaken?: string[]
   /** While set, printSave waits here (after it's logged) until the test lets it through. */
   printHold?: (() => void)[] | null
+  /** Show in folder fails with this message. */
+  printShowFails?: string
   /** While set, printPlan waits here (after it's logged) until the test lets it through. */
   planHold?: (() => void)[] | null
 }
@@ -906,6 +908,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     printShow: async (token) => {
       log('printShow', token)
+      if (state.printShowFails) throw new Error(state.printShowFails)
     },
     ...galleryApi,
     ...stubPhoneApi(log, { tailscale: opts.tailscale }),

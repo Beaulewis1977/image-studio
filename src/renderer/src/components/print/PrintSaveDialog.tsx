@@ -201,7 +201,13 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
                   >
                     <ExternalLink /> Open
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => void api.printShow(s.token)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      void api.printShow(s.token).catch((e: unknown) => setError(errorMessage(e)))
+                    }
+                  >
                     <FolderOpen /> Show in folder
                   </Button>
                 </div>

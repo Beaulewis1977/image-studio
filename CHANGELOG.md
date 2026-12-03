@@ -38,8 +38,7 @@ and everything else runs on this PC.
     scaled evenly with ffmpeg (fixed arguments) and then trimmed; cutting off
     more than 1% (another shape) shows a preview and needs your OK.
   - Never over a file: a name that's taken (in the folder, or twice in one
-    batch) asks **Keep both** (a number is added) or Cancel. **Open** and
-    **Show in folder** refuse a file that changed since it was saved. A PNG's text and EXIF chunks are left out (colour
+    batch) asks **Keep both** (a number is added) or Cancel. A PNG's text and EXIF chunks are left out (colour
     chunks stay); a JPEG's or WebP's location is removed as Export does.
     Metadata is never written into the PNG: a sidecar file keeps it when
     Export is set to one.
@@ -108,7 +107,9 @@ and everything else runs on this PC.
   apps do those), up to 40 million pixels. Anything but a small trim needs
   ffmpeg; a file ffmpeg resized has no colour profile chunks (sRGB is
   assumed). An image with an EXIF rotation flag is refused: rotate it first
-  in Conversions. The PC only, not the phone.
+  in Conversions. **Open** and **Show in folder** only act on files saved in
+  this session; if you replace a saved file yourself, Open opens what's there
+  now. The PC only, not the phone.
 - **Colour to transparent** removes that colour everywhere in the picture,
   not in one area (mask it first, or erase in your design app).
 - **Templates:** if the model needs a smaller copy of the template, its mask

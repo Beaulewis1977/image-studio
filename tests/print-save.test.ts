@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as zlib from 'node:zlib'
 import * as fsp from 'node:fs/promises'
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '../src/shared/entities'
 import { guidesSvg, type PrintSize } from '../src/shared/print'
@@ -356,6 +356,38 @@ describe('Save for print', () => {
     expect(fsp.readFile).not.toHaveBeenCalled()
   })
 
+  it('a WebP with its EXIF after the image data: the plan and the save agree (refused for its rotation)', async () => {
+    const s = await setup('print-webp', { ffmpeg: false })
+    const chunk = (fourcc: string, data: Buffer): Buffer => {
+      const h = Buffer.alloc(8)
+      h.write(fourcc, 0, 'latin1')
+      h.writeUInt32LE(data.length, 4)
+      return Buffer.concat([h, data, data.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0)])
+    }
+    const vp8x = Buffer.alloc(10)
+    vp8x[0] = 0x08
+    vp8x.writeUIntLE(814, 4, 3)
+    vp8x.writeUIntLE(1109, 7, 3)
+    // EXIF orientation 6, after 600 KB of image data.
+    const tiff = Buffer.from([
+      0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01,
+      0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    ])
+    const body = Buffer.concat([
+      chunk('VP8X', vp8x),
+      chunk('VP8L', Buffer.concat([Buffer.from([0x2f]), Buffer.alloc(600_000)])),
+      chunk('EXIF', tiff)
+    ])
+    const head = Buffer.alloc(12)
+    head.write('RIFF', 0, 'latin1')
+    head.writeUInt32LE(body.length + 4, 4)
+    head.write('WEBP', 8, 'latin1')
+    const a = await s.save(Buffer.concat([head, body]), 'late exif', card, 'image/webp')
+    expect((await s.svc.plan([a.id]))[0].problem).toBe(
+      'This image has a rotation flag: rotate it first in Conversions'
+    )
+  })
+
   it('two images with the same name in one batch: asked Keep both, then both saved', async () => {
     const s = await setup('print-batch-names', { ffmpeg: false })
     const a = await s.save(solid(815, 1110), 'card', card)
@@ -378,18 +410,10 @@ describe('Save for print', () => {
     await s.svc.show(r.saved[0].token)
     expect(s.opened).toEqual([join(s.folder, 'card.png')])
     expect(s.shown).toEqual([join(s.folder, 'card.png')])
-    // Renamed away and another file put in its place: neither opens nor shows it.
-    const path = join(s.folder, 'card.png')
-    await rename(path, join(s.folder, 'card-old.png'))
-    await writeFile(path, solid(4, 4))
-    await expect(s.svc.open(r.saved[0].token)).rejects.toThrow(
-      'The file changed since it was saved'
-    )
-    await expect(s.svc.show(r.saved[0].token)).rejects.toThrow(
-      'The file changed since it was saved'
-    )
-    expect(s.opened).toHaveLength(1)
-    expect(s.shown).toHaveLength(1)
+    // Only by token, for a file saved in this session; one you replaced yourself opens as it is now.
+    await writeFile(join(s.folder, 'card.png'), solid(4, 4))
+    await s.svc.open(r.saved[0].token)
+    expect(s.opened).toEqual([join(s.folder, 'card.png'), join(s.folder, 'card.png')])
     await expect(s.svc.open('C:\\Windows\\notepad.exe')).rejects.toThrow()
     await expect(
       s.svc.save('not-a-token', [a.id], { keepBoth: false, cropOk: false })

@@ -202,6 +202,13 @@ describe('Save for print', () => {
       await expect
         .poll(async () => (await calls(page, 'printShow')).map((c) => c.args[0]))
         .toEqual(['saved-0'])
+      // A failure is said, never dropped.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: { printShowFails: string } }).stub.printShowFails =
+          'Couldn’t show it'
+      })
+      await dlg.getByRole('button', { name: 'Show in folder' }).click()
+      await dlg.getByText('Couldn’t show it').waitFor()
     } finally {
       await closePage(page)
     }

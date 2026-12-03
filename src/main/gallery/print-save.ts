@@ -9,7 +9,7 @@
 // defaults say so. The originals are only read.
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import type { PrintItem } from '@shared/api'
@@ -121,7 +121,7 @@ export class PrintSaveService {
   private readonly folders: JsonStore<{ folders: Record<string, string> }>
   /** Folders you picked (token → path) and files just saved (token → path): only these are used. */
   private readonly picked = new Map<string, string>()
-  private readonly saved = new Map<string, { path: string; stamp: string }>()
+  private readonly saved = new Map<string, string>()
   private loaded: Promise<unknown> | null = null
 
   constructor(private readonly d: PrintSaveDeps) {
@@ -352,7 +352,7 @@ export class PrintSaveService {
         await writeNewFile(join(folder, sc), Buffer.from(sidecarText(meta), 'utf8'))
       }
       const token = randomUUID()
-      this.saved.set(token, { path: target, stamp: await fileStamp(target) })
+      this.saved.set(token, target)
       return { id: a.id, name, token }
     }
     throw new Error('No free name in that folder.')
@@ -398,13 +398,11 @@ export class PrintSaveService {
     this.d.showItem(await this.savedPath(token))
   }
 
-  /** A file this window just saved, still the same file (its ID, size and time). */
+  /** A path this app saved in this session, by its token (never a path from the window). */
   private async savedPath(token: string): Promise<string> {
-    const f = this.saved.get(token)
-    if (!f) throw new Error('That file isn’t one this window just saved.')
-    const now = await fileStamp(f.path).catch(() => null)
-    if (now !== f.stamp) throw new Error('The file changed since it was saved')
-    return f.path
+    const path = this.saved.get(token)
+    if (!path) throw new Error('That file isn’t one this window just saved.')
+    return path
   }
 
   async close(): Promise<void> {
@@ -414,31 +412,21 @@ export class PrintSaveService {
 
 const ROTATED = 'This image has a rotation flag: rotate it first in Conversions'
 
-/** A file's ID, size and modified time (a rename and replace, or an edit, changes it). */
-async function fileStamp(path: string): Promise<string> {
-  const s = await stat(path, { bigint: true })
-  return `${s.ino}:${s.size}:${s.mtimeNs}`
-}
-
-/** A JPEG's or WebP's header and EXIF are in its first bytes. */
-const HEAD_BYTES = 512 * 1024
 /** A PNG's chunks planning needs (size, frames, EXIF); others are skipped unread. */
 const HEAD_CHUNKS = new Set(['IHDR', 'acTL', 'eXIf'])
 
 /**
- * The start of an image file, in small async reads: a PNG's signature and
- * the chunks planning needs before its first IDAT (as a tiny PNG: an empty
- * IDAT and IEND after them); a JPEG or WebP, its first 512 KB.
+ * What planning reads of an image file: a PNG's signature and the chunks it
+ * needs before its first IDAT, in small async reads (as a tiny PNG: an empty
+ * IDAT and IEND after them); a JPEG or WebP whole (asynchronously: its EXIF
+ * can be anywhere, so the preview and the save always agree).
  */
 async function readHead(path: string): Promise<Uint8Array> {
   const fh = await open(path, 'r')
   try {
     const sig = Buffer.alloc(8)
     await fh.read(sig, 0, 8, 0)
-    if (!sig.equals(PNG_SIGNATURE)) {
-      const b = Buffer.alloc(HEAD_BYTES)
-      return b.subarray(0, (await fh.read(b, 0, HEAD_BYTES, 0)).bytesRead)
-    }
+    if (!sig.equals(PNG_SIGNATURE)) return await readFile(path)
     const parts: Buffer[] = [PNG_SIGNATURE]
     let at = 8
     for (let n = 0; n < 1000; n++) {
