@@ -204,23 +204,31 @@ describe('Save for print', () => {
     expect(r.saved[0].name).toBe('a b c.png')
   })
 
-  it('removes location as Export does', async () => {
+  it('a PNG loses its text and EXIF chunks (never inflated); colour chunks stay', async () => {
     const s = await setup('print-location', { ffmpeg: false })
-    // A PNG with an eXIf GPS section is cleaned by removeLocation; a tEXt stays.
     const base = solid(815, 1110)
     const text = pngChunk('tEXt', Buffer.from('Comment\0hello', 'latin1'))
+    const ztxt = pngChunk(
+      'zTXt',
+      Buffer.concat([Buffer.from('XML:com.adobe.xmp\0\0', 'latin1'), zlib.deflateSync('<x/>')])
+    )
+    const srgb = pngChunk('sRGB', Buffer.from([0]))
     const c = pngChunks(base)
     const withText = Buffer.concat([
       PNG_SIGNATURE,
       base.subarray(c[0].at, c[0].at + 12 + c[0].data.length),
+      srgb,
       text,
+      ztxt,
       ...c.slice(1).map((x) => base.subarray(x.at, x.at + 12 + x.data.length))
     ])
     const a = await s.save(withText, 'located', card)
     const f = await s.svc.chooseFolder([a.id])
+    vi.mocked(zlib.inflateSync).mockClear()
     await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: false })
+    expect(zlib.inflateSync).not.toHaveBeenCalled()
     const out = await readFile(join(s.folder, 'located.png'))
-    expect(pngChunks(out).map((x) => x.type)).toEqual(['IHDR', 'tEXt', 'pHYs', 'IDAT', 'IEND'])
+    expect(pngChunks(out).map((x) => x.type)).toEqual(['IHDR', 'sRGB', 'pHYs', 'IDAT', 'IEND'])
   })
 
   it('an image with a rotation flag is refused; the size comes from the file, never the records', async () => {

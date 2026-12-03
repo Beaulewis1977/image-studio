@@ -26,6 +26,7 @@ import {
   pngChunks,
   pngHeader,
   pngPixels,
+  PNG_SIGNATURE,
   withPhys,
   writeRgbaPng,
   type RgbaImage
@@ -66,19 +67,24 @@ const STILLS: Record<string, 'png_pipe' | 'jpeg_pipe' | 'webp_pipe'> = {
   'image/webp': 'webp_pipe'
 }
 
-/** Ancillary chunks a re-encoded RGBA PNG keeps (colour, text, EXIF), in order. */
-const KEEP = new Set([
-  'iCCP',
-  'sRGB',
-  'gAMA',
-  'cHRM',
-  'cICP',
-  'tEXt',
-  'iTXt',
-  'zTXt',
-  'eXIf',
-  'tIME'
-])
+/** Ancillary chunks a re-encoded RGBA PNG keeps (colour, time), in order. */
+const KEEP = new Set(['iCCP', 'sRGB', 'gAMA', 'cHRM', 'cICP', 'tIME'])
+
+/** A PNG's text and EXIF chunks: dropped, never inflated (the sidecar keeps the metadata). */
+const DROP = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf'])
+
+/** The PNG without its text and EXIF chunks (nothing else changes). */
+function withoutText(bytes: Uint8Array): Uint8Array {
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const chunks = pngChunks(bytes)
+  if (!chunks.some((c) => DROP.has(c.type))) return bytes
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    ...chunks
+      .filter((c) => !DROP.has(c.type))
+      .map((c) => b.subarray(c.at, c.at + 12 + c.data.length))
+  ])
+}
 
 function keptChunks(bytes: Uint8Array): Buffer[] {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -275,7 +281,10 @@ export class PrintSaveService {
     if (size?.rotated) throw new Error(ROTATED)
     if (!size || size.width !== it.from.width || size.height !== it.from.height)
       throw new Error('Its file changed: try again.')
-    if (this.d.removeLocation()) {
+    // A PNG loses its text and EXIF chunks (never inflated); a JPEG or WebP
+    // (nothing compressed in its metadata) has its location removed as Export does.
+    if (isPng(src)) src = withoutText(src)
+    else if (this.d.removeLocation()) {
       const r = removeLocation(src)
       if (r.removed.length) src = new Uint8Array(r.bytes)
     }

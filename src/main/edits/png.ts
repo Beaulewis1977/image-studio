@@ -4,7 +4,7 @@
 // some transparent pixels); every pixel's RGBA and a writer (Phase 14c: keep
 // outside the mask, Save for print), and the pHYs chunk (pixels per metre).
 
-import { deflate, deflateSync, inflate } from 'node:zlib'
+import { crc32 as zlibCrc32, deflate, deflateSync, inflate } from 'node:zlib'
 import { promisify } from 'node:util'
 
 const inflateAsync = promisify(inflate)
@@ -12,29 +12,18 @@ const deflateAsync = promisify(deflate)
 
 export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256)
-  for (let n = 0; n < 256; n++) {
-    let c = n
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-    t[n] = c >>> 0
-  }
-  return t
-})()
-
+/** CRC-32 with Node's own zlib.crc32 (native: a big IDAT doesn't hold up the main process). */
 export function crc32(buf: Uint8Array): number {
-  let c = 0xffffffff
-  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
+  return zlibCrc32(buf) >>> 0
 }
 
 export function pngChunk(type: string, data: Buffer): Buffer {
   const len = Buffer.alloc(4)
   len.writeUInt32BE(data.length)
-  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const name = Buffer.from(type, 'ascii')
   const crc = Buffer.alloc(4)
-  crc.writeUInt32BE(crc32(body))
-  return Buffer.concat([len, body, crc])
+  crc.writeUInt32BE(zlibCrc32(data, zlibCrc32(name)) >>> 0)
+  return Buffer.concat([len, name, data, crc])
 }
 
 export interface PngChunk {

@@ -77,6 +77,8 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
 
   const crops = items?.filter((it) => !it.problem && it.crop) ?? []
   const ready = items?.filter((it) => !it.problem && (!it.crop || cropOk)) ?? []
+  // Nothing is saved while a plan loads, or while a crop waits for your OK.
+  const waiting = !items || (crops.length > 0 && !cropOk)
 
   const save = async (folder: { token: string }, keepBoth: boolean): Promise<void> => {
     setBusy(true)
@@ -113,7 +115,7 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
         <DialogHeader
           icon={<Printer className="size-4" />}
           title={ids.length === 1 ? 'Save for print' : `Save ${ids.length} images for print`}
-          description="A PNG at the print size’s exact pixels with the PPI written in, named after the image. Never stretched, never over a file; location removed as Export does."
+          description="A PNG at the print size’s exact pixels with the PPI written in, named after the image. Never stretched, never over a file; location and text metadata are left out of the file."
         />
         <div className="flex max-h-[55vh] flex-col gap-2 overflow-auto px-5 py-2 text-[13px]">
           {/* Always here, so a pick can be changed (images made for a print size keep theirs). */}
@@ -122,7 +124,9 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
             <Select
               value={print?.id ?? ''}
               onValueChange={(id) => {
+                // A new print size: its plan and any crop need your OK again (at once).
                 setItems(null)
+                setCropOk(false)
                 setPrint(sizes.find((p) => p.id === id))
               }}
             >
@@ -219,7 +223,7 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
               <Button variant="ghost" disabled={busy} onClick={() => setAsk(null)}>
                 Cancel
               </Button>
-              <Button disabled={busy} onClick={() => void save(ask, true)}>
+              <Button disabled={busy || waiting} onClick={() => void save(ask, true)}>
                 Keep both
               </Button>
             </>
@@ -228,7 +232,7 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
               <Button variant="ghost" disabled={busy} onClick={onClose}>
                 Cancel
               </Button>
-              <Button disabled={busy || !ready.length} onClick={() => void start()}>
+              <Button disabled={busy || waiting || !ready.length} onClick={() => void start()}>
                 Choose folder and save
               </Button>
             </>

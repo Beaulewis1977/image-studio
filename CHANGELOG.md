@@ -38,8 +38,9 @@ and everything else runs on this PC.
     scaled evenly with ffmpeg (fixed arguments) and then trimmed; cutting off
     more than 1% (another shape) shows a preview and needs your OK.
   - Never over a file: a name that's taken asks **Keep both** (a number is
-    added) or Cancel. Location data is removed as Export does, and metadata
-    follows your Export defaults.
+    added) or Cancel. A PNG's text and EXIF chunks are left out (colour
+    chunks stay); a JPEG's or WebP's location is removed as Export does. The
+    metadata follows your Export defaults (a sidecar keeps it).
   - **Open** opens the file in Windows' default app for PNG (e.g. Photoshop);
     **Show in folder** shows it.
 - **Print guides** in the viewer (on screen only): the part Save for print

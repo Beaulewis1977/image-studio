@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { deflateSync } from 'node:zlib'
+import { randomFillSync } from 'node:crypto'
 import {
   PNG_SIGNATURE,
   encodePng,
@@ -131,6 +132,25 @@ describe('pngPixels', () => {
       clearInterval(tick)
       expect(worst).toBeLessThan(100)
     }
+  })
+
+  it('writing an 8.4 MP picture never blocks the main process over ~50 ms (the IDAT CRC too)', async () => {
+    const w = 3840
+    const hgt = 2192
+    // Random, so the IDAT stays big (about the size of the pixels).
+    const data = randomFillSync(new Uint8Array(w * hgt * 4))
+    let last = performance.now()
+    let worst = 0
+    const tick = setInterval(() => {
+      const now = performance.now()
+      worst = Math.max(worst, now - last)
+      last = now
+    }, 1)
+    const png = await writeRgbaPng({ width: w, height: hgt, data })
+    await new Promise((r) => setTimeout(r, 5))
+    clearInterval(tick)
+    expect(pngChunks(png).find((c) => c.type === 'IDAT')!.data.length).toBeGreaterThan(30_000_000)
+    expect(worst).toBeLessThan(50)
   })
 
   it('agrees with pngAlpha on the alpha', async () => {

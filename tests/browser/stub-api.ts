@@ -187,6 +187,8 @@ export interface StubState {
   printTaken?: string[]
   /** While set, printSave waits here (after it's logged) until the test lets it through. */
   printHold?: (() => void)[] | null
+  /** While set, printPlan waits here (after it's logged) until the test lets it through. */
+  planHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -869,6 +871,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     printPlan: async (ids, print) => {
       log('printPlan', ids, print)
+      const hold = state.planHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
       return ids.map(
         (id) =>
           state.printItems?.[id] ?? {

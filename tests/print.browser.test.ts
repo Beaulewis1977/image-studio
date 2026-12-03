@@ -202,7 +202,9 @@ describe('Save for print', () => {
 })
 
 describe('Save for print: another shape', () => {
-  it('changing the print size asks for the crop OK again', async ({ skip }) => {
+  it('changing the print size asks for the crop OK again; nothing saves until then', async ({
+    skip
+  }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
@@ -237,9 +239,34 @@ describe('Save for print: another shape', () => {
       const ok = dlg.getByRole('checkbox', { name: 'Cut off part of the image' })
       await ok.click()
       await expect.poll(() => ok.getAttribute('aria-checked')).toBe('true')
+      // A taken name: "Keep both" is asked.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: { printTaken: string[] } }).stub.printTaken = [
+          'card 046.png'
+        ]
+      })
+      await dlg.getByRole('button', { name: 'Choose folder and save' }).click()
+      const keepBoth = dlg.getByRole('button', { name: 'Keep both' })
+      await keepBoth.waitFor()
+      expect(await keepBoth.isDisabled()).toBe(false)
+      // Another print size, its plan still loading: nothing can be saved.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: { planHold: (() => void)[] | null } }).stub.planHold = []
+      })
       await dlg.getByRole('combobox', { name: 'Print size for Save for print' }).click()
       await page.getByRole('option', { name: 'Sticker 3×3 in' }).click()
+      await expect.poll(() => keepBoth.isDisabled()).toBe(true)
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as { stub: { planHold: (() => void)[] | null } }).stub
+        const held = stub.planHold ?? []
+        stub.planHold = null
+        for (const r of held) r()
+      })
+      // Loaded: its crop needs your OK again before anything saves.
       await expect.poll(() => ok.getAttribute('aria-checked')).toBe('false')
+      expect(await keepBoth.isDisabled()).toBe(true)
+      await ok.click()
+      await expect.poll(() => keepBoth.isDisabled()).toBe(false)
     } finally {
       await closePage(page)
     }
