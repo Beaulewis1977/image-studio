@@ -59,15 +59,14 @@ export function fromAsset(a: Asset, role: 'edit' | 'reference'): TrayItem {
 /**
  * A preset's template into your tray (Phase 14c), after you said Replace:
  * first, as the one image to edit; your image to edit becomes a reference
- * without its mask. Your own item for the template's image becomes the image
- * to edit with the template's copy and mask, and stays yours (removing the
- * preset never takes it away). Never two images to edit.
+ * without its mask. Your own item for the template's image is replaced by a
+ * fresh one from the template (its image, copy that goes and mask: none of
+ * the old item's markup or copy), and stays yours (removing the preset never
+ * takes it away). Never two images to edit.
  */
 export function withTemplate(mine: TrayItem[], template: TrayItem): TrayItem[] {
   const same = mine.find((x) => x.assetId === template.assetId)
-  const first: TrayItem = same
-    ? { ...same, ...template, role: 'edit', fromPreset: undefined }
-    : template
+  const first: TrayItem = same ? { ...template, fromPreset: undefined } : template
   return [
     first,
     ...mine

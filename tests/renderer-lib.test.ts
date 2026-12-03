@@ -199,12 +199,21 @@ describe('a template preset in the tray (Phase 14c)', () => {
   it('your own item for the template’s image becomes the image to edit and stays yours', async () => {
     const { withTemplate } = await import('../src/renderer/src/lib/attachments')
     const tray = [
-      { assetId: 'frame', role: 'reference' as const, name: 'my frame', purpose: 'style' as const },
+      {
+        assetId: 'frame',
+        role: 'reference' as const,
+        name: 'my frame',
+        purpose: 'style' as const,
+        markupId: 'old-markup',
+        sendAssetId: 'old-copy',
+        changes: ['smaller' as const]
+      },
       ...mine
     ]
     const applied = withTemplate(tray, template)
     expect(applied).toHaveLength(3)
-    expect(applied[0]).toMatchObject({ assetId: 'frame', role: 'edit', maskId: 'frame-mask' })
+    // A fresh item from the template: none of the old item's markup or copy.
+    expect(applied[0]).toEqual({ ...template, fromPreset: undefined })
     expect(applied[0].fromPreset).toBeUndefined()
     // Removing the preset never loses it.
     expect(applied.filter((x) => !x.fromPreset).map((x) => x.assetId)).toEqual([
