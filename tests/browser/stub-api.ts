@@ -1534,6 +1534,20 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       emit(sid, [])
       return true
     },
+    keepOutsideMask: async (sid, mid, key) => {
+      log('keepOutsideMask', sid, mid, key)
+      const m = msgs(sid).find((x) => x.id === mid)
+      const item = m?.items?.find((i) => i.key === key)
+      if (!m || item?.type !== 'image' || !item.masked) throw new Error('Not a masked edit')
+      const already = item.keep?.state === 'kept'
+      const keep =
+        item.keep?.state === 'kept'
+          ? item.keep
+          : { state: 'kept' as const, keptId: item.assetId, checked: 1536 }
+      put(sid, { ...m, items: m.items!.map((i) => (i.key === key ? { ...item, keep } : i)) })
+      emit(sid, [])
+      return { keep, ...(already ? { already: true as const } : {}) }
+    },
     stopAndSendNow: async (sid, id) => {
       log('stopAndSendNow', sid, id)
       const m = msgs(sid).find((x) => x.id === id)!

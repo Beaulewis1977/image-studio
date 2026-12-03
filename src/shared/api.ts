@@ -13,6 +13,7 @@ import type {
   ImageAction,
   Message,
   PartialPreview,
+  ReplyImage,
   SearchHit,
   SendOptions,
   SendOptionsPatch,
@@ -408,6 +409,16 @@ export interface StudioApi {
   stop(sessionId: string): Promise<void>
   /** Stop waiting for a video (its card's Stop; Phase 9b). False: no clip is under way there. */
   stopClip(sessionId: string, messageId: string, key: string): Promise<boolean>
+  /**
+   * A masked edit's card: keep everything outside the mask (Phase 14c; PC
+   * only, free). `already`: a kept version was there (none made again).
+   * Null: the app is closing.
+   */
+  keepOutsideMask(
+    sessionId: string,
+    messageId: string,
+    key: string
+  ): Promise<{ keep: NonNullable<ReplyImage['keep']>; already?: true } | null>
   stopAndSendNow(sessionId: string, messageId: string): Promise<void>
   editQueued(sessionId: string, messageId: string, text: string): Promise<void>
   removeQueued(sessionId: string, messageId: string): Promise<void>

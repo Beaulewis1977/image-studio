@@ -139,6 +139,11 @@ function unfilterLine(
   }
 }
 
+/** Let the main process breathe between slices of a big picture. */
+export const breathe = (): Promise<void> => new Promise((r) => setImmediate(r))
+/** Every pixel loop breathes after this many pixels worked on (rows of any width). */
+export const SLICE_PIXELS = 262_144
+
 /** The largest picture this decodes (a mask is the image's size: 4K is ~8.3 MP). */
 const MAX_DECODE_PIXELS = 40_000_000
 
@@ -166,6 +171,7 @@ export async function pngAlpha(
   const alpha = new Uint8Array(h.width * h.height)
   let prev = new Uint8Array(stride)
   let cur = new Uint8Array(stride)
+  let done = 0
   for (let y = 0; y < h.height; y++) {
     unfilterLine(raw, y * (stride + 1), stride, bpp, prev, cur)
     for (let x = 0; x < h.width; x++) {
@@ -191,7 +197,10 @@ export async function pngAlpha(
     const t = prev
     prev = cur
     cur = t
-    if (y % ROWS_PER_SLICE === ROWS_PER_SLICE - 1) await breathe()
+    if ((done += h.width) >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
   }
   return { width: h.width, height: h.height, alpha }
 }
@@ -231,10 +240,6 @@ async function inflateExact(chunks: PngChunk[], size: number): Promise<Buffer> {
   if (raw.length < size) throw new Error('The PNG’s pixels are cut short.')
   return raw
 }
-
-/** Let the main process breathe between slices of a big picture. */
-const breathe = (): Promise<void> => new Promise((r) => setImmediate(r))
-const ROWS_PER_SLICE = 64
 
 /**
  * Every pixel as 8-bit RGBA, exactly as stored (no colour or gamma change).
@@ -277,6 +282,7 @@ export async function pngPixels(
     const per = 8 / h.bitDepth
     return (cur[Math.floor(x / per)] >> (8 - h.bitDepth * ((x % per) + 1))) & max
   }
+  let done = 0
   for (let y = 0; y < h.height; y++) {
     unfilterLine(raw, y * (stride + 1), stride, bpp, prev, cur)
     let o = y * h.width * 4
@@ -314,7 +320,10 @@ export async function pngPixels(
     const t = prev
     prev = cur
     cur = t
-    if (y % ROWS_PER_SLICE === ROWS_PER_SLICE - 1) await breathe()
+    if ((done += h.width) >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
   }
   return { width: h.width, height: h.height, data: out }
 }
@@ -329,7 +338,7 @@ function rgbaHeader(width: number, height: number): Buffer {
   return ihdr
 }
 
-/** Rows with filter "none" in front of each (what IDAT compresses). */
+/** Rows with filter "none" in front of each (what IDAT compresses; small pictures, synchronously). */
 function rawRows(width: number, height: number, rgba: Uint8Array): Buffer {
   const raw = Buffer.alloc((width * 4 + 1) * height)
   for (let y = 0; y < height; y++)
@@ -344,7 +353,20 @@ function rawRows(width: number, height: number, rgba: Uint8Array): Buffer {
 export async function writeRgbaPng(img: RgbaImage, before: Buffer[] = []): Promise<Buffer> {
   if (img.data.length !== img.width * img.height * 4)
     throw new Error('The pixels don’t fit the size.')
-  const idat = await deflateAsync(rawRows(img.width, img.height, img.data))
+  // The rows packed in slices too (a 4096² picture is 64 MB of them).
+  const raw = Buffer.alloc((img.width * 4 + 1) * img.height)
+  let done = 0
+  for (let y = 0; y < img.height; y++) {
+    raw.set(
+      img.data.subarray(y * img.width * 4, (y + 1) * img.width * 4),
+      y * (img.width * 4 + 1) + 1
+    )
+    if ((done += img.width) >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
+  }
+  const idat = await deflateAsync(raw)
   return Buffer.concat([
     PNG_SIGNATURE,
     pngChunk('IHDR', rgbaHeader(img.width, img.height)),

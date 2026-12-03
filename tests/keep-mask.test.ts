@@ -4,12 +4,12 @@
 // the kept version is a second image (lineage keep); a failed or cut-short
 // keep says why and is never retried.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFile, writeFile } from 'node:fs/promises'
 import type { Message, ReplyImage } from '../src/shared/chat'
 import { changedOutside, keepOutsideMask, KEEP_SOFT_EDGE } from '../src/main/edits/keep'
 import { encodePng, pngChunk, pngPixels, PNG_SIGNATURE } from '../src/main/edits/png'
-import { messagesPath } from '../src/main/chat/session-log'
+import { messagesPath, SessionLog } from '../src/main/chat/session-log'
 import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
 
@@ -126,7 +126,7 @@ async function maskedEdit(
 async function kept(x: ChatHarness, sid: string): Promise<ReplyImage> {
   for (let i = 0; i < 200; i++) {
     const it = imageItems(reply(await x.messages(sid)))[0]
-    if (it?.keep && it.keep.state !== 'running') return it
+    if (it?.keep) return it
     await new Promise((r) => setTimeout(r, 20))
   }
   throw new Error('keep never finished')
@@ -172,11 +172,54 @@ describe('in a chat', () => {
     expect(h!.db.assets.get(it.keep!.keptId!)!.lineage?.kind).toBe('keep')
   })
 
-  it('off: nothing more is made', async () => {
-    const { ms } = await maskedEdit('keep-off', { keep: false })
+  it('off: nothing more is made; the card’s button keeps it, and again says so (never a second copy)', async () => {
+    const { s, ms } = await maskedEdit('keep-off', { keep: false })
     const it = imageItems(reply(ms))[0]
     expect(it.keep).toBeUndefined()
+    expect(it.masked).toBe(true)
     expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+    const first = await h!.chat.keepNow(s.id, reply(ms).id, it.key)
+    expect(first).toMatchObject({ keep: { state: 'kept', checked: 32 * 48 } })
+    expect(first?.already).toBeUndefined()
+    const again = await h!.chat.keepNow(s.id, reply(ms).id, it.key)
+    expect(again).toEqual({ keep: first!.keep, already: true })
+    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toHaveLength(1)
+  })
+
+  it('one keep at a time across the app: two presses run one after the other, one copy', async () => {
+    let active = 0
+    let most = 0
+    const { s, ms } = await maskedEdit('keep-queue', {
+      keep: false,
+      extras: {
+        keepOutside: async (a, b, c) => {
+          most = Math.max(most, ++active)
+          await new Promise((r) => setTimeout(r, 50))
+          active--
+          return keepOutsideMask(a, b, c)
+        }
+      }
+    })
+    const key = imageItems(reply(ms))[0].key
+    const [x, y] = await Promise.all([
+      h!.chat.keepNow(s.id, reply(ms).id, key),
+      h!.chat.keepNow(s.id, reply(ms).id, key)
+    ])
+    expect(most).toBe(1)
+    expect(x?.already).toBeUndefined()
+    expect(y?.already).toBe(true)
+    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toHaveLength(1)
+  })
+
+  it('nothing recorded when it was sent: "Not recorded"', async () => {
+    const { s, ms } = await maskedEdit('keep-unrecorded', { keep: false })
+    const it = imageItems(reply(ms))[0]
+    const a = h!.db.assets.get(it.assetId!)!
+    const { sentSha256: _s, maskSha256: _m, ...lineage } = a.lineage!
+    h!.db.assets.put({ ...a, lineage })
+    expect(await h!.chat.keepNow(s.id, reply(ms).id, it.key)).toEqual({
+      keep: { state: 'skipped', why: 'Not recorded' }
+    })
   })
 
   it('a result that isn’t PNG: sent as asked, not kept, and the card says so', async () => {
@@ -276,17 +319,52 @@ describe('in a chat', () => {
     }
   })
 
-  it('the app closing mid-keep: the reply stays finished, the card says so, nothing runs again', async () => {
+  it('the reply’s last write failing: nothing starts (the card’s button does it)', async () => {
+    let runs = 0
+    const flush = SessionLog.prototype.flush
+    // Every write fails once the turn has ended (the reply is done in memory, none is live):
+    // the last write of the reply.
+    const live = (): boolean =>
+      [...(h!.chat as unknown as { rts: Map<string, { live?: unknown }> }).rts.values()].some(
+        (r) => r.live
+      )
+    const spy = vi.spyOn(SessionLog.prototype, 'flush').mockImplementation(function (
+      this: SessionLog
+    ) {
+      return !live() && this.list().some((m) => m.role === 'assistant' && m.status === 'done')
+        ? Promise.reject(new Error('disk full'))
+        : flush.call(this)
+    })
+    try {
+      const { s } = await maskedEdit('keep-flush', {
+        extras: {
+          keepOutside: async (a, b, c) => {
+            runs++
+            return keepOutsideMask(a, b, c)
+          }
+        }
+      })
+      await new Promise((r) => setTimeout(r, 200))
+      const m = reply(await h!.messages(s.id))
+      expect(m.status).toBe('done')
+      expect(runs).toBe(0)
+      expect(imageItems(m)[0].keep).toBeUndefined()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('the app closing mid-keep: the reply stays finished, nothing is written, nothing runs again', async () => {
     let runs = 0
     let started!: () => void
     const running = new Promise<void>((r) => (started = r))
     const { s } = await maskedEdit('keep-close', {
       extras: {
-        keepOutside: async () => {
+        keepOutside: async (a, b, c) => {
           runs++
           started()
           await new Promise((r) => setTimeout(r, 200))
-          return { ok: false, why: 'x' }
+          return keepOutsideMask(a, b, c)
         }
       }
     })
@@ -294,37 +372,10 @@ describe('in a chat', () => {
     await h!.restart()
     const m = reply(await h!.messages(s.id))
     expect(m.status).toBe('done')
-    expect(imageItems(m)[0].keep).toEqual({
-      state: 'failed',
-      why: 'Not kept: the app closed while keeping.'
-    })
-    expect(runs).toBe(1)
-  })
-
-  it('cut short by the app closing: says so after a restart, and is never run again', async () => {
-    let runs = 0
-    const { s } = await maskedEdit('keep-restart', {
-      extras: {
-        keepOutside: async () => {
-          runs++
-          return { ok: false, why: 'x' }
-        }
-      }
-    })
-    await kept(h!, s.id)
-    // As if the app had closed mid-keep: the card still says "running".
-    await h!.restart({
-      before: async () => {
-        const p = messagesPath(h!.dataDir, s.id)
-        const text = await readFile(p, 'utf8')
-        await writeFile(p, text.replace(/"keep":\{[^}]*\}/g, '"keep":{"state":"running"}'))
-      }
-    })
-    const it = imageItems(reply(await h!.messages(s.id)))[0]
-    expect(it.keep).toEqual({
-      state: 'failed',
-      why: 'Not kept: the app closed while keeping. The model’s result is saved.'
-    })
+    // The card shows the button (no keep written); nothing starts after the restart.
+    expect(imageItems(m)[0].keep).toBeUndefined()
+    expect(imageItems(m)[0].masked).toBe(true)
+    await new Promise((r) => setTimeout(r, 200))
     expect(runs).toBe(1)
   })
 })

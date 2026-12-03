@@ -70,13 +70,18 @@ and everything else runs on this PC.
   outside the mask"** with a switch to see the model's own result. Both
   images are kept. Works in Direct mode and in Chat mode (a masked edit
   always uses the app's own edit tool).
-  - The model's result is saved first and stays whatever happens. Keeping
-    starts only once the reply is finished and saved. If keeping fails, is
-    skipped or the app closes while it runs, the card says why and nothing is
-    tried again.
+  - The model's result is saved first and stays whatever happens. With the
+    switch on, keeping starts by itself only once the reply's "done" is
+    confirmed written to disk. Every masked edit's card also has a **Keep
+    outside the mask** button (on the PC, free): it does the same from what
+    was recorded when the image was sent; pressed again when a kept version
+    is there, it says so (never a second copy). One keep runs at a time.
+  - If keeping fails or is skipped, the card says why; nothing is tried
+    again by itself.
   - It uses only the exact image and mask that were sent (their SHA-256 is
     recorded when they're sent): if either file changed since, the card says
-    "The original changed after sending: not kept".
+    "The original changed after sending: not kept" ("Not recorded" when
+    nothing was).
   - It needs PNG: with another format the composer says **Keep needs PNG**
     with a **Use PNG** button; nothing changes by itself, and the card says
     "Not kept: the result wasn't PNG".
@@ -90,7 +95,11 @@ and everything else runs on this PC.
   painting a slightly bigger mask usually helps. An image that went as a
   smaller copy is kept at that smaller size (nothing is enlarged). PNG
   results only; 16-bit and interlaced PNGs, and images over 16,777,216
-  pixels, can't be kept exactly (the card says so).
+  pixels, can't be kept exactly (the card says so). It starts by itself only
+  after a reply that finished normally and was saved: after a failed write,
+  a restart, Retry, or the app closing while it ran, nothing starts; press
+  **Keep outside the mask** on the card. The phone shows the result but has
+  no button.
 - **Print sizes** need a model that takes custom sizes (GPT Image 2.5 and
   2.6), and still formats (not GIF or SVG). Prints bigger than the model makes
   are enlarged when saved, with no new detail. OpenAI doesn't document whether

@@ -17,6 +17,8 @@
 // doesn't freeze the app.
 
 import {
+  breathe,
+  SLICE_PIXELS,
   pngAlpha,
   pngChunk,
   pngChunks,
@@ -36,9 +38,6 @@ export type KeepResult =
   | { ok: true; bytes: Buffer; width: number; height: number; checked: number; resized: boolean }
   | { ok: false; why: string }
 
-const breathe = (): Promise<void> => new Promise((r) => setImmediate(r))
-const SLICE = 64
-
 /** Colour chunks of the sent image, carried over so the kept one shows the same. */
 function colourChunks(bytes: Uint8Array): Buffer[] {
   return pngChunks(bytes)
@@ -51,6 +50,7 @@ async function resize(src: RgbaImage, w: number, h: number): Promise<RgbaImage> 
   const out = new Uint8Array(w * h * 4)
   const sx = src.width / w
   const sy = src.height / h
+  let done = 0
   for (let y = 0; y < h; y++) {
     const fy = Math.min(src.height - 1, Math.max(0, (y + 0.5) * sy - 0.5))
     const y0 = Math.floor(fy)
@@ -71,7 +71,10 @@ async function resize(src: RgbaImage, w: number, h: number): Promise<RgbaImage> 
         )
       }
     }
-    if (y % SLICE === SLICE - 1) await breathe()
+    if ((done += w) >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
   }
   return { width: w, height: h, data: out }
 }
@@ -84,7 +87,11 @@ async function resize(src: RgbaImage, w: number, h: number): Promise<RgbaImage> 
 async function edgeDistance(painted: Uint8Array, w: number, h: number): Promise<Uint16Array> {
   const cap = KEEP_SOFT_EDGE * 3
   const d = new Uint16Array(w * h)
-  for (let i = 0; i < d.length; i++) d[i] = painted[i] ? cap : 0
+  for (let i = 0; i < d.length; i++) {
+    d[i] = painted[i] ? cap : 0
+    if (i % SLICE_PIXELS === SLICE_PIXELS - 1) await breathe()
+  }
+  let done = 0
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x
@@ -98,7 +105,10 @@ async function edgeDistance(painted: Uint8Array, w: number, h: number): Promise<
       }
       d[i] = v
     }
-    if (y % SLICE === SLICE - 1) await breathe()
+    if ((done += w) >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
   }
   for (let y = h - 1; y >= 0; y--) {
     for (let x = w - 1; x >= 0; x--) {
@@ -113,7 +123,10 @@ async function edgeDistance(painted: Uint8Array, w: number, h: number): Promise<
       }
       d[i] = v
     }
-    if (y % SLICE === SLICE - 1) await breathe()
+    if ((done += w) >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
   }
   return d
 }
@@ -126,7 +139,7 @@ export async function changedOutside(
 ): Promise<number> {
   let changed = 0
   for (let i = 0; i < painted.length; i++) {
-    if (i % 262_144 === 0) await breathe()
+    if (i % SLICE_PIXELS === SLICE_PIXELS - 1) await breathe()
     if (painted[i]) continue
     const o = i * 4
     if (
@@ -181,19 +194,20 @@ export async function keepOutsideMask(
   for (let i = 0; i < painted.length; i++) {
     painted[i] = m.alpha[i] < 255 ? 1 : 0
     if (!painted[i]) kept++
-    if (i % (w * SLICE) === 0) await breathe()
+    if (i % SLICE_PIXELS === SLICE_PIXELS - 1) await breathe()
   }
   const dist = await edgeDistance(painted, w, h)
   const cap = KEEP_SOFT_EDGE * 3
   const out = new Uint8Array(orig.data)
   for (let i = 0; i < painted.length; i++) {
+    // Every pixel counts toward the slice, kept or painted.
+    if (i % SLICE_PIXELS === SLICE_PIXELS - 1) await breathe()
     if (!painted[i]) continue
     // Fully the result from the soft edge in; a partly painted mask pixel counts less.
     const t = (Math.min(dist[i], cap) / cap) * ((255 - m.alpha[i]) / 255)
     const o = i * 4
     for (let c = 0; c < 4; c++)
       out[o + c] = Math.round(orig.data[o + c] * (1 - t) + res.data[o + c] * t)
-    if (i % (w * SLICE) === 0) await breathe()
   }
   const bytes = await writeRgbaPng({ width: w, height: h, data: out }, colourChunks(sent))
   // The check: the file as written, every kept pixel, all four channels.

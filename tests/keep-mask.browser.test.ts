@@ -152,4 +152,76 @@ describe('keep everything outside the mask', () => {
       await closePage(page)
     }
   })
+
+  it('a masked edit’s card has “Keep outside the mask”; pressed again it says so', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.evaluate(() => {
+        const now = Date.now()
+        const stub = (
+          globalThis as unknown as {
+            stub: { chats: Record<string, unknown[]>; gallery: { images: unknown[] } }
+          }
+        ).stub
+        stub.gallery.images.push({
+          id: 'img-masked',
+          path: 'C:\\Users\\alex\\Pictures\\Image Studio\\img-masked.png',
+          name: 'img-masked',
+          format: 'png',
+          mime: 'image/png',
+          width: 64,
+          height: 48,
+          sessionId: 's-4',
+          messageId: 'a-masked',
+          createdAt: now
+        })
+        stub.chats['s-4'] = [
+          {
+            id: 'u-masked',
+            sessionId: 's-4',
+            role: 'user',
+            createdAt: now - 2,
+            updatedAt: now - 2,
+            status: 'done',
+            text: 'a boat'
+          },
+          {
+            id: 'a-masked',
+            sessionId: 's-4',
+            role: 'assistant',
+            createdAt: now - 1,
+            updatedAt: now - 1,
+            status: 'done',
+            text: '',
+            replyTo: 'u-masked',
+            items: [
+              {
+                type: 'image',
+                key: 'k',
+                at: 0,
+                status: 'done',
+                assetId: 'img-masked',
+                masked: true
+              }
+            ]
+          }
+        ]
+      })
+      await page
+        .locator('[data-main-sidebar] [data-sidebar-row="pinned:s-4"] [data-row-main]')
+        .click()
+      const button = page.locator('[data-keep-button]')
+      await button.waitFor()
+      expect(await button.textContent()).toBe('Keep outside the mask')
+      await button.click()
+      await page.locator('[data-keep-line="kept"]').waitFor()
+      await button.click()
+      await page.getByText('Already kept outside the mask: no second copy was made.').waitFor()
+    } finally {
+      await closePage(page)
+    }
+  })
 })

@@ -132,7 +132,23 @@ export function ImageCard({
 }) {
   // Kept outside the mask (Phase 14c): the kept version first, the model's own one a click away.
   const [showModel, setShowModel] = useState(false)
+  const [keeping, setKeeping] = useState(false)
   const keptId = item.keep?.state === 'kept' ? item.keep.keptId : undefined
+  // A masked edit's result: "Keep outside the mask" (PC only, free; from what was recorded when sent).
+  const canKeep = !!item.masked && !!sessionId && !onPhone()
+  const keepNow = (): void => {
+    if (!sessionId) return
+    setKeeping(true)
+    api
+      .keepOutsideMask(sessionId, messageId, item.key)
+      .then(
+        (r) => {
+          if (r?.already) toast('Already kept outside the mask: no second copy was made.')
+        },
+        (e: unknown) => toast.error('Couldn’t keep it', { description: errorMessage(e) })
+      )
+      .finally(() => setKeeping(false))
+  }
   const shown = keptId && !showModel ? { ...item, assetId: keptId } : item
   // Its conversions (Convert…) show under it, each with this same card.
   const card = (
@@ -142,18 +158,30 @@ export function ImageCard({
   return (
     <div className="flex w-fit max-w-full flex-col gap-2" data-image-family>
       {card}
-      {item.keep && (
+      {(item.keep || canKeep) && (
         <div
           className="flex max-w-[512px] items-center gap-2 text-2xs"
-          data-keep-line={item.keep.state}
+          data-keep-line={item.keep?.state ?? 'none'}
         >
-          <span className={item.keep.state === 'kept' ? 'text-muted-foreground' : 'text-warning'}>
-            {item.keep.state === 'running'
-              ? 'Keeping everything outside the mask…'
-              : item.keep.state === 'kept'
+          {item.keep && (
+            <span className={item.keep.state === 'kept' ? 'text-muted-foreground' : 'text-warning'}>
+              {item.keep.state === 'kept'
                 ? `Checked: 0 pixels changed outside the mask (${(item.keep.checked ?? 0).toLocaleString('en-US')} compared).`
                 : item.keep.why}
-          </span>
+            </span>
+          )}
+          {canKeep && (
+            <Button
+              size="xs"
+              variant="outline"
+              className="shrink-0"
+              disabled={keeping}
+              onClick={keepNow}
+              data-keep-button
+            >
+              {keeping ? 'Keeping…' : 'Keep outside the mask'}
+            </Button>
+          )}
           {keptId && (
             <label className="ml-auto flex shrink-0 items-center gap-1.5">
               <Switch

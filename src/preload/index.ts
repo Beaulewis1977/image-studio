@@ -99,6 +99,8 @@ const api: StudioApi = {
   send: (sessionId, draft) => invoke('chat:send', sessionId, draft),
   stop: (sessionId) => invoke('chat:stop', sessionId),
   stopClip: (sessionId, messageId, key) => invoke('chat:stopClip', sessionId, messageId, key),
+  keepOutsideMask: (sessionId, messageId, key) =>
+    invoke('chat:keepOutsideMask', sessionId, messageId, key),
   stopAndSendNow: (sessionId, messageId) => invoke('chat:stopAndSend', sessionId, messageId),
   editQueued: (sessionId, messageId, text) => invoke('chat:editQueued', sessionId, messageId, text),
   removeQueued: (sessionId, messageId) => invoke('chat:removeQueued', sessionId, messageId),

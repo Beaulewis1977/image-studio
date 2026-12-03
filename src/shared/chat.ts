@@ -189,13 +189,15 @@ export interface ReplyImage {
    * the Image API path). The name is kept for chats saved before SVG.
    */
   gifTool?: boolean
+  /** A masked edit's result (Phase 14c): its card offers "Keep outside the mask" on the PC. */
+  masked?: true
   /**
    * Keep outside the mask (Phase 14c), after the result is saved (it stays
-   * whatever happens): running, kept (with the kept image and the pixels
-   * checked), or not kept and why. Never retried by itself.
+   * whatever happens): kept (with the kept image and the pixels checked), or
+   * not kept and why. Written only when it ends; never run again by itself.
    */
   keep?: {
-    state: 'running' | 'kept' | 'failed' | 'skipped'
+    state: 'kept' | 'failed' | 'skipped'
     keptId?: string
     checked?: number
     why?: string
