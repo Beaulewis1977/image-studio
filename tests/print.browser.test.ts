@@ -165,6 +165,10 @@ describe('Save for print', () => {
       await expect
         .poll(() => dlg.locator('[data-print-item="img-card"]').textContent())
         .toContain('816 × 1120 → 815 × 1110 px at 300 PPI: trims 1 across, 10 down')
+      // The print-size picker is always there (it used to go once nothing needed a pick).
+      expect(
+        await dlg.getByRole('combobox', { name: 'Print size for Save for print' }).count()
+      ).toBe(1)
       await dlg.getByRole('button', { name: 'Choose folder and save' }).click()
       await dlg.locator('[data-print-taken]').waitFor()
       expect(await calls(page, 'printSave')).toEqual([])

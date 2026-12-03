@@ -209,6 +209,26 @@ export interface RgbaImage {
   data: Uint8Array
 }
 
+/**
+ * The pixel rows of the IDAT chunks, off the main thread, never more than
+ * `size` bytes (inflating stops there: anything bigger is refused), and never fewer.
+ */
+async function inflateExact(chunks: PngChunk[], size: number): Promise<Buffer> {
+  let raw: Buffer
+  try {
+    raw = await inflateAsync(
+      Buffer.concat(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data)),
+      { maxOutputLength: size }
+    )
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE')
+      throw new Error('The PNG holds more pixel data than its size says.', { cause: err })
+    throw err
+  }
+  if (raw.length < size) throw new Error('The PNG’s pixels are cut short.')
+  return raw
+}
+
 /** Let the main process breathe between slices of a big picture. */
 const breathe = (): Promise<void> => new Promise((r) => setImmediate(r))
 const ROWS_PER_SLICE = 64
@@ -234,10 +254,7 @@ export async function pngPixels(
   const bitsPerPixel = ch * h.bitDepth
   const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8))
   const stride = Math.ceil((h.width * bitsPerPixel) / 8)
-  const raw = await inflateAsync(
-    Buffer.concat(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data))
-  )
-  if (raw.length < (stride + 1) * h.height) throw new Error('The PNG’s pixels are cut short.')
+  const raw = await inflateExact(chunks, (stride + 1) * h.height)
   const plte = chunks.find((c) => c.type === 'PLTE')?.data
   const trns = chunks.find((c) => c.type === 'tRNS')?.data
   if (h.colorType === 3 && !plte) throw new Error('The PNG has no palette.')

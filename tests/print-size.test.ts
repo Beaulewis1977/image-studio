@@ -15,6 +15,7 @@ import {
   printProblem,
   printRequest,
   requestFor,
+  restoreSize,
   toPixels,
   type PrintSize
 } from '../src/shared/print'
@@ -80,14 +81,12 @@ describe('lengths and pixels', () => {
   it('guides drawn over the image: the document fitted and centred, trim and safe area inside', () => {
     const svg = guidesSvg(card(300), 816, 1120)
     expect(svg).toContain('width="816" height="1120"')
-    // 815 × 1110 covering 816 × 1120: scale 1120 / 1110, centred (a little wider than the image).
+    // 815 × 1110 inside 816 × 1120: what Save for print keeps (1 and 10 px trimmed, split evenly).
     const doc =
       /data-guide="document" x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)"/.exec(
         svg
       )!
-    expect(Number(doc[4])).toBeCloseTo(1120, 6)
-    expect(Number(doc[2])).toBeCloseTo(0, 6)
-    expect(Number(doc[1])).toBeCloseTo((816 - (815 * 1120) / 1110) / 2, 6)
+    expect(doc.slice(1).map(Number)).toEqual([0, 5, 815, 1110])
     expect(svg).toContain('data-guide="trim"')
     expect(svg).toContain('data-guide="safe"')
     expect(
@@ -97,6 +96,28 @@ describe('lengths and pixels', () => {
         1120
       )
     ).not.toContain('trim')
+  })
+})
+
+describe('Undo after removing a print size', () => {
+  const a: PrintSize = { id: 'a', name: 'A', unit: 'in', width: 4_000, height: 6_000, ppi: 300 }
+  const b: PrintSize = { ...a, id: 'b', name: 'B' }
+  const c: PrintSize = { ...a, id: 'c', name: 'C' }
+
+  it('brings back only the one removed: an edit or a second removal meanwhile stays', () => {
+    // A removed, then C edited and B removed before A's Undo.
+    const now = [{ ...c, ppi: 600 }]
+    expect(restoreSize(now, a, () => 'new')).toEqual([{ ...c, ppi: 600 }, a])
+  })
+
+  it('under another id or name when that one is taken now', () => {
+    const now = [
+      { ...b, id: 'a' },
+      { ...c, name: 'a' }
+    ]
+    const back = restoreSize(now, a, () => 'new').at(-1)!
+    expect(back).toMatchObject({ id: 'new', name: 'A (2)' })
+    expect(printProblem(back)).toBeNull()
   })
 })
 

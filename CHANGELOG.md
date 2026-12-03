@@ -26,7 +26,7 @@ and everything else runs on this PC.
     with that shape (2480 × 3312), and the picker says Save for print will
     enlarge it ×1.45, with no new detail.
   - Settings → Library & files → **Print sizes**: add, edit, duplicate and
-    remove yours (with Undo); **Add starter print sizes** adds a trading card,
+    remove yours (Undo brings back only the one removed); **Add starter print sizes** adds a trading card,
     sticker, photo, 8 × 10 print, shirt and A4 (only names not in use). Your
     list is never reset. Each image keeps a copy of the print size it was made
     for, so changing or removing one never changes images already made.
@@ -42,14 +42,15 @@ and everything else runs on this PC.
     follows your Export defaults.
   - **Open** opens the file in Windows' default app for PNG (e.g. Photoshop);
     **Show in folder** shows it.
-- **Print guides** in the viewer (on screen only): the trim line with the
-  bleed outside it, the safe area and the rounded corners. And **background
+- **Print guides** in the viewer (on screen only): the part Save for print
+  keeps (the same crop), the trim line with the bleed outside it, the safe area and the rounded corners. And **background
   swatches** for transparent images: checkerboard, white, black or a colour
   you pick.
 - **Colour to transparent** (Convert / Edit, free, on this PC): one flat
   colour becomes transparent, with a tolerance and an edge softness, and a
-  colour picker that reads it from the picture. A new image; the original
-  isn't changed. Chats can ask for it with the convert tool too.
+  colour picker that reads it from the picture. Pixels that were already
+  transparent stay so (each keeps the lower of its own and the key's
+  transparency). A new image; the original isn't changed. Chats can ask for it with the convert tool too.
 - **Template presets:** a style preset can bring one fixed image as **the
   image to edit** with a **saved mask** (a card frame with its art window,
   say). Picking the preset puts them in the tray first, exactly as if you had
@@ -91,7 +92,8 @@ and everything else runs on this PC.
 - **Save for print** writes PNG only (no PDF, CMYK or colour profiles: design
   apps do those), up to 40 million pixels. Anything but a small trim needs
   ffmpeg; a file ffmpeg resized has no colour profile chunks (sRGB is
-  assumed). The PC only, not the phone.
+  assumed). An image with an EXIF rotation flag is refused: rotate it first
+  in Conversions. The PC only, not the phone.
 - **Colour to transparent** removes that colour everywhere in the picture,
   not in one area (mask it first, or erase in your design app).
 - **Templates:** if the model needs a smaller copy of the template, its mask

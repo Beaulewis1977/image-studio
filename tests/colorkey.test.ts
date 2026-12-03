@@ -55,7 +55,11 @@ describe('the colorkey step', () => {
       outPath: 'C:\\data\\convert-tmp\\job\\out.png'
     })
     const graph = b.args.join(' ')
-    expect(graph).toContain('format=rgba,colorkey=color=0x00ff00:similarity=0.12:blend=0.05')
+    expect(graph).toContain('format=rgba[s1]')
+    expect(graph).toContain('colorkey=color=0x00ff00:similarity=0.12:blend=0.05,alphaextract')
+    // The alpha kept is the lower of the original's and the key's.
+    expect(graph).toContain('blend=all_mode=darken')
+    expect(graph).toContain('alphamerge')
     expect(filtersNeeded(r)).toContain('colorkey')
     expect(TOOLKIT_FILTERS).toContain('colorkey')
     expect(describeRecipe(r)).toContain('#00ff00 to transparent (tolerance 12%, soft edge 5%)')

@@ -203,21 +203,88 @@ export function printFits(
   return !!r && `${r.width}x${r.height}` === image.size
 }
 
+/** Cut more than this (each way) and it's another shape (Save for print asks first). */
+export const cutsMuch = (cut: number, target: number): boolean => cut > Math.max(2, target / 100)
+
+/** Round half up, in integers. */
+const roundDiv = (a: number, b: number): number => Math.floor((2 * a + b) / (2 * b))
+
+export interface PrintFit {
+  how: 'exact' | 'trim' | 'resize'
+  /** For "resize": the size it's scaled to first (even, covering the target). */
+  scaled: { width: number; height: number }
+  /** Pixels cut off (both edges together) after any scaling. */
+  cut: { x: number; y: number }
+  /** It cuts more than a little: another shape. */
+  crop: boolean
+  /** The part of the image that's kept, in the image's own pixels. */
+  rect: { x: number; y: number; width: number; height: number }
+}
+
+/**
+ * How Save for print gets from an image `from` (its stored pixels) to the
+ * print's `to`: as it is, a few pixels trimmed evenly (a PNG only), or scaled
+ * evenly to cover it and the centre kept. The print guides draw the same `rect`.
+ */
+export function printFit(
+  from: { width: number; height: number },
+  to: { width: number; height: number },
+  png: boolean
+): PrintFit {
+  const { width: w, height: h } = from
+  const centre = (sw: number, sh: number) => {
+    const sx = w / sw
+    const sy = h / sh
+    return {
+      x: Math.floor((sw - to.width) / 2) * sx,
+      y: Math.floor((sh - to.height) / 2) * sy,
+      width: to.width * sx,
+      height: to.height * sy
+    }
+  }
+  if (png && w === to.width && h === to.height)
+    return { how: 'exact', scaled: from, cut: { x: 0, y: 0 }, crop: false, rect: centre(w, h) }
+  const trim =
+    png &&
+    w >= to.width &&
+    h >= to.height &&
+    !cutsMuch(w - to.width, to.width) &&
+    !cutsMuch(h - to.height, to.height)
+  if (trim)
+    return {
+      how: 'trim',
+      scaled: from,
+      cut: { x: w - to.width, y: h - to.height },
+      crop: false,
+      rect: centre(w, h)
+    }
+  // Scale evenly to cover: the width that makes the height (which follows) at least the target's.
+  const sw = to.width * h >= to.height * w ? to.width : Math.ceil((to.height * w) / h)
+  const sh = roundDiv(sw * h, w)
+  const cut = { x: sw - to.width, y: sh - to.height }
+  return {
+    how: 'resize',
+    scaled: { width: sw, height: sh },
+    cut,
+    crop: cutsMuch(cut.x, to.width) || cutsMuch(cut.y, to.height),
+    rect: centre(sw, sh)
+  }
+}
+
 /**
  * The print guides for an image `w` × `h` (on screen only, never in the file):
- * an SVG the image's size with the trim line (bleed inside it), the safe area
- * and the rounded corners. The print's document is fitted over the image,
- * centred (as Save for print trims it).
+ * an SVG the image's size with the document (the part Save for print keeps,
+ * from `printFit`), the trim line (bleed inside it), the safe area and the
+ * rounded corners.
  */
-export function guidesSvg(p: PrintSize, w: number, h: number): string {
+export function guidesSvg(p: PrintSize, w: number, h: number, png = true): string {
   const t = printPixels(p)
   const g = guidePixels(p)
-  // Scale document pixels to the image's: cover, centred.
-  const s = Math.max(w / t.width, h / t.height)
-  const dx = (w - t.width * s) / 2
-  const dy = (h - t.height * s) / 2
+  const r0 = printFit({ width: w, height: h }, t, png).rect
+  const sx = r0.width / t.width
+  const sy = r0.height / t.height
   const rect = (inset: number, r: number, color: string, dash: string, name: string): string =>
-    `<rect data-guide="${name}" x="${dx + inset * s}" y="${dy + inset * s}" width="${Math.max(0, (t.width - 2 * inset) * s)}" height="${Math.max(0, (t.height - 2 * inset) * s)}" rx="${r * s}" fill="none" stroke="${color}" stroke-width="${Math.max(1, w / 500)}" stroke-dasharray="${dash}" vector-effect="non-scaling-stroke"/>`
+    `<rect data-guide="${name}" x="${r0.x + inset * sx}" y="${r0.y + inset * sy}" width="${Math.max(0, (t.width - 2 * inset) * sx)}" height="${Math.max(0, (t.height - 2 * inset) * sy)}" rx="${r * sx}" fill="none" stroke="${color}" stroke-width="${Math.max(1, w / 500)}" stroke-dasharray="${dash}" vector-effect="non-scaling-stroke"/>`
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
     rect(0, 0, '#888888', '2 2', 'document'),
@@ -226,4 +293,21 @@ export function guidesSvg(p: PrintSize, w: number, h: number): string {
     g.safe ? rect(g.bleed + g.safe, 0, '#2563eb', '3 3', 'safe') : '',
     '</svg>'
   ].join('')
+}
+
+/**
+ * Undo after removing a print size: only that one comes back, into the list
+ * as it is now (another id or name if it's taken meanwhile); never the old list.
+ */
+export function restoreSize(
+  now: readonly PrintSize[],
+  removed: PrintSize,
+  newId: () => string
+): PrintSize[] {
+  const names = new Set(now.map((p) => p.name.toLowerCase()))
+  let name = removed.name
+  for (let n = 2; names.has(name.toLowerCase()); n++)
+    name = `${removed.name.slice(0, PRINT_LIMITS.name - 6)} (${n})`
+  const id = now.some((p) => p.id === removed.id) ? newId() : removed.id
+  return [...now, { ...removed, id, name }]
 }

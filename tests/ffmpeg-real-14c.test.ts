@@ -58,6 +58,34 @@ describe.runIf(has)('real ffmpeg (Phase 14c)', () => {
     expect(at(2, 2)).toEqual([20, 120, 40, 255])
   })
 
+  it('colour to transparent never makes a transparent pixel opaque (the lower alpha is kept)', async () => {
+    // Left half: half-transparent and fully transparent green; right half: opaque magenta.
+    const src = encodePng(32, 16, (x, y) =>
+      x >= 16 ? [255, 0, 255, 255] : y < 8 ? [20, 120, 40, 128] : [20, 120, 40, 0]
+    )
+    const input = join(dir, 'alpha.png')
+    writeFileSync(input, src)
+    const out = join(dir, 'alpha-keyed.png')
+    const r = checkRecipe({
+      inputs: ['a'],
+      steps: [{ op: 'colorkey', color: '#ff00ff', similarity: 10, blend: 0 }],
+      output: { format: 'png', plays: 1 }
+    })
+    run(
+      buildArgs(r, {
+        inputs: [{ path: input, demuxer: 'png_pipe', width: 32, height: 16, moving: false }],
+        outPath: out
+      }).args
+    )
+    const img = await pngPixels(readFileSync(out))
+    const at = (x: number, y: number) => [
+      ...img.data.subarray((y * 32 + x) * 4, (y * 32 + x) * 4 + 4)
+    ]
+    expect(at(2, 2)).toEqual([20, 120, 40, 128])
+    expect(at(2, 12)[3]).toBe(0)
+    expect(at(20, 4)[3]).toBe(0)
+  })
+
   it('Save for print’s scale: the height follows and covers the target', async () => {
     const input = join(dir, 'small.png')
     writeFileSync(

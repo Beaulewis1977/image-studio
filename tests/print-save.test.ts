@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '../src/shared/entities'
-import type { PrintSize } from '../src/shared/print'
+import { guidesSvg, type PrintSize } from '../src/shared/print'
 import { PrintSaveService } from '../src/main/gallery/print-save'
 import {
   encodePng,
@@ -214,6 +214,66 @@ describe('Save for print', () => {
     await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: false })
     const out = await readFile(join(s.folder, 'located.png'))
     expect(pngChunks(out).map((x) => x.type)).toEqual(['IHDR', 'tEXt', 'pHYs', 'IDAT', 'IEND'])
+  })
+
+  it('an image with a rotation flag is refused; the size comes from the file, never the records', async () => {
+    const s = await setup('print-rotated', { ffmpeg: false })
+    // EXIF orientation 6 in an eXIf chunk.
+    const tiff = Buffer.from([
+      0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01,
+      0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    ])
+    const plain = solid(1110, 815)
+    const rotated = Buffer.concat([
+      PNG_SIGNATURE,
+      plain.subarray(8, 33),
+      pngChunk('eXIf', tiff),
+      plain.subarray(33)
+    ])
+    const r = await s.save(rotated, 'rotated', card)
+    expect((await s.svc.plan([r.id]))[0].problem).toBe(
+      'This image has a rotation flag: rotate it first in Conversions'
+    )
+    // Records that say otherwise (an import without the facts) don't change the plan.
+    const a = await s.save(solid(816, 1120), 'card', card)
+    s.h.db.assets.put({ ...a, facts: { ...a.facts!, shownWidth: 1120, shownHeight: 816 } })
+    expect((await s.svc.plan([a.id]))[0]).toMatchObject({
+      from: { width: 816, height: 1120 },
+      how: 'trim'
+    })
+  })
+
+  it('keeps the same rectangle the print guides draw (a square image, a 6 × 4 in print)', async () => {
+    const s = await setup('print-guides-same')
+    const six: PrintSize = {
+      id: 'p',
+      name: '6×4',
+      unit: 'in',
+      width: 6_000,
+      height: 4_000,
+      ppi: 300
+    }
+    const a = await s.save(solid(1024, 1024), 'square', six)
+    const [plan] = await s.svc.plan([a.id])
+    expect(plan).toMatchObject({ how: 'resize', to: { width: 1800, height: 1200 } })
+    // What the writer keeps: the scaled image's centre (cut split evenly, rounded down),
+    // in the image's own pixels.
+    const sw = plan.to.width + plan.cut!.x
+    const sh = plan.to.height + plan.cut!.y
+    const kept = [
+      Math.floor(plan.cut!.x / 2) * (1024 / sw),
+      Math.floor(plan.cut!.y / 2) * (1024 / sh),
+      plan.to.width * (1024 / sw),
+      plan.to.height * (1024 / sh)
+    ]
+    const doc =
+      /data-guide="document" x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)"/.exec(
+        guidesSvg(six, 1024, 1024)
+      )!
+    expect(doc.slice(1).map(Number)).toEqual(kept)
+    // Inside the image (never wider than it).
+    expect(kept[0]).toBe(0)
+    expect(kept[2]).toBe(1024)
   })
 
   it('refuses animations, videos and prints over 40 MP', async () => {

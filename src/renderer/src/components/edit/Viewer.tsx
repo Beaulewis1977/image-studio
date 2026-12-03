@@ -84,7 +84,7 @@ export function Viewer({
   const guidePrint = current.print ?? sizes.find((p) => p.id === guideId)
   const guideUrl =
     guides && still && guidePrint && current.width && current.height
-      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(guidesSvg(guidePrint, current.width, current.height))}`
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(guidesSvg(guidePrint, current.width, current.height, (current.mime ?? 'image/png') === 'image/png'))}`
       : null
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

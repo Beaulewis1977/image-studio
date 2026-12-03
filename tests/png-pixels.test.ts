@@ -94,6 +94,23 @@ describe('pngPixels', () => {
     ).rejects.toThrow('too large')
   })
 
+  it('never inflates more than the size says (a stream with extra data is refused)', async () => {
+    // 1 × 1 RGBA is 5 bytes a row; this holds a second row.
+    const extra = rawPng(1, 1, 8, 6, [
+      [0, 1, 2, 3, 4],
+      [0, 9, 9, 9, 9]
+    ])
+    await expect(pngPixels(extra)).rejects.toThrow('more pixel data than its size says')
+    // A small file that would inflate to 64 MB stops at the size it says (5 bytes).
+    const bomb = Buffer.concat([
+      PNG_SIGNATURE,
+      pngChunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])),
+      pngChunk('IDAT', deflateSync(Buffer.alloc(64 * 1024 * 1024))),
+      pngChunk('IEND', Buffer.alloc(0))
+    ])
+    await expect(pngPixels(bomb)).rejects.toThrow('more pixel data')
+  })
+
   it('agrees with pngAlpha on the alpha', async () => {
     const png = encodePng(5, 3, (x, y) => [0, 0, 0, (x * 40 + y) & 255])
     const img = await pngPixels(png)

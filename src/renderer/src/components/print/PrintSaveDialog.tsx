@@ -70,7 +70,6 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
     }
   }, [ids, print])
 
-  const needsSize = items?.some((it) => it.problem?.startsWith('Pick a print size'))
   const crops = items?.filter((it) => !it.problem && it.crop) ?? []
   const ready = items?.filter((it) => !it.problem && (!it.crop || cropOk)) ?? []
 
@@ -112,29 +111,28 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
           description="A PNG at the print size’s exact pixels with the PPI written in, named after the image. Never stretched, never over a file; location removed as Export does."
         />
         <div className="flex max-h-[55vh] flex-col gap-2 overflow-auto px-5 py-2 text-[13px]">
-          {needsSize && (
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">Print size for images made without one:</span>
-              <Select
-                value={print?.id ?? ''}
-                onValueChange={(id) => {
-                  setItems(null)
-                  setPrint(sizes.find((p) => p.id === id))
-                }}
-              >
-                <SelectTrigger aria-label="Print size for Save for print" className="w-[220px]">
-                  <SelectValue placeholder={sizes.length ? 'Pick one' : 'None in Settings yet'} />
-                </SelectTrigger>
-                <SelectContent>
-                  {sizes.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
+          {/* Always here, so a pick can be changed (images made for a print size keep theirs). */}
+          <div className="flex items-center gap-2">
+            <span className="text-muted-foreground">Print size for images made without one:</span>
+            <Select
+              value={print?.id ?? ''}
+              onValueChange={(id) => {
+                setItems(null)
+                setPrint(sizes.find((p) => p.id === id))
+              }}
+            >
+              <SelectTrigger aria-label="Print size for Save for print" className="w-[220px]">
+                <SelectValue placeholder={sizes.length ? 'Pick one' : 'None in Settings yet'} />
+              </SelectTrigger>
+              <SelectContent>
+                {sizes.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           {!items && !error && <div className="text-muted-foreground">Checking…</div>}
           {items?.map((it) => (
             <div

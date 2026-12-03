@@ -20,4 +20,18 @@ describe('options picked on Home', () => {
       image: { format: 'gif', extras: { frameCount: 3 } }
     })
   })
+
+  it('a print size picked on Home goes with its size (Phase 14c)', () => {
+    const base = sendOptionsFrom(DEFAULT_SETTINGS)
+    const print = {
+      id: 'p',
+      name: 'Photo 4×6 in',
+      unit: 'in' as const,
+      width: 4_000,
+      height: 6_000,
+      ppi: 300
+    }
+    const draft = { ...base, print, image: { ...base.image, size: '1200x1808' } }
+    expect(optionsPatch(base, draft)).toEqual({ print, image: { size: '1200x1808' } })
+  })
 })

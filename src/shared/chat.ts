@@ -514,7 +514,9 @@ export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatc
     'reasoningEffort',
     'stream',
     'skills',
-    'appImageTools'
+    'appImageTools',
+    // A print size picked on Home goes with image.size (Phase 14c).
+    'print'
   ] as const)
     if (d[k] !== undefined && JSON.stringify(d[k]) !== JSON.stringify(base[k]))
       (out as Record<string, unknown>)[k] = d[k]

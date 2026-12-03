@@ -14,7 +14,7 @@ import type { Asset } from '@shared/entities'
 import type { PrintItem } from '@shared/api'
 import type { ExportField } from '@shared/gallery'
 import type { MetadataExport } from '@shared/types'
-import { printPixels, type PrintSize } from '@shared/print'
+import { cutsMuch, printFit, printPixels, type PrintSize } from '@shared/print'
 import { safeSegment, uniqueName } from '@shared/naming'
 import { JsonStore } from '../core/json-store'
 import { writeNewFile } from '../core/file-moves'
@@ -30,7 +30,7 @@ import {
   writeRgbaPng,
   type RgbaImage
 } from '../edits/png'
-import { imageSize } from '../chat/image-store'
+import { inspectImage } from '../edits/inspect'
 import type { FfmpegExe } from '../media/ffmpeg-run'
 import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
@@ -65,9 +65,6 @@ const STILLS: Record<string, 'png_pipe' | 'jpeg_pipe' | 'webp_pipe'> = {
   'image/webp': 'webp_pipe'
 }
 
-/** Cut more than this (each way) and it's another shape: ask first. */
-const cutsMuch = (cut: number, target: number): boolean => cut > Math.max(2, target / 100)
-
 /** Ancillary chunks a re-encoded RGBA PNG keeps (colour, text, EXIF), in order. */
 const KEEP = new Set([
   'iCCP',
@@ -101,9 +98,6 @@ function cropCentre(img: RgbaImage, w: number, h: number): RgbaImage {
     )
   return { width: w, height: h, data }
 }
-
-/** Round half up, in integers. */
-const roundDiv = (a: number, b: number): number => Math.floor((2 * a + b) / (2 * b))
 
 export class PrintSaveService {
   private readonly folders: JsonStore<{ folders: Record<string, string> }>
@@ -173,31 +167,22 @@ export class PrintSaveService {
     const sniffed = sniffInput(head)
     if (a.media === 'video' || !STILLS[f.mime] || !sniffed || sniffed.moving)
       return { ...base, problem: 'Only still images (PNG, JPEG, WebP) can be saved for print.' }
-    const size = imageSize(head)
+    // The size and orientation from the file's own bytes (never the records).
+    const size = readFacts(head)
     if (!size) return { ...base, problem: 'Its size couldn’t be read.' }
-    const w = a.facts?.shownWidth ?? size.width
-    const h = a.facts?.shownHeight ?? size.height
+    if (size.rotated) return { ...base, problem: ROTATED }
+    const { width: w, height: h } = size
     base.from = { width: w, height: h }
-    const png = isPng(head)
-    if (png && w === to.width && h === to.height) return { ...base, how: 'exact' }
-    if (
-      png &&
-      w >= to.width &&
-      h >= to.height &&
-      !cutsMuch(w - to.width, to.width) &&
-      !cutsMuch(h - to.height, to.height)
-    )
-      return { ...base, how: 'trim', cut: { x: w - to.width, y: h - to.height } }
-    // Scale evenly to cover: the width that makes the height (which follows) at least the target's.
-    const sw = to.width * h >= to.height * w ? to.width : Math.ceil((to.height * w) / h)
-    const sh = roundDiv(sw * h, w)
-    const cut = { x: sw - to.width, y: sh - to.height }
+    const fit = printFit({ width: w, height: h }, to, isPng(head))
+    if (fit.how === 'exact') return { ...base, how: 'exact' }
+    if (fit.how === 'trim') return { ...base, how: 'trim', cut: fit.cut }
+    const { width: sw, height: sh } = fit.scaled
     const item: PrintItem = {
       ...base,
       how: 'resize',
       factor: Math.round((sw * 100) / w) / 100,
-      cut,
-      crop: cutsMuch(cut.x, to.width) || cutsMuch(cut.y, to.height)
+      cut: fit.cut,
+      crop: fit.crop
     }
     if (sw > PRINT_SCALE.maxEdge || sh > PRINT_SCALE.maxEdge || sw * sh > PRINT_SCALE.maxPixels)
       return { ...item, problem: 'That print is too large to make from this image.' }
@@ -284,6 +269,11 @@ export class PrintSaveService {
     if (!a || !f) throw new Error('Its file isn’t available.')
     const p = (a.print ?? o.print)!
     let src: Uint8Array = new Uint8Array(await readFile(f.path))
+    // What's written is planned from these very bytes: the same size, no rotation flag.
+    const size = readFacts(src)
+    if (size?.rotated) throw new Error(ROTATED)
+    if (!size || size.width !== it.from.width || size.height !== it.from.height)
+      throw new Error('Its file changed: try again.')
     if (this.d.removeLocation()) {
       const r = removeLocation(src)
       if (r.removed.length) src = new Uint8Array(r.bytes)
@@ -387,6 +377,19 @@ export class PrintSaveService {
 
   async close(): Promise<void> {
     await this.folders.flush().catch(() => undefined)
+  }
+}
+
+const ROTATED = 'This image has a rotation flag: rotate it first in Conversions'
+
+/** The stored pixels' size, and whether an EXIF orientation other than 1 is set. */
+function readFacts(b: Uint8Array): { width: number; height: number; rotated: boolean } | null {
+  try {
+    const f = inspectImage(b)
+    if (!f.width || !f.height) return null
+    return { width: f.width, height: f.height, rotated: !!f.orientation && f.orientation !== 1 }
+  } catch {
+    return null
   }
 }
 

@@ -13,6 +13,7 @@ import {
   parseLength,
   printPixels,
   printProblem,
+  restoreSize,
   type PrintSize,
   type PrintUnit
 } from '@shared/print'
@@ -104,17 +105,24 @@ export function PrintSizesSettings() {
   }
 
   const remove = async (p: PrintSize): Promise<void> => {
-    const before = sizes
     if (
       !(await saveSizes(
-        before.filter((x) => x.id !== p.id),
+        sizes.filter((x) => x.id !== p.id),
         'the print sizes'
       ))
     )
       return
+    // Undo brings back only this one, into the list as it is then (never the old list).
     toast(`Removed ${p.name}`, {
       description: 'Images made with it keep their print size.',
-      action: { label: 'Undo', onClick: () => void saveSizes(before, 'the print sizes') }
+      action: {
+        label: 'Undo',
+        onClick: () =>
+          void saveSizes(
+            restoreSize(useApp.getState().settings.print.sizes, p, newId),
+            'the print sizes'
+          )
+      }
     })
   }
 

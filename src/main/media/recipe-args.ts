@@ -299,12 +299,22 @@ const STEP_FILTERS: Partial<{
   scale: (s, c) =>
     c.g.add(`scale=${c.video ? even(s.width) : s.width}:${c.video ? -2 : -1}:flags=lanczos`),
   // Colour to transparent (Phase 14c): fixed text, a checked colour and two
-  // whole percentages turned into ffmpeg's 0.01–1 and 0–1.
-  colorkey: (s, c) =>
-    c.g.add(
-      'format=rgba',
-      `colorkey=color=0x${s.color.slice(1)}:similarity=${(s.similarity / 100).toFixed(2)}:blend=${(s.blend / 100).toFixed(2)}`
-    ),
+  // whole percentages turned into ffmpeg's 0.01–1 and 0–1. colorkey rebuilds
+  // alpha from the colour alone, so the alpha kept is the lower of the
+  // original's and the key's (blend's darken), merged back onto the colours.
+  colorkey: (s, c) => {
+    c.g.add('format=rgba')
+    const from = c.g.flush()
+    const [rgb, orig, key, a1, a2, alpha, out] = Array.from({ length: 7 }, () => c.g.label())
+    c.g.parts.push(
+      `${from}split=3${rgb}${orig}${key}`,
+      `${orig}alphaextract${a1}`,
+      `${key}colorkey=color=0x${s.color.slice(1)}:similarity=${(s.similarity / 100).toFixed(2)}:blend=${(s.blend / 100).toFixed(2)},alphaextract${a2}`,
+      `${a1}${a2}blend=all_mode=darken${alpha}`,
+      `${rgb}${alpha}alphamerge${out}`
+    )
+    c.g.cur = out
+  },
   letterbox: (s, c) => {
     const [a, b] = s.aspect.split(':')
     c.g.add(
