@@ -94,7 +94,10 @@ describe('SKILL.md', () => {
       const r = parseSkill(text, name)
       expect(r.ok, name).toBe(true)
       if (r.ok) {
-        expect(r.skill.version).toBe('1.0')
+        // Phase 14c: precise-edits and print-and-merch got their 14c lines.
+        expect(r.skill.version).toBe(
+          name === 'precise-edits' || name === 'print-and-merch' ? '1.1' : '1.0'
+        )
         expect(r.skill.body.length).toBeLessThanOrEqual(SKILL_BODY_MAX)
       }
     }

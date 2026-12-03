@@ -508,6 +508,7 @@ describe('renaming an image', () => {
         'Open full size',
         'Rename…F2',
         'Export…E',
+        'Save for print…',
         'Move to TrashDelete'
       ])
       // Right-clicking a tile selects it (alone).
