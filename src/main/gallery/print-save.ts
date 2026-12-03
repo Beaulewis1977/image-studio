@@ -5,7 +5,8 @@
 // fixed arguments) to cover the target, then trimmed; cutting more than a
 // little (another shape) needs your OK. Never over a file: "keep both" adds a
 // suffix, Cancel writes nothing. Location is removed as Export does, and the
-// metadata goes as Export's defaults say. The originals are only read.
+// metadata is never written into the PNG: only a sidecar file, when Export's
+// defaults say so. The originals are only read.
 
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -25,6 +26,9 @@ import {
   physChunk,
   pngChunks,
   pngHeader,
+  joinPaced,
+  breathe,
+  SLICE_PIXELS,
   pngPixels,
   PNG_SIGNATURE,
   withPhys,
@@ -38,7 +42,7 @@ import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
 import { CONVERT_TMP } from '../media/convert'
 import type { Database } from '../services/db'
-import { buildMeta, sidecarText, withPngText } from './metadata'
+import { buildMeta, sidecarText } from './metadata'
 import { contextOf } from './export'
 
 /** The largest print Save for print makes (pixels; only this path). */
@@ -73,12 +77,12 @@ const KEEP = new Set(['iCCP', 'sRGB', 'gAMA', 'cHRM', 'cICP', 'tIME'])
 /** A PNG's text and EXIF chunks: dropped, never inflated (the sidecar keeps the metadata). */
 const DROP = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf'])
 
-/** The PNG without its text and EXIF chunks (nothing else changes). */
-function withoutText(bytes: Uint8Array): Uint8Array {
+/** The PNG without its text and EXIF chunks (nothing else changes; copied in slices). */
+async function withoutText(bytes: Uint8Array): Promise<Uint8Array> {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const chunks = pngChunks(bytes)
   if (!chunks.some((c) => DROP.has(c.type))) return bytes
-  return Buffer.concat([
+  return joinPaced([
     PNG_SIGNATURE,
     ...chunks
       .filter((c) => !DROP.has(c.type))
@@ -93,16 +97,22 @@ function keptChunks(bytes: Uint8Array): Buffer[] {
     .map((c) => b.subarray(c.at, c.at + 12 + c.data.length))
 }
 
-/** The centre `w` × `h` of a picture at least that big. */
-function cropCentre(img: RgbaImage, w: number, h: number): RgbaImage {
+/** The centre `w` × `h` of a picture at least that big (rows copied in slices). */
+async function cropCentre(img: RgbaImage, w: number, h: number): Promise<RgbaImage> {
   const x0 = Math.floor((img.width - w) / 2)
   const y0 = Math.floor((img.height - h) / 2)
   const data = new Uint8Array(w * h * 4)
-  for (let y = 0; y < h; y++)
+  let done = 0
+  for (let y = 0; y < h; y++) {
     data.set(
       img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x0 + w) * 4),
       y * w * 4
     )
+    if ((done += w) >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
+  }
   return { width: w, height: h, data }
 }
 
@@ -283,13 +293,13 @@ export class PrintSaveService {
       throw new Error('Its file changed: try again.')
     // A PNG loses its text and EXIF chunks (never inflated); a JPEG or WebP
     // (nothing compressed in its metadata) has its location removed as Export does.
-    if (isPng(src)) src = withoutText(src)
+    if (isPng(src)) src = await withoutText(src)
     else if (this.d.removeLocation()) {
       const r = removeLocation(src)
       if (r.removed.length) src = new Uint8Array(r.bytes)
     }
     let out: Buffer
-    if (it.how === 'exact') out = withPhys(src, p.ppi)
+    if (it.how === 'exact') out = await withPhys(src, p.ppi)
     else {
       const big = it.how === 'trim' ? src : await this.scale(src, f.mime, it)
       const img = await pngPixels(big, PRINT_SCALE.maxPixels)
@@ -301,20 +311,20 @@ export class PrintSaveService {
       )
         throw new Error('The resized image wasn’t the size expected.')
       const kept = it.how === 'trim' ? keptChunks(src) : []
-      out = await writeRgbaPng(cropCentre(img, it.to.width, it.to.height), [
+      out = await writeRgbaPng(await cropCentre(img, it.to.width, it.to.height), [
         ...kept,
         physChunk(p.ppi)
       ])
     }
     const { metadata, fields } = this.d.exportMeta()
+    // Never into the PNG (the dialog promises text metadata is left out): a sidecar only.
     const meta =
-      metadata === 'none'
+      metadata !== 'sidecar'
         ? null
         : {
             ...buildMeta(a, fields, contextOf(this.d.db, a)),
             print: { name: p.name, ppi: p.ppi, width: it.to.width, height: it.to.height }
           }
-    if (meta && metadata === 'png-text') out = withPngText(out, meta)
     // Never over a file: exclusive create; a taken name gets a suffix only with "keep both".
     const stem = safeSegment(a.name, 'image', 100)
     for (let attempt = 0; attempt < 20; attempt++) {
@@ -329,7 +339,7 @@ export class PrintSaveService {
         if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
         throw err
       }
-      if (meta && metadata === 'sidecar') {
+      if (meta) {
         const scNames = new Set((await readdir(folder)).map((n) => n.toLowerCase()))
         const sc = uniqueName(name.slice(0, -4), '.json', (n) => scNames.has(n.toLowerCase()))
         await writeNewFile(join(folder, sc), Buffer.from(sidecarText(meta), 'utf8'))

@@ -55,7 +55,7 @@ interface Setup {
 
 async function setup(
   name: string,
-  o: { ffmpeg?: boolean; removeLocation?: boolean } = {}
+  o: { ffmpeg?: boolean; removeLocation?: boolean; metadata?: 'none' | 'png-text' | 'sidecar' } = {}
 ): Promise<Setup> {
   const x = await chatHarness(name)
   h = x
@@ -71,7 +71,7 @@ async function setup(
     ffmpeg: async () =>
       o.ffmpeg === false ? null : { file: process.execPath, prefix: [FAKE_FFMPEG] },
     removeLocation: () => o.removeLocation ?? true,
-    exportMeta: () => ({ metadata: 'none', fields: [] }),
+    exportMeta: () => ({ metadata: o.metadata ?? 'none', fields: ['prompt', 'model'] }),
     pickFolder: async (def) => {
       picks.push(def)
       return folder
@@ -229,6 +229,23 @@ describe('Save for print', () => {
     expect(zlib.inflateSync).not.toHaveBeenCalled()
     const out = await readFile(join(s.folder, 'located.png'))
     expect(pngChunks(out).map((x) => x.type)).toEqual(['IHDR', 'sRGB', 'pHYs', 'IDAT', 'IEND'])
+  })
+
+  it('metadata is never written into the PNG: “In the PNG” writes none, a sidecar only when set', async () => {
+    for (const metadata of ['png-text', 'sidecar'] as const) {
+      const s = await setup(`print-meta-${metadata}`, { ffmpeg: false, metadata })
+      const a = await s.save(solid(815, 1110), 'card', card)
+      s.h.db.assets.put({ ...a, prompt: 'a secret prompt' })
+      const f = await s.svc.chooseFolder([a.id])
+      await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: false })
+      const out = await readFile(join(s.folder, 'card.png'))
+      expect(pngChunks(out).map((x) => x.type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'IEND'])
+      expect(out.includes('a secret prompt')).toBe(false)
+      const names = await readdir(s.folder)
+      expect(names.some((n) => n.endsWith('.json'))).toBe(metadata === 'sidecar')
+      await h!.close()
+      h = undefined
+    }
   })
 
   it('an image with a rotation flag is refused; the size comes from the file, never the records', async () => {

@@ -115,7 +115,7 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
         <DialogHeader
           icon={<Printer className="size-4" />}
           title={ids.length === 1 ? 'Save for print' : `Save ${ids.length} images for print`}
-          description="A PNG at the print size’s exact pixels with the PPI written in, named after the image. Never stretched, never over a file; location and text metadata are left out of the file."
+          description="A PNG at the print size’s exact pixels with the PPI written in, named after the image. Never stretched, never over a file; location and text metadata are left out of the file (a sidecar file keeps it when Export is set to one)."
         />
         <div className="flex max-h-[55vh] flex-col gap-2 overflow-auto px-5 py-2 text-[13px]">
           {/* Always here, so a pick can be changed (images made for a print size keep theirs). */}

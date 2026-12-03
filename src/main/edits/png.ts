@@ -4,11 +4,10 @@
 // some transparent pixels); every pixel's RGBA and a writer (Phase 14c: keep
 // outside the mask, Save for print), and the pHYs chunk (pixels per metre).
 
-import { crc32 as zlibCrc32, deflate, deflateSync, inflate } from 'node:zlib'
+import { crc32 as zlibCrc32, createDeflate, deflateSync, inflate } from 'node:zlib'
 import { promisify } from 'node:util'
 
 const inflateAsync = promisify(inflate)
-const deflateAsync = promisify(deflate)
 
 export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -343,9 +342,10 @@ export async function writeRgbaPng(img: RgbaImage, before: Buffer[] = []): Promi
   if (img.data.length !== img.width * img.height * 4)
     throw new Error('The pixels don’t fit the size.')
   // The rows packed in slices too (a 4096² picture is 64 MB of them).
-  const raw = Buffer.alloc((img.width * 4 + 1) * img.height)
+  const raw = Buffer.allocUnsafe((img.width * 4 + 1) * img.height)
   let done = 0
   for (let y = 0; y < img.height; y++) {
+    raw[y * (img.width * 4 + 1)] = 0 // filter "none"
     raw.set(
       img.data.subarray(y * img.width * 4, (y + 1) * img.width * 4),
       y * (img.width * 4 + 1) + 1
@@ -355,14 +355,69 @@ export async function writeRgbaPng(img: RgbaImage, before: Buffer[] = []): Promi
       await breathe()
     }
   }
-  const idat = await deflateAsync(raw)
-  return Buffer.concat([
+  return joinPaced([
     PNG_SIGNATURE,
     pngChunk('IHDR', rgbaHeader(img.width, img.height)),
     ...before,
-    pngChunk('IDAT', idat),
+    ...(await bigChunk('IDAT', await deflateParts(raw))),
     pngChunk('IEND', Buffer.alloc(0))
   ])
+}
+
+/** zlib's output kept as the pieces it comes in (zlib's own one-shot call joins them in one copy). */
+function deflateParts(raw: Buffer): Promise<Buffer[]> {
+  return new Promise((resolve, reject) => {
+    const z = createDeflate()
+    const out: Buffer[] = []
+    z.on('data', (c: Buffer) => out.push(c))
+    z.on('end', () => resolve(out))
+    z.on('error', reject)
+    z.end(raw)
+  })
+}
+
+/** Copy slices of a big write (a 40 MP print's IDAT can be 150 MB): the main process breathes between. */
+const COPY_SLICE = 4 * 1024 * 1024
+
+/** The parts as one buffer, copied in slices (never one long copy). */
+export async function joinPaced(parts: readonly Uint8Array[]): Promise<Buffer> {
+  const out = Buffer.allocUnsafe(parts.reduce((n, p) => n + p.byteLength, 0))
+  let at = 0
+  let done = 0
+  for (const p of parts) {
+    for (let i = 0; i < p.byteLength; i += COPY_SLICE) {
+      const slice = p.subarray(i, Math.min(p.byteLength, i + COPY_SLICE))
+      out.set(slice, at + i)
+      if ((done += slice.byteLength) >= COPY_SLICE) {
+        done = 0
+        await breathe()
+      }
+    }
+    at += p.byteLength
+  }
+  return out
+}
+
+/** A chunk's parts (length, type, its data's pieces, CRC) for `joinPaced`: the CRC in slices. */
+async function bigChunk(type: string, data: Buffer[]): Promise<Buffer[]> {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.reduce((n, d) => n + d.length, 0))
+  const name = Buffer.from(type, 'ascii')
+  let c = zlibCrc32(name)
+  let done = 0
+  for (const d of data) {
+    for (let i = 0; i < d.length; i += COPY_SLICE) {
+      const slice = d.subarray(i, Math.min(d.length, i + COPY_SLICE))
+      c = zlibCrc32(slice, c)
+      if ((done += slice.length) >= COPY_SLICE) {
+        done = 0
+        await breathe()
+      }
+    }
+  }
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(c >>> 0)
+  return [len, name, ...data, crc]
 }
 
 export type Pixel = (x: number, y: number) => [number, number, number, number]
@@ -397,7 +452,7 @@ export function physChunk(ppi: number): Buffer {
 }
 
 /** The PNG with its pHYs set to this PPI (any old one replaced; put before the first IDAT). */
-export function withPhys(bytes: Uint8Array, ppi: number): Buffer {
+export async function withPhys(bytes: Uint8Array, ppi: number): Promise<Buffer> {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const parts: Buffer[] = [PNG_SIGNATURE]
   let put = false
@@ -410,7 +465,7 @@ export function withPhys(bytes: Uint8Array, ppi: number): Buffer {
     parts.push(b.subarray(c.at, c.at + 12 + c.data.length))
   }
   if (!put) throw new Error('The PNG has no pixels.')
-  return Buffer.concat(parts)
+  return joinPaced(parts)
 }
 
 /** The PPI a PNG's pHYs says (rounded), or null without one in metres. */

@@ -1,7 +1,7 @@
 // Phase 14c: every pixel of a PNG as RGBA, the writer (moved from fixtures),
 // and the pHYs chunk (PPI as pixels per metre).
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { deflateSync } from 'node:zlib'
 import { randomFillSync } from 'node:crypto'
 import {
@@ -153,6 +153,26 @@ describe('pngPixels', () => {
     expect(worst).toBeLessThan(50)
   })
 
+  it('a big write is never one long copy: no Buffer.concat over 4 MB (IDAT, pHYs, the file)', async () => {
+    const w = 2048
+    const data = randomFillSync(new Uint8Array(w * w * 4))
+    const sizes: number[] = []
+    const concat = Buffer.concat
+    const spy = vi.spyOn(Buffer, 'concat').mockImplementation((list, n) => {
+      const out = concat(list, n)
+      sizes.push(out.length)
+      return out
+    })
+    try {
+      const png = await writeRgbaPng({ width: w, height: w, data })
+      expect(png.length).toBeGreaterThan(16_000_000)
+      await withPhys(png, 300)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(4 * 1024 * 1024)
+  })
+
   it('agrees with pngAlpha on the alpha', async () => {
     const png = encodePng(5, 3, (x, y) => [0, 0, 0, (x * 40 + y) & 255])
     const img = await pngPixels(png)
@@ -183,7 +203,7 @@ describe('pHYs', () => {
     expect(ppiToPerMetre(72)).toBe(2835)
   })
 
-  it('replaces any old pHYs, before the first IDAT, leaving every other chunk as it was', () => {
+  it('replaces any old pHYs, before the first IDAT, leaving every other chunk as it was', async () => {
     const base = encodePng(2, 2, () => [1, 2, 3, 4])
     const text = pngChunk('tEXt', Buffer.from('Title\0x', 'latin1'))
     const chunks = pngChunks(base)
@@ -194,7 +214,7 @@ describe('pHYs', () => {
       text,
       ...chunks.map((c) => base.subarray(c.at, c.at + 12 + c.data.length)).slice(1)
     ])
-    const out = withPhys(withText, 600)
+    const out = await withPhys(withText, 600)
     expect(pngChunks(out).map((c) => c.type)).toEqual(['IHDR', 'tEXt', 'pHYs', 'IDAT', 'IEND'])
     expect(pngPpi(out)).toEqual({ x: 600, y: 600 })
     const before = pngChunks(withText).filter((c) => c.type !== 'pHYs')
