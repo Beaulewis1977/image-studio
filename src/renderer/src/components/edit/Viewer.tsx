@@ -1,9 +1,11 @@
 // The full-size viewer (Phase 3; moved here from ImageCard.tsx in Phase 4 so
 // the gallery uses it too): zoom with the wheel or the buttons, drag to pan,
 // double-click to fit, and the image's versions beside it when it has any.
+// Phase 14c: print guides (trim, bleed, safe area, corners) and background
+// swatches for transparent images, on screen only (never in the file).
 
 import { useEffect, useRef, useState } from 'react'
-import { Columns2, FileText, Film, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { Columns2, FileText, Film, Frame, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Dialog as D } from 'radix-ui'
 import type { Asset } from '@shared/entities'
 import type { LineageTree as Tree } from '@shared/edits'
@@ -18,6 +20,15 @@ import { LineageTree } from './LineageTree'
 import { ConvertPanel } from '../media/ConvertPanel'
 import { onPhone } from '@/lib/platform'
 import { CompareDialog } from '../gallery/Compare'
+import { useApp } from '@/lib/store'
+import { guidesSvg } from '@shared/print'
+
+/** The stage's backgrounds behind transparent pixels. */
+const BACKGROUNDS = [
+  { id: 'checker', label: 'Checkerboard' },
+  { id: '#ffffff', label: 'White' },
+  { id: '#000000', label: 'Black' }
+] as const
 
 export function Viewer({
   asset: first,
@@ -39,6 +50,11 @@ export function Viewer({
   // The version picked in the tree: its own record (a related GIF or video
   // plays with its own controls).
   const [picked, setPicked] = useState<Asset | null>(null)
+  // Print guides (Phase 14c): from the image's print size, or one you pick.
+  const [guides, setGuides] = useState(false)
+  const [guideId, setGuideId] = useState<string>('')
+  const [bg, setBg] = useState<string>('checker')
+  const sizes = useApp((s) => s.settings.print.sizes)
   useEffect(() => {
     if (shown === first.id) return
     let live = true
@@ -64,6 +80,12 @@ export function Viewer({
       : picked?.id === shown
         ? picked
         : { ...first, id: shown, animated: false, media: 'image' }
+  const still = !isMoving(current) && (current.media ?? 'image') === 'image'
+  const guidePrint = current.print ?? sizes.find((p) => p.id === guideId)
+  const guideUrl =
+    guides && still && guidePrint && current.width && current.height
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(guidesSvg(guidePrint, current.width, current.height))}`
+      : null
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* A narrow screen (the phone): the versions are a short strip above the picture. */}
@@ -94,7 +116,9 @@ export function Viewer({
         )}
         <div
           data-viewer-stage
-          className="checkerboard relative min-h-0 min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
+          className={`${bg === 'checker' ? 'checkerboard ' : ''}relative min-h-0 min-w-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing`}
+          style={bg === 'checker' ? undefined : { background: bg }}
+          data-viewer-bg={bg}
           onWheel={(e) =>
             setZoom((z) => Math.min(8, Math.max(0.25, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))))
           }
@@ -121,6 +145,68 @@ export function Viewer({
               transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
             }}
           />
+          {guideUrl && (
+            <img
+              src={guideUrl}
+              alt=""
+              aria-hidden
+              draggable={false}
+              data-print-guides
+              className="pointer-events-none absolute top-1/2 left-1/2 max-h-full max-w-full select-none"
+              style={{
+                transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
+              }}
+            />
+          )}
+          {still && (
+            <div className="absolute top-3 left-3 flex items-center gap-1 rounded-lg border border-border bg-popover p-1 shadow">
+              {BACKGROUNDS.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  aria-label={`Background: ${b.label}`}
+                  aria-pressed={bg === b.id}
+                  onClick={() => setBg(b.id)}
+                  className={`size-5 rounded border ${bg === b.id ? 'border-primary ring-1 ring-primary' : 'border-border'} ${b.id === 'checker' ? 'checkerboard' : ''}`}
+                  style={b.id === 'checker' ? undefined : { background: b.id }}
+                />
+              ))}
+              <input
+                type="color"
+                aria-label="Background: a colour you pick"
+                value={bg.startsWith('#') ? bg : '#808080'}
+                onChange={(e) => setBg(e.target.value)}
+                className="size-5 cursor-pointer rounded border border-border bg-transparent p-0"
+              />
+              <Button
+                size="icon-xs"
+                variant={guides ? 'secondary' : 'ghost'}
+                aria-label="Print guides"
+                aria-pressed={guides}
+                title="Print guides: trim, bleed, safe area and corners (on screen only)"
+                onClick={() => setGuides((g) => !g)}
+              >
+                <Frame />
+              </Button>
+              {guides && !current.print && (
+                <select
+                  aria-label="Print size for the guides"
+                  value={guideId}
+                  onChange={(e) => setGuideId(e.target.value)}
+                  className="h-6 rounded border border-border bg-popover px-1 text-2xs"
+                >
+                  <option value="">
+                    {sizes.length ? 'Pick a print size' : 'No print sizes yet'}
+                  </option>
+                  {sizes.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
           <div className="absolute right-3 bottom-3 flex gap-1 rounded-lg border border-border bg-popover p-1 shadow">
             <Button
               size="icon-xs"

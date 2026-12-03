@@ -8,6 +8,7 @@ import {
   describeRequest,
   formatLength,
   guidePixels,
+  guidesSvg,
   parseLength,
   printFits,
   printPixels,
@@ -74,6 +75,28 @@ describe('lengths and pixels', () => {
 
   it('guides in pixels', () => {
     expect(guidePixels(card(600))).toEqual({ bleed: 71, safe: 71, corner: 83 })
+  })
+
+  it('guides drawn over the image: the document fitted and centred, trim and safe area inside', () => {
+    const svg = guidesSvg(card(300), 816, 1120)
+    expect(svg).toContain('width="816" height="1120"')
+    // 815 × 1110 covering 816 × 1120: scale 1120 / 1110, centred (a little wider than the image).
+    const doc =
+      /data-guide="document" x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)"/.exec(
+        svg
+      )!
+    expect(Number(doc[4])).toBeCloseTo(1120, 6)
+    expect(Number(doc[2])).toBeCloseTo(0, 6)
+    expect(Number(doc[1])).toBeCloseTo((816 - (815 * 1120) / 1110) / 2, 6)
+    expect(svg).toContain('data-guide="trim"')
+    expect(svg).toContain('data-guide="safe"')
+    expect(
+      guidesSvg(
+        { ...card(300), bleed: undefined, safeInset: undefined, corner: undefined },
+        816,
+        1120
+      )
+    ).not.toContain('trim')
   })
 })
 

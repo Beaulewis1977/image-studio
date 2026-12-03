@@ -202,3 +202,28 @@ export function printFits(
   const r = requestFor(p, rules)
   return !!r && `${r.width}x${r.height}` === image.size
 }
+
+/**
+ * The print guides for an image `w` × `h` (on screen only, never in the file):
+ * an SVG the image's size with the trim line (bleed inside it), the safe area
+ * and the rounded corners. The print's document is fitted over the image,
+ * centred (as Save for print trims it).
+ */
+export function guidesSvg(p: PrintSize, w: number, h: number): string {
+  const t = printPixels(p)
+  const g = guidePixels(p)
+  // Scale document pixels to the image's: cover, centred.
+  const s = Math.max(w / t.width, h / t.height)
+  const dx = (w - t.width * s) / 2
+  const dy = (h - t.height * s) / 2
+  const rect = (inset: number, r: number, color: string, dash: string, name: string): string =>
+    `<rect data-guide="${name}" x="${dx + inset * s}" y="${dy + inset * s}" width="${Math.max(0, (t.width - 2 * inset) * s)}" height="${Math.max(0, (t.height - 2 * inset) * s)}" rx="${r * s}" fill="none" stroke="${color}" stroke-width="${Math.max(1, w / 500)}" stroke-dasharray="${dash}" vector-effect="non-scaling-stroke"/>`
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
+    rect(0, 0, '#888888', '2 2', 'document'),
+    g.bleed ? rect(g.bleed, g.corner, '#e11d48', '6 3', 'trim') : '',
+    !g.bleed && g.corner ? rect(0, g.corner, '#e11d48', '6 3', 'trim') : '',
+    g.safe ? rect(g.bleed + g.safe, 0, '#2563eb', '3 3', 'safe') : '',
+    '</svg>'
+  ].join('')
+}
