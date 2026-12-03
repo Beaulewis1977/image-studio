@@ -410,8 +410,12 @@ export class PrintSaveService {
     return path
   }
 
+  /**
+   * Writes only a change still waiting to be saved: never the defaults over
+   * the remembered folders when the store wasn't read this run.
+   */
   async close(): Promise<void> {
-    await this.folders.flush().catch(() => undefined)
+    await this.folders.idle().catch(() => undefined)
   }
 }
 

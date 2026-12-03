@@ -413,6 +413,40 @@ describe('Save for print', () => {
     expect((await readdir(s.folder)).filter((n) => n.endsWith('.png'))).toHaveLength(2)
   })
 
+  it('a quit without Save for print keeps the remembered folders (never the defaults over them)', async () => {
+    const s = await setup('print-folders-quit', { ffmpeg: false })
+    const a = await s.save(solid(816, 1120), 'card', card)
+    await s.svc.chooseFolder([a.id])
+    await s.svc.close()
+    const file = join(s.h.dataDir, 'print-folders.json')
+    const stored = await readFile(file, 'utf8')
+    expect(JSON.parse(stored)).toEqual({ folders: { _: s.folder } })
+    // The next start: Save for print isn't used, the app quits.
+    const next = (picks: (string | undefined)[]) =>
+      new PrintSaveService({
+        db: s.h.db,
+        dataDir: s.h.dataDir,
+        roots: [s.h.dataDir],
+        fileOf: (id) => s.h.images.fileOf(id),
+        ffmpeg: async () => null,
+        removeLocation: () => true,
+        exportMeta: () => ({ metadata: 'none', fields: [] }),
+        pickFolder: async (def) => {
+          picks.push(def)
+          return s.folder
+        },
+        openPath: async () => '',
+        showItem: () => undefined,
+        timeoutMs: 10_000
+      })
+    await next([]).close()
+    expect(await readFile(file, 'utf8')).toBe(stored)
+    // And the start after that still starts in it.
+    const picks: (string | undefined)[] = []
+    await next(picks).chooseFolder([a.id])
+    expect(picks).toEqual([s.folder])
+  })
+
   it('remembers the folder per project, and opens or shows only files it just saved', async () => {
     const s = await setup('print-open', { ffmpeg: false })
     const a = await s.save(solid(816, 1120), 'card', card)
