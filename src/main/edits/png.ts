@@ -1,9 +1,14 @@
-// PNG reading for edits (pure JS with node:zlib: no native modules): the
+// PNG reading and writing (pure JS with node:zlib: no native modules): the
 // chunk list, and the alpha of every pixel, so a mask or markup layer can be
 // checked before it's sent (an alpha channel, the same size as the image,
-// some transparent pixels).
+// some transparent pixels); every pixel's RGBA and a writer (Phase 14c: keep
+// outside the mask, Save for print), and the pHYs chunk (pixels per metre).
 
-import { inflateSync } from 'node:zlib'
+import { deflate, deflateSync, inflate, inflateSync } from 'node:zlib'
+import { promisify } from 'node:util'
+
+const inflateAsync = promisify(inflate)
+const deflateAsync = promisify(deflate)
 
 export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -104,6 +109,36 @@ export function pngHasAlpha(chunks: PngChunk[]): boolean {
 
 const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }
 
+/** Undo one row's PNG filter (its filter byte is at `at`) into `cur`. */
+function unfilterLine(
+  raw: Uint8Array,
+  at: number,
+  stride: number,
+  bpp: number,
+  prev: Uint8Array,
+  cur: Uint8Array
+): void {
+  const f = raw[at]
+  const line = raw.subarray(at + 1, at + 1 + stride)
+  for (let i = 0; i < stride; i++) {
+    const a = i >= bpp ? cur[i - bpp] : 0
+    const b = prev[i]
+    const c = i >= bpp ? prev[i - bpp] : 0
+    let v = line[i]
+    if (f === 1) v += a
+    else if (f === 2) v += b
+    else if (f === 3) v += (a + b) >> 1
+    else if (f === 4) {
+      const p = a + b - c
+      const pa = Math.abs(p - a)
+      const pb = Math.abs(p - b)
+      const pc = Math.abs(p - c)
+      v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+    }
+    cur[i] = v & 255
+  }
+}
+
 /** The largest picture this decodes (a mask is the image's size: 4K is ~8.3 MP). */
 const MAX_DECODE_PIXELS = 40_000_000
 
@@ -130,25 +165,7 @@ export function pngAlpha(bytes: Uint8Array): { width: number; height: number; al
   let prev = new Uint8Array(stride)
   let cur = new Uint8Array(stride)
   for (let y = 0; y < h.height; y++) {
-    const f = raw[y * (stride + 1)]
-    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1))
-    for (let i = 0; i < stride; i++) {
-      const a = i >= bpp ? cur[i - bpp] : 0
-      const b = prev[i]
-      const c = i >= bpp ? prev[i - bpp] : 0
-      let v = line[i]
-      if (f === 1) v += a
-      else if (f === 2) v += b
-      else if (f === 3) v += (a + b) >> 1
-      else if (f === 4) {
-        const p = a + b - c
-        const pa = Math.abs(p - a)
-        const pb = Math.abs(p - b)
-        const pc = Math.abs(p - c)
-        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c
-      }
-      cur[i] = v & 255
-    }
+    unfilterLine(raw, y * (stride + 1), stride, bpp, prev, cur)
     for (let x = 0; x < h.width; x++) {
       let al = 255
       if (h.colorType === 6 || h.colorType === 4) {
@@ -181,4 +198,196 @@ export function transparentShare(alpha: Uint8Array): number {
   let n = 0
   for (const a of alpha) if (a === 0) n++
   return alpha.length ? n / alpha.length : 0
+}
+
+// ─── Every pixel, and writing (Phase 14c) ────────────────────────────────
+
+export interface RgbaImage {
+  width: number
+  height: number
+  /** 4 bytes a pixel (R, G, B, A), row by row. */
+  data: Uint8Array
+}
+
+/** Let the main process breathe between slices of a big picture. */
+const breathe = (): Promise<void> => new Promise((r) => setImmediate(r))
+const ROWS_PER_SLICE = 64
+
+/**
+ * Every pixel as 8-bit RGBA, exactly as stored (no colour or gamma change).
+ * 8-bit (or less) non-interlaced PNGs of any colour type, with tRNS; 16-bit
+ * and interlaced ones throw with a plain reason (they can't be kept exactly).
+ * Async: zlib runs off the main thread and the rows go in slices.
+ */
+export async function pngPixels(
+  bytes: Uint8Array,
+  maxPixels = MAX_DECODE_PIXELS
+): Promise<RgbaImage> {
+  const chunks = pngChunks(bytes)
+  const h = pngHeader(chunks)
+  if (h.interlaced) throw new Error('It’s an interlaced PNG.')
+  if (h.bitDepth === 16) throw new Error('It’s a 16-bit PNG.')
+  const ch = CHANNELS[h.colorType]
+  if (!ch || ![1, 2, 4, 8].includes(h.bitDepth)) throw new Error('This PNG type isn’t supported.')
+  if (!h.width || !h.height || h.width * h.height > maxPixels)
+    throw new Error(`It’s too large (over ${maxPixels.toLocaleString('en-US')} pixels).`)
+  const bitsPerPixel = ch * h.bitDepth
+  const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8))
+  const stride = Math.ceil((h.width * bitsPerPixel) / 8)
+  const raw = await inflateAsync(
+    Buffer.concat(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data))
+  )
+  if (raw.length < (stride + 1) * h.height) throw new Error('The PNG’s pixels are cut short.')
+  const plte = chunks.find((c) => c.type === 'PLTE')?.data
+  const trns = chunks.find((c) => c.type === 'tRNS')?.data
+  if (h.colorType === 3 && !plte) throw new Error('The PNG has no palette.')
+  // A single transparent colour (gray or RGB), scaled to the bit depth.
+  const key =
+    trns && h.colorType === 0 && trns.length >= 2
+      ? [trns.readUInt16BE(0)]
+      : trns && h.colorType === 2 && trns.length >= 6
+        ? [trns.readUInt16BE(0), trns.readUInt16BE(2), trns.readUInt16BE(4)]
+        : null
+  const max = (1 << h.bitDepth) - 1
+  const out = new Uint8Array(h.width * h.height * 4)
+  let prev = new Uint8Array(stride)
+  let cur = new Uint8Array(stride)
+  const sample = (x: number): number => {
+    if (h.bitDepth === 8) return cur[x]
+    const per = 8 / h.bitDepth
+    return (cur[Math.floor(x / per)] >> (8 - h.bitDepth * ((x % per) + 1))) & max
+  }
+  for (let y = 0; y < h.height; y++) {
+    unfilterLine(raw, y * (stride + 1), stride, bpp, prev, cur)
+    let o = y * h.width * 4
+    for (let x = 0; x < h.width; x++, o += 4) {
+      if (h.colorType === 6) {
+        const i = x * 4
+        out[o] = cur[i]
+        out[o + 1] = cur[i + 1]
+        out[o + 2] = cur[i + 2]
+        out[o + 3] = cur[i + 3]
+      } else if (h.colorType === 2) {
+        const i = x * 3
+        out[o] = cur[i]
+        out[o + 1] = cur[i + 1]
+        out[o + 2] = cur[i + 2]
+        out[o + 3] =
+          key && cur[i] === key[0] && cur[i + 1] === key[1] && cur[i + 2] === key[2] ? 0 : 255
+      } else if (h.colorType === 4) {
+        const i = x * 2
+        out[o] = out[o + 1] = out[o + 2] = cur[i]
+        out[o + 3] = cur[i + 1]
+      } else if (h.colorType === 0) {
+        const v = sample(x)
+        out[o] = out[o + 1] = out[o + 2] = Math.round((v * 255) / max)
+        out[o + 3] = key && v === key[0] ? 0 : 255
+      } else {
+        const idx = sample(x)
+        if (idx * 3 + 2 >= plte!.length) throw new Error('The PNG’s palette is too short.')
+        out[o] = plte![idx * 3]
+        out[o + 1] = plte![idx * 3 + 1]
+        out[o + 2] = plte![idx * 3 + 2]
+        out[o + 3] = trns && idx < trns.length ? trns[idx] : 255
+      }
+    }
+    const t = prev
+    prev = cur
+    cur = t
+    if (y % ROWS_PER_SLICE === ROWS_PER_SLICE - 1) await breathe()
+  }
+  return { width: h.width, height: h.height, data: out }
+}
+
+/** The IHDR of an 8-bit RGBA PNG. */
+function rgbaHeader(width: number, height: number): Buffer {
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 6 // RGBA
+  return ihdr
+}
+
+/** Rows with filter "none" in front of each (what IDAT compresses). */
+function rawRows(width: number, height: number, rgba: Uint8Array): Buffer {
+  const raw = Buffer.alloc((width * 4 + 1) * height)
+  for (let y = 0; y < height; y++)
+    raw.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1)
+  return raw
+}
+
+/**
+ * An 8-bit RGBA PNG of these pixels. `before` are extra chunks put between
+ * IHDR and IDAT (whole chunks, e.g. from `pngChunk`), in order.
+ */
+export async function writeRgbaPng(img: RgbaImage, before: Buffer[] = []): Promise<Buffer> {
+  if (img.data.length !== img.width * img.height * 4)
+    throw new Error('The pixels don’t fit the size.')
+  const idat = await deflateAsync(rawRows(img.width, img.height, img.data))
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', rgbaHeader(img.width, img.height)),
+    ...before,
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0))
+  ])
+}
+
+export type Pixel = (x: number, y: number) => [number, number, number, number]
+
+/** A small RGBA PNG from a pixel function (fixtures and tests; synchronous). */
+export function encodePng(width: number, height: number, pixel: Pixel): Buffer {
+  const data = new Uint8Array(width * height * 4)
+  for (let y = 0, o = 0; y < height; y++)
+    for (let x = 0; x < width; x++, o += 4) data.set(pixel(x, y), o)
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', rgbaHeader(width, height)),
+    pngChunk('IDAT', deflateSync(rawRows(width, height, data))),
+    pngChunk('IEND', Buffer.alloc(0))
+  ])
+}
+
+/** Pixels per metre for a PPI (an integer, rounded: 600 → 23,622; 300 → 11,811). */
+export function ppiToPerMetre(ppi: number): number {
+  // ppi / 0.0254, in integers: (ppi × 10,000 + 127) div 254.
+  return Math.floor((ppi * 10_000 + 127) / 254)
+}
+
+/** A pHYs chunk (whole, with length and CRC) saying this PPI, in pixels per metre. */
+export function physChunk(ppi: number): Buffer {
+  const d = Buffer.alloc(9)
+  const ppm = ppiToPerMetre(ppi)
+  d.writeUInt32BE(ppm, 0)
+  d.writeUInt32BE(ppm, 4)
+  d[8] = 1 // the unit is the metre
+  return pngChunk('pHYs', d)
+}
+
+/** The PNG with its pHYs set to this PPI (any old one replaced; put before the first IDAT). */
+export function withPhys(bytes: Uint8Array, ppi: number): Buffer {
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const parts: Buffer[] = [PNG_SIGNATURE]
+  let put = false
+  for (const c of pngChunks(bytes)) {
+    if (c.type === 'pHYs') continue
+    if (c.type === 'IDAT' && !put) {
+      parts.push(physChunk(ppi))
+      put = true
+    }
+    parts.push(b.subarray(c.at, c.at + 12 + c.data.length))
+  }
+  if (!put) throw new Error('The PNG has no pixels.')
+  return Buffer.concat(parts)
+}
+
+/** The PPI a PNG's pHYs says (rounded), or null without one in metres. */
+export function pngPpi(bytes: Uint8Array): { x: number; y: number } | null {
+  const c = pngChunks(bytes).find((x) => x.type === 'pHYs')
+  if (!c || c.data.length < 9 || c.data[8] !== 1) return null
+  return {
+    x: Math.round(c.data.readUInt32BE(0) * 0.0254),
+    y: Math.round(c.data.readUInt32BE(4) * 0.0254)
+  }
 }

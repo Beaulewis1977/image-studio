@@ -1,0 +1,147 @@
+// Phase 14c: every pixel of a PNG as RGBA, the writer (moved from fixtures),
+// and the pHYs chunk (PPI as pixels per metre).
+
+import { describe, expect, it } from 'vitest'
+import { deflateSync } from 'node:zlib'
+import {
+  PNG_SIGNATURE,
+  encodePng,
+  physChunk,
+  pngAlpha,
+  pngChunk,
+  pngChunks,
+  pngPixels,
+  pngPpi,
+  ppiToPerMetre,
+  withPhys,
+  writeRgbaPng
+} from '../src/main/edits/png'
+import { encodePng as fixturesEncode } from '../src/main/fixtures/png'
+
+/** A PNG of any type from raw scanlines (each already with its filter byte). */
+function rawPng(
+  w: number,
+  h: number,
+  bitDepth: number,
+  colorType: number,
+  rows: number[][],
+  extra: Buffer[] = [],
+  interlace = 0
+): Buffer {
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = bitDepth
+  ihdr[9] = colorType
+  ihdr[12] = interlace
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', ihdr),
+    ...extra,
+    pngChunk('IDAT', deflateSync(Buffer.from(rows.flat()))),
+    pngChunk('IEND', Buffer.alloc(0))
+  ])
+}
+
+describe('pngPixels', () => {
+  it('reads RGBA exactly, including the colour of transparent pixels', async () => {
+    const png = encodePng(3, 2, (x, y) => [x * 50, y * 60, 7, x === 1 ? 0 : 128 + y])
+    const img = await pngPixels(png)
+    expect(img.width).toBe(3)
+    expect(img.height).toBe(2)
+    expect([...img.data.subarray(4, 8)]).toEqual([50, 0, 7, 0])
+    expect([...img.data.subarray(20, 24)]).toEqual([100, 60, 7, 129])
+  })
+
+  it('undoes every filter type', async () => {
+    // 2×1 RGB rows: Sub, then Up, Average and Paeth on later rows.
+    const rows = [
+      [1, 10, 20, 30, 5, 5, 5], // sub: second pixel = first + 5
+      [2, 1, 1, 1, 1, 1, 1], // up: +1 on the row above
+      [3, 0, 0, 0, 0, 0, 0], // average of left and up
+      [4, 0, 0, 0, 0, 0, 0] // paeth
+    ]
+    const img = await pngPixels(rawPng(2, 4, 8, 2, rows))
+    expect([...img.data.subarray(0, 8)]).toEqual([10, 20, 30, 255, 15, 25, 35, 255])
+    expect([...img.data.subarray(8, 16)]).toEqual([11, 21, 31, 255, 16, 26, 36, 255])
+    expect([...img.data.subarray(16, 24)]).toEqual([5, 10, 15, 255, 10, 18, 25, 255])
+    expect(img.data[24]).toBe(5) // Paeth: left 0, up 5, corner 0 → up
+  })
+
+  it('reads palette with tRNS, low-bit gray, gray+alpha and RGB with a transparent colour', async () => {
+    const plte = pngChunk('PLTE', Buffer.from([255, 0, 0, 0, 255, 0]))
+    const trns = pngChunk('tRNS', Buffer.from([0]))
+    const pal = await pngPixels(rawPng(2, 1, 8, 3, [[0, 0, 1]], [plte, trns]))
+    expect([...pal.data]).toEqual([255, 0, 0, 0, 0, 255, 0, 255])
+    // 1-bit gray: 0b10 → white, black.
+    const gray = await pngPixels(rawPng(2, 1, 1, 0, [[0, 0b10000000]]))
+    expect([...gray.data]).toEqual([255, 255, 255, 255, 0, 0, 0, 255])
+    const ga = await pngPixels(rawPng(1, 1, 8, 4, [[0, 90, 33]]))
+    expect([...ga.data]).toEqual([90, 90, 90, 33])
+    const key = pngChunk('tRNS', Buffer.from([0, 1, 0, 2, 0, 3]))
+    const rgb = await pngPixels(rawPng(2, 1, 8, 2, [[0, 1, 2, 3, 1, 2, 4]], [key]))
+    expect([rgb.data[3], rgb.data[7]]).toEqual([0, 255])
+  })
+
+  it('refuses 16-bit, interlaced and too large pictures with a reason', async () => {
+    await expect(pngPixels(rawPng(1, 1, 16, 2, [[0, 0, 0, 0, 0, 0, 0]]))).rejects.toThrow('16-bit')
+    await expect(pngPixels(rawPng(1, 1, 8, 2, [[0, 0, 0, 0]], [], 1))).rejects.toThrow('interlaced')
+    await expect(
+      pngPixels(
+        encodePng(4, 4, () => [0, 0, 0, 255]),
+        15
+      )
+    ).rejects.toThrow('too large')
+  })
+
+  it('agrees with pngAlpha on the alpha', async () => {
+    const png = encodePng(5, 3, (x, y) => [0, 0, 0, (x * 40 + y) & 255])
+    const img = await pngPixels(png)
+    const { alpha } = pngAlpha(png)
+    expect([...alpha]).toEqual([...img.data].filter((_, i) => i % 4 === 3))
+  })
+})
+
+describe('writing', () => {
+  it('round-trips through writeRgbaPng, with extra chunks before IDAT', async () => {
+    const data = new Uint8Array(4 * 3 * 4).map((_, i) => (i * 37) & 255)
+    const png = await writeRgbaPng({ width: 4, height: 3, data }, [physChunk(300)])
+    const back = await pngPixels(png)
+    expect([...back.data]).toEqual([...data])
+    expect(pngChunks(png).map((c) => c.type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'IEND'])
+  })
+
+  it('fixtures still use the same writer (moved, same bytes)', () => {
+    const f = (x: number, y: number): [number, number, number, number] => [x, y, 3, 255]
+    expect(fixturesEncode(4, 4, f).equals(encodePng(4, 4, f))).toBe(true)
+  })
+})
+
+describe('pHYs', () => {
+  it('turns PPI into whole pixels per metre and back', () => {
+    expect(ppiToPerMetre(600)).toBe(23622)
+    expect(ppiToPerMetre(300)).toBe(11811)
+    expect(ppiToPerMetre(72)).toBe(2835)
+  })
+
+  it('replaces any old pHYs, before the first IDAT, leaving every other chunk as it was', () => {
+    const base = encodePng(2, 2, () => [1, 2, 3, 4])
+    const text = pngChunk('tEXt', Buffer.from('Title\0x', 'latin1'))
+    const chunks = pngChunks(base)
+    const withText = Buffer.concat([
+      PNG_SIGNATURE,
+      ...chunks.map((c) => base.subarray(c.at, c.at + 12 + c.data.length)).slice(0, 1),
+      physChunk(72),
+      text,
+      ...chunks.map((c) => base.subarray(c.at, c.at + 12 + c.data.length)).slice(1)
+    ])
+    const out = withPhys(withText, 600)
+    expect(pngChunks(out).map((c) => c.type)).toEqual(['IHDR', 'tEXt', 'pHYs', 'IDAT', 'IEND'])
+    expect(pngPpi(out)).toEqual({ x: 600, y: 600 })
+    const before = pngChunks(withText).filter((c) => c.type !== 'pHYs')
+    const after = pngChunks(out).filter((c) => c.type !== 'pHYs')
+    expect(after.map((c) => c.data.toString('hex'))).toEqual(
+      before.map((c) => c.data.toString('hex'))
+    )
+  })
+})
