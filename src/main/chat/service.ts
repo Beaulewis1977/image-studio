@@ -38,9 +38,10 @@ import {
   type AssetTool,
   type Project,
   type Session,
+  type PresetTemplate,
   type StylePreset
 } from '@shared/entities'
-import { withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import { cleanNote, withRole, type Lineage, type MessageAttachment } from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
@@ -684,6 +685,37 @@ export class ChatService {
   // ─── Style presets ───
 
   /** Make a preset (no id) or change one. A project's preset needs its project. */
+  /**
+   * A preset's template, checked (Phase 14c): the image (not a layer), a copy
+   * to send that's really a copy of it, and a mask painted on one of them.
+   * What's stored already stays as it is, even while it's in the Trash.
+   */
+  private checkTemplate(t: PresetTemplate, old: PresetTemplate | undefined): PresetTemplate {
+    const get = (id: string) => this.d.db.assets.get(id)
+    const same = (k: 'assetId' | 'sendAssetId' | 'maskId'): boolean =>
+      !!old && old.assetId === t.assetId && old[k] === t[k]
+    const a = get(t.assetId)
+    if (!same('assetId') && (!a || a.source === 'mask' || a.source === 'markup'))
+      throw new Error('That template image isn’t in the app.')
+    if (t.sendAssetId && !same('sendAssetId')) {
+      const copy = get(t.sendAssetId)
+      if (!copy || !isCopyOf(copy, t.assetId, get))
+        throw new Error('The copy to send isn’t a copy of the template.')
+    }
+    if (t.maskId && !same('maskId')) {
+      const m = get(t.maskId)
+      if (!m || m.source !== 'mask' || (m.layerFor !== t.assetId && m.layerFor !== t.sendAssetId))
+        throw new Error('That mask isn’t painted on the template: paint it again.')
+    }
+    const note = cleanNote(t.note)
+    return {
+      assetId: t.assetId,
+      ...(t.sendAssetId ? { sendAssetId: t.sendAssetId } : {}),
+      ...(t.maskId ? { maskId: t.maskId } : {}),
+      ...(note ? { note } : {})
+    }
+  }
+
   savePreset(input: PresetInput): StylePreset {
     const name = input.name.replace(/\s+/g, ' ').trim().slice(0, 80)
     if (!name) throw new Error('A preset needs a name.')
@@ -724,6 +756,13 @@ export class ChatService {
       .slice(0, PRESET_MAX_IMAGES)
       .map((r) => withRole({ ...r, role: 'reference' as const }))
       .map(({ role: _role, ...r }) => r)
+    // Its template (Phase 14c): left out, the stored one stays; null removes it.
+    const template =
+      input.template === undefined
+        ? old?.template
+        : input.template === null
+          ? undefined
+          : this.checkTemplate(input.template, old?.template)
     const p: StylePreset = {
       id: old?.id ?? randomUUID(),
       name,
@@ -731,12 +770,16 @@ export class ChatService {
       text: input.text.trim().slice(0, 10_000),
       position: input.position,
       ...(Object.keys(options).length ? { options } : {}),
-      ...(refs.length ? { references: refs } : {}),
+      ...(template ? { template } : {}),
+      ...(refs.length
+        ? { references: template ? refs.filter((r) => r.assetId !== template.assetId) : refs }
+        : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
       updatedAt: t
     }
-    if (!p.text && !p.options && !p.references)
+    if (p.references && !p.references.length) delete p.references
+    if (!p.text && !p.options && !p.references && !p.template)
       throw new Error('A preset needs a text, options or images.')
     this.d.db.presets.put(p)
     this.emitSessions()

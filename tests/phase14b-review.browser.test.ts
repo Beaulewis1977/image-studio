@@ -249,8 +249,8 @@ describe('round 4: templates move to 14c', () => {
       expect(await items.first().textContent()).toContain('1 · Ref')
       expect(await items.first().locator('[title="Has a mask"]').count()).toBe(0)
       expect(await page.locator('[data-template-ask]').count()).toBe(0)
-      // Your image to edit too. Save current as preset takes your references
-      // only: never a template or a mask.
+      // Your image to edit too. Since 14c, Save current as preset takes it as
+      // the template (its own field) and the old reference stays a reference.
       await page.evaluate(() => {
         ;(globalThis as unknown as { stub: Stub }).stub.nextAttach = ['photo.png']
       })
@@ -261,7 +261,7 @@ describe('round 4: templates move to 14c', () => {
       const editor = page.locator('[data-preset-editor]')
       await editor.waitFor({ state: 'visible' })
       await expect.poll(() => editor.locator('[data-preset-image]').count()).toBe(1)
-      expect(await editor.locator('[data-preset-paint-mask]').count()).toBe(0)
+      expect(await editor.locator('[data-preset-template]').count()).toBe(1)
     } finally {
       await closePage(page)
     }

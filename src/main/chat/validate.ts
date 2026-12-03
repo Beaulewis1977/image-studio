@@ -186,6 +186,17 @@ const presetInput = z
         })
       )
       .max(16)
+      .optional(),
+    // Phase 14c: its template (left out: the stored one stays; null: removed).
+    template: z
+      .object({
+        assetId: id,
+        sendAssetId: id.optional(),
+        maskId: id.optional(),
+        note: z.string().max(1000).optional()
+      })
+      .strict()
+      .nullable()
       .optional()
   })
   .strict()

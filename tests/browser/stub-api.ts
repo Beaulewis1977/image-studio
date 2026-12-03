@@ -179,6 +179,8 @@ export interface StubState {
   assetHold?: (() => void)[] | null
   /** While set, sendDefaults waits here (after it's logged) until the test lets it through. */
   defaultsHold?: (() => void)[] | null
+  /** The style presets (Phase 14c: a test can give one a template). */
+  presets: StylePreset[]
   /** Save for print (Phase 14c): what printPlan answers per image, the names taken in the picked folder. */
   printItems?: Record<string, PrintItem>
   printTaken?: string[]
@@ -412,7 +414,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       canResolve: false
     }
   ]
+  if (opts.presetTemplate) {
+    const p = presets.find((x) => x.id === 'pr-photo')
+    if (p) p.template = { assetId: 'img-1', maskId: 'mask-1' }
+  }
   const state: StubState = {
+    presets,
     convertPresets: [],
     previewHold: null,
     endpoints: [],
@@ -1253,11 +1260,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     savePreset: async (p) => {
       log('savePreset', p)
       const old = p.id ? presets.find((x) => x.id === p.id) : undefined
+      // As the app: a template left out stays; null removes it (Phase 14c).
+      const { template, ...rest } = p
+      const keep = template === undefined ? old?.template : (template ?? undefined)
       const next: StylePreset = {
         order: presets.length,
         createdAt: Date.now(),
         ...(old ?? {}),
-        ...p,
+        ...rest,
+        template: keep,
         id: p.id ?? `pr-new${++n}`,
         updatedAt: Date.now()
       }

@@ -2,12 +2,15 @@
 // editPreset()): name, the snippet and where it goes, global or a project's,
 // and, when made from the composer, whether to keep the current options.
 // Phase 14b: the reference images it attaches (with their use and note) and
-// the skills it pins for the message it's picked for.
+// the skills it pins for the message it's picked for. Phase 14c: a template
+// (one image to edit, with its saved mask). The template is sent only when
+// you changed it here, so a save never drops one it didn't show.
 
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ImagePlus, X } from 'lucide-react'
-import { PRESET_MAX_IMAGES, type PresetReference } from '@shared/entities'
+import { PRESET_MAX_IMAGES, type PresetReference, type PresetTemplate } from '@shared/entities'
+import { MaskEditor } from './edit/MaskEditor'
 import type { SkillInfo } from '@shared/skills'
 import { api } from '@/lib/api'
 import { ASSET_DRAG, assetUrl } from '@/lib/attachments'
@@ -30,6 +33,51 @@ function Form({ draft }: { draft: PresetDraft }) {
   const [keepOptions, setKeepOptions] = useState(!!draft.options || !!draft.current)
   const [busy, setBusy] = useState(false)
   const [refs, setRefs] = useState<PresetReference[]>(draft.references ?? [])
+  // The template (Phase 14c): sent only when changed here.
+  const [template, setTemplateState] = useState<PresetTemplate | null>(draft.template ?? null)
+  // A new preset (Save current as preset) sends the one it came with.
+  const [templateTouched, setTemplateTouched] = useState(!draft.id && !!draft.template)
+  const setTemplate = (t: PresetTemplate | null): void => {
+    setTemplateState(t)
+    setTemplateTouched(true)
+  }
+  const [painting, setPainting] = useState(false)
+  const [templateProblem, setTemplateProblem] = useState<string | null>(null)
+  const templateKey = template
+    ? [template.assetId, template.sendAssetId ?? '', template.maskId ?? ''].join('|')
+    : ''
+  useEffect(() => {
+    let live = true
+    const [imageId, sendId, maskId] = templateKey ? templateKey.split('|') : []
+    if (!imageId) {
+      void Promise.resolve().then(() => live && setTemplateProblem(null))
+      return
+    }
+    void Promise.all([
+      api.getAsset(imageId).catch(() => null),
+      sendId ? api.getAsset(sendId).catch(() => null) : Promise.resolve(null),
+      maskId ? api.getAsset(maskId).catch(() => null) : Promise.resolve(null)
+    ]).then(([img, send, m]) => {
+      if (!live) return
+      const goes = send ?? img
+      const w = goes?.facts?.shownWidth ?? goes?.width
+      const h = goes?.facts?.shownHeight ?? goes?.height
+      setTemplateProblem(
+        !img
+          ? 'Image missing (in the Trash or deleted): the preset applies without it.'
+          : !maskId
+            ? null
+            : !m
+              ? 'The mask isn’t there any more: paint it again.'
+              : (m.layerFor !== imageId && m.layerFor !== sendId) || m.width !== w || m.height !== h
+                ? 'The mask doesn’t fit this image: paint it again (it isn’t sent until then).'
+                : null
+      )
+    })
+    return () => {
+      live = false
+    }
+  }, [templateKey])
   const [skills, setSkills] = useState<string[]>((draft.current ?? draft.options)?.skills ?? [])
   const [allSkills, setAllSkills] = useState<SkillInfo[]>([])
   /** Its images that aren't in the app any more (in the Trash or deleted). */
@@ -61,7 +109,14 @@ function Form({ draft }: { draft: PresetDraft }) {
   const merged = { ...rest, ...(skills.length ? { skills } : {}) }
   const options = Object.keys(merged).length ? merged : undefined
   const close = (): void => usePresetEditor.setState({ draft: null })
-  const ok = !!name.trim() && (!!text.trim() || !!options || refs.length > 0)
+  const ok = !!name.trim() && (!!text.trim() || !!options || refs.length > 0 || !!template)
+  const pickTemplate = (): void => {
+    void api.attachFiles().then((rs) => {
+      const r = rs.find((x) => x.ok && !x.doc)
+      for (const x of rs) if (!x.ok) toast.error(`${x.name} wasn’t added`, { description: x.error })
+      if (r && r.ok) setTemplate({ assetId: r.noLocation?.id ?? r.asset.id })
+    })
+  }
   const addImages = (ids: string[]): void => {
     const fresh = ids.filter((id) => !refs.some((r) => r.assetId === id))
     if (refs.length + fresh.length > PRESET_MAX_IMAGES) {
@@ -91,14 +146,16 @@ function Form({ draft }: { draft: PresetDraft }) {
           // Everything it shows, as shown: an image that's missing now stays
           // (you remove it with ×); no options or skills here means none.
           options: { ...(options ?? {}), skills },
-          references: refs
+          references: refs.filter((r) => r.assetId !== template?.assetId),
+          // Only when changed here: a save never drops a template it didn't show.
+          ...(templateTouched ? { template } : {})
         }).then((saved) => {
           setBusy(false)
           if (saved) close()
         })
       }}
     >
-      <div className="space-y-3 px-5 py-3 text-[13px]">
+      <div className="max-h-[65vh] space-y-3 overflow-y-auto px-5 py-3 text-[13px]">
         <label className="block">
           <span className="mb-1 block font-medium">Name</span>
           <Input
@@ -158,6 +215,52 @@ function Form({ draft }: { draft: PresetDraft }) {
           }}
           data-preset-images
         >
+          <div className="mb-3" data-preset-template-box>
+            <span className="mb-1 block font-medium">Template to edit (optional)</span>
+            {template ? (
+              <div className="flex items-start gap-2" data-preset-template>
+                <div className="checkerboard relative h-20 w-28 shrink-0 overflow-hidden rounded-md border border-border">
+                  <img src={assetUrl(template.assetId)} alt="" className="size-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => setTemplate(null)}
+                    aria-label="Remove the template from the preset"
+                    className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+                <div className="space-y-1 text-2xs">
+                  <div className="text-muted-foreground">
+                    Picked first as the image to edit, with its mask, through the usual masked edit.
+                    Never two images to edit: you choose when yours is there.
+                  </div>
+                  <button
+                    type="button"
+                    className="underline hover:text-foreground"
+                    onClick={() => setPainting(true)}
+                    data-preset-paint-mask
+                  >
+                    {template.maskId ? 'Change the mask…' : 'Paint a mask…'}
+                  </button>
+                  {templateProblem && (
+                    <div className="text-warning" data-preset-mask-problem>
+                      {templateProblem}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={pickTemplate}
+                className="flex h-10 items-center gap-1.5 rounded-md border border-dashed border-border px-3 text-2xs text-muted-foreground hover:text-foreground"
+                data-preset-add-template
+              >
+                <ImagePlus className="size-4" /> Use an image as the template…
+              </button>
+            )}
+          </div>
           <span className="mb-1 block font-medium">Images it attaches</span>
           <div className="flex flex-wrap gap-2">
             {refs.map((r, i) => (
@@ -254,6 +357,20 @@ function Form({ draft }: { draft: PresetDraft }) {
           </label>
         )}
       </div>
+      {painting && template && (
+        <MaskEditor
+          open
+          assetId={template.sendAssetId ?? template.assetId}
+          kind="mask"
+          {...(template.maskId ? { layerId: template.maskId } : {})}
+          name="the template"
+          onClose={() => setPainting(false)}
+          onSaved={(layerId) => {
+            setTemplate({ ...template, maskId: layerId })
+            setPainting(false)
+          }}
+        />
+      )}
       <DialogFooter>
         <Button type="button" variant="ghost" onClick={close}>
           Cancel

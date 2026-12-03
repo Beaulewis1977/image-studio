@@ -139,17 +139,30 @@ export function StylePicker({
               type="button"
               onClick={() => {
                 setOpen(false)
-                // Your own reference images (not the project's) with their use and note.
-                const references = (tray ?? [])
-                  .filter((x) => x.role === 'reference' && !x.fromProject)
+                // Your own images (not the project's): the image to edit as a
+                // template with the copy that goes and its mask (Phase 14c), then
+                // the references with their use and note.
+                const mine = (tray ?? []).filter((x) => !x.fromProject)
+                const edit = mine.find((x) => x.role === 'edit')
+                const references = mine
+                  .filter((x) => x.role === 'reference')
                   .map((x) => ({ assetId: x.assetId, ...roleOf(x) }))
+                const template = edit
+                  ? {
+                      assetId: edit.assetId,
+                      ...(edit.sendAssetId ? { sendAssetId: edit.sendAssetId } : {}),
+                      ...(edit.maskId ? { maskId: edit.maskId } : {}),
+                      ...(edit.note ? { note: edit.note } : {})
+                    }
+                  : undefined
                 editPreset({
                   name: '',
                   text: '',
                   position: 'after',
                   projectId,
                   current,
-                  ...(references.length ? { references } : {})
+                  ...(references.length ? { references } : {}),
+                  ...(template ? { template } : {})
                 })
               }}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover"

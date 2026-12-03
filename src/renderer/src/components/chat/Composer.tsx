@@ -58,6 +58,7 @@ import {
 } from '@/lib/attachments'
 import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
 import { ConfirmDialog } from '../ConfirmDialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
 import { StylePicker } from './StylePicker'
 import { SkillsChip } from './SkillsChip'
@@ -211,6 +212,11 @@ export function Composer({
   }>(null)
   /** The prompt helper's estimate (Phase 14b; Direct image mode). */
   const [helperEst, setHelperEst] = useState<Estimate | null>(null)
+  /** A template preset meets your own image to edit (Phase 14c): which one to edit. */
+  const [templateAsk, setTemplateAsk] = useState<null | {
+    name: string
+    resolve: (useTemplate: boolean) => void
+  }>(null)
   /** "Use in Direct" (Phase 14b): the helper reply the text came from (recorded when sent). */
   const [promptBy, setPromptBy] = useState<string | null>(null)
   const sendingRef = useRef(false)
@@ -382,21 +388,53 @@ export function Composer({
     return done
   }
   const loadPresetImages = async (p: StylePreset, turn: number): Promise<void> => {
-    // Every image a preset brings is a reference (an older preset's template too).
     const refs = p.references ?? []
-    const assets = await Promise.all(refs.map((r) => api.getAsset(r.assetId).catch(() => null)))
+    const t = p.template
+    const [assets, ta] = await Promise.all([
+      Promise.all(refs.map((r) => api.getAsset(r.assetId).catch(() => null))),
+      t ? api.getAsset(t.assetId).catch(() => null) : Promise.resolve(null)
+    ])
     if (turn !== presetTurn.current) return
+    // Its template (Phase 14c): never two images to edit. When yours is
+    // already there, you choose which one.
+    let useTemplate = !!t && !!ta
+    if (useTemplate && itemsRef.current.some((x) => !x.fromPreset && x.role === 'edit')) {
+      useTemplate = await new Promise<boolean>((resolve) =>
+        setTemplateAsk({ name: p.name, resolve })
+      )
+      if (turn !== presetTurn.current) return
+    }
     setItems((cur) => {
       const mine = cur.filter((x) => !x.fromPreset)
       const add = refs.flatMap((r, k) => {
         const a = assets[k]
-        return a && !mine.some((x) => x.assetId === a.id)
+        return a && a.id !== ta?.id && !mine.some((x) => x.assetId === a.id)
           ? [{ ...fromAsset(a, 'reference'), ...roleOf(r), fromPreset: p.id }]
           : []
       })
-      return [...mine, ...add]
+      if (!useTemplate || !t || !ta) return [...mine, ...add]
+      // The template first, as the image to edit, with the copy that goes and
+      // its mask exactly as saved (the usual check refuses a mask that doesn't fit).
+      const template: TrayItem = {
+        ...fromAsset(ta, 'edit'),
+        ...(t.sendAssetId ? { sendAssetId: t.sendAssetId } : {}),
+        ...(t.maskId ? { maskId: t.maskId } : {}),
+        ...(t.note ? { note: t.note } : {}),
+        fromPreset: p.id
+      }
+      return [
+        template,
+        ...mine
+          .filter((x) => x.assetId !== ta.id)
+          .map((x) =>
+            x.role === 'edit'
+              ? { ...x, role: 'reference' as const, maskId: undefined, markupId: undefined }
+              : x
+          ),
+        ...add
+      ]
     })
-    const missing = assets.filter((a) => !a).length
+    const missing = assets.filter((a) => !a).length + (t && !ta ? 1 : 0)
     if (missing)
       toast.warning(
         `“${p.name}”: ${missing === 1 ? '1 image is' : `${missing} images are`} missing`,
@@ -994,6 +1032,41 @@ ${notesBlock}`
           }}
         />
       )}
+      <Dialog
+        open={!!templateAsk}
+        onOpenChange={(o) => {
+          if (!o && templateAsk) {
+            templateAsk.resolve(false)
+            setTemplateAsk(null)
+          }
+        }}
+      >
+        <DialogContent className="max-w-md" data-template-ask>
+          <DialogHeader
+            title="Which image should be edited?"
+            description={`“${templateAsk?.name ?? ''}” brings a template to edit, and your message already has an image to edit. Only one image is edited.`}
+          />
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                templateAsk?.resolve(false)
+                setTemplateAsk(null)
+              }}
+            >
+              Keep my image
+            </Button>
+            <Button
+              onClick={() => {
+                templateAsk?.resolve(true)
+                setTemplateAsk(null)
+              }}
+            >
+              Use the template
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ConfirmDialog
         open={!!copies}
         onOpenChange={(o) => !o && setCopies(null)}

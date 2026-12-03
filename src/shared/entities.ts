@@ -77,6 +77,21 @@ export interface PresetReference {
   note?: string
 }
 
+/**
+ * A preset's template (Phase 14c): one fixed image put in the tray first, as
+ * the image to edit, with its saved mask, exactly as if you had attached it
+ * and painted the mask (the existing masked-edit path). The mask is a mask
+ * layer painted on the image or on the copy that goes (`sendAssetId`); one
+ * that doesn't fit the file that goes is never sent (the existing check).
+ */
+export interface PresetTemplate {
+  assetId: string
+  /** The copy that goes (a PNG copy, say), when the template doesn't go as it is. */
+  sendAssetId?: string
+  maskId?: string
+  note?: string
+}
+
 /** A preset brings at most this many images. */
 export const PRESET_MAX_IMAGES = 16
 
@@ -95,6 +110,8 @@ export interface StylePreset {
   options?: Partial<SendOptions>
   /** Reference images it attaches, after yours, with their use and note (Phase 14b). */
   references?: PresetReference[]
+  /** A template to edit, with its saved mask (Phase 14c). */
+  template?: PresetTemplate
   order: number
   createdAt: number
   updatedAt: number

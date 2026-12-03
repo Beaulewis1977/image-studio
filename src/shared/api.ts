@@ -232,6 +232,11 @@ export interface PresetInput {
   options?: StylePreset['options']
   /** Phase 14b. */
   references?: StylePreset['references']
+  /**
+   * Phase 14c: its template. Left out: the stored one stays (a save never
+   * drops what it didn't change); null: removed.
+   */
+  template?: StylePreset['template'] | null
 }
 
 /** What a backup would hold (Settings → Data). */
