@@ -371,7 +371,8 @@ A test frame made in the app (never your files); the estimate shown first; stop 
 3. A masked edit (Direct), mask over the window, keep on: the check passes; Compare both.
 4. The same from a JPEG copy (made with Convert / Edit): compared with the PNG copy.
 5. A template preset (the frame and its window mask), keep on, in Chat mode with Luna: the check passes; Save for print into a picked folder; Open.
-6. Colour to transparent on the magenta window (free).
+6. Colour to transparent on the magenta window (free), and on an image that already has transparent pixels: they stay transparent.
 7. Guides and backgrounds on screen (free).
+8. The skill-picking cases of the two skills whose body changed (precise-edits and print-and-merch, 1.1), as in the skill-picking check above: cases 3, 7 and 14, and case 1 (print-and-merch is "also OK" there). About $0.03 more.
 
 Test images stay in the library for the cleanup afterwards.
