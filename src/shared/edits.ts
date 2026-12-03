@@ -189,6 +189,8 @@ export type LineageKind =
   | 'convert'
   /** An animated SVG the chat model wrote (Phase 7b), from an SVG or a prompt. */
   | 'animate'
+  /** A masked edit composited onto the image that was sent, outside the mask exactly (Phase 14c; free). */
+  | 'keep'
   /** A video made from images (a start image or references; Phase 9b). */
   | 'video'
 
@@ -202,6 +204,7 @@ export const LINEAGE_LABEL: Record<LineageKind, string> = {
   reference: 'From references',
   convert: 'Converted',
   animate: 'Animated',
+  keep: 'Kept outside mask',
   video: 'Video from'
 }
 
@@ -221,6 +224,9 @@ export interface Lineage {
   inferred?: boolean
   maskId?: string
   markupId?: string
+  /** A masked edit: the SHA-256 of the image file and of the mask as they were sent (Phase 14c keep). */
+  sentSha256?: string
+  maskSha256?: string
 }
 
 /** One node of a lineage tree. */

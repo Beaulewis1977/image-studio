@@ -27,6 +27,7 @@ import type { LineageTree as Tree } from '@shared/edits'
 import { formatBytes } from '@shared/format'
 import { describeFile } from '@shared/documents'
 import { originLabel } from '@shared/gallery'
+import { keptCheckLine } from '@shared/chat'
 import { api, errorMessage } from '@/lib/api'
 import { costBreakdown, formatCost } from '@/lib/cost'
 import { modelLabel, providerLabel, useCatalog } from '@/lib/models'
@@ -330,6 +331,11 @@ export function DetailPanel({
 
         <dl className="my-3 grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5" data-detail-facts>
           <Fact label="Origin">{originLabel(a)}</Fact>
+          {a.kept && (
+            <Fact label="Kept">
+              <span data-detail-kept>{keptCheckLine(a.kept.checked, a.kept.comparedWith)}</span>
+            </Fact>
+          )}
           {a.tool && (
             <Fact label="Made by">
               {a.tool.name}

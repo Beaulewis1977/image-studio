@@ -9,7 +9,7 @@ or from current docs, `main` and the docs won; those places are listed under
 | ------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------- |
 | **14a** | `feat/phase-14a-skills`         | Built-in and your own image skills, `load_skill`, pinning; "What was sent"; file names; "Use the app's image tools" | 1.5.0   |
 | **14b** | `feat/phase-14b-prompt-helper`  | Prompt helper for Direct mode; reference roles and notes; presets with images and skills (templates moved to 14c)   | 1.6.0   |
-| **14c** | `feat/phase-14c-keep-and-print` | Print sizes and Save for print; print guides; colour to transparent; keep outside the mask                          | 1.7.0   |
+| **14c** | `feat/phase-14c-keep-and-print` | Print sizes and Save for print; print guides; colour to transparent; templates; keep outside the mask               | 1.7.0   |
 
 Phase 12 (PC file access) moves to 1.8 and Phase 13 (subscriptions) to 1.9.
 
@@ -300,6 +300,83 @@ Chat **GPT-6 Luna**, image **2.6 Flare**, Quality Low, the smallest size. Estima
 
 Test images stay in the library for the cleanup afterwards.
 
-## 14c (later; planned when it starts)
+## 14c: print sizes, Save for print, templates, keep outside the mask (1.7.0)
 
-- **14c:** template presets (a fixed image with a saved mask, through the masked-edit path; moved from 14b, commit `ab1a0fd`); print sizes in inches or mm at a PPI that set the generation size (never added to the prompt); Save for print (PNG at exact pixels with the PPI in `pHYs`, named after the image, into a folder you pick, never overwriting; Show in folder and Open); print guides; colour to transparent (one ffmpeg recipe with fixed arguments); keep everything outside the mask exactly (composited and checked); and the two skill-text additions (`precise-edits` and `print-and-merch` to version 1.1).
+Plan approved 2026-12-03. Built on `feat/phase-14c-keep-and-print` in eight
+commits (PNG · print sizes · Save for print · guides · colour to transparent
+· templates, droppable · keep, droppable · skills, docs and 1.7.0).
+
+### Docs checked for 14c (2026-12-03)
+
+| Question                                            | Answer                                                                                                                                                                                                                              | Source                                                                                                                                                                               |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| GPT Image 2.5 / 2.6 custom sizes                    | Multiples of 16, aspect 1:3 to 3:1, no edge over 3840 px, 655,360–8,294,400 pixels in all. (The edit reference also says "maximum supported resolution is 3840x2160", while the guide lists 2160x3840: the app's rules allow both.) | [Image generation guide](https://developers.openai.com/api/docs/guides/image-generation), [Images → edit](https://developers.openai.com/api/reference/resources/images/methods/edit) |
+| Masks                                               | Same format and size as the image, with an alpha channel; "entirely prompt-based… may not follow its exact shape"; applied to the first image.                                                                                      | Image generation guide                                                                                                                                                               |
+| Orientation                                         | Markup "must match that image's dimensions after orientation".                                                                                                                                                                      | Images → edit                                                                                                                                                                        |
+| Keeping pixels                                      | "If part of an image must remain pixel-identical, composite the approved edit into the original."                                                                                                                                   | [Image prompting guide](https://developers.openai.com/api/docs/guides/image-prompting)                                                                                               |
+| pHYs                                                | Two 4-byte pixels-per-unit values and a unit byte (1 = metre), before the first IDAT. 600 PPI = 23,622 px/m.                                                                                                                        | [PNG 3rd ed. §11.3.4.3](https://www.w3.org/TR/png-3/#11pHYs) (W3C Recommendation, 2025-06-24)                                                                                        |
+| colorkey                                            | 8-bit RGB; `color`, `similarity` 0.01–1 (the pinned build's own help says 1e-05–1; the app uses the docs' range), `blend` 0–1. In the pinned n9.0.2-39-g7adfbe40dc LGPL build (`ffmpeg -filters`).                                  | [ffmpeg-filters#colorkey](https://ffmpeg.org/ffmpeg-filters.html#colorkey)                                                                                                           |
+| Is an image returned at exactly the size requested? | **Not documented.** In the library, `auto` edits came back 1254×1254 and 1312×1199 (not multiples of 16). Measured in the real-data check; Save for print and keep cope either way.                                                 | –                                                                                                                                                                                    |
+
+### Print sizes
+
+Lengths are whole thousandths of the unit; pixels = round(length × PPI / 25.4 mm or 1 in), half up, in integers. The size asked for is the smallest one the model allows that covers the target with the same shape (the height follows the width, rounded up to 16); too big, the largest one that fits; too small, the smallest one (reduced on save); past 3:1, none. A project's defaults and a style preset can carry one (it rides on the options); it applies only while the size and format are the ones it set.
+
+| Print                                                  | Pixels      | Asked for   | Save for print                 |
+| ------------------------------------------------------ | ----------- | ----------- | ------------------------------ |
+| Ezra card 69 × 94 mm (63 × 88 trim + 3 mm bleed) @ 600 | 1630 × 2220 | 1632 × 2224 | trims 1 + 1 across, 2 + 2 down |
+| The same @ 300                                         | 815 × 1110  | 816 × 1120  | trims 0 + 1 across, 5 + 5 down |
+| Shirt 12 × 16 in @ 300                                 | 3600 × 4800 | 2480 × 3312 | enlarges ×1.45                 |
+| A4 210 × 297 mm @ 300                                  | 2480 × 3508 | 2416 × 3424 | enlarges ×1.03                 |
+
+### Save for print, guides, colour to transparent
+
+- Exact size: only pHYs is written. A PNG a little over (at most 1% each way): trimmed evenly in pure JS. Anything else: ffmpeg's scale step (Lanczos, the width chosen so the height that follows covers the target; `printScaleArgs`, fixed arguments, its own 40 MP limit; the Conversions panel keeps 4096 px) into the app's temp folder, then trimmed. More than 1% cut: a crop preview and your OK. Without ffmpeg only the trim case.
+- The folder: the native dialog each time, starting in the last one used for the first image's project (kept by the main process in `print-folders.json`, not in settings the window can change). Open and Show in folder only for files just saved (by token). Not on the phone.
+- Guides: an SVG at the image's own pixel size, laid out like the image. Backgrounds: checkerboard, white, black, a colour.
+- `colorkey` step: a checked `#rrggbb` and two whole percentages; outputs with transparency only; in `convert_media` as `transparent_color` and `transparent_tolerance`.
+
+### Templates (from commit ab1a0fd)
+
+`StylePreset.template` (`assetId`, `sendAssetId`, `maskId`, `note`). A save that leaves it out keeps the stored one; only `null` removes it; the editor sends it only when changed there. Checked when saved: the image (not a layer), a copy that's really its copy, a mask painted on one of them; what's stored stays, even while its image is in the Trash. Picking puts exactly those ids in the tray; the existing plan check refuses a mask that doesn't fit the file that goes. With an image to edit already in the tray, picking asks first (review 2): "Replace your image to edit with the template? Your image stays as a reference; its mask is removed." Replace / Cancel (Cancel changes nothing, the preset isn't picked); over another preset's template (review 6): "Replace the current template with this one?", no reference mentioned. Removing the preset or the template removes only the template (nothing is restored); your own item for the template's image becomes the image to edit and stays yours. Never two images to edit. No change to uploads, `planInputs` or `inputs`.
+
+### Keep outside the mask
+
+After the result is saved (it stays whatever happens): composited onto `lineage.sentIds[0]` with `lineage.maskId`; outside (mask alpha 255) the sent pixels, inside the result (bilinear-resized if needed) with a fixed 4 px soft edge inside; the new file decoded again and every outside pixel compared in RGBA. Lineage `keep` and `Asset.kept` (no state on the card). A failure or a skip (not PNG) says why; never retried by itself.
+
+Review 6: Keep is only the card's **Keep outside the mask** button (no switch or setting, nothing on the message, never automatic), and it's independent of the reply: `keepNow(assetId)` never reads or writes a chat's log or a message's status (tested with every `SessionLog` read and write spied). It reads the image records and the exact files that were sent, refuses a SHA-256 mismatch ("The original changed after sending: not kept"; none recorded: "Not recorded"), and saves through the image store (written to a temp file, then moved into the library under a name never in use: a quit leaves none or all of it). Every saved image that went with a mask (a masked edit, its Regenerate) gets the button, on the PC only; `chat:keepInfo` finds its kept version, a lineage child of kind `keep` in the gallery (never a stored card state), so pressing again or after a restart shows it; one in the Trash is never made again ("restore it from there"). One keep at a time across the app (a queue). Orientation from IHDR and eXIf only; every pixel loop yields after 262,144 pixels worked on. Chat mode: a masked edit always uses the app's `edit_image` (OpenAI's built-in image tool never gets a mask), so keep works there the same way.
+
+Real-data check (2026-12-03): the card and the gallery's details say what the check compared with (`KeptRecord.comparedWith`: nothing extra for the file itself, "compared with the PNG copy that was sent" or "compared with the smaller copy that was sent"). "What was sent" on a kept version says "Made on this PC by Keep outside the mask (free, nothing sent)", then shows its model result's own panel (the keep lineage's `sentIds` name the result and the file it was composited onto, not images that went; the lineage is unchanged).
+
+### Changes from the package (14c)
+
+1. Ezra card in mm (69 × 94: 1630 × 2220 @ 600 asked 1632 × 2224; 815 × 1110 @ 300 asked 816 × 1120), not 2.72 × 3.70 in.
+2. Shirt and A4: 2480 × 3312 (×1.45) and 2416 × 3424 (×1.03), not the package's 2448 × 3264 (×1.47).
+3. The size rules include the 1:3–3:1 shape.
+4. Save for print resizes by covering, then trimming (the scale step is width-only).
+5. Keep never switches the format (review 3: there's no switch; a result that isn't PNG says "Not kept: the result wasn't PNG").
+6. The template is its own field, not a role on a reference.
+7. The PNG writer lives in `src/main/edits/png.ts` (node:zlib can't go in `src/shared`).
+8. The soft edge is fixed at 4 px; starter print sizes come only from their button.
+9. The remembered Save for print folder is kept by the main process, not in settings.
+10. The precise-edits line says keep "needs Format → PNG" (the package said "saves PNG").
+
+### Tests (14c)
+
+Unit: `tests/png-pixels.test.ts`, `tests/print-size.test.ts`, `tests/print-save.test.ts`, `tests/colorkey.test.ts`, `tests/templates.test.ts`, `tests/keep-mask.test.ts`; `tests/ffmpeg-real-14c.test.ts` with a real ffmpeg (`STUDIO_FFMPEG`, local only). Browser: `tests/print.browser.test.ts`, `tests/templates.browser.test.ts`, `tests/keep-mask.browser.test.ts`, and colour to transparent in `tests/convert-panel.browser.test.ts`.
+
+### Real-data check (14c; daily cap $1; GPT-6 Luna effort none, GPT Image 2.6 Flare Quality Low)
+
+A test frame made in the app (never your files); the estimate shown first; stop near $0.35 (about $0.25 expected).
+
+0. Direct, print size "Ezra 69 × 94 mm" at 300 PPI: a frame with a flat magenta window. Asked for 816 × 1120: measure the size returned.
+1. Save for print: 815 × 1110 at 300 PPI (pHYs 11,811 px/m); Windows shows 69 × 94 mm.
+2. At 600 PPI: asked for 1632 × 2224 (measure); saved at 1630 × 2220.
+3. A masked edit (Direct), mask over the window, then **Keep outside the mask** on its card: the check passes; Compare both. Pressed again after a restart: the kept version is shown (no second copy).
+4. The same from a JPEG copy (made with Convert / Edit): compared with the PNG copy.
+5. A template preset (the frame and its window mask) in Chat mode with Luna, then Keep outside the mask: the check passes; Save for print into a picked folder; Open.
+6. Colour to transparent on the magenta window (free), and on an image that already has transparent pixels: they stay transparent.
+7. Guides and backgrounds on screen (free).
+8. The skill-picking cases of the two skills whose body changed (precise-edits and print-and-merch, 1.1), as in the skill-picking check above: cases 3, 7 and 14, and case 1 (print-and-merch is "also OK" there). About $0.03 more.
+
+Test images stay in the library for the cleanup afterwards.

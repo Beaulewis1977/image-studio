@@ -3,6 +3,144 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.7.0: Print sizes, Save for print, templates and keeping outside the mask (Phase 14c)
+
+The last part of the GPT Image upgrade. Checked on 2026-12-03 against
+OpenAI's image generation guide, its Images edit reference and image
+prompting guide, the PNG specification (3rd edition, W3C Recommendation of
+2025-06-24, pHYs) and ffmpeg's filter docs (colorkey). Nothing here makes a
+paid request of its own: print sizes only set the size a request asks for,
+and everything else runs on this PC.
+
+### Added
+
+- **Print sizes:** a document size in mm or inches at a PPI. Pick one in the
+  composer's options (or as a project's default, or in a style preset) and
+  it sets the image size: the smallest size the model makes that covers the
+  print with the same shape (GPT Image 2.5 and 2.6: multiples of 16, edges up
+  to 3840 px, 655,360 to 8,294,400 pixels, shapes up to 3:1). Nothing about
+  the print reaches the prompt. The maths is in whole numbers, so a 69 × 94 mm
+  card is exactly 1630 × 2220 px at 600 PPI (the request is 1632 × 2224) and
+  815 × 1110 at 300 PPI (816 × 1120).
+  - Too big for the model (a 12 × 16 in shirt at 300 PPI): the largest size
+    with that shape (2480 × 3312), and the picker says Save for print will
+    enlarge it ×1.45, with no new detail.
+  - Settings → Library & files → **Print sizes**: add, edit, duplicate and
+    remove yours (Undo brings back only the one removed); **Add starter print sizes** adds a trading card,
+    sticker, photo, 8 × 10 print, shirt and A4 (only names not in use). Your
+    list is never reset. Each image keeps a copy of the print size it was made
+    for, so changing or removing one never changes images already made.
+- **Save for print** (an image card's ⋯ menu, the gallery's right-click menu,
+  bulk bar and details): a PNG at the print's exact pixels with the PPI
+  written in (pHYs), named after the image, into a folder you pick (it starts
+  in the last one you used for that project).
+  - Never stretched: a few extra pixels are trimmed evenly; another size is
+    scaled evenly with ffmpeg (fixed arguments) and then trimmed; cutting off
+    more than 1% (another shape) shows a preview and needs your OK.
+  - Never over a file: a name that's taken (in the folder, or twice in one
+    batch) asks **Keep both** (a number is added) or Cancel. A PNG's text and EXIF chunks are left out (colour
+    chunks stay); a JPEG's or WebP's location is removed as Export does.
+    Metadata is never written into the PNG: a sidecar file keeps it when
+    Export is set to one.
+  - **Open** opens the file in Windows' default app for PNG (e.g. Photoshop);
+    **Show in folder** shows it.
+- **Print guides** in the viewer (on screen only): the part Save for print
+  keeps (the same crop), the trim line with the bleed outside it, the safe area and the rounded corners. And **background
+  swatches** for transparent images: checkerboard, white, black or a colour
+  you pick.
+- **Colour to transparent** (Convert / Edit, free, on this PC): one flat
+  colour becomes transparent, with a tolerance and an edge softness, and a
+  colour picker that reads it from the picture. Pixels that were already
+  transparent stay so (each keeps the lower of its own and the key's
+  transparency). A new image; the original isn't changed. Chats can ask for it with the convert tool too.
+- **Template presets:** a style preset can bring one fixed image as **the
+  image to edit** with a **saved mask** (a card frame with its art window,
+  say). Picking the preset puts them in the tray first, exactly as if you had
+  attached the image and painted the mask. When your message already has an
+  image to edit, it asks first: **Replace** your image to edit with the
+  template (yours stays as a reference; its mask is removed) or **Cancel**
+  (nothing changes). Over another preset's template it asks "Replace the
+  current template with this one?". Removing the preset or the template removes only the
+  template. Never two images to edit.
+  **Save current as preset…** takes your image to edit and its mask; the
+  preset editor paints or changes the mask. A template in the Trash shows
+  "image missing" and the rest of the preset still applies.
+- **Keep outside the mask** (a button on a masked edit's result card, on
+  the PC, free): a second image is saved where every pixel outside the mask
+  is exactly as it was sent and only the painted area comes from the model
+  (with a 4 px soft edge inside it). It's checked pixel by pixel in all four
+  channels; the card shows **"Checked: 0 pixels changed outside the mask"**
+  with a switch to see the model's own result (and, when a copy went
+  instead of the image itself, "compared with the PNG copy that was sent"
+  or "the smaller copy"; the gallery's details say the same). Both images
+  are kept. Works for masked edits made in Direct mode and in Chat mode (a
+  masked edit always uses the app's own edit tool). **What was sent** on the
+  kept version says "Made on this PC by Keep outside the mask (free,
+  nothing sent)", then shows the model's result's own.
+  - It only runs when you press the button, on any saved image that went
+    with a mask (a Regenerate of a masked edit too). It doesn't depend on
+    the chat: it reads the exact files that were sent and saves a new image
+    (written in full first, then moved into the library under a name not in
+    use, so quitting midway leaves none or all of it). One keep runs at a
+    time. The card finds the kept version in the gallery (by its lineage),
+    so pressing again, or after a restart, shows it instead of making a
+    second copy.
+  - It uses only the exact image and mask that were sent (their SHA-256 is
+    recorded when they're sent): if either file changed since, it says "The
+    original changed after sending: not kept" ("Not recorded" for an edit
+    made before this was recorded). A result that isn't PNG, or a failed
+    check, says why and saves nothing extra.
+- The built-in skills **precise-edits** and **print-and-merch** (version 1.1)
+  mention the Keep outside the mask button, the Print size picker and Save
+  for print. Their descriptions are unchanged.
+
+### Known limits
+
+- **Keep:** the edited area can show a seam, or light that doesn't match;
+  painting a slightly bigger mask usually helps. An image that went as a
+  smaller copy is kept at that smaller size (nothing is enlarged). PNG
+  results only; 16-bit and interlaced PNGs, and images over 16,777,216
+  pixels, can't be kept exactly (the card says so). It never runs by itself
+  (press the button); if the app closes while it runs, press it again. With
+  the kept version in the Trash it makes no second one: restore it from the
+  Trash. The
+  phone shows the model's result only, with no button.
+- **Print sizes** need a model that takes custom sizes (GPT Image 2.5 and
+  2.6), and still formats (not GIF or SVG). Prints bigger than the model makes
+  are enlarged when saved, with no new detail. OpenAI doesn't document whether
+  an image comes back at exactly the size requested; the real-data check
+  measures it, and Save for print copes either way (it trims or resizes).
+- **Save for print** writes PNG only (no PDF, CMYK or colour profiles: design
+  apps do those), up to 40 million pixels. Anything but a small trim needs
+  ffmpeg; a file ffmpeg resized has no colour profile chunks (sRGB is
+  assumed). Save for print doesn't keep OpenAI's content credentials (C2PA):
+  a crop would break them; the original in the gallery keeps them. An image
+  with an EXIF rotation flag is refused: rotate it first in Conversions. **Open** and **Show in folder** only act on files saved in
+  this session (one moved or deleted since says so); if you replace a saved
+  file yourself, Open opens what's there now. Anything but a still image is
+  refused at once, before it's read. The PC only, not the phone.
+- **Colour to transparent** removes that colour everywhere in the picture,
+  not in one area (mask it first, or erase in your design app).
+- **Templates:** if the model needs a smaller copy of the template, its mask
+  is scaled down with it (hard edges kept), as for any masked image.
+  Removing a template preset doesn't make your image the one to edit again,
+  and its mask stays removed: pick **Edit this one** on it (and paint again).
+
+### Behind the scenes
+
+- PNG reading and writing in pure JS (node:zlib only): every pixel as RGBA,
+  the writer moved from fixtures to src/main/edits/png.ts, and pHYs. Big
+  pictures are worked on in slices, so the app doesn't freeze.
+- The template is its own field on a preset; a save that leaves it out
+  keeps it, so no save drops a template, its mask, references or skills.
+  Making a reference the template never deletes that reference (the tray
+  leaves it out while the template is used).
+- The attachment and image-input code (uploads, planInputs, inputs) is
+  unchanged; the image store only passes two new fields through.
+- New tests: print maths, Save for print (with the fake ffmpeg), colour to
+  transparent, templates, keep outside the mask (including a keep step that
+  throws and one cut short by a restart), and browser tests for each.
+
 ## 1.6.1: Fixes (edit estimates, images in the Trash, mask layers, presets)
 
 A small fix release for problems found while building 1.6.0 (most were in

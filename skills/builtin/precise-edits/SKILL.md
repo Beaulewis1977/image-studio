@@ -2,7 +2,7 @@
 name: precise-edits
 description: Changing one part of an existing image while keeping everything else the same (remove or replace an object, change a colour, fix a detail, swap a background, change clothing). Use for any edit of an earlier or attached image.
 metadata:
-  version: "1.0"
+  version: "1.1"
   author: Image Studio
 ---
 # Precise edits
@@ -26,6 +26,7 @@ Edit the exact image the user means (img_N in this chat). If it's unclear which 
 - If they drew **markup** (circles, arrows, scribbles), describe what the marks mean ("replace the circled cup with a glass of water"), and ask for the marks themselves not to appear in the result.
 - Masks and markup can't be used together.
 - If the user needs part of the image pixel-for-pixel identical, tell them a model edit always redraws a little; a mask on the smallest area that must change gives the best chance.
+- If the user needs everything outside the mask unchanged, tell them to use the "Keep outside the mask" button on the result card (it composites the edit back into the original and checks it). Masks only (not markup), PNG.
 
 ## Settings to suggest (the user chooses)
 

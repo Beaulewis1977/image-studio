@@ -80,6 +80,7 @@ import { registerBackupIpc } from './ipc-backup'
 import { loginItem, managesLoginItem } from './login-item'
 import { startTrashRetention } from './services/trash-retention'
 import { registerGalleryIpc } from './gallery/ipc'
+import { PrintSaveService } from './gallery/print-save'
 import { GalleryService } from './gallery/service'
 import { FileOps, IMAGE_EXTS, removeAppCopies } from './gallery/files'
 import type { Asset } from '@shared/entities'
@@ -507,6 +508,11 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     texts,
     // A provider's video, once it's saved (Phase 9b): facts and a poster with ffmpeg.
     describeVideo: (id) => convert.describeVideo(id),
+    // Keep outside the mask (Phase 14c): a kept version in the Trash isn't made again.
+    trashedAssets: () =>
+      trash
+        .list()
+        .flatMap((t) => t.entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)),
     // The chat's media tools (Phase 7b): convert_media and animate_svg. The
     // conversion service is made below; the tools only use it when called.
     tools: mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),
@@ -757,6 +763,30 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     applyTheme
   })
 
+  // Save for print (Phase 14c): fixtures mode never picks a real folder.
+  const printSave = new PrintSaveService({
+    db,
+    dataDir,
+    roots: [dataDir],
+    fileOf: (id) => images.fileOf(id),
+    ffmpeg: () => ffmpeg.exe(),
+    removeLocation: () => settings.value.edits.removeLocation,
+    exportMeta: () => settings.value.library.export,
+    pickFolder: async (defaultPath) => {
+      if (layout) return join(layout.root, 'print')
+      const opts = {
+        title: 'Save for print to folder',
+        defaultPath: defaultPath ?? app.getPath('pictures'),
+        properties: ['openDirectory', 'createDirectory'] as ('openDirectory' | 'createDirectory')[]
+      }
+      const w = mainWindow
+      const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    },
+    openPath: (p) => shell.openPath(p),
+    showItem: (p) => shell.showItemInFolder(p)
+  })
+
   registerGalleryIpc({
     gallery,
     thumbs,
@@ -764,6 +794,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     trash,
     libraryDir,
     exportDeps: { db, fileOf: (id) => images.fileOf(id) },
+    print: printSave,
     pickExportFolder: async () => {
       // Fixtures mode never picks a real folder: its exports go next to its sample data.
       if (layout) return join(layout.root, 'exports')
@@ -1004,6 +1035,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         await phone.shutdown().catch(() => undefined)
         await conversions
         await chat.close().catch(() => undefined)
+        await printSave.close()
         images.stop()
         thumbWorker.close()
         svgRender.close()

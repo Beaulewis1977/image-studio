@@ -15,6 +15,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [Chat, Direct and General mode](#chat-direct-and-general-mode)
 - [Image skills and "What was sent"](#image-skills-and-what-was-sent)
 - [Prompt helper, image roles and presets with images](#prompt-helper-image-roles-and-presets-with-images)
+- [Print sizes, Save for print, templates and keeping outside the mask](#print-sizes-save-for-print-templates-and-keeping-outside-the-mask)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
 - [Projects and style presets](#projects-and-style-presets)
@@ -129,6 +130,15 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 - **Starter presets**: Settings → Style presets → **Add starter presets** adds Draft, Final, Text-heavy, Cutout and Small edit, fitted to your models (never over a preset of yours).
 
 ![Write the prompt and its Prompt card](docs/screenshots/prompt-helper.png)
+
+## Print sizes, Save for print, templates and keeping outside the mask
+
+- **Print sizes** (from 1.7): a size in mm or inches at a PPI (Settings → Library & files → Print sizes; **Add starter print sizes** adds a few). Pick one in the composer's options and the image is made at the smallest size the model allows that covers it with the same shape (a 69 × 94 mm card at 600 PPI is 1630 × 2220 px; it's made at 1632 × 2224). Nothing is added to your prompt. A project or a style preset can set one.
+- **Save for print** (an image's ⋯ menu, or the gallery): a PNG at the print's exact pixels with the PPI written in, named after the image, into a folder you pick. Never stretched (a few pixels trimmed, or scaled evenly with ffmpeg), never over a file ("Keep both" or Cancel), location removed. **Open** opens it in your default PNG app (e.g. Photoshop).
+- **Print guides** in the viewer show the trim, bleed, safe area and corners (on screen only), and **backgrounds** (checkerboard, white, black, a colour) show transparent images on any colour.
+- **Colour to transparent** in Convert / Edit turns one flat colour transparent (free, on this PC).
+- **Templates**: a style preset can bring a fixed image (a card frame you cleaned in Photoshop, say) as the image to edit, with a saved mask for the part that changes.
+- **Keep outside the mask** (a button on a masked edit's result card, PC only, free): a second image keeps every pixel outside the mask exactly as it was sent, checked pixel by pixel ("Checked: 0 pixels changed outside the mask"). The model's own result is kept too. PNG results only; it runs only when you press it, once the reply is finished.
 
 ## Edits, masks and references
 

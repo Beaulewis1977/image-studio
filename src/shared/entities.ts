@@ -1,3 +1,4 @@
+import type { PrintSize } from './print'
 import type { Recipe } from './recipe'
 // The app's records: projects, sessions (chats), and image assets. A
 // session's messages live in their own file (src/main/chat/session-log.ts).
@@ -76,6 +77,21 @@ export interface PresetReference {
   note?: string
 }
 
+/**
+ * A preset's template (Phase 14c): one fixed image put in the tray first, as
+ * the image to edit, with its saved mask, exactly as if you had attached it
+ * and painted the mask (the existing masked-edit path). The mask is a mask
+ * layer painted on the image or on the copy that goes (`sendAssetId`); one
+ * that doesn't fit the file that goes is never sent (the existing check).
+ */
+export interface PresetTemplate {
+  assetId: string
+  /** The copy that goes (a PNG copy, say), when the template doesn't go as it is. */
+  sendAssetId?: string
+  maskId?: string
+  note?: string
+}
+
 /** A preset brings at most this many images. */
 export const PRESET_MAX_IMAGES = 16
 
@@ -94,6 +110,8 @@ export interface StylePreset {
   options?: Partial<SendOptions>
   /** Reference images it attaches, after yours, with their use and note (Phase 14b). */
   references?: PresetReference[]
+  /** A template to edit, with its saved mask (Phase 14c). */
+  template?: PresetTemplate
   order: number
   createdAt: number
   updatedAt: number
@@ -242,6 +260,20 @@ export interface Asset {
   renaming?: AssetRenaming
   /** What was sent for it (Phase 14a; images made before 1.5.0 have none). */
   sent?: SentRecord
+  /** The print size it was made for (Phase 14c; a copy: for the guides and Save for print). */
+  print?: PrintSize
+  /**
+   * Kept outside the mask (Phase 14c): the pixels checked outside the mask
+   * (all identical), and what it was composited onto (the file that went).
+   */
+  kept?: KeptRecord
+}
+
+export interface KeptRecord {
+  checked: number
+  comparedWith: 'sent' | 'png-copy' | 'smaller-copy'
+  /** The model's result came back another size and was resized (inside the mask only). */
+  resized: boolean
 }
 
 export function assetSource(a: Pick<Asset, 'source'>): AssetSource {

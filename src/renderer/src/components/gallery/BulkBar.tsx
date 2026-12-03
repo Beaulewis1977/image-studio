@@ -4,7 +4,7 @@
 
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Columns2, Download, Film, Library, Star, Tag, Trash2, X } from 'lucide-react'
+import { Columns2, Download, Film, Library, Printer, Star, Tag, Trash2, X } from 'lucide-react'
 import { cleanTag } from '@shared/gallery'
 import { plural } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
@@ -90,6 +90,13 @@ export function BulkBar({ ids, allFavorite }: { ids: string[]; allFavorite: bool
         onClick={() => useGallery.getState().set({ exportIds: ids })}
       >
         <Download /> Export…
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => useGallery.getState().set({ printIds: ids })}
+      >
+        <Printer /> Save for print…
       </Button>
       <Button
         size="sm"

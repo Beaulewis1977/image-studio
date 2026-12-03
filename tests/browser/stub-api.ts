@@ -5,6 +5,7 @@
 // Stop, interrupted replies and Retry), a Trash, and a call log the tests
 // read. No Electron, no disk, no network.
 
+import type { PrintItem } from '../../src/shared/api'
 import { billingFixture } from './stub-billing'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { Endpoint } from '../../src/shared/endpoints'
@@ -24,6 +25,7 @@ import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers
 import { buildCatalog } from '../../src/main/providers/openai/catalog'
 import { catalogInfo } from '../../src/main/providers/openai/model-info'
 import { applySettingsPatch } from '../../src/shared/settings-schema'
+import { restoreSize } from '../../src/shared/print'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -178,6 +180,17 @@ export interface StubState {
   assetHold?: (() => void)[] | null
   /** While set, sendDefaults waits here (after it's logged) until the test lets it through. */
   defaultsHold?: (() => void)[] | null
+  /** The style presets (Phase 14c: a test can give one a template). */
+  presets: StylePreset[]
+  /** Save for print (Phase 14c): what printPlan answers per image, the names taken in the picked folder. */
+  printItems?: Record<string, PrintItem>
+  printTaken?: string[]
+  /** While set, printSave waits here (after it's logged) until the test lets it through. */
+  printHold?: (() => void)[] | null
+  /** Show in folder fails with this message. */
+  printShowFails?: string
+  /** While set, printPlan waits here (after it's logged) until the test lets it through. */
+  planHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -406,7 +419,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       canResolve: false
     }
   ]
+  if (opts.presetTemplate) {
+    const p = presets.find((x) => x.id === 'pr-photo')
+    if (p) p.template = { assetId: 'img-1', maskId: 'mask-1' }
+  }
   const state: StubState = {
+    presets,
     convertPresets: [],
     previewHold: null,
     endpoints: [],
@@ -845,6 +863,53 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   )
   const api: StudioApi = {
     releaseImageMemory: () => undefined,
+    restorePrintSize: async (size) => {
+      log('restorePrintSize', size)
+      const print = state.settings.print
+      state.settings = applySettingsPatch(state.settings, {
+        print: { ...print, sizes: restoreSize(print.sizes, size, () => crypto.randomUUID()) }
+      })
+      return state.settings
+    },
+    printPlan: async (ids, print) => {
+      log('printPlan', ids, print)
+      const hold = state.planHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      return ids.map(
+        (id) =>
+          state.printItems?.[id] ?? {
+            id,
+            name: id,
+            fileName: `${id}.png`,
+            from: { width: 816, height: 1120 },
+            to: { width: 815, height: 1110 },
+            ppi: 300,
+            print: print?.name ?? 'Ezra card',
+            how: 'trim' as const,
+            cut: { x: 1, y: 10 }
+          }
+      )
+    },
+    printFolder: async (ids) => {
+      log('printFolder', ids)
+      return { token: 'folder-1', folder: 'Cards', taken: state.printTaken ?? [] }
+    },
+    printSave: async (token, ids, o) => {
+      log('printSave', token, ids, o)
+      const hold = state.printHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      return {
+        saved: ids.map((id, i) => ({ id, name: `${id}.png`, token: `saved-${i}` })),
+        skipped: []
+      }
+    },
+    printOpen: async (token) => {
+      log('printOpen', token)
+    },
+    printShow: async (token) => {
+      log('printShow', token)
+      if (state.printShowFails) throw new Error(state.printShowFails)
+    },
     ...galleryApi,
     ...stubPhoneApi(log, { tailscale: opts.tailscale }),
     getInfo: async () => ({
@@ -1211,11 +1276,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     savePreset: async (p) => {
       log('savePreset', p)
       const old = p.id ? presets.find((x) => x.id === p.id) : undefined
+      // As the app: a template left out stays; null removes it (Phase 14c).
+      const { template, ...rest } = p
+      const keep = template === undefined ? old?.template : (template ?? undefined)
       const next: StylePreset = {
         order: presets.length,
         createdAt: Date.now(),
         ...(old ?? {}),
-        ...p,
+        ...rest,
+        template: keep,
         id: p.id ?? `pr-new${++n}`,
         updatedAt: Date.now()
       }
@@ -1394,6 +1463,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(draft.helper ? { helper: true } : {}),
         ...(draft.helperLayer ? { helperLayer: draft.helperLayer } : {}),
         ...(draft.promptBy ? { promptBy: draft.promptBy } : {}),
+        ...(draft.print ? { print: draft.print } : {}),
         ...(draft.again ? { again: draft.again } : {}),
         ...(draft.skills ? { skills: draft.skills } : {})
       })
@@ -1469,6 +1539,47 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       })
       emit(sid, [])
       return true
+    },
+    keepOutsideMask: async (id) => {
+      log('keepOutsideMask', id)
+      const src = state.gallery.images.find((a) => a.id === id)
+      if (!src?.lineage?.maskId || src.lineage.kind === 'keep') throw new Error('Not a masked edit')
+      const had = state.gallery.images.find(
+        (a) => a.lineage?.kind === 'keep' && a.lineage.parentId === src.id
+      )
+      if (had)
+        return {
+          keptId: had.id,
+          checked: had.kept?.checked ?? 0,
+          comparedWith: had.kept?.comparedWith ?? ('sent' as const),
+          already: true as const
+        }
+      const kept = {
+        ...src,
+        id: `${src.id}-kept`,
+        name: `${src.name} (kept)`,
+        lineage: { kind: 'keep' as const, parentId: src.id, inputIds: [src.id] },
+        kept: { checked: 1536, comparedWith: 'sent' as const, resized: false }
+      }
+      state.gallery.images.push(kept)
+      return { keptId: kept.id, checked: 1536, comparedWith: 'sent' as const }
+    },
+    keepInfo: async (id) => {
+      const a = state.gallery.images.find((x) => x.id === id)
+      if (a?.lineage?.kind !== 'mask') return { masked: false }
+      const kept = state.gallery.images.find(
+        (x) => x.lineage?.kind === 'keep' && x.lineage.parentId === id
+      )
+      return {
+        masked: true,
+        ...(kept
+          ? {
+              keptId: kept.id,
+              checked: kept.kept?.checked ?? 0,
+              comparedWith: kept.kept?.comparedWith ?? 'sent'
+            }
+          : {})
+      }
     },
     stopAndSendNow: async (sid, id) => {
       log('stopAndSendNow', sid, id)

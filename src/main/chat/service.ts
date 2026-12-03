@@ -13,13 +13,17 @@
 //   to the image model.
 // Only the common provider interface is used here: no provider's own types.
 
-import { randomUUID } from 'node:crypto'
+import { printFits, type PrintSize } from '@shared/print'
+import { keepOutsideMask } from '../edits/keep'
+import { createHash, randomUUID } from 'node:crypto'
 import type {
   ChatChange,
   ConfirmNeed,
   Draft,
   Estimate,
   ImageAction,
+  KeepInfo,
+  KeepOutcome,
   Message,
   PartialPreview,
   ReplyImage,
@@ -34,12 +38,15 @@ import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
   PRESET_MAX_IMAGES,
+  type Asset,
   type AssetTool,
+  type KeptRecord,
   type Project,
   type Session,
+  type PresetTemplate,
   type StylePreset
 } from '@shared/entities'
-import { withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import { cleanNote, withRole, type Lineage, type MessageAttachment } from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
@@ -126,7 +133,14 @@ import {
 } from './jobs'
 import { foldRows, messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
-import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
+import {
+  layered,
+  lineageFor,
+  meantWithoutLocation,
+  requestInputs,
+  sendIdIn,
+  withSentHashes
+} from '../edits/inputs'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
@@ -177,6 +191,10 @@ export class PcOnlyError extends Error {
 }
 
 export interface ChatServiceDeps {
+  /** For tests: the keep-outside-the-mask step (Phase 14c; default keepOutsideMask). */
+  keepOutside?: typeof keepOutsideMask
+  /** Images in the Trash (Phase 14c: a kept version there is never made again). */
+  trashedAssets?: () => Asset[]
   /**
    * A video a provider made, once it's saved (Phase 9b): its facts and a
    * poster, with the app's ffmpeg when there is one (the conversion service).
@@ -278,6 +296,22 @@ const LIMITS_CHANGED_MORE =
   'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
 
 /** One clip at a time, in every chat (Phase 9b). */
+/** Keep outside the mask (Phase 14c): its kept version is in the Trash. */
+export const KEEP_IN_TRASH = 'Its kept version is in the Trash: restore it from there.'
+
+/** An image that went with a mask (a masked edit, its Regenerate…): Keep is offered. */
+const keepable = (a: Asset | undefined): boolean =>
+  !!a?.lineage?.maskId && a.lineage.kind !== 'keep'
+
+/** A kept version as the card gets it: its check and what it was compared with. */
+const keptOutcome = (
+  k: Asset
+): { keptId: string; checked: number; comparedWith: KeptRecord['comparedWith'] } => ({
+  keptId: k.id,
+  checked: k.kept?.checked ?? 0,
+  comparedWith: k.kept?.comparedWith ?? 'sent'
+})
+
 export const VIDEO_BUSY = 'A video is already being made'
 const VIDEO_BUSY_MORE = 'Nothing was sent.'
 
@@ -683,6 +717,37 @@ export class ChatService {
   // ─── Style presets ───
 
   /** Make a preset (no id) or change one. A project's preset needs its project. */
+  /**
+   * A preset's template, checked (Phase 14c): the image (not a layer), a copy
+   * to send that's really a copy of it, and a mask painted on one of them.
+   * What's stored already stays as it is, even while it's in the Trash.
+   */
+  private checkTemplate(t: PresetTemplate, old: PresetTemplate | undefined): PresetTemplate {
+    const get = (id: string) => this.d.db.assets.get(id)
+    const same = (k: 'assetId' | 'sendAssetId' | 'maskId'): boolean =>
+      !!old && old.assetId === t.assetId && old[k] === t[k]
+    const a = get(t.assetId)
+    if (!same('assetId') && (!a || a.source === 'mask' || a.source === 'markup'))
+      throw new Error('That template image isn’t in the app.')
+    if (t.sendAssetId && !same('sendAssetId')) {
+      const copy = get(t.sendAssetId)
+      if (!copy || !isCopyOf(copy, t.assetId, get))
+        throw new Error('The copy to send isn’t a copy of the template.')
+    }
+    if (t.maskId && !same('maskId')) {
+      const m = get(t.maskId)
+      if (!m || m.source !== 'mask' || (m.layerFor !== t.assetId && m.layerFor !== t.sendAssetId))
+        throw new Error('That mask isn’t painted on the template: paint it again.')
+    }
+    const note = cleanNote(t.note)
+    return {
+      assetId: t.assetId,
+      ...(t.sendAssetId ? { sendAssetId: t.sendAssetId } : {}),
+      ...(t.maskId ? { maskId: t.maskId } : {}),
+      ...(note ? { note } : {})
+    }
+  }
+
   savePreset(input: PresetInput): StylePreset {
     const name = input.name.replace(/\s+/g, ' ').trim().slice(0, 80)
     if (!name) throw new Error('A preset needs a name.')
@@ -711,7 +776,9 @@ export class ChatService {
     const options = pins?.length ? { ...others, skills: pins } : others
     // Its images (Phase 14b): each once, new ones only if they're in the app
     // now, use and note cleaned. Every one is a reference (an older preset's
-    // template too: templates come in 14c).
+    // template too: templates come in 14c). One that's also the template
+    // stays, with its use and note (the tray leaves it out while the template
+    // is used).
     const seen = new Set<string>()
     const refs = (input.references ?? old?.references ?? [])
       .filter((r) => {
@@ -723,6 +790,13 @@ export class ChatService {
       .slice(0, PRESET_MAX_IMAGES)
       .map((r) => withRole({ ...r, role: 'reference' as const }))
       .map(({ role: _role, ...r }) => r)
+    // Its template (Phase 14c): left out, the stored one stays; null removes it.
+    const template =
+      input.template === undefined
+        ? old?.template
+        : input.template === null
+          ? undefined
+          : this.checkTemplate(input.template, old?.template)
     const p: StylePreset = {
       id: old?.id ?? randomUUID(),
       name,
@@ -730,12 +804,13 @@ export class ChatService {
       text: input.text.trim().slice(0, 10_000),
       position: input.position,
       ...(Object.keys(options).length ? { options } : {}),
+      ...(template ? { template } : {}),
       ...(refs.length ? { references: refs } : {}),
       order: old?.order ?? (all.length ? Math.max(...all.map((x) => x.order)) + 1 : 0),
       createdAt: old?.createdAt ?? t,
       updatedAt: t
     }
-    if (!p.text && !p.options && !p.references)
+    if (!p.text && !p.options && !p.references && !p.template)
       throw new Error('A preset needs a text, options or images.')
     this.d.db.presets.put(p)
     this.emitSessions()
@@ -2683,6 +2758,7 @@ export class ChatService {
               ),
               bytes: e.image.bytes,
               mime: e.image.mime,
+              ...this.printOf(rt, asstId),
               sessionId: sid,
               messageId: asstId,
               sessionTitle: s.title,
@@ -3605,6 +3681,121 @@ export class ChatService {
   }
 
   /** Save a request's results (bytes, or downloads from the URLs the provider returned, without any key). */
+  /** The print size the reply's message was sent with (Phase 14c), for its images. */
+  private printOf(rt: Runtime, asstId: string): { print?: PrintSize } {
+    const replyTo = rt.log.get(asstId)?.replyTo
+    const send = replyTo ? rt.log.get(replyTo)?.send : undefined
+    if (!send?.print) return {}
+    const rules = this.d.registry.model(send.imageModel)?.image?.sizes.custom
+    return printFits(send.print, send.image, rules) ? { print: send.print } : {}
+  }
+
+  /** Keeps (Phase 14c): one at a time across the app, in the order asked. */
+  private keepChain: Promise<unknown> = Promise.resolve()
+  private readonly keepRuns = new Set<Promise<unknown>>()
+
+  /**
+   * A masked edit's result (Phase 14c): whether its card offers "Keep outside
+   * the mask", and its kept version, found in the gallery (a lineage child of
+   * kind keep), never from a card's stored state.
+   */
+  keepInfo(assetId: string): KeepInfo {
+    if (!keepable(this.d.db.assets.get(assetId))) return { masked: false }
+    const kept = this.keptOf(assetId)
+    return { masked: true, ...(kept ? keptOutcome(kept) : {}) }
+  }
+
+  private keptOf(assetId: string, among: Asset[] = this.d.db.assets.list()): Asset | undefined {
+    return among.find((x) => x.lineage?.kind === 'keep' && x.lineage.parentId === assetId)
+  }
+
+  /**
+   * The card's "Keep outside the mask" (PC only, free; the only way Keep
+   * runs), for an image that went with a mask. Independent of its reply: it
+   * never reads or writes a chat's log or a message's status, only the image
+   * records and the exact files that were sent. One at a time across the app;
+   * a kept version already there is returned, never made again.
+   */
+  keepNow(assetId: string): Promise<KeepOutcome | null> {
+    const result = this.d.db.assets.get(assetId)
+    if (!result || !keepable(result))
+      return Promise.reject(new Error('Only a masked edit’s result can be kept outside the mask.'))
+    const run = this.keepChain.then(async (): Promise<KeepOutcome | null> => {
+      if (this.closing) return null
+      const had = this.keptOf(result.id)
+      if (had) return { ...keptOutcome(had), already: true }
+      if (this.keptOf(result.id, this.d.trashedAssets?.() ?? [])) return { why: KEEP_IN_TRASH }
+      return this.keepOne(result, result.lineage!).catch((err: unknown) => {
+        log.warn(`Keep outside the mask failed: ${(err as Error).message}`)
+        return {
+          why: `Not kept: ${(err as Error).message || 'something went wrong'}. The model’s result is saved.`
+        }
+      })
+    })
+    this.keepChain = run.catch(() => undefined)
+    this.keepRuns.add(run)
+    void run.finally(() => this.keepRuns.delete(run)).catch(() => undefined)
+    return run
+  }
+
+  /** Keep for one result (null: the app is closing, nothing is saved). */
+  private async keepOne(result: Asset, lin: Lineage): Promise<KeepOutcome | null> {
+    const sentId = lin.sentIds?.[0]
+    const maskId = lin.maskId
+    if (!sentId || !maskId || !lin.sentSha256 || !lin.maskSha256) return { why: 'Not recorded' }
+    if (result.mime !== 'image/png') return { why: 'Not kept: the result wasn’t PNG.' }
+    const [sent, mask, res] = await Promise.all([
+      this.loader.bytesOf(sentId),
+      this.loader.layerBytesOf!(maskId, 'mask'),
+      this.d.images.bytesOf(result.id)
+    ])
+    if (!sent || !mask || !res)
+      return { why: 'Not kept: the image that was sent or its mask is gone.' }
+    // Only onto the exact bytes that were sent, with the exact mask.
+    const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
+    if (sha(sent.bytes) !== lin.sentSha256 || sha(mask.bytes) !== lin.maskSha256)
+      return { why: 'The original changed after sending: not kept' }
+    const k = await (this.d.keepOutside ?? keepOutsideMask)(sent.bytes, mask.bytes, res.bytes)
+    if (this.closing) return null
+    if (!k.ok) return { why: `Not kept: ${k.why} Only the model’s result is saved.` }
+    const changes = this.d.db.assets.get(sentId)?.derivedFrom?.changes ?? []
+    const comparedWith = changes.includes('smaller')
+      ? 'smaller-copy'
+      : changes.includes('png')
+        ? 'png-copy'
+        : 'sent'
+    // Saved as any image is: written to a temp file first, then moved into
+    // the library under a name never in use (a quit leaves none or all of it).
+    const s = result.sessionId ? this.d.db.sessions.get(result.sessionId) : undefined
+    const kept = await this.d.images.save({
+      bytes: k.bytes,
+      mime: 'image/png',
+      sessionId: result.sessionId ?? null,
+      messageId: result.messageId ?? null,
+      sessionTitle: s?.title,
+      projectName: s?.projectId ? this.d.db.projects.get(s.projectId)?.name : undefined,
+      n: 1,
+      name: `${result.name} (kept)`.slice(0, 80),
+      ...(result.prompt ? { prompt: result.prompt } : {}),
+      ...(result.revisedPrompt ? { revisedPrompt: result.revisedPrompt } : {}),
+      ...(result.imageRef ? { imageRef: result.imageRef } : {}),
+      ...(result.chatRef ? { chatRef: result.chatRef } : {}),
+      ...(result.options ? { options: result.options } : {}),
+      parentId: result.id,
+      lineage: {
+        kind: 'keep',
+        parentId: result.id,
+        inputIds: [result.id, sentId],
+        sentIds: [result.id, sentId],
+        maskId
+      },
+      kept: { checked: k.checked, comparedWith, resized: k.resized },
+      ...(result.print ? { print: result.print } : {}),
+      ...(result.sent ? { sent: result.sent } : {})
+    })
+    return { keptId: kept.id, checked: k.checked, comparedWith }
+  }
+
   private async saveResults(
     sid: string,
     rt: Runtime,
@@ -3692,7 +3883,8 @@ export class ChatService {
           ...(meta.tool ? { tool: meta.tool } : {}),
           ...nameAndSent(givenName(box, meta.name, i + 1, results.length), (g) =>
             this.sentFor(rt, asstId, promptFrom, g, meta.estimate, madeIn)
-          )
+          ),
+          ...this.printOf(rt, asstId)
         })
         ids.push(asset.id)
         // A video (Phase 9b): its facts and poster, read with ffmpeg when you have it.
@@ -3906,7 +4098,9 @@ export class ChatService {
       ref: send.imageModel,
       prompt: user.text,
       options: opts,
-      ...(lineage ? { parentId: lineage.parentId, lineage } : {})
+      ...(lineage
+        ? { parentId: lineage.parentId, lineage: withSentHashes(lineage, ri.inputs[0], ri.mask) }
+        : {})
     })
     if (outcome.notices?.length)
       this.patch(sid, rt, asstId, (m) => ({
@@ -4651,6 +4845,9 @@ export class ChatService {
       new Promise((res) => (timer = setTimeout(res, this.timing.closeWaitMs)))
     ])
     clearTimeout(timer)
+    // A keep under way (only ever pressed on a finished reply) ends after the
+    // replies are seen to; whatever it saved is found again by its lineage.
+    await Promise.allSettled([...this.keepRuns])
     await this.flush()
   }
 

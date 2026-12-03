@@ -30,7 +30,7 @@ export interface ExportDeps {
 /** At most this many items get a full preview (bytes read); the rest are summed up. */
 export const PREVIEW_ITEMS = 20
 
-function contextOf(db: Database, a: Asset): MetaContext {
+export function contextOf(db: Database, a: Asset): MetaContext {
   const s = a.sessionId ? db.sessions.get(a.sessionId) : undefined
   const p = s?.projectId ? db.projects.get(s.projectId) : undefined
   const names = new Map(db.collections.list().map((c) => [c.id, c.name]))

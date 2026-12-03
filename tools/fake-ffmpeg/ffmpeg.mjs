@@ -9,7 +9,8 @@
 // stream of FAKE_FFMPEG_AUDIO_MS (default 4000) ms; FAKE_FFMPEG_AUDIO=none
 // reports no sound, =video a moving picture too.
 
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { deflateSync } from 'node:zlib'
 import { extname, isAbsolute } from 'node:path'
 
 const args = process.argv.slice(2)
@@ -68,6 +69,7 @@ if (args.includes('-filters')) {
     'gblur',
     'overlay',
     'colorchannelmixer',
+    'colorkey',
     'scale',
     'fps'
   ]
@@ -158,6 +160,11 @@ if (args.at(-1) === '-' && args.at(-2) === 'null' && args.at(-3) === '-f') {
 }
 if (!args.includes('-n')) fail(3, 'fake ffmpeg: -n (never overwrite) missing')
 const output = args[args.length - 1]
+// Save for print (Phase 14c): -vf scale=W:-1 of a PNG writes a real RGBA PNG
+// W wide, its height following the input's shape (rounded, as ffmpeg does).
+const printScale = /^scale=(\d+):-1:flags=lanczos,format=rgba$/.exec(
+  args.includes('-vf') ? args[args.indexOf('-vf') + 1] : ''
+)
 if (!isAbsolute(output)) fail(3, 'fake ffmpeg: output must be a full path')
 if (existsSync(output)) fail(1, `File '${output}' already exists. Exiting.`)
 // Extracted frames: a numbered pattern, -frames:v of them.
@@ -190,7 +197,9 @@ const tick = () => {
     `frame=${n}\nout_time_us=${Math.round((total * 1000 * n) / steps)}\nprogress=${n < steps ? 'continue' : 'end'}\n`
   )
   if (n < steps) return setTimeout(tick, delay)
-  const bytes = Buffer.concat([sample(extname(output).toLowerCase()), Buffer.alloc(pad)])
+  const bytes = printScale
+    ? scaledPng(Number(printScale[1]))
+    : Buffer.concat([sample(extname(output).toLowerCase()), Buffer.alloc(pad)])
   if (pattern)
     for (let i = 1; i <= count; i++)
       writeFileSync(output.replace('%03d', String(i).padStart(3, '0')), bytes, { flag: 'wx' })
@@ -269,4 +278,48 @@ function sample(ext) {
   if (ext === '.webm')
     return Buffer.from('1a45dfa39f4286810142f7810142f2810442f381084282847765626d', 'hex')
   return Buffer.from('fake')
+}
+
+/** A real RGBA PNG `w` wide, as tall as the input PNG's shape says (a gray gradient). */
+function scaledPng(w) {
+  const src = readFileSync(args[args.indexOf('-i') + 1])
+  const iw = src.readUInt32BE(16)
+  const ih = src.readUInt32BE(20)
+  const h = Math.floor((2 * w * ih + iw) / (2 * iw))
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    return c >>> 0
+  })
+  const crc = (buf) => {
+    let c = 0xffffffff
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
+    const c = Buffer.alloc(4)
+    c.writeUInt32BE(crc(body))
+    return Buffer.concat([len, body, c])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+  const raw = Buffer.alloc((w * 4 + 1) * h)
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const o = y * (w * 4 + 1) + 1 + x * 4
+      raw[o] = raw[o + 1] = raw[o + 2] = (x + y) & 255
+      raw[o + 3] = 255
+    }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0))
+  ])
 }

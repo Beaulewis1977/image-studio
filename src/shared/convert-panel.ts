@@ -97,6 +97,8 @@ export interface PanelExtras {
     box: boolean
   }
   watermark: { assetId: string; position: Position; widthPct: number; opacity: number } | null
+  /** Colour to transparent (Phase 14c): the colour, tolerance % and edge softness %. */
+  colorkey: { color: string; similarity: number; blend: number } | null
   /** JPEG, AVIF, videos: null keeps the format's own default. */
   quality: number | null
   colors: number
@@ -153,6 +155,7 @@ export const NO_EXTRAS: PanelExtras = {
     box: false
   },
   watermark: null,
+  colorkey: null,
   quality: null,
   colors: 256,
   dither: 'bayer',
@@ -211,6 +214,7 @@ export function panelRecipe(
   if (timing && (x.fadeInMs || x.fadeOutMs))
     steps.push({ op: 'fade', inMs: x.fadeInMs, outMs: x.fadeOutMs })
   if (!sameLook(x.look, NO_LOOK)) steps.push({ op: 'look', ...x.look })
+  if (x.colorkey) steps.push({ op: 'colorkey', ...x.colorkey })
   if (x.caption.text.trim()) steps.push({ op: 'caption', ...x.caption })
   if (x.watermark) steps.push({ op: 'watermark', ...x.watermark })
   // Sound: only for MP4 and WebM (kept for when one is picked).
@@ -270,6 +274,7 @@ export function applyRecipe(
   const mark = step('watermark')
   const letter = step('letterbox')
   const track = step('audio')
+  const key = step('colorkey')
   const next: PanelExtras = {
     ...NO_EXTRAS,
     crop: step('crop')?.aspect ?? null,
@@ -312,6 +317,7 @@ export function applyRecipe(
           opacity: mark.opacity
         }
       : null,
+    colorkey: key ? { color: key.color, similarity: key.similarity, blend: key.blend } : null,
     quality: spec.quality ? null : (r.output.quality ?? null),
     colors: r.output.colors ?? 256,
     dither: r.output.dither ?? 'bayer',

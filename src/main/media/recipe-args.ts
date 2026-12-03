@@ -298,6 +298,23 @@ const STEP_FILTERS: Partial<{
   // Height follows (even for video encoders); Lanczos for quality.
   scale: (s, c) =>
     c.g.add(`scale=${c.video ? even(s.width) : s.width}:${c.video ? -2 : -1}:flags=lanczos`),
+  // Colour to transparent (Phase 14c): fixed text, a checked colour and two
+  // whole percentages turned into ffmpeg's 0.01–1 and 0–1. colorkey rebuilds
+  // alpha from the colour alone, so the alpha kept is the lower of the
+  // original's and the key's (blend's darken), merged back onto the colours.
+  colorkey: (s, c) => {
+    c.g.add('format=rgba')
+    const from = c.g.flush()
+    const [rgb, orig, key, a1, a2, alpha, out] = Array.from({ length: 7 }, () => c.g.label())
+    c.g.parts.push(
+      `${from}split=3${rgb}${orig}${key}`,
+      `${orig}alphaextract${a1}`,
+      `${key}colorkey=color=0x${s.color.slice(1)}:similarity=${(s.similarity / 100).toFixed(2)}:blend=${(s.blend / 100).toFixed(2)},alphaextract${a2}`,
+      `${a1}${a2}blend=all_mode=darken${alpha}`,
+      `${rgb}${alpha}alphamerge${out}`
+    )
+    c.g.cur = out
+  },
   letterbox: (s, c) => {
     const [a, b] = s.aspect.split(':')
     c.g.add(
@@ -786,5 +803,38 @@ export function posterArgs(
     '1',
     '-n',
     png
+  ]
+}
+
+/** Save for print's limits (Phase 14c; only that path: the Conversions panel keeps its own). */
+export const PRINT_SCALE = { maxEdge: 20_000, maxPixels: 45_000_000 }
+
+/**
+ * Save for print (Phase 14c): one still scaled to `width` with the height
+ * following, as the scale step does (Lanczos), into an RGBA PNG. Every
+ * argument is fixed or a checked integer; the app trims the result to the
+ * exact pixels afterwards (never stretching).
+ */
+export function printScaleArgs(
+  input: string,
+  demuxer: 'png_pipe' | 'jpeg_pipe' | 'webp_pipe',
+  width: number,
+  out: string
+): string[] {
+  if (!Number.isInteger(width) || width < 16 || width > PRINT_SCALE.maxEdge)
+    throw new Error('That width can’t be used.')
+  return [
+    ...BASE,
+    ...INPUT,
+    '-f',
+    demuxer,
+    '-i',
+    input,
+    '-vf',
+    `scale=${width}:-1:flags=lanczos,format=rgba`,
+    '-frames:v',
+    '1',
+    '-n',
+    out
   ]
 }

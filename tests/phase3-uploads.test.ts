@@ -194,11 +194,11 @@ describe('a copy without location', () => {
     expect(inspectImage(r.bytes)).toMatchObject({ width: 40, height: 30, location: false })
   })
 
-  it('PNG and WebP: the same, with valid chunks afterwards', () => {
+  it('PNG and WebP: the same, with valid chunks afterwards', async () => {
     const p = removeLocation(pngWithExif(true))
     expect(p.removed).toEqual(['GPS location (EXIF)'])
     expect(inspectImage(p.bytes).location).toBe(false)
-    expect(pngAlpha(p.bytes).width).toBe(4)
+    expect((await pngAlpha(p.bytes)).width).toBe(4)
     const w = removeLocation(webpWithExif(true, GPS_XMP))
     expect(w.removed.sort()).toEqual(['GPS location (EXIF)', 'XMP data (it held location)'])
     const f = inspectImage(w.bytes)

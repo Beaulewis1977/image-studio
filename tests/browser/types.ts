@@ -4,6 +4,8 @@ import type { RenameEffect } from '../../src/shared/gallery'
 export interface StubOptions {
   /** Start without a key (the first-run setup). */
   noKey?: boolean
+  /** "Product photo" has a template (img-1 with mask-1; Phase 14c). */
+  presetTemplate?: boolean
   /** “Cozy reading nook” has a video still being made in the background (Phase 9b). */
   clipCard?: boolean
   onboarded?: boolean

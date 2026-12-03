@@ -3,6 +3,7 @@
 // conversation without any provider (switching provider or model mid-session,
 // branching, or when a provider's stored state has expired).
 
+import type { PrintSize } from './print'
 import type { AttachmentRole, CopyChange, MessageAttachment, MetadataFact } from './edits'
 import type { ImageOptionValues } from './options'
 import type { Cost, ErrorInfo, ModelRef } from './providers/types'
@@ -10,6 +11,7 @@ import type { GenerationMode, VideoOptionValues } from './types'
 import type { MessageFile } from './documents'
 import type { SpendWarning } from './gate'
 import type { ReplySent } from './sent'
+import type { KeptRecord } from './entities'
 
 /**
  * queued:      waiting its turn behind the reply that's streaming (kept after a
@@ -50,6 +52,12 @@ export interface SendOptions {
    * previews.
    */
   appImageTools?: boolean
+  /**
+   * The print size picked (Phase 14c): a copy, kept on the images it makes.
+   * It only set `image.size`; nothing of it reaches the prompt. `null`: None
+   * picked (saved with the chat, so a project's default never comes back).
+   */
+  print?: PrintSize | null
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */
@@ -178,6 +186,42 @@ export interface ReplyImage {
    * the Image API path). The name is kept for chats saved before SVG.
    */
   gifTool?: boolean
+}
+
+/**
+ * Keep outside the mask (Phase 14c; only the card's button): the kept
+ * version (`already`: it was there, none made again), or why not.
+ */
+export type KeepOutcome =
+  | { keptId: string; checked: number; comparedWith: KeptComparedWith; already?: true }
+  | { why: string }
+
+/** A card's image: a masked edit's result (the button is offered), and its kept version if any. */
+export interface KeepInfo {
+  masked: boolean
+  keptId?: string
+  checked?: number
+  /** What the kept version was compared with (the file that went). */
+  comparedWith?: KeptComparedWith
+}
+
+type KeptComparedWith = KeptRecord['comparedWith']
+
+/**
+ * The check's words for the file a kept version was compared with: the
+ * file itself needs none; a copy that went says which one.
+ */
+export function keptComparedLabel(c: KeptComparedWith | undefined): string | undefined {
+  if (c === 'png-copy') return 'compared with the PNG copy that was sent'
+  if (c === 'smaller-copy') return 'compared with the smaller copy that was sent'
+  return undefined
+}
+
+/** The Keep check line (the card and the gallery's details say the same). */
+export function keptCheckLine(checked: number, c: KeptComparedWith | undefined): string {
+  const copy = keptComparedLabel(c)
+  const n = checked.toLocaleString('en-US')
+  return `Checked: 0 pixels changed outside the mask (${copy ? `${n} ${copy}` : `${n} compared`}).`
 }
 
 /** A tool card's icon (the window maps these; anything else gets the generic one). */
@@ -492,7 +536,9 @@ export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatc
     'reasoningEffort',
     'stream',
     'skills',
-    'appImageTools'
+    'appImageTools',
+    // A print size picked on Home goes with image.size (Phase 14c).
+    'print'
   ] as const)
     if (d[k] !== undefined && JSON.stringify(d[k]) !== JSON.stringify(base[k]))
       (out as Record<string, unknown>)[k] = d[k]

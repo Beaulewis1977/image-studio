@@ -56,6 +56,29 @@ export function fromAsset(a: Asset, role: 'edit' | 'reference'): TrayItem {
   return { assetId: a.id, role, name: a.name, ...(a.facts ? { facts: a.facts } : {}) }
 }
 
+/**
+ * A preset's template into your tray (Phase 14c), after you said Replace:
+ * first, as the one image to edit; your image to edit becomes a reference
+ * without its mask. Your own item for the template's image is replaced by a
+ * fresh one from the template (its image, copy that goes and mask: none of
+ * the old item's markup or copy), and stays yours (removing the preset never
+ * takes it away). Never two images to edit.
+ */
+export function withTemplate(mine: TrayItem[], template: TrayItem): TrayItem[] {
+  const same = mine.find((x) => x.assetId === template.assetId)
+  const first: TrayItem = same ? { ...template, fromPreset: undefined } : template
+  return [
+    first,
+    ...mine
+      .filter((x) => x !== same)
+      .map((x) =>
+        x.role === 'edit'
+          ? { ...x, role: 'reference' as const, maskId: undefined, markupId: undefined }
+          : x
+      )
+  ]
+}
+
 /** The attachments to send (the tray's extra fields left out), the one being edited first. */
 export function toAttachments(items: TrayItem[]): MessageAttachment[] {
   return inputOrder(items)

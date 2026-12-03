@@ -19,7 +19,7 @@ import { createWriteStream, existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { unzip } from 'fflate'
-import type { FfmpegStatus } from '@shared/ffmpeg'
+import { TOOLKIT_FILTERS, type FfmpegStatus } from '@shared/ffmpeg'
 import { JsonStore } from '../core/json-store'
 import { log } from '../core/logger'
 import { FFMPEG_PIN, type FfmpegPin } from '@shared/ffmpeg-pin'
@@ -35,8 +35,16 @@ interface Saved {
   license?: string
   encoders?: FfmpegFacts['encoders']
   filters?: string[]
+  /** The filter names `filters` was checked for (a list from an older app is not used). */
+  filtersFor?: string
   checkedAt?: number
 }
+
+const FILTERS_FOR = TOOLKIT_FILTERS.join(',')
+
+/** The filters to keep, with the names they were checked for. */
+const keptFilters = (f: FfmpegFacts): Pick<Saved, 'filters' | 'filtersFor'> =>
+  f.filters ? { filters: f.filters, filtersFor: FILTERS_FOR } : {}
 
 /** While an install runs: the one URL (and redirect hosts) the network guard lets through. */
 export interface ToolDownload {
@@ -144,7 +152,8 @@ export class FfmpegTool {
       ...(s.version ? { version: s.version } : {}),
       ...(s.license ? { license: s.license } : {}),
       ...(s.encoders ? { encoders: s.encoders } : {}),
-      ...(s.filters ? { filters: s.filters } : {}),
+      // A list checked by an older app (fewer filter names) isn't known: every step is tried.
+      ...(s.filters && s.filtersFor === FILTERS_FOR ? { filters: s.filters } : {}),
       ...(s.checkedAt ? { checkedAt: s.checkedAt } : {}),
       ...(this.problem ? { problem: this.problem } : {}),
       pinned
@@ -176,7 +185,7 @@ export class FfmpegTool {
         version: facts.version,
         license: facts.license,
         encoders: facts.encoders,
-        ...(facts.filters ? { filters: facts.filters } : {}),
+        ...keptFilters(facts),
         checkedAt: this.now()
       })
       await this.store.flush()
@@ -229,7 +238,7 @@ export class FfmpegTool {
       version: facts.version,
       license: facts.license,
       encoders: facts.encoders,
-      ...(facts.filters ? { filters: facts.filters } : {}),
+      ...keptFilters(facts),
       checkedAt: this.now()
     })
     await this.store.flush()
@@ -313,7 +322,7 @@ export class FfmpegTool {
         version: facts.version,
         license: facts.license,
         encoders: facts.encoders,
-        ...(facts.filters ? { filters: facts.filters } : {}),
+        ...keptFilters(facts),
         checkedAt: this.now()
       })
       await this.store.flush()

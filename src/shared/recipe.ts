@@ -213,6 +213,12 @@ export type RecipeStep =
   | { op: 'interpolate'; fps: number; mode: 'blend' | 'motion' }
   /** From and to black. */
   | { op: 'fade'; inMs: number; outMs: number }
+  /**
+   * Colour to transparent (Phase 14c, ffmpeg's colorkey): every pixel within
+   * `similarity` % of the colour becomes transparent (everywhere in the
+   * picture); `blend` % softens the edge. Only outputs that keep transparency.
+   */
+  | { op: 'colorkey'; color: string; similarity: number; blend: number }
   | ({ op: 'look' } & Look)
   | {
       op: 'caption'
@@ -254,6 +260,9 @@ export type RecipeStep =
     }
 
 export type StepOp = RecipeStep['op']
+
+/** Outputs that keep transparency (Colour to transparent). */
+export const ALPHA_OUTPUTS: readonly OutputFormat[] = ['png', 'apng', 'webp', 'webp-still', 'gif']
 
 /** Timing operations: they need something that moves. */
 export const TIMING_OPS: readonly StepOp[] = [
@@ -359,6 +368,9 @@ export const LIMITS = {
   speed: { min: 0.25, max: 4 },
   fadeMs: { min: 0, max: 10_000 },
   captionChars: 200,
+  /** Colour to transparent: % (ffmpeg's similarity 0.01–1 and blend 0–1). */
+  similarity: { min: 1, max: 100 },
+  blend: { min: 0, max: 100 },
   captionLines: 3,
   sizePct: { min: 2, max: 20 },
   widthPct: { min: 5, max: 50 },
@@ -480,6 +492,18 @@ function checkStep(st: Record<string, unknown>): RecipeStep {
       if (!inMs && !outMs) throw new RecipeError('A fade needs a length.')
       return { op: 'fade', inMs, outMs }
     }
+    case 'colorkey':
+      return {
+        op: 'colorkey',
+        color: color(st.color, 'The colour to make transparent'),
+        similarity: num(
+          st.similarity ?? 10,
+          'Tolerance',
+          LIMITS.similarity.min,
+          LIMITS.similarity.max
+        ),
+        blend: num(st.blend ?? 0, 'Edge softness', LIMITS.blend.min, LIMITS.blend.max)
+      }
     case 'look':
       return {
         op: 'look',
@@ -671,6 +695,11 @@ export function checkRecipe(raw: unknown): Recipe {
   if (seen.has('audio') && (seen.has('mute') || seen.has('volume')))
     throw new RecipeError(
       'The audio track replaces the clip’s sound: set its volume there, and leave out mute and volume.'
+    )
+  // Colour to transparent needs an output that keeps transparency.
+  if (seen.has('colorkey') && !ALPHA_OUTPUTS.includes(format))
+    throw new RecipeError(
+      'Colour to transparent needs PNG, APNG, WebP or GIF: the others have no transparency.'
     )
   if (seen.has('mute') && seen.has('volume'))
     throw new RecipeError('Pick mute or a volume change, not both.')

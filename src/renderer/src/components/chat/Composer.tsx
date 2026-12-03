@@ -54,10 +54,12 @@ import {
   setEditTarget,
   toAttachments,
   useComposerInbox,
+  withTemplate,
   type TrayItem
 } from '@/lib/attachments'
 import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
 import { ConfirmDialog } from '../ConfirmDialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
 import { StylePicker } from './StylePicker'
 import { SkillsChip } from './SkillsChip'
@@ -92,6 +94,7 @@ import {
   QualityControl,
   SizeControl
 } from '../settings/GenerationControls'
+import { PrintControl } from '../print/PrintControl'
 
 function OptionRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -210,6 +213,13 @@ export function Composer({
   }>(null)
   /** The prompt helper's estimate (Phase 14b; Direct image mode). */
   const [helperEst, setHelperEst] = useState<Estimate | null>(null)
+  /** A template preset meets your own image to edit (Phase 14c): replace it, or Cancel. */
+  const [templateAsk, setTemplateAsk] = useState<null | {
+    name: string
+    /** The image to edit is another preset's template (not your own image). */
+    template: boolean
+    resolve: (useTemplate: boolean) => void
+  }>(null)
   /** "Use in Direct" (Phase 14b): the helper reply the text came from (recorded when sent). */
   const [promptBy, setPromptBy] = useState<string | null>(null)
   const sendingRef = useRef(false)
@@ -351,7 +361,7 @@ export function Composer({
   const dropPreset = (): void => {
     setPreset(null)
     const turn = ++presetTurn.current
-    // Its images go with it (Phase 14b).
+    // Its images go with it (Phase 14b; a template too: yours stay as they are now).
     if (itemsRef.current.some((x) => x.fromPreset))
       setItems((cur) => cur.filter((x) => !x.fromPreset))
     const base = presetBase.current
@@ -381,21 +391,38 @@ export function Composer({
     return done
   }
   const loadPresetImages = async (p: StylePreset, turn: number): Promise<void> => {
-    // Every image a preset brings is a reference (an older preset's template too).
     const refs = p.references ?? []
-    const assets = await Promise.all(refs.map((r) => api.getAsset(r.assetId).catch(() => null)))
+    const t = p.template
+    const [assets, ta] = await Promise.all([
+      Promise.all(refs.map((r) => api.getAsset(r.assetId).catch(() => null))),
+      t ? api.getAsset(t.assetId).catch(() => null) : Promise.resolve(null)
+    ])
     if (turn !== presetTurn.current) return
+    // Its template (Phase 14c): never two images to edit (you said Replace
+    // when yours was there, before anything was applied).
+    const useTemplate = !!t && !!ta
     setItems((cur) => {
       const mine = cur.filter((x) => !x.fromPreset)
       const add = refs.flatMap((r, k) => {
         const a = assets[k]
-        return a && !mine.some((x) => x.assetId === a.id)
+        // A reference that's also the template goes in only when the template isn't used.
+        return a && !(useTemplate && a.id === ta?.id) && !mine.some((x) => x.assetId === a.id)
           ? [{ ...fromAsset(a, 'reference'), ...roleOf(r), fromPreset: p.id }]
           : []
       })
-      return [...mine, ...add]
+      if (!useTemplate || !t || !ta) return [...mine, ...add]
+      // The template first, as the image to edit, with the copy that goes and
+      // its mask exactly as saved (the usual check refuses a mask that doesn't fit).
+      const template: TrayItem = {
+        ...fromAsset(ta, 'edit'),
+        ...(t.sendAssetId ? { sendAssetId: t.sendAssetId } : {}),
+        ...(t.maskId ? { maskId: t.maskId } : {}),
+        ...(t.note ? { note: t.note } : {}),
+        fromPreset: p.id
+      }
+      return [...withTemplate(mine, template), ...add]
     })
-    const missing = assets.filter((a) => !a).length
+    const missing = assets.filter((a) => !a).length + (t && !ta ? 1 : 0)
     if (missing)
       toast.warning(
         `“${p.name}”: ${missing === 1 ? '1 image is' : `${missing} images are`} missing`,
@@ -656,6 +683,7 @@ export function Composer({
       const draft = {
         ...opts,
         reasoningEffort: effort,
+        // Keep everything outside the mask (Phase 14c): a masked edit with the switch on.
         ...(promptBy && opts.mode === 'direct' && !opts.directVideo ? { promptBy } : {}),
         text: withPreset(text, preset),
         ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
@@ -993,6 +1021,49 @@ ${notesBlock}`
           }}
         />
       )}
+      <Dialog
+        open={!!templateAsk}
+        onOpenChange={(o) => {
+          if (!o && templateAsk) {
+            templateAsk.resolve(false)
+            setTemplateAsk(null)
+          }
+        }}
+      >
+        <DialogContent className="max-w-md" data-template-ask>
+          <DialogHeader
+            title={
+              templateAsk?.template
+                ? 'Replace the current template with this one?'
+                : 'Replace your image to edit with the template?'
+            }
+            description={
+              templateAsk?.template
+                ? `“${templateAsk.name}” brings its own template to edit.`
+                : `“${templateAsk?.name ?? ''}” brings a template to edit. Your image stays as a reference; its mask is removed.`
+            }
+          />
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                templateAsk?.resolve(false)
+                setTemplateAsk(null)
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                templateAsk?.resolve(true)
+                setTemplateAsk(null)
+              }}
+            >
+              Replace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ConfirmDialog
         open={!!copies}
         onOpenChange={(o) => !o && setCopies(null)}
@@ -1149,8 +1220,17 @@ ${notesBlock}`
           tray={items}
           // After a pick the message box is next (Ctrl+Enter sends from there).
           afterPick={() => ref.current?.focus()}
-          onPick={(p) => {
+          onPick={async (p) => {
             if (!p) return dropPreset()
+            // A template preset when there's an image to edit (yours, or another
+            // preset's template): Replace, or Cancel (nothing changes).
+            const editing = itemsRef.current.find((x) => x.role === 'edit')
+            if (p.template && editing) {
+              const replace = await new Promise<boolean>((resolve) =>
+                setTemplateAsk({ name: p.name, template: !!editing.fromPreset, resolve })
+              )
+              if (!replace) return
+            }
             // A preset's options are for this message only: never saved as the chat's choices.
             const base = presetBase.current ?? opts
             presetBase.current = p.options ? base : null
@@ -1224,6 +1304,20 @@ ${notesBlock}`
                     label={imageLabel}
                     width={220}
                     onChange={(size) => change({ image: { ...opts.image, size } })}
+                  />
+                </OptionRow>
+                <OptionRow label="Print size">
+                  <PrintControl
+                    value={opts.print ?? undefined}
+                    image={opts.image}
+                    caps={imageCaps}
+                    onChange={(print, size) =>
+                      change({
+                        // None is an explicit null: saved, so a project default never comes back.
+                        print: print ?? null,
+                        ...(size ? { image: { ...opts.image, size } } : {})
+                      })
+                    }
                   />
                 </OptionRow>
                 {imageCaps.qualities.length > 0 && (

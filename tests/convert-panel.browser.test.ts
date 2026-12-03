@@ -44,6 +44,32 @@ const group = async (panel: ReturnType<Page['locator']>, name: string) => {
 }
 
 describe('Convert / Edit', () => {
+  it('colour to transparent (Phase 14c): a colour, tolerance and edge in the recipe', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { ffmpeg: 'ready' })
+    try {
+      const panel = await panelForStill(page)
+      const g = await group(panel, 'colorkey')
+      await g.getByRole('switch', { name: 'Colour to transparent' }).click()
+      await g.getByLabel('Colour to make transparent').fill('#ff00ff')
+      await expect.poll(() => g.locator('[data-colorkey-hex]').textContent()).toBe('#ff00ff')
+      await panel.getByRole('radio', { name: 'PNG' }).click()
+      await panel.locator('[data-convert-run]').click()
+      await expect.poll(async () => (await calls(page, 'convertStart')).length).toBe(1)
+      const [recipe] = (await calls(page, 'convertStart'))[0].args as [{ steps: unknown[] }]
+      expect(recipe.steps).toContainEqual({
+        op: 'colorkey',
+        color: '#ff00ff',
+        similarity: 10,
+        blend: 0
+      })
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('a still: still formats only; crop and a caption make the recipe', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h, { ffmpeg: 'ready' })

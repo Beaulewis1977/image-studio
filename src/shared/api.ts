@@ -2,6 +2,7 @@
 // exactly this object as `window.studio`. Keys never cross this boundary:
 // only their masked form does. Only the common provider types appear here.
 
+import type { PrintSize } from './print'
 import type { PriceTable } from './pricing'
 import type { DocFacts } from './documents'
 import type { Endpoint, EndpointModelsResult, EndpointPatch } from './endpoints'
@@ -10,6 +11,8 @@ import type {
   Draft,
   Estimate,
   ImageAction,
+  KeepInfo,
+  KeepOutcome,
   Message,
   PartialPreview,
   SearchHit,
@@ -231,6 +234,11 @@ export interface PresetInput {
   options?: StylePreset['options']
   /** Phase 14b. */
   references?: StylePreset['references']
+  /**
+   * Phase 14c: its template. Left out: the stored one stays (a save never
+   * drops what it didn't change); null: removed.
+   */
+  template?: StylePreset['template'] | null
 }
 
 /** What a backup would hold (Settings → Data). */
@@ -402,6 +410,14 @@ export interface StudioApi {
   stop(sessionId: string): Promise<void>
   /** Stop waiting for a video (its card's Stop; Phase 9b). False: no clip is under way there. */
   stopClip(sessionId: string, messageId: string, key: string): Promise<boolean>
+  /**
+   * A masked edit's image: keep everything outside the mask (Phase 14c; PC
+   * only, free; independent of its chat). `already`: a kept version was there
+   * (none made again). Null: the app is closing.
+   */
+  keepOutsideMask(assetId: string): Promise<KeepOutcome | null>
+  /** A card's image: whether it's a masked edit's result, and its kept version (from the gallery). */
+  keepInfo(assetId: string): Promise<KeepInfo>
   stopAndSendNow(sessionId: string, messageId: string): Promise<void>
   editQueued(sessionId: string, messageId: string, text: string): Promise<void>
   removeQueued(sessionId: string, messageId: string): Promise<void>
@@ -513,6 +529,21 @@ export interface StudioApi {
   exportPreview(ids: string[], o: ExportOptions): Promise<ExportPreview>
   /** Choose a folder and write copies there (never over a file). null: cancelled. */
   exportImages(ids: string[], o: ExportOptions): Promise<ExportResult | null>
+  /** Undo after removing a print size (Phase 14c): adds that one back to the list as it is now. */
+  restorePrintSize(size: PrintSize): Promise<AppSettings>
+  /** Save for print (Phase 14c): what it would do (nothing is written). */
+  printPlan(ids: string[], print?: PrintSize): Promise<PrintItem[]>
+  /** Pick the folder (starts in the last one for the first image's project): its token and the names taken there. */
+  printFolder(ids: string[]): Promise<{ token: string; folder: string; taken: string[] } | null>
+  /** Save into the picked folder; never over a file. */
+  printSave(
+    folderToken: string,
+    ids: string[],
+    o: { print?: PrintSize; keepBoth: boolean; cropOk: boolean }
+  ): Promise<PrintSaveResult>
+  /** Open a file just saved for print in Windows' default app, or show it in its folder. */
+  printOpen(token: string): Promise<void>
+  printShow(token: string): Promise<void>
   listCollections(): Promise<Collection[]>
   createCollection(name: string): Promise<Collection>
   renameCollection(id: string, name: string): Promise<Collection>
@@ -618,4 +649,25 @@ export interface StudioApi {
 
   /** Windows' Back / Forward (mouse side buttons, keyboard Back key). */
   onNavigate(cb: (dir: 'back' | 'forward') => void): () => void
+}
+
+/** Save for print (Phase 14c): what one image would get. */
+export interface PrintItem {
+  id: string
+  name: string
+  fileName: string
+  from: { width: number; height: number }
+  to: { width: number; height: number }
+  ppi: number
+  print?: string
+  how?: 'exact' | 'trim' | 'resize'
+  factor?: number
+  cut?: { x: number; y: number }
+  crop?: boolean
+  problem?: string
+}
+
+export interface PrintSaveResult {
+  saved: { id: string; name: string; token: string }[]
+  skipped: { name: string; why: string }[]
 }

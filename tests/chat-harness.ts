@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { vi } from 'vitest'
 import type { Draft, Message } from '../src/shared/chat'
 import { DEFAULT_PROVIDER_SPENDING, DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
-import { ChatService, type StopTiming } from '../src/main/chat/service'
+import { ChatService, type ChatServiceDeps, type StopTiming } from '../src/main/chat/service'
 import { ImageStore } from '../src/main/chat/image-store'
 import { JobJournal } from '../src/main/chat/jobs'
 import { SpendLedger } from '../src/main/chat/spend'
@@ -59,6 +59,10 @@ export interface HarnessExtras {
   videoTiming?: { idleMs: number; maxAnswerBytes?: number }
   /** The image skills (Phase 14a; absent: none). */
   skills?: SkillStore
+  /** The keep-outside-the-mask step (Phase 14c; tests can make it throw or wait). */
+  keepOutside?: ChatServiceDeps['keepOutside']
+  /** Images in the Trash (Phase 14c keep). */
+  trashedAssets?: ChatServiceDeps['trashedAssets']
 }
 
 export interface ChatHarness {

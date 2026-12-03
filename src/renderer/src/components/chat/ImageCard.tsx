@@ -35,15 +35,18 @@ import {
   Tags,
   Trash2,
   Sparkles,
-  FileSearch
+  FileSearch,
+  Printer
 } from 'lucide-react'
-import type { ReplyImage } from '@shared/chat'
+import { PrintSaveDialog } from '../print/PrintSaveDialog'
+import { keptCheckLine, type KeepInfo, type ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { useChats } from '@/lib/chat'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { formatCost } from '@/lib/cost'
 import { Button } from '../ui/button'
+import { Switch } from '../ui/checkbox'
 import { cn } from '@/lib/utils'
 import { Tooltip } from '../ui/tooltip'
 import {
@@ -127,16 +130,98 @@ export function ImageCard({
   /** The chat it's in (its composer gets "Edit", "Use as reference"…). */
   sessionId?: string
 }) {
+  // Keep outside the mask (Phase 14c; a button on a masked edit's result, PC
+  // only): the kept version is found in the gallery (its lineage), shown
+  // first, the model's own one a click away.
+  const phone = onPhone()
+  const [showModel, setShowModel] = useState(false)
+  const [keeping, setKeeping] = useState(false)
+  const [info, setInfo] = useState<KeepInfo | null>(null)
+  const [why, setWhy] = useState<string | null>(null)
+  const doneId = item.status === 'done' ? item.assetId : undefined
+  const converted = item.key.startsWith('convert:')
+  useEffect(() => {
+    if (phone || !doneId || converted) return
+    let live = true
+    api.keepInfo(doneId).then(
+      (r) => live && setInfo(r),
+      () => undefined
+    )
+    return () => {
+      live = false
+    }
+  }, [doneId, phone, converted])
+  const keptId = info?.keptId
+  // Any saved image that went with a mask (independent of its reply).
+  const canKeep = !!info?.masked && !keptId
+  const keepNow = (): void => {
+    if (!doneId) return
+    setKeeping(true)
+    api
+      .keepOutsideMask(doneId)
+      .then(
+        (r) => {
+          if (!r) return
+          if ('why' in r) return setWhy(r.why)
+          setWhy(null)
+          setShowModel(false)
+          setInfo({
+            masked: true,
+            keptId: r.keptId,
+            checked: r.checked,
+            comparedWith: r.comparedWith
+          })
+          if (r.already) toast('Already kept outside the mask: showing it.')
+        },
+        (e: unknown) => toast.error('Couldn’t keep it', { description: errorMessage(e) })
+      )
+      .finally(() => setKeeping(false))
+  }
+  const shown = keptId && !showModel ? { ...item, assetId: keptId } : item
   // Its conversions (Convert…) show under it, each with this same card.
   const card = (
-    <ImageCardInner item={item} messageId={messageId} {...(sessionId ? { sessionId } : {})} />
+    <ImageCardInner item={shown} messageId={messageId} {...(sessionId ? { sessionId } : {})} />
   )
   if (item.status !== 'done' || !item.assetId) return card
   return (
     <div className="flex w-fit max-w-full flex-col gap-2" data-image-family>
       {card}
+      {(keptId || canKeep || why) && (
+        <div
+          className="flex max-w-[512px] items-center gap-2 text-2xs"
+          data-keep-line={keptId ? 'kept' : why ? 'not-kept' : 'none'}
+        >
+          {(keptId || why) && (
+            <span className={keptId ? 'text-muted-foreground' : 'text-warning'}>
+              {keptId ? keptCheckLine(info?.checked ?? 0, info?.comparedWith) : why}
+            </span>
+          )}
+          {canKeep && (
+            <Button
+              size="xs"
+              variant="outline"
+              className="shrink-0"
+              disabled={keeping}
+              onClick={keepNow}
+              data-keep-button
+            >
+              {keeping ? 'Keeping…' : 'Keep outside the mask'}
+            </Button>
+          )}
+          {keptId && (
+            <label className="ml-auto flex shrink-0 items-center gap-1.5">
+              <Switch
+                checked={showModel}
+                onCheckedChange={setShowModel}
+                aria-label="Show the model’s own result"
+              />
+              Model’s result
+            </label>
+          )}
+        </div>
+      )}
       <Conversions
-        assetId={item.assetId}
+        assetId={shown.assetId!}
         card={(id) => (
           <ImageCard
             item={{ type: 'image', key: `convert:${id}`, at: 0, status: 'done', assetId: id }}
@@ -171,6 +256,7 @@ function ImageCardInner({
   const [asset, setAsset] = useState<Asset | null>(null)
   const playback = usePlayback()
   const [converting, setConverting] = useState(false)
+  const [printing, setPrinting] = useState(false)
   const [open, setOpen] = useState(false)
   const [showRevised, setShowRevised] = useState(false)
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
@@ -402,6 +488,11 @@ function ImageCardInner({
               </DropdownMenuItem>
             )}
             {!phone && asset && (
+              <DropdownMenuItem onSelect={() => setPrinting(true)} data-card-print>
+                <Printer /> Save for print…
+              </DropdownMenuItem>
+            )}
+            {!phone && asset && (
               <DropdownMenuItem onSelect={() => setConverting(true)} data-card-convert>
                 <Film /> Convert… (on this PC, free)
               </DropdownMenuItem>
@@ -524,6 +615,9 @@ function ImageCardInner({
       )}
       {/* A new viewer each time it opens: zoom and pan start fresh. */}
       {asset && open && <Viewer asset={asset} open={open} onOpenChange={setOpen} />}
+      {printing && item.assetId && (
+        <PrintSaveDialog ids={[item.assetId]} onClose={() => setPrinting(false)} />
+      )}
       {converting && item.assetId && (
         <ConvertPanel ids={[item.assetId]} open onOpenChange={setConverting} />
       )}

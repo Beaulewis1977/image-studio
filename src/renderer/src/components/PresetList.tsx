@@ -67,7 +67,8 @@ export function PresetList({ projectId }: { projectId: string | null }) {
                     position: p.position,
                     projectId: p.projectId,
                     ...(p.options ? { options: p.options } : {}),
-                    ...(p.references ? { references: p.references } : {})
+                    ...(p.references ? { references: p.references } : {}),
+                    ...(p.template ? { template: p.template } : {})
                   })
                 }
               >

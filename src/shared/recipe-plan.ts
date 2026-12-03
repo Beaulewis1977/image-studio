@@ -128,6 +128,7 @@ export const STEP_ORDER = [
   'scale',
   'letterbox',
   'look',
+  'colorkey',
   'caption',
   'watermark',
   'fade'
@@ -465,6 +466,8 @@ function stepWords(s: RecipeStep): string | null {
       return `width ${s.width} px`
     case 'letterbox':
       return `letterbox ${s.aspect}`
+    case 'colorkey':
+      return `${s.color} to transparent (tolerance ${s.similarity}%${s.blend ? `, soft edge ${s.blend}%` : ''})`
     case 'look': {
       const p: string[] = []
       if (s.grayscale) p.push('black and white')
@@ -559,6 +562,8 @@ export function filtersNeeded(r: Recipe): string[] {
     if (s.op === 'caption') out.add('overlay')
     if (s.op === 'interpolate') out.add(s.mode === 'motion' ? 'minterpolate' : 'framerate')
     if (s.op === 'reverse' || s.op === 'boomerang') out.add('reverse')
+    if (s.op === 'colorkey')
+      for (const f of ['colorkey', 'blend', 'alphaextract', 'alphamerge']) out.add(f)
     if (s.op === 'watermark') {
       out.add('overlay')
       if (s.opacity < 1) out.add('colorchannelmixer')
