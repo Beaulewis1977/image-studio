@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as zlib from 'node:zlib'
 import * as fsp from 'node:fs/promises'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '../src/shared/entities'
 import { guidesSvg, type PrintSize } from '../src/shared/print'
@@ -388,6 +388,20 @@ describe('Save for print', () => {
     )
   })
 
+  it('a video is refused from its record at once, before anything of it is read whole', async () => {
+    const s = await setup('print-video', { ffmpeg: false })
+    const mp4 = Buffer.concat([
+      Buffer.from([0, 0, 0, 0x18]),
+      Buffer.from('ftypisom', 'latin1'),
+      Buffer.alloc(2_000_000)
+    ])
+    const v = await s.save(mp4, 'clip', card, 'video/mp4')
+    vi.mocked(fsp.readFile).mockClear()
+    const [plan] = await s.svc.plan([v.id], card)
+    expect(fsp.readFile).not.toHaveBeenCalled()
+    expect(plan.problem).toBe('Save for print works on still images')
+  })
+
   it('two images with the same name in one batch: asked Keep both, then both saved', async () => {
     const s = await setup('print-batch-names', { ffmpeg: false })
     const a = await s.save(solid(815, 1110), 'card', card)
@@ -410,6 +424,13 @@ describe('Save for print', () => {
     await s.svc.show(r.saved[0].token)
     expect(s.opened).toEqual([join(s.folder, 'card.png')])
     expect(s.shown).toEqual([join(s.folder, 'card.png')])
+    // Moved or deleted since: said, and nothing is opened or shown.
+    const other = await s.svc.save(f!.token, [a.id], { keepBoth: true, cropOk: false })
+    await unlink(join(s.folder, other.saved[0].name))
+    await expect(s.svc.show(other.saved[0].token)).rejects.toThrow('The file isn’t there any more')
+    await expect(s.svc.open(other.saved[0].token)).rejects.toThrow('The file isn’t there any more')
+    expect(s.opened).toHaveLength(1)
+    expect(s.shown).toHaveLength(1)
     // Only by token, for a file saved in this session; one you replaced yourself opens as it is now.
     await writeFile(join(s.folder, 'card.png'), solid(4, 4))
     await s.svc.open(r.saved[0].token)

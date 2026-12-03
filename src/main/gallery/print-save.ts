@@ -9,7 +9,7 @@
 // defaults say so. The originals are only read.
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import type { PrintItem } from '@shared/api'
@@ -181,11 +181,12 @@ export class PrintSaveService {
       return { ...base, problem: 'That print is over 40 million pixels: pick a lower PPI.' }
     const f = await this.d.fileOf(a.id)
     if (!f) return { ...base, problem: 'Its file isn’t available.' }
-    // Only the header (a PNG's chunks up to the first IDAT): never the whole file.
+    // The type from the record first: nothing of a video or another kind of file is read.
+    if (a.media === 'video' || !STILLS[f.mime]) return { ...base, problem: NOT_STILL }
+    // A PNG's header chunks; a JPEG or WebP whole (by its first bytes); nothing else.
     const head = await readHead(f.path)
     const sniffed = sniffInput(head)
-    if (a.media === 'video' || !STILLS[f.mime] || !sniffed || sniffed.moving)
-      return { ...base, problem: 'Only still images (PNG, JPEG, WebP) can be saved for print.' }
+    if (!sniffed || sniffed.moving) return { ...base, problem: NOT_STILL }
     // The size and orientation from the file's own bytes (never the records).
     const size = readFacts(head)
     if (!size) return { ...base, problem: 'Its size couldn’t be read.' }
@@ -402,6 +403,10 @@ export class PrintSaveService {
   private async savedPath(token: string): Promise<string> {
     const path = this.saved.get(token)
     if (!path) throw new Error('That file isn’t one this window just saved.')
+    // Moved or deleted since: said (Windows' Show in folder gives no answer of its own).
+    await access(path).catch(() => {
+      throw new Error('The file isn’t there any more')
+    })
     return path
   }
 
@@ -411,6 +416,7 @@ export class PrintSaveService {
 }
 
 const ROTATED = 'This image has a rotation flag: rotate it first in Conversions'
+const NOT_STILL = 'Save for print works on still images'
 
 /** A PNG's chunks planning needs (size, frames, EXIF); others are skipped unread. */
 const HEAD_CHUNKS = new Set(['IHDR', 'acTL', 'eXIf'])
@@ -426,7 +432,15 @@ async function readHead(path: string): Promise<Uint8Array> {
   try {
     const sig = Buffer.alloc(8)
     await fh.read(sig, 0, 8, 0)
-    if (!sig.equals(PNG_SIGNATURE)) return await readFile(path)
+    if (!sig.equals(PNG_SIGNATURE)) {
+      // Only a JPEG or WebP is read whole (its EXIF can be anywhere); anything else: its first bytes.
+      const head = Buffer.alloc(12)
+      await fh.read(head, 0, 12, 0)
+      const jpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+      const webp =
+        head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP'
+      return jpeg || webp ? await readFile(path) : head
+    }
     const parts: Buffer[] = [PNG_SIGNATURE]
     let at = 8
     for (let n = 0; n < 1000; n++) {

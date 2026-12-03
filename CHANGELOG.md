@@ -111,8 +111,9 @@ and everything else runs on this PC.
   ffmpeg; a file ffmpeg resized has no colour profile chunks (sRGB is
   assumed). An image with an EXIF rotation flag is refused: rotate it first
   in Conversions. **Open** and **Show in folder** only act on files saved in
-  this session; if you replace a saved file yourself, Open opens what's there
-  now. The PC only, not the phone.
+  this session (one moved or deleted since says so); if you replace a saved
+  file yourself, Open opens what's there now. Anything but a still image is
+  refused at once, before it's read. The PC only, not the phone.
 - **Colour to transparent** removes that colour everywhere in the picture,
   not in one area (mask it first, or erase in your design app).
 - **Templates:** if the model needs a smaller copy of the template, its mask
