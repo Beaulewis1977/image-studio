@@ -176,6 +176,8 @@ export interface StubState {
   sendHold?: (() => void)[] | null
   /** While set, getAsset waits here until the test lets it through. */
   assetHold?: (() => void)[] | null
+  /** While set, sendDefaults waits here (after it's logged) until the test lets it through. */
+  defaultsHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -1341,6 +1343,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }),
     sendDefaults: async (sid) => {
       log('sendDefaults', sid)
+      const hold = state.defaultsHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
       return defaults()
     },
     estimate: async (_sid, draft) => ({

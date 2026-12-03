@@ -350,15 +350,24 @@ export function Composer({
   }, [sessionId, projectId, projectDefaults])
   const dropPreset = (): void => {
     setPreset(null)
-    presetTurn.current++
+    const turn = ++presetTurn.current
     // Its images go with it (Phase 14b).
     if (itemsRef.current.some((x) => x.fromPreset))
       setItems((cur) => cur.filter((x) => !x.fromPreset))
     const base = presetBase.current
     presetBase.current = null
     if (!base) return
-    if (sessionId) void api.sendDefaults(sessionId).then(setOpts, () => setOpts(base))
-    else setOpts(base)
+    // The options from before it, at once (a preset picked next builds on
+    // them, never on this one's); then the chat's saved ones, unless another
+    // preset was picked (or this one let go again) while they loaded.
+    setOpts(base)
+    if (sessionId)
+      void api.sendDefaults(sessionId).then(
+        (o) => {
+          if (turn === presetTurn.current) setOpts(o)
+        },
+        () => undefined
+      )
   }
   /**
    * A preset's images (Phase 14b) into the tray after yours, with their use
