@@ -26,7 +26,10 @@ const calls = (page: Page, name: string): Promise<Call[]> =>
   )
 
 /** A chat (s-4) whose reply has one masked edit (img-model), and maybe its kept version. */
-async function seed(page: Page, o: { kept?: boolean; status?: string } = {}): Promise<void> {
+async function seed(
+  page: Page,
+  o: { kept?: boolean; status?: string; comparedWith?: string } = {}
+): Promise<void> {
   await page.evaluate((o) => {
     const now = Date.now()
     const stub = (
@@ -49,14 +52,31 @@ async function seed(page: Page, o: { kept?: boolean; status?: string } = {}): Pr
     })
     stub.gallery.images.push(
       image('img-model', {
-        lineage: { kind: 'mask', parentId: 'img-photo', inputIds: ['img-photo'], maskId: 'm-1' }
+        prompt: 'a boat',
+        lineage: {
+          kind: 'mask',
+          parentId: 'img-photo',
+          inputIds: ['img-photo'],
+          sentIds: ['img-photo'],
+          maskId: 'm-1'
+        },
+        sent: { mode: 'direct', promptFrom: 'direct' }
       })
     )
     if (o.kept)
       stub.gallery.images.push(
         image('img-kept', {
-          lineage: { kind: 'keep', parentId: 'img-model', inputIds: ['img-model', 'img-photo'] },
-          kept: { checked: 1536, comparedWith: 'sent', resized: false }
+          prompt: 'a boat',
+          // As Keep saves it: the model's result and the file it was composited onto.
+          lineage: {
+            kind: 'keep',
+            parentId: 'img-model',
+            inputIds: ['img-model', 'img-photo'],
+            sentIds: ['img-model', 'img-photo'],
+            maskId: 'm-1'
+          },
+          sent: { mode: 'direct', promptFrom: 'direct' },
+          kept: { checked: 1536, comparedWith: o.comparedWith ?? 'sent', resized: false }
         })
       )
     stub.chats['s-4'] = [
@@ -137,6 +157,59 @@ describe('keep everything outside the mask', () => {
       await expect.poll(() => img.getAttribute('src')).toContain('img-kept')
       await line.getByRole('switch', { name: 'Show the model’s own result' }).click()
       await expect.poll(() => img.getAttribute('src')).toContain('img-model')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the card and the gallery’s details say which copy it was compared with', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await seed(page, { kept: true, comparedWith: 'png-copy' })
+      const line = page.locator('[data-keep-line="kept"]')
+      await line.waitFor()
+      expect(await line.textContent()).toContain(
+        'Checked: 0 pixels changed outside the mask (1,536 compared with the PNG copy that was sent).'
+      )
+      await page.locator('[data-main-sidebar]').getByText('Gallery').click()
+      await page.locator('[data-gallery-id="img-kept"]').click()
+      await page.keyboard.press('Enter')
+      const panel = page.locator('[data-detail-panel="img-kept"]')
+      await panel.waitFor()
+      expect(await panel.locator('[data-detail-kept]').textContent()).toBe(
+        'Checked: 0 pixels changed outside the mask (1,536 compared with the PNG copy that was sent).'
+      )
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('“What was sent” on a kept version: the Keep note, then the model’s result’s own (one image and its mask)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await seed(page, { kept: true })
+      await page.locator('[data-keep-line="kept"]').waitFor()
+      const card = page
+        .locator('[data-image-card]')
+        .filter({ has: page.locator('img') })
+        .first()
+      await expect.poll(() => card.locator('img').first().getAttribute('src')).toContain('img-kept')
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.locator('[data-card-sent]').click()
+      const dialog = page.getByRole('dialog', { name: 'What was sent' })
+      await dialog.locator('[data-what-was-sent]').waitFor()
+      expect(await dialog.locator('[data-sent-kept-note]').textContent()).toContain(
+        'Made on this PC by Keep outside the mask (free, nothing sent)'
+      )
+      await dialog.locator('[data-sent-section="Images sent"] > summary').click()
+      const figures = dialog.locator('[data-sent-inputs] figure')
+      await expect.poll(() => figures.count()).toBe(1)
+      expect(await figures.first().textContent()).toBe('1 · mask')
+      expect(await figures.first().locator('img').getAttribute('src')).toContain('img-photo')
     } finally {
       await closePage(page)
     }

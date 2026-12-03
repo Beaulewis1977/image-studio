@@ -39,7 +39,7 @@ import {
   Printer
 } from 'lucide-react'
 import { PrintSaveDialog } from '../print/PrintSaveDialog'
-import type { KeepInfo, ReplyImage } from '@shared/chat'
+import { keptCheckLine, type KeepInfo, type ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { useChats } from '@/lib/chat'
@@ -165,7 +165,12 @@ export function ImageCard({
           if ('why' in r) return setWhy(r.why)
           setWhy(null)
           setShowModel(false)
-          setInfo({ masked: true, keptId: r.keptId, checked: r.checked })
+          setInfo({
+            masked: true,
+            keptId: r.keptId,
+            checked: r.checked,
+            comparedWith: r.comparedWith
+          })
           if (r.already) toast('Already kept outside the mask: showing it.')
         },
         (e: unknown) => toast.error('Couldn’t keep it', { description: errorMessage(e) })
@@ -188,9 +193,7 @@ export function ImageCard({
         >
           {(keptId || why) && (
             <span className={keptId ? 'text-muted-foreground' : 'text-warning'}>
-              {keptId
-                ? `Checked: 0 pixels changed outside the mask (${(info?.checked ?? 0).toLocaleString('en-US')} compared).`
-                : why}
+              {keptId ? keptCheckLine(info?.checked ?? 0, info?.comparedWith) : why}
             </span>
           )}
           {canKeep && (

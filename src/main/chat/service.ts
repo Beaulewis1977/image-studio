@@ -40,6 +40,7 @@ import {
   PRESET_MAX_IMAGES,
   type Asset,
   type AssetTool,
+  type KeptRecord,
   type Project,
   type Session,
   type PresetTemplate,
@@ -301,6 +302,15 @@ export const KEEP_IN_TRASH = 'Its kept version is in the Trash: restore it from 
 /** An image that went with a mask (a masked edit, its Regenerate…): Keep is offered. */
 const keepable = (a: Asset | undefined): boolean =>
   !!a?.lineage?.maskId && a.lineage.kind !== 'keep'
+
+/** A kept version as the card gets it: its check and what it was compared with. */
+const keptOutcome = (
+  k: Asset
+): { keptId: string; checked: number; comparedWith: KeptRecord['comparedWith'] } => ({
+  keptId: k.id,
+  checked: k.kept?.checked ?? 0,
+  comparedWith: k.kept?.comparedWith ?? 'sent'
+})
 
 export const VIDEO_BUSY = 'A video is already being made'
 const VIDEO_BUSY_MORE = 'Nothing was sent.'
@@ -3692,7 +3702,7 @@ export class ChatService {
   keepInfo(assetId: string): KeepInfo {
     if (!keepable(this.d.db.assets.get(assetId))) return { masked: false }
     const kept = this.keptOf(assetId)
-    return { masked: true, ...(kept ? { keptId: kept.id, checked: kept.kept?.checked ?? 0 } : {}) }
+    return { masked: true, ...(kept ? keptOutcome(kept) : {}) }
   }
 
   private keptOf(assetId: string, among: Asset[] = this.d.db.assets.list()): Asset | undefined {
@@ -3713,7 +3723,7 @@ export class ChatService {
     const run = this.keepChain.then(async (): Promise<KeepOutcome | null> => {
       if (this.closing) return null
       const had = this.keptOf(result.id)
-      if (had) return { keptId: had.id, checked: had.kept?.checked ?? 0, already: true }
+      if (had) return { ...keptOutcome(had), already: true }
       if (this.keptOf(result.id, this.d.trashedAssets?.() ?? [])) return { why: KEEP_IN_TRASH }
       return this.keepOne(result, result.lineage!).catch((err: unknown) => {
         log.warn(`Keep outside the mask failed: ${(err as Error).message}`)
@@ -3783,7 +3793,7 @@ export class ChatService {
       ...(result.print ? { print: result.print } : {}),
       ...(result.sent ? { sent: result.sent } : {})
     })
-    return { keptId: kept.id, checked: k.checked }
+    return { keptId: kept.id, checked: k.checked, comparedWith }
   }
 
   private async saveResults(

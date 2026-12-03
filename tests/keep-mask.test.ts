@@ -7,14 +7,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFile, writeFile } from 'node:fs/promises'
 import * as zlib from 'node:zlib'
-import type { KeepOutcome, Message, ReplyImage } from '../src/shared/chat'
+import { keptCheckLine, type KeepOutcome, type Message, type ReplyImage } from '../src/shared/chat'
 import { changedOutside, keepOutsideMask, KEEP_SOFT_EDGE } from '../src/main/edits/keep'
 import { encodePng, pngChunk, pngPixels, PNG_SIGNATURE } from '../src/main/edits/png'
 import { SessionLog } from '../src/main/chat/session-log'
 import { KEEP_IN_TRASH } from '../src/main/chat/service'
 import type { Asset } from '../src/shared/entities'
 import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
-import { maskPng, photo } from './edit-fixtures'
+import { jpegHeader, maskPng, photo } from './edit-fixtures'
 
 // zlib's synchronous inflate, counted (it works as usual): Keep never inflates text chunks.
 vi.mock('node:zlib', async (importOriginal) => {
@@ -112,6 +112,23 @@ describe('the composite and its check', () => {
   })
 })
 
+describe('the check line (the card and the gallery’s details)', () => {
+  it('names the copy that was sent; nothing extra for the file itself', () => {
+    expect(keptCheckLine(1536, 'sent')).toBe(
+      'Checked: 0 pixels changed outside the mask (1,536 compared).'
+    )
+    expect(keptCheckLine(1536, undefined)).toBe(
+      'Checked: 0 pixels changed outside the mask (1,536 compared).'
+    )
+    expect(keptCheckLine(1536, 'png-copy')).toBe(
+      'Checked: 0 pixels changed outside the mask (1,536 compared with the PNG copy that was sent).'
+    )
+    expect(keptCheckLine(1536, 'smaller-copy')).toBe(
+      'Checked: 0 pixels changed outside the mask (1,536 compared with the smaller copy that was sent).'
+    )
+  })
+})
+
 let h: ChatHarness | undefined
 afterEach(async () => {
   await h?.close()
@@ -151,7 +168,7 @@ describe('in a chat', () => {
     expect(keeps()).toEqual([])
     expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true })
     const r = await press()
-    expect(r).toMatchObject({ checked: 32 * 48 })
+    expect(r).toMatchObject({ checked: 32 * 48, comparedWith: 'sent' })
     const keptId = (r as { keptId: string }).keptId
     const result = h!.db.assets.get(it.assetId!)!
     const keptAsset = h!.db.assets.get(keptId)!
@@ -172,7 +189,40 @@ describe('in a chat', () => {
       for (let x = 32; x < 64; x++) expect(px(b.data, 64, x, y)).toEqual(px(a.data, 64, x, y))
     // The model's result is untouched; the card finds the kept version by its lineage.
     expect((await pngPixels(await readFile(result.path))).width).toBe(64)
-    expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true, keptId, checked: 32 * 48 })
+    expect(h!.chat.keepInfo(it.assetId!)).toEqual({
+      masked: true,
+      keptId,
+      checked: 32 * 48,
+      comparedWith: 'sent'
+    })
+  })
+
+  it('a JPEG that went as its PNG copy: the card is told it was compared with that copy', async () => {
+    h = await chatHarness('keep-png-copy')
+    const s = h.chat.createSession()
+    const jpeg = (await h.uploads.add(jpegHeader(), 'frame.jpg')).asset
+    const mask = await h.uploads.saveLayer('mask', jpeg.id, maskPng(40, 30))
+    const copy = (await h.uploads.addCopy(jpeg.id, photo(40, 30, { seed: 5 }), ['png'])).asset
+    const d = h.draft('a gecko in the window', {
+      mode: 'direct',
+      attachments: [{ assetId: jpeg.id, role: 'edit', sendAssetId: copy.id, maskId: mask.id }]
+    })
+    await h.chat.send(s.id, { ...d, image: { ...d.image, format: 'png' } })
+    const it = imageItems(reply(await h.idle(s.id)))[0]
+    expect(h.db.assets.get(it.assetId!)!.lineage).toMatchObject({ sentIds: [copy.id] })
+    const r = (await h.chat.keepNow(it.assetId!)) as { keptId: string; comparedWith: string }
+    expect(r).toMatchObject({ checked: 20 * 30, comparedWith: 'png-copy' })
+    expect(h.db.assets.get(r.keptId)!.kept?.comparedWith).toBe('png-copy')
+    expect(h.chat.keepInfo(it.assetId!)).toMatchObject({
+      keptId: r.keptId,
+      comparedWith: 'png-copy'
+    })
+    // Pressed again: the same words for the kept version that's there.
+    expect(await h.chat.keepNow(it.assetId!)).toMatchObject({
+      keptId: r.keptId,
+      comparedWith: 'png-copy',
+      already: true
+    })
   })
 
   it('Chat mode: a masked edit always uses the app’s edit tool, so the button works there too', async () => {

@@ -124,16 +124,56 @@ export function ReplySections({ reply, step }: { reply: ReplySent; step?: number
   )
 }
 
-export function WhatWasSent({
-  asset: a,
-  readOnly,
-  onReused
-}: {
+type PanelProps = {
   asset: Asset
   readOnly?: boolean
   /** After Reuse in Direct (a dialog closes, so the composer can be used). */
   onReused?: () => void
-}) {
+}
+
+/** Said first on a kept version (Phase 14c): it was made here, from the model's result. */
+export const KEPT_NOTE = 'Made on this PC by Keep outside the mask (free, nothing sent)'
+
+export function WhatWasSent(props: PanelProps) {
+  // A kept version sent nothing: its keep lineage names the model's result
+  // and the file it was composited onto, not images that went.
+  return props.asset.lineage?.kind === 'keep' ? <KeptSent {...props} /> : <SentPanel {...props} />
+}
+
+/** A kept version: the note, then its model result's panel exactly as that shows it. */
+function KeptSent({ asset: a, ...rest }: PanelProps) {
+  const parentId = a.lineage?.parentId ?? null
+  const [parent, setParent] = useState<Asset | null | undefined>(parentId ? undefined : null)
+  useEffect(() => {
+    if (!parentId) return
+    let live = true
+    void api.getAsset(parentId).then(
+      (p) => live && setParent(p),
+      () => live && setParent(null)
+    )
+    return () => {
+      live = false
+    }
+  }, [parentId])
+  return (
+    <div data-sent-kept>
+      <p className="mb-2 text-2xs" data-sent-kept-note>
+        {KEPT_NOTE}.{parent ? ` What was sent for the model’s result (${parent.name}):` : ''}
+      </p>
+      {parent === undefined ? (
+        <span className="text-2xs text-muted-foreground">Reading…</span>
+      ) : parent ? (
+        <SentPanel asset={parent} {...rest} />
+      ) : (
+        <span className="text-2xs text-muted-foreground">
+          The model’s result isn’t in the gallery any more.
+        </span>
+      )}
+    </div>
+  )
+}
+
+function SentPanel({ asset: a, readOnly, onReused }: PanelProps) {
   const s = a.sent
   const p = sentPrompt(a)
   const uses = sentUses(a)

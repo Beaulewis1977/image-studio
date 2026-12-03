@@ -70,9 +70,13 @@ and everything else runs on this PC.
   is exactly as it was sent and only the painted area comes from the model
   (with a 4 px soft edge inside it). It's checked pixel by pixel in all four
   channels; the card shows **"Checked: 0 pixels changed outside the mask"**
-  with a switch to see the model's own result. Both images are kept. Works
-  for masked edits made in Direct mode and in Chat mode (a masked edit
-  always uses the app's own edit tool).
+  with a switch to see the model's own result (and, when a copy went
+  instead of the image itself, "compared with the PNG copy that was sent"
+  or "the smaller copy"; the gallery's details say the same). Both images
+  are kept. Works for masked edits made in Direct mode and in Chat mode (a
+  masked edit always uses the app's own edit tool). **What was sent** on the
+  kept version says "Made on this PC by Keep outside the mask (free,
+  nothing sent)", then shows the model's result's own.
   - It only runs when you press the button, on any saved image that went
     with a mask (a Regenerate of a masked edit too). It doesn't depend on
     the chat: it reads the exact files that were sent and saves a new image
@@ -109,8 +113,9 @@ and everything else runs on this PC.
 - **Save for print** writes PNG only (no PDF, CMYK or colour profiles: design
   apps do those), up to 40 million pixels. Anything but a small trim needs
   ffmpeg; a file ffmpeg resized has no colour profile chunks (sRGB is
-  assumed). An image with an EXIF rotation flag is refused: rotate it first
-  in Conversions. **Open** and **Show in folder** only act on files saved in
+  assumed). Save for print doesn't keep OpenAI's content credentials (C2PA):
+  a crop would break them; the original in the gallery keeps them. An image
+  with an EXIF rotation flag is refused: rotate it first in Conversions. **Open** and **Show in folder** only act on files saved in
   this session (one moved or deleted since says so); if you replace a saved
   file yourself, Open opens what's there now. Anything but a still image is
   refused at once, before it's read. The PC only, not the phone.

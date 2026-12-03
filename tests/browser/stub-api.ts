@@ -1547,7 +1547,13 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       const had = state.gallery.images.find(
         (a) => a.lineage?.kind === 'keep' && a.lineage.parentId === src.id
       )
-      if (had) return { keptId: had.id, checked: had.kept?.checked ?? 0, already: true as const }
+      if (had)
+        return {
+          keptId: had.id,
+          checked: had.kept?.checked ?? 0,
+          comparedWith: had.kept?.comparedWith ?? ('sent' as const),
+          already: true as const
+        }
       const kept = {
         ...src,
         id: `${src.id}-kept`,
@@ -1556,7 +1562,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         kept: { checked: 1536, comparedWith: 'sent' as const, resized: false }
       }
       state.gallery.images.push(kept)
-      return { keptId: kept.id, checked: 1536 }
+      return { keptId: kept.id, checked: 1536, comparedWith: 'sent' as const }
     },
     keepInfo: async (id) => {
       const a = state.gallery.images.find((x) => x.id === id)
@@ -1566,7 +1572,13 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       )
       return {
         masked: true,
-        ...(kept ? { keptId: kept.id, checked: kept.kept?.checked ?? 0 } : {})
+        ...(kept
+          ? {
+              keptId: kept.id,
+              checked: kept.kept?.checked ?? 0,
+              comparedWith: kept.kept?.comparedWith ?? 'sent'
+            }
+          : {})
       }
     },
     stopAndSendNow: async (sid, id) => {
