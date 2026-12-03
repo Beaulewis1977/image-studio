@@ -262,6 +262,18 @@ export interface Asset {
   sent?: SentRecord
   /** The print size it was made for (Phase 14c; a copy: for the guides and Save for print). */
   print?: PrintSize
+  /**
+   * Kept outside the mask (Phase 14c): the pixels checked outside the mask
+   * (all identical), and what it was composited onto (the file that went).
+   */
+  kept?: KeptRecord
+}
+
+export interface KeptRecord {
+  checked: number
+  comparedWith: 'sent' | 'png-copy' | 'smaller-copy'
+  /** The model's result came back another size and was resized (inside the mask only). */
+  resized: boolean
 }
 
 export function assetSource(a: Pick<Asset, 'source'>): AssetSource {

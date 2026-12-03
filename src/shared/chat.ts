@@ -56,6 +56,11 @@ export interface SendOptions {
    * It only set `image.size`; nothing of it reaches the prompt.
    */
   print?: PrintSize
+  /**
+   * Keep everything outside the mask exactly (Phase 14c): set when a masked
+   * edit is sent with the switch on, so Retry and a restart do the same.
+   */
+  keep?: boolean
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */
@@ -184,6 +189,17 @@ export interface ReplyImage {
    * the Image API path). The name is kept for chats saved before SVG.
    */
   gifTool?: boolean
+  /**
+   * Keep outside the mask (Phase 14c), after the result is saved (it stays
+   * whatever happens): running, kept (with the kept image and the pixels
+   * checked), or not kept and why. Never retried by itself.
+   */
+  keep?: {
+    state: 'running' | 'kept' | 'failed' | 'skipped'
+    keptId?: string
+    checked?: number
+    why?: string
+  }
 }
 
 /** A tool card's icon (the window maps these; anything else gets the generic one). */

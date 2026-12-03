@@ -14,6 +14,7 @@
 // Only the common provider interface is used here: no provider's own types.
 
 import { printFits, type PrintSize } from '@shared/print'
+import { keepOutsideMask } from '../edits/keep'
 import { randomUUID } from 'node:crypto'
 import type {
   ChatChange,
@@ -35,6 +36,7 @@ import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
   PRESET_MAX_IMAGES,
+  type Asset,
   type AssetTool,
   type Project,
   type Session,
@@ -179,6 +181,8 @@ export class PcOnlyError extends Error {
 }
 
 export interface ChatServiceDeps {
+  /** For tests: the keep-outside-the-mask step (Phase 14c; default keepOutsideMask). */
+  keepOutside?: typeof keepOutsideMask
   /**
    * A video a provider made, once it's saved (Phase 9b): its facts and a
    * poster, with the app's ffmpeg when there is one (the conversion service).
@@ -1015,6 +1019,21 @@ export class ChatService {
       const queued = log.list().some((m) => m.status === 'queued' || m.status === 'waiting')
       const r: Runtime = { log, paused: queued, confirmed: new Set(), waiters: new Map() }
       this.rts.set(sid, r)
+      // A keep cut short by the app closing (Phase 14c): it says so, and is never run again.
+      for (const m of log.list())
+        for (const it of m.items ?? [])
+          if (
+            it.type === 'image' &&
+            it.keep?.state === 'running' &&
+            !this.keepingNow.has(`${m.id}|${it.key}`)
+          )
+            this.patchItem(sid, r, m.id, it.key, (x) => ({
+              ...(x as ReplyImage),
+              keep: {
+                state: 'failed',
+                why: 'Not kept: the app closed while keeping. The model’s result is saved.'
+              }
+            }))
       return r
     })()
     this.opening.set(sid, run)
@@ -3659,6 +3678,93 @@ export class ChatService {
     return printFits(send.print, send.image, rules) ? { print: send.print } : {}
   }
 
+  /** Keeps under way (Phase 14c): their reply and image key, and the work itself. */
+  private readonly keepingNow = new Set<string>()
+  private readonly keepRuns = new Set<Promise<void>>()
+
+  /** Start keeping outside the mask for a masked edit's saved result, when its message asked. */
+  private startKeep(sid: string, rt: Runtime, asstId: string, key: string, result: Asset): void {
+    const replyTo = rt.log.get(asstId)?.replyTo
+    const send = replyTo ? rt.log.get(replyTo)?.send : undefined
+    const lin = result.lineage
+    if (!send?.keep || lin?.kind !== 'mask' || !lin.maskId || !lin.sentIds?.[0]) return
+    const tag = `${asstId}|${key}`
+    const set = (keep: NonNullable<ReplyImage['keep']>): void =>
+      this.patchItem(sid, rt, asstId, key, (it) => ({ ...(it as ReplyImage), keep }))
+    this.keepingNow.add(tag)
+    set({ state: 'running' })
+    const run = this.keepOne(sid, asstId, result, lin.sentIds[0], lin.maskId)
+      .then(set)
+      .catch((err: unknown) => {
+        log.warn(`Keep outside the mask failed: ${(err as Error).message}`)
+        set({
+          state: 'failed',
+          why: `Not kept: ${(err as Error).message || 'something went wrong'}. The model’s result is saved.`
+        })
+      })
+      .finally(() => {
+        this.keepingNow.delete(tag)
+        this.keepRuns.delete(run)
+      })
+    this.keepRuns.add(run)
+  }
+
+  private async keepOne(
+    sid: string,
+    asstId: string,
+    result: Asset,
+    sentId: string,
+    maskId: string
+  ): Promise<NonNullable<ReplyImage['keep']>> {
+    if (result.mime !== 'image/png')
+      return { state: 'skipped', why: 'Not kept: the result wasn’t PNG.' }
+    const [sent, mask, res] = await Promise.all([
+      this.loader.bytesOf(sentId),
+      this.loader.layerBytesOf!(maskId, 'mask'),
+      this.d.images.bytesOf(result.id)
+    ])
+    if (!sent || !mask || !res)
+      return { state: 'failed', why: 'Not kept: the image that was sent or its mask is gone.' }
+    const k = await (this.d.keepOutside ?? keepOutsideMask)(sent.bytes, mask.bytes, res.bytes)
+    if (this.closing) return { state: 'failed', why: 'Not kept: the app closed while keeping.' }
+    if (!k.ok)
+      return { state: 'failed', why: `Not kept: ${k.why} Only the model’s result is saved.` }
+    const changes = this.d.db.assets.get(sentId)?.derivedFrom?.changes ?? []
+    const comparedWith = changes.includes('smaller')
+      ? 'smaller-copy'
+      : changes.includes('png')
+        ? 'png-copy'
+        : 'sent'
+    const s = this.session(sid)
+    const kept = await this.d.images.save({
+      bytes: k.bytes,
+      mime: 'image/png',
+      sessionId: sid,
+      messageId: asstId,
+      sessionTitle: s.title,
+      projectName: s.projectId ? this.d.db.projects.get(s.projectId)?.name : undefined,
+      n: 1,
+      name: `${result.name} (kept)`.slice(0, 80),
+      ...(result.prompt ? { prompt: result.prompt } : {}),
+      ...(result.revisedPrompt ? { revisedPrompt: result.revisedPrompt } : {}),
+      ...(result.imageRef ? { imageRef: result.imageRef } : {}),
+      ...(result.chatRef ? { chatRef: result.chatRef } : {}),
+      ...(result.options ? { options: result.options } : {}),
+      parentId: result.id,
+      lineage: {
+        kind: 'keep',
+        parentId: result.id,
+        inputIds: [result.id, sentId],
+        sentIds: [result.id, sentId],
+        maskId
+      },
+      kept: { checked: k.checked, comparedWith, resized: k.resized },
+      ...(result.print ? { print: result.print } : {}),
+      ...(result.sent ? { sent: result.sent } : {})
+    })
+    return { state: 'kept', keptId: kept.id, checked: k.checked }
+  }
+
   private async saveResults(
     sid: string,
     rt: Runtime,
@@ -3759,6 +3865,9 @@ export class ChatService {
           ...(r.revisedPrompt ? { revisedPrompt: r.revisedPrompt } : {}),
           ...(asset.pending ? { waitingForLibrary: true } : {})
         }))
+        // Keep outside the mask (Phase 14c): after the result is saved, which
+        // stays whatever happens; it runs on its own and is never retried.
+        this.startKeep(sid, rt, asstId, key, asset)
       } catch (err) {
         failed++
         this.patchItem(sid, rt, asstId, key, (it) => ({
@@ -4650,6 +4759,8 @@ export class ChatService {
 
   async close(): Promise<void> {
     this.closing = true
+    // Keeps under way finish (nothing more is saved by them) before the chats close.
+    await Promise.allSettled([...this.keepRuns])
     // Clips under way stay open (journaled with their ids) and are checked by
     // their ids at the next start (never sent again).
     this.clips.close()

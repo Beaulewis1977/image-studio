@@ -1,0 +1,249 @@
+// Phase 14c: keep everything outside the mask exactly. The composite and its
+// check (pure JS), then the chat service with the fake servers only (never a
+// real API): the model's result is saved first and stays whatever happens;
+// the kept version is a second image (lineage keep); a failed or cut-short
+// keep says why and is never retried.
+
+import { afterEach, describe, expect, it } from 'vitest'
+import { readFile, writeFile } from 'node:fs/promises'
+import type { Message, ReplyImage } from '../src/shared/chat'
+import { changedOutside, keepOutsideMask, KEEP_SOFT_EDGE } from '../src/main/edits/keep'
+import { encodePng, pngChunk, pngPixels, PNG_SIGNATURE } from '../src/main/edits/png'
+import { messagesPath } from '../src/main/chat/session-log'
+import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
+import { maskPng, photo } from './edit-fixtures'
+
+type Px = [number, number, number, number]
+const px = (data: Uint8Array, w: number, x: number, y: number): Px =>
+  [...data.subarray((y * w + x) * 4, (y * w + x) * 4 + 4)] as Px
+
+describe('the composite and its check', () => {
+  // A 32 × 16 original: opaque, fully transparent (with colour) and half transparent stripes.
+  const orig = encodePng(32, 16, (x, y) =>
+    y < 6 ? [x * 7, y * 9, 33, 255] : y < 11 ? [200, x, 7, 0] : [x, 250, y, 128]
+  )
+  const result = encodePng(32, 16, () => [1, 2, 3, 255])
+  // Painted (change here) where x < 16.
+  const mask = maskPng(32, 16, 0.5)
+
+  it('outside the mask: every pixel identical in all four channels; the soft edge stays inside', async () => {
+    const k = await keepOutsideMask(orig, mask, result)
+    if (!k.ok) throw new Error(k.why)
+    expect(k.checked).toBe(16 * 16)
+    const a = await pngPixels(orig)
+    const b = await pngPixels(k.bytes)
+    for (let y = 0; y < 16; y++)
+      for (let x = 16; x < 32; x++) expect(px(b.data, 32, x, y)).toEqual(px(a.data, 32, x, y))
+    // Deep inside: the result. Next to the edge (inside): blended, never the original's.
+    expect(px(b.data, 32, 0, 3)).toEqual([1, 2, 3, 255])
+    expect(px(b.data, 32, 16 - KEEP_SOFT_EDGE, 3)).toEqual([1, 2, 3, 255])
+    expect(px(b.data, 32, 15, 3)).not.toEqual(px(a.data, 32, 15, 3))
+    expect(px(b.data, 32, 15, 3)).not.toEqual([1, 2, 3, 255])
+  })
+
+  it('a result of another size is resized (inside the mask only); still exact outside', async () => {
+    const big = encodePng(64, 64, () => [9, 9, 9, 255])
+    const k = await keepOutsideMask(orig, mask, big)
+    if (!k.ok) throw new Error(k.why)
+    expect(k.resized).toBe(true)
+    expect([k.width, k.height]).toEqual([32, 16])
+    const a = await pngPixels(orig)
+    const b = await pngPixels(k.bytes)
+    for (let y = 0; y < 16; y++)
+      for (let x = 16; x < 32; x++) expect(px(b.data, 32, x, y)).toEqual(px(a.data, 32, x, y))
+  })
+
+  it('the check counts any difference outside the mask (a forced one fails)', async () => {
+    const a = await pngPixels(orig)
+    const painted = new Uint8Array(32 * 16).map((_, i) => (i % 32 < 16 ? 1 : 0))
+    const tampered = new Uint8Array(a.data)
+    expect(changedOutside(a.data, tampered, painted)).toBe(0)
+    tampered[(3 * 32 + 20) * 4 + 3] ^= 1 // one alpha bit, outside
+    expect(changedOutside(a.data, tampered, painted)).toBe(1)
+    tampered[(3 * 32 + 2) * 4] ^= 1 // inside: not counted
+    expect(changedOutside(a.data, tampered, painted)).toBe(1)
+  })
+
+  it('refuses what it can’t keep exactly, with a reason', async () => {
+    const jpegish = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+    expect(await keepOutsideMask(orig, mask, jpegish)).toMatchObject({
+      ok: false,
+      why: /wasn’t PNG/
+    })
+    expect(await keepOutsideMask(orig, maskPng(16, 16), result)).toMatchObject({
+      ok: false,
+      why: /size/
+    })
+    // An EXIF orientation (6: rotated) on the image that was sent: never guessed.
+    const tiff = Buffer.from([
+      0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01,
+      0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    ])
+    const rotated = Buffer.concat([
+      PNG_SIGNATURE,
+      orig.subarray(8, 33),
+      pngChunk('eXIf', tiff),
+      orig.subarray(33)
+    ])
+    expect(await keepOutsideMask(rotated, mask, result)).toMatchObject({
+      ok: false,
+      why: /orientation/
+    })
+  })
+})
+
+let h: ChatHarness | undefined
+afterEach(async () => {
+  await h?.close()
+  h = undefined
+})
+
+const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
+const imageItems = (m: Message): ReplyImage[] =>
+  (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
+
+/** A masked Direct edit of a 64 × 48 photo (the fake answers 64 × 64), with keep as asked. */
+async function maskedEdit(
+  name: string,
+  o: { keep?: boolean; format?: string; mode?: 'direct' | 'chat'; extras?: HarnessExtras } = {}
+) {
+  h = await chatHarness(name, {}, o.extras ?? {})
+  const s = h.chat.createSession()
+  const bytes = photo(64, 48)
+  const up = (await h.uploads.add(bytes, 'photo.png')).asset
+  const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
+  const d = h.draft('put a boat here', {
+    mode: o.mode ?? 'direct',
+    attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }],
+    ...(o.keep === false ? {} : { keep: true })
+  })
+  await h.chat.send(s.id, { ...d, image: { ...d.image, format: o.format ?? 'png' } })
+  const ms = await h.idle(s.id)
+  return { s, up, bytes, mask, ms }
+}
+
+/** Wait until the image's keep has finished (it runs after the reply is done). */
+async function kept(x: ChatHarness, sid: string): Promise<ReplyImage> {
+  for (let i = 0; i < 200; i++) {
+    const it = imageItems(reply(await x.messages(sid)))[0]
+    if (it?.keep && it.keep.state !== 'running') return it
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  throw new Error('keep never finished')
+}
+
+describe('in a chat', () => {
+  it('Direct: the result first, then the kept version (lineage keep), checked against the file sent', async () => {
+    const { s, up, bytes, mask, ms } = await maskedEdit('keep-direct')
+    expect(reply(ms).status).toBe('done')
+    const it = await kept(h!, s.id)
+    expect(it.keep).toMatchObject({ state: 'kept', checked: 32 * 48 })
+    const result = h!.db.assets.get(it.assetId!)!
+    const keptAsset = h!.db.assets.get(it.keep!.keptId!)!
+    expect(result.lineage?.kind).toBe('mask')
+    expect(keptAsset.lineage).toMatchObject({
+      kind: 'keep',
+      parentId: result.id,
+      inputIds: [result.id, up.id],
+      maskId: mask.id
+    })
+    // The fake answers 64 × 64: resized inside the mask, kept at the size that was sent.
+    expect(keptAsset.kept).toEqual({ checked: 32 * 48, comparedWith: 'sent', resized: true })
+    expect([keptAsset.width, keptAsset.height]).toEqual([64, 48])
+    expect(keptAsset.cost).toBeUndefined()
+    const a = await pngPixels(bytes)
+    const b = await pngPixels(await readFile(keptAsset.path))
+    for (let y = 0; y < 48; y++)
+      for (let x = 32; x < 64; x++) expect(px(b.data, 64, x, y)).toEqual(px(a.data, 64, x, y))
+    // The model's result is untouched.
+    expect((await pngPixels(await readFile(result.path))).width).toBe(64)
+  })
+
+  it('Chat mode: a masked edit always uses the app’s edit tool, so it’s kept too', async () => {
+    const { s } = await maskedEdit('keep-chat', { mode: 'chat' })
+    const rs = h!.fake.responses.bodies.filter((b) => b.path === '/v1/responses')
+    const forced = rs.find((b) => (b.body as { tool_choice?: unknown }).tool_choice)!
+    expect((forced.body as { tool_choice: unknown }).tool_choice).toEqual({
+      type: 'function',
+      name: 'edit_image'
+    })
+    const it = await kept(h!, s.id)
+    expect(it.keep?.state).toBe('kept')
+    expect(h!.db.assets.get(it.keep!.keptId!)!.lineage?.kind).toBe('keep')
+  })
+
+  it('off: nothing more is made', async () => {
+    const { ms } = await maskedEdit('keep-off', { keep: false })
+    const it = imageItems(reply(ms))[0]
+    expect(it.keep).toBeUndefined()
+    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+  })
+
+  it('a result that isn’t PNG: sent as asked, not kept, and the card says so', async () => {
+    const { s } = await maskedEdit('keep-jpeg', { format: 'jpeg' })
+    const it = await kept(h!, s.id)
+    expect(it.keep).toEqual({ state: 'skipped', why: 'Not kept: the result wasn’t PNG.' })
+    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+  })
+
+  it('a keep step that throws: the result stays saved, the message finished, the card says why', async () => {
+    const { s, ms } = await maskedEdit('keep-throws', {
+      extras: {
+        keepOutside: async () => {
+          throw new Error('out of memory')
+        }
+      }
+    })
+    expect(reply(ms).status).toBe('done')
+    const it = await kept(h!, s.id)
+    expect(it.status).toBe('done')
+    expect(h!.db.assets.get(it.assetId!)).toBeTruthy()
+    expect(it.keep).toEqual({
+      state: 'failed',
+      why: 'Not kept: out of memory. The model’s result is saved.'
+    })
+    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+  })
+
+  it('a failed check saves nothing extra', async () => {
+    const { s } = await maskedEdit('keep-check', {
+      extras: {
+        keepOutside: async () => ({
+          ok: false,
+          why: 'The check failed: 3 pixels outside the mask changed.'
+        })
+      }
+    })
+    const it = await kept(h!, s.id)
+    expect(it.keep?.state).toBe('failed')
+    expect(it.keep?.why).toContain('3 pixels outside the mask changed')
+    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+  })
+
+  it('cut short by the app closing: says so after a restart, and is never run again', async () => {
+    let runs = 0
+    const { s } = await maskedEdit('keep-restart', {
+      extras: {
+        keepOutside: async () => {
+          runs++
+          return { ok: false, why: 'x' }
+        }
+      }
+    })
+    await kept(h!, s.id)
+    // As if the app had closed mid-keep: the card still says "running".
+    await h!.restart({
+      before: async () => {
+        const p = messagesPath(h!.dataDir, s.id)
+        const text = await readFile(p, 'utf8')
+        await writeFile(p, text.replace(/"keep":\{[^}]*\}/g, '"keep":{"state":"running"}'))
+      }
+    })
+    const it = imageItems(reply(await h!.messages(s.id)))[0]
+    expect(it.keep).toEqual({
+      state: 'failed',
+      why: 'Not kept: the app closed while keeping. The model’s result is saved.'
+    })
+    expect(runs).toBe(1)
+  })
+})

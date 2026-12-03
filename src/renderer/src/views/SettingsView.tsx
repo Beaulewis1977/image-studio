@@ -732,6 +732,18 @@ export function SettingsView() {
                   />
                 </Row>
               </SettingItem>
+              <SettingItem id="edits.keep">
+                <Row
+                  label="Keep everything outside the mask exactly"
+                  hint="A masked edit also saves a copy that keeps every pixel outside the mask exactly as it was sent (composited and checked; both images are saved). Needs Format → PNG. Direct mode and Chat mode (a masked edit always uses the app’s edit tool)."
+                >
+                  <Switch
+                    checked={settings.edits.keepOutsideMask}
+                    onCheckedChange={(v) => updateEdits({ keepOutsideMask: v })}
+                    aria-label="Keep everything outside the mask exactly"
+                  />
+                </Row>
+              </SettingItem>
               <SettingItem id="edits.reference-size">
                 <Row
                   label={`Send references at most ${REFERENCE_EDGE_OPTION} px`}

@@ -46,6 +46,7 @@ import { useChats } from '@/lib/chat'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { formatCost } from '@/lib/cost'
 import { Button } from '../ui/button'
+import { Switch } from '../ui/checkbox'
 import { cn } from '@/lib/utils'
 import { Tooltip } from '../ui/tooltip'
 import {
@@ -129,16 +130,44 @@ export function ImageCard({
   /** The chat it's in (its composer gets "Edit", "Use as reference"…). */
   sessionId?: string
 }) {
+  // Kept outside the mask (Phase 14c): the kept version first, the model's own one a click away.
+  const [showModel, setShowModel] = useState(false)
+  const keptId = item.keep?.state === 'kept' ? item.keep.keptId : undefined
+  const shown = keptId && !showModel ? { ...item, assetId: keptId } : item
   // Its conversions (Convert…) show under it, each with this same card.
   const card = (
-    <ImageCardInner item={item} messageId={messageId} {...(sessionId ? { sessionId } : {})} />
+    <ImageCardInner item={shown} messageId={messageId} {...(sessionId ? { sessionId } : {})} />
   )
   if (item.status !== 'done' || !item.assetId) return card
   return (
     <div className="flex w-fit max-w-full flex-col gap-2" data-image-family>
       {card}
+      {item.keep && (
+        <div
+          className="flex max-w-[512px] items-center gap-2 text-2xs"
+          data-keep-line={item.keep.state}
+        >
+          <span className={item.keep.state === 'kept' ? 'text-muted-foreground' : 'text-warning'}>
+            {item.keep.state === 'running'
+              ? 'Keeping everything outside the mask…'
+              : item.keep.state === 'kept'
+                ? `Checked: 0 pixels changed outside the mask (${(item.keep.checked ?? 0).toLocaleString('en-US')} compared).`
+                : item.keep.why}
+          </span>
+          {keptId && (
+            <label className="ml-auto flex shrink-0 items-center gap-1.5">
+              <Switch
+                checked={showModel}
+                onCheckedChange={setShowModel}
+                aria-label="Show the model’s own result"
+              />
+              Model’s result
+            </label>
+          )}
+        </div>
+      )}
       <Conversions
-        assetId={item.assetId}
+        assetId={shown.assetId!}
         card={(id) => (
           <ImageCard
             item={{ type: 'image', key: `convert:${id}`, at: 0, status: 'done', assetId: id }}

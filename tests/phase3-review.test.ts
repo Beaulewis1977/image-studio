@@ -257,7 +257,12 @@ describe('review round 2', () => {
 
   it('legacy Regenerate makes a copy without location when the setting is on now', async () => {
     h = await chatHarness('review2-legacy', {
-      edits: { removeLocation: false, maxReferenceEdge: null, variationCount: 2 }
+      edits: {
+        removeLocation: false,
+        maxReferenceEdge: null,
+        variationCount: 2,
+        keepOutsideMask: true
+      }
     })
     const s = h.chat.createSession()
     const up = (await h.uploads.add(photo(64, 48, { gps: true }), 'gps.png')).asset

@@ -189,6 +189,8 @@ export type LineageKind =
   | 'convert'
   /** An animated SVG the chat model wrote (Phase 7b), from an SVG or a prompt. */
   | 'animate'
+  /** A masked edit composited onto the image that was sent, outside the mask exactly (Phase 14c; free). */
+  | 'keep'
   /** A video made from images (a start image or references; Phase 9b). */
   | 'video'
 
@@ -202,6 +204,7 @@ export const LINEAGE_LABEL: Record<LineageKind, string> = {
   reference: 'From references',
   convert: 'Converted',
   animate: 'Animated',
+  keep: 'Kept outside mask',
   video: 'Video from'
 }
 
@@ -267,12 +270,15 @@ export interface EditSettings {
   maxReferenceEdge: number | null
   /** Variations made by default (1–10). */
   variationCount: number
+  /** Keep everything outside the mask exactly (Phase 14c; on by default; masks only). */
+  keepOutsideMask: boolean
 }
 
 export const DEFAULT_EDIT_SETTINGS: EditSettings = {
   removeLocation: true,
   maxReferenceEdge: null,
-  variationCount: 2
+  variationCount: 2,
+  keepOutsideMask: true
 }
 
 /** The opt-in "send references at most this big" value. */

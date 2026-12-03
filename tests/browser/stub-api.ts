@@ -1448,6 +1448,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(draft.helperLayer ? { helperLayer: draft.helperLayer } : {}),
         ...(draft.promptBy ? { promptBy: draft.promptBy } : {}),
         ...(draft.print ? { print: draft.print } : {}),
+        ...(draft.keep ? { keep: true } : {}),
         ...(draft.again ? { again: draft.again } : {}),
         ...(draft.skills ? { skills: draft.skills } : {})
       })
