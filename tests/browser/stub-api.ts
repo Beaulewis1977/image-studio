@@ -1540,14 +1540,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       emit(sid, [])
       return true
     },
-    keepOutsideMask: async (sid, mid, key) => {
-      log('keepOutsideMask', sid, mid, key)
-      const m = msgs(sid).find((x) => x.id === mid)
-      if (!m || !['done', 'stopped', 'failed', 'interrupted'].includes(m.status))
-        throw new Error('Wait for the reply to finish')
-      const item = m.items?.find((i) => i.key === key)
-      const src = state.gallery.images.find((a) => item?.type === 'image' && a.id === item.assetId)
-      if (!src || src.lineage?.kind !== 'mask') throw new Error('Not a masked edit')
+    keepOutsideMask: async (id) => {
+      log('keepOutsideMask', id)
+      const src = state.gallery.images.find((a) => a.id === id)
+      if (!src?.lineage?.maskId || src.lineage.kind === 'keep') throw new Error('Not a masked edit')
       const had = state.gallery.images.find(
         (a) => a.lineage?.kind === 'keep' && a.lineage.parentId === src.id
       )

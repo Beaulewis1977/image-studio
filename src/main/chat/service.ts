@@ -295,15 +295,12 @@ const LIMITS_CHANGED_MORE =
   'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
 
 /** One clip at a time, in every chat (Phase 9b). */
-/** Keep outside the mask waits for its reply to be finished and saved (Phase 14c). */
-export const KEEP_WAIT = 'Wait for the reply to finish'
+/** Keep outside the mask (Phase 14c): its kept version is in the Trash. */
 export const KEEP_IN_TRASH = 'Its kept version is in the Trash: restore it from there.'
-export const KEEP_BUSY = 'Keeping… try again in a moment'
 
 /** An image that went with a mask (a masked edit, its Regenerate…): Keep is offered. */
 const keepable = (a: Asset | undefined): boolean =>
   !!a?.lineage?.maskId && a.lineage.kind !== 'keep'
-const FINISHED = new Set(['done', 'stopped', 'failed', 'interrupted'])
 
 export const VIDEO_BUSY = 'A video is already being made'
 const VIDEO_BUSY_MORE = 'Nothing was sent.'
@@ -2116,7 +2113,6 @@ export class ChatService {
   }
 
   private async retryNow(sid: string, assistantId: string, origin?: RequestOrigin): Promise<void> {
-    if (this.keepingFor.has(assistantId)) throw new Error(KEEP_BUSY)
     const rt = await this.open(sid)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
@@ -3687,8 +3683,6 @@ export class ChatService {
   /** Keeps (Phase 14c): one at a time across the app, in the order asked. */
   private keepChain: Promise<unknown> = Promise.resolve()
   private readonly keepRuns = new Set<Promise<unknown>>()
-  /** Replies whose Keep is running (Retry waits for it). */
-  private readonly keepingFor = new Set<string>()
 
   /**
    * A masked edit's result (Phase 14c): whether its card offers "Keep outside
@@ -3705,40 +3699,23 @@ export class ChatService {
     return among.find((x) => x.lineage?.kind === 'keep' && x.lineage.parentId === assetId)
   }
 
-  /** Its reply is finished, not running again, and written to disk (else Keep waits). */
-  private async keepReady(rt: Runtime, asstId: string): Promise<Message | null> {
-    const m = rt.log.get(asstId)
-    if (!m || !FINISHED.has(m.status) || rt.live?.assistantId === asstId) return null
-    return rt.log.flush().then(
-      () => m,
-      () => null
-    )
-  }
-
   /**
    * The card's "Keep outside the mask" (PC only, free; the only way Keep
-   * runs): its reply must be finished and that saved on disk. One at a time
-   * across the app; a kept version already there is returned, never made again.
+   * runs), for an image that went with a mask. Independent of its reply: it
+   * never reads or writes a chat's log or a message's status, only the image
+   * records and the exact files that were sent. One at a time across the app;
+   * a kept version already there is returned, never made again.
    */
-  async keepNow(sid: string, asstId: string, key: string): Promise<KeepOutcome | null> {
-    const rt = await this.open(sid)
-    // On disk: everything in memory is written first (a failed write refuses).
-    const m = await this.keepReady(rt, asstId)
-    if (!m) throw new Error(KEEP_WAIT)
-    const it = m.items?.find((x) => x.key === key)
-    const result = it?.type === 'image' && it.assetId ? this.d.db.assets.get(it.assetId) : undefined
+  keepNow(assetId: string): Promise<KeepOutcome | null> {
+    const result = this.d.db.assets.get(assetId)
     if (!result || !keepable(result))
-      throw new Error('Only a masked edit’s result can be kept outside the mask.')
+      return Promise.reject(new Error('Only a masked edit’s result can be kept outside the mask.'))
     const run = this.keepChain.then(async (): Promise<KeepOutcome | null> => {
       if (this.closing) return null
-      // Its reply can't be retried while this runs (it'd start it again).
-      this.keepingFor.add(asstId)
-      // Checked again when its turn comes (a Retry may have started the reply meanwhile).
-      if (!(await this.keepReady(rt, asstId))) return { why: KEEP_WAIT }
       const had = this.keptOf(result.id)
       if (had) return { keptId: had.id, checked: had.kept?.checked ?? 0, already: true }
       if (this.keptOf(result.id, this.d.trashedAssets?.() ?? [])) return { why: KEEP_IN_TRASH }
-      return this.keepOne(sid, rt, asstId, result, result.lineage!).catch((err: unknown) => {
+      return this.keepOne(result, result.lineage!).catch((err: unknown) => {
         log.warn(`Keep outside the mask failed: ${(err as Error).message}`)
         return {
           why: `Not kept: ${(err as Error).message || 'something went wrong'}. The model’s result is saved.`
@@ -3747,23 +3724,12 @@ export class ChatService {
     })
     this.keepChain = run.catch(() => undefined)
     this.keepRuns.add(run)
-    void run
-      .finally(() => {
-        this.keepRuns.delete(run)
-        this.keepingFor.delete(asstId)
-      })
-      .catch(() => undefined)
+    void run.finally(() => this.keepRuns.delete(run)).catch(() => undefined)
     return run
   }
 
   /** Keep for one result (null: the app is closing, nothing is saved). */
-  private async keepOne(
-    sid: string,
-    rt: Runtime,
-    asstId: string,
-    result: Asset,
-    lin: Lineage
-  ): Promise<KeepOutcome | null> {
+  private async keepOne(result: Asset, lin: Lineage): Promise<KeepOutcome | null> {
     const sentId = lin.sentIds?.[0]
     const maskId = lin.maskId
     if (!sentId || !maskId || !lin.sentSha256 || !lin.maskSha256) return { why: 'Not recorded' }
@@ -3779,8 +3745,6 @@ export class ChatService {
     const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
     if (sha(sent.bytes) !== lin.sentSha256 || sha(mask.bytes) !== lin.maskSha256)
       return { why: 'The original changed after sending: not kept' }
-    // Right before compositing, and again before saving: its reply is still finished.
-    if (!(await this.keepReady(rt, asstId))) return { why: KEEP_WAIT }
     const k = await (this.d.keepOutside ?? keepOutsideMask)(sent.bytes, mask.bytes, res.bytes)
     if (this.closing) return null
     if (!k.ok) return { why: `Not kept: ${k.why} Only the model’s result is saved.` }
@@ -3790,15 +3754,16 @@ export class ChatService {
       : changes.includes('png')
         ? 'png-copy'
         : 'sent'
-    if (!(await this.keepReady(rt, asstId))) return { why: KEEP_WAIT }
-    const s = this.session(sid)
+    // Saved as any image is: written to a temp file first, then moved into
+    // the library under a name never in use (a quit leaves none or all of it).
+    const s = result.sessionId ? this.d.db.sessions.get(result.sessionId) : undefined
     const kept = await this.d.images.save({
       bytes: k.bytes,
       mime: 'image/png',
-      sessionId: sid,
-      messageId: asstId,
-      sessionTitle: s.title,
-      projectName: s.projectId ? this.d.db.projects.get(s.projectId)?.name : undefined,
+      sessionId: result.sessionId ?? null,
+      messageId: result.messageId ?? null,
+      sessionTitle: s?.title,
+      projectName: s?.projectId ? this.d.db.projects.get(s.projectId)?.name : undefined,
       n: 1,
       name: `${result.name} (kept)`.slice(0, 80),
       ...(result.prompt ? { prompt: result.prompt } : {}),

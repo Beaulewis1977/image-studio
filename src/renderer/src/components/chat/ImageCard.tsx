@@ -123,15 +123,12 @@ const run = (p: Promise<unknown>, ok?: string): void => {
 export function ImageCard({
   item,
   messageId,
-  sessionId,
-  finished = true
+  sessionId
 }: {
   item: ReplyImage
   messageId: string
   /** The chat it's in (its composer gets "Edit", "Use as reference"…). */
   sessionId?: string
-  /** Its reply is finished (Keep outside the mask waits until then). */
-  finished?: boolean
 }) {
   // Keep outside the mask (Phase 14c; a button on a masked edit's result, PC
   // only): the kept version is found in the gallery (its lineage), shown
@@ -155,12 +152,13 @@ export function ImageCard({
     }
   }, [doneId, phone, converted])
   const keptId = info?.keptId
-  const canKeep = !!info?.masked && !keptId && !!sessionId
+  // Any saved image that went with a mask (independent of its reply).
+  const canKeep = !!info?.masked && !keptId
   const keepNow = (): void => {
-    if (!sessionId) return
+    if (!doneId) return
     setKeeping(true)
     api
-      .keepOutsideMask(sessionId, messageId, item.key)
+      .keepOutsideMask(doneId)
       .then(
         (r) => {
           if (!r) return
@@ -200,15 +198,11 @@ export function ImageCard({
               size="xs"
               variant="outline"
               className="shrink-0"
-              disabled={keeping || !finished}
+              disabled={keeping}
               onClick={keepNow}
               data-keep-button
             >
-              {!finished
-                ? 'Wait for the reply to finish'
-                : keeping
-                  ? 'Keeping…'
-                  : 'Keep outside the mask'}
+              {keeping ? 'Keeping…' : 'Keep outside the mask'}
             </Button>
           )}
           {keptId && (

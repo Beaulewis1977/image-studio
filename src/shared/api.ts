@@ -411,11 +411,11 @@ export interface StudioApi {
   /** Stop waiting for a video (its card's Stop; Phase 9b). False: no clip is under way there. */
   stopClip(sessionId: string, messageId: string, key: string): Promise<boolean>
   /**
-   * A masked edit's card: keep everything outside the mask (Phase 14c; PC
-   * only, free; its reply finished and saved). `already`: a kept version was
-   * there (none made again). Null: the app is closing.
+   * A masked edit's image: keep everything outside the mask (Phase 14c; PC
+   * only, free; independent of its chat). `already`: a kept version was there
+   * (none made again). Null: the app is closing.
    */
-  keepOutsideMask(sessionId: string, messageId: string, key: string): Promise<KeepOutcome | null>
+  keepOutsideMask(assetId: string): Promise<KeepOutcome | null>
   /** A card's image: whether it's a masked edit's result, and its kept version (from the gallery). */
   keepInfo(assetId: string): Promise<KeepInfo>
   stopAndSendNow(sessionId: string, messageId: string): Promise<void>

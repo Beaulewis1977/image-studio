@@ -1,8 +1,8 @@
 // Browser test (Phase 14c) over the in-memory stub: keep everything outside
 // the mask is only a button on a masked edit's card (no switch, nothing on the
 // message). The card finds the kept version by its lineage, shows it first
-// with its check and the model's own result a click away, and waits for its
-// reply to finish.
+// with its check and the model's own result a click away; it doesn't depend
+// on its reply.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
@@ -163,15 +163,18 @@ describe('keep everything outside the mask', () => {
     }
   })
 
-  it('waits for its reply to finish', async ({ skip }) => {
+  it('independent of its reply: offered while the reply still runs', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
       await seed(page, { status: 'streaming' })
       const button = page.locator('[data-keep-button]')
       await button.waitFor()
-      expect(await button.textContent()).toBe('Wait for the reply to finish')
-      expect(await button.isDisabled()).toBe(true)
+      expect(await button.textContent()).toBe('Keep outside the mask')
+      expect(await button.isDisabled()).toBe(false)
+      await button.click()
+      await page.locator('[data-keep-line="kept"]').waitFor()
+      expect((await calls(page, 'keepOutsideMask'))[0].args).toEqual(['img-model'])
     } finally {
       await closePage(page)
     }

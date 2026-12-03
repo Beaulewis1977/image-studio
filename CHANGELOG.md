@@ -73,12 +73,14 @@ and everything else runs on this PC.
   with a switch to see the model's own result. Both images are kept. Works
   for masked edits made in Direct mode and in Chat mode (a masked edit
   always uses the app's own edit tool).
-  - It only runs when you press the button, once the reply is finished and
-    saved (until then the button says "Wait for the reply to finish"); a
-    Regenerate of a masked edit has the button too. One keep runs at a time,
-    and Retry of that reply waits for it. The card finds the kept version in the gallery (by
-    its lineage), so pressing again, or after a restart, shows it instead of
-    making a second copy.
+  - It only runs when you press the button, on any saved image that went
+    with a mask (a Regenerate of a masked edit too). It doesn't depend on
+    the chat: it reads the exact files that were sent and saves a new image
+    (written in full first, then moved into the library under a name not in
+    use, so quitting midway leaves none or all of it). One keep runs at a
+    time. The card finds the kept version in the gallery (by its lineage),
+    so pressing again, or after a restart, shows it instead of making a
+    second copy.
   - It uses only the exact image and mask that were sent (their SHA-256 is
     recorded when they're sent): if either file changed since, it says "The
     original changed after sending: not kept" ("Not recorded" for an edit

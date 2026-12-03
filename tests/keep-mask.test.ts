@@ -11,7 +11,7 @@ import type { KeepOutcome, Message, ReplyImage } from '../src/shared/chat'
 import { changedOutside, keepOutsideMask, KEEP_SOFT_EDGE } from '../src/main/edits/keep'
 import { encodePng, pngChunk, pngPixels, PNG_SIGNATURE } from '../src/main/edits/png'
 import { SessionLog } from '../src/main/chat/session-log'
-import { KEEP_BUSY, KEEP_IN_TRASH, KEEP_WAIT } from '../src/main/chat/service'
+import { KEEP_IN_TRASH } from '../src/main/chat/service'
 import type { Asset } from '../src/shared/entities'
 import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
@@ -140,7 +140,7 @@ async function maskedEdit(
   await h.chat.send(s.id, { ...d, image: { ...d.image, format: o.format ?? 'png' } })
   const ms = await h.idle(s.id)
   const it = imageItems(reply(ms))[0]
-  const press = (): Promise<KeepOutcome | null> => h!.chat.keepNow(s.id, reply(ms).id, it.key)
+  const press = (): Promise<KeepOutcome | null> => h!.chat.keepNow(it.assetId!)
   return { s, up, bytes, mask, ms, it, press }
 }
 
@@ -246,7 +246,7 @@ describe('in a chat', () => {
       sentSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       maskSha256: expect.stringMatching(/^[0-9a-f]{64}$/)
     })
-    expect(await h.chat.keepNow(s.id, reply(ms).id, it.key)).toEqual({
+    expect(await h.chat.keepNow(it.assetId!)).toEqual({
       why: 'The original changed after sending: not kept'
     })
     expect(keeps()).toEqual([])
@@ -282,64 +282,6 @@ describe('in a chat', () => {
     expect(keeps()).toEqual([])
   })
 
-  it('refused until its reply is finished and that is on disk', async () => {
-    const { s, ms, it } = await maskedEdit('keep-wait')
-    const m = reply(ms)
-    // As if the reply were still going (in memory only).
-    const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(s.id)!
-    rt.log.put({ ...m, status: 'streaming' }, false)
-    await expect(h!.chat.keepNow(s.id, m.id, it.key)).rejects.toThrow(KEEP_WAIT)
-    rt.log.put(m, false)
-    // Finished, but its write fails: refused too.
-    const spy = vi.spyOn(SessionLog.prototype, 'flush').mockRejectedValue(new Error('disk full'))
-    try {
-      await expect(h!.chat.keepNow(s.id, m.id, it.key)).rejects.toThrow(KEEP_WAIT)
-    } finally {
-      spy.mockRestore()
-    }
-    expect(keeps()).toEqual([])
-    expect(await h!.chat.keepNow(s.id, m.id, it.key)).toMatchObject({ checked: 32 * 48 })
-  })
-
-  it('a queued keep checks its reply again when its turn comes (a Retry may have started it)', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((r) => (release = r))
-    let started!: () => void
-    const begun = new Promise<void>((r) => (started = r))
-    let runs = 0
-    const first = await maskedEdit('keep-requeue', {
-      extras: {
-        keepOutside: async (a, b, c) => {
-          runs++
-          started()
-          await gate
-          return keepOutsideMask(a, b, c)
-        }
-      }
-    })
-    // A second chat with its own masked edit, in the same app.
-    const s2 = h!.chat.createSession()
-    const up = (await h!.uploads.add(photo(64, 48, { seed: 3 }), 'two.png')).asset
-    const mask = await h!.uploads.saveLayer('mask', up.id, maskPng(64, 48))
-    const d = h!.draft('a kite', {
-      mode: 'direct',
-      attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }]
-    })
-    await h!.chat.send(s2.id, { ...d, image: { ...d.image, format: 'png' } })
-    const m2 = reply(await h!.idle(s2.id))
-    const running = first.press()
-    await begun
-    const queued = h!.chat.keepNow(s2.id, m2.id, imageItems(m2)[0].key)
-    // Past its first check and waiting its turn; then its reply starts again (as Retry does).
-    await new Promise((r) => setTimeout(r, 50))
-    const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(s2.id)!
-    rt.log.put({ ...m2, status: 'streaming' }, false)
-    release()
-    expect(await running).toMatchObject({ checked: 32 * 48 })
-    expect(await queued).toEqual({ why: KEEP_WAIT })
-    expect(runs).toBe(1)
-  })
-
   it('a kept version in the Trash: says so, never a second copy', async () => {
     const trashed: Asset[] = []
     const { press } = await maskedEdit('keep-trash', { extras: { trashedAssets: () => trashed } })
@@ -364,51 +306,32 @@ describe('in a chat', () => {
       maskSha256: expect.stringMatching(/^[0-9a-f]{64}$/)
     })
     expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true })
-    expect(await h!.chat.keepNow(s.id, m.id, it.key)).toMatchObject({ checked: 32 * 48 })
+    expect(await h!.chat.keepNow(it.assetId!)).toMatchObject({ checked: 32 * 48 })
   })
 
-  it('its reply starting again during the composite: nothing is saved ("Wait for the reply to finish")', async () => {
-    let sid = ''
-    let replyId = ''
-    const { s, ms, press } = await maskedEdit('keep-resume', {
-      extras: {
-        keepOutside: async (a, b, c) => {
-          // As Retry does, while the composite runs.
-          const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(sid)!
-          rt.log.put({ ...rt.log.get(replyId)!, status: 'streaming' }, false)
-          return keepOutsideMask(a, b, c)
-        }
-      }
-    })
-    sid = s.id
-    replyId = reply(ms).id
-    expect(await press()).toEqual({ why: KEEP_WAIT })
-    expect(keeps()).toEqual([])
-  })
-
-  it('Retry of a reply waits while its Keep runs ("Keeping… try again in a moment")', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((r) => (release = r))
-    let started!: () => void
-    const begun = new Promise<void>((r) => (started = r))
-    const { s, ms, press } = await maskedEdit('keep-retry', {
-      extras: {
-        keepOutside: async (a, b, c) => {
-          started()
-          await gate
-          return keepOutsideMask(a, b, c)
-        }
-      }
-    })
-    const m = reply(ms)
-    // A reply that can be retried (as after a crash).
+  it('independent of the reply: never reads or writes the chat log, even while the reply runs again', async () => {
+    const { s, ms, press } = await maskedEdit('keep-no-log')
+    // Its reply running again (as a Retry would), in memory.
     const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(s.id)!
-    rt.log.put({ ...m, status: 'interrupted' })
-    const pressed = press()
-    await begun
-    await expect(h!.chat.retry(s.id, m.id)).rejects.toThrow(KEEP_BUSY)
-    release()
-    expect(await pressed).toMatchObject({ checked: 32 * 48 })
+    rt.log.put({ ...reply(ms), status: 'streaming' }, false)
+    const touched: string[] = []
+    const spies = (['get', 'list', 'put', 'flush', 'appendText'] as const).map((k) => {
+      const orig = SessionLog.prototype[k] as (...a: unknown[]) => unknown
+      return vi.spyOn(SessionLog.prototype, k).mockImplementation(function (
+        this: SessionLog,
+        ...a: unknown[]
+      ) {
+        touched.push(k)
+        return orig.apply(this, a)
+      } as never)
+    })
+    try {
+      expect(await press()).toMatchObject({ checked: 32 * 48 })
+    } finally {
+      for (const x of spies) x.mockRestore()
+    }
+    expect(touched).toEqual([])
+    expect(keeps()).toHaveLength(1)
   })
 
   it('the app closing mid-keep: the reply stays finished, nothing runs on restart', async () => {

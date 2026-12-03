@@ -436,11 +436,7 @@ export function registerIpc(d: IpcDeps): void {
     return d.chat.stopClip(checkId(sid), checkId(messageId, 'message'), k)
   })
   // Keep outside the mask (Phase 14c): a masked edit's card button (PC only).
-  handle('chat:keepOutsideMask', (_e, sid: unknown, messageId: unknown, key: unknown) => {
-    const k = checkKey(key)
-    if (!k) throw new Error('Invalid item')
-    return d.chat.keepNow(checkId(sid), checkId(messageId, 'message'), k)
-  })
+  handle('chat:keepOutsideMask', (_e, id: unknown) => d.chat.keepNow(checkId(id, 'image')))
   handle('chat:keepInfo', (_e, id: unknown) => d.chat.keepInfo(checkId(id, 'image')))
   handle('chat:stopAndSend', (_e, sid: unknown, mid: unknown) =>
     d.chat.stopAndSendNow(checkId(sid), checkId(mid, 'message'))
