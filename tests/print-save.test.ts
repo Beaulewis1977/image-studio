@@ -15,6 +15,7 @@ import {
   encodePng,
   pngChunk,
   pngChunks,
+  pngHeader,
   pngPixels,
   pngPpi,
   PNG_SIGNATURE
@@ -126,6 +127,38 @@ describe('Save for print', () => {
     expect(pngPpi(out)).toEqual({ x: 300, y: 300 })
     // The centre: x from 0, y from 5 (1 and 10 px cut, split evenly).
     expect([...img.data.subarray(0, 4)]).toEqual([0, 5, 5, 255])
+  })
+
+  it('1.7.1: no transparency → written as RGB (smaller), every pixel the same; any → RGBA', async () => {
+    const s = await setup('print-rgb', { ffmpeg: false })
+    const opaque = await s.save(solid(816, 1120), 'opaque', card)
+    // The same picture with one pixel a little transparent (in the part that's kept).
+    const seeThrough = await s.save(
+      encodePng(816, 1120, (x, y) => [
+        x & 255,
+        y & 255,
+        (x + y) & 255,
+        x === 400 && y === 500 ? 254 : 255
+      ]),
+      'see-through',
+      card
+    )
+    const f = await s.svc.chooseFolder([opaque.id, seeThrough.id])
+    await s.svc.save(f!.token, [opaque.id, seeThrough.id], { keepBoth: false, cropOk: false })
+    const rgb = await readFile(join(s.folder, 'opaque.png'))
+    const rgba = await readFile(join(s.folder, 'see-through.png'))
+    expect(pngHeader(pngChunks(rgb)).colorType).toBe(2)
+    expect(pngHeader(pngChunks(rgba)).colorType).toBe(6)
+    expect(rgb.length).toBeLessThan(rgba.length)
+    expect(pngPpi(rgb)).toEqual({ x: 300, y: 300 })
+    // The same pixels as the RGBA one, apart from that one alpha value.
+    const a = await pngPixels(rgb)
+    const b = await pngPixels(rgba)
+    expect([a.width, a.height]).toEqual([815, 1110])
+    const at = ((500 - 5) * 815 + (400 - 0)) * 4 + 3
+    expect(b.data[at]).toBe(254)
+    b.data[at] = 255
+    expect(Buffer.from(a.data).equals(Buffer.from(b.data))).toBe(true)
   })
 
   it('an image at exactly the size gets only the PPI: every other chunk and the pixels stay', async () => {

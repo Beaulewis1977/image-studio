@@ -319,10 +319,12 @@ export class PrintSaveService {
       )
         throw new Error('The resized image wasn’t the size expected.')
       const kept = it.how === 'trim' ? keptChunks(src) : []
-      out = await writeRgbaPng(await cropCentre(img, it.to.width, it.to.height), [
-        ...kept,
-        physChunk(p.ppi)
-      ])
+      // RGB when nothing is transparent (smaller files, the same pixels; 1.7.1).
+      out = await writeRgbaPng(
+        await cropCentre(img, it.to.width, it.to.height),
+        [...kept, physChunk(p.ppi)],
+        { rgbIfOpaque: true }
+      )
     }
     const { metadata, fields } = this.d.exportMeta()
     // Never into the PNG (the dialog promises text metadata is left out): a sidecar only.
