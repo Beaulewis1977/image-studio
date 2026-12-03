@@ -298,6 +298,13 @@ const STEP_FILTERS: Partial<{
   // Height follows (even for video encoders); Lanczos for quality.
   scale: (s, c) =>
     c.g.add(`scale=${c.video ? even(s.width) : s.width}:${c.video ? -2 : -1}:flags=lanczos`),
+  // Colour to transparent (Phase 14c): fixed text, a checked colour and two
+  // whole percentages turned into ffmpeg's 0.01–1 and 0–1.
+  colorkey: (s, c) =>
+    c.g.add(
+      'format=rgba',
+      `colorkey=color=0x${s.color.slice(1)}:similarity=${(s.similarity / 100).toFixed(2)}:blend=${(s.blend / 100).toFixed(2)}`
+    ),
   letterbox: (s, c) => {
     const [a, b] = s.aspect.split(':')
     c.g.add(

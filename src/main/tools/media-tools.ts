@@ -103,6 +103,14 @@ export function recipeFromArgs(
   if (n('fade_in_ms') !== null || n('fade_out_ms') !== null)
     steps.push({ op: 'fade', inMs: n('fade_in_ms') ?? 0, outMs: n('fade_out_ms') ?? 0 })
   if (a.grayscale === true) steps.push({ op: 'look', grayscale: true } as never)
+  // Colour to transparent (Phase 14c): checked by the recipe (#rrggbb, 1–100 %).
+  if (s('transparent_color'))
+    steps.push({
+      op: 'colorkey',
+      color: s('transparent_color')!.toLowerCase(),
+      similarity: n('transparent_tolerance') ?? 10,
+      blend: 0
+    })
   if (s('caption'))
     steps.push({
       op: 'caption',
@@ -161,7 +169,7 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
     // Never in a turn from the phone: the phone can't convert.
     offered: (turn) => !turn.phone && d.ffmpeg().status().state === 'ready',
     description: () =>
-      'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, a caption, sound in MP4 and WebM (mute, louder or quieter, or an audio file the user added as the sound), stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2); each image’s line says whether it’s animated or still, its format, frames, length and size. ' +
+      'Convert, edit or combine images and animations already in this chat, on the user’s PC with ffmpeg (free, nothing is sent anywhere). The result is a new image; the original never changes. Use it for: another format (GIF, animated WebP, APNG, MP4, WebM, PNG, JPEG, WebP, AVIF), size, crop to a shape, rotate, flip, trim, speed, reverse, boomerang, fades, black and white, one flat colour made transparent (PNG, APNG, WebP, GIF), a caption, sound in MP4 and WebM (mute, louder or quieter, or an audio file the user added as the sound), stills from an animation (one frame, several frames, a contact sheet), an animation from 2–60 stills (with optional cross-fades), joining clips, or images side by side. Only for images in this chat (their handles, like img_2); each image’s line says whether it’s animated or still, its format, frames, length and size. ' +
       'A clip’s own sound is kept through trim and fade only (MP4 and WebM); speed, reverse, boomerang, smoothing, repeats, join and side by side drop it. ' +
       'Apply only what the user asked for: set every other setting to null (no rotation, crop, flip, width, speed, caption or anything else they didn’t ask for). The user sees every step on the card. Call it once per result.',
     parameters: () =>
@@ -189,6 +197,15 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
         fade_in_ms: nullable(int),
         fade_out_ms: nullable(int),
         grayscale: nullable({ type: 'boolean' }),
+        transparent_color: nullable({
+          ...str,
+          description:
+            'Make this colour transparent everywhere in the picture, as #rrggbb (output PNG, APNG, WebP or GIF).'
+        }),
+        transparent_tolerance: nullable({
+          ...int,
+          description: 'How close a colour must be to go too, 1–100 % (default 10).'
+        }),
         caption: nullable({ ...str, description: 'Text drawn on it (at most 200 characters).' }),
         caption_position: nullable({ type: 'string', enum: ['top', 'center', 'bottom'] }),
         loop: nullable({

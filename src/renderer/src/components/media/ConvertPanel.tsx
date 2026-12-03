@@ -900,6 +900,90 @@ function PanelBody({
               </Row>
             </Group>
 
+            <Group title="Colour to transparent" name="colorkey" changed={!!x.colorkey}>
+              <Row
+                label="Colour to transparent"
+                hint="Every pixel of that colour (within the tolerance) becomes transparent, everywhere in the picture. PNG, APNG, WebP or GIF."
+              >
+                <Switch
+                  checked={!!x.colorkey}
+                  onCheckedChange={(on) =>
+                    patch({
+                      colorkey: on ? { color: '#00ff00', similarity: 10, blend: 0 } : null
+                    })
+                  }
+                  aria-label="Colour to transparent"
+                />
+              </Row>
+              {x.colorkey && (
+                <>
+                  <Row label="Colour">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        aria-label="Colour to make transparent"
+                        value={x.colorkey.color}
+                        onChange={(e) =>
+                          patch({
+                            colorkey: { ...x.colorkey!, color: e.target.value.toLowerCase() }
+                          })
+                        }
+                        className="h-7 w-9 rounded border border-border"
+                      />
+                      <span className="font-mono text-xs" data-colorkey-hex>
+                        {x.colorkey.color}
+                      </span>
+                      {'EyeDropper' in window && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const Picker = (
+                              window as unknown as {
+                                EyeDropper: new () => { open(): Promise<{ sRGBHex: string }> }
+                              }
+                            ).EyeDropper
+                            void new Picker()
+                              .open()
+                              .then((r) => {
+                                const hex = r.sRGBHex.toLowerCase()
+                                if (/^#[0-9a-f]{6}$/.test(hex))
+                                  patch({ colorkey: { ...x.colorkey!, color: hex } })
+                              })
+                              .catch(() => undefined)
+                          }}
+                        >
+                          Pick from the picture
+                        </Button>
+                      )}
+                    </div>
+                  </Row>
+                  <Row label="Tolerance" hint="How close a colour must be to go too.">
+                    <Range
+                      label="Tolerance"
+                      value={x.colorkey.similarity}
+                      min={1}
+                      max={100}
+                      step={1}
+                      onChange={(similarity) => patch({ colorkey: { ...x.colorkey!, similarity } })}
+                      format={(n) => `${n}%`}
+                    />
+                  </Row>
+                  <Row label="Edge softness" hint="Colours just outside become partly transparent.">
+                    <Range
+                      label="Edge softness"
+                      value={x.colorkey.blend}
+                      min={0}
+                      max={100}
+                      step={1}
+                      onChange={(blend) => patch({ colorkey: { ...x.colorkey!, blend } })}
+                      format={(n) => `${n}%`}
+                    />
+                  </Row>
+                </>
+              )}
+            </Group>
+
             {timingOk && (
               <Group
                 title="Timing"

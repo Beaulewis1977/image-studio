@@ -69,6 +69,7 @@ if (args.includes('-filters')) {
     'gblur',
     'overlay',
     'colorchannelmixer',
+    'colorkey',
     'scale',
     'fps'
   ]

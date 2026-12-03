@@ -87,7 +87,9 @@ export const TOOLKIT_FILTERS = [
   'unsharp',
   'gblur',
   'overlay',
-  'colorchannelmixer'
+  'colorchannelmixer',
+  // Colour to transparent (Phase 14c).
+  'colorkey'
 ] as const
 
 /** Has this build that filter? (Not checked yet: tried.) */
