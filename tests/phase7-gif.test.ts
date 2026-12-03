@@ -361,6 +361,9 @@ describe('making GIFs (fake OpenAI)', () => {
     expect(images(a)[0]).toMatchObject({ status: 'done', gifTool: true })
     expect(images(a)[0].capTool).toBeUndefined()
     expect(imageBodies(h)[0]).toMatchObject({ output_format: 'gif', frame_count: 3 })
+    // The chat model is told it's an animated GIF, with its frames (1.7.1).
+    const told = JSON.stringify((responseBodies(h)[1].input as unknown[]).at(-1))
+    expect(told).toMatch(/Done: made img_1 \(animated GIF, 3 frames, [^)]*\) with /)
     // A still image in the same chat goes back to the built-in tool.
     await h.chat.send(
       s.id,

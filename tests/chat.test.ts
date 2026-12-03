@@ -255,7 +255,10 @@ describe('mix and match (the app’s own tools)', () => {
     const out = (second.input as { type?: string; output?: unknown }[]).find(
       (i) => i.type === 'function_call_output'
     )
-    expect(JSON.stringify(out)).toMatch(/Done: made img_1 with Fakeco Image Pro/)
+    // With its facts (1.7.1): a still image, its format and size.
+    expect(JSON.stringify(out)).toMatch(
+      /Done: made img_1 \(still PNG, \d+×\d+\) with Fakeco Image Pro/
+    )
     expect(JSON.stringify(out)).toContain('input_image')
     // The file came from the URL Fakeco returned, with no key or Authorization header.
     const files = h.fakeco.calls.filter((c) => c.path.startsWith('/files/'))

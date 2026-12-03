@@ -534,7 +534,14 @@ export function imageAnswer(
   saved: string[]
 ): { output: string; images: ContextImage[] } {
   const handles = imageHandles(messages)
-  const names = saved.map((x) => handles.get(x) ?? 'img').join(', ')
+  // Each image with its facts (1.7.1): the picture alone can't say it's an
+  // animated GIF (with how many frames), so the chat model is told in words.
+  const names = saved
+    .map((x) => {
+      const rec = d.db.assets.get(x)
+      return `${handles.get(x) ?? 'img'}${rec ? ` (${imageFacts(rec)})` : ''}`
+    })
+    .join(', ')
   const images: ContextImage[] = ctx.turn.chatInfo?.chat?.imageInput
     ? saved.map((id) => {
         const rec = d.db.assets.get(id)

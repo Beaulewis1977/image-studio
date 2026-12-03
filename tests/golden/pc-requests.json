@@ -310,7 +310,7 @@
               "output": [
                 {
                   "type": "input_text",
-                  "text": "Done: made img_<id> with Fakeco Image Pro."
+                  "text": "Done: made img_<id> (still PNG, 48×48) with Fakeco Image Pro."
                 },
                 {
                   "type": "input_image",
