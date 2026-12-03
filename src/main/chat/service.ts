@@ -1455,13 +1455,19 @@ export class ChatService {
       ) {
         includesImage = true
         const native = send.mode === 'chat' && this.native(send, chatInfo)
+        // A follow-up with nothing attached ("make the sky darker") may edit an
+        // earlier image: OpenAI's built-in tool, or the app's edit_image when the
+        // image model can edit (1.7.1). It counts as one input image, priced by
+        // that model's own figure (only ever higher). Each edit_image call is
+        // still priced from the images it really sends, and gated.
+        const mayEdit = native || (!!imageInfo.image.edit && imageInfo.image.maxInputImages > 0)
         cost = addCosts(
           cost,
           this.imageEstimate(
             send.imageModel,
             { ...opts, count: native ? 1 : opts.count },
             400,
-            native ? nativeInputs(dims, hasEarlierImage(log, this.loader)) : dims
+            mayEdit ? nativeInputs(dims, hasEarlierImage(log, this.loader)) : dims
           )
         )
       }
