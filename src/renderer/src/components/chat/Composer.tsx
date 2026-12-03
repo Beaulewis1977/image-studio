@@ -1212,9 +1212,9 @@ ${notesBlock}`
           afterPick={() => ref.current?.focus()}
           onPick={async (p) => {
             if (!p) return dropPreset()
-            // A template preset when you have an image to edit: Replace, or
-            // Cancel (nothing changes).
-            if (p.template && itemsRef.current.some((x) => !x.fromPreset && x.role === 'edit')) {
+            // A template preset when there's an image to edit (yours, or another
+            // preset's template): Replace, or Cancel (nothing changes).
+            if (p.template && itemsRef.current.some((x) => x.role === 'edit')) {
               const replace = await new Promise<boolean>((resolve) =>
                 setTemplateAsk({ name: p.name, resolve })
               )

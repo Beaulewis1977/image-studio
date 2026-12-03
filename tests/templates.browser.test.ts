@@ -33,7 +33,7 @@ describe('template presets', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await openApp(h)
+    const page = await openApp(h, { presetTemplate: true })
     try {
       await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
       const items = page.locator('[data-tray-item]')
@@ -111,6 +111,14 @@ describe('template presets', () => {
       expect(await items.first().getAttribute('data-tray-item')).toBe(frame)
       expect(await items.first().textContent()).toContain('1 · Edit')
       expect(await items.nth(1).textContent()).toContain('2 · Ref')
+      // Another template preset over this one asks too; Cancel changes nothing.
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-menu]').getByText('Product photo', { exact: true }).click()
+      await ask.waitFor()
+      await ask.getByRole('button', { name: 'Cancel' }).click()
+      await expect.poll(() => ask.count()).toBe(0)
+      expect(await items.count()).toBe(2)
+      expect(await items.first().getAttribute('data-tray-item')).toBe(frame)
       // Removing the preset removes only the template: yours stays a reference.
       await page.getByRole('button', { name: 'Remove the Frame style' }).click()
       await expect.poll(() => items.count()).toBe(1)
