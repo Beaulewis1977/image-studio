@@ -297,6 +297,21 @@ export function resolveImage(
  * A message's text counts as it's sent: with its attachment line (each
  * image's number, use and note), made by the same attachmentLine.
  */
+/** The chat has an earlier image (a clip doesn't count): one OpenAI's built-in tool may edit. */
+export function hasEarlierImage(messages: Message[], loader: ImageLoader): boolean {
+  return messages.some(
+    (m) =>
+      m.status !== 'queued' &&
+      m.status !== 'waiting' &&
+      [
+        ...(m.items ?? []).flatMap((i) =>
+          i.type === 'image' && i.status === 'done' && i.assetId ? [i.assetId] : []
+        ),
+        ...(m.attachments ?? []).map((a) => a.sendAssetId ?? a.assetId)
+      ].some((id) => !isVideo(loader, id))
+  )
+}
+
 export function contextSize(
   messages: Message[],
   allImages = false

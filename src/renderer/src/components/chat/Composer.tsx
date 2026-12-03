@@ -359,12 +359,13 @@ export function Composer({
     if (!base) return
     // The options from before it, at once (a preset picked next builds on
     // them, never on this one's); then the chat's saved ones, unless another
-    // preset was picked (or this one let go again) while they loaded.
+    // preset was picked (or this one let go again), or an option was changed,
+    // while they loaded.
     setOpts(base)
     if (sessionId)
       void api.sendDefaults(sessionId).then(
         (o) => {
-          if (turn === presetTurn.current) setOpts(o)
+          if (turn === presetTurn.current) setOpts((cur) => (cur === base ? o : cur))
         },
         () => undefined
       )

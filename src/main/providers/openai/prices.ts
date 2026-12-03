@@ -248,9 +248,11 @@ export const ROUGH_IMAGE_INPUT_TOKENS = 1_500
  * are always processed "at high fidelity", so input tokens "can be higher";
  * the vision guide's calculator "does not estimate their input or output
  * costs"; checked 2026-12-02). Billed: 512×512 → 1,024 each, 1024×768 → 768,
- * 1254×1254 → 1,521, an earlier image edited by the built-in tool → 1,536 and
- * 1,508. Small images cost more per pixel than large ones, so the size isn't
- * used. Also the least the daily cap's bound counts for one (boundImage).
+ * 1254×1254 → 1,521, 2048×2048 → 1,521 (2026-12-02, Flare: 1.6.0 counted
+ * 4,916, so it asked too often for large inputs), an earlier image edited by
+ * the built-in tool → 1,536 and 1,508. Small images cost more per pixel than
+ * large ones, so the size isn't used. Also the least the daily cap's bound
+ * counts for one (boundImage).
  */
 export const GPT_IMAGE_INPUT_TOKENS = 1_536
 

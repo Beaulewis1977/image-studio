@@ -1,7 +1,7 @@
 // Fix release 1.6.1 (the follow-ups from PR #34). Fake servers only: no test
 // here calls a real API.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf, usage } from '../src/shared/pricing'
 import type { UsageLine } from '../src/shared/providers/types'
@@ -16,6 +16,9 @@ import {
   chatHarness,
   FAKECO_CHAT,
   FAKECO_IMAGE,
+  GEMINI_CHAT,
+  GEMINI_IMAGE,
+  GEMINI_VIDEO,
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
@@ -126,6 +129,16 @@ describe('fix 1: an edit’s estimate and the cap’s bound are never below what
       in: 1024,
       text: 22,
       out: 824
+    },
+    // The 1.6.1 check (RC161): one 2048×2048 input was billed 1,521 tokens
+    // (1.6.0 counted 4,916, so it asked too often for large inputs).
+    {
+      name: 'one 2048×2048 image, Direct (RC161)',
+      chars: 'RC161: make the sky orange'.length,
+      inputs: [px(2048, 2048)],
+      in: 1521,
+      text: 23,
+      out: 824
     }
   ]
   const qty = (lines: UsageLine[], unit: string): number =>
@@ -180,5 +193,38 @@ describe('fix 1: an edit’s estimate and the cap’s bound are never below what
     // And what each step holds: exactly one input image more than a chat without one.
     const diff = (await imageHold(withImage.id)) - (await imageHold(plain.id))
     expect(diff).toBeCloseTo((GPT_IMAGE_INPUT_TOKENS * 8) / 1e6, 9)
+  })
+
+  it('the built-in tool’s follow-up in a chat whose only earlier media is a clip: no input image', async () => {
+    h = await chatHarness('f161-native-clip')
+    const s = h.chat.createSession()
+    const user = await h.chat.send(
+      s.id,
+      h.draft('A paper boat drifting on a pond', {
+        mode: 'direct',
+        directVideo: true,
+        chatModel: GEMINI_CHAT,
+        imageModel: GEMINI_IMAGE,
+        videoModel: GEMINI_VIDEO,
+        video: { duration: 4, resolution: '360p', aspectRatio: '16:9' }
+      })
+    )
+    // A clip always asks first.
+    await vi.waitFor(async () => {
+      const m = (await h!.messages(s.id)).find((x) => x.id === user.id)
+      if (m?.status !== 'waiting') throw new Error('not waiting')
+    })
+    await h.chat.confirm(s.id, user.id, null, true)
+    const clip = await vi.waitFor(async () => {
+      const c = images(reply(await h!.messages(s.id))).find((i) => i.status === 'done')
+      if (!c?.assetId) throw new Error('no clip yet')
+      return c
+    })
+    expect(h.db.assets.get(clip.assetId!)?.mime).toMatch(/^video\//)
+    const est = await h.chat.estimate(s.id, h.draft('now an illustration of it'))
+    const line = est.cost.lines.find(
+      (l) => l.unit === 'image_input_token' && l.model.model === OPENAI_IMAGE.model
+    )
+    expect(line?.quantity ?? 0).toBe(0)
   })
 })

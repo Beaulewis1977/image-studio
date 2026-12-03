@@ -19,13 +19,17 @@ its pricing page on 2026-12-02.
   - Every input image now counts **1,536 tokens**, the most any of your edits
     was billed for one. **This figure comes from your own usage records, not
     from OpenAI's docs.** A mask or markup still counts as one.
+  - A 2048×2048 input was billed **1,521 tokens** on 2026-12-02, where 1.6.0
+    counted 4,916: 1.6.0 asked more often than needed for large inputs, and
+    their estimates are now lower.
   - Image output tokens are rounded up (824 for Flare low at 1024×1024, as
     billed), and the prompt counts a token per character.
   - **Edit estimates are now higher on purpose**: an estimate that's too low
     could skip "ask me first". The daily cap's hard stop never counts an
     input image below 1,536 tokens either.
   - With OpenAI's built-in image tool, a follow-up that edits an earlier image
-    with nothing attached ("make the sky darker") now counts one input image.
+    with nothing attached ("make the sky darker") now counts one input image
+    (a video clip in the chat doesn't count as one).
   - The estimate no longer learns a rate per pixel from your edits (it counted
     small images low). Its file, `input-tokens.json`, stays in your data
     folder unused.
@@ -41,7 +45,9 @@ its pricing page on 2026-12-02.
 - **Removing a style preset and quickly picking another** could let the chat's
   options arrive late and replace the new preset's while its chip still
   showed, and the new preset was put over the removed one's options. Now it's
-  put over the chat's own options, and a late answer is ignored.
+  put over the chat's own options, and a late answer is ignored. A late answer
+  also no longer replaces an option you changed by hand after removing a
+  preset.
 
 ### Known limits
 

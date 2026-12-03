@@ -322,7 +322,11 @@ describe('removing a preset and quickly picking another', () => {
   /** Type, wait until the window has drawn it (after anything already queued), and send. */
   const sendNow = async (
     page: Page
-  ): Promise<{ image: { quality?: string }; skills?: string[]; preset?: unknown }> => {
+  ): Promise<{
+    image: { quality?: string; count?: number }
+    skills?: string[]
+    preset?: unknown
+  }> => {
     await page.getByRole('textbox', { name: 'Message' }).fill('A poster')
     const sendButton = page
       .locator('[data-composer]')
@@ -331,7 +335,7 @@ describe('removing a preset and quickly picking another', () => {
     await page.getByRole('textbox', { name: 'Message' }).press('Control+Enter')
     await expect.poll(async () => (await calls(page, 'send')).length).toBe(1)
     return (await calls(page, 'send'))[0][2] as {
-      image: { quality?: string }
+      image: { quality?: string; count?: number }
       skills?: string[]
       preset?: unknown
     }
@@ -347,6 +351,31 @@ describe('removing a preset and quickly picking another', () => {
       expect(await page.locator('[data-style-chip]').count()).toBe(0) // sent: let go
       expect(draft.preset).toEqual({ id: 'pr-kit', name: 'Kit' })
       expect(draft.skills ?? []).toContain('exact-text')
+    } finally {
+      await releaseDefaults(page).catch(() => 0)
+      await closePage(page)
+    }
+  })
+
+  it('an option changed by hand while they load isn’t replaced by them', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByText('Cozy reading nook').click()
+      await page.locator('[data-style-picker]').click()
+      await page.locator('[data-style-option="pr-photo"]').click()
+      await holdDefaults(page)
+      await page.locator('[data-style-chip]').getByRole('button').click()
+      await expect.poll(() => heldDefaults(page)).toBe(1)
+      // No preset now: Count +1 by hand (saved for the chat).
+      await page.locator('[data-composer]').getByRole('button', { name: 'Options' }).click()
+      await page.getByRole('button', { name: 'More' }).click()
+      await expect.poll(async () => (await calls(page, 'setSessionOptions')).length).toBe(1)
+      await page.keyboard.press('Escape')
+      expect(await releaseDefaults(page)).toBe(1)
+      const draft = await sendNow(page)
+      expect(draft.preset).toBeUndefined()
+      expect(draft.image.count).toBe(2)
     } finally {
       await releaseDefaults(page).catch(() => 0)
       await closePage(page)

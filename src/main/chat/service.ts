@@ -111,6 +111,7 @@ import {
   chatFiles,
   contextSize,
   draftLine,
+  hasEarlierImage,
   imageFacts,
   imageHandles,
   type ImageLoader
@@ -1385,7 +1386,7 @@ export class ChatService {
             send.imageModel,
             { ...opts, count: native ? 1 : opts.count },
             400,
-            native ? nativeInputs(dims, ctx.images) : dims
+            native ? nativeInputs(dims, hasEarlierImage(log, this.loader)) : dims
           )
         )
       }
@@ -2413,7 +2414,8 @@ export class ChatService {
           send.imageModel,
           { ...opts, count: 1 },
           400,
-          nativeInputs(inputs, size.images)
+          // The request's images: a clip goes as text, never as one.
+          nativeInputs(inputs, size.images > 0)
         )
       )
     return cost
@@ -4913,8 +4915,8 @@ const CAP_CUT =
  * bound (with the daily cap on, the app's own tools are used, and each of
  * their calls is estimated from the images it really sends).
  */
-function nativeInputs(attached: ImageDims[], chatImages: number): ImageDims[] {
-  return attached.length || !chatImages ? attached : [{}]
+function nativeInputs(attached: ImageDims[], chatHasImage: boolean): ImageDims[] {
+  return attached.length || !chatHasImage ? attached : [{}]
 }
 
 function transient(err: unknown): boolean {
