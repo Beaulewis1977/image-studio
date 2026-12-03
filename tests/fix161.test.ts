@@ -3,7 +3,22 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
-import { chatHarness, FAKECO_CHAT, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
+import { costOf, usage } from '../src/shared/pricing'
+import type { UsageLine } from '../src/shared/providers/types'
+import type { ImageDims, ImageOptions } from '../src/main/providers/types'
+import {
+  boundImage,
+  estimateImage,
+  GPT_IMAGE_INPUT_TOKENS,
+  openaiPrices
+} from '../src/main/providers/openai/prices'
+import {
+  chatHarness,
+  FAKECO_CHAT,
+  FAKECO_IMAGE,
+  OPENAI_IMAGE,
+  type ChatHarness
+} from './chat-harness'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -70,4 +85,100 @@ describe('fix 2: an image in the Trash fails the request as "not charged", holdi
       expect(t.error?.message).toMatch(/img_1 can’t be sent: it’s in the Trash or gone/)
     }
   )
+})
+
+describe('fix 1: an edit’s estimate and the cap’s bound are never below what OpenAI bills', () => {
+  const FLARE = 'gpt-image-2.6-flare'
+  const px = (width: number, height: number): ImageDims => ({ width, height })
+  // No partial previews asked for: the closest the estimate can come.
+  const LOW: ImageOptions = {
+    size: '1024x1024',
+    quality: 'low',
+    count: 1,
+    format: 'png',
+    partialImages: 0,
+    extras: {}
+  }
+  const PROMPT_1 =
+    'put the hat on the dog\n\nImage 1 is the image to edit.\nImage 2 is a reference for an item to copy: copy only the hat.'
+  // Your usage records (GPT Image 2.6 Flare, low, 1024×1024, 2026-12-02): what was billed.
+  const BILLED = [
+    {
+      name: 'two 512×512 images, Direct',
+      chars: PROMPT_1.length,
+      inputs: [px(512, 512), px(512, 512)],
+      in: 2048,
+      text: 59,
+      out: 824
+    },
+    {
+      name: 'two 512×512 images, edit_image',
+      chars: 681,
+      inputs: [px(512, 512), px(512, 512)],
+      in: 2048,
+      text: 172,
+      out: 824
+    },
+    {
+      name: '512×512 with its mask',
+      chars: 34,
+      inputs: [px(512, 512), px(512, 512)],
+      in: 1024,
+      text: 22,
+      out: 824
+    }
+  ]
+  const qty = (lines: UsageLine[], unit: string): number =>
+    lines.filter((l) => l.unit === unit).reduce((n, l) => n + l.quantity, 0)
+  const usd = (lines: UsageLine[]): number => costOf(lines, { openai: openaiPrices() }).usd
+
+  it.each(BILLED)('$name: each part and the total', (b) => {
+    const billed = usage(
+      'image',
+      { provider: 'openai', model: FLARE },
+      { image_input_token: b.in, image_text_input_token: b.text, image_output_token: b.out }
+    )
+    const est = estimateImage(FLARE, LOW, b.chars, b.inputs)!
+    const bound = boundImage(FLARE, LOW, Buffer.byteLength('x'.repeat(b.chars)), b.inputs)!
+    for (const lines of [est, bound]) {
+      expect(qty(lines, 'image_input_token')).toBeGreaterThanOrEqual(b.in)
+      expect(qty(lines, 'image_text_input_token')).toBeGreaterThanOrEqual(b.text)
+      expect(qty(lines, 'image_output_token')).toBeGreaterThanOrEqual(b.out)
+      expect(usd(lines)).toBeGreaterThanOrEqual(usd(billed))
+    }
+  })
+
+  it('any input image counts 1,536 tokens: the most one was billed (2.5 Flare 1254×1254: 1,521)', () => {
+    for (const d of [px(512, 512), px(1254, 1254), px(2048, 2048), {}]) {
+      expect(qty(estimateImage(FLARE, LOW, 10, [d])!, 'image_input_token')).toBe(
+        GPT_IMAGE_INPUT_TOKENS
+      )
+      const bound = boundImage('gpt-image-2.5-flare', LOW, 10, [d])!
+      expect(qty(bound, 'image_input_token')).toBeGreaterThanOrEqual(1521)
+    }
+  })
+
+  it('OpenAI’s built-in tool, nothing attached in a chat with an image: one input image counted', async () => {
+    h = await chatHarness('f161-native-input')
+    // What the round holds for its image (with the cap off: its estimate).
+    const imageHold = async (sid: string): Promise<number> => {
+      await h!.chat.send(sid, h!.draft('make the sky darker'))
+      const r = reply(await h!.idle(sid))
+      const job = h!.jobs.forMessage(r.id).find((j) => j.op === 'chat')!
+      return job.holdParts?.image ?? 0
+    }
+    const plain = h.chat.createSession()
+    const withImage = h.chat.createSession()
+    await h.chat.send(withImage.id, h.draft('a lighthouse', { mode: 'direct' }))
+    expect(images(reply(await h.idle(withImage.id)))[0].status).toBe('done')
+    // The estimate shown before sending.
+    const est = await h.chat.estimate(withImage.id, h.draft('make the sky darker'))
+    const line = est.cost.lines.find(
+      (l) => l.unit === 'image_input_token' && l.model.model === OPENAI_IMAGE.model
+    )
+    expect(line?.quantity).toBe(GPT_IMAGE_INPUT_TOKENS)
+    // And what each step holds: exactly one input image more than a chat without one.
+    const diff = (await imageHold(withImage.id)) - (await imageHold(plain.id))
+    expect(diff).toBeCloseTo((GPT_IMAGE_INPUT_TOKENS * 8) / 1e6, 9)
+  })
 })

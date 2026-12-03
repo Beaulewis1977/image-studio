@@ -126,7 +126,6 @@ import {
 import { foldRows, messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
-import type { InputTokenMemory } from '../edits/input-memory'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
@@ -191,8 +190,6 @@ export interface ChatServiceDeps {
   jobs: JobJournal
   spend: SpendLedger
   grants: DownloadGrants
-  /** What your edits actually used for their input images (better estimates). */
-  inputMemory?: InputTokenMemory
   /** Copies without location (Regenerate and card actions make one when needed). */
   uploads?: UploadStore
   now?: () => number
@@ -358,7 +355,6 @@ export class ChatService {
           db: d.db,
           images: d.images,
           loader: this.loader,
-          inputMemory: d.inputMemory,
           verifiedSend: (a) => this.verifiedSend(a),
           imageOptions: (send, info, forEdit) => this.imageOptions(send, info, forEdit),
           imageEstimate: (ref, o, chars, inputs) => this.imageEstimate(ref, o, chars, inputs),
@@ -1020,19 +1016,11 @@ export class ChatService {
     promptChars: number,
     inputs: number | ImageDims[]
   ): Cost {
-    const p = this.d.registry.get(ref.provider)
-    const raw = p?.estimate.image?.(ref.model, options, promptChars, inputs)
-    const lines =
-      raw && Array.isArray(inputs) && !p?.estimate.fixedInputImageTokens
-        ? this.learnedInputs(ref, raw, inputs)
-        : raw
+    const lines = this.d.registry
+      .get(ref.provider)
+      ?.estimate.image?.(ref.model, options, promptChars, inputs)
     if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
-  }
-
-  /** An estimate's input-image line from your own edits with this model, when there are some. */
-  private learnedInputs(ref: ModelRef, lines: UsageLine[], dims: ImageDims[]): UsageLine[] {
-    return this.d.inputMemory ? this.d.inputMemory.adjust(ref, lines, dims) : lines
   }
 
   /**
@@ -1390,16 +1378,14 @@ export class ChatService {
         (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
       ) {
         includesImage = true
+        const native = send.mode === 'chat' && this.native(send, chatInfo)
         cost = addCosts(
           cost,
           this.imageEstimate(
             send.imageModel,
-            {
-              ...opts,
-              count: send.mode === 'chat' && this.native(send, chatInfo) ? 1 : opts.count
-            },
+            { ...opts, count: native ? 1 : opts.count },
             400,
-            dims
+            native ? nativeInputs(dims, ctx.images) : dims
           )
         )
       }
@@ -2421,7 +2407,15 @@ export class ChatService {
       ? costOf(lines, this.d.registry.prices(), true)
       : { lines: [], usd: 0, unknown: true, estimated: true }
     if (native)
-      cost = addCosts(cost, this.imageEstimate(send.imageModel, { ...opts, count: 1 }, 400, inputs))
+      cost = addCosts(
+        cost,
+        this.imageEstimate(
+          send.imageModel,
+          { ...opts, count: 1 },
+          400,
+          nativeInputs(inputs, size.images)
+        )
+      )
     return cost
   }
 
@@ -3912,7 +3906,6 @@ export class ChatService {
       options: opts,
       ...(lineage ? { parentId: lineage.parentId, lineage } : {})
     })
-    if (ri.inputs.length) this.d.inputMemory?.record(send.imageModel, outcome.usage, ri.dims)
     if (outcome.notices?.length)
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
@@ -4913,6 +4906,17 @@ const CAP_CUT =
  * the request itself. Anything else (the network, the key, quota, a busy
  * provider, a local failure) may pass, and it's tried again at the next start.
  */
+/**
+ * What OpenAI's built-in image tool may take as input, for an estimate: the
+ * images you attached, or (nothing attached, in a chat with images) the one
+ * it most likely edits. The chat model picks them, so this isn't a strict
+ * bound (with the daily cap on, the app's own tools are used, and each of
+ * their calls is estimated from the images it really sends).
+ */
+function nativeInputs(attached: ImageDims[], chatImages: number): ImageDims[] {
+  return attached.length || !chatImages ? attached : [{}]
+}
+
 function transient(err: unknown): boolean {
   if (!(err instanceof ProviderError)) return true
   if (err.info.terminal) return false

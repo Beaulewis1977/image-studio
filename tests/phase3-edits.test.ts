@@ -14,13 +14,8 @@ import { readFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage } from '../src/shared/chat'
 import type { MessageAttachment } from '../src/shared/edits'
-import {
-  chatHarness,
-  FAKECO_CHAT,
-  FAKECO_IMAGE,
-  OPENAI_IMAGE,
-  type ChatHarness
-} from './chat-harness'
+import { GPT_IMAGE_INPUT_TOKENS } from '../src/main/providers/openai/prices'
+import { chatHarness, FAKECO_CHAT, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
 import { jpegHeader, markupPng, maskPng, photo, sha12 } from './edit-fixtures'
 
 let h: ChatHarness | undefined
@@ -56,7 +51,7 @@ describe('Direct mode edits', () => {
     const up = await upload(h, orig)
     const copy = (await h.uploads.withoutLocation(up.id))!.asset
     const att: MessageAttachment = { assetId: up.id, role: 'edit', sendAssetId: copy.id }
-    // The estimate counts the input image (from its size).
+    // The estimate counts the input image (GPT Image 2.x: a fixed figure, whatever its size).
     const est = await h.chat.estimate(
       s.id,
       h.draft('make it night', { mode: 'direct', attachments: [att] })
@@ -64,7 +59,7 @@ describe('Direct mode edits', () => {
     expect(est.inputs?.[0]).toMatchObject({ location: 'removed', needs: [] })
     expect(est.inputProblem).toBeUndefined()
     const inLine = est.cost.lines.find((l) => l.unit === 'image_input_token')
-    expect(inLine?.quantity).toBe(Math.ceil(2 * 2 * 1.2))
+    expect(inLine?.quantity).toBe(GPT_IMAGE_INPUT_TOKENS)
     await h.chat.send(s.id, h.draft('make it night', { mode: 'direct', attachments: [att] }))
     const ms = await h.idle(s.id)
     const a = reply(ms)
@@ -87,13 +82,14 @@ describe('Direct mode edits', () => {
     })
     // The cost has the input image's tokens as the fake server reported them.
     expect(a.cost?.lines.find((l) => l.unit === 'image_input_token')?.quantity).toBe(4)
-    // The next estimate learns from it (4 tokens for 64×48 pixels).
-    expect(h.inputMemory.rate(OPENAI_IMAGE)).toBeCloseTo(4 / (64 * 48))
+    // The next estimate isn't lowered by it (a small image can cost more per pixel than a large one).
     const est2 = await h.chat.estimate(
       s.id,
       h.draft('again', { mode: 'direct', attachments: [att] })
     )
-    expect(est2.cost.lines.find((l) => l.unit === 'image_input_token')?.quantity).toBe(4)
+    expect(est2.cost.lines.find((l) => l.unit === 'image_input_token')?.quantity).toBe(
+      GPT_IMAGE_INPUT_TOKENS
+    )
   })
 
   it('a masked edit sends the mask with the first image; lineage says so', async () => {

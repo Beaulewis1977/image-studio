@@ -123,8 +123,7 @@ export class GeminiProvider implements Provider {
     image: estimateImage,
     imageBound: boundImage,
     video: estimateVideo,
-    videoBound: boundVideo,
-    fixedInputImageTokens: true
+    videoBound: boundVideo
   }
 
   readonly chat = {

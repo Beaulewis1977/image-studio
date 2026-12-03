@@ -22,7 +22,6 @@ import { costOf } from '@shared/pricing'
 import { NAME_RULE, READ_FIRST } from '../skills/instructions'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
-import type { InputTokenMemory } from '../edits/input-memory'
 import { layered, requestInputs, sendIdIn } from '../edits/inputs'
 import type {
   ContextImage,
@@ -51,7 +50,6 @@ export interface ImageToolDeps {
   db: Database
   images: ImageStore
   loader: ImageLoader
-  inputMemory?: InputTokenMemory
   /** The file that really goes for an image (a copy without location, checked again). */
   verifiedSend(a: Pick<MessageAttachment, 'assetId' | 'sendAssetId' | 'changes'>): Promise<string>
   imageOptions(send: TurnInfo['send'], info: ModelInfo | undefined, forEdit?: boolean): ImageOptions
@@ -476,7 +474,6 @@ function imagePlugin(
                   )
                 })
           })
-          if (!a.video && a.inputs.length) d.inputMemory?.record(a.ref, outcome.usage, a.inDims)
           const answer = imageAnswer(d, ctx, ctx.messagesNow(), a, saved)
           // What the provider said (a batch that stopped early, and why): to the model and on the card.
           const notes = (outcome as ImageOutcome).notices ?? []
