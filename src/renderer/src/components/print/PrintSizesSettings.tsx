@@ -13,13 +13,12 @@ import {
   parseLength,
   printPixels,
   printProblem,
-  restoreSize,
   type PrintSize,
   type PrintUnit
 } from '@shared/print'
 import { useApp } from '../../lib/store'
 import { applySettingsPatch } from '../../lib/settings-actions'
-import { errorMessage } from '../../lib/api'
+import { api, errorMessage } from '../../lib/api'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
 import { Segmented } from '../ui/segmented'
@@ -112,15 +111,17 @@ export function PrintSizesSettings() {
       ))
     )
       return
-    // Undo brings back only this one, into the list as it is then (never the old list).
+    // Undo brings back only this one, into the list as it is then (never the
+    // old list); a full list refuses it and changes nothing.
     toast(`Removed ${p.name}`, {
       description: 'Images made with it keep their print size.',
       action: {
         label: 'Undo',
         onClick: () =>
-          void saveSizes(
-            restoreSize(useApp.getState().settings.print.sizes, p, newId),
-            'the print sizes'
+          void api.restorePrintSize(p).then(
+            (settings) => useApp.getState().set({ settings }),
+            (e: unknown) =>
+              toast.error(`Couldn’t bring back ${p.name}`, { description: errorMessage(e) })
           )
       }
     })

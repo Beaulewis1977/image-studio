@@ -1,6 +1,7 @@
 // The IPC handlers behind window.studio (src/shared/api.ts). Every value from
 // the renderer is checked here before it's used.
 
+import { randomUUID } from 'node:crypto'
 import { copyFile, readFile, stat, writeFile } from 'node:fs/promises'
 import { safeSvgBytes } from './media/svg-safe'
 import { FFMPEG_LINKS } from '@shared/ffmpeg-pin'
@@ -16,6 +17,8 @@ import type {
 import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
 import { pushRecent } from '@shared/picker'
+import { restoreSize } from '@shared/print'
+import { printSizeSchema } from '@shared/settings-schema'
 import { refKey, type ModelKind } from '@shared/providers/types'
 import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/types'
 import { providerSpending } from '@shared/types'
@@ -208,6 +211,15 @@ export function registerIpc(d: IpcDeps): void {
       }
     }
     return d.settings.update(patch)
+  })
+  // Undo after removing a print size: one size added to the list as it is now.
+  handle('print:restoreSize', (_e, v: unknown) => {
+    const r = printSizeSchema.safeParse(v)
+    if (!r.success) throw new Error('Invalid print size')
+    const print = d.settings.value.print
+    return d.settings.update({
+      print: { ...print, sizes: restoreSize(print.sizes, r.data, () => randomUUID()) }
+    })
   })
   handle('theme:set', (_e, pref: unknown, resolved: unknown) => {
     d.applyTheme(oneOf(pref, THEMES, 'theme'), oneOf(resolved, ['light', 'dark'] as const, 'theme'))

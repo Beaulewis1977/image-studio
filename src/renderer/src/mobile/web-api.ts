@@ -630,6 +630,7 @@ export const phoneApi: StudioApi = {
   importFiles: onPc('Import'),
   exportPreview: onPc('Export'),
   exportImages: onPc('Export'),
+  restorePrintSize: onPc('Changing settings'),
   printPlan: onPc('Save for print'),
   printFolder: onPc('Save for print'),
   printSave: onPc('Save for print'),

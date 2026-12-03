@@ -3,7 +3,8 @@
 // remembered per project, Open / Show only for files it just saved. The fake
 // ffmpeg stands in for the resize; nothing here calls a real API.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as zlib from 'node:zlib'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Asset } from '../src/shared/entities'
@@ -20,6 +21,12 @@ import {
 import { printScaleArgs } from '../src/main/media/recipe-args'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { FAKE_FFMPEG } from './convert-harness'
+
+// zlib's synchronous inflate, counted (it works as usual): Save for print never inflates text chunks.
+vi.mock('node:zlib', async (importOriginal) => {
+  const m = await importOriginal<typeof import('node:zlib')>()
+  return { ...m, inflateSync: vi.fn(m.inflateSync) }
+})
 
 const card: PrintSize = {
   id: 'ezra',
@@ -274,6 +281,25 @@ describe('Save for print', () => {
     // Inside the image (never wider than it).
     expect(kept[0]).toBe(0)
     expect(kept[2]).toBe(1024)
+  })
+
+  it('reads only the size and the EXIF: a compressed text chunk is never inflated', async () => {
+    const s = await setup('print-ztxt', { ffmpeg: false })
+    const plain = solid(815, 1110)
+    const text = Buffer.concat([
+      Buffer.from('Comment\0\0', 'latin1'),
+      zlib.deflateSync(Buffer.alloc(1_000_000, 0x41))
+    ])
+    const withText = Buffer.concat([
+      PNG_SIGNATURE,
+      plain.subarray(8, 33),
+      pngChunk('zTXt', text),
+      plain.subarray(33)
+    ])
+    const a = await s.save(withText, 'with text', card)
+    vi.mocked(zlib.inflateSync).mockClear()
+    expect((await s.svc.plan([a.id]))[0]).toMatchObject({ how: 'exact' })
+    expect(zlib.inflateSync).not.toHaveBeenCalled()
   })
 
   it('refuses animations, videos and prints over 40 MP', async () => {

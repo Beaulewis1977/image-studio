@@ -562,7 +562,8 @@ export function filtersNeeded(r: Recipe): string[] {
     if (s.op === 'caption') out.add('overlay')
     if (s.op === 'interpolate') out.add(s.mode === 'motion' ? 'minterpolate' : 'framerate')
     if (s.op === 'reverse' || s.op === 'boomerang') out.add('reverse')
-    if (s.op === 'colorkey') out.add('colorkey')
+    if (s.op === 'colorkey')
+      for (const f of ['colorkey', 'blend', 'alphaextract', 'alphamerge']) out.add(f)
     if (s.op === 'watermark') {
       out.add('overlay')
       if (s.opacity < 1) out.add('colorchannelmixer')

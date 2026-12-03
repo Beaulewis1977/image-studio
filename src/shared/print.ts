@@ -295,15 +295,19 @@ export function guidesSvg(p: PrintSize, w: number, h: number, png = true): strin
   ].join('')
 }
 
+export const PRINT_LIST_FULL = 'The list is full: remove a size first'
+
 /**
  * Undo after removing a print size: only that one comes back, into the list
- * as it is now (another id or name if it's taken meanwhile); never the old list.
+ * as it is now (another id or name if it's taken meanwhile); never the old
+ * list. A full list (100) refuses it: nothing changes.
  */
 export function restoreSize(
   now: readonly PrintSize[],
   removed: PrintSize,
   newId: () => string
 ): PrintSize[] {
+  if (now.length >= PRINT_LIMITS.sizes) throw new Error(PRINT_LIST_FULL)
   const names = new Set(now.map((p) => p.name.toLowerCase()))
   let name = removed.name
   for (let n = 2; names.has(name.toLowerCase()); n++)

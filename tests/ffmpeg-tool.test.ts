@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { zipSync } from 'fflate'
@@ -245,6 +245,22 @@ describe('your own ffmpeg.exe', () => {
     expect(t.status().state).toBe('none')
     await expect(t.useOwn('ffmpeg.exe')).rejects.toThrow(/Pick ffmpeg\.exe/)
     await expect(t.useOwn(join(dir, 'nope.exe'))).rejects.toThrow(/isn’t there/)
+  })
+
+  it('a filter list checked by an older app isn’t used (every step is tried until it’s checked again)', async () => {
+    const own = join(dir, 'mine', 'ffmpeg.exe')
+    await mkdir(join(dir, 'mine'), { recursive: true })
+    await writeFile(own, 'my exe')
+    const t = tool(FFMPEG_PIN)
+    expect((await t.useOwn(own)).filters).toBeDefined()
+    // As 1.6.x saved it: the list without the names it was checked for.
+    const file = join(dir, 'tools', 'ffmpeg.json')
+    const { filtersFor: _f, ...old } = JSON.parse(await readFile(file, 'utf8'))
+    await writeFile(file, JSON.stringify({ ...old, filters: ['hue'] }))
+    const again = tool(FFMPEG_PIN)
+    await again.load()
+    expect(again.status().state).toBe('ready')
+    expect(again.status().filters).toBeUndefined()
   })
 
   it('without H.264 (a Windows N edition): said in its encoders', async () => {

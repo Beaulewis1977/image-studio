@@ -88,8 +88,11 @@ export const TOOLKIT_FILTERS = [
   'gblur',
   'overlay',
   'colorchannelmixer',
-  // Colour to transparent (Phase 14c).
-  'colorkey'
+  // Colour to transparent (Phase 14c): the key, and the lower of the two alphas.
+  'colorkey',
+  'blend',
+  'alphaextract',
+  'alphamerge'
 ] as const
 
 /** Has this build that filter? (Not checked yet: tried.) */

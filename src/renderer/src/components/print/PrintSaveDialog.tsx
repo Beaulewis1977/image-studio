@@ -63,7 +63,12 @@ export function PrintSaveDialog({ ids, onClose }: { ids: string[]; onClose: () =
     let live = true
     api
       .printPlan(ids, print)
-      .then((r) => live && setItems(r))
+      .then((r) => {
+        if (!live) return
+        setItems(r)
+        // A new plan (another print size): its crop needs your OK again.
+        setCropOk(false)
+      })
       .catch((e: unknown) => live && setError(errorMessage(e)))
     return () => {
       live = false

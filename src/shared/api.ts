@@ -519,6 +519,8 @@ export interface StudioApi {
   exportPreview(ids: string[], o: ExportOptions): Promise<ExportPreview>
   /** Choose a folder and write copies there (never over a file). null: cancelled. */
   exportImages(ids: string[], o: ExportOptions): Promise<ExportResult | null>
+  /** Undo after removing a print size (Phase 14c): adds that one back to the list as it is now. */
+  restorePrintSize(size: PrintSize): Promise<AppSettings>
   /** Save for print (Phase 14c): what it would do (nothing is written). */
   printPlan(ids: string[], print?: PrintSize): Promise<PrintItem[]>
   /** Pick the folder (starts in the last one for the first image's project): its token and the names taken there. */

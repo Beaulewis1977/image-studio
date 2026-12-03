@@ -201,6 +201,51 @@ describe('Save for print', () => {
   })
 })
 
+describe('Save for print: another shape', () => {
+  it('changing the print size asks for the crop OK again', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.keyboard.press('Control+,')
+      const list = page.locator('[data-print-sizes]')
+      await list.getByRole('button', { name: 'Add starter print sizes' }).click()
+      await expect.poll(() => list.locator('[data-print-size]').count()).toBe(6)
+      await page.keyboard.press('Alt+ArrowLeft')
+      await seedCard(page)
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as { stub: { printItems: Record<string, unknown> } })
+          .stub
+        stub.printItems = {
+          'img-card': {
+            id: 'img-card',
+            name: 'card 046',
+            fileName: 'card 046.png',
+            from: { width: 816, height: 1120 },
+            to: { width: 1800, height: 1200 },
+            ppi: 300,
+            print: 'Photo',
+            how: 'resize',
+            factor: 2.21,
+            cut: { x: 0, y: 1271 },
+            crop: true
+          }
+        }
+      })
+      await card(page).getByRole('button', { name: 'More actions' }).click()
+      await page.locator('[data-card-print]').click()
+      const dlg = page.getByRole('dialog', { name: 'Save for print' })
+      const ok = dlg.getByRole('checkbox', { name: 'Cut off part of the image' })
+      await ok.click()
+      await expect.poll(() => ok.getAttribute('aria-checked')).toBe('true')
+      await dlg.getByRole('combobox', { name: 'Print size for Save for print' }).click()
+      await page.getByRole('option', { name: 'Sticker 3×3 in' }).click()
+      await expect.poll(() => ok.getAttribute('aria-checked')).toBe('false')
+    } finally {
+      await closePage(page)
+    }
+  })
+})
+
 describe('the viewer', () => {
   it('draws print guides on screen and changes the background', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)

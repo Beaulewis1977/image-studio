@@ -30,7 +30,8 @@ import {
   writeRgbaPng,
   type RgbaImage
 } from '../edits/png'
-import { inspectImage } from '../edits/inspect'
+import { isExifSegment, jpegSegments, readExif, webpChunks } from '../edits/inspect'
+import { imageSize } from '../chat/image-store'
 import type { FfmpegExe } from '../media/ffmpeg-run'
 import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
@@ -382,12 +383,26 @@ export class PrintSaveService {
 
 const ROTATED = 'This image has a rotation flag: rotate it first in Conversions'
 
-/** The stored pixels' size, and whether an EXIF orientation other than 1 is set. */
+/**
+ * The stored pixels' size (a PNG's IHDR, a JPEG's or WebP's header), and
+ * whether an EXIF orientation other than 1 is set (only the EXIF is read:
+ * never a text chunk, nothing inflated).
+ */
 function readFacts(b: Uint8Array): { width: number; height: number; rotated: boolean } | null {
   try {
-    const f = inspectImage(b)
-    if (!f.width || !f.height) return null
-    return { width: f.width, height: f.height, rotated: !!f.orientation && f.orientation !== 1 }
+    const size = imageSize(b)
+    if (!size?.width || !size.height) return null
+    const u = Buffer.from(b.buffer, b.byteOffset, b.byteLength)
+    let exif: Buffer | undefined
+    if (isPng(u)) exif = pngChunks(u).find((c) => c.type === 'eXIf')?.data
+    else if (u[0] === 0xff && u[1] === 0xd8)
+      exif = jpegSegments(u).find(isExifSegment)?.data.subarray(6)
+    else if (u.toString('latin1', 8, 12) === 'WEBP') {
+      const c = webpChunks(u).find((x) => x.fourcc === 'EXIF')?.data
+      exif = c && c.toString('latin1', 0, 6) === 'Exif\0\0' ? c.subarray(6) : c
+    }
+    const o = exif ? readExif(exif).orientation : undefined
+    return { ...size, rotated: !!o && o !== 1 }
   } catch {
     return null
   }

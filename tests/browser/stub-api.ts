@@ -25,6 +25,7 @@ import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers
 import { buildCatalog } from '../../src/main/providers/openai/catalog'
 import { catalogInfo } from '../../src/main/providers/openai/model-info'
 import { applySettingsPatch } from '../../src/shared/settings-schema'
+import { restoreSize } from '../../src/shared/print'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -858,6 +859,14 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   )
   const api: StudioApi = {
     releaseImageMemory: () => undefined,
+    restorePrintSize: async (size) => {
+      log('restorePrintSize', size)
+      const print = state.settings.print
+      state.settings = applySettingsPatch(state.settings, {
+        print: { ...print, sizes: restoreSize(print.sizes, size, () => crypto.randomUUID()) }
+      })
+      return state.settings
+    },
     printPlan: async (ids, print) => {
       log('printPlan', ids, print)
       return ids.map(

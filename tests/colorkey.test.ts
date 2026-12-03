@@ -60,7 +60,11 @@ describe('the colorkey step', () => {
     // The alpha kept is the lower of the original's and the key's.
     expect(graph).toContain('blend=all_mode=darken')
     expect(graph).toContain('alphamerge')
-    expect(filtersNeeded(r)).toContain('colorkey')
+    // The preflight (panel and convert_media) checks every filter the graph uses.
+    for (const f of ['colorkey', 'blend', 'alphaextract', 'alphamerge']) {
+      expect(filtersNeeded(r)).toContain(f)
+      expect(TOOLKIT_FILTERS).toContain(f)
+    }
     expect(TOOLKIT_FILTERS).toContain('colorkey')
     expect(describeRecipe(r)).toContain('#00ff00 to transparent (tolerance 12%, soft edge 5%)')
   })

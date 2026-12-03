@@ -146,6 +146,7 @@ const api: StudioApi = {
   importFiles: (token, ids) => invoke('gallery:importFiles', token, ids),
   exportPreview: (ids, o) => invoke('gallery:exportPreview', ids, o),
   exportImages: (ids, o) => invoke('gallery:export', ids, o),
+  restorePrintSize: (size) => invoke('print:restoreSize', size),
   printPlan: (ids, print) => invoke('print:plan', ids, print),
   printFolder: (ids) => invoke('print:folder', ids),
   printSave: (token, ids, o) => invoke('print:save', token, ids, o),

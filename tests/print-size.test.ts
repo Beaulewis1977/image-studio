@@ -119,6 +119,12 @@ describe('Undo after removing a print size', () => {
     expect(back).toMatchObject({ id: 'new', name: 'A (2)' })
     expect(printProblem(back)).toBeNull()
   })
+
+  it('a full list (100) refuses it and changes nothing', () => {
+    const full = Array.from({ length: 100 }, (_, i) => ({ ...a, id: `s${i}`, name: `S${i}` }))
+    expect(() => restoreSize(full, c, () => 'new')).toThrow('The list is full: remove a size first')
+    expect(full).toHaveLength(100)
+  })
 })
 
 describe('the size a model is asked for', () => {
