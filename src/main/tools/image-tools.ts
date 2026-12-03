@@ -34,6 +34,7 @@ import type {
   VideoOutcome
 } from '../providers/types'
 import type { ProviderRegistry } from '../providers/registry'
+import { imageUnavailable } from '../providers/context-images'
 import type { Database } from '../services/db'
 import type { ImageStore } from '../chat/image-store'
 import { imageFacts, imageHandles, resolveImage, type ImageLoader } from '../chat/context'
@@ -244,7 +245,7 @@ async function checkImageCall(
       mime: d.db.assets.get(sendId)?.mime ?? 'image/png',
       load: async () => {
         const b = await d.images.bytesOf(sendId)
-        if (!b) throw new Error(`Image ${r.handle} isn’t available any more.`)
+        if (!b) throw imageUnavailable(r.handle)
         return b.bytes
       }
     })

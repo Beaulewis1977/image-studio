@@ -4,7 +4,24 @@
 // location never goes again as the original, and a copy that should have no
 // location but has some never goes as pixels at all.
 
-import type { ContextImage, ContextItem } from './types'
+import { ProviderError, type ContextImage, type ContextItem } from './types'
+
+/**
+ * An image that can't be read to send it (in the Trash, or gone). Every
+ * request is built whole before it's sent, so this ends it with nothing sent:
+ * "not charged", and nothing stays held against the daily cap.
+ */
+export function imageUnavailable(handle: string): ProviderError {
+  return new ProviderError(
+    {
+      kind: 'bad_request',
+      title: 'An image isn’t available',
+      message: `${handle ? `Image ${handle}` : 'An image'} can’t be sent: it’s in the Trash or gone. Restore it, or start a new chat.`,
+      retryable: false
+    },
+    'no'
+  )
+}
 
 /** "[Image img_2 that you made (animated GIF, 3 frames, 0.6 s, 1024×640): “prompt”]" */
 export function imageLine(img: ContextImage, who: 'you' | 'the user'): string {

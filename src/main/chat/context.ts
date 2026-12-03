@@ -8,6 +8,7 @@ import type { MessageFile } from '@shared/documents'
 import type { Asset } from '@shared/entities'
 import type { ContextFile, ContextImage, ContextItem } from '../providers/types'
 import { FileUnavailable } from '../providers/context-files'
+import { imageUnavailable } from '../providers/context-images'
 import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 import { cleanNote, describeInput, inputOrder } from '@shared/edits'
 
@@ -144,7 +145,7 @@ export function contextImage(
     ...(facts ? { facts } : {}),
     load: async () => {
       const b = await loader.bytesOf(assetId)
-      if (!b) throw new Error(`Image ${handle} isn’t available any more.`)
+      if (!b) throw imageUnavailable(handle)
       return b.bytes
     },
     ...(prompt ? { prompt } : {}),
@@ -190,8 +191,7 @@ export function buildContext(
           mime: loader.mimeOf(sendId) ?? 'image/png',
           load: async () => {
             const b = await loader.bytesOf(sendId)
-            if (!b)
-              throw new Error(`Image ${handles.get(a.assetId) ?? ''} isn’t available any more.`)
+            if (!b) throw imageUnavailable(handles.get(a.assetId) ?? '')
             return b.bytes
           }
         }
