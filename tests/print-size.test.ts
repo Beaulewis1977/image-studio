@@ -138,8 +138,8 @@ describe('print sizes in settings', () => {
   })
 
   it('an older settings file gets none; a broken entry doesn’t lose the rest of the settings', () => {
-    expect(loadSettings({ theme: 'dark' }).print).toEqual({ sizes: [], folders: {} })
-    const s = loadSettings({ ...DEFAULT_SETTINGS, print: { sizes: [{ id: 'x' }], folders: {} } })
+    expect(loadSettings({ theme: 'dark' }).print).toEqual({ sizes: [] })
+    const s = loadSettings({ ...DEFAULT_SETTINGS, print: { sizes: [{ id: 'x' }] } })
     expect(s.print.sizes).toEqual([])
     expect(s.theme).toBe(DEFAULT_SETTINGS.theme)
   })

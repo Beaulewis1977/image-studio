@@ -24,8 +24,10 @@ import {
   SearchX,
   Square,
   Trash2,
-  X
+  X,
+  Printer
 } from 'lucide-react'
+import { PrintSaveDialog } from '@/components/print/PrintSaveDialog'
 import { GALLERY_SIZE, type GallerySettings, type GallerySort } from '@shared/gallery'
 import { api, errorMessage } from '@/lib/api'
 import { useApp } from '@/lib/store'
@@ -277,6 +279,12 @@ export function GalleryView() {
         onSelect: () => g.set({ exportIds: list })
       },
       {
+        key: 'print',
+        label: `Save${many} for print…`,
+        icon: <Printer />,
+        onSelect: () => g.set({ printIds: list })
+      },
+      {
         key: 'trash',
         label: `Move${many} to Trash`,
         icon: <Trash2 />,
@@ -494,15 +502,26 @@ export function GalleryView() {
             }}
             onOpenViewer={(id) => g.set({ viewerId: id })}
             footer={(d) => (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={d.file !== 'ok'}
-                onClick={() => g.set({ exportIds: [d.asset.id] })}
-                data-export-one
-              >
-                <Download /> Export…
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={d.file !== 'ok'}
+                  onClick={() => g.set({ exportIds: [d.asset.id] })}
+                  data-export-one
+                >
+                  <Download /> Export…
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={d.file !== 'ok'}
+                  onClick={() => g.set({ printIds: [d.asset.id] })}
+                  data-print-one
+                >
+                  <Printer /> Save for print…
+                </Button>
+              </>
             )}
             onSelectVersion={(id) => {
               if (ids.includes(id))
@@ -552,6 +571,7 @@ export function GalleryView() {
       />
       {g.importing && <ImportDialog onClose={() => g.set({ importing: false })} />}
       {g.exportIds && <ExportDialog ids={g.exportIds} onClose={() => g.set({ exportIds: null })} />}
+      {g.printIds && <PrintSaveDialog ids={g.printIds} onClose={() => g.set({ printIds: null })} />}
       {g.compare && <CompareDialog ids={g.compare} onClose={() => g.set({ compare: null })} />}
       {locateAsset && (
         <LocateDialog

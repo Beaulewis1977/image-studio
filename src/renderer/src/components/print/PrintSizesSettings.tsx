@@ -105,7 +105,13 @@ export function PrintSizesSettings() {
 
   const remove = async (p: PrintSize): Promise<void> => {
     const before = sizes
-    if (!(await saveSizes(before.filter((x) => x.id !== p.id), 'the print sizes'))) return
+    if (
+      !(await saveSizes(
+        before.filter((x) => x.id !== p.id),
+        'the print sizes'
+      ))
+    )
+      return
     toast(`Removed ${p.name}`, {
       description: 'Images made with it keep their print size.',
       action: { label: 'Undo', onClick: () => void saveSizes(before, 'the print sizes') }
@@ -116,9 +122,9 @@ export function PrintSizesSettings() {
     <div className="flex flex-col gap-2" data-print-sizes>
       <div className="text-[13px] font-medium">Print sizes</div>
       <div className="text-xs text-muted-foreground">
-        A document size in mm or inches at a PPI. Picking one in the composer’s Print size sets
-        the image size (never the prompt); Save for print writes a PNG at its exact pixels with
-        the PPI in it.
+        A document size in mm or inches at a PPI. Picking one in the composer’s Print size sets the
+        image size (never the prompt); Save for print writes a PNG at its exact pixels with the PPI
+        in it.
       </div>
       {sizes.length === 0 && (
         <div className="rounded-lg border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
@@ -140,7 +146,12 @@ export function PrintSizesSettings() {
                 {describePrint(p)} · {p.ppi} PPI · {px.width} × {px.height} px
               </div>
             </div>
-            <Button size="icon-sm" variant="ghost" aria-label={`Edit ${p.name}`} onClick={() => setEditing({ size: p })}>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={`Edit ${p.name}`}
+              onClick={() => setEditing({ size: p })}
+            >
               <Pencil />
             </Button>
             <Button
@@ -151,7 +162,12 @@ export function PrintSizesSettings() {
             >
               <Copy />
             </Button>
-            <Button size="icon-sm" variant="ghost" aria-label={`Remove ${p.name}`} onClick={() => void remove(p)}>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={`Remove ${p.name}`}
+              onClick={() => void remove(p)}
+            >
               <Trash2 />
             </Button>
           </div>
@@ -168,7 +184,9 @@ export function PrintSizesSettings() {
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         {editing && (
           <DialogContent aria-label="Print size">
-            <DialogHeader title={editing.size && !editing.copy ? `Edit ${editing.size.name}` : 'New print size'} />
+            <DialogHeader
+              title={editing.size && !editing.copy ? `Edit ${editing.size.name}` : 'New print size'}
+            />
             <PrintForm
               initial={editing.size}
               onCancel={() => setEditing(null)}

@@ -5,6 +5,7 @@
 // Stop, interrupted replies and Retry), a Trash, and a call log the tests
 // read. No Electron, no disk, no network.
 
+import type { PrintItem } from '../../src/shared/api'
 import { billingFixture } from './stub-billing'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { Endpoint } from '../../src/shared/endpoints'
@@ -178,6 +179,11 @@ export interface StubState {
   assetHold?: (() => void)[] | null
   /** While set, sendDefaults waits here (after it's logged) until the test lets it through. */
   defaultsHold?: (() => void)[] | null
+  /** Save for print (Phase 14c): what printPlan answers per image, the names taken in the picked folder. */
+  printItems?: Record<string, PrintItem>
+  printTaken?: string[]
+  /** While set, printSave waits here (after it's logged) until the test lets it through. */
+  printHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -845,6 +851,42 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   )
   const api: StudioApi = {
     releaseImageMemory: () => undefined,
+    printPlan: async (ids, print) => {
+      log('printPlan', ids, print)
+      return ids.map(
+        (id) =>
+          state.printItems?.[id] ?? {
+            id,
+            name: id,
+            fileName: `${id}.png`,
+            from: { width: 816, height: 1120 },
+            to: { width: 815, height: 1110 },
+            ppi: 300,
+            print: print?.name ?? 'Ezra card',
+            how: 'trim' as const,
+            cut: { x: 1, y: 10 }
+          }
+      )
+    },
+    printFolder: async (ids) => {
+      log('printFolder', ids)
+      return { token: 'folder-1', folder: 'Cards', taken: state.printTaken ?? [] }
+    },
+    printSave: async (token, ids, o) => {
+      log('printSave', token, ids, o)
+      const hold = state.printHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      return {
+        saved: ids.map((id, i) => ({ id, name: `${id}.png`, token: `saved-${i}` })),
+        skipped: []
+      }
+    },
+    printOpen: async (token) => {
+      log('printOpen', token)
+    },
+    printShow: async (token) => {
+      log('printShow', token)
+    },
     ...galleryApi,
     ...stubPhoneApi(log, { tailscale: opts.tailscale }),
     getInfo: async () => ({

@@ -1,0 +1,396 @@
+// Save for print (Phase 14c): a PNG at a print size's exact pixels with the
+// PPI written in (pHYs), named after the image, into a folder you pick. Never
+// stretched: a few extra pixels are trimmed evenly from the edges; a different
+// size is scaled evenly with the pinned ffmpeg (the scale step's Lanczos,
+// fixed arguments) to cover the target, then trimmed; cutting more than a
+// little (another shape) needs your OK. Never over a file: "keep both" adds a
+// suffix, Cancel writes nothing. Location is removed as Export does, and the
+// metadata goes as Export's defaults say. The originals are only read.
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import type { Asset } from '@shared/entities'
+import type { PrintItem } from '@shared/api'
+import type { ExportField } from '@shared/gallery'
+import type { MetadataExport } from '@shared/types'
+import { printPixels, type PrintSize } from '@shared/print'
+import { safeSegment, uniqueName } from '@shared/naming'
+import { JsonStore } from '../core/json-store'
+import { writeNewFile } from '../core/file-moves'
+import { log } from '../core/logger'
+import { removeLocation } from '../edits/location'
+import {
+  isPng,
+  physChunk,
+  pngChunks,
+  pngHeader,
+  pngPixels,
+  withPhys,
+  writeRgbaPng,
+  type RgbaImage
+} from '../edits/png'
+import { imageSize } from '../chat/image-store'
+import type { FfmpegExe } from '../media/ffmpeg-run'
+import { runFfmpeg } from '../media/ffmpeg-run'
+import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
+import { CONVERT_TMP } from '../media/convert'
+import type { Database } from '../services/db'
+import { buildMeta, sidecarText, withPngText } from './metadata'
+import { contextOf } from './export'
+
+/** The largest print Save for print makes (pixels; only this path). */
+export const PRINT_MAX_PIXELS = 40_000_000
+
+export type { PrintItem }
+
+export interface PrintSaveDeps {
+  db: Database
+  dataDir: string
+  roots: readonly string[]
+  fileOf: (id: string) => Promise<{ path: string; mime: string } | null>
+  ffmpeg: () => Promise<FfmpegExe | null>
+  removeLocation: () => boolean
+  exportMeta: () => { metadata: MetadataExport; fields: ExportField[] }
+  /** The native "choose a folder" dialog, starting in `defaultPath`. */
+  pickFolder: (defaultPath: string | undefined) => Promise<string | null>
+  openPath: (path: string) => Promise<string>
+  showItem: (path: string) => void
+  timeoutMs?: number
+}
+
+const STILLS: Record<string, 'png_pipe' | 'jpeg_pipe' | 'webp_pipe'> = {
+  'image/png': 'png_pipe',
+  'image/jpeg': 'jpeg_pipe',
+  'image/webp': 'webp_pipe'
+}
+
+/** Cut more than this (each way) and it's another shape: ask first. */
+const cutsMuch = (cut: number, target: number): boolean => cut > Math.max(2, target / 100)
+
+/** Ancillary chunks a re-encoded RGBA PNG keeps (colour, text, EXIF), in order. */
+const KEEP = new Set([
+  'iCCP',
+  'sRGB',
+  'gAMA',
+  'cHRM',
+  'cICP',
+  'tEXt',
+  'iTXt',
+  'zTXt',
+  'eXIf',
+  'tIME'
+])
+
+function keptChunks(bytes: Uint8Array): Buffer[] {
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  return pngChunks(bytes)
+    .filter((c) => KEEP.has(c.type))
+    .map((c) => b.subarray(c.at, c.at + 12 + c.data.length))
+}
+
+/** The centre `w` × `h` of a picture at least that big. */
+function cropCentre(img: RgbaImage, w: number, h: number): RgbaImage {
+  const x0 = Math.floor((img.width - w) / 2)
+  const y0 = Math.floor((img.height - h) / 2)
+  const data = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++)
+    data.set(
+      img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x0 + w) * 4),
+      y * w * 4
+    )
+  return { width: w, height: h, data }
+}
+
+/** Round half up, in integers. */
+const roundDiv = (a: number, b: number): number => Math.floor((2 * a + b) / (2 * b))
+
+export class PrintSaveService {
+  private readonly folders: JsonStore<{ folders: Record<string, string> }>
+  /** Folders you picked (token → path) and files just saved (token → path): only these are used. */
+  private readonly picked = new Map<string, string>()
+  private readonly saved = new Map<string, string>()
+  private loaded: Promise<unknown> | null = null
+
+  constructor(private readonly d: PrintSaveDeps) {
+    this.folders = new JsonStore(join(d.dataDir, 'print-folders.json'), d.roots, () => ({
+      folders: {}
+    }))
+  }
+
+  private load(): Promise<unknown> {
+    this.loaded ??= this.folders.load()
+    return this.loaded
+  }
+
+  /** What saving these images would do (nothing is written). */
+  async plan(ids: readonly string[], print?: PrintSize): Promise<PrintItem[]> {
+    const hasFfmpeg = !!(await this.d.ffmpeg())
+    const out: PrintItem[] = []
+    for (const id of ids.slice(0, 500)) {
+      const a = this.d.db.assets.get(id)
+      if (a)
+        out.push(await this.planOne(a, print, hasFfmpeg).catch((e: Error) => this.failed(a, e)))
+    }
+    return out
+  }
+
+  private failed(a: Asset, e: Error): PrintItem {
+    return {
+      id: a.id,
+      name: a.name,
+      fileName: `${safeSegment(a.name, 'image', 100)}.png`,
+      from: { width: a.width ?? 0, height: a.height ?? 0 },
+      to: { width: 0, height: 0 },
+      ppi: 0,
+      problem: e.message
+    }
+  }
+
+  private async planOne(
+    a: Asset,
+    override: PrintSize | undefined,
+    hasFfmpeg: boolean
+  ): Promise<PrintItem> {
+    const p = a.print ?? override
+    const base: PrintItem = {
+      id: a.id,
+      name: a.name,
+      fileName: `${safeSegment(a.name, 'image', 100)}.png`,
+      from: { width: a.width ?? 0, height: a.height ?? 0 },
+      to: { width: 0, height: 0 },
+      ppi: p?.ppi ?? 0,
+      ...(p ? { print: p.name } : {})
+    }
+    if (!p) return { ...base, problem: 'Pick a print size: this image wasn’t made for one.' }
+    const to = printPixels(p)
+    base.to = to
+    if (to.width * to.height > PRINT_MAX_PIXELS)
+      return { ...base, problem: 'That print is over 40 million pixels: pick a lower PPI.' }
+    const f = await this.d.fileOf(a.id)
+    if (!f) return { ...base, problem: 'Its file isn’t available.' }
+    const head = new Uint8Array(await readFile(f.path))
+    const sniffed = sniffInput(head)
+    if (a.media === 'video' || !STILLS[f.mime] || !sniffed || sniffed.moving)
+      return { ...base, problem: 'Only still images (PNG, JPEG, WebP) can be saved for print.' }
+    const size = imageSize(head)
+    if (!size) return { ...base, problem: 'Its size couldn’t be read.' }
+    const w = a.facts?.shownWidth ?? size.width
+    const h = a.facts?.shownHeight ?? size.height
+    base.from = { width: w, height: h }
+    const png = isPng(head)
+    if (png && w === to.width && h === to.height) return { ...base, how: 'exact' }
+    if (
+      png &&
+      w >= to.width &&
+      h >= to.height &&
+      !cutsMuch(w - to.width, to.width) &&
+      !cutsMuch(h - to.height, to.height)
+    )
+      return { ...base, how: 'trim', cut: { x: w - to.width, y: h - to.height } }
+    // Scale evenly to cover: the width that makes the height (which follows) at least the target's.
+    const sw = to.width * h >= to.height * w ? to.width : Math.ceil((to.height * w) / h)
+    const sh = roundDiv(sw * h, w)
+    const cut = { x: sw - to.width, y: sh - to.height }
+    const item: PrintItem = {
+      ...base,
+      how: 'resize',
+      factor: Math.round((sw * 100) / w) / 100,
+      cut,
+      crop: cutsMuch(cut.x, to.width) || cutsMuch(cut.y, to.height)
+    }
+    if (sw > PRINT_SCALE.maxEdge || sh > PRINT_SCALE.maxEdge || sw * sh > PRINT_SCALE.maxPixels)
+      return { ...item, problem: 'That print is too large to make from this image.' }
+    if (!hasFfmpeg)
+      return {
+        ...item,
+        problem:
+          'Resizing needs ffmpeg (Settings → Video & animation); only a small trim works without it.'
+      }
+    return item
+  }
+
+  /** Pick the folder (starting in the one last used for this project): a token, and the names taken there. */
+  async chooseFolder(
+    ids: readonly string[]
+  ): Promise<{ token: string; folder: string; taken: string[] } | null> {
+    await this.load()
+    // Remembered per project: the first image's chat's project ('_' = none).
+    const first = ids.length ? this.d.db.assets.get(ids[0]) : undefined
+    const session = first?.sessionId ? this.d.db.sessions.get(first.sessionId) : undefined
+    const key = session?.projectId ?? '_'
+    const folder = await this.d.pickFolder(this.folders.value.folders[key])
+    if (!folder) return null
+    this.folders.update((x) => {
+      x.folders[key] = folder
+    })
+    const token = randomUUID()
+    this.picked.set(token, folder)
+    await mkdir(folder, { recursive: true })
+    const names = new Set((await readdir(folder)).map((n) => n.toLowerCase()))
+    const taken = ids
+      .map((id) => this.d.db.assets.get(id))
+      .filter((a): a is Asset => !!a)
+      .map((a) => `${safeSegment(a.name, 'image', 100)}.png`)
+      .filter((n) => names.has(n.toLowerCase()))
+    return { token, folder: basename(folder), taken }
+  }
+
+  /** Save them into the folder you picked. A taken name: kept both (a suffix), or skipped. */
+  async save(
+    folderToken: string,
+    ids: readonly string[],
+    o: { print?: PrintSize; keepBoth: boolean; cropOk: boolean }
+  ): Promise<{
+    saved: { id: string; name: string; token: string }[]
+    skipped: { name: string; why: string }[]
+  }> {
+    const folder = this.picked.get(folderToken)
+    if (!folder) throw new Error('Pick the folder again.')
+    const items = await this.plan(ids, o.print)
+    const saved: { id: string; name: string; token: string }[] = []
+    const skipped: { name: string; why: string }[] = []
+    for (const it of items) {
+      if (it.problem) {
+        skipped.push({ name: it.name, why: it.problem })
+        continue
+      }
+      if (it.crop && !o.cropOk) {
+        skipped.push({ name: it.name, why: 'It would cut off part of the image.' })
+        continue
+      }
+      try {
+        const r = await this.write(it, folder, o)
+        if (r) saved.push(r)
+        else skipped.push({ name: it.name, why: 'A file with that name is already there.' })
+      } catch (err) {
+        log.warn(`Save for print: ${it.name}: ${(err as Error).message}`)
+        skipped.push({ name: it.name, why: (err as Error).message })
+      }
+    }
+    log.info(
+      `Saved ${saved.length} image(s) for print${skipped.length ? `, ${skipped.length} skipped` : ''}`
+    )
+    return { saved, skipped }
+  }
+
+  private async write(
+    it: PrintItem,
+    folder: string,
+    o: { print?: PrintSize; keepBoth: boolean }
+  ): Promise<{ id: string; name: string; token: string } | null> {
+    const a = this.d.db.assets.get(it.id)
+    const f = a && (await this.d.fileOf(a.id))
+    if (!a || !f) throw new Error('Its file isn’t available.')
+    const p = (a.print ?? o.print)!
+    let src: Uint8Array = new Uint8Array(await readFile(f.path))
+    if (this.d.removeLocation()) {
+      const r = removeLocation(src)
+      if (r.removed.length) src = new Uint8Array(r.bytes)
+    }
+    let out: Buffer
+    if (it.how === 'exact') out = withPhys(src, p.ppi)
+    else {
+      const big = it.how === 'trim' ? src : await this.scale(src, f.mime, it)
+      const img = await pngPixels(big, PRINT_SCALE.maxPixels)
+      if (img.width < it.to.width || img.height < it.to.height)
+        throw new Error('It couldn’t be made big enough.')
+      if (
+        cutsMuch(img.width - it.to.width - (it.cut?.x ?? 0), it.to.width) ||
+        cutsMuch(img.height - it.to.height - (it.cut?.y ?? 0), it.to.height)
+      )
+        throw new Error('The resized image wasn’t the size expected.')
+      const kept = it.how === 'trim' ? keptChunks(src) : []
+      out = await writeRgbaPng(cropCentre(img, it.to.width, it.to.height), [
+        ...kept,
+        physChunk(p.ppi)
+      ])
+    }
+    const { metadata, fields } = this.d.exportMeta()
+    const meta =
+      metadata === 'none'
+        ? null
+        : {
+            ...buildMeta(a, fields, contextOf(this.d.db, a)),
+            print: { name: p.name, ppi: p.ppi, width: it.to.width, height: it.to.height }
+          }
+    if (meta && metadata === 'png-text') out = withPngText(out, meta)
+    // Never over a file: exclusive create; a taken name gets a suffix only with "keep both".
+    const stem = safeSegment(a.name, 'image', 100)
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const names = new Set((await readdir(folder)).map((n) => n.toLowerCase()))
+      const first = `${stem}.png`
+      if (names.has(first.toLowerCase()) && !o.keepBoth) return null
+      const name = uniqueName(stem, '.png', (n) => names.has(n.toLowerCase()))
+      const target = join(folder, name)
+      try {
+        await writeNewFile(target, out)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
+        throw err
+      }
+      if (meta && metadata === 'sidecar') {
+        const scNames = new Set((await readdir(folder)).map((n) => n.toLowerCase()))
+        const sc = uniqueName(name.slice(0, -4), '.json', (n) => scNames.has(n.toLowerCase()))
+        await writeNewFile(join(folder, sc), Buffer.from(sidecarText(meta), 'utf8'))
+      }
+      const token = randomUUID()
+      this.saved.set(token, target)
+      return { id: a.id, name, token }
+    }
+    throw new Error('No free name in that folder.')
+  }
+
+  /** Scale evenly with ffmpeg (fixed arguments) into a PNG, in the app's own temp folder. */
+  private async scale(src: Uint8Array, mime: string, it: PrintItem): Promise<Uint8Array> {
+    const exe = await this.d.ffmpeg()
+    if (!exe) throw new Error('Resizing needs ffmpeg (Settings → Video & animation).')
+    const demuxer = STILLS[mime]
+    if (!demuxer || !isStill(src)) throw new Error('Only still images can be saved for print.')
+    const dir = join(this.d.dataDir, CONVERT_TMP, randomUUID())
+    await mkdir(dir, { recursive: true })
+    try {
+      const input = join(dir, 'in')
+      const output = join(dir, 'out.png')
+      await writeFile(input, src, { flag: 'wx' })
+      const width = it.to.width + it.cut!.x
+      const r = await runFfmpeg(exe, printScaleArgs(input, demuxer, width, output), {
+        cwd: dir,
+        timeoutMs: this.d.timeoutMs ?? 120_000
+      })
+      if (r.code !== 0)
+        throw new Error(r.timedOut ? 'Resizing took too long.' : 'ffmpeg couldn’t resize it.')
+      const bytes = new Uint8Array(await readFile(output))
+      if (!isPng(bytes)) throw new Error('ffmpeg didn’t make a PNG.')
+      pngHeader(pngChunks(bytes))
+      return bytes
+    } finally {
+      // Only the app's own temp folder for this job.
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+
+  /** Open a file Save for print just made, in Windows' default app. */
+  async open(token: string): Promise<void> {
+    const path = this.saved.get(token)
+    if (!path) throw new Error('That file isn’t one this window just saved.')
+    const err = await this.d.openPath(path)
+    if (err) throw new Error(err)
+  }
+
+  /** Show a file Save for print just made in its folder. */
+  show(token: string): void {
+    const path = this.saved.get(token)
+    if (!path) throw new Error('That file isn’t one this window just saved.')
+    this.d.showItem(path)
+  }
+
+  async close(): Promise<void> {
+    await this.folders.flush().catch(() => undefined)
+  }
+}
+
+function isStill(b: Uint8Array): boolean {
+  const s = sniffInput(b)
+  return !!s && !s.moving
+}

@@ -55,6 +55,8 @@ export interface GalleryState {
   importing: boolean
   /** The Export dialog is open for these images. */
   exportIds: string[] | null
+  /** Save for print (Phase 14c): the images, while its dialog is open. */
+  printIds: string[] | null
   set: (patch: Partial<GalleryState>) => void
 }
 
@@ -80,6 +82,7 @@ export const useGallery = create<GalleryState>((set) => ({
   locateId: null,
   importing: false,
   exportIds: null,
+  printIds: null,
   set: (patch) => set(patch)
 }))
 

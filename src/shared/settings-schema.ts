@@ -203,10 +203,7 @@ export const printSizeSchema = z
   .refine((p) => printProblem(p) === null, { message: 'Not a usable print size' })
 
 export const printSettingsSchema = z.object({
-  sizes: z.array(printSizeSchema).max(PRINT_LIMITS.sizes),
-  folders: z
-    .record(z.string().regex(/^[A-Za-z0-9_-]{1,80}$/), z.string().min(3).max(1000))
-    .refine((r) => Object.keys(r).length <= 500, { message: 'Too many folders' })
+  sizes: z.array(printSizeSchema).max(PRINT_LIMITS.sizes)
 })
 
 export const librarySchema = z.object({

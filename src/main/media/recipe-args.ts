@@ -788,3 +788,36 @@ export function posterArgs(
     png
   ]
 }
+
+/** Save for print's limits (Phase 14c; only that path: the Conversions panel keeps its own). */
+export const PRINT_SCALE = { maxEdge: 20_000, maxPixels: 45_000_000 }
+
+/**
+ * Save for print (Phase 14c): one still scaled to `width` with the height
+ * following, as the scale step does (Lanczos), into an RGBA PNG. Every
+ * argument is fixed or a checked integer; the app trims the result to the
+ * exact pixels afterwards (never stretching).
+ */
+export function printScaleArgs(
+  input: string,
+  demuxer: 'png_pipe' | 'jpeg_pipe' | 'webp_pipe',
+  width: number,
+  out: string
+): string[] {
+  if (!Number.isInteger(width) || width < 16 || width > PRINT_SCALE.maxEdge)
+    throw new Error('That width can’t be used.')
+  return [
+    ...BASE,
+    ...INPUT,
+    '-f',
+    demuxer,
+    '-i',
+    input,
+    '-vf',
+    `scale=${width}:-1:flags=lanczos,format=rgba`,
+    '-frames:v',
+    '1',
+    '-n',
+    out
+  ]
+}

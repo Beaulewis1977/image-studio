@@ -2,6 +2,7 @@
 // exactly this object as `window.studio`. Keys never cross this boundary:
 // only their masked form does. Only the common provider types appear here.
 
+import type { PrintSize } from './print'
 import type { PriceTable } from './pricing'
 import type { DocFacts } from './documents'
 import type { Endpoint, EndpointModelsResult, EndpointPatch } from './endpoints'
@@ -513,6 +514,19 @@ export interface StudioApi {
   exportPreview(ids: string[], o: ExportOptions): Promise<ExportPreview>
   /** Choose a folder and write copies there (never over a file). null: cancelled. */
   exportImages(ids: string[], o: ExportOptions): Promise<ExportResult | null>
+  /** Save for print (Phase 14c): what it would do (nothing is written). */
+  printPlan(ids: string[], print?: PrintSize): Promise<PrintItem[]>
+  /** Pick the folder (starts in the last one for the first image's project): its token and the names taken there. */
+  printFolder(ids: string[]): Promise<{ token: string; folder: string; taken: string[] } | null>
+  /** Save into the picked folder; never over a file. */
+  printSave(
+    folderToken: string,
+    ids: string[],
+    o: { print?: PrintSize; keepBoth: boolean; cropOk: boolean }
+  ): Promise<PrintSaveResult>
+  /** Open a file just saved for print in Windows' default app, or show it in its folder. */
+  printOpen(token: string): Promise<void>
+  printShow(token: string): Promise<void>
   listCollections(): Promise<Collection[]>
   createCollection(name: string): Promise<Collection>
   renameCollection(id: string, name: string): Promise<Collection>
@@ -618,4 +632,25 @@ export interface StudioApi {
 
   /** Windows' Back / Forward (mouse side buttons, keyboard Back key). */
   onNavigate(cb: (dir: 'back' | 'forward') => void): () => void
+}
+
+/** Save for print (Phase 14c): what one image would get. */
+export interface PrintItem {
+  id: string
+  name: string
+  fileName: string
+  from: { width: number; height: number }
+  to: { width: number; height: number }
+  ppi: number
+  print?: string
+  how?: 'exact' | 'trim' | 'resize'
+  factor?: number
+  cut?: { x: number; y: number }
+  crop?: boolean
+  problem?: string
+}
+
+export interface PrintSaveResult {
+  saved: { id: string; name: string; token: string }[]
+  skipped: { name: string; why: string }[]
 }

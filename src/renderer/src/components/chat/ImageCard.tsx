@@ -35,8 +35,10 @@ import {
   Tags,
   Trash2,
   Sparkles,
-  FileSearch
+  FileSearch,
+  Printer
 } from 'lucide-react'
+import { PrintSaveDialog } from '../print/PrintSaveDialog'
 import type { ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
@@ -171,6 +173,7 @@ function ImageCardInner({
   const [asset, setAsset] = useState<Asset | null>(null)
   const playback = usePlayback()
   const [converting, setConverting] = useState(false)
+  const [printing, setPrinting] = useState(false)
   const [open, setOpen] = useState(false)
   const [showRevised, setShowRevised] = useState(false)
   const [action, setAction] = useState<ImageAction['kind'] | null>(null)
@@ -402,6 +405,11 @@ function ImageCardInner({
               </DropdownMenuItem>
             )}
             {!phone && asset && (
+              <DropdownMenuItem onSelect={() => setPrinting(true)} data-card-print>
+                <Printer /> Save for print…
+              </DropdownMenuItem>
+            )}
+            {!phone && asset && (
               <DropdownMenuItem onSelect={() => setConverting(true)} data-card-convert>
                 <Film /> Convert… (on this PC, free)
               </DropdownMenuItem>
@@ -524,6 +532,9 @@ function ImageCardInner({
       )}
       {/* A new viewer each time it opens: zoom and pan start fresh. */}
       {asset && open && <Viewer asset={asset} open={open} onOpenChange={setOpen} />}
+      {printing && item.assetId && (
+        <PrintSaveDialog ids={[item.assetId]} onClose={() => setPrinting(false)} />
+      )}
       {converting && item.assetId && (
         <ConvertPanel ids={[item.assetId]} open onOpenChange={setConverting} />
       )}

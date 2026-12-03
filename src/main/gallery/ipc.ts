@@ -11,6 +11,9 @@ import type { MetadataExport } from '@shared/types'
 import { previewExport, runExport, type ExportDeps, type ExportOptions } from './export'
 import { FileOpError, type FileOps } from './files'
 import type { GalleryService } from './service'
+import type { PrintSaveService } from './print-save'
+import type { PrintSize } from '@shared/print'
+import { printSizeSchema } from '@shared/settings-schema'
 import type { ThumbnailService } from './thumbs'
 
 export interface GalleryIpcDeps {
@@ -24,6 +27,8 @@ export interface GalleryIpcDeps {
   pickExportFolder: () => Promise<string | null>
   libraryDir: () => string
   exportDeps: ExportDeps
+  /** Save for print (Phase 14c; the PC window only: not on the phone's allow-list). */
+  print: PrintSaveService
 }
 
 const METADATA_KINDS: MetadataExport[] = ['none', 'sidecar', 'png-text']
@@ -237,6 +242,25 @@ export function registerGalleryIpc(d: GalleryIpcDeps): void {
     if (!folder) return null
     return runExport(d.exportDeps, list, opts, folder)
   })
+  const printOverride = (v: unknown): PrintSize | undefined => {
+    if (v === undefined || v === null) return undefined
+    const r = printSizeSchema.safeParse(v)
+    if (!r.success) throw new Error('Invalid print size')
+    return r.data
+  }
+  handle('print:plan', (_e, v: unknown, p: unknown) => d.print.plan(ids(v), printOverride(p)))
+  handle('print:folder', (_e, v: unknown) => d.print.chooseFolder(ids(v)))
+  handle('print:save', (_e, token: unknown, v: unknown, o: unknown) => {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('Invalid options')
+    const x = o as Record<string, unknown>
+    return d.print.save(text(token, 'token', 100), ids(v), {
+      print: printOverride(x.print),
+      keepBoth: x.keepBoth === true,
+      cropOk: x.cropOk === true
+    })
+  })
+  handle('print:open', (_e, token: unknown) => d.print.open(text(token, 'token', 100)))
+  handle('print:show', (_e, token: unknown) => d.print.show(text(token, 'token', 100)))
   handle('gallery:importFiles', (_e, token: unknown, v: unknown) =>
     friendly(() => files.importFiles(text(token, 'token', 100), strings(v, 'files', 5000, 12)))
   )

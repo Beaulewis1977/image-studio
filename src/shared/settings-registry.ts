@@ -908,8 +908,7 @@ export const SET_ELSEWHERE: Record<string, string> = {
   window: 'The window’s size and place (saved when you move it)',
   phone:
     'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)',
-  print:
-    'Settings → Library & files → Print sizes (your own list, never reset) and the folder Save for print last used per project'
+  print: 'Settings → Library & files → Print sizes (your own list, never reset)'
 }
 
 export type TargetKind = 'section' | 'sub' | 'setting'

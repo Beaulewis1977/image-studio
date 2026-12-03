@@ -296,10 +296,10 @@ export interface AppSettings {
   /** Settings → Skills (Phase 14a): the skills turned off (built-ins are on until you turn them off). */
   skills: { off: string[] }
   /**
-   * Print sizes (Phase 14c): yours (starters only from their button), and the
-   * folder Save for print last used per project ('_' = no project).
+   * Print sizes (Phase 14c): yours (starters only from their button). The
+   * folder Save for print last used is kept by the main process only.
    */
-  print: { sizes: PrintSize[]; folders: Record<string, string> }
+  print: { sizes: PrintSize[] }
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
   window?: WindowBounds
@@ -359,7 +359,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   phone: { ...DEFAULT_PHONE },
   animation: { ...DEFAULT_ANIMATION },
   skills: { off: [] },
-  print: { sizes: [], folders: {} },
+  print: { sizes: [] },
   onboarded: false
 }
 
