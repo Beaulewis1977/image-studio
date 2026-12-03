@@ -224,6 +224,13 @@ async function checkImageCall(
       const note = `There’s no image called ${id}.`
       return reject('failed', note, `Error: ${note} Use the img_N names.`, { prompt })
     }
+    // In the Trash (or gone): said so, free, before anything else (1.7.1; it
+    // read as "can't take it (its type)" when the model has type limits).
+    const trashed = (): Rejected => {
+      const note = imageUnavailable(r.handle).info.message
+      return reject('refused', note, `Not done: ${note} Tell the user.`, { prompt })
+    }
+    if (!d.db.assets.get(r.assetId)) return trashed()
     // An image you attached goes as the file you attached it as (a copy
     // without location…), checked again when it's meant to have none.
     let sendId: string
@@ -236,6 +243,7 @@ async function checkImageCall(
       const note = (e as Error).message
       return reject('refused', note, `Not done: ${note} Tell the user.`, { prompt })
     }
+    if (!d.db.assets.get(sendId)) return trashed()
     inputs.push({
       assetId: r.assetId,
       handle: r.handle,

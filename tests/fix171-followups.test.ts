@@ -2,13 +2,16 @@
 // C1: in Chat mode with the app's image tools, a follow-up with nothing
 //     attached in a chat with an earlier image counts one input image, priced
 //     by that image model's own figure, and only when the model can edit.
+// C2: an edit_image call on an image in the Trash says so ("Restore it, or
+//     start a new chat"), free, instead of "can't take it (its type)".
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Message, ReplyImage } from '../src/shared/chat'
+import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import type { CostLine } from '../src/shared/providers/types'
 import { GPT_IMAGE_INPUT_TOKENS } from '../src/main/providers/openai/prices'
 import {
   chatHarness,
+  FAKECO_CHAT,
   FAKECO_LITE,
   GEMINI_IMAGE,
   OPENAI_IMAGE,
@@ -25,6 +28,8 @@ afterEach(async () => {
 const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
 const images = (m: Message): ReplyImage[] =>
   (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image' && i.status === 'done')
+const tools = (m: Message): ReplyTool[] =>
+  (m.items ?? []).filter((i): i is ReplyTool => i.type === 'tool')
 const APP_TOOLS = { appImageTools: true }
 
 /** The image model's lines of an estimate. */
@@ -74,5 +79,36 @@ describe('C1: the estimate counts an earlier image a follow-up may edit (the app
     expect(imageLines(est.cost.lines, FAKECO_LITE.model)).toEqual(
       imageLines(none.cost.lines, FAKECO_LITE.model)
     )
+  })
+})
+
+describe('C2: edit_image on an image in the Trash', () => {
+  it('GPT Image (which checks input types): the Trash message, free, nothing sent or held', async () => {
+    h = await chatHarness('f171-c2-trash', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    // Fakeco's chat reads images by name only (no pixels), so the call is what reads it.
+    const draft = (text: string) =>
+      h!.draft(text, { chatModel: FAKECO_CHAT, imageModel: OPENAI_IMAGE })
+    await h.chat.send(s.id, draft('Make a picture of a cabin'))
+    const made = images(reply(await h.idle(s.id)))[0]
+    h.db.assets.remove(made.assetId!)
+    const edits = h.fake.calls.filter((c) => c.path.startsWith('/v1/images')).length
+    const spent = h.spend.today().spent
+    await h.chat.send(s.id, draft('Change it: make it darker'))
+    const r = reply(await h.idle(s.id))
+    const t = tools(r).find((x) => x.name === 'edit_image')!
+    expect(t.status).toBe('refused')
+    expect(t.note).toMatch(
+      /img_1 can’t be sent: it’s in the Trash or gone\. Restore it, or start a new chat\./
+    )
+    expect(t.note).not.toMatch(/type/)
+    // Nothing went to the image API; only the chat's own steps cost anything.
+    expect(h.fake.calls.filter((c) => c.path.startsWith('/v1/images')).length).toBe(edits)
+    expect(h.jobs.forMessage(r.id).some((j) => j.op === 'image')).toBe(false)
+    expect(h.spend.today().reserved).toBe(0)
+    expect(h.jobs.all().some((j) => j.maybeCharged)).toBe(false)
+    expect(h.spend.today().spent).toBeGreaterThanOrEqual(spent)
   })
 })
