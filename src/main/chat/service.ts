@@ -15,7 +15,7 @@
 
 import { printFits, type PrintSize } from '@shared/print'
 import { keepOutsideMask } from '../edits/keep'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type {
   ChatChange,
   ConfirmNeed,
@@ -130,7 +130,14 @@ import {
 } from './jobs'
 import { foldRows, messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
-import { layered, lineageFor, meantWithoutLocation, requestInputs, sendIdIn } from '../edits/inputs'
+import {
+  layered,
+  lineageFor,
+  meantWithoutLocation,
+  requestInputs,
+  sendIdIn,
+  withSentHashes
+} from '../edits/inputs'
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
@@ -2654,6 +2661,9 @@ export class ChatService {
         if (rt.log.large) await rt.log.compact().catch(() => undefined)
         await rt.log.flush().catch(() => undefined)
         this.touch(sid)
+        // Keep outside the mask (Phase 14c): only once the reply is finished
+        // and on disk, so closing meanwhile never reopens it.
+        if (rt.log.get(asstId)?.status === 'done') this.startKeeps(sid, rt, asstId)
         void this.pump(sid)
       }
     }
@@ -3681,18 +3691,28 @@ export class ChatService {
   private readonly keepingNow = new Set<string>()
   private readonly keepRuns = new Set<Promise<void>>()
 
-  /** Start keeping outside the mask for a masked edit's saved result, when its message asked. */
+  /** A finished reply: keep outside the mask for each masked-edit result in it, when its message asked. */
+  private startKeeps(sid: string, rt: Runtime, asstId: string): void {
+    const m = rt.log.get(asstId)
+    const send = m?.replyTo ? rt.log.get(m.replyTo)?.send : undefined
+    if (!send?.keep) return
+    for (const it of m?.items ?? []) {
+      if (it.type !== 'image' || it.status !== 'done' || !it.assetId || it.keep) continue
+      const a = this.d.db.assets.get(it.assetId)
+      if (a) this.startKeep(sid, rt, asstId, it.key, a)
+    }
+  }
+
+  /** Keep outside the mask for one masked edit's saved result (it runs on its own, never retried). */
   private startKeep(sid: string, rt: Runtime, asstId: string, key: string, result: Asset): void {
-    const replyTo = rt.log.get(asstId)?.replyTo
-    const send = replyTo ? rt.log.get(replyTo)?.send : undefined
     const lin = result.lineage
-    if (!send?.keep || lin?.kind !== 'mask' || !lin.maskId || !lin.sentIds?.[0]) return
+    if (lin?.kind !== 'mask' || !lin.maskId || !lin.sentIds?.[0]) return
     const tag = `${asstId}|${key}`
     const set = (keep: NonNullable<ReplyImage['keep']>): void =>
       this.patchItem(sid, rt, asstId, key, (it) => ({ ...(it as ReplyImage), keep }))
     this.keepingNow.add(tag)
     set({ state: 'running' })
-    const run = this.keepOne(sid, asstId, result, lin.sentIds[0], lin.maskId)
+    const run = this.keepOne(sid, asstId, result, lin)
       .then(set)
       .catch((err: unknown) => {
         log.warn(`Keep outside the mask failed: ${(err as Error).message}`)
@@ -3712,9 +3732,10 @@ export class ChatService {
     sid: string,
     asstId: string,
     result: Asset,
-    sentId: string,
-    maskId: string
+    lin: Lineage
   ): Promise<NonNullable<ReplyImage['keep']>> {
+    const sentId = lin.sentIds![0]
+    const maskId = lin.maskId!
     if (result.mime !== 'image/png')
       return { state: 'skipped', why: 'Not kept: the result wasn’t PNG.' }
     const [sent, mask, res] = await Promise.all([
@@ -3724,6 +3745,10 @@ export class ChatService {
     ])
     if (!sent || !mask || !res)
       return { state: 'failed', why: 'Not kept: the image that was sent or its mask is gone.' }
+    // Only onto the exact bytes that were sent, with the exact mask.
+    const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
+    if (sha(sent.bytes) !== lin.sentSha256 || sha(mask.bytes) !== lin.maskSha256)
+      return { state: 'skipped', why: 'The original changed after sending: not kept' }
     const k = await (this.d.keepOutside ?? keepOutsideMask)(sent.bytes, mask.bytes, res.bytes)
     if (this.closing) return { state: 'failed', why: 'Not kept: the app closed while keeping.' }
     if (!k.ok)
@@ -3864,9 +3889,6 @@ export class ChatService {
           ...(r.revisedPrompt ? { revisedPrompt: r.revisedPrompt } : {}),
           ...(asset.pending ? { waitingForLibrary: true } : {})
         }))
-        // Keep outside the mask (Phase 14c): after the result is saved, which
-        // stays whatever happens; it runs on its own and is never retried.
-        this.startKeep(sid, rt, asstId, key, asset)
       } catch (err) {
         failed++
         this.patchItem(sid, rt, asstId, key, (it) => ({
@@ -4069,7 +4091,9 @@ export class ChatService {
       ref: send.imageModel,
       prompt: user.text,
       options: opts,
-      ...(lineage ? { parentId: lineage.parentId, lineage } : {})
+      ...(lineage
+        ? { parentId: lineage.parentId, lineage: withSentHashes(lineage, ri.inputs[0], ri.mask) }
+        : {})
     })
     if (outcome.notices?.length)
       this.patch(sid, rt, asstId, (m) => ({

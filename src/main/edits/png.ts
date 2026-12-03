@@ -4,7 +4,7 @@
 // some transparent pixels); every pixel's RGBA and a writer (Phase 14c: keep
 // outside the mask, Save for print), and the pHYs chunk (pixels per metre).
 
-import { deflate, deflateSync, inflate, inflateSync } from 'node:zlib'
+import { deflate, deflateSync, inflate } from 'node:zlib'
 import { promisify } from 'node:util'
 
 const inflateAsync = promisify(inflate)
@@ -144,9 +144,12 @@ const MAX_DECODE_PIXELS = 40_000_000
 
 /**
  * Every pixel's alpha (0–255), row by row. Non-interlaced PNGs only (what the
- * app's own editor writes); others throw with a plain reason.
+ * app's own editor writes); others throw with a plain reason. Async: zlib runs
+ * off the main thread (never past the size it should be) and the rows go in slices.
  */
-export function pngAlpha(bytes: Uint8Array): { width: number; height: number; alpha: Uint8Array } {
+export async function pngAlpha(
+  bytes: Uint8Array
+): Promise<{ width: number; height: number; alpha: Uint8Array }> {
   const chunks = pngChunks(bytes)
   const h = pngHeader(chunks)
   if (h.interlaced)
@@ -158,8 +161,7 @@ export function pngAlpha(bytes: Uint8Array): { width: number; height: number; al
   const bitsPerPixel = ch * h.bitDepth
   const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8))
   const stride = Math.ceil((h.width * bitsPerPixel) / 8)
-  const raw = inflateSync(Buffer.concat(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data)))
-  if (raw.length < (stride + 1) * h.height) throw new Error('The PNG’s pixels are cut short.')
+  const raw = await inflateExact(chunks, (stride + 1) * h.height)
   const trns = chunks.find((c) => c.type === 'tRNS')?.data
   const alpha = new Uint8Array(h.width * h.height)
   let prev = new Uint8Array(stride)
@@ -189,6 +191,7 @@ export function pngAlpha(bytes: Uint8Array): { width: number; height: number; al
     const t = prev
     prev = cur
     cur = t
+    if (y % ROWS_PER_SLICE === ROWS_PER_SLICE - 1) await breathe()
   }
   return { width: h.width, height: h.height, alpha }
 }

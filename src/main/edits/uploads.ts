@@ -364,7 +364,7 @@ export class UploadStore {
     try {
       if (!pngHasAlpha(pngChunks(bytes)))
         throw new UploadError(`The ${kind} has no transparency (an alpha channel).`)
-      alpha = pngAlpha(bytes)
+      alpha = await pngAlpha(bytes)
     } catch (err) {
       if (err instanceof UploadError) throw err
       throw new UploadError(`The ${kind} couldn’t be read: ${(err as Error).message}`)

@@ -111,10 +111,32 @@ describe('pngPixels', () => {
     await expect(pngPixels(bomb)).rejects.toThrow('more pixel data')
   })
 
+  it('a 4096² picture never blocks the main process (alpha and RGBA decoders)', async () => {
+    const w = 4096
+    // Noise, so the stream doesn't inflate in no time (a synchronous decode took ~190 ms here).
+    const data = new Uint8Array(w * w * 4)
+    for (let i = 0; i < data.length; i++) data[i] = (i * 2654435761) >>> 24
+    const png = await writeRgbaPng({ width: w, height: w, data })
+    for (const decode of [async () => pngAlpha(png), () => pngPixels(png, w * w)]) {
+      // The longest time nothing else could run while it decodes (up to the next tick after it).
+      let last = performance.now()
+      let worst = 0
+      const tick = setInterval(() => {
+        const now = performance.now()
+        worst = Math.max(worst, now - last)
+        last = now
+      }, 1)
+      await decode()
+      await new Promise((r) => setTimeout(r, 5))
+      clearInterval(tick)
+      expect(worst).toBeLessThan(100)
+    }
+  })
+
   it('agrees with pngAlpha on the alpha', async () => {
     const png = encodePng(5, 3, (x, y) => [0, 0, 0, (x * 40 + y) & 255])
     const img = await pngPixels(png)
-    const { alpha } = pngAlpha(png)
+    const { alpha } = await pngAlpha(png)
     expect([...alpha]).toEqual([...img.data].filter((_, i) => i % 4 === 3))
   })
 })

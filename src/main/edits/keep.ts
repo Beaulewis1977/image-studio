@@ -13,7 +13,8 @@
 //    difference fails it, and nothing is saved.
 //
 // Pure JS (node:zlib only): PNG in, PNG out; zlib runs off the main thread and
-// the pixel loops yield between slices, so a big image doesn't freeze the app.
+// every pixel loop (the decoders' too) yields between slices, so a big image
+// doesn't freeze the app.
 
 import {
   pngAlpha,
@@ -118,9 +119,14 @@ async function edgeDistance(painted: Uint8Array, w: number, h: number): Promise<
 }
 
 /** Pixels outside the mask (painted 0) that differ in any of the four channels. */
-export function changedOutside(orig: Uint8Array, back: Uint8Array, painted: Uint8Array): number {
+export async function changedOutside(
+  orig: Uint8Array,
+  back: Uint8Array,
+  painted: Uint8Array
+): Promise<number> {
   let changed = 0
   for (let i = 0; i < painted.length; i++) {
+    if (i % 262_144 === 0) await breathe()
     if (painted[i]) continue
     const o = i * 4
     if (
@@ -163,7 +169,7 @@ export async function keepOutsideMask(
   } catch (err) {
     return { ok: false, why: `It can’t be kept exactly: ${(err as Error).message}` }
   }
-  const m = pngAlpha(mask)
+  const m = await pngAlpha(mask)
   const { width: w, height: h } = orig
   if (m.width !== w || m.height !== h)
     return { ok: false, why: 'The mask isn’t the size of the image that was sent.' }
@@ -175,6 +181,7 @@ export async function keepOutsideMask(
   for (let i = 0; i < painted.length; i++) {
     painted[i] = m.alpha[i] < 255 ? 1 : 0
     if (!painted[i]) kept++
+    if (i % (w * SLICE) === 0) await breathe()
   }
   const dist = await edgeDistance(painted, w, h)
   const cap = KEEP_SOFT_EDGE * 3
@@ -191,7 +198,7 @@ export async function keepOutsideMask(
   const bytes = await writeRgbaPng({ width: w, height: h, data: out }, colourChunks(sent))
   // The check: the file as written, every kept pixel, all four channels.
   const back = await pngPixels(bytes, KEEP_MAX_PIXELS)
-  const changed = changedOutside(orig.data, back.data, painted)
+  const changed = await changedOutside(orig.data, back.data, painted)
   if (changed)
     return { ok: false, why: `The check failed: ${changed} pixels outside the mask changed.` }
   return { ok: true, bytes, width: w, height: h, checked: kept, resized }

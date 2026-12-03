@@ -224,6 +224,9 @@ export interface Lineage {
   inferred?: boolean
   maskId?: string
   markupId?: string
+  /** A masked edit: the SHA-256 of the image file and of the mask as they were sent (Phase 14c keep). */
+  sentSha256?: string
+  maskSha256?: string
 }
 
 /** One node of a lineage tree. */

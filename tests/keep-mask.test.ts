@@ -57,11 +57,11 @@ describe('the composite and its check', () => {
     const a = await pngPixels(orig)
     const painted = new Uint8Array(32 * 16).map((_, i) => (i % 32 < 16 ? 1 : 0))
     const tampered = new Uint8Array(a.data)
-    expect(changedOutside(a.data, tampered, painted)).toBe(0)
+    expect(await changedOutside(a.data, tampered, painted)).toBe(0)
     tampered[(3 * 32 + 20) * 4 + 3] ^= 1 // one alpha bit, outside
-    expect(changedOutside(a.data, tampered, painted)).toBe(1)
+    expect(await changedOutside(a.data, tampered, painted)).toBe(1)
     tampered[(3 * 32 + 2) * 4] ^= 1 // inside: not counted
-    expect(changedOutside(a.data, tampered, painted)).toBe(1)
+    expect(await changedOutside(a.data, tampered, painted)).toBe(1)
   })
 
   it('refuses what it can’t keep exactly, with a reason', async () => {
@@ -218,6 +218,87 @@ describe('in a chat', () => {
     expect(it.keep?.state).toBe('failed')
     expect(it.keep?.why).toContain('3 pixels outside the mask changed')
     expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+  })
+
+  it('the image or mask changed after sending: not kept (only the exact bytes sent are used)', async () => {
+    h = await chatHarness('keep-changed')
+    const s = h.chat.createSession()
+    const up = (await h.uploads.add(photo(64, 48), 'photo.png')).asset
+    const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
+    h.fake.setScenario('slow')
+    const d = h.draft('put a boat here', {
+      mode: 'direct',
+      attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }],
+      keep: true
+    })
+    await h.chat.send(s.id, { ...d, image: { ...d.image, format: 'png' } })
+    // The request is at the provider (held there): the file changes on disk meanwhile.
+    for (let i = 0; i < 200 && !h.fake.calls.some((c) => c.path.endsWith('/images/edits')); i++)
+      await new Promise((r) => setTimeout(r, 10))
+    await writeFile(h.db.assets.get(up.id)!.path, photo(64, 48, { seed: 9 }))
+    await h.idle(s.id, 15_000)
+    const it = await kept(h, s.id)
+    expect(it.keep).toEqual({
+      state: 'skipped',
+      why: 'The original changed after sending: not kept'
+    })
+    expect(h.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+    // What was sent is recorded with the result.
+    expect(h.db.assets.get(it.assetId!)!.lineage).toMatchObject({
+      sentSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      maskSha256: expect.stringMatching(/^[0-9a-f]{64}$/)
+    })
+  })
+
+  it('starts only once the reply is finished and on disk (Direct and Chat)', async () => {
+    for (const mode of ['direct', 'chat'] as const) {
+      const seen: (string | undefined)[] = []
+      const { s } = await maskedEdit(`keep-order-${mode}`, {
+        mode,
+        extras: {
+          keepOutside: async () => {
+            // The reply as it is on disk when the keep starts.
+            const sid = h!.db.sessions.list()[0].id
+            const rows = (await readFile(messagesPath(h!.dataDir, sid), 'utf8'))
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .map((l) => JSON.parse(l) as { t: string; m?: Message })
+            const last = rows.filter((r) => r.m?.role === 'assistant').at(-1)
+            seen.push(last?.m?.status)
+            return { ok: false, why: 'x' }
+          }
+        }
+      })
+      await kept(h!, s.id)
+      expect(seen).toEqual(['done'])
+      await h!.close()
+      h = undefined
+    }
+  })
+
+  it('the app closing mid-keep: the reply stays finished, the card says so, nothing runs again', async () => {
+    let runs = 0
+    let started!: () => void
+    const running = new Promise<void>((r) => (started = r))
+    const { s } = await maskedEdit('keep-close', {
+      extras: {
+        keepOutside: async () => {
+          runs++
+          started()
+          await new Promise((r) => setTimeout(r, 200))
+          return { ok: false, why: 'x' }
+        }
+      }
+    })
+    await running
+    await h!.restart()
+    const m = reply(await h!.messages(s.id))
+    expect(m.status).toBe('done')
+    expect(imageItems(m)[0].keep).toEqual({
+      state: 'failed',
+      why: 'Not kept: the app closed while keeping.'
+    })
+    expect(runs).toBe(1)
   })
 
   it('cut short by the app closing: says so after a restart, and is never run again', async () => {

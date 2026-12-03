@@ -4,6 +4,7 @@
 // markup layer, their sizes (for the estimate and the daily cap's bound), and
 // the lineage the results get.
 
+import { createHash } from 'node:crypto'
 import type { ImageAction, Message } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import type { Lineage, LineageKind, MessageAttachment } from '@shared/edits'
@@ -28,16 +29,34 @@ function image(
   /** A mask or markup: loaded only as a layer of that kind. */
   layer?: 'mask' | 'markup'
 ): ContextImage {
+  // What was really sent (keep outside the mask checks it before compositing).
+  const loaded: { sha256?: string } = {}
   return {
     assetId,
     handle,
     sendId,
     mime: loader.mimeOf(sendId) ?? get(sendId)?.mime ?? 'image/png',
+    loaded,
     load: async () => {
       const b = layer ? await loader.layerBytesOf?.(sendId, layer) : await loader.bytesOf(sendId)
       if (!b) throw imageUnavailable(handle)
+      loaded.sha256 = createHash('sha256').update(b.bytes).digest('hex')
       return b.bytes
     }
+  }
+}
+
+/** A masked edit's lineage with the SHA-256 of the image and the mask as they were sent. */
+export function withSentHashes(
+  lineage: Lineage,
+  sent: ContextImage | undefined,
+  mask: ContextImage | undefined
+): Lineage {
+  if (lineage.kind !== 'mask') return lineage
+  return {
+    ...lineage,
+    ...(sent?.loaded?.sha256 ? { sentSha256: sent.loaded.sha256 } : {}),
+    ...(mask?.loaded?.sha256 ? { maskSha256: mask.loaded.sha256 } : {})
   }
 }
 

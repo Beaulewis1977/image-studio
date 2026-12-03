@@ -22,7 +22,7 @@ import { costOf } from '@shared/pricing'
 import { NAME_RULE, READ_FIRST } from '../skills/instructions'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
-import { layered, requestInputs, sendIdIn } from '../edits/inputs'
+import { layered, requestInputs, sendIdIn, withSentHashes } from '../edits/inputs'
 import type {
   ContextImage,
   ImageDims,
@@ -461,7 +461,15 @@ function imagePlugin(
             options: a.opts,
             capTool: ctx.turn.capTool,
             ...(ctx.turn.gifTool ? { gifTool: true } : {}),
-            ...(a.lineage ? { lineage: a.lineage } : {}),
+            ...(a.lineage
+              ? {
+                  lineage: withSentHashes(
+                    a.lineage,
+                    a.inputs[0],
+                    a.layerKind === 'mask' ? a.layer : undefined
+                  )
+                }
+              : {}),
             ...(a.fileName ? { name: a.fileName } : {}),
             // "What was sent": this call's estimate, and each image's share of its cost.
             ...(a.video

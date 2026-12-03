@@ -69,9 +69,13 @@ and everything else runs on this PC.
   outside the mask"** with a switch to see the model's own result. Both
   images are kept. Works in Direct mode and in Chat mode (a masked edit
   always uses the app's own edit tool).
-  - The model's result is saved first and stays whatever happens. If keeping
-    fails, is skipped or the app closes while it runs, the card says why and
-    nothing is tried again.
+  - The model's result is saved first and stays whatever happens. Keeping
+    starts only once the reply is finished and saved. If keeping fails, is
+    skipped or the app closes while it runs, the card says why and nothing is
+    tried again.
+  - It uses only the exact image and mask that were sent (their SHA-256 is
+    recorded when they're sent): if either file changed since, the card says
+    "The original changed after sending: not kept".
   - It needs PNG: with another format the composer says **Keep needs PNG**
     with a **Use PNG** button; nothing changes by itself, and the card says
     "Not kept: the result wasn't PNG".
