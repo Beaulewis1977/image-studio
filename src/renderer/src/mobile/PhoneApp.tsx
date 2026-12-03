@@ -12,7 +12,7 @@ import type { ThemePref } from '@shared/types'
 import { api } from '@/lib/api'
 import { applyModelsEvent, openSession, useApp } from '@/lib/store'
 import { applyChatChange, applyPartial, loadActivity, loadChat } from '@/lib/chat'
-import { setPhonePolicy } from '@/lib/platform'
+import { setPhonePolicy, setPhoneReadOnly } from '@/lib/platform'
 import { useThemeEffect } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
@@ -212,6 +212,7 @@ export function PhoneApp() {
 
   const applyMe = useCallback((m: PhoneMe): void => {
     setPhonePolicy({ confirmOnPc: m.confirmOnPc })
+    setPhoneReadOnly(m.readOnly)
     setMe(m)
   }, [])
   const reloadMe = useCallback((): void => {

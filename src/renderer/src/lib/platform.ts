@@ -22,6 +22,18 @@ export function setPhonePolicy(p: PhonePolicy): void {
   policy = p
 }
 
+let readOnly = false
+
+/** The phone is read-only (Settings → Phone & remote, as the phone last heard): no writes shown. */
+export function setPhoneReadOnly(v: boolean): void {
+  readOnly = v
+}
+
+/** On the phone in read-only mode (the PC refuses its writes anyway). */
+export function phoneReadOnly(): boolean {
+  return onPhone() && readOnly
+}
+
 /**
  * On the phone: only the PC can OK this card (it shows "Confirm this on your
  * PC" instead of the button). The PC checks it again whatever the phone shows.

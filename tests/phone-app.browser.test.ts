@@ -181,6 +181,8 @@ async function paired(): Promise<{ ctx: BrowserContext; page: Page }> {
 }
 
 describe('the phone app', () => {
+  /** The chat the first test makes (a finished reply; the read-only test opens it). */
+  let foxChat: string | undefined
   it('pairs, sends from the phone, streams, shows the image (token in a header only)', async ({
     skip
   }) => {
@@ -210,6 +212,7 @@ describe('the phone app', () => {
         .toBeGreaterThan(0)
       // On the PC: the message is the phone's.
       const sid = (await page.locator('[data-chat]').getAttribute('data-chat'))!
+      foxChat = sid
       const user = (await h.messages(sid)).find((m) => m.role === 'user')
       expect(user?.origin).toBe('phone')
       // The token never appears in an address.
@@ -218,6 +221,10 @@ describe('the phone app', () => {
       )
       expect(tokens).toHaveLength(1)
       expect(urls.some((u) => u.includes(tokens[0]))).toBe(false)
+      // The reply's action icons (1.7.1): only what the phone can do (no Regenerate; Branch is allowed).
+      const reply = page.locator('[data-message="assistant"]')
+      expect(await reply.getByRole('button', { name: 'Regenerate' }).count()).toBe(0)
+      expect(await reply.getByRole('button', { name: 'Branch' }).count()).toBe(1)
       // Image actions show on touch, without the PC's own ones.
       await page
         .locator('[data-image-card="done"]')
@@ -549,6 +556,14 @@ describe('the phone app', () => {
       await expect
         .poll(() => page.getByRole('button', { name: 'New chat', exact: true }).count())
         .toBe(0)
+      // A chat's messages (1.7.1): Copy only; Branch and Edit & resend are writes the PC refuses.
+      // The chat the first test sent (its reply is done).
+      expect(foxChat).toBeTruthy()
+      await page.locator(`[data-phone-chat="${foxChat}"]`).click()
+      await page.locator('[data-message="user"]').first().waitFor()
+      expect(await page.locator('[data-message-actions] button').count()).toBeGreaterThan(0)
+      for (const name of ['Branch', 'Edit & resend', 'Regenerate'])
+        expect(await page.getByRole('button', { name }).count()).toBe(0)
     } finally {
       await phone.update({ readOnly: false })
       await ctx.close()

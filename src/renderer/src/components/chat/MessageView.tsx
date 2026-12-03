@@ -3,11 +3,12 @@
 // happened to it: still arriving, stopped, interrupted (kept, with Retry),
 // failed (the reason, with Retry), or a Retry that may charge again.
 
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
   Clapperboard,
+  Copy,
   GitBranch,
   ImagePlus,
   Info,
@@ -19,7 +20,7 @@ import {
   Wrench
 } from 'lucide-react'
 import type { Message, ReplyImage, ReplyItem, ReplyTool, ToolIcon } from '@shared/chat'
-import type { Session } from '@shared/entities'
+import type { Asset, Session } from '@shared/entities'
 import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { splitHelperReply } from '@shared/prompt-helper'
@@ -36,7 +37,8 @@ import { fileTrays } from '@/lib/composer-drafts'
 import { FileChips } from './FileTray'
 import { startDraft } from '@/lib/composer-drafts'
 import { animateInComposer } from '@/lib/animate'
-import { onlyOnPc } from '@/lib/platform'
+import { onPhone, onlyOnPc, phoneReadOnly } from '@/lib/platform'
+import { ImageActionDialog } from '../edit/ImageActionDialog'
 import { Markdown } from './Markdown'
 import { PromptCard } from './PromptCard'
 
@@ -427,11 +429,11 @@ function Status({ m }: { m: Message }) {
 }
 
 /**
- * A message's footer (model, cost, Copy, Branch): shown on hover, and always
- * when it has the keyboard's focus or the screen is touch (Phase 8).
+ * A message's footer (model, cost and its action icons): always shown (1.7.1;
+ * before, only on hover). Only the actions that apply to the message; on the
+ * phone only what it can do there (Copy, and Branch unless it's read-only).
  */
-const FOOTER =
-  'opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100'
+const FOOTER = 'mt-1 flex items-center gap-1 text-2xs text-subtle-foreground'
 
 /**
  * A new chat from this message: everything up to it, or (`before`, your own
@@ -455,17 +457,80 @@ function branchFrom(m: Message, before: boolean, set: (p: { sessions: Session[] 
   )
 }
 
-function BranchButton({ tip, onClick }: { tip: string; onClick: () => void }) {
+/** One of a message's action icons: a real button (Tab, Enter, Space), named, with its tooltip. */
+function ActionIcon({
+  label,
+  tip,
+  onClick,
+  children
+}: {
+  label: string
+  tip: string
+  onClick: () => void
+  children: ReactNode
+}) {
   return (
     <Tooltip content={tip}>
-      <button
-        type="button"
-        className="inline-flex items-center gap-1 hover:text-foreground"
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={label}
+        data-message-action={label}
+        className="size-7 text-subtle-foreground hover:text-foreground"
         onClick={onClick}
       >
-        <GitBranch className="size-3" /> Branch
-      </button>
+        {children}
+      </Button>
     </Tooltip>
+  )
+}
+
+/** Branch and Edit & resend are writes: the phone shows them only when it isn't read-only. */
+const canBranch = (): boolean => !phoneReadOnly()
+
+/** The one finished image a reply made, if it made exactly one. */
+function onlyImage(m: Message): string | undefined {
+  const done = (m.items ?? []).filter(
+    (i): i is ReplyImage => i.type === 'image' && i.status === 'done' && !!i.assetId
+  )
+  return done.length === 1 ? done[0].assetId : undefined
+}
+
+/**
+ * Regenerate (1.7.1): only on a reply with exactly one finished image that
+ * can be regenerated (still in the library, not a video or a conversion), on
+ * the PC. It opens that image's own Regenerate dialog (its estimate and OK).
+ */
+function RegenerateIcon({ m, assetId }: { m: Message; assetId: string }) {
+  const [asset, setAsset] = useState<Asset | null>(null)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    let live = true
+    void api.getAsset(assetId).then((a) => live && setAsset(a))
+    return () => {
+      live = false
+    }
+  }, [assetId])
+  if (!asset || asset.media === 'video' || asset.lineage?.kind === 'convert') return null
+  return (
+    <>
+      <ActionIcon
+        label="Regenerate"
+        tip="Make this image again (shows the cost first)"
+        onClick={() => setOpen(true)}
+      >
+        <RefreshCw />
+      </ActionIcon>
+      {open && (
+        <ImageActionDialog
+          sessionId={m.sessionId}
+          asset={asset}
+          kind="regenerate"
+          open={open}
+          onOpenChange={setOpen}
+        />
+      )}
+    </>
   )
 }
 
@@ -538,11 +603,9 @@ export const MessageView = memo(function MessageView({
           >
             {m.text}
           </div>
-          <div
-            className={cn('mt-1 flex justify-end gap-2 text-2xs text-subtle-foreground', FOOTER)}
-          >
+          <div className={cn(FOOTER, 'justify-end')} data-message-actions>
             {m.send && (
-              <span>
+              <span className="mr-1">
                 {m.send.mode === 'direct'
                   ? `Direct · ${sentModelLabel(catalog, m.send.imageModel)}`
                   : m.send.mode === 'general'
@@ -551,24 +614,25 @@ export const MessageView = memo(function MessageView({
               </span>
             )}
             {m.text && (
-              <button
-                type="button"
-                className="hover:text-foreground"
-                onClick={() => run(api.copyText(m.text))}
-              >
-                Copy
-              </button>
+              <ActionIcon label="Copy" tip="Copy" onClick={() => run(api.copyText(m.text))}>
+                <Copy />
+              </ActionIcon>
             )}
-            {m.status === 'done' && (
-              <BranchButton
-                tip="A new chat with everything before this message, and this message in the box to change"
+            {m.status === 'done' && canBranch() && (
+              <ActionIcon
+                label="Edit & resend"
+                tip="Edit and send again: opens a new chat with everything before this message, and this message in the box. This chat isn’t changed."
                 onClick={() => branchFrom(m, true, set)}
-              />
+              >
+                <Pencil />
+              </ActionIcon>
             )}
           </div>
         </div>
       </div>
     )
+  // Regenerate: the PC only (as on the image card), a reply with exactly one finished image.
+  const regen = m.status === 'done' && !onPhone() ? onlyImage(m) : undefined
   return (
     <div className="group" data-message="assistant" data-message-id={m.id} data-status={m.status}>
       {m.notices?.map((n) => (
@@ -582,27 +646,31 @@ export const MessageView = memo(function MessageView({
       ))}
       {m.helper && m.text ? <PromptCard m={m} asked={asked} /> : <Reply m={m} />}
       <Status m={m} />
-      <div className={cn('mt-1 flex items-center gap-2 text-2xs text-subtle-foreground', FOOTER)}>
+      <div className={FOOTER} data-message-actions>
         {m.cost && (
-          <span title={costBreakdown(m.cost)} data-message-cost>
+          <span className="mr-1" title={costBreakdown(m.cost)} data-message-cost>
             {formatCost(m.cost)}
           </span>
         )}
         {m.text && (
-          <button
-            type="button"
-            className="hover:text-foreground"
+          <ActionIcon
+            label="Copy"
+            tip="Copy"
             // A Prompt card copies its prompt: never the "Settings:" note (Phase 14b).
             onClick={() => run(api.copyText(m.helper ? splitHelperReply(m.text).prompt : m.text))}
           >
-            Copy
-          </button>
+            <Copy />
+          </ActionIcon>
         )}
-        {BRANCHABLE.has(m.status) && (
-          <BranchButton
-            tip="A new chat with everything up to here"
+        {regen && <RegenerateIcon key={regen} m={m} assetId={regen} />}
+        {BRANCHABLE.has(m.status) && canBranch() && (
+          <ActionIcon
+            label="Branch"
+            tip="Branch: a new chat with everything up to here"
             onClick={() => branchFrom(m, false, set)}
-          />
+          >
+            <GitBranch />
+          </ActionIcon>
         )}
       </div>
     </div>
