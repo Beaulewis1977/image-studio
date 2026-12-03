@@ -55,9 +55,10 @@ and everything else runs on this PC.
   image to edit** with a **saved mask** (a card frame with its art window,
   say). Picking the preset puts them in the tray first, exactly as if you had
   attached the image and painted the mask. When your message already has an
-  image to edit, you choose **Use the template** or **Keep my image**;
-  removing the preset before sending puts your tray back as it was (your
-  image to edit and its mask).
+  image to edit, it asks first: **Replace** your image to edit with the
+  template (yours stays as a reference; its mask is removed) or **Cancel**
+  (nothing changes). Removing the preset or the template removes only the
+  template. Never two images to edit.
   **Save current as preset…** takes your image to edit and its mask; the
   preset editor paints or changes the mask. A template in the Trash shows
   "image missing" and the rest of the preset still applies.
@@ -104,6 +105,8 @@ and everything else runs on this PC.
   not in one area (mask it first, or erase in your design app).
 - **Templates:** if the model needs a smaller copy of the template, its mask
   is scaled down with it (hard edges kept), as for any masked image.
+  Removing a template preset doesn't make your image the one to edit again,
+  and its mask stays removed: pick **Edit this one** on it (and paint again).
 
 ### Behind the scenes
 

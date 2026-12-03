@@ -55,7 +55,6 @@ import {
   toAttachments,
   useComposerInbox,
   withTemplate,
-  withoutPreset,
   type TrayItem
 } from '@/lib/attachments'
 import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
@@ -214,7 +213,7 @@ export function Composer({
   }>(null)
   /** The prompt helper's estimate (Phase 14b; Direct image mode). */
   const [helperEst, setHelperEst] = useState<Estimate | null>(null)
-  /** A template preset meets your own image to edit (Phase 14c): which one to edit. */
+  /** A template preset meets your own image to edit (Phase 14c): replace it, or Cancel. */
   const [templateAsk, setTemplateAsk] = useState<null | {
     name: string
     resolve: (useTemplate: boolean) => void
@@ -361,9 +360,9 @@ export function Composer({
   const dropPreset = (): void => {
     setPreset(null)
     const turn = ++presetTurn.current
-    // Its images go with it (Phase 14b), and yours come back as they were (14c).
-    if (itemsRef.current.some((x) => x.fromPreset || x.beforePreset))
-      setItems((cur) => withoutPreset(cur))
+    // Its images go with it (Phase 14b; a template too: yours stay as they are now).
+    if (itemsRef.current.some((x) => x.fromPreset))
+      setItems((cur) => cur.filter((x) => !x.fromPreset))
     const base = presetBase.current
     presetBase.current = null
     if (!base) return
@@ -398,18 +397,11 @@ export function Composer({
       t ? api.getAsset(t.assetId).catch(() => null) : Promise.resolve(null)
     ])
     if (turn !== presetTurn.current) return
-    // Its template (Phase 14c): never two images to edit. When yours is
-    // already there, you choose which one.
-    let useTemplate = !!t && !!ta
-    // (Your tray as it was before any preset: one picked over another asks too.)
-    if (useTemplate && withoutPreset(itemsRef.current).some((x) => x.role === 'edit')) {
-      useTemplate = await new Promise<boolean>((resolve) =>
-        setTemplateAsk({ name: p.name, resolve })
-      )
-      if (turn !== presetTurn.current) return
-    }
+    // Its template (Phase 14c): never two images to edit (you said Replace
+    // when yours was there, before anything was applied).
+    const useTemplate = !!t && !!ta
     setItems((cur) => {
-      const mine = withoutPreset(cur)
+      const mine = cur.filter((x) => !x.fromPreset)
       const add = refs.flatMap((r, k) => {
         const a = assets[k]
         // A reference that's also the template goes in only when the template isn't used.
@@ -1057,8 +1049,8 @@ ${notesBlock}`
       >
         <DialogContent className="max-w-md" data-template-ask>
           <DialogHeader
-            title="Which image should be edited?"
-            description={`“${templateAsk?.name ?? ''}” brings a template to edit, and your message already has an image to edit. Only one image is edited.`}
+            title="Replace your image to edit with the template?"
+            description={`“${templateAsk?.name ?? ''}” brings a template to edit. Your image stays as a reference; its mask is removed.`}
           />
           <DialogFooter>
             <Button
@@ -1068,7 +1060,7 @@ ${notesBlock}`
                 setTemplateAsk(null)
               }}
             >
-              Keep my image
+              Cancel
             </Button>
             <Button
               onClick={() => {
@@ -1076,7 +1068,7 @@ ${notesBlock}`
                 setTemplateAsk(null)
               }}
             >
-              Use the template
+              Replace
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1237,8 +1229,16 @@ ${notesBlock}`
           tray={items}
           // After a pick the message box is next (Ctrl+Enter sends from there).
           afterPick={() => ref.current?.focus()}
-          onPick={(p) => {
+          onPick={async (p) => {
             if (!p) return dropPreset()
+            // A template preset when you have an image to edit: Replace, or
+            // Cancel (nothing changes).
+            if (p.template && itemsRef.current.some((x) => !x.fromPreset && x.role === 'edit')) {
+              const replace = await new Promise<boolean>((resolve) =>
+                setTemplateAsk({ name: p.name, resolve })
+              )
+              if (!replace) return
+            }
             // A preset's options are for this message only: never saved as the chat's choices.
             const base = presetBase.current ?? opts
             presetBase.current = p.options ? base : null

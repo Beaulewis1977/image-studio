@@ -87,7 +87,7 @@ describe('template presets', () => {
       expect(await items.first().locator('[title="Has a mask"]').count()).toBe(1)
       await page.getByRole('button', { name: 'Remove the Frame style' }).click()
       await expect.poll(() => items.count()).toBe(0)
-      // Your own image to edit is there: you choose. Use the template → yours is a reference.
+      // Your own image to edit is there: Replace, or Cancel (nothing changes).
       await nextAttach(page, ['ref.png'])
       await page.getByRole('button', { name: 'Attach images' }).click()
       await expect.poll(() => items.count()).toBe(1)
@@ -95,23 +95,27 @@ describe('template presets', () => {
       await pick()
       const ask = page.locator('[data-template-ask]')
       await ask.waitFor()
-      await ask.getByRole('button', { name: 'Use the template' }).click()
+      expect(await ask.textContent()).toContain(
+        'Your image stays as a reference; its mask is removed.'
+      )
+      await ask.getByRole('button', { name: 'Cancel' }).click()
+      await expect.poll(() => ask.count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Remove the Frame style' }).count()).toBe(0)
+      expect(await items.count()).toBe(1)
+      expect(await items.first().textContent()).toContain('1 · Edit')
+      // Replace: the template is the one image to edit; yours is a reference.
+      await pick()
+      await ask.waitFor()
+      await ask.getByRole('button', { name: 'Replace' }).click()
       await expect.poll(() => items.count()).toBe(2)
       expect(await items.first().getAttribute('data-tray-item')).toBe(frame)
       expect(await items.first().textContent()).toContain('1 · Edit')
       expect(await items.nth(1).textContent()).toContain('2 · Ref')
-      // Removing the preset before sending: your image is the one to edit again, as before.
+      // Removing the preset removes only the template: yours stays a reference.
       await page.getByRole('button', { name: 'Remove the Frame style' }).click()
       await expect.poll(() => items.count()).toBe(1)
-      expect(await items.first().textContent()).toContain('1 · Edit')
-      // Keep my image: the template isn't attached.
-      await pick()
-      await ask.waitFor()
-      await ask.getByRole('button', { name: 'Keep my image' }).click()
-      await expect.poll(() => ask.count()).toBe(0)
-      expect(await items.count()).toBe(1)
-      expect(await items.first().textContent()).toContain('1 · Edit')
       expect(await items.first().getAttribute('data-tray-item')).not.toBe(frame)
+      expect(await items.first().textContent()).toContain('1 · Ref')
     } finally {
       await closePage(page)
     }

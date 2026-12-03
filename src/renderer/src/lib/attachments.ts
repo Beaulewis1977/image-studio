@@ -30,10 +30,6 @@ export interface TrayItem extends MessageAttachment {
   fromProject?: boolean
   /** Put in by this style preset (Phase 14b; it goes when the preset is let go). */
   fromPreset?: string
-  /** Yours, as it was before a preset's template made it a reference (Phase 14c). */
-  beforePreset?: TrayItem
-  /** A template: your own item for the same image, as it was, and where (it comes back when the preset goes). */
-  replaced?: { item: TrayItem; at: number }
 }
 
 export { imageUrl, type ImageSize } from './image-url'
@@ -61,37 +57,27 @@ export function fromAsset(a: Asset, role: 'edit' | 'reference'): TrayItem {
 }
 
 /**
- * A preset's template into your tray (Phase 14c): first, as the image to edit;
- * your image to edit becomes a reference, and your own item for the same
- * image steps aside. Both remember how they were, for `withoutPreset`.
+ * A preset's template into your tray (Phase 14c), after you said Replace:
+ * first, as the one image to edit; your image to edit becomes a reference
+ * without its mask. Your own item for the template's image becomes the image
+ * to edit with the template's copy and mask, and stays yours (removing the
+ * preset never takes it away). Never two images to edit.
  */
 export function withTemplate(mine: TrayItem[], template: TrayItem): TrayItem[] {
-  const at = mine.findIndex((x) => x.assetId === template.assetId)
-  const same = at >= 0 ? mine[at] : undefined
+  const same = mine.find((x) => x.assetId === template.assetId)
+  const first: TrayItem = same
+    ? { ...same, ...template, role: 'edit', fromPreset: undefined }
+    : template
   return [
-    { ...template, ...(same ? { replaced: { item: same, at } } : {}) },
+    first,
     ...mine
       .filter((x) => x !== same)
       .map((x) =>
         x.role === 'edit'
-          ? {
-              ...x,
-              role: 'reference' as const,
-              maskId: undefined,
-              markupId: undefined,
-              beforePreset: x
-            }
+          ? { ...x, role: 'reference' as const, maskId: undefined, markupId: undefined }
           : x
       )
   ]
-}
-
-/** The tray without the preset's images: yours exactly as they were before it. */
-export function withoutPreset(items: TrayItem[]): TrayItem[] {
-  const out = items.filter((x) => !x.fromPreset).map((x) => x.beforePreset ?? x)
-  for (const x of items)
-    if (x.fromPreset && x.replaced) out.splice(x.replaced.at, 0, x.replaced.item)
-  return out
 }
 
 /** The attachments to send (the tray's extra fields left out), the one being edited first. */
