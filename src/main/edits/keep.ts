@@ -27,7 +27,7 @@ import {
   isPng,
   type RgbaImage
 } from './png'
-import { inspectImage } from './inspect'
+import { readExif } from './inspect'
 
 /** The largest image kept (OpenAI's published edit-input limit for markup: 16,777,216 px). */
 export const KEEP_MAX_PIXELS = 16_777_216
@@ -37,6 +37,12 @@ export const KEEP_SOFT_EDGE = 4
 export type KeepResult =
   | { ok: true; bytes: Buffer; width: number; height: number; checked: number; resized: boolean }
   | { ok: false; why: string }
+
+/** A PNG's EXIF orientation, from its eXIf chunk only (no text chunk is ever inflated). */
+function pngOrientation(bytes: Uint8Array): number | undefined {
+  const exif = pngChunks(bytes).find((c) => c.type === 'eXIf')?.data
+  return exif ? readExif(exif).orientation : undefined
+}
 
 /** Colour chunks of the sent image, carried over so the kept one shows the same. */
 function colourChunks(bytes: Uint8Array): Buffer[] {
@@ -171,7 +177,7 @@ export async function keepOutsideMask(
     ['image that was sent', sent],
     ['result', result]
   ] as const) {
-    const o = inspectImage(b).orientation
+    const o = pngOrientation(b)
     if (o && o !== 1) return { ok: false, why: `The ${what} is rotated by its EXIF orientation.` }
   }
   let orig: RgbaImage

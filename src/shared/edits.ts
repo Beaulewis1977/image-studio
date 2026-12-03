@@ -273,15 +273,12 @@ export interface EditSettings {
   maxReferenceEdge: number | null
   /** Variations made by default (1–10). */
   variationCount: number
-  /** Keep everything outside the mask exactly (Phase 14c; on by default; masks only). */
-  keepOutsideMask: boolean
 }
 
 export const DEFAULT_EDIT_SETTINGS: EditSettings = {
   removeLocation: true,
   maxReferenceEdge: null,
-  variationCount: 2,
-  keepOutsideMask: true
+  variationCount: 2
 }
 
 /** The opt-in "send references at most this big" value. */

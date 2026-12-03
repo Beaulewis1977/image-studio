@@ -11,9 +11,10 @@ import type {
   Draft,
   Estimate,
   ImageAction,
+  KeepInfo,
+  KeepOutcome,
   Message,
   PartialPreview,
-  ReplyImage,
   SearchHit,
   SendOptions,
   SendOptionsPatch,
@@ -411,14 +412,12 @@ export interface StudioApi {
   stopClip(sessionId: string, messageId: string, key: string): Promise<boolean>
   /**
    * A masked edit's card: keep everything outside the mask (Phase 14c; PC
-   * only, free). `already`: a kept version was there (none made again).
-   * Null: the app is closing.
+   * only, free; its reply finished and saved). `already`: a kept version was
+   * there (none made again). Null: the app is closing.
    */
-  keepOutsideMask(
-    sessionId: string,
-    messageId: string,
-    key: string
-  ): Promise<{ keep: NonNullable<ReplyImage['keep']>; already?: true } | null>
+  keepOutsideMask(sessionId: string, messageId: string, key: string): Promise<KeepOutcome | null>
+  /** A card's image: whether it's a masked edit's result, and its kept version (from the gallery). */
+  keepInfo(assetId: string): Promise<KeepInfo>
   stopAndSendNow(sessionId: string, messageId: string): Promise<void>
   editQueued(sessionId: string, messageId: string, text: string): Promise<void>
   removeQueued(sessionId: string, messageId: string): Promise<void>

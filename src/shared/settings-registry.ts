@@ -461,16 +461,6 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['variation', 'alternatives', 'count'],
     keys: ['edits.variationCount']
   },
-  {
-    id: 'edits.keep',
-    section: 'generation',
-    sub: 'generation-edits',
-    label: 'Keep everything outside the mask exactly',
-    description:
-      'A masked edit also saves a copy that keeps every pixel outside the mask exactly as it was sent (composited and checked; both images are saved). Needs Format → PNG. Direct mode and Chat mode (a masked edit always uses the app’s edit tool).',
-    keywords: ['mask', 'keep', 'pixel', 'exact', 'composite', 'template', 'frame', 'drift'],
-    keys: ['edits.keepOutsideMask']
-  },
 
   // Chat model
   {

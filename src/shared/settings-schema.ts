@@ -152,8 +152,7 @@ export const advancedSchema = z.object({ resumableChats: z.boolean() })
 export const editsSchema = z.object({
   removeLocation: z.boolean(),
   maxReferenceEdge: z.number().int().min(512).max(8192).nullable(),
-  variationCount: z.number().int().min(1).max(10),
-  keepOutsideMask: z.boolean()
+  variationCount: z.number().int().min(1).max(10)
 })
 
 const refKeyString = z.string().max(300)

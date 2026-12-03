@@ -1,17 +1,25 @@
 // Phase 14c: keep everything outside the mask exactly. The composite and its
 // check (pure JS), then the chat service with the fake servers only (never a
-// real API): the model's result is saved first and stays whatever happens;
-// the kept version is a second image (lineage keep); a failed or cut-short
-// keep says why and is never retried.
+// real API). Keep runs only from a masked edit's card button, once its reply
+// is finished and saved; the kept version is a second image (lineage keep),
+// found again by that lineage (never a duplicate); it never runs by itself.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFile, writeFile } from 'node:fs/promises'
-import type { Message, ReplyImage } from '../src/shared/chat'
+import * as zlib from 'node:zlib'
+import type { KeepOutcome, Message, ReplyImage } from '../src/shared/chat'
 import { changedOutside, keepOutsideMask, KEEP_SOFT_EDGE } from '../src/main/edits/keep'
 import { encodePng, pngChunk, pngPixels, PNG_SIGNATURE } from '../src/main/edits/png'
-import { messagesPath, SessionLog } from '../src/main/chat/session-log'
+import { SessionLog } from '../src/main/chat/session-log'
+import { KEEP_WAIT } from '../src/main/chat/service'
 import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
+
+// zlib's synchronous inflate, counted (it works as usual): Keep never inflates text chunks.
+vi.mock('node:zlib', async (importOriginal) => {
+  const m = await importOriginal<typeof import('node:zlib')>()
+  return { ...m, inflateSync: vi.fn(m.inflateSync) }
+})
 
 type Px = [number, number, number, number]
 const px = (data: Uint8Array, w: number, x: number, y: number): Px =>
@@ -64,6 +72,17 @@ describe('the composite and its check', () => {
     expect(await changedOutside(a.data, tampered, painted)).toBe(1)
   })
 
+  it('reads only IHDR and eXIf: a compressed text chunk is never inflated', async () => {
+    const ztxt = pngChunk(
+      'zTXt',
+      Buffer.concat([Buffer.from('Comment\0\0', 'latin1'), zlib.deflateSync(Buffer.alloc(1000))])
+    )
+    const withText = Buffer.concat([PNG_SIGNATURE, orig.subarray(8, 33), ztxt, orig.subarray(33)])
+    vi.mocked(zlib.inflateSync).mockClear()
+    expect((await keepOutsideMask(withText, mask, result)).ok).toBe(true)
+    expect(zlib.inflateSync).not.toHaveBeenCalled()
+  })
+
   it('refuses what it can’t keep exactly, with a reason', async () => {
     const jpegish = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
     expect(await keepOutsideMask(orig, mask, jpegish)).toMatchObject({
@@ -101,11 +120,12 @@ afterEach(async () => {
 const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
 const imageItems = (m: Message): ReplyImage[] =>
   (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
+const keeps = () => h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')
 
-/** A masked Direct edit of a 64 × 48 photo (the fake answers 64 × 64), with keep as asked. */
+/** A masked edit of a 64 × 48 photo (the fake answers 64 × 64). */
 async function maskedEdit(
   name: string,
-  o: { keep?: boolean; format?: string; mode?: 'direct' | 'chat'; extras?: HarnessExtras } = {}
+  o: { format?: string; mode?: 'direct' | 'chat'; extras?: HarnessExtras } = {}
 ) {
   h = await chatHarness(name, {}, o.extras ?? {})
   const s = h.chat.createSession()
@@ -114,32 +134,26 @@ async function maskedEdit(
   const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
   const d = h.draft('put a boat here', {
     mode: o.mode ?? 'direct',
-    attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }],
-    ...(o.keep === false ? {} : { keep: true })
+    attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }]
   })
   await h.chat.send(s.id, { ...d, image: { ...d.image, format: o.format ?? 'png' } })
   const ms = await h.idle(s.id)
-  return { s, up, bytes, mask, ms }
-}
-
-/** Wait until the image's keep has finished (it runs after the reply is done). */
-async function kept(x: ChatHarness, sid: string): Promise<ReplyImage> {
-  for (let i = 0; i < 200; i++) {
-    const it = imageItems(reply(await x.messages(sid)))[0]
-    if (it?.keep) return it
-    await new Promise((r) => setTimeout(r, 20))
-  }
-  throw new Error('keep never finished')
+  const it = imageItems(reply(ms))[0]
+  const press = (): Promise<KeepOutcome | null> => h!.chat.keepNow(s.id, reply(ms).id, it.key)
+  return { s, up, bytes, mask, ms, it, press }
 }
 
 describe('in a chat', () => {
-  it('Direct: the result first, then the kept version (lineage keep), checked against the file sent', async () => {
-    const { s, up, bytes, mask, ms } = await maskedEdit('keep-direct')
-    expect(reply(ms).status).toBe('done')
-    const it = await kept(h!, s.id)
-    expect(it.keep).toMatchObject({ state: 'kept', checked: 32 * 48 })
+  it('never runs by itself: the card’s button keeps it (lineage keep), checked against the file sent', async () => {
+    const { up, bytes, mask, it, press } = await maskedEdit('keep-direct')
+    await new Promise((r) => setTimeout(r, 100))
+    expect(keeps()).toEqual([])
+    expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true })
+    const r = await press()
+    expect(r).toMatchObject({ checked: 32 * 48 })
+    const keptId = (r as { keptId: string }).keptId
     const result = h!.db.assets.get(it.assetId!)!
-    const keptAsset = h!.db.assets.get(it.keep!.keptId!)!
+    const keptAsset = h!.db.assets.get(keptId)!
     expect(result.lineage?.kind).toBe('mask')
     expect(keptAsset.lineage).toMatchObject({
       kind: 'keep',
@@ -155,42 +169,36 @@ describe('in a chat', () => {
     const b = await pngPixels(await readFile(keptAsset.path))
     for (let y = 0; y < 48; y++)
       for (let x = 32; x < 64; x++) expect(px(b.data, 64, x, y)).toEqual(px(a.data, 64, x, y))
-    // The model's result is untouched.
+    // The model's result is untouched; the card finds the kept version by its lineage.
     expect((await pngPixels(await readFile(result.path))).width).toBe(64)
+    expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true, keptId, checked: 32 * 48 })
   })
 
-  it('Chat mode: a masked edit always uses the app’s edit tool, so it’s kept too', async () => {
-    const { s } = await maskedEdit('keep-chat', { mode: 'chat' })
+  it('Chat mode: a masked edit always uses the app’s edit tool, so the button works there too', async () => {
+    const { press } = await maskedEdit('keep-chat', { mode: 'chat' })
     const rs = h!.fake.responses.bodies.filter((b) => b.path === '/v1/responses')
     const forced = rs.find((b) => (b.body as { tool_choice?: unknown }).tool_choice)!
     expect((forced.body as { tool_choice: unknown }).tool_choice).toEqual({
       type: 'function',
       name: 'edit_image'
     })
-    const it = await kept(h!, s.id)
-    expect(it.keep?.state).toBe('kept')
-    expect(h!.db.assets.get(it.keep!.keptId!)!.lineage?.kind).toBe('keep')
+    await new Promise((r) => setTimeout(r, 100))
+    expect(keeps()).toEqual([])
+    expect(await press()).toMatchObject({ checked: 32 * 48 })
+    expect(keeps()).toHaveLength(1)
   })
 
-  it('off: nothing more is made; the card’s button keeps it, and again says so (never a second copy)', async () => {
-    const { s, ms } = await maskedEdit('keep-off', { keep: false })
-    const it = imageItems(reply(ms))[0]
-    expect(it.keep).toBeUndefined()
-    expect(it.masked).toBe(true)
-    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
-    const first = await h!.chat.keepNow(s.id, reply(ms).id, it.key)
-    expect(first).toMatchObject({ keep: { state: 'kept', checked: 32 * 48 } })
-    expect(first?.already).toBeUndefined()
-    const again = await h!.chat.keepNow(s.id, reply(ms).id, it.key)
-    expect(again).toEqual({ keep: first!.keep, already: true })
-    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toHaveLength(1)
+  it('pressed again: the kept version that’s there, never a second copy', async () => {
+    const { press } = await maskedEdit('keep-again')
+    const first = (await press()) as { keptId: string; checked: number }
+    expect(await press()).toEqual({ ...first, already: true })
+    expect(keeps()).toHaveLength(1)
   })
 
   it('one keep at a time across the app: two presses run one after the other, one copy', async () => {
     let active = 0
     let most = 0
-    const { s, ms } = await maskedEdit('keep-queue', {
-      keep: false,
+    const { press } = await maskedEdit('keep-queue', {
       extras: {
         keepOutside: async (a, b, c) => {
           most = Math.max(most, ++active)
@@ -200,67 +208,20 @@ describe('in a chat', () => {
         }
       }
     })
-    const key = imageItems(reply(ms))[0].key
-    const [x, y] = await Promise.all([
-      h!.chat.keepNow(s.id, reply(ms).id, key),
-      h!.chat.keepNow(s.id, reply(ms).id, key)
-    ])
+    const [x, y] = await Promise.all([press(), press()])
     expect(most).toBe(1)
-    expect(x?.already).toBeUndefined()
-    expect(y?.already).toBe(true)
-    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toHaveLength(1)
+    expect(x).not.toHaveProperty('already')
+    expect(y).toHaveProperty('already', true)
+    expect(keeps()).toHaveLength(1)
   })
 
-  it('nothing recorded when it was sent: "Not recorded"', async () => {
-    const { s, ms } = await maskedEdit('keep-unrecorded', { keep: false })
-    const it = imageItems(reply(ms))[0]
-    const a = h!.db.assets.get(it.assetId!)!
+  it('any image with mask lineage gets the button; without recorded hashes: "Not recorded"', async () => {
+    const { it: item, press } = await maskedEdit('keep-unrecorded')
+    const a = h!.db.assets.get(item.assetId!)!
     const { sentSha256: _s, maskSha256: _m, ...lineage } = a.lineage!
     h!.db.assets.put({ ...a, lineage })
-    expect(await h!.chat.keepNow(s.id, reply(ms).id, it.key)).toEqual({
-      keep: { state: 'skipped', why: 'Not recorded' }
-    })
-  })
-
-  it('a result that isn’t PNG: sent as asked, not kept, and the card says so', async () => {
-    const { s } = await maskedEdit('keep-jpeg', { format: 'jpeg' })
-    const it = await kept(h!, s.id)
-    expect(it.keep).toEqual({ state: 'skipped', why: 'Not kept: the result wasn’t PNG.' })
-    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
-  })
-
-  it('a keep step that throws: the result stays saved, the message finished, the card says why', async () => {
-    const { s, ms } = await maskedEdit('keep-throws', {
-      extras: {
-        keepOutside: async () => {
-          throw new Error('out of memory')
-        }
-      }
-    })
-    expect(reply(ms).status).toBe('done')
-    const it = await kept(h!, s.id)
-    expect(it.status).toBe('done')
-    expect(h!.db.assets.get(it.assetId!)).toBeTruthy()
-    expect(it.keep).toEqual({
-      state: 'failed',
-      why: 'Not kept: out of memory. The model’s result is saved.'
-    })
-    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
-  })
-
-  it('a failed check saves nothing extra', async () => {
-    const { s } = await maskedEdit('keep-check', {
-      extras: {
-        keepOutside: async () => ({
-          ok: false,
-          why: 'The check failed: 3 pixels outside the mask changed.'
-        })
-      }
-    })
-    const it = await kept(h!, s.id)
-    expect(it.keep?.state).toBe('failed')
-    expect(it.keep?.why).toContain('3 pixels outside the mask changed')
-    expect(h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
+    expect(h!.chat.keepInfo(a.id)).toEqual({ masked: true })
+    expect(await press()).toEqual({ why: 'Not recorded' })
   })
 
   it('the image or mask changed after sending: not kept (only the exact bytes sent are used)', async () => {
@@ -271,94 +232,79 @@ describe('in a chat', () => {
     h.fake.setScenario('slow')
     const d = h.draft('put a boat here', {
       mode: 'direct',
-      attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }],
-      keep: true
+      attachments: [{ assetId: up.id, role: 'edit', maskId: mask.id }]
     })
     await h.chat.send(s.id, { ...d, image: { ...d.image, format: 'png' } })
     // The request is at the provider (held there): the file changes on disk meanwhile.
     for (let i = 0; i < 200 && !h.fake.calls.some((c) => c.path.endsWith('/images/edits')); i++)
       await new Promise((r) => setTimeout(r, 10))
     await writeFile(h.db.assets.get(up.id)!.path, photo(64, 48, { seed: 9 }))
-    await h.idle(s.id, 15_000)
-    const it = await kept(h, s.id)
-    expect(it.keep).toEqual({
-      state: 'skipped',
-      why: 'The original changed after sending: not kept'
-    })
-    expect(h.db.assets.list().filter((a) => a.lineage?.kind === 'keep')).toEqual([])
-    // What was sent is recorded with the result.
+    const ms = await h.idle(s.id, 15_000)
+    const it = imageItems(reply(ms))[0]
     expect(h.db.assets.get(it.assetId!)!.lineage).toMatchObject({
       sentSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       maskSha256: expect.stringMatching(/^[0-9a-f]{64}$/)
     })
-  })
-
-  it('starts only once the reply is finished and on disk (Direct and Chat)', async () => {
-    for (const mode of ['direct', 'chat'] as const) {
-      const seen: (string | undefined)[] = []
-      const { s } = await maskedEdit(`keep-order-${mode}`, {
-        mode,
-        extras: {
-          keepOutside: async () => {
-            // The reply as it is on disk when the keep starts.
-            const sid = h!.db.sessions.list()[0].id
-            const rows = (await readFile(messagesPath(h!.dataDir, sid), 'utf8'))
-              .split(/\r?\n/)
-              .filter(Boolean)
-              .map((l) => JSON.parse(l) as { t: string; m?: Message })
-            const last = rows.filter((r) => r.m?.role === 'assistant').at(-1)
-            seen.push(last?.m?.status)
-            return { ok: false, why: 'x' }
-          }
-        }
-      })
-      await kept(h!, s.id)
-      expect(seen).toEqual(['done'])
-      await h!.close()
-      h = undefined
-    }
-  })
-
-  it('the reply’s last write failing: nothing starts (the card’s button does it)', async () => {
-    let runs = 0
-    const flush = SessionLog.prototype.flush
-    // Every write fails once the turn has ended (the reply is done in memory, none is live):
-    // the last write of the reply.
-    const live = (): boolean =>
-      [...(h!.chat as unknown as { rts: Map<string, { live?: unknown }> }).rts.values()].some(
-        (r) => r.live
-      )
-    const spy = vi.spyOn(SessionLog.prototype, 'flush').mockImplementation(function (
-      this: SessionLog
-    ) {
-      return !live() && this.list().some((m) => m.role === 'assistant' && m.status === 'done')
-        ? Promise.reject(new Error('disk full'))
-        : flush.call(this)
+    expect(await h.chat.keepNow(s.id, reply(ms).id, it.key)).toEqual({
+      why: 'The original changed after sending: not kept'
     })
-    try {
-      const { s } = await maskedEdit('keep-flush', {
-        extras: {
-          keepOutside: async (a, b, c) => {
-            runs++
-            return keepOutsideMask(a, b, c)
-          }
+    expect(keeps()).toEqual([])
+  })
+
+  it('a result that isn’t PNG, a keep step that throws, a failed check: why, nothing extra saved', async () => {
+    const jpeg = await maskedEdit('keep-jpeg', { format: 'jpeg' })
+    expect(await jpeg.press()).toEqual({ why: 'Not kept: the result wasn’t PNG.' })
+    await h!.close()
+    const thrown = await maskedEdit('keep-throws', {
+      extras: {
+        keepOutside: async () => {
+          throw new Error('out of memory')
         }
-      })
-      await new Promise((r) => setTimeout(r, 200))
-      const m = reply(await h!.messages(s.id))
-      expect(m.status).toBe('done')
-      expect(runs).toBe(0)
-      expect(imageItems(m)[0].keep).toBeUndefined()
+      }
+    })
+    expect(await thrown.press()).toEqual({
+      why: 'Not kept: out of memory. The model’s result is saved.'
+    })
+    expect(h!.db.assets.get(thrown.it.assetId!)).toBeTruthy()
+    await h!.close()
+    const check = await maskedEdit('keep-check', {
+      extras: {
+        keepOutside: async () => ({
+          ok: false,
+          why: 'The check failed: 3 pixels outside the mask changed.'
+        })
+      }
+    })
+    expect(await check.press()).toEqual({
+      why: 'Not kept: The check failed: 3 pixels outside the mask changed. Only the model’s result is saved.'
+    })
+    expect(keeps()).toEqual([])
+  })
+
+  it('refused until its reply is finished and that is on disk', async () => {
+    const { s, ms, it } = await maskedEdit('keep-wait')
+    const m = reply(ms)
+    // As if the reply were still going (in memory only).
+    const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(s.id)!
+    rt.log.put({ ...m, status: 'streaming' }, false)
+    await expect(h!.chat.keepNow(s.id, m.id, it.key)).rejects.toThrow(KEEP_WAIT)
+    rt.log.put(m, false)
+    // Finished, but its write fails: refused too.
+    const spy = vi.spyOn(SessionLog.prototype, 'flush').mockRejectedValue(new Error('disk full'))
+    try {
+      await expect(h!.chat.keepNow(s.id, m.id, it.key)).rejects.toThrow(KEEP_WAIT)
     } finally {
       spy.mockRestore()
     }
+    expect(keeps()).toEqual([])
+    expect(await h!.chat.keepNow(s.id, m.id, it.key)).toMatchObject({ checked: 32 * 48 })
   })
 
-  it('the app closing mid-keep: the reply stays finished, nothing is written, nothing runs again', async () => {
+  it('the app closing mid-keep: the reply stays finished, nothing runs on restart', async () => {
     let runs = 0
     let started!: () => void
     const running = new Promise<void>((r) => (started = r))
-    const { s } = await maskedEdit('keep-close', {
+    const { s, it, press } = await maskedEdit('keep-close', {
       extras: {
         keepOutside: async (a, b, c) => {
           runs++
@@ -368,13 +314,13 @@ describe('in a chat', () => {
         }
       }
     })
+    const pressed = press()
     await running
     await h!.restart()
-    const m = reply(await h!.messages(s.id))
-    expect(m.status).toBe('done')
-    // The card shows the button (no keep written); nothing starts after the restart.
-    expect(imageItems(m)[0].keep).toBeUndefined()
-    expect(imageItems(m)[0].masked).toBe(true)
+    expect(await pressed).toBeNull()
+    expect(reply(await h!.messages(s.id)).status).toBe('done')
+    // Nothing landed (it was closing before the save); the card shows the button again.
+    expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true })
     await new Promise((r) => setTimeout(r, 200))
     expect(runs).toBe(1)
   })

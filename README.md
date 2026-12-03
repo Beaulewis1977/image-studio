@@ -138,7 +138,7 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 - **Print guides** in the viewer show the trim, bleed, safe area and corners (on screen only), and **backgrounds** (checkerboard, white, black, a colour) show transparent images on any colour.
 - **Colour to transparent** in Convert / Edit turns one flat colour transparent (free, on this PC).
 - **Templates**: a style preset can bring a fixed image (a card frame you cleaned in Photoshop, say) as the image to edit, with a saved mask for the part that changes.
-- **Keep everything outside the mask exactly** (the mask editor's switch, on by default): after a masked edit, a second image keeps every pixel outside the mask exactly as it was sent, checked pixel by pixel ("Checked: 0 pixels changed outside the mask"). The model's own result is kept too. Needs PNG.
+- **Keep outside the mask** (a button on a masked edit's result card, PC only, free): a second image keeps every pixel outside the mask exactly as it was sent, checked pixel by pixel ("Checked: 0 pixels changed outside the mask"). The model's own result is kept too. PNG results only; it runs only when you press it, once the reply is finished.
 
 ## Edits, masks and references
 

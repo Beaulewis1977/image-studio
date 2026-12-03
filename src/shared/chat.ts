@@ -56,11 +56,6 @@ export interface SendOptions {
    * It only set `image.size`; nothing of it reaches the prompt.
    */
   print?: PrintSize
-  /**
-   * Keep everything outside the mask exactly (Phase 14c): set when a masked
-   * edit is sent with the switch on, so Retry and a restart do the same.
-   */
-  keep?: boolean
 }
 
 /** An image card action that becomes a message (run as a Direct edit with the image). */
@@ -189,19 +184,19 @@ export interface ReplyImage {
    * the Image API path). The name is kept for chats saved before SVG.
    */
   gifTool?: boolean
-  /** A masked edit's result (Phase 14c): its card offers "Keep outside the mask" on the PC. */
-  masked?: true
-  /**
-   * Keep outside the mask (Phase 14c), after the result is saved (it stays
-   * whatever happens): kept (with the kept image and the pixels checked), or
-   * not kept and why. Written only when it ends; never run again by itself.
-   */
-  keep?: {
-    state: 'kept' | 'failed' | 'skipped'
-    keptId?: string
-    checked?: number
-    why?: string
-  }
+}
+
+/**
+ * Keep outside the mask (Phase 14c; only the card's button): the kept
+ * version (`already`: it was there, none made again), or why not.
+ */
+export type KeepOutcome = { keptId: string; checked: number; already?: true } | { why: string }
+
+/** A card's image: a masked edit's result (the button is offered), and its kept version if any. */
+export interface KeepInfo {
+  masked: boolean
+  keptId?: string
+  checked?: number
 }
 
 /** A tool card's icon (the window maps these; anything else gets the generic one). */

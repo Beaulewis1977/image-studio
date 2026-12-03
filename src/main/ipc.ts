@@ -441,6 +441,7 @@ export function registerIpc(d: IpcDeps): void {
     if (!k) throw new Error('Invalid item')
     return d.chat.keepNow(checkId(sid), checkId(messageId, 'message'), k)
   })
+  handle('chat:keepInfo', (_e, id: unknown) => d.chat.keepInfo(checkId(id, 'image')))
   handle('chat:stopAndSend', (_e, sid: unknown, mid: unknown) =>
     d.chat.stopAndSendNow(checkId(sid), checkId(mid, 'message'))
   )

@@ -36,9 +36,6 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Slider } from '../ui/slider'
 import { Tooltip } from '../ui/tooltip'
-import { Switch } from '../ui/checkbox'
-import { useApp } from '@/lib/store'
-import { applySettingsPatch } from '@/lib/settings-actions'
 
 type Tool = 'brush' | 'eraser' | Shape
 
@@ -765,7 +762,6 @@ export function MaskEditor({
                   : 'Draw on the image to show what to change.'}
               {box ? ' Shape: arrows move it, Shift+arrows resize, Enter adds it.' : ''}
             </p>
-            {kind === 'mask' && <KeepSwitch />}
             <div className="ml-auto flex items-center gap-2">
               {askDiscard ? (
                 <>
@@ -802,33 +798,5 @@ export function MaskEditor({
         </D.Content>
       </D.Portal>
     </D.Root>
-  )
-}
-
-/**
- * Keep everything outside the mask exactly (Phase 14c; a setting, on by
- * default): a masked edit also saves a copy with every pixel outside the mask
- * as it was sent, composited and checked. Masks only (markup marks where to
- * look, not an exact area).
- */
-function KeepSwitch() {
-  const edits = useApp((s) => s.settings.edits)
-  return (
-    <label
-      className="flex items-center gap-1.5 text-2xs"
-      title="Saves a second copy where every pixel outside the mask is exactly as sent (checked). Needs Format → PNG. Direct mode and Chat mode (a masked edit always uses the app’s edit tool)."
-      data-keep-switch
-    >
-      <Switch
-        checked={edits.keepOutsideMask}
-        onCheckedChange={(v) =>
-          void applySettingsPatch({ edits: { ...edits, keepOutsideMask: v } }).catch((e: unknown) =>
-            toast.error('Couldn’t save the setting', { description: errorMessage(e) })
-          )
-        }
-        aria-label="Keep everything outside the mask exactly"
-      />
-      Keep everything outside the mask exactly
-    </label>
   )
 }

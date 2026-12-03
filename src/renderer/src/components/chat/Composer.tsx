@@ -283,7 +283,6 @@ export function Composer({
   // each new message (remove one for this message); "available" ones are
   // chips above the box, one click to add.
   const projectId = useApp((s) => s.sessions.find((x) => x.id === sessionId)?.projectId ?? null)
-  const keepSetting = useApp((s) => s.settings.edits.keepOutsideMask)
   const projectRefs = useApp((s) =>
     projectId ? s.projects.find((p) => p.id === projectId)?.references : undefined
   )
@@ -554,9 +553,6 @@ export function Composer({
 
   const imageInfo = modelInfo(catalog, opts.imageModel)
   const imageCaps = imageCapsOf(catalog, opts.imageModel)
-  // Keep everything outside the mask (Phase 14c): a masked edit with the switch on.
-  const keepWanted =
-    keepSetting && opts.mode !== 'general' && items.some((x) => x.role === 'edit' && !!x.maskId)
   const imageLabel = imageInfo?.label ?? opts.imageModel.model
   // The video model (Phase 9b), when one is chosen and it makes videos.
   const videoInfo = opts.videoModel ? modelInfo(catalog, opts.videoModel) : undefined
@@ -686,7 +682,6 @@ export function Composer({
         ...opts,
         reasoningEffort: effort,
         // Keep everything outside the mask (Phase 14c): a masked edit with the switch on.
-        ...(keepWanted ? { keep: true } : {}),
         ...(promptBy && opts.mode === 'direct' && !opts.directVideo ? { promptBy } : {}),
         text: withPreset(text, preset),
         ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
@@ -997,20 +992,6 @@ ${notesBlock}`
         actions={trayActions}
         {...(trayNotes ? { notes: trayNotes } : {})}
       />
-      {keepWanted && opts.image.format !== 'png' && (
-        <div className="flex items-center gap-2 px-3 pb-1 text-2xs text-warning" data-keep-png>
-          Keep needs PNG: with {opts.image.format.toUpperCase()} the edit is sent, but nothing
-          outside the mask is kept.
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 px-2 text-2xs"
-            onClick={() => change({ image: { ...opts.image, format: 'png' } })}
-          >
-            Use PNG
-          </Button>
-        </div>
-      )}
       {painting && (
         <MaskEditor
           open

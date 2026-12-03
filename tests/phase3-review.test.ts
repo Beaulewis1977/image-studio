@@ -260,8 +260,7 @@ describe('review round 2', () => {
       edits: {
         removeLocation: false,
         maxReferenceEdge: null,
-        variationCount: 2,
-        keepOutsideMask: true
+        variationCount: 2
       }
     })
     const s = h.chat.createSession()

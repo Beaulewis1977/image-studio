@@ -254,7 +254,13 @@ function Reply({ m }: { m: Message }) {
         ) : b.kind === 'images' ? (
           <div key={i} className="my-2 flex flex-wrap gap-2">
             {b.items.map((it) => (
-              <ImageCard key={it.key} item={it} messageId={m.id} sessionId={m.sessionId} />
+              <ImageCard
+                key={it.key}
+                item={it}
+                messageId={m.id}
+                sessionId={m.sessionId}
+                finished={BRANCHABLE.has(m.status)}
+              />
             ))}
           </div>
         ) : (
@@ -470,6 +476,7 @@ function BranchButton({ tip, onClick }: { tip: string; onClick: () => void }) {
 }
 
 /** Replies that are finished one way or another (not still being written or waiting). */
+/** A finished reply (it can be branched from, and its masked edits kept outside the mask). */
 const BRANCHABLE = new Set<Message['status']>(['done', 'stopped', 'interrupted', 'failed'])
 
 export const MessageView = memo(function MessageView({

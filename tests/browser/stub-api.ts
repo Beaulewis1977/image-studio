@@ -1461,7 +1461,6 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         ...(draft.helperLayer ? { helperLayer: draft.helperLayer } : {}),
         ...(draft.promptBy ? { promptBy: draft.promptBy } : {}),
         ...(draft.print ? { print: draft.print } : {}),
-        ...(draft.keep ? { keep: true } : {}),
         ...(draft.again ? { again: draft.again } : {}),
         ...(draft.skills ? { skills: draft.skills } : {})
       })
@@ -1541,16 +1540,35 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     keepOutsideMask: async (sid, mid, key) => {
       log('keepOutsideMask', sid, mid, key)
       const m = msgs(sid).find((x) => x.id === mid)
-      const item = m?.items?.find((i) => i.key === key)
-      if (!m || item?.type !== 'image' || !item.masked) throw new Error('Not a masked edit')
-      const already = item.keep?.state === 'kept'
-      const keep =
-        item.keep?.state === 'kept'
-          ? item.keep
-          : { state: 'kept' as const, keptId: item.assetId, checked: 1536 }
-      put(sid, { ...m, items: m.items!.map((i) => (i.key === key ? { ...item, keep } : i)) })
-      emit(sid, [])
-      return { keep, ...(already ? { already: true as const } : {}) }
+      if (!m || !['done', 'stopped', 'failed', 'interrupted'].includes(m.status))
+        throw new Error('Wait for the reply to finish')
+      const item = m.items?.find((i) => i.key === key)
+      const src = state.gallery.images.find((a) => item?.type === 'image' && a.id === item.assetId)
+      if (!src || src.lineage?.kind !== 'mask') throw new Error('Not a masked edit')
+      const had = state.gallery.images.find(
+        (a) => a.lineage?.kind === 'keep' && a.lineage.parentId === src.id
+      )
+      if (had) return { keptId: had.id, checked: had.kept?.checked ?? 0, already: true as const }
+      const kept = {
+        ...src,
+        id: `${src.id}-kept`,
+        name: `${src.name} (kept)`,
+        lineage: { kind: 'keep' as const, parentId: src.id, inputIds: [src.id] },
+        kept: { checked: 1536, comparedWith: 'sent' as const, resized: false }
+      }
+      state.gallery.images.push(kept)
+      return { keptId: kept.id, checked: 1536 }
+    },
+    keepInfo: async (id) => {
+      const a = state.gallery.images.find((x) => x.id === id)
+      if (a?.lineage?.kind !== 'mask') return { masked: false }
+      const kept = state.gallery.images.find(
+        (x) => x.lineage?.kind === 'keep' && x.lineage.parentId === id
+      )
+      return {
+        masked: true,
+        ...(kept ? { keptId: kept.id, checked: kept.kept?.checked ?? 0 } : {})
+      }
     },
     stopAndSendNow: async (sid, id) => {
       log('stopAndSendNow', sid, id)

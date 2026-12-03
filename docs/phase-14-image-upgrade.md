@@ -342,9 +342,9 @@ Lengths are whole thousandths of the unit; pixels = round(length × PPI / 25.4 m
 
 ### Keep outside the mask
 
-After the result is saved (it stays whatever happens): composited onto `lineage.sentIds[0]` with `lineage.maskId`; outside (mask alpha 255) the sent pixels, inside the result (bilinear-resized if needed) with a fixed 4 px soft edge inside; the new file decoded again and every outside pixel compared in RGBA. Lineage `keep`, `Asset.kept`, the card's `keep` state (written only when it ends). A failure or a skip (not PNG) says why; never retried by itself.
+After the result is saved (it stays whatever happens): composited onto `lineage.sentIds[0]` with `lineage.maskId`; outside (mask alpha 255) the sent pixels, inside the result (bilinear-resized if needed) with a fixed 4 px soft edge inside; the new file decoded again and every outside pixel compared in RGBA. Lineage `keep` and `Asset.kept` (no state on the card). A failure or a skip (not PNG) says why; never retried by itself.
 
-Review 2: only onto the exact bytes sent (the SHA-256 of the image and the mask, recorded with the result's lineage when they're sent; a mismatch says "The original changed after sending: not kept", none says "Not recorded"). With the switch on it starts by itself only after the reply's "done" is confirmed written to disk (the flush awaited; a failed write starts nothing). A restart, Retry, settlement recovery or the app closing mid-keep start nothing and write nothing: every masked edit's card (`ReplyImage.masked`) has a **Keep outside the mask** button (PC only, free; `chat:keepOutsideMask`), which says so when a kept version is already there (never a duplicate). One keep at a time across the app (a queue); every pixel loop yields after 262,144 pixels worked on (decoders, distance, composite, the writer's row packing). Chat mode: a masked edit always uses the app's `edit_image` (OpenAI's built-in image tool never gets a mask), so keep works there the same way.
+Review 3: Keep is only the card's **Keep outside the mask** button (the switch and its setting are gone; nothing on the message, no automatic keep, nothing on restart or Retry). Every image with mask lineage gets the button (`chat:keepInfo` finds it and its kept version, a lineage child of kind `keep` in the gallery: never a stored card state, so a closed app's half-done keep is found the same way and never duplicated). The button waits for its reply to be finished and saved (the renderer says "Wait for the reply to finish"; the main process checks the status and that the log's flush succeeds, and refuses otherwise). Only onto the exact bytes sent (the SHA-256 of the image and the mask, recorded with the result's lineage when sent; a mismatch says "The original changed after sending: not kept", none says "Not recorded"). One keep at a time across the app (a queue); orientation from IHDR and eXIf only; every pixel loop yields after 262,144 pixels worked on. Chat mode: a masked edit always uses the app's `edit_image` (OpenAI's built-in image tool never gets a mask), so keep works there the same way.
 
 ### Changes from the package (14c)
 
@@ -352,7 +352,7 @@ Review 2: only onto the exact bytes sent (the SHA-256 of the image and the mask,
 2. Shirt and A4: 2480 × 3312 (×1.45) and 2416 × 3424 (×1.03), not the package's 2448 × 3264 (×1.47).
 3. The size rules include the 1:3–3:1 shape.
 4. Save for print resizes by covering, then trimming (the scale step is width-only).
-5. Keep never switches the format: "Keep needs PNG" with a Use PNG button.
+5. Keep never switches the format (review 3: there's no switch; a result that isn't PNG says "Not kept: the result wasn't PNG").
 6. The template is its own field, not a role on a reference.
 7. The PNG writer lives in `src/main/edits/png.ts` (node:zlib can't go in `src/shared`).
 8. The soft edge is fixed at 4 px; starter print sizes come only from their button.
@@ -370,9 +370,9 @@ A test frame made in the app (never your files); the estimate shown first; stop 
 0. Direct, print size "Ezra 69 × 94 mm" at 300 PPI: a frame with a flat magenta window. Asked for 816 × 1120: measure the size returned.
 1. Save for print: 815 × 1110 at 300 PPI (pHYs 11,811 px/m); Windows shows 69 × 94 mm.
 2. At 600 PPI: asked for 1632 × 2224 (measure); saved at 1630 × 2220.
-3. A masked edit (Direct), mask over the window, keep on: the check passes; Compare both. Then **Keep outside the mask** on its card: "Already kept" (no second copy).
+3. A masked edit (Direct), mask over the window, then **Keep outside the mask** on its card: the check passes; Compare both. Pressed again after a restart: the kept version is shown (no second copy).
 4. The same from a JPEG copy (made with Convert / Edit): compared with the PNG copy.
-5. A template preset (the frame and its window mask), keep on, in Chat mode with Luna: the check passes; Save for print into a picked folder; Open.
+5. A template preset (the frame and its window mask) in Chat mode with Luna, then Keep outside the mask: the check passes; Save for print into a picked folder; Open.
 6. Colour to transparent on the magenta window (free), and on an image that already has transparent pixels: they stay transparent.
 7. Guides and backgrounds on screen (free).
 8. The skill-picking cases of the two skills whose body changed (precise-edits and print-and-merch, 1.1), as in the skill-picking check above: cases 3, 7 and 14, and case 1 (print-and-merch is "also OK" there). About $0.03 more.

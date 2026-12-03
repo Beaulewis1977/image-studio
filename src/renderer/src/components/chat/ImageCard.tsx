@@ -39,7 +39,7 @@ import {
   Printer
 } from 'lucide-react'
 import { PrintSaveDialog } from '../print/PrintSaveDialog'
-import type { ReplyImage } from '@shared/chat'
+import type { KeepInfo, ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { useChats } from '@/lib/chat'
@@ -123,19 +123,39 @@ const run = (p: Promise<unknown>, ok?: string): void => {
 export function ImageCard({
   item,
   messageId,
-  sessionId
+  sessionId,
+  finished = true
 }: {
   item: ReplyImage
   messageId: string
   /** The chat it's in (its composer gets "Edit", "Use as reference"…). */
   sessionId?: string
+  /** Its reply is finished (Keep outside the mask waits until then). */
+  finished?: boolean
 }) {
-  // Kept outside the mask (Phase 14c): the kept version first, the model's own one a click away.
+  // Keep outside the mask (Phase 14c; a button on a masked edit's result, PC
+  // only): the kept version is found in the gallery (its lineage), shown
+  // first, the model's own one a click away.
+  const phone = onPhone()
   const [showModel, setShowModel] = useState(false)
   const [keeping, setKeeping] = useState(false)
-  const keptId = item.keep?.state === 'kept' ? item.keep.keptId : undefined
-  // A masked edit's result: "Keep outside the mask" (PC only, free; from what was recorded when sent).
-  const canKeep = !!item.masked && !!sessionId && !onPhone()
+  const [info, setInfo] = useState<KeepInfo | null>(null)
+  const [why, setWhy] = useState<string | null>(null)
+  const doneId = item.status === 'done' ? item.assetId : undefined
+  const converted = item.key.startsWith('convert:')
+  useEffect(() => {
+    if (phone || !doneId || converted) return
+    let live = true
+    api.keepInfo(doneId).then(
+      (r) => live && setInfo(r),
+      () => undefined
+    )
+    return () => {
+      live = false
+    }
+  }, [doneId, phone, converted])
+  const keptId = info?.keptId
+  const canKeep = !!info?.masked && !keptId && !!sessionId
   const keepNow = (): void => {
     if (!sessionId) return
     setKeeping(true)
@@ -143,7 +163,12 @@ export function ImageCard({
       .keepOutsideMask(sessionId, messageId, item.key)
       .then(
         (r) => {
-          if (r?.already) toast('Already kept outside the mask: no second copy was made.')
+          if (!r) return
+          if ('why' in r) return setWhy(r.why)
+          setWhy(null)
+          setShowModel(false)
+          setInfo({ masked: true, keptId: r.keptId, checked: r.checked })
+          if (r.already) toast('Already kept outside the mask: showing it.')
         },
         (e: unknown) => toast.error('Couldn’t keep it', { description: errorMessage(e) })
       )
@@ -158,16 +183,16 @@ export function ImageCard({
   return (
     <div className="flex w-fit max-w-full flex-col gap-2" data-image-family>
       {card}
-      {(item.keep || canKeep) && (
+      {(keptId || canKeep || why) && (
         <div
           className="flex max-w-[512px] items-center gap-2 text-2xs"
-          data-keep-line={item.keep?.state ?? 'none'}
+          data-keep-line={keptId ? 'kept' : why ? 'not-kept' : 'none'}
         >
-          {item.keep && (
-            <span className={item.keep.state === 'kept' ? 'text-muted-foreground' : 'text-warning'}>
-              {item.keep.state === 'kept'
-                ? `Checked: 0 pixels changed outside the mask (${(item.keep.checked ?? 0).toLocaleString('en-US')} compared).`
-                : item.keep.why}
+          {(keptId || why) && (
+            <span className={keptId ? 'text-muted-foreground' : 'text-warning'}>
+              {keptId
+                ? `Checked: 0 pixels changed outside the mask (${(info?.checked ?? 0).toLocaleString('en-US')} compared).`
+                : why}
             </span>
           )}
           {canKeep && (
@@ -175,11 +200,15 @@ export function ImageCard({
               size="xs"
               variant="outline"
               className="shrink-0"
-              disabled={keeping}
+              disabled={keeping || !finished}
               onClick={keepNow}
               data-keep-button
             >
-              {keeping ? 'Keeping…' : 'Keep outside the mask'}
+              {!finished
+                ? 'Wait for the reply to finish'
+                : keeping
+                  ? 'Keeping…'
+                  : 'Keep outside the mask'}
             </Button>
           )}
           {keptId && (

@@ -26,7 +26,7 @@ Edit the exact image the user means (img_N in this chat). If it's unclear which 
 - If they drew **markup** (circles, arrows, scribbles), describe what the marks mean ("replace the circled cup with a glass of water"), and ask for the marks themselves not to appear in the result.
 - Masks and markup can't be used together.
 - If the user needs part of the image pixel-for-pixel identical, tell them a model edit always redraws a little; a mask on the smallest area that must change gives the best chance.
-- If the user needs everything outside the mask unchanged, tell them about the "Keep everything outside the mask exactly" switch in the mask editor (it composites the edit back into the original and checks it). It works with masks, not markup, and needs Format → PNG.
+- If the user needs everything outside the mask unchanged, tell them to use the "Keep outside the mask" button on the result card (it composites the edit back into the original and checks it). Masks only (not markup), PNG.
 
 ## Settings to suggest (the user chooses)
 

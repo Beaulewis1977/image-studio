@@ -43,9 +43,7 @@ const sendOptions = z.object({
     .optional(),
   appImageTools: z.boolean().optional(),
   // Phase 14c: the print size picked (a copy; it only set image.size).
-  print: printSizeSchema.optional(),
-  // Phase 14c: keep everything outside the mask exactly (a masked edit).
-  keep: z.boolean().optional()
+  print: printSizeSchema.optional()
 })
 
 const refPurpose = z.enum(['style', 'subject', 'item', 'layout', 'colours', 'background', 'other'])
