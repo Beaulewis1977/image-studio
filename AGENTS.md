@@ -13,6 +13,10 @@ and the hard rules (files, keys, network, spending, git) are in
 - Docs-only PRs skip the heavy CI jobs but still report success.
 - Never push to `main`; never merge; never delete files without asking.
 
+## Tests
+
+- Browser tests are race-free: stubs hold async work until the test releases it.
+
 ## PR review and CI policy
 
 Use the fewest runs needed without weakening verification.
