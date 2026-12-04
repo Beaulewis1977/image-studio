@@ -122,6 +122,11 @@ export function TrashView() {
       if (r.deleted) toast(`Deleted ${plural(r.deleted, 'item')} for good`)
       if (r.unavailable.length) unavailableToast('deleted', r.unavailable)
       if (r.failed.length) failedDeleteToast(r.failed)
+      if (r.left)
+        toast(`${plural(r.left, 'file')} left on disk`, {
+          description:
+            'The app couldn’t prove each was the file it put in the Trash (no record of its contents, it changed, or something else uses it), so it wasn’t deleted.'
+        })
       if (!r.deleted && !r.unavailable.length && !r.failed.length)
         toast('Nothing was deleted', { description: 'Those items are no longer in the Trash.' })
     } catch (e) {

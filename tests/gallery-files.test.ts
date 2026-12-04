@@ -331,7 +331,9 @@ describe('Locate…', () => {
     await writeFile(join(outside, 'notes.txt'), 'x')
     await expect(ops.checkLocate('a1', join(outside, 'notes.txt'))).rejects.toThrow(/PNG, JPEG/)
     await writeFile(join(data, 'secrets.png'), png(8, 8))
-    await expect(ops.checkLocate('a1', join(data, 'secrets.png'))).rejects.toThrow(/can’t be used/)
+    await expect(ops.checkLocate('a1', join(data, 'secrets.png'))).rejects.toThrow(
+      /its own folder, not the Trash/
+    )
   })
   it('a token is for its own image only', async () => {
     await image('a1', 'fox.png')
@@ -416,8 +418,14 @@ describe('the app’s own copies after the Trash is emptied', () => {
     const up2 = join(data, 'uploads', 'u2.png')
     const lib = join(library, 'mine.png')
     for (const p of [up1, up2, lib]) await writeFile(p, 'x')
-    const n = await removeAppCopies(data, [up1, up2, lib], (p) => p === up2)
-    expect(n).toBe(1)
+    const sha256 = createHash('sha256').update('x').digest('hex')
+    const r = await removeAppCopies(
+      data,
+      [up1, up2, lib].map((path) => ({ path, sha256 })),
+      new Set([up2.toLowerCase()])
+    )
+    // up2 is used elsewhere: it stays (counted); the library file is never touched here.
+    expect(r).toEqual({ removed: 1, left: 1 })
     expect([existsSync(up1), existsSync(up2), existsSync(lib)]).toEqual([false, true, true])
   })
 })

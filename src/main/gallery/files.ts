@@ -21,7 +21,17 @@
 //   back its prompt and model. No file is moved or changed.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, lstat, mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink
+} from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { Asset } from '@shared/entities'
 import type {
@@ -44,6 +54,7 @@ import {
 import { log } from '../core/logger'
 import { IMAGE_EXTS, isOurSidecar, ownSidecar, sidecarOf } from '../core/sidecar'
 import { assertRealInside, isInside } from '../core/safe-paths'
+import { mayDelete } from '../core/delete-check'
 import { imageSize } from '../chat/image-store'
 import { inspectImage } from '../edits/inspect'
 import { animFields } from '../media/anim-info'
@@ -353,10 +364,27 @@ export class FileOps {
     return p.path
   }
 
-  /** Is this a file Locate… may use (an image, not in the app's own data folder)? */
-  private async checkPicked(path: string): Promise<{ bytes: Uint8Array; ext: string }> {
-    if (!isAbsolute(path) || isInside(path, this.d.dataDir) || path === this.d.dataDir)
-      throw new FileOpError('That file can’t be used.')
+  /**
+   * Is this a file Locate… may use (an image, not in the app's own data folder
+   * or a library's Trash folder, even through a link or junction)? A live
+   * image linked into the Trash could otherwise be deleted with it (1.7.2).
+   */
+  private async checkPicked(
+    path: string,
+    libraryRoot?: string
+  ): Promise<{ bytes: Uint8Array; ext: string }> {
+    if (!isAbsolute(path)) throw new FileOpError('That file can’t be used.')
+    const banned = [
+      this.d.dataDir,
+      join(this.d.libraryDir(), TRASH_DIR),
+      ...(libraryRoot ? [join(libraryRoot, TRASH_DIR)] : [])
+    ]
+    const real = await realpath(path).catch(() => path)
+    for (const b of banned) {
+      const realB = await realpath(b).catch(() => b)
+      if (isInside(path, b) || isInside(real, realB))
+        throw new FileOpError('Pick the image from its own folder, not the Trash.')
+    }
     const ext = extname(path).slice(1).toLowerCase()
     if (!IMAGE_EXTS.includes(ext)) throw new FileOpError('Choose a PNG, JPEG, WebP or GIF image.')
     const st = await lstat(path)
@@ -369,7 +397,7 @@ export class FileOps {
   async checkLocate(id: string, path: string): Promise<LocateCheck> {
     const a = this.d.db.assets.get(id)
     if (!a) throw new FileOpError('That image isn’t there any more.')
-    const { bytes, ext } = await this.checkPicked(path)
+    const { bytes, ext } = await this.checkPicked(path, a.libraryRoot)
     const size = imageSize(bytes)
     const format = ext === 'jpeg' ? 'jpg' : ext
     const hash = createHash('sha256').update(bytes).digest('hex')
@@ -401,7 +429,7 @@ export class FileOps {
     const path = this.take(token, id)
     const a = db.assets.get(id)
     if (!a) throw new FileOpError('That image isn’t there any more.')
-    const { bytes } = await this.checkPicked(path)
+    const { bytes } = await this.checkPicked(path, a.libraryRoot)
     let target = path
     let root = this.libraryRootOf({ path, libraryRoot: a.libraryRoot })
     let copied = false
@@ -641,30 +669,37 @@ async function readSidecar(path: string): Promise<{
 /**
  * After you emptied the Trash (confirmed): an upload's or a waiting image's
  * file is the app's own copy in its data folder (uploads\ or pending\), so it
- * goes too, unless another record still uses it. Nothing outside those two
- * folders is ever removed here.
+ * goes too, unless something else uses it (`used`: lower-cased paths). Nothing
+ * outside those two folders is ever removed here, and only a file whose bytes
+ * match its record's SHA-256 (core/delete-check); anything else stays and is
+ * counted in `left`.
  */
 export async function removeAppCopies(
   dataDir: string,
-  paths: readonly string[],
-  stillUsed: (path: string) => boolean
-): Promise<number> {
+  copies: readonly { path: string; sha256?: string }[],
+  used: ReadonlySet<string>
+): Promise<{ removed: number; left: number }> {
   const own = [join(dataDir, 'uploads'), join(dataDir, 'pending')]
-  let n = 0
-  for (const p of new Set(paths)) {
-    if (!own.some((d) => isInside(p, d)) || stillUsed(p)) continue
+  let removed = 0
+  let left = 0
+  const seen = new Set<string>()
+  for (const c of copies) {
+    const key = c.path.toLowerCase()
+    const root = own.find((d) => isInside(c.path, d))
+    if (!root || seen.has(key)) continue
+    seen.add(key)
     try {
-      await assertRealInside(p, own)
-      const st = await lstat(p)
-      if (!st.isFile() || st.isSymbolicLink()) continue
-      await unlink(p)
-      n++
+      const check = await mayDelete(c.path, root, c.sha256, used)
+      if (check === 'no') left++
+      if (check !== 'yes') continue
+      await unlink(c.path)
+      removed++
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
         log.warn(`Couldn’t remove an app copy: ${(err as Error).message}`)
     }
   }
-  return n
+  return { removed, left }
 }
 
 /** The record's format for a file's real type (its extension when the type isn't known). */

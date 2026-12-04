@@ -592,16 +592,13 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     onDeleted: async (entries) => {
       for (const e of entries) if (e.kind === 'session') await chat.forgetSession(e.record.id)
       const images = entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)
+      let left = 0
       if (images.length) {
+        // Anything a live image or another Trash item uses (moved or in place) stays.
         const used = new Set(db.assets.list().map((a) => a.path.toLowerCase()))
-        for (const i of trash.list())
-          for (const e of i.entries)
-            if (e.kind === 'image') used.add((e.record as Asset).path.toLowerCase())
-        await removeAppCopies(
-          dataDir,
-          images.map((a) => a.path),
-          (p) => used.has(p.toLowerCase())
-        )
+        for (const p of trash.inPlacePaths()) used.add(p.toLowerCase())
+        for (const i of trash.list()) for (const f of i.files) used.add(f.to.toLowerCase())
+        left = (await removeAppCopies(dataDir, images, used)).left
         for (const a of images) await thumbs.forget(a.id)
       }
       const gone = new Set(entries.filter((e) => e.kind === 'collection').map((e) => e.record.id))
@@ -612,6 +609,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
             .filter((a) => a.collectionIds?.some((c) => gone.has(c)))
             .map((a) => ({ ...a, collectionIds: a.collectionIds!.filter((c) => !gone.has(c)) }))
         )
+      return left
     }
   })
   await trash.load()

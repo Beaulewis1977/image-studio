@@ -25,8 +25,7 @@
 //   the next start. If the library's drive isn't connected then, the journal
 //   is kept and the Trash waits (nothing else in it changes) until it is.
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, realpath, rmdir, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type {
@@ -48,6 +47,7 @@ import { plural } from '@shared/format'
 import { uniqueName } from '@shared/naming'
 import { JsonStore, writeFileAtomic } from '../core/json-store'
 import { assertRealInside, isInside, UnsafeWriteError } from '../core/safe-paths'
+import { mayDelete, sha256File } from '../core/delete-check'
 import { log } from '../core/logger'
 import { ownSidecar, sidecarOf } from '../core/sidecar'
 import {
@@ -160,7 +160,7 @@ export interface TrashOptions {
    * After a permanent delete you confirmed: the app's own data for what was
    * deleted (a chat's messages file in the data folder) is removed too.
    */
-  onDeleted?: (entries: TrashEntry[]) => Promise<void>
+  onDeleted?: (entries: TrashEntry[]) => Promise<number | void>
   /**
    * Your skills (Phase 14a): a skill's record holds its whole SKILL.md, so
    * its file can be removed when it goes to the Trash and written again when
@@ -648,7 +648,7 @@ export class TrashService {
       await trustedTrashDir(trashRoot, library, true)
       const ext = extname(a.path)
       const to = place(basename(a.path, ext), ext)
-      files.push({ from: a.path, to, bytes: (await stat(a.path)).size })
+      files.push({ from: a.path, to, bytes: (await stat(a.path)).size, ...(await hashOf(a.path)) })
       // The image's own sidecar .json goes with it (and comes back with it).
       const sc = await ownSidecar(a.path, a)
       if (sc && !taken.has(sc.toLowerCase())) {
@@ -658,7 +658,8 @@ export class TrashService {
           from: sc,
           to: place(basename(to, extname(to)), '.json'),
           bytes: (await stat(sc)).size,
-          sidecarFor: a.path
+          sidecarFor: a.path,
+          ...(await hashOf(sc))
         })
       }
     }
@@ -727,7 +728,7 @@ export class TrashService {
       const item = await this.commitTrash(
         itemId,
         entries,
-        [{ from, to, bytes: st.size, skill: r.name }],
+        [{ from, to, bytes: st.size, skill: r.name, ...(await hashOf(from)) }],
         `Skill “${r.name}”`,
         trashRoot
       )
@@ -1074,6 +1075,23 @@ export class TrashService {
         fail(item, err)
       }
     }
+    // Every file deleted here passes one check (core/delete-check): inside a
+    // folder taken from the current settings (the library's .trash folder, or
+    // the library for a file left in place; never trash.json's), its bytes
+    // what was recorded, and nothing else using it. Anything else stays on
+    // disk and is counted.
+    const library = this.o.libraryDir()
+    const trashDir = join(library, TRASH_DIR)
+    const used = this.usedBesides(new Set(ready.map((i) => i.id)))
+    let left = 0
+    const unlinkChecked = async (p: string, root: string, sha?: string): Promise<void> => {
+      const c = await mayDelete(p, root, sha, used)
+      if (c === 'no') left++
+      if (c !== 'yes') return
+      await unlink(p).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') throw err
+      })
+    }
     // Shared files whose last images are these (an item that stays still uses
     // its files), only those you confirmed, and only if they're still the same.
     const ok = new Map(allowed.map((o) => [o.path.toLowerCase(), o]))
@@ -1084,12 +1102,8 @@ export class TrashService {
       const sidecar = o.sidecar && want.sidecar?.sha256 === o.sidecar.sha256 ? o.sidecar : null
       try {
         // Its sidecar first: if the image can't go, it's still whole, and a retry finishes.
-        for (const p of [...(sidecar ? [sidecar.path] : []), o.path]) {
-          await assertRealInside(p, [o.library])
-          await unlink(p).catch((err: NodeJS.ErrnoException) => {
-            if (err.code !== 'ENOENT') throw err
-          })
-        }
+        if (sidecar) await unlinkChecked(sidecar.path, library, sidecar.sha256)
+        await unlinkChecked(o.path, library, o.sha256)
       } catch (err) {
         for (const h of o.holders) blocked.add(h)
         log.warn(`Couldn't delete a shared image file: ${(err as Error).message}`)
@@ -1101,15 +1115,16 @@ export class TrashService {
         continue
       }
       try {
+        // Only files the Trash moved, inside the current library's own .trash
+        // folder (no links); a file trash.json places anywhere else stays.
+        const real = item.files.length ? await trustedTrashDir(trashDir, library, false) : null
         for (const f of item.files) {
-          const root = item.trashRoot ?? dirname(dirname(f.to))
-          // Only files the Trash moved, inside the library's own .trash folder (no links).
-          const real = await trustedTrashDir(root, dirname(root), false)
-          if (!real) continue // the library is here but its Trash folder is gone: nothing left
-          await assertTrashFile(f.to, root, item.id)
-          await unlink(f.to).catch((err: NodeJS.ErrnoException) => {
-            if (err.code !== 'ENOENT') throw err
-          })
+          if (!real || !same(dirname(f.to), join(trashDir, item.id))) {
+            if (await lstat(f.to).catch(() => null)) left++
+            continue
+          }
+          await assertTrashFile(f.to, trashDir, item.id)
+          await unlinkChecked(f.to, trashDir, f.sha256 ?? recordedHash(item, f))
           await removeIfEmpty(dirname(f.to))
         }
         done.add(item.id)
@@ -1122,10 +1137,15 @@ export class TrashService {
     })
     await this.store.flush()
     if (this.o.onDeleted && done.size)
-      await this.o
+      left += await this.o
         .onDeleted(items.filter((i) => done.has(i.id)).flatMap((i) => i.entries))
-        .catch((err: unknown) => log.warn(`After deleting: ${(err as Error).message}`))
-    return { deleted: done.size, unavailable, failed: [...failed] }
+        .then((n) => n ?? 0)
+        .catch((err: unknown) => {
+          log.warn(`After deleting: ${(err as Error).message}`)
+          return 0
+        })
+    if (left) log.info(`Emptying the Trash left ${left} file(s) on disk (not provably the Trash's)`)
+    return { deleted: done.size, unavailable, failed: [...failed], ...(left ? { left } : {}) }
   }
 
   /**
@@ -1142,9 +1162,10 @@ export class TrashService {
       for (const p of pathsInPlace(i)) used.add(p.toLowerCase())
     }
     const checked = new Map<string, SharedDelete | null>()
+    // The current library (from settings), never the one trash.json names.
+    const library = this.o.libraryDir()
     for (const i of this.store.value.items) {
       if (!ids.has(i.id)) continue
-      const library = i.trashRoot ? dirname(i.trashRoot) : this.o.libraryDir()
       for (const k of i.kept ?? []) {
         const key = k.path.toLowerCase()
         if (used.has(key)) continue
@@ -1156,6 +1177,23 @@ export class TrashService {
       }
     }
     return [...checked.values()].filter((o): o is SharedDelete => !!o)
+  }
+
+  /**
+   * Every path something other than items `ids` uses (lower-cased): live
+   * images, and the other Trash items' images in place (not the old name of a
+   * file they moved), moved files and kept files. Deleting for good never
+   * removes one of these.
+   */
+  private usedBesides(ids: ReadonlySet<string>): Set<string> {
+    const used = new Set(this.o.db.assets.list().map((a) => a.path.toLowerCase()))
+    for (const i of this.store.value.items) {
+      if (ids.has(i.id)) continue
+      for (const p of pathsInPlace(i)) used.add(p.toLowerCase())
+      for (const f of i.files) used.add(f.to.toLowerCase())
+      for (const k of i.kept ?? []) used.add(k.path.toLowerCase())
+    }
+    return used
   }
 
   /**
@@ -1196,14 +1234,22 @@ function imagesLabel(list: readonly Pick<Asset, 'name'>[]): string {
   return list.length === 1 ? `Image “${list[0].name}”` : `${list.length} images`
 }
 
-async function sha256Of(path: string): Promise<string | null> {
-  try {
-    const h = createHash('sha256')
-    for await (const chunk of createReadStream(path)) h.update(chunk as Buffer)
-    return h.digest('hex')
-  } catch {
-    return null
-  }
+const sha256Of = sha256File
+
+/** A file's hash to record when it's moved into the Trash ({} if it can't be read). */
+async function hashOf(path: string): Promise<{ sha256?: string }> {
+  const sha256 = await sha256File(path)
+  return sha256 ? { sha256 } : {}
+}
+
+/** An older moved file with no hash of its own: its image record's (never a sidecar's or a skill's). */
+function recordedHash(item: StoredItem, f: TrashedFile): string | undefined {
+  if (f.sidecarFor || f.skill) return undefined
+  const key = f.from.toLowerCase()
+  for (const e of item.entries)
+    if (e.kind === 'image' && (e.record as Asset).path?.toLowerCase() === key)
+      return (e.record as Asset).sha256 || undefined
+  return undefined
 }
 
 /** A shared file staying in place for another image: what it is now (null if it can't be proven). */
