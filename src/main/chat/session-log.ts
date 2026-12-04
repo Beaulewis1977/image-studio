@@ -16,7 +16,7 @@
 // The file is rewritten compactly (atomically) when it grows large.
 
 import { join } from 'node:path'
-import type { Message } from '@shared/chat'
+import { dropWorkingNotes, type Message } from '@shared/chat'
 import { log } from '../core/logger'
 import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
 import type { ChatState } from '../providers/types'
@@ -101,29 +101,32 @@ export class SessionLog {
       if ((m.status === 'sending' || m.status === 'streaming') && !resumable(m)) {
         // One you'd pressed Stop on is stopped (never picked up again).
         const { stopping, ...rest } = m
-        l.messages.set(m.id, {
-          ...rest,
-          status: stopping ? 'stopped' : 'interrupted',
-          updatedAt: now,
-          charged: m.role === 'assistant' ? 'maybe' : m.charged,
-          items: m.items?.map((i) =>
-            i.type === 'image' && i.status === 'pending'
-              ? { ...i, status: 'failed' as const }
-              : i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')
-                ? {
-                    ...i,
-                    status: 'cancelled' as const,
-                    // A card that waited for your OK: it can't be OK'd any more (Retry asks again).
-                    ...(i.status === 'waiting'
-                      ? {
-                          confirm: undefined,
-                          note: 'The app closed while this waited for your OK. Retry the reply to ask again.'
-                        }
-                      : {})
-                  }
-                : i
-          )
-        })
+        l.messages.set(
+          m.id,
+          dropWorkingNotes({
+            ...rest,
+            status: stopping ? 'stopped' : 'interrupted',
+            updatedAt: now,
+            charged: m.role === 'assistant' ? 'maybe' : m.charged,
+            items: m.items?.map((i) =>
+              i.type === 'image' && i.status === 'pending'
+                ? { ...i, status: 'failed' as const }
+                : i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')
+                  ? {
+                      ...i,
+                      status: 'cancelled' as const,
+                      // A card that waited for your OK: it can't be OK'd any more (Retry asks again).
+                      ...(i.status === 'waiting'
+                        ? {
+                            confirm: undefined,
+                            note: 'The app closed while this waited for your OK. Retry the reply to ask again.'
+                          }
+                        : {})
+                    }
+                  : i
+            )
+          })
+        )
         l.queue({ t: 'put', m: l.messages.get(m.id)! }, true)
       }
     }

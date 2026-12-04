@@ -3,6 +3,81 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.7.2: Fixes (queued replies, Trash, links)
+
+A small patch release for things the 1.7.1 real-data check found. The causes
+were found from the app's own records and the code ($0). Checked against
+OpenAI's background mode guide on 2026-12-03.
+
+### Fixed
+
+- **A reply picked up after a restart could wait at OpenAI for a long time
+  with no sign of it.** After 2 minutes still queued, the card now says:
+  "Still queued at OpenAI after 2 minutes: it hasn't started yet. You can
+  keep waiting, or press Stop to cancel it there." The note goes as soon as
+  OpenAI starts on it, and when the reply ends. OpenAI's docs give no time
+  limit for a queued reply, so the app keeps checking and never cancels it by
+  itself; Stop works as before (a stopped reply may have been charged).
+- **Trashing an image could leave its file in the library** when an earlier
+  image with the same name was already in the Trash (its file had moved
+  there, freeing the name). The file now moves into the Trash, and Restore
+  brings it back under its name, or a free one if that's taken (never over a
+  file). Renaming such an image renames its file too. A file already left in
+  place stays on disk when you empty the Trash (see below).
+- **A link the app won't open** (such as `sandbox:/mnt/data/img_1.png`, which
+  a model sometimes writes) did nothing when clicked. It now says "Link not
+  opened", as other links the app refuses do. Which links open is unchanged.
+- **Emptying the Trash is stricter** (it's the app's only permanent delete;
+  this was so in every earlier version). A file is deleted for good only if:
+  - it's one the Trash moved into the library's Trash folder, or the app's
+    own copy (an upload or a waiting image), with each folder taken from your
+    current settings, never from the Trash's own list;
+  - that folder really is inside the app's data folder or the library's Trash
+    folder (a link or junction can't lead a delete anywhere else); the same
+    goes for a deleted chat's history and an image's thumbnails;
+  - it still has exactly the contents recorded for it;
+  - no image and nothing else in the Trash uses it.
+
+  A file left in place in your library (because another image used it when
+  it went to the Trash) is never deleted for good. Everything that stays on
+  disk is counted once, and the Trash says how many files it left. Files
+  moved to the Trash from 1.7.2 on have their contents recorded.
+
+- **Locate…** no longer accepts a file inside the Trash folder or the app's
+  data folder ("Pick the image from its own folder, not the Trash."), so an
+  image is never linked to a file the Trash will delete.
+
+### Known limits
+
+- If you replace an image's file yourself in Explorer, renaming it in the
+  app moves the file that's there now.
+- Files left in place in your library when they went to the Trash stay on
+  disk after you empty it (the Trash says how many); delete them yourself if
+  you don't need them.
+- Sidecar files (`.json` next to an image) and skill files that went to the
+  Trash before 1.7.2 have no recorded contents, so emptying the Trash leaves
+  them on disk (in the library's `.trash` folder). Images and uploads are
+  deleted as before.
+
+### Behind the scenes
+
+- The Keep test "never reads or writes the chat log" could fail on a busy PC:
+  the test's own delayed chat save landed while Keep ran. Keep never touches
+  the chat log; the test now waits for its own save first, and a second case
+  slows Keep down to prove it. No assertion was loosened.
+- Tests with the fake servers only: a reply held queued until the test
+  releases it (the note, Stop, the finish), the Trash with a reused name
+  (moves, restore in both orders, rename, Empty Trash never deleting a file a
+  live image uses, a file whose bytes changed, or one outside the library and
+  data folders); browser tests for the note with Stop and for the link note.
+- Tests for every permanent delete: a Trash list naming another folder, a
+  file a live image or another Trash item uses (also through a junction),
+  changed or unrecorded contents, uploads, chat history and thumbnail
+  folders leading outside the data folder, files left in place staying, the
+  count of files left, and Locate… into the Trash (also through a junction);
+  each fails on the code before it.
+- No new dependencies. The attachment and image-input code is unchanged.
+
 ## 1.7.1: Message icons and fixes
 
 A small patch release: message actions you can find, and fixes for things

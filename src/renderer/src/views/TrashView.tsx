@@ -122,6 +122,11 @@ export function TrashView() {
       if (r.deleted) toast(`Deleted ${plural(r.deleted, 'item')} for good`)
       if (r.unavailable.length) unavailableToast('deleted', r.unavailable)
       if (r.failed.length) failedDeleteToast(r.failed)
+      if (r.left)
+        toast(`${plural(r.left, 'file')} left on disk`, {
+          description:
+            'The Trash never deletes a file left in your library because another image used it, or one it can’t prove is the file it moved (no record of its contents, it changed, or something else uses it).'
+        })
       if (!r.deleted && !r.unavailable.length && !r.failed.length)
         toast('Nothing was deleted', { description: 'Those items are no longer in the Trash.' })
     } catch (e) {

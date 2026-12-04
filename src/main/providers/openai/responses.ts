@@ -712,6 +712,17 @@ export async function runChat(
   )
 }
 
+/** How long a reply may wait "queued" at OpenAI before the card says so (1.7.2). */
+export const QUEUED_NOTE_MS = 2 * 60_000
+
+/**
+ * Said on the card while OpenAI has kept a reply queued that long. Plain facts
+ * only: OpenAI gives no time limit for a queued response, the app checks only
+ * every few seconds, and it doesn't say whether a cancelled one is billed.
+ */
+export const QUEUED_NOTE =
+  'Still queued at OpenAI after 2 minutes: it hasn’t started yet. You can keep waiting, or press Stop to cancel it there.'
+
 /**
  * Pick up a turn after a restart. The response is read whole once it's done
  * (GET /responses/{id}, checked every few seconds while it's queued or in
@@ -719,12 +730,18 @@ export async function runChat(
  * the saved text and the stream position can't be guaranteed to match after a
  * crash, so nothing is appended twice. Images already saved are recognised by
  * their item id (the app skips them).
+ *
+ * OpenAI documents no time limit for a queued response, so it's checked for
+ * as long as it takes (the app never cancels it by itself). Queued for
+ * QUEUED_NOTE_MS, the reply gets QUEUED_NOTE; it's taken off as soon as
+ * OpenAI starts on it, or the reply ends (Stop too).
  */
 export async function resumeChat(
   client: OpenAIClient,
   handle: JobHandle,
   req: ChatRequest,
-  ctx: ChatContext
+  ctx: ChatContext,
+  opts: { queuedNoteMs?: number } = {}
 ): Promise<ChatOutcome> {
   const t: Turn = {
     req,
@@ -736,32 +753,56 @@ export async function resumeChat(
     imageModel:
       typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : req.nativeImage?.model
   }
+  const noteAfter = opts.queuedNoteMs ?? QUEUED_NOTE_MS
+  let queuedSince: number | undefined
+  // Taken off only if this run showed it (one from before a restart goes
+  // when the reply is picked up, and every note like it when the reply ends).
+  let shown = false
+  const unnote = (): void => {
+    if (shown) ctx.emit({ type: 'notice', text: QUEUED_NOTE, gone: true })
+    shown = false
+  }
   let wait = 2_000
-  for (;;) {
-    if (ctx.signal.aborted) throw new ProviderError(transportError('cancelled'), 'maybe')
-    let resp: Json
-    try {
-      resp = await client.request<Json>('GET', `/responses/${handle.id}`, {
-        signal: ctx.signal,
-        maxBytes: 256 * 1024 * 1024
+  try {
+    for (;;) {
+      if (ctx.signal.aborted) throw new ProviderError(transportError('cancelled'), 'maybe')
+      let resp: Json
+      try {
+        resp = await client.request<Json>('GET', `/responses/${handle.id}`, {
+          signal: ctx.signal,
+          maxBytes: 256 * 1024 * 1024
+        })
+      } catch (err) {
+        throw asProviderError(err, true)
+      }
+      const status = String(resp.status ?? '')
+      if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
+      if (status === 'failed')
+        throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
+      if (status === 'cancelled') throw new ProviderError(transportError('cancelled'), 'maybe')
+      if (status === 'queued') {
+        queuedSince ??= Date.now()
+        if (!shown && Date.now() - queuedSince >= noteAfter) {
+          ctx.emit({ type: 'notice', text: QUEUED_NOTE, whileWorking: true })
+          shown = true
+        }
+      } else {
+        // OpenAI started on it: a result may be on its way, so the note goes.
+        queuedSince = undefined
+        unnote()
+      }
+      ctx.onProgress?.(null, status === 'queued' ? 'Queued at OpenAI' : 'Still working at OpenAI')
+      await new Promise<void>((r) => {
+        const timer = setTimeout(r, wait)
+        ctx.signal.addEventListener('abort', () => {
+          clearTimeout(timer)
+          r()
+        })
       })
-    } catch (err) {
-      throw asProviderError(err, true)
+      wait = Math.min(15_000, Math.round(wait * 1.5))
     }
-    const status = String(resp.status ?? '')
-    if (status === 'completed' || status === 'incomplete') return wholeResponse(t, req, ctx, resp)
-    if (status === 'failed')
-      throw new ProviderError({ ...classifyResponseError(resp.error), terminal: true }, 'maybe')
-    if (status === 'cancelled') throw new ProviderError(transportError('cancelled'), 'maybe')
-    ctx.onProgress?.(null, status === 'queued' ? 'Queued at OpenAI' : 'Still working at OpenAI')
-    await new Promise<void>((r) => {
-      const timer = setTimeout(r, wait)
-      ctx.signal.addEventListener('abort', () => {
-        clearTimeout(timer)
-        r()
-      })
-    })
-    wait = Math.min(15_000, Math.round(wait * 1.5))
+  } finally {
+    unnote()
   }
 }
 

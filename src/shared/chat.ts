@@ -211,6 +211,14 @@ type KeptComparedWith = KeptRecord['comparedWith']
  * The check's words for the file a kept version was compared with: the
  * file itself needs none; a copy that went says which one.
  */
+/** A reply that isn't working any more loses the notes that held only while it worked (1.7.2). */
+export function dropWorkingNotes(m: Message): Message {
+  if (!m.workingNotices?.length || m.status === 'sending' || m.status === 'streaming') return m
+  const working = new Set(m.workingNotices)
+  const notices = (m.notices ?? []).filter((n) => !working.has(n))
+  return { ...m, notices: notices.length ? notices : undefined, workingNotices: undefined }
+}
+
 export function keptComparedLabel(c: KeptComparedWith | undefined): string | undefined {
   if (c === 'png-copy') return 'compared with the PNG copy that was sent'
   if (c === 'smaller-copy') return 'compared with the smaller copy that was sent'
@@ -327,6 +335,11 @@ export interface Message {
   stopping?: boolean
   /** Things you should know ("2.6 isn't available in chat yet; used 2.5"). */
   notices?: string[]
+  /**
+   * Which of `notices` hold only while the reply works (1.7.2: "Still queued
+   * at OpenAI"): they go when it ends, however it ends (dropWorkingNotes).
+   */
+  workingNotices?: string[]
   /** The background job (journal) for this reply, while it runs. */
   jobId?: string
 }

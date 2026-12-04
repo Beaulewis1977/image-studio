@@ -359,11 +359,19 @@ describe('in a chat', () => {
     expect(await h!.chat.keepNow(it.assetId!)).toMatchObject({ checked: 32 * 48 })
   })
 
-  it('independent of the reply: never reads or writes the chat log, even while the reply runs again', async () => {
-    const { s, ms, press } = await maskedEdit('keep-no-log')
-    // Its reply running again (as a Retry would), in memory.
+  /**
+   * Its reply running again (as a Retry would). The row is written and saved
+   * before the spies go in, so no save of the test's own is still waiting (a
+   * delayed save landing inside press() under load was the race): anything
+   * the spies see is Keep's.
+   */
+  async function replyRunningAgain(s: { id: string }, ms: Message[]): Promise<void> {
     const rt = (h!.chat as unknown as { rts: Map<string, { log: SessionLog }> }).rts.get(s.id)!
-    rt.log.put({ ...reply(ms), status: 'streaming' }, false)
+    rt.log.put({ ...reply(ms), status: 'streaming' })
+    await rt.log.flush()
+  }
+
+  function spyLog(): { touched: string[]; restore: () => void } {
     const touched: string[] = []
     const spies = (['get', 'list', 'put', 'flush', 'appendText'] as const).map((k) => {
       const orig = SessionLog.prototype[k] as (...a: unknown[]) => unknown
@@ -375,10 +383,38 @@ describe('in a chat', () => {
         return orig.apply(this, a)
       } as never)
     })
+    return { touched, restore: () => spies.forEach((x) => x.mockRestore()) }
+  }
+
+  it('independent of the reply: never reads or writes the chat log, even while the reply runs again', async () => {
+    const { s, ms, press } = await maskedEdit('keep-no-log')
+    await replyRunningAgain(s, ms)
+    const { touched, restore } = spyLog()
     try {
       expect(await press()).toMatchObject({ checked: 32 * 48 })
     } finally {
-      for (const x of spies) x.mockRestore()
+      restore()
+    }
+    expect(touched).toEqual([])
+    expect(keeps()).toHaveLength(1)
+  })
+
+  it('never touches the chat log however long Keep takes (a slow PC)', async () => {
+    const { s, ms, press } = await maskedEdit('keep-no-log-slow', {
+      extras: {
+        // Longer than the chat log's delayed save (250 ms).
+        keepOutside: async (a, b, c) => {
+          await new Promise((r) => setTimeout(r, 400))
+          return keepOutsideMask(a, b, c)
+        }
+      }
+    })
+    await replyRunningAgain(s, ms)
+    const { touched, restore } = spyLog()
+    try {
+      expect(await press()).toMatchObject({ checked: 32 * 48 })
+    } finally {
+      restore()
     }
     expect(touched).toEqual([])
     expect(keeps()).toHaveLength(1)

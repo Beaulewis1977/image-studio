@@ -340,6 +340,12 @@ export interface TrashedFile {
   sidecarFor?: string
   /** One of your skills' SKILL.md (Phase 14a): the skill's name (it comes back under a free name). */
   skill?: string
+  /**
+   * Its bytes' SHA-256 when it was moved (1.7.2): deleting for good removes it
+   * only if it's still that file. Older entries have none (an image's file
+   * uses its record's hash; anything else stays on disk when the Trash is emptied).
+   */
+  sha256?: string
 }
 
 export interface TrashItem {
@@ -370,4 +376,9 @@ export interface DeleteResult {
   deleted: number
   unavailable: string[]
   failed: string[]
+  /**
+   * Files left on disk (1.7.2): not provably the file the Trash recorded (no
+   * hash, other bytes, outside its folders, or something else uses it).
+   */
+  left?: number
 }

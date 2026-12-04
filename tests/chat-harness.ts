@@ -63,6 +63,8 @@ export interface HarnessExtras {
   keepOutside?: ChatServiceDeps['keepOutside']
   /** Images in the Trash (Phase 14c keep). */
   trashedAssets?: ChatServiceDeps['trashedAssets']
+  /** How long a resumed OpenAI reply waits queued before its note (1.7.2; default 2 min). */
+  queuedNoteMs?: number
 }
 
 export interface ChatHarness {
@@ -212,7 +214,8 @@ export async function chatHarness(
       fallback,
       efforts,
       options: optionMemory,
-      hasKey: () => true
+      hasKey: () => true,
+      ...(extras.queuedNoteMs !== undefined ? { queuedNoteMs: extras.queuedNoteMs } : {})
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
     const geminiModels = new GeminiModels(

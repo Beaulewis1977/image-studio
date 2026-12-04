@@ -566,11 +566,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     libraryDir,
     db,
     // (The Trash is made below; this is only called when you rename.)
-    trashedPaths: () =>
-      trash
-        .list()
-        .flatMap((i) => i.entries.filter((e) => e.kind === 'image'))
-        .map((e) => (e.record as Asset).path)
+    trashedPaths: () => trash.inPlacePaths()
   })
   // Thumbnails: made by a hidden, sandboxed worker window, cached in thumbs\.
   const thumbWorker = new ThumbWorker(join(__dirname, '../preload'))
@@ -593,20 +589,19 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // After a permanent delete you confirmed: a deleted chat's messages file goes
     // too, and for images the app's own data (its copy of an upload or a waiting
     // image, and its thumbnails); a deleted collection leaves its images.
+    // Returns how many files it left on disk (the delete check refused them).
     onDeleted: async (entries) => {
-      for (const e of entries) if (e.kind === 'session') await chat.forgetSession(e.record.id)
+      let left = 0
+      for (const e of entries)
+        if (e.kind === 'session') left += await chat.forgetSession(e.record.id)
       const images = entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)
       if (images.length) {
+        // Anything a live image or another Trash item uses (moved or in place) stays.
         const used = new Set(db.assets.list().map((a) => a.path.toLowerCase()))
-        for (const i of trash.list())
-          for (const e of i.entries)
-            if (e.kind === 'image') used.add((e.record as Asset).path.toLowerCase())
-        await removeAppCopies(
-          dataDir,
-          images.map((a) => a.path),
-          (p) => used.has(p.toLowerCase())
-        )
-        for (const a of images) await thumbs.forget(a.id)
+        for (const p of trash.inPlacePaths()) used.add(p.toLowerCase())
+        for (const i of trash.list()) for (const f of i.files) used.add(f.to.toLowerCase())
+        left += (await removeAppCopies(dataDir, images, used)).left
+        for (const a of images) left += await thumbs.forget(a.id)
       }
       const gone = new Set(entries.filter((e) => e.kind === 'collection').map((e) => e.record.id))
       if (gone.size)
@@ -616,6 +611,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
             .filter((a) => a.collectionIds?.some((c) => gone.has(c)))
             .map((a) => ({ ...a, collectionIds: a.collectionIds!.filter((c) => !gone.has(c)) }))
         )
+      return left
     }
   })
   await trash.load()
