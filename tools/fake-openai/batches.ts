@@ -117,6 +117,11 @@ function shade(id: string): number {
   return 60 + (h % 160)
 }
 
+/** The image the fake returns for a custom_id (tests compare masters with it). */
+export function fakeBatchImage(id: string): Buffer {
+  return solidJpeg(1600, 1200, shade(id))
+}
+
 export interface FinishOptions {
   status?: 'completed' | 'expired' | 'cancelled'
   /** custom_ids that come back as failed requests (moderation). */
@@ -200,7 +205,7 @@ export function finishBatch(state: FakeBatchState, id: string, o: FinishOptions 
             output_format: body.output_format ?? 'png',
             quality: body.quality,
             size: body.size,
-            data: [{ b64_json: solidJpeg(1600, 1200, shade(cid)).toString('base64') }],
+            data: [{ b64_json: fakeBatchImage(cid).toString('base64') }],
             usage: {
               input_tokens: textTokens,
               input_tokens_details: { text_tokens: textTokens, image_tokens: 0 },

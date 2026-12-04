@@ -95,6 +95,8 @@ export interface FailEvent {
   batchId?: string
   code: string
   message: string
+  /** What OpenAI reported it cost, if anything (usually nothing). */
+  cost?: number
   at: number
 }
 

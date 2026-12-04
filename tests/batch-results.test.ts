@@ -1,0 +1,392 @@
+// Batch from spreadsheet (Phase 15): a finished chunk's results. Images saved
+// byte-exact as masters\<id>.jpg, failures, clashes (never over a file), Redo
+// into replaced\, a crash mid-save, results.csv, WebP copies and the final
+// check. Fake OpenAI server, fake ffmpeg and temp folders only.
+
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { runCheck } from '../src/main/batch/check'
+import type { ChunkRecord } from '../src/main/batch/log'
+import { BatchResults, readLines, webpArgs } from '../src/main/batch/results'
+import { BatchService, holdKey } from '../src/main/batch/service'
+import { BatchStore } from '../src/main/batch/store'
+import { SpendLedger } from '../src/main/chat/spend'
+import { checkApiBase } from '../src/main/core/net-guard'
+import { createFetcher, createStreamFetcher } from '../src/main/net/http'
+import { createOpenAIBatchOps } from '../src/main/providers/openai/batch'
+import { OpenAIClient } from '../src/main/providers/openai/client'
+import type { ImageBatchOps } from '../src/main/providers/types'
+import type { BatchJob, ColumnMap } from '../src/shared/batch'
+import { monthRange } from '../src/shared/billing'
+import { DEFAULT_SETTINGS, type SpendingSettings } from '../src/shared/types'
+import { fakeBatchImage, finishBatch, type FinishOptions } from '../tools/fake-openai/batches'
+import { solidJpeg } from '../tools/fake-openai/jpeg'
+import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
+import { FAKE_FFMPEG } from './convert-harness'
+import { makeTemp, removeTemp } from './helpers'
+
+const COLS: ColumnMap = {
+  recipe_id: 'recipe_id',
+  title: 'title',
+  visual_description: 'visual_description',
+  ingredient_names: 'ingredient_names'
+}
+const IDS = ['RS-000001', 'RS-000002', 'RS-000003', 'RS-000004']
+
+let fake: FakeOpenAI
+let dir = ''
+let data = ''
+let main = ''
+let store: BatchStore
+let spend: SpendLedger
+let spending: SpendingSettings
+let ops: ImageBatchOps
+let svc: BatchService
+let results: BatchResults
+let job: BatchJob
+let now = Date.now()
+let ffmpegOn = true
+
+async function restart(): Promise<void> {
+  store = new BatchStore(data, () => main)
+  await store.load()
+  spend = new SpendLedger(
+    SpendLedger.pathIn(data),
+    () => [data],
+    () => now,
+    () => spending
+  )
+  await spend.load()
+  results = new BatchResults({
+    store,
+    spend,
+    ops: () => ops,
+    dataDir: data,
+    now: () => now,
+    ffmpeg: async () =>
+      ffmpegOn
+        ? { file: process.execPath, prefix: [FAKE_FFMPEG], env: { ELECTRON_RUN_AS_NODE: '1' } }
+        : null,
+    saved: async (j) => {
+      await runCheck(store, j, now)
+    }
+  })
+  svc = new BatchService({
+    store,
+    spend,
+    ops: () => ops,
+    spending: () => spending,
+    dataDir: data,
+    now: () => now,
+    results: (j, c) => results.process(j, c)
+  })
+  await svc.resume()
+}
+
+beforeEach(async () => {
+  fake = await startFakeOpenAI()
+  dir = await makeTemp('batch-results')
+  data = join(dir, 'ImageStudio')
+  main = join(dir, 'Batch')
+  await mkdir(main)
+  now = Date.now()
+  ffmpegOn = true
+  spending = structuredClone(DEFAULT_SETTINGS.spending)
+  const client = new OpenAIClient({
+    base: checkApiBase(fake.base, true),
+    fetcher: createFetcher(fetch),
+    streamFetcher: createStreamFetcher(fetch),
+    getKey: async () => 'sk-fake-ok-batchtestbatch01'
+  })
+  ops = createOpenAIBatchOps(() => client)
+  await restart()
+  job = await store.create('Recipe test A')
+  const csv = join(dir, 'r.csv')
+  await writeFile(
+    csv,
+    [
+      'recipe_id,title,visual_description,ingredient_names',
+      ...IDS.map((id, i) => `${id},Dish ${i + 1},"Plated, warm",a | b`)
+    ].join('\n')
+  )
+  await store.import(job.id, csv, COLS)
+})
+
+afterEach(async () => {
+  svc.stop()
+  await fake.close()
+  await removeTemp(dir)
+})
+
+/** Send a chunk, let the fake finish it, and check once. */
+async function run(
+  req: { kind: 'next' | 'retry' | 'redo'; size?: number; ids?: string[] },
+  o: FinishOptions = {}
+): Promise<ChunkRecord> {
+  const plan = await svc.plan(job.id, req)
+  const c = await svc.send(job.id, req, plan.token)
+  finishBatch(fake.batches, c.batchId!, o)
+  await svc.tick()
+  return (await store.log(job.id)).chunk(c.id)!
+}
+
+const csvText = (): Promise<string> => readFile(join(job.folder, 'results.csv'), 'utf8')
+
+describe('saving a chunk’s results', () => {
+  it('saves each image byte-exact as masters\\<id>.jpg, logs it, and settles the chunk', async () => {
+    const c = await run({ kind: 'next', size: 3 })
+    expect(c.state).toBe('done')
+    expect((await readdir(join(job.folder, 'masters'))).sort()).toEqual([
+      'RS-000001.jpg',
+      'RS-000002.jpg',
+      'RS-000003.jpg'
+    ])
+    for (const id of IDS.slice(0, 3))
+      expect(
+        (await readFile(join(job.folder, 'masters', `${id}.jpg`))).equals(fakeBatchImage(id))
+      ).toBe(true)
+    const l = await store.log(job.id)
+    const img = l.outcomeOf('RS-000002')
+    expect(img).toMatchObject({
+      t: 'img',
+      master: 'masters\\RS-000002.jpg',
+      width: 1600,
+      height: 1200
+    })
+    // Each image's own usage at batch price: 189 output tokens at $15/M, its prompt at $2.50/M.
+    const text = Math.ceil(store.promptOf(job, (await store.recipesOf(job.id)).list[1]).length / 4)
+    expect(img?.cost).toBeCloseTo((189 * 15 + text * 2.5) / 1e6, 10)
+    // Settled: one batch spend row, the hold gone, nothing on the daily cap.
+    expect(spend.heldNow()).toBe(0)
+    expect(spend.hasCounted(holdKey(c.id))).toBe(true)
+    expect(spend.batchSpentIn(monthRange(now, spend.timeZone()))).toBeCloseTo(c.cost!, 10)
+    expect(spend.today().spent).toBe(0)
+    // The downloads were the app's own temporary files: gone.
+    expect(await readdir(join(store.jobDir(job.id), 'tmp'))).toEqual([])
+    // results.csv: one row per recipe, in the CSV's order.
+    const rows = (await csvText()).trim().split('\r\n')
+    expect(rows[0]).toBe(
+      'recipe_id,master_file,webp_file,webp_large_file,status,cost_usd,error,batch_id'
+    )
+    expect(rows.slice(1).map((r) => r.split(',').slice(0, 5).join(','))).toEqual([
+      'RS-000001,masters\\RS-000001.jpg,,,done',
+      'RS-000002,masters\\RS-000002.jpg,,,done',
+      'RS-000003,masters\\RS-000003.jpg,,,done',
+      'RS-000004,,,,not_sent'
+    ])
+    expect(rows[1].split(',').at(-1)).toBe(c.batchId)
+    // The final check ran after the chunk: nothing to report.
+    expect(await readFile(join(job.folder, 'check-report.csv'), 'utf8')).toBe(
+      'problem,recipe_id,file,details\r\n'
+    )
+  })
+  it('settles at the batch’s usage totals when they come to more', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    finishBatch(fake.batches, c.batchId!)
+    Object.assign(fake.batches.batches.get(c.batchId!)!.obj, {
+      usage: { input_tokens: 100_000, output_tokens: 10_000, total_tokens: 110_000 }
+    })
+    await svc.tick()
+    const done = (await store.log(job.id)).chunk(c.id)!
+    // Every input token at the dearest input rate ($4/M), output at $15/M.
+    expect(done.cost).toBeCloseTo((100_000 * 4 + 10_000 * 15) / 1e6, 10)
+  })
+  it('failed, expired and missing recipes are failed: only Retry failed sends them again', async () => {
+    const c = await run(
+      { kind: 'next', size: 3 },
+      { status: 'expired', fail: ['RS-000002'], undone: ['RS-000003'] }
+    )
+    expect(c.state).toBe('done')
+    const l = await store.log(job.id)
+    expect(l.statusOf('RS-000001')).toBe('done')
+    expect(l.outcomeOf('RS-000002')).toMatchObject({ t: 'fail', code: 'moderation_blocked' })
+    expect(l.outcomeOf('RS-000003')).toMatchObject({ t: 'fail', code: 'batch_expired' })
+    const next = await svc.plan(job.id, { kind: 'next', size: 10 })
+    expect(next.firstIds).toEqual(['RS-000004'])
+    const retry = await svc.plan(job.id, { kind: 'retry' })
+    expect(retry.firstIds).toEqual(['RS-000002', 'RS-000003'])
+    expect(await csvText()).toContain(
+      'RS-000003,,,,failed,0.000000,This request could not be executed before the completion window expired.'
+    )
+    // Retry makes them.
+    const again = await run({ kind: 'retry' })
+    expect(again.ids).toEqual(['RS-000002', 'RS-000003'])
+    expect(l.statusOf('RS-000003')).toBe('done')
+  })
+  it('never overwrites: a file already at the master’s name sends the image to clashes\\', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 1 })
+    const c = await svc.send(job.id, { kind: 'next', size: 1 }, plan.token)
+    // You put a file there while it was at OpenAI.
+    await mkdir(join(job.folder, 'masters'), { recursive: true })
+    await writeFile(join(job.folder, 'masters', 'RS-000001.jpg'), 'mine')
+    finishBatch(fake.batches, c.batchId!)
+    await svc.tick()
+    expect(await readFile(join(job.folder, 'masters', 'RS-000001.jpg'), 'utf8')).toBe('mine')
+    expect(
+      (await readFile(join(job.folder, 'clashes', 'RS-000001.jpg'))).equals(
+        fakeBatchImage('RS-000001')
+      )
+    ).toBe(true)
+    expect((await store.log(job.id)).outcomeOf('RS-000001')).toMatchObject({
+      master: 'clashes\\RS-000001.jpg',
+      clash: true
+    })
+    const report = await readFile(join(job.folder, 'check-report.csv'), 'utf8')
+    expect(report).toMatch(/^clash,RS-000001,clashes\\RS-000001\.jpg,/m)
+  })
+  it('a crash between saving an image and logging it: the same bytes are just logged', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    await mkdir(join(job.folder, 'masters'), { recursive: true })
+    await writeFile(join(job.folder, 'masters', 'RS-000002.jpg'), fakeBatchImage('RS-000002'))
+    finishBatch(fake.batches, c.batchId!)
+    await restart()
+    await svc.tick()
+    expect(await readdir(join(job.folder, 'masters'))).toEqual(['RS-000001.jpg', 'RS-000002.jpg'])
+    expect(await stat(join(job.folder, 'clashes')).catch(() => null)).toBeNull()
+    expect((await store.log(job.id)).outcomeOf('RS-000002')).toMatchObject({
+      master: 'masters\\RS-000002.jpg'
+    })
+  })
+  it('a download that redirects is never followed; the chunk waits, held, and finishes later', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    finishBatch(fake.batches, c.batchId!)
+    fake.batches.redirectDownloads = true
+    await svc.tick()
+    const l = await store.log(job.id)
+    expect(l.chunk(c.id)!.state).toBe('downloaded')
+    expect(spend.heldNow()).toBeCloseTo(c.bound, 10)
+    expect(await stat(join(job.folder, 'masters')).catch(() => null)).toBeNull()
+    fake.batches.redirectDownloads = false
+    await restart()
+    await svc.tick()
+    expect((await store.log(job.id)).chunk(c.id)!.state).toBe('done')
+    expect(spend.heldNow()).toBe(0)
+  })
+  it('results OpenAI deleted (404) leave those recipes failed, never resent by Next', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    finishBatch(fake.batches, c.batchId!)
+    const out = fake.batches.batches.get(c.batchId!)!.obj.output_file_id as string
+    fake.batches.files.delete(out)
+    await svc.tick()
+    const l = await store.log(job.id)
+    expect(l.outcomeOf('RS-000001')).toMatchObject({ t: 'fail', code: 'results_gone' })
+    expect((await svc.plan(job.id, { kind: 'next', size: 5 })).firstIds).toEqual([
+      'RS-000003',
+      'RS-000004'
+    ])
+  })
+})
+
+describe('Redo selected', () => {
+  it('moves the old master into replaced\\<date>\\ (kept) just before the new one is saved', async () => {
+    await run({ kind: 'next', size: 2 })
+    const old = await readFile(join(job.folder, 'masters', 'RS-000001.jpg'))
+    // A newer CSV changes RS-000001's prompt, so its image is different this time.
+    const csv = join(dir, 'r2.csv')
+    await writeFile(
+      csv,
+      [
+        'recipe_id,title,visual_description,ingredient_names',
+        ...IDS.map(
+          (id, i) => `${id},${i === 0 ? 'Apple pie' : `Dish ${i + 1}`},"Plated, warm",a | b`
+        )
+      ].join('\n')
+    )
+    expect(await store.import(job.id, csv, COLS)).toMatchObject({ ok: true, changed: 1 })
+    await run({ kind: 'redo', ids: ['RS-000001'] })
+    const day = (await readdir(join(job.folder, 'replaced')))[0]
+    expect(day).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(
+      (await readFile(join(job.folder, 'replaced', day, 'masters', 'RS-000001.jpg'))).equals(old)
+    ).toBe(true)
+    expect(await stat(join(job.folder, 'masters', 'RS-000001.jpg'))).toBeTruthy()
+    const rows = await store.rows(job.id, 'changed', 0)
+    expect(rows.counts.changed).toBe(0)
+  })
+})
+
+describe('WebP copies', () => {
+  it('are made with the app’s ffmpeg into web\\ and web-large\\, same base name', async () => {
+    await store.update(job.id, { webp: true, webpLarge: true })
+    const c = await run({ kind: 'next', size: 1 })
+    expect(c.state).toBe('done')
+    expect(await readdir(join(job.folder, 'web'))).toEqual(['RS-000001.webp'])
+    expect(await readdir(join(job.folder, 'web-large'))).toEqual(['RS-000001.webp'])
+    expect((await store.log(job.id)).outcomeOf('RS-000001')).toMatchObject({
+      webp: 'web\\RS-000001.webp',
+      webpLarge: 'web-large\\RS-000001.webp'
+    })
+    expect(await csvText()).toContain(
+      'RS-000001,masters\\RS-000001.jpg,web\\RS-000001.webp,web-large\\RS-000001.webp,done'
+    )
+  })
+  it('without ffmpeg the master is saved and the missing copy noted', async () => {
+    ffmpegOn = false
+    await store.update(job.id, { webp: true })
+    await run({ kind: 'next', size: 1 })
+    expect((await store.log(job.id)).outcomeOf('RS-000001')).toMatchObject({
+      webpError: expect.stringMatching(/set up ffmpeg/)
+    })
+    expect(await readFile(join(job.folder, 'check-report.csv'), 'utf8')).toMatch(
+      /^missing,RS-000001,web\\RS-000001\.webp,/m
+    )
+  })
+  it('crop to 4:3 only when needed, scale only when the size differs, quality 86', () => {
+    const a = webpArgs('C:\\m.jpg', { width: 1600, height: 1200 }, 1200, 900, 'C:\\o.webp')
+    expect(a[a.indexOf('-vf') + 1]).toBe('scale=1200:900:flags=lanczos')
+    expect(a.slice(-4)).toEqual(['-q:v', '86', '-n', 'C:\\o.webp'])
+    const b = webpArgs('C:\\m.jpg', { width: 1536, height: 1024 }, 1200, 900, 'C:\\o.webp')
+    expect(b[b.indexOf('-vf') + 1]).toBe('crop=1364:1024,scale=1200:900:flags=lanczos')
+    const c = webpArgs('C:\\m.jpg', { width: 1600, height: 1200 }, 1600, 1200, 'C:\\o.webp')
+    expect(c).not.toContain('-vf')
+    expect(c).toContain('-nostdin')
+    expect(c[c.indexOf('-protocol_whitelist') + 1]).toBe('file,pipe')
+  })
+})
+
+describe('results.csv and the final check', () => {
+  it('results.csv that can’t be written is noted; images are saved all the same', async () => {
+    await mkdir(join(job.folder, 'results.csv'))
+    const c = await run({ kind: 'next', size: 1 })
+    expect(c.state).toBe('done')
+    expect(await readdir(join(job.folder, 'masters'))).toEqual(['RS-000001.jpg'])
+    expect(results.csvProblems.get(job.id)).toMatch(/results\.csv/)
+  })
+  it('reports missing masters, wrong sizes and files no recipe owns', async () => {
+    await run({ kind: 'next', size: 3 })
+    await rm(join(job.folder, 'masters', 'RS-000001.jpg'))
+    await rm(join(job.folder, 'masters', 'RS-000002.jpg'))
+    await writeFile(join(job.folder, 'masters', 'RS-000002.jpg'), solidJpeg(1536, 1152, 100))
+    await writeFile(join(job.folder, 'masters', 'stray.jpg'), 'x')
+    const sum = await runCheck(store, job, now)
+    expect(sum).toMatchObject({
+      checked: 3,
+      problems: 3,
+      byKind: { missing: 1, size: 1, orphan: 1 }
+    })
+    const report = await readFile(join(job.folder, 'check-report.csv'), 'utf8')
+    expect(report).toMatch(
+      /^size,RS-000002,masters\\RS-000002\.jpg,1536 × 1152 \(asked for 1600 × 1200\)\.$/m
+    )
+    expect(report).toMatch(/^orphan,stray,masters\\stray\.jpg,/m)
+  })
+})
+
+describe('reading results files', () => {
+  it('reads one line at a time, however the file is split, and refuses an over-long line', async () => {
+    const p = join(dir, 'lines.jsonl')
+    const big = 'x'.repeat(3 * 1024 * 1024)
+    await writeFile(p, `a\n${big}\n\nb`)
+    const seen: number[] = []
+    await readLines(p, async (l) => {
+      seen.push(l.length)
+    })
+    expect(seen).toEqual([1, big.length, 1])
+    await expect(readLines(p, async () => undefined, 1024 * 1024)).rejects.toThrow(/too long/)
+  })
+})
