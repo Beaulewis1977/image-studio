@@ -149,6 +149,8 @@ export interface StubState {
   nextAttach: string[]
   /** While set, estimateImageAction waits here until the test lets it through. */
   estimateHold: (() => void)[] | null
+  /** Tests: take a note off a reply, as the app does when it no longer applies (1.7.2). */
+  takeOffNotice?: (sid: string, id: string, text: string) => void
   /** Picks wait (unanswered) until the test releases them. */
   attachHold: (() => void)[] | null
   /**
@@ -630,6 +632,21 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   const activity: Record<string, SessionActivity> = {}
   let n = 0
   const msgs = (sid: string): Message[] => (state.chats[sid] ??= [])
+  if (opts.queuedReply) {
+    msgs('s-3').push({
+      id: 'm-a5',
+      sessionId: 's-3',
+      role: 'assistant',
+      createdAt: NOW - H + 5,
+      updatedAt: NOW - H + 5,
+      status: 'streaming',
+      text: '',
+      replyTo: 'm-u1',
+      items: [],
+      notices: [opts.queuedReply]
+    })
+    busy.set('s-3', { assistantId: 'm-a5', timer: undefined })
+  }
   const emit = (sid: string, changed: Message[], removed?: string[]): void => {
     const c: ChatChange = {
       sessionId: sid,
@@ -647,6 +664,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     else list.push(m)
     emit(sid, [m])
     return m
+  }
+  state.takeOffNotice = (sid, id, text) => {
+    const cur = msgs(sid).find((m) => m.id === id)
+    if (cur) put(sid, { ...cur, notices: (cur.notices ?? []).filter((n) => n !== text) })
   }
   const setActivity = (sid: string, a: SessionActivity | null): void => {
     if (a) activity[sid] = a

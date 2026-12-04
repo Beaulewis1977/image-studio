@@ -2834,10 +2834,12 @@ export class ChatService {
           }))
           return
         case 'notice':
-          this.patch(sid, rt, asstId, (x) => ({
-            ...x,
-            notices: [...(x.notices ?? []).filter((t) => t !== e.text), e.text]
-          }))
+          this.patch(sid, rt, asstId, (x) => {
+            const rest = (x.notices ?? []).filter((t) => t !== e.text)
+            // Nothing to take off: the reply isn't written again.
+            if (e.gone && rest.length === (x.notices ?? []).length) return x
+            return { ...x, notices: e.gone ? rest : [...rest, e.text] }
+          })
           return
       }
     }

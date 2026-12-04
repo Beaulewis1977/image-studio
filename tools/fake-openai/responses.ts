@@ -39,6 +39,8 @@
 //  cancel_done   as slow_stream, but it has already finished at the server: a cancel
 //                gets 400 (a finished response can't be cancelled), and reading it
 //                back gives the completed response with its usage
+//  slow_queue    as slow_stream, but read back it says queued while the test holds it
+//                (responses.queueHold = true) and finishes once released (1.7.2)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
 //  cut_images    an Images stream sends the first image, then an error event
 //  effort_refuse a reasoning effort other than low / medium / high gets a 400 (param reasoning.effort)
@@ -58,6 +60,8 @@ export interface StoredResponse {
   /** Checks left before a slow background response is done. */
   pendingChecks: number
   cancelled: boolean
+  /** Read back, it says queued while the test holds the queue (slow_queue). */
+  queues?: boolean
   /** A cancelled response still reports its usage (slow_usage), without its image (slow_drop_image). */
   usageOnCancel?: 'all' | 'chat'
   /** Cancelling fails, and reading it back gives the chat's usage only (slow_lost_image). */
@@ -75,10 +79,12 @@ export interface ResponsesState {
   /** Request bodies the app sent (for tests: what was sent, never a key). */
   bodies: { path: string; body: Json }[]
   counter: number
+  /** slow_queue: read back, a response says queued until the test sets this false. */
+  queueHold: boolean
 }
 
 export function newResponsesState(): ResponsesState {
-  return { stored: new Map(), bodies: [], counter: 0 }
+  return { stored: new Map(), bodies: [], counter: 0, queueHold: false }
 }
 
 const IMAGE_WORDS =
@@ -480,7 +486,8 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
       : scenario === 'slow_drop_image' || scenario === 'slow_lost_image'
         ? { usageOnCancel: 'chat' as const }
         : {}),
-    ...(scenario === 'slow_lost_image' ? { lostImage: true } : {})
+    ...(scenario === 'slow_lost_image' ? { lostImage: true } : {}),
+    ...(scenario === 'slow_queue' ? { queues: true } : {})
   }
 }
 
@@ -640,6 +647,7 @@ export async function handleResponses(
         scenario === 'drop_mid' ? 6 : undefined,
         [
           'slow_stream',
+          'slow_queue',
           'slow_usage',
           'slow_drop_image',
           'slow_lost_image',
@@ -694,6 +702,10 @@ export async function handleResponses(
   }
   if (r.cancelled || (r.lostImage && url.searchParams.get('stream') !== 'true')) {
     json(res, 200, cancelledBody(r))
+    return true
+  }
+  if (r.queues && st.queueHold && url.searchParams.get('stream') !== 'true') {
+    json(res, 200, { ...r.final, status: 'queued', output: [], usage: null })
     return true
   }
   if (r.pendingChecks > 0) {

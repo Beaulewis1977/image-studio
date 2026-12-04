@@ -47,6 +47,8 @@ export interface OpenAIProviderDeps {
   options: EffortMemory
   hasKey: () => boolean
   now?: () => Date
+  /** How long a resumed reply waits "queued" before its card says so (tests; default 2 min). */
+  queuedNoteMs?: number
 }
 
 function chatHint(id: string): string | undefined {
@@ -278,7 +280,8 @@ export class OpenAIProvider implements Provider {
         imageModel && req.nativeImage
           ? { ...req, nativeImage: { ...req.nativeImage, model: imageModel } }
           : req,
-        ctx
+        ctx,
+        { queuedNoteMs: this.d.queuedNoteMs }
       )
     },
     cancel: (handle: JobHandle): Promise<void> => cancelChat(this.d.client(), handle),

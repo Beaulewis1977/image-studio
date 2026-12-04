@@ -8,6 +8,11 @@ export interface StubOptions {
   presetTemplate?: boolean
   /** “Cozy reading nook” has a video still being made in the background (Phase 9b). */
   clipCard?: boolean
+  /**
+   * “Cozy reading nook” ends with a reply still under way (picked up after a
+   * restart) that carries this note (1.7.2: queued at OpenAI); the chat is busy.
+   */
+  queuedReply?: string
   onboarded?: boolean
   /** The main process is refreshing the models list at start; it ends after ~2 s. */
   startRefreshing?: boolean
