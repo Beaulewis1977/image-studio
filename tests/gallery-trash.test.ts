@@ -613,3 +613,30 @@ describe('1.7.2: a name an earlier trashed image left free', () => {
     expect(await readFile(moved, 'utf8')).toBe('my other file')
   })
 })
+
+// Codex round 3: an item whose delete fails stays in the Trash and must still
+// find its files, even ones another selected item moved.
+describe('1.7.2: a failed delete never leaves another item missing its image', () => {
+  it('B uses A’s moved image in place; B’s other file is open in another app; both emptied', async () => {
+    await img('a', 'fox.png')
+    const [itemA] = await trash.trashImages(['a'])
+    const fox = join(library, '.trash', itemA.id, 'fox.png')
+    // B (and C) linked to A's file in the Trash (older data); B trashed with
+    // owl, the file left in place for C; then C went for good.
+    db.assets.put({ id: 'b', path: fox, name: 'b', format: 'png', createdAt: 1 })
+    db.assets.put({ id: 'c', path: fox, name: 'c', format: 'png', createdAt: 1 })
+    await img('o', 'owl.png')
+    const [itemB] = await trash.trashImages(['b', 'o'])
+    expect(itemB.files.map((f) => f.from)).toEqual([join(library, 'owl.png')])
+    db.assets.remove('c')
+    busy.path = join(library, '.trash', itemB.id, 'owl.png')
+    const all = await trash.prepareDelete('all')
+    const r = await trash.deleteForever(all.token)
+    // B stays (its owl couldn't go), and still has its image; A's item went.
+    expect(trash.list().map((i) => i.id)).toEqual([itemB.id])
+    expect(await readFile(fox, 'utf8')).toBe('bytes of a')
+    expect(r.deleted).toBe(1)
+    expect(r.failed).toHaveLength(1)
+    expect(r.left).toBeGreaterThanOrEqual(1)
+  })
+})

@@ -1124,18 +1124,22 @@ export class TrashService {
   }
 
   /**
-   * Every path something other than items `ids` uses (lower-cased): live
-   * images, and the other Trash items' images in place (not the old name of a
-   * file they moved), moved files and kept files. Deleting for good never
-   * removes one of these.
+   * Every path something uses besides the moved files of items `ids` being
+   * deleted (lower-cased): live images, every Trash item's images in place
+   * (not the old name of a file it moved) and kept files, and the other
+   * items' moved files. Deleting for good never removes one of these.
    */
   private usedBesides(ids: ReadonlySet<string>): Set<string> {
     const used = new Set(this.o.db.assets.list().map((a) => a.path.toLowerCase()))
     for (const i of this.store.value.items) {
-      if (ids.has(i.id)) continue
+      // An image in place or a kept file counts even for an item being deleted
+      // now: if that item's delete fails (a file open in another app), it stays
+      // in the Trash, and must still find its file. So a file another Trash
+      // item uses in place is never deleted (it stays, counted).
       for (const p of pathsInPlace(i)) used.add(p.toLowerCase())
-      for (const f of i.files) used.add(f.to.toLowerCase())
       for (const k of i.kept ?? []) used.add(k.path.toLowerCase())
+      // Moved files: each item's own, in its own folder (its own aren't a use).
+      if (!ids.has(i.id)) for (const f of i.files) used.add(f.to.toLowerCase())
     }
     return used
   }

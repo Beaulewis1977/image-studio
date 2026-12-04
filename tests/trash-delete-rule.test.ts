@@ -267,7 +267,8 @@ describe('round 2: every folder deleted from is really inside the data folder or
       const outside = join(h.dir, 'elsewhere-messages')
       await junctionOut(join(h.dataDir, 'db', 'messages'), outside)
       await writeFile(join(outside, `${s.id}.ndjson`), 'my own notes')
-      await h.chat.forgetSession(s.id)
+      // Left on disk, and counted in "files left".
+      expect(await h.chat.forgetSession(s.id)).toBe(1)
       expect(await readFile(join(outside, `${s.id}.ndjson`), 'utf8')).toBe('my own notes')
     } finally {
       await h.close()
@@ -302,7 +303,8 @@ describe('round 2: every folder deleted from is really inside the data folder or
       readFile: async () => new Uint8Array(),
       onFileState: () => undefined
     })
-    await thumbs.forget('abc')
+    // Left on disk, and counted in "files left".
+    expect(await thumbs.forget('abc')).toBe(1)
     expect(await readFile(join(outside, 'ab', 'abc-256.webp'), 'utf8')).toBe('mine')
   })
 
@@ -342,5 +344,28 @@ describe('round 2: emptying the thumbnail cache (Settings → Data)', () => {
     })
     expect(await thumbs.clear()).toBe(0)
     expect(await readFile(join(outside, 'ab', 'abc-256.webp'), 'utf8')).toBe('mine')
+  })
+})
+
+describe('round 3: a thumbnail made again never deletes the old one outside the data folder', () => {
+  it('thumbs leading outside: an image changed since keeps its older thumbnail there', async () => {
+    const outside = join(dir, 'elsewhere-refresh')
+    await mkdir(outside, { recursive: true })
+    await symlink(outside, join(data, 'thumbs'), 'junction')
+    const p = await img('abc', 'fox.png')
+    // An older thumbnail of this image and size (another cache key).
+    await mkdir(join(outside, 'ab'), { recursive: true })
+    await writeFile(join(outside, 'ab', 'abc-256-old.webp'), 'mine')
+    const thumbs = new ThumbnailService({
+      dataDir: data,
+      fileOf: async () => ({ path: p, mime: 'image/png' }),
+      asset: (id) => db.assets.get(id),
+      assets: () => db.assets.list(),
+      render: async () => new Uint8Array([1, 2, 3]),
+      readFile: async (f) => new Uint8Array(await readFile(f)),
+      onFileState: () => undefined
+    })
+    await thumbs.get('abc', 256)
+    expect(await readFile(join(outside, 'ab', 'abc-256-old.webp'), 'utf8')).toBe('mine')
   })
 })

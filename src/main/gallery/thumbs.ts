@@ -191,21 +191,28 @@ export class ThumbnailService {
     for (const n of names) {
       const p = join(folder, n)
       if (!n.toLowerCase().startsWith(prefix) || !n.endsWith('.webp') || p === keep) continue
-      await assertRealInside(p, [this.dir])
-        .then(() => unlink(p))
-        .catch(() => undefined)
+      // Through the delete check: thumbs's real path inside the data folder's.
+      if ((await mayRemove(p, this.dir, [this.d.dataDir])) === 'yes')
+        await unlink(p).catch(() => undefined)
     }
   }
 
-  /** Remove an image's thumbnails (after it's deleted for good). */
-  async forget(id: string): Promise<void> {
+  /**
+   * Remove an image's thumbnails (after it's deleted for good). Returns how
+   * many stay on disk because the delete check refused them.
+   */
+  async forget(id: string): Promise<number> {
     const folder = join(this.dir, id.slice(0, 2).toLowerCase())
     const names = await readdir(folder).catch(() => [] as string[])
+    let left = 0
     for (const n of names)
-      if (n.toLowerCase().startsWith(`${id}-`.toLowerCase()) && n.endsWith('.webp'))
+      if (n.toLowerCase().startsWith(`${id}-`.toLowerCase()) && n.endsWith('.webp')) {
         // Through the delete check: thumbs's real path inside the data folder's.
-        if ((await mayRemove(join(folder, n), this.dir, [this.d.dataDir])) === 'yes')
-          await unlink(join(folder, n)).catch(() => undefined)
+        const c = await mayRemove(join(folder, n), this.dir, [this.d.dataDir])
+        if (c === 'no') left++
+        if (c === 'yes') await unlink(join(folder, n)).catch(() => undefined)
+      }
+    return left
   }
 
   /**

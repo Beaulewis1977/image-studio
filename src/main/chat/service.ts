@@ -969,13 +969,15 @@ export class ChatService {
    * only through the delete check (core/delete-check: db\messages's real path
    * inside the data folder's, the file a regular file inside it).
    */
-  async forgetSession(sid: string): Promise<void> {
+  async forgetSession(sid: string): Promise<number> {
     await this.stopAll(sid)
     const { unlink } = await import('node:fs/promises')
     const file = messagesPath(this.d.dataDir, sid)
-    if ((await mayRemove(file, dirname(file), [this.d.dataDir])) === 'yes')
-      await unlink(file).catch(() => undefined)
+    const c = await mayRemove(file, dirname(file), [this.d.dataDir])
+    if (c === 'yes') await unlink(file).catch(() => undefined)
     this.activity.delete(sid)
+    // Left on disk (counted in "files left"): the check refused it.
+    return c === 'no' ? 1 : 0
   }
 
   /** Search titles and messages. */

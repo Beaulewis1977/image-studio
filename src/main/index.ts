@@ -589,17 +589,19 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // After a permanent delete you confirmed: a deleted chat's messages file goes
     // too, and for images the app's own data (its copy of an upload or a waiting
     // image, and its thumbnails); a deleted collection leaves its images.
+    // Returns how many files it left on disk (the delete check refused them).
     onDeleted: async (entries) => {
-      for (const e of entries) if (e.kind === 'session') await chat.forgetSession(e.record.id)
-      const images = entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)
       let left = 0
+      for (const e of entries)
+        if (e.kind === 'session') left += await chat.forgetSession(e.record.id)
+      const images = entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)
       if (images.length) {
         // Anything a live image or another Trash item uses (moved or in place) stays.
         const used = new Set(db.assets.list().map((a) => a.path.toLowerCase()))
         for (const p of trash.inPlacePaths()) used.add(p.toLowerCase())
         for (const i of trash.list()) for (const f of i.files) used.add(f.to.toLowerCase())
-        left = (await removeAppCopies(dataDir, images, used)).left
-        for (const a of images) await thumbs.forget(a.id)
+        left += (await removeAppCopies(dataDir, images, used)).left
+        for (const a of images) left += await thumbs.forget(a.id)
       }
       const gone = new Set(entries.filter((e) => e.kind === 'collection').map((e) => e.record.id))
       if (gone.size)
