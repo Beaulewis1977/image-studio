@@ -146,6 +146,7 @@ type BatchApi = Pick<
   | 'batchCreate'
   | 'batchUpdate'
   | 'batchUsePreset'
+  | 'batchUseRefs'
   | 'batchPickCsv'
   | 'batchImport'
   | 'batchRows'
@@ -216,6 +217,14 @@ export function batchApi(
         presetName: p?.name ?? null,
         style: p?.text ?? ''
       })
+    },
+    batchUseRefs: async (id, on) => {
+      log('batchUseRefs', id, on)
+      const j = get(id)
+      j.refs = on
+        ? [{ sha256: 'a1', name: 'Best plate.png', mime: 'image/png', width: 1024, height: 768 }]
+        : []
+      return j
     },
     batchPickCsv: async () => {
       log('batchPickCsv')

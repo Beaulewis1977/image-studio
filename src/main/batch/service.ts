@@ -19,6 +19,7 @@ import {
   BATCH_COMPRESSION,
   BATCH_SIZE,
   MAX_CHUNK,
+  REF_REUPLOAD_MS,
   MAX_INPUT_BYTES,
   idKey,
   templateProblem,
@@ -152,6 +153,7 @@ export class BatchService {
   }
 
   private lineOf(job: BatchJob, r: BatchRecipe): BatchImageLine {
+    const refs = job.refs ?? []
     return {
       customId: r.id,
       model: job.model,
@@ -159,7 +161,23 @@ export class BatchService {
       size: BATCH_SIZE,
       quality: job.quality,
       format: 'jpeg',
-      compression: BATCH_COMPRESSION
+      compression: BATCH_COMPRESSION,
+      // Option B: the reference images (their file ids once uploaded).
+      ...(refs.length
+        ? {
+            images: refs.map((x) => x.fileId ?? 'file-pending'),
+            imageDims: refs.map((x) => ({ width: x.width, height: x.height }))
+          }
+        : {})
+    }
+  }
+
+  /** Option B: each reference image uploaded (again when its upload is 25 days old). Free. */
+  private async ensureRefs(job: BatchJob, ops: ImageBatchOps): Promise<void> {
+    for (const r of job.refs ?? []) {
+      if (r.fileId && r.uploadedAt && this.now() - r.uploadedAt < REF_REUPLOAD_MS) continue
+      const id = await ops.uploadImage(this.d.store.refPath(job.id, r), r.mime)
+      await this.d.store.setRefUpload(job.id, r.sha256, id, this.now())
     }
   }
 
@@ -268,6 +286,13 @@ export class BatchService {
       throw new BatchError('The chunk changed since its estimate. Look at the estimate again.')
     const ops = this.d.ops()
     if (!ops) throw new BatchError('Add your OpenAI API key in Settings → Providers & accounts.')
+    try {
+      await this.ensureRefs(job, ops)
+    } catch (err) {
+      throw new BatchError(
+        `Nothing was sent: a reference image couldn’t be uploaded (${(err as Error).message}).`
+      )
+    }
     const picked = await this.pick(job, req)
     const lines = picked.map((r) => this.lineOf(job, r))
     const l = await this.d.store.log(jobId)
@@ -321,7 +346,11 @@ export class BatchService {
       // 4. The batch.
       let info: BatchInfo
       try {
-        info = await ops.create(fileId, { app: 'image-studio', job: jobId, chunk: c.id })
+        info = await ops.create(
+          fileId,
+          { app: 'image-studio', job: jobId, chunk: c.id },
+          (job.refs ?? []).length > 0
+        )
       } catch (err) {
         const status = (err as { info?: { status?: number } }).info?.status
         if (status !== undefined && status >= 400 && status < 500) {

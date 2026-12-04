@@ -961,6 +961,10 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     results: batchResults,
     lines: batchOps,
     presets: () => db.presets.list(),
+    presetImage: async (assetId) => {
+      const b = await images.bytesOf(assetId)
+      return b ? { ...b, name: db.assets.get(assetId)?.name ?? assetId } : null
+    },
     window: () => mainWindow,
     fixtures: FIXTURES,
     setFolder: (folder) => {

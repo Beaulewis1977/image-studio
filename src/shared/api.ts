@@ -674,6 +674,8 @@ export interface StudioApi {
   batchUpdate(id: string, patch: Partial<BatchJobSettings>): Promise<BatchJob>
   /** The style: a preset's text, copied into the job (null: none). */
   batchUsePreset(id: string, presetId: string | null): Promise<BatchJob>
+  /** Option B: send the preset's first 1–2 reference images with every request (false: option A). */
+  batchUseRefs(id: string, on: boolean): Promise<BatchJob>
   /** Pick a CSV (the PC's dialog) and read its header. */
   batchPickCsv(): Promise<CsvPick | null>
   batchImport(id: string, path: string, columns: ColumnMap): Promise<ImportResult>

@@ -470,6 +470,10 @@ export interface BatchImageLine {
   quality: string
   format: 'jpeg'
   compression: number
+  /** Option B: reference images, by their uploaded file id (an edit request). */
+  images?: string[]
+  /** Their sizes (for the estimate). */
+  imageDims?: { width: number; height: number }[]
 }
 
 /** One result line read back: an image with its cost, or a failure. */
@@ -494,7 +498,10 @@ export interface ImageBatchOps {
   /** The most a batch's usage totals can cost (every input token at the dearest input rate). */
   usageBound(model: string, usage: { input: number; output: number }): number
   uploadInput(file: string, signal?: AbortSignal): Promise<string>
-  create(inputFileId: string, metadata: Record<string, string>): Promise<BatchInfo>
+  /** A reference image (option B), kept by the provider at most 30 days; its file id. */
+  uploadImage(file: string, mime: string, signal?: AbortSignal): Promise<string>
+  /** `edits`: the requests carry reference images. */
+  create(inputFileId: string, metadata: Record<string, string>, edits?: boolean): Promise<BatchInfo>
   get(id: string): Promise<BatchInfo>
   list(after?: string): Promise<{ data: BatchInfo[]; more: boolean }>
   cancel(id: string): Promise<BatchInfo>

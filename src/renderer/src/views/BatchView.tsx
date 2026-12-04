@@ -22,6 +22,7 @@ import {
   BATCH_COLUMNS,
   BATCH_MODELS,
   MAX_CHUNK,
+  MAX_REFS,
   ROW_PAGE,
   THUMB_PAGE,
   type BatchColumn,
@@ -377,6 +378,27 @@ function StylePanel({ job, onChange }: { job: BatchJob; onChange: () => void }) 
         <p className="text-2xs text-muted-foreground" data-batch-style>
           {job.style}
         </p>
+      )}
+      {(job.refs.length > 0 ||
+        (presets.find((p) => p.id === job.presetId)?.references?.length ?? 0) > 0) && (
+        <div data-batch-refs>
+          <label className="flex items-center gap-2">
+            <Checkbox
+              checked={job.refs.length > 0}
+              disabled={locked}
+              onCheckedChange={(v) => void update(() => api.batchUseRefs(job.id, v === true))}
+              aria-label="Send the preset’s reference images"
+            />
+            Also send the preset’s reference images (option B, first {MAX_REFS})
+          </label>
+          <p className="mt-1 text-2xs text-muted-foreground">
+            {job.refs.length
+              ? `${job.refs.map((r) => r.name).join(', ')}: uploaded once, sent with every request. `
+              : ''}
+            Each reference image adds about $0.006 to every image (about 1,536 tokens at batch
+            price), and may make every dish look alike.
+          </p>
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
         <label className="w-28 text-muted-foreground">Model</label>

@@ -188,8 +188,10 @@ export function finishBatch(state: FakeBatchState, id: string, o: FinishOptions 
       continue
     }
     const textTokens = Math.ceil(String(body.prompt ?? '').length / 4)
+    // Option B: each reference image as 1,536 input image tokens.
+    const imageTokens = 1536 * (Array.isArray(body.images) ? body.images.length : 0)
     const outT = outTokens(body)
-    input += textTokens
+    input += textTokens + imageTokens
     output += outT
     completed++
     out.push(
@@ -207,11 +209,11 @@ export function finishBatch(state: FakeBatchState, id: string, o: FinishOptions 
             size: body.size,
             data: [{ b64_json: fakeBatchImage(cid).toString('base64') }],
             usage: {
-              input_tokens: textTokens,
-              input_tokens_details: { text_tokens: textTokens, image_tokens: 0 },
+              input_tokens: textTokens + imageTokens,
+              input_tokens_details: { text_tokens: textTokens, image_tokens: imageTokens },
               output_tokens: outT,
               output_tokens_details: { image_tokens: outT, text_tokens: 0 },
-              total_tokens: textTokens + outT
+              total_tokens: textTokens + imageTokens + outT
             }
           }
         },
@@ -273,7 +275,11 @@ async function formOf(req: IncomingMessage, raw: Buffer): Promise<FormData | nul
   }
 }
 
-function validate(file: FakeFile, endpoint: string): { lines: Json[]; problem: Json | null } {
+function validate(
+  state: FakeBatchState,
+  file: FakeFile,
+  endpoint: string
+): { lines: Json[]; problem: Json | null } {
   const lines: Json[] = []
   const ids = new Set<string>()
   let model: unknown
@@ -307,6 +313,18 @@ function validate(file: FakeFile, endpoint: string): { lines: Json[]; problem: J
         }
       }
     const body = (x.body ?? {}) as Json
+    // An edit names its images by uploaded file id (purpose vision).
+    if (endpoint === '/v1/images/edits') {
+      const imgs = Array.isArray(body.images) ? (body.images as Json[]) : []
+      if (
+        !imgs.length ||
+        imgs.some((m) => state.files.get(String(m.file_id ?? ''))?.purpose !== 'vision')
+      )
+        return {
+          lines,
+          problem: { code: 'invalid_file', line: i + 1, message: 'An image file_id is not valid.' }
+        }
+    }
     if (model === undefined) model = body.model
     else if (body.model !== model)
       return {
@@ -393,7 +411,7 @@ export async function handleBatches(
       return true
     }
     const endpoint = String(body.endpoint ?? '')
-    const { lines, problem } = validate(file, endpoint)
+    const { lines, problem } = validate(state, file, endpoint)
     for (const l of lines) state.sent.set(String(l.custom_id), (l.body ?? {}) as Json)
     const t = nowSec()
     const obj: Json = {

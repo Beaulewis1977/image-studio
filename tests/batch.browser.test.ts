@@ -232,4 +232,32 @@ describe('the Batch page', () => {
       await closePage(page)
     }
   })
+
+  it('option B: a preset with reference images offers them; the job sends them with every request', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true, presetKit: true })
+    try {
+      await openBatch(page)
+      const main = batchPage(page)
+      await main.locator('[data-batch-new]').click()
+      await main.locator('[data-batch-new-name]').fill('Recipe test B')
+      await main.locator('[data-batch-create]').click()
+      await main.locator('[data-batch-title]', { hasText: 'Recipe test B' }).waitFor()
+      expect(await main.locator('[data-batch-refs]').count()).toBe(0)
+      await main.getByLabel('Style preset').click()
+      await page.getByRole('option', { name: 'Kit' }).click()
+      const refs = main.locator('[data-batch-refs]')
+      await refs.waitFor()
+      expect(await refs.textContent()).toContain('$0.006')
+      await refs.getByLabel('Send the preset’s reference images').click()
+      await expect.poll(async () => (await calls(page, 'batchUseRefs')).length).toBe(1)
+      const [args] = await calls(page, 'batchUseRefs')
+      expect(args).toEqual(['job-recipe-test-b', true])
+      await expect.poll(() => refs.textContent()).toContain('Best plate.png')
+    } finally {
+      await closePage(page)
+    }
+  })
 })

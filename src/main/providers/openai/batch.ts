@@ -115,12 +115,15 @@ const MAX_IMAGE_BYTES = 64 * 1024 * 1024
 export function createOpenAIBatchOps(client: () => OpenAIClient): ImageBatchOps {
   return {
     line(l) {
+      const edit = !!l.images?.length
       return JSON.stringify({
         custom_id: l.customId,
         method: 'POST',
-        url: '/v1/images/generations',
+        url: edit ? '/v1/images/edits' : '/v1/images/generations',
         body: {
           model: l.model,
+          // Option B: the reference images by file id (the edits endpoint's JSON form).
+          ...(edit ? { images: l.images!.map((file_id) => ({ file_id })) } : {}),
           prompt: l.prompt,
           size: l.size,
           quality: l.quality,
@@ -185,8 +188,9 @@ export function createOpenAIBatchOps(client: () => OpenAIClient): ImageBatchOps 
 
     estimate(l) {
       const o = options(l)
-      const estimate = estimateImage(l.model, o, l.prompt.length, 0)
-      const bound = boundImage(l.model, o, Buffer.byteLength(l.prompt, 'utf8'), [])
+      const dims = l.imageDims ?? []
+      const estimate = estimateImage(l.model, o, l.prompt.length, dims)
+      const bound = boundImage(l.model, o, Buffer.byteLength(l.prompt, 'utf8'), dims)
       if (!estimate || !bound) return null
       return { estimate, bound }
     },
@@ -214,11 +218,35 @@ export function createOpenAIBatchOps(client: () => OpenAIClient): ImageBatchOps 
       return id
     },
 
-    async create(inputFileId, metadata) {
+    async uploadImage(file, mime, signal) {
+      const form = new FormData()
+      form.append('purpose', 'vision')
+      // Kept 30 days at most (the app uploads it again after 25).
+      form.append('expires_after[anchor]', 'created_at')
+      form.append('expires_after[seconds]', String(30 * 24 * 3600))
+      const name =
+        mime === 'image/png'
+          ? 'reference.png'
+          : mime === 'image/webp'
+            ? 'reference.webp'
+            : 'reference.jpg'
+      form.append('file', await openAsBlob(file, { type: mime }), name)
+      const res = await client().request<Json>('POST', '/files', {
+        form,
+        signal,
+        timeoutMs: 5 * 60_000
+      })
+      const id = str(res?.id)
+      if (!id || !/^file-[A-Za-z0-9_-]{1,200}$/.test(id))
+        throw new Error('OpenAI didn’t give the reference image an id.')
+      return id
+    },
+
+    async create(inputFileId, metadata, edits) {
       const res = await client().request<Json>('POST', '/batches', {
         body: {
           input_file_id: inputFileId,
-          endpoint: '/v1/images/generations',
+          endpoint: edits ? '/v1/images/edits' : '/v1/images/generations',
           completion_window: '24h',
           metadata
         },
