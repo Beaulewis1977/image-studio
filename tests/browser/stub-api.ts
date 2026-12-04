@@ -556,6 +556,29 @@ export function installStubApi(opts: StubOptions = {}): StubState {
                 ]
               }
             ]
+          : []),
+        ...(opts.oneImageReply
+          ? [
+              {
+                id: 'm-a3',
+                sessionId: 's-3',
+                role: 'assistant' as const,
+                createdAt: NOW - H + 3,
+                updatedAt: NOW - H + 3,
+                status: 'done' as const,
+                text: 'Here it is.',
+                replyTo: 'm-u1',
+                items: [
+                  {
+                    type: 'image' as const,
+                    key: 'call_1#0',
+                    at: 0,
+                    status: 'done' as const,
+                    assetId: 'img-2'
+                  }
+                ]
+              }
+            ]
           : [])
       ]
     }

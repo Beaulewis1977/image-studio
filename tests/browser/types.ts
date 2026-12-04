@@ -40,4 +40,6 @@ export interface StubOptions {
   presetKit?: boolean
   /** An older global preset "Frame" with a template (img-3, a saved mask): templates moved to 14c. */
   presetFrame?: boolean
+  /** “Cozy reading nook” ends with a finished reply that made one image (img-2) (1.7.1). */
+  oneImageReply?: boolean
 }

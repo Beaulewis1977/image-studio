@@ -218,6 +218,10 @@ describe('the phone app', () => {
       )
       expect(tokens).toHaveLength(1)
       expect(urls.some((u) => u.includes(tokens[0]))).toBe(false)
+      // The reply's action icons (1.7.1): only what the phone can do (no Regenerate; Branch is allowed).
+      const reply = page.locator('[data-message="assistant"]')
+      expect(await reply.getByRole('button', { name: 'Regenerate' }).count()).toBe(0)
+      expect(await reply.getByRole('button', { name: 'Branch' }).count()).toBe(1)
       // Image actions show on touch, without the PC's own ones.
       await page
         .locator('[data-image-card="done"]')
@@ -542,6 +546,12 @@ describe('the phone app', () => {
 
   it('read-only: a banner, no New chat, and sending is refused', async ({ skip }) => {
     if (!browser) return skip(unavailableReason)
+    // Its own chat with a finished reply (sent on the PC), so this test runs alone.
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a paper crane'))
+    expect((await h.idle(s.id)).some((m) => m.role === 'assistant' && m.status === 'done')).toBe(
+      true
+    )
     const { ctx, page } = await paired()
     try {
       await phone.update({ readOnly: true })
@@ -549,6 +559,18 @@ describe('the phone app', () => {
       await expect
         .poll(() => page.getByRole('button', { name: 'New chat', exact: true }).count())
         .toBe(0)
+      // A chat's messages (1.7.1): Copy only; Branch and Edit & resend are writes the PC refuses.
+      await page.locator(`[data-phone-chat="${s.id}"]`).click()
+      await page.locator('[data-message="user"]').first().waitFor()
+      expect(await page.locator('[data-message-actions] button').count()).toBeGreaterThan(0)
+      for (const name of ['Branch', 'Edit & resend', 'Regenerate'])
+        expect(await page.getByRole('button', { name }).count()).toBe(0)
+      // Live, with this chat still open: the writes follow the PC's setting both ways.
+      const branch = page.getByRole('button', { name: 'Branch' })
+      await phone.update({ readOnly: false })
+      await expect.poll(() => branch.count()).toBe(1)
+      await phone.update({ readOnly: true })
+      await expect.poll(() => branch.count()).toBe(0)
     } finally {
       await phone.update({ readOnly: false })
       await ctx.close()

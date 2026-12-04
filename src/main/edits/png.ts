@@ -317,13 +317,26 @@ export async function pngPixels(
 }
 
 /** The IHDR of an 8-bit RGBA PNG. */
-function rgbaHeader(width: number, height: number): Buffer {
+function rgbaHeader(width: number, height: number, rgb = false): Buffer {
   const ihdr = Buffer.alloc(13)
   ihdr.writeUInt32BE(width, 0)
   ihdr.writeUInt32BE(height, 4)
   ihdr[8] = 8 // bit depth
-  ihdr[9] = 6 // RGBA
+  ihdr[9] = rgb ? 2 : 6 // RGB, or RGBA
   return ihdr
+}
+
+/** Every pixel fully opaque (alpha 255), looked at in slices. */
+async function allOpaque(img: RgbaImage): Promise<boolean> {
+  let done = 0
+  for (let i = 3; i < img.data.length; i += 4) {
+    if (img.data[i] !== 255) return false
+    if (++done >= SLICE_PIXELS) {
+      done = 0
+      await breathe()
+    }
+  }
+  return true
 }
 
 /** Rows with filter "none" in front of each (what IDAT compresses; small pictures, synchronously). */
@@ -338,18 +351,30 @@ function rawRows(width: number, height: number, rgba: Uint8Array): Buffer {
  * An 8-bit RGBA PNG of these pixels. `before` are extra chunks put between
  * IHDR and IDAT (whole chunks, e.g. from `pngChunk`), in order.
  */
-export async function writeRgbaPng(img: RgbaImage, before: Buffer[] = []): Promise<Buffer> {
+export async function writeRgbaPng(
+  img: RgbaImage,
+  before: Buffer[] = [],
+  /** Written as RGB (no alpha channel) when every pixel is opaque: the same pixels, smaller (1.7.1). */
+  o: { rgbIfOpaque?: boolean } = {}
+): Promise<Buffer> {
   if (img.data.length !== img.width * img.height * 4)
     throw new Error('The pixels don’t fit the size.')
+  const rgb = !!o.rgbIfOpaque && (await allOpaque(img))
+  const bpp = rgb ? 3 : 4
+  const row = img.width * bpp + 1
   // The rows packed in slices too (a 4096² picture is 64 MB of them).
-  const raw = Buffer.allocUnsafe((img.width * 4 + 1) * img.height)
+  const raw = Buffer.allocUnsafe(row * img.height)
   let done = 0
   for (let y = 0; y < img.height; y++) {
-    raw[y * (img.width * 4 + 1)] = 0 // filter "none"
-    raw.set(
-      img.data.subarray(y * img.width * 4, (y + 1) * img.width * 4),
-      y * (img.width * 4 + 1) + 1
-    )
+    raw[y * row] = 0 // filter "none"
+    const from = y * img.width * 4
+    if (!rgb) raw.set(img.data.subarray(from, from + img.width * 4), y * row + 1)
+    else
+      for (let x = 0, s = from, t = y * row + 1; x < img.width; x++, s += 4, t += 3) {
+        raw[t] = img.data[s]
+        raw[t + 1] = img.data[s + 1]
+        raw[t + 2] = img.data[s + 2]
+      }
     if ((done += img.width) >= SLICE_PIXELS) {
       done = 0
       await breathe()
@@ -357,7 +382,7 @@ export async function writeRgbaPng(img: RgbaImage, before: Buffer[] = []): Promi
   }
   return joinPaced([
     PNG_SIGNATURE,
-    pngChunk('IHDR', rgbaHeader(img.width, img.height)),
+    pngChunk('IHDR', rgbaHeader(img.width, img.height, rgb)),
     ...before,
     ...(await bigChunk('IDAT', await deflateParts(raw))),
     pngChunk('IEND', Buffer.alloc(0))

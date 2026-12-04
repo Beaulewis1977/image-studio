@@ -79,13 +79,15 @@ describe('fix 2: an image in the Trash fails the request as "not charged", holdi
       await h.chat.send(s.id, draft('Change it: make it darker'), origin)
       const r = reply(await h.idle(s.id))
       const [t] = tools(r)
-      expect(t).toMatchObject({ name: 'edit_image', status: 'failed' })
+      // 1.7.1: refused when the call is checked (free, nothing written down or held).
+      expect(t).toMatchObject({ name: 'edit_image', status: 'refused' })
       // The edit never reached Fakeco, and nothing is held for it.
       expect(h.fakeco.jobs.size).toBe(jobs)
       expect(allowance(h).reserved).toBe(0)
       expect(h.jobs.all().some((j) => j.maybeCharged)).toBe(false)
-      expect(t.charged).toBe('no')
-      expect(t.error?.message).toMatch(/img_1 can’t be sent: it’s in the Trash or gone/)
+      expect(t.note).toMatch(
+        /img_1 can’t be sent: it’s in the Trash or gone. Restore it, or start a new chat/
+      )
     }
   )
 })

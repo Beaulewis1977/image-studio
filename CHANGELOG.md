@@ -3,6 +3,76 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.7.1: Message icons and fixes
+
+A small patch release: message actions you can find, and fixes for things
+the 14a and 14c real-data checks found. The causes were found from the app's
+own records and the code ($0). Checked against OpenAI's function-calling and
+conversation-state guides on 2026-12-03.
+
+### Added
+
+- **Message actions are always visible:** icons under each message, only the
+  ones that apply, instead of small links that showed on hover:
+  **Copy**, **Edit & resend** (your message: a new chat with it back in the
+  box; this chat isn't changed), **Regenerate** (a reply with exactly one
+  finished image: that image's own Regenerate dialog, with its estimate
+  first) and **Branch**. Each has a tooltip and a name, and Tab reaches it,
+  in light and dark. The phone shows only what it can do there: Copy, and
+  Branch / Edit & resend unless it's read-only (an open chat follows that
+  setting at once).
+
+### Fixed
+
+- **One request could make two images.** When a reply went on to its next
+  step, the app sent OpenAI that step's own tool calls again (OpenAI already
+  had them in the reply it was continuing). The chat model then saw each
+  call twice with one result, and GPT-6 Luna sometimes made the same call
+  again: your records have four such replies, among them the 14c check's
+  `red-umbrella_1` and `_2` ($0.0605 against an estimate of $0.0534: two
+  images at $0.0296 each). A continued step now sends only the tool's
+  result, as OpenAI's examples do. A chat that can't be continued (resumable
+  replies off, older than 29 days, another model or other instructions) is
+  sent whole, as before.
+- **The chat model didn't know its image was an animated GIF.** After making
+  one it was told only "Done: made img_1 with …", so in the 14a check it
+  suggested switching to GIF for a result that already was one. It's now told
+  each image's facts: "Done: made img_1 (animated GIF, 3 frames, 0.6 s,
+  1024×1024) with …".
+- **The estimate** in Chat mode with the app's image tools now counts an
+  earlier image that a follow-up with nothing attached ("make the sky
+  darker") may edit: one input image at the image model's own figure (1,536
+  tokens for GPT Image, 1,120 for the Gemini 3.x image models and 1,032 for
+  gemini-2.5-flash-image), only when the model can edit.
+  Estimates only go up; each edit is still priced from the images it really
+  sends, and asks when it needs to.
+- **Editing an image in the Trash** from a chat said the model "can't take it
+  (its type)". It now says "Image img_1 can't be sent: it's in the Trash or
+  gone. Restore it, or start a new chat." Still free: nothing is sent or held.
+- **Save for print** writes RGB when nothing in the image is transparent
+  (smaller files; every pixel the same). Images with any transparency stay
+  RGBA.
+
+### Known limits
+
+- **A stopped reply** always says it may have been charged, and Retry asks
+  first, even when OpenAI later reports $0. What OpenAI reports still counts
+  (and its hold goes); with no report (`"usage": null`, as in every check)
+  the hold stays.
+- Regenerate isn't offered on a text-only reply or on one with several
+  images (each image card's ⋯ menu has it).
+
+### Behind the scenes
+
+- Tests with the fake servers for every path a continued step takes (after a
+  tool call, a follow-up edit, a skill read then the image, Retry of an
+  interrupted reply, a reply picked up after a restart, and the rebuilt
+  request), the stopped step's read-back, the estimate, the Trash message and
+  RGB prints; browser tests for the icons (both themes, keyboard) and the
+  phone.
+- No change to the tool guidance or the skills texts. The attachment and
+  image-input code is unchanged.
+
 ## 1.7.0: Print sizes, Save for print, templates and keeping outside the mask (Phase 14c)
 
 The last part of the GPT Image upgrade. Checked on 2026-12-03 against
