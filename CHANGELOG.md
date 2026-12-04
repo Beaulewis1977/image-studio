@@ -55,13 +55,10 @@ conversation-state guides on 2026-12-03.
 
 ### Known limits
 
-- **A step you stop** stays "may have been charged", with its hold, unless
-  OpenAI reports what it used. For every stopped step in the checks OpenAI
-  reported nothing (`"usage": null`, as its cancel example shows), so the app
-  can't know it was $0. When OpenAI does report usage, even $0, that's what
-  counts and the hold goes (as before), and once every request of a stopped
-  reply has reported, the reply says so: "Not charged." at $0, or just its
-  cost, and Retry no longer asks "may charge again" for it.
+- **A stopped reply** always says it may have been charged, and Retry asks
+  first, even when OpenAI later reports $0. What OpenAI reports still counts
+  (and its hold goes); with no report (`"usage": null`, as in every check)
+  the hold stays.
 - Regenerate isn't offered on a text-only reply or on one with several
   images (each image card's ⋯ menu has it).
 
@@ -70,8 +67,7 @@ conversation-state guides on 2026-12-03.
 - Tests with the fake servers for every path a continued step takes (after a
   tool call, a follow-up edit, a skill read then the image, Retry of an
   interrupted reply, a reply picked up after a restart, and the rebuilt
-  request), the stopped step's read-back (and the reply's flag after it),
-  the estimate, the Trash message and
+  request), the stopped step's read-back, the estimate, the Trash message and
   RGB prints; browser tests for the icons (both themes, keyboard) and the
   phone.
 - No change to the tool guidance or the skills texts. The attachment and

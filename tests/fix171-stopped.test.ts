@@ -2,9 +2,7 @@
 // been charged", with its hold, unless OpenAI's read-back reports its usage.
 // In the 14a and 14c checks every stopped step's read-back said "usage": null
 // (as OpenAI's cancel example does), so nothing proved $0 and the hold stayed.
-// When usage is reported, even $0, it's counted exactly and the hold goes,
-// and (follow-up 5, after the 1.7.1 real-data check) the reply's "may have
-// been charged" follows it once every request of it is settled.
+// When usage is reported, even $0, it's counted exactly and the hold goes.
 // Fake OpenAI server only: no real API, $0.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -74,40 +72,5 @@ describe('a stopped step and its read-back', () => {
       expect(h!.spend.today().reserved).toBe(0)
     })
     expect(h.spend.today().spent).toBe(0)
-    // The reply follows its settled usage (follow-up 5): "Not charged", and
-    // Retry doesn't ask "may charge again" (it isn't asked to OK anything).
-    await vi.waitFor(async () => {
-      const a = (await h!.messages(job.sessionId)).find((m) => m.id === job.messageId)!
-      expect(a.status).toBe('stopped')
-      expect(a.charged).toBe('no')
-    })
-    await h.chat.retry(job.sessionId, job.messageId)
-    const after = (await h.messages(job.sessionId)).find((m) => m.id === job.messageId)!
-    expect(after.confirm?.items ?? []).not.toContain('may-charge-again')
-  })
-
-  it('usage reported above $0: the flag goes (the cost shows), the hold goes, counted once', async () => {
-    h = await chatHarness('fix171-stop-paid', CAP, { timing: FAST })
-    h.key.value = 'sk-fake-slow_stream-chattestchat2'
-    const model = { provider: 'openai', model: 'gpt-6.2-sol' }
-    vi.spyOn(h.openai.chat, 'ended').mockResolvedValue({
-      running: false,
-      image: false,
-      usage: [
-        { category: 'chat', model, unit: 'input_token', quantity: 1_000 },
-        { category: 'chat', model, unit: 'output_token', quantity: 100 }
-      ]
-    })
-    const { sid, job } = await stopped(h)
-    await vi.waitFor(async () => {
-      const j = h!.jobs.get(job.id)!
-      expect(j.maybeCharged).toBeUndefined()
-      expect(j.settle?.cost.usd).toBeGreaterThan(0)
-      const a = (await h!.messages(sid)).find((m) => m.id === job.messageId)!
-      expect(a.charged).toBeUndefined()
-      expect(a.cost?.usd).toBeCloseTo(j.settle!.cost.usd, 10)
-    })
-    expect(h.spend.today().reserved).toBe(0)
-    expect(h.spend.today().spent).toBeCloseTo(h.jobs.get(job.id)!.settle!.cost.usd, 10)
   })
 })
