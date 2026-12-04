@@ -755,13 +755,12 @@ export async function resumeChat(
   }
   const noteAfter = opts.queuedNoteMs ?? QUEUED_NOTE_MS
   let queuedSince: number | undefined
+  // Taken off only if this run showed it (one from before a restart goes
+  // when the reply is picked up, and every note like it when the reply ends).
   let shown = false
-  // A note from before a restart may still be on the reply: taken off too once
-  // it's not queued, or when this ends.
-  let leftOver = true
   const unnote = (): void => {
-    if (shown || leftOver) ctx.emit({ type: 'notice', text: QUEUED_NOTE, gone: true })
-    shown = leftOver = false
+    if (shown) ctx.emit({ type: 'notice', text: QUEUED_NOTE, gone: true })
+    shown = false
   }
   let wait = 2_000
   try {
@@ -784,9 +783,8 @@ export async function resumeChat(
       if (status === 'queued') {
         queuedSince ??= Date.now()
         if (!shown && Date.now() - queuedSince >= noteAfter) {
-          ctx.emit({ type: 'notice', text: QUEUED_NOTE })
+          ctx.emit({ type: 'notice', text: QUEUED_NOTE, whileWorking: true })
           shown = true
-          leftOver = false
         }
       } else {
         // OpenAI started on it: a result may be on its way, so the note goes.

@@ -9,7 +9,11 @@ import type { JobRecord } from '../src/main/chat/jobs'
 import { QUEUED_NOTE, QUEUED_NOTE_MS, resumeChat } from '../src/main/providers/openai/responses'
 import type { OpenAIClient } from '../src/main/providers/openai/client'
 import type { ChatContext, ChatEvent, ChatRequest } from '../src/main/providers/types'
+import { join } from 'node:path'
+import { dropWorkingNotes } from '../src/shared/chat'
+import { SessionLog } from '../src/main/chat/session-log'
 import { chatHarness, type ChatHarness, type HarnessSettings } from './chat-harness'
+import { makeTemp, removeTemp } from './helpers'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -64,12 +68,12 @@ describe('resumeChat: the queued note', () => {
     const { p, events, abort } = run(c)
     p.catch(() => undefined)
     await vi.advanceTimersByTimeAsync(QUEUED_NOTE_MS - 20_000)
-    expect(notes(events).filter((e) => !('gone' in e))).toEqual([])
+    expect(notes(events)).toEqual([])
     await vi.advanceTimersByTimeAsync(40_000)
-    expect(notes(events)).toEqual([{ type: 'notice', text: QUEUED_NOTE }])
+    expect(notes(events)).toEqual([{ type: 'notice', text: QUEUED_NOTE, whileWorking: true }])
     // Still queued long after: said once, and only checks (GET) are sent.
     await vi.advanceTimersByTimeAsync(10 * 60_000)
-    expect(notes(events)).toEqual([{ type: 'notice', text: QUEUED_NOTE }])
+    expect(notes(events)).toEqual([{ type: 'notice', text: QUEUED_NOTE, whileWorking: true }])
     expect(asked.every((a) => a === 'GET /responses/resp_q')).toBe(true)
     abort.abort()
     await expect(p).rejects.toThrow()
@@ -82,10 +86,10 @@ describe('resumeChat: the queued note', () => {
     const { p, events, abort } = run(c)
     p.catch(() => undefined)
     await vi.advanceTimersByTimeAsync(QUEUED_NOTE_MS + 20_000)
-    expect(notes(events)[0]).toEqual({ type: 'notice', text: QUEUED_NOTE })
+    expect(notes(events)[0]).toEqual({ type: 'notice', text: QUEUED_NOTE, whileWorking: true })
     await vi.advanceTimersByTimeAsync(60 * 60_000)
     expect(notes(events)).toEqual([
-      { type: 'notice', text: QUEUED_NOTE },
+      { type: 'notice', text: QUEUED_NOTE, whileWorking: true },
       { type: 'notice', text: QUEUED_NOTE, gone: true }
     ])
     abort.abort()
@@ -109,6 +113,139 @@ describe('resumeChat: the queued note', () => {
     expect(notes(b.events).at(-1)).toEqual({ type: 'notice', text: QUEUED_NOTE, gone: true })
     // The app never cancels by itself: the provider's own Stop path does that.
     expect(stop.asked.every((x) => x.startsWith('GET '))).toBe(true)
+  })
+})
+
+describe('P3: a note is taken off only if it was shown', () => {
+  it('a reply never queued 2 minutes sends no note event at all (not even a removal)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+    const statuses = [...Array(5).fill('queued'), ...Array(5).fill('in_progress'), 'completed']
+    const c = {
+      request: async () => {
+        const st = statuses.shift() ?? 'completed'
+        return st === 'completed'
+          ? {
+              id: 'resp_q',
+              status: 'completed',
+              output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hi.' }] }],
+              usage: { input_tokens: 1, output_tokens: 1 }
+            }
+          : { id: 'resp_q', status: st, output: [], usage: null }
+      }
+    } as unknown as OpenAIClient
+    const events: ChatEvent[] = []
+    const p = resumeChat(
+      c,
+      { provider: 'openai', op: 'chat', id: 'resp_q' },
+      { model: 'gpt-6.2-sol', instructions: '', context: [], tools: [], resumable: true } as never,
+      {
+        signal: new AbortController().signal,
+        emit: (e) => events.push(e),
+        onJob: async () => undefined
+      }
+    )
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await expect(p).resolves.toBeTruthy()
+    expect(events.filter((e) => e.type === 'notice')).toEqual([])
+  })
+
+  it('the app never changes a reply’s state for a removal (Sending… stays Sending…)', async () => {
+    h = await chatHarness('q172-p3')
+    const s = h.chat.createSession()
+    const chat = h.chat as unknown as {
+      open(sid: string): Promise<{ log: SessionLog }>
+      chatContext(
+        sid: string,
+        rt: unknown,
+        asstId: string,
+        live: unknown,
+        jobId: string,
+        req: unknown
+      ): ChatContext
+    }
+    const rt = await chat.open(s.id)
+    const base = {
+      sessionId: s.id,
+      role: 'assistant' as const,
+      createdAt: 1,
+      updatedAt: 1,
+      text: '',
+      items: []
+    }
+    rt.log.put({ ...base, id: 'a1', status: 'sending' })
+    rt.log.put({
+      ...base,
+      id: 'a2',
+      status: 'sending',
+      notices: [QUEUED_NOTE],
+      workingNotices: [QUEUED_NOTE]
+    })
+    await rt.log.flush()
+    const live = { abort: new AbortController() }
+    const ctx = (id: string) =>
+      chat.chatContext(s.id, rt, id, live, 'job', {
+        chatModel: { provider: 'openai', model: 'gpt-6.2-sol' },
+        prompt: 'hi'
+      })
+    // No note there: nothing is written, the reply is still sending.
+    ctx('a1').emit({ type: 'notice', text: QUEUED_NOTE, gone: true })
+    expect(rt.log.get('a1')).toMatchObject({ status: 'sending', updatedAt: 1 })
+    // There: taken off, and still sending.
+    ctx('a2').emit({ type: 'notice', text: QUEUED_NOTE, gone: true })
+    expect(rt.log.get('a2')).toMatchObject({ status: 'sending' })
+    expect(rt.log.get('a2')?.notices).toBeUndefined()
+    expect(rt.log.get('a2')?.workingNotices).toBeUndefined()
+  })
+})
+
+describe('a note that held only while the reply worked goes however it ends', () => {
+  it('every way a reply stops working drops it (and keeps the other notes)', () => {
+    const m = {
+      id: 'a',
+      sessionId: 's',
+      role: 'assistant' as const,
+      createdAt: 1,
+      updatedAt: 1,
+      text: '',
+      status: 'streaming' as const,
+      notices: ['Resumed.', QUEUED_NOTE],
+      workingNotices: [QUEUED_NOTE]
+    }
+    expect(dropWorkingNotes(m)).toBe(m)
+    expect(dropWorkingNotes({ ...m, status: 'sending' })).toEqual({ ...m, status: 'sending' })
+    for (const status of ['done', 'stopped', 'interrupted', 'failed'] as const)
+      expect(dropWorkingNotes({ ...m, status })).toEqual({
+        ...m,
+        status,
+        notices: ['Resumed.'],
+        workingNotices: undefined
+      })
+  })
+
+  it('a chat log opened after a crash: the reply is interrupted, the note gone', async () => {
+    const dir = await makeTemp('q172-log')
+    try {
+      const path = join(dir, 'm.ndjson')
+      const l = await SessionLog.open(path, () => [dir])
+      l.put({
+        id: 'a',
+        sessionId: 's',
+        role: 'assistant',
+        createdAt: 1,
+        updatedAt: 1,
+        text: '',
+        status: 'streaming',
+        notices: [QUEUED_NOTE],
+        workingNotices: [QUEUED_NOTE]
+      })
+      await l.close()
+      const again = await SessionLog.open(path, () => [dir])
+      expect(again.get('a')).toMatchObject({ status: 'interrupted' })
+      expect(again.get('a')?.notices).toBeUndefined()
+      await again.close()
+    } finally {
+      await removeTemp(dir)
+    }
   })
 })
 
@@ -166,6 +303,46 @@ describe('a resumed reply OpenAI keeps queued (fake server)', () => {
     expect(calls(h!, POSTS)).toBe(1)
     // Its hold stays what Stop keeps for it (the note changes nothing there).
     expect(h!.spend.today().reserved).toBeCloseTo(roundOf(h!, asstId)!.hold ?? job.hold!, 9)
+  })
+
+  it('stopped, then the app closed before the stop finished: at the next start it’s stopped without the note', async () => {
+    // What a crash leaves: your Stop written down, the reply still "under way"
+    // with the note on it, and no run to take it off.
+    h = await chatHarness('q172-closestopped', CAP, { timing: FAST })
+    const s = h.chat.createSession()
+    const rec = await h.jobs.begin({
+      sessionId: s.id,
+      messageId: 'a1',
+      op: 'chat',
+      provider: 'openai',
+      model: 'gpt-6.2-sol',
+      hold: 0.01
+    })
+    await h.jobs.attach(rec.id, { provider: 'openai', op: 'chat', id: 'resp_gone' })
+    await h.jobs.markStop(rec.id)
+    const rt = await (
+      h.chat as unknown as { open(sid: string): Promise<{ log: SessionLog }> }
+    ).open(s.id)
+    rt.log.put({
+      id: 'a1',
+      sessionId: s.id,
+      role: 'assistant',
+      createdAt: 1,
+      updatedAt: 1,
+      text: '',
+      status: 'streaming',
+      jobId: rec.id,
+      notices: ['Picked up again.', QUEUED_NOTE],
+      workingNotices: [QUEUED_NOTE]
+    })
+    await rt.log.flush()
+    await h.restart({ kill: true })
+    await h.chat.recover()
+    const a = (await h.idle(s.id)).find((m) => m.id === 'a1')!
+    expect(a.status).toBe('stopped')
+    expect(a.notices).toEqual(['Picked up again.'])
+    expect(a.workingNotices).toBeUndefined()
+    expect(calls(h, POSTS)).toBe(0)
   })
 
   it('released: it finishes once, counted once, and the note goes', async () => {

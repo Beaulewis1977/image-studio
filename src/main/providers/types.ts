@@ -201,9 +201,11 @@ export type ChatEvent =
   | { type: 'image-failed'; key: string; error: ErrorInfo }
   /**
    * Something you should know ("GPT-Image 2.6 isn't available in chat yet; used
-   * 2.5 Sunburst"). `gone`: that note no longer applies (it's taken off the reply).
+   * 2.5 Sunburst"). `whileWorking`: it holds only while the reply works (it goes
+   * when the reply ends, however it ends). `gone`: a note this run showed no
+   * longer applies (taken off; the reply's state is never changed by it).
    */
-  | { type: 'notice'; text: string; gone?: true }
+  | { type: 'notice'; text: string; whileWorking?: true; gone?: true }
 
 export interface ChatOutcome {
   status: 'completed' | 'incomplete'

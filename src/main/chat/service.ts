@@ -33,7 +33,13 @@ import type {
   SessionActivity,
   SessionView
 } from '@shared/chat'
-import { ANIMATE_OUTPUT_TOKENS, layerOptions, mergeOverrides, sendOptionsFrom } from '@shared/chat'
+import {
+  ANIMATE_OUTPUT_TOKENS,
+  dropWorkingNotes,
+  layerOptions,
+  mergeOverrides,
+  sendOptionsFrom
+} from '@shared/chat'
 import type { PromptBy, SendOptionsPatch } from '@shared/chat'
 import {
   assetSource,
@@ -932,7 +938,7 @@ export class ChatService {
     for (const m of upto) {
       const status = m.status === 'sending' || m.status === 'streaming' ? 'interrupted' : m.status
       log.put({
-        ...m,
+        ...dropWorkingNotes({ ...m, status }),
         id: idMap.get(m.id)!,
         sessionId: copy.id,
         status,
@@ -2560,7 +2566,9 @@ export class ChatService {
   ): Message | undefined {
     const m = rt.log.get(id)
     if (!m) return undefined
-    const next = { ...fn(m), updatedAt: this.now() }
+    // Every way a reply ends goes through here (Stop, a stop found at the next
+    // start, failures, done): notes that held only while it worked go with it.
+    const next = { ...dropWorkingNotes(fn(m)), updatedAt: this.now() }
     rt.log.put(next, sync)
     this.touch(sid, id)
     return next
@@ -2713,7 +2721,8 @@ export class ChatService {
           round.outBytes = Math.max(round.outBytes, Buffer.byteLength(e.text))
         else if (e.type.startsWith('image-')) round.image = true
       }
-      if (m.status === 'sending')
+      // A note taken off says nothing about the reply's progress.
+      if (m.status === 'sending' && !(e.type === 'notice' && e.gone))
         this.patch(sid, rt, asstId, (x) => ({ ...x, status: 'streaming' }))
       switch (e.type) {
         case 'text':
@@ -2833,14 +2842,21 @@ export class ChatService {
             error: e.error
           }))
           return
-        case 'notice':
+        case 'notice': {
+          // Taken off only if it's there (nothing is written otherwise).
+          if (e.gone && !(m.notices ?? []).includes(e.text)) return
           this.patch(sid, rt, asstId, (x) => {
             const rest = (x.notices ?? []).filter((t) => t !== e.text)
-            // Nothing to take off: the reply isn't written again.
-            if (e.gone && rest.length === (x.notices ?? []).length) return x
-            return { ...x, notices: e.gone ? rest : [...rest, e.text] }
+            const working = (x.workingNotices ?? []).filter((t) => t !== e.text)
+            if (e.whileWorking && !e.gone) working.push(e.text)
+            return {
+              ...x,
+              notices: e.gone ? (rest.length ? rest : undefined) : [...rest, e.text],
+              workingNotices: working.length ? working : undefined
+            }
           })
           return
+        }
       }
     }
     return {
@@ -4578,11 +4594,15 @@ export class ChatService {
     if (job.op === 'chat' && job.unsaved) return this.refetchChatImages(job, rt, a, user, provider)
     if (job.op === 'chat') {
       if (!provider.chat?.resume) return
+      // A note from before the restart that held only while it worked goes:
+      // the provider says it again if it still applies.
+      const stale = new Set(a.workingNotices ?? [])
       this.patch(sid, rt, a.id, (m) => ({
         ...m,
         status: 'streaming',
         error: undefined,
-        notices: [...(m.notices ?? []).filter((n) => n !== RESUMED), RESUMED]
+        notices: [...(m.notices ?? []).filter((n) => n !== RESUMED && !stale.has(n)), RESUMED],
+        workingNotices: undefined
       }))
       const live: Live = {
         abort: new AbortController(),
