@@ -64,6 +64,7 @@ const FILTERS: { value: RowFilter; label: string }[] = [
   { value: 'sent', label: 'At OpenAI' },
   { value: 'done', label: 'Done' },
   { value: 'failed', label: 'Failed' },
+  { value: 'unknown', label: 'Unknown (may be paid)' },
   { value: 'changed', label: 'Changed since its image' },
   { value: 'missing', label: 'Not in the latest CSV' }
 ]
@@ -73,7 +74,8 @@ const STATUS_LABEL: Record<string, string> = {
   sending: 'Sending',
   sent: 'At OpenAI',
   done: 'Done',
-  failed: 'Failed'
+  failed: 'Failed',
+  unknown: 'Unknown: may be paid'
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -82,7 +84,8 @@ const STATE_LABEL: Record<string, string> = {
   submitted: 'At OpenAI',
   downloaded: 'Saving results',
   done: 'Done',
-  'not-sent': 'Not sent'
+  'not-sent': 'Not sent',
+  unknown: 'Unknown: may be paid'
 }
 
 function chunkLine(c: ChunkView): string {
@@ -141,6 +144,12 @@ function Estimate({ plan, onSend, busy }: { plan: ChunkPlan; onSend: () => void;
             ? ` and ${plan.count - plan.firstIds.length} more`
             : ''}
         </div>
+      )}
+      {plan.kind === 'again' && (
+        <p className="mt-2 text-warning" data-batch-again-warning>
+          <TriangleAlert className="mr-1 inline size-3.5" />
+          These recipes may already be paid at OpenAI: sending them again may pay twice.
+        </p>
       )}
       {plan.check.card.cardUsd > 0 && (
         <p className="mt-2 text-warning">
@@ -205,10 +214,14 @@ function ImportPanel({ job, onDone }: { job: BatchJob; onDone: () => void }) {
     try {
       const r = await api.batchImport(job.id, pick.path, map as ColumnMap)
       if (r.ok) {
-        toast.success(`Imported ${plural(r.rows, 'recipe')}`, {
-          description: r.changed
+        const notes = [
+          r.emptyLines ? `${plural(r.emptyLines, 'empty line')} ignored.` : '',
+          r.changed
             ? `${plural(r.changed, 'recipe')} changed since its image: nothing is sent for them until you choose Redo selected.`
-            : undefined
+            : ''
+        ].filter(Boolean)
+        toast.success(`Imported ${plural(r.rows, 'recipe')}`, {
+          description: notes.length ? notes.join(' ') : undefined
         })
         setPick(null)
         onDone()
@@ -648,6 +661,7 @@ export function BatchView() {
                 {s.counts.done} of {s.counts.all} done
                 {s.open ? ' · at OpenAI' : ''}
                 {s.counts.failed ? ` · ${s.counts.failed} failed` : ''}
+                {s.counts.unknown ? ` · ${s.counts.unknown} unknown` : ''}
               </div>
             </button>
           ))}
@@ -785,6 +799,14 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
             <ListChecks /> Run final check
           </Button>
         </div>
+        {current?.stopped && (
+          <p
+            className="rounded-lg border border-destructive p-2 text-[13px] text-destructive"
+            data-batch-stopped
+          >
+            {current.stopped}
+          </p>
+        )}
         {current?.csvProblem && (
           <p className="rounded-lg border border-warning p-2 text-[13px]" data-batch-csv-problem>
             {current.csvProblem}{' '}
@@ -820,7 +842,9 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
         </Section>
 
         <Section title="Send" id="send">
-          {open ? (
+          {current.stopped ? (
+            <p className="text-[13px] text-muted-foreground">Nothing can be sent for this job.</p>
+          ) : open ? (
             <div
               className="flex flex-wrap items-center gap-3 text-[13px]"
               data-batch-open={open.state}
@@ -879,6 +903,16 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
                   <RotateCcw /> Retry failed ({counts.failed})
                 </Button>
               )}
+              {counts.unknown > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void estimate({ kind: 'again' })}
+                  data-batch-again
+                >
+                  <TriangleAlert /> Send these again ({counts.unknown}): they may be paid twice
+                </Button>
+              )}
             </div>
           )}
           {plan && !open && (
@@ -895,12 +929,15 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
                     {c.cost !== undefined ? formatUsd(c.cost) : `about ${formatUsd(c.estimate)}`}
                   </span>
                   {c.error && <span className="w-full text-muted-foreground">{c.error}</span>}
-                  {c.state !== 'done' && c.state !== 'not-sent' && c.resultsExpireAt && (
-                    <span className="w-full text-muted-foreground">
-                      OpenAI keeps the results until{' '}
-                      {new Date(c.resultsExpireAt).toLocaleDateString()}.
-                    </span>
-                  )}
+                  {c.state !== 'done' &&
+                    c.state !== 'not-sent' &&
+                    c.state !== 'unknown' &&
+                    c.resultsExpireAt && (
+                      <span className="w-full text-muted-foreground">
+                        OpenAI keeps the results until{' '}
+                        {new Date(c.resultsExpireAt).toLocaleDateString()}.
+                      </span>
+                    )}
                 </li>
               ))}
             </ul>
@@ -955,7 +992,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
                   <td>
                     <Checkbox
                       checked={picked.has(r.id)}
-                      disabled={r.status !== 'done' && r.status !== 'failed'}
+                      disabled={r.status !== 'done' && r.status !== 'unknown'}
                       onCheckedChange={(v) =>
                         setPicked((p) => {
                           const n = new Set(p)
@@ -1058,7 +1095,11 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
         open={confirm && !!plan}
         onOpenChange={(o) => !o && setConfirm(false)}
         title={plan ? `Send ${plural(plan.plan.count, 'image')} to OpenAI?` : 'Send?'}
-        description="This is paid: about the amount below, at most the second figure. A recipe is never sent twice."
+        description={
+          plan?.plan.kind === 'again'
+            ? 'This is paid: about the amount below, at most the second figure. These recipes may already be paid at OpenAI, so they may be paid twice.'
+            : 'This is paid: about the amount below, at most the second figure. A recipe is never sent twice.'
+        }
         confirmLabel={plan ? `Send (about ${formatUsd(plan.plan.estimateUsd)})` : 'Send'}
         onConfirm={send}
       >

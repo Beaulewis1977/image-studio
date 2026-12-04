@@ -25,7 +25,7 @@ import {
 import type { StylePreset } from '@shared/entities'
 import { handle, originOf } from './ipc-guard'
 import { runCheck, type CheckSummary } from './batch/check'
-import type { ChunkRecord } from './batch/log'
+import { LOG_UNREADABLE, type ChunkRecord } from './batch/log'
 import type { BatchResults } from './batch/results'
 import type { BatchService } from './batch/service'
 import { BatchError, type BatchStore } from './batch/store'
@@ -72,7 +72,7 @@ function page(v: unknown): number {
 
 function request(v: unknown): ChunkRequest {
   const r = (v ?? {}) as Record<string, unknown>
-  const kind = r.kind === 'retry' || r.kind === 'redo' ? r.kind : 'next'
+  const kind = r.kind === 'retry' || r.kind === 'redo' || r.kind === 'again' ? r.kind : 'next'
   const size =
     typeof r.size === 'number' && Number.isFinite(r.size) ? Math.floor(r.size) : undefined
   const ids = Array.isArray(r.ids)
@@ -129,7 +129,8 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
       counts,
       open: open ? chunkView(open, d.service.problems.get(open.id)) : null,
       ...(csvProblem ? { csvProblem } : {}),
-      ...(check ? { check } : {})
+      ...(check ? { check } : {}),
+      ...(l.unreadable ? { stopped: LOG_UNREADABLE } : {})
     }
   }
 
@@ -218,7 +219,7 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
       const c = (columns ?? {}) as Record<string, unknown>
       const map = {} as ColumnMap
       for (const col of BATCH_COLUMNS) map[col] = str(c[col], 'column', 500)
-      const r = await d.store.import(str(id, 'job'), p, map)
+      const r = await d.service.import(str(id, 'job'), p, map)
       if (r.ok) await d.results.writeCsv(d.store.get(str(id, 'job'))).catch(() => undefined)
       return r
     })

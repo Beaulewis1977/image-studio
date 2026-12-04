@@ -46,18 +46,29 @@ Phase 13 (now 1.10). This reverses the old "no batch runs" line on purpose.
 `%APPDATA%\ImageStudio\batch\<jobId>\`: `job.json`, `recipes.ndjson` (the
 last import), `log.ndjson` (append-only: every chunk step and every image) and
 `tmp\` (the outgoing `.jsonl` and downloaded results files, removed once
-used). Nothing goes into the chat list or the gallery, and nothing to the
-phone.
+used, through the delete rule). Backups hold `jobs.json`, `recipes.ndjson`
+and `log.ndjson` (never `tmp\` or `refs\`). Nothing goes into the chat list
+or the gallery, and nothing to the phone.
+
+**Folder rule** (like 1.7.2's delete rule). Every write, move and thumbnail
+read in a job's folder: the job's folder is no link or junction and its real
+path is inside the main folder's real path; the target's real parent is inside
+the job's folder; otherwise it's refused. The Batch page shows a master only
+if its bytes match the SHA-256 recorded for it.
 
 **Input.** A CSV (UTF-8, with or without a BOM; quotes, `""`, commas and line
 breaks inside quotes; CRLF or LF). Columns matched by name, changeable. The
-import is refused, with the rows listed, if an ID is empty, a duplicate
-(ignoring upper/lower case) or not safe as a file name (letters, digits,
-`.`, `_`, `-`; starts with a letter or digit; at most 64 characters; no
-trailing dot; not a Windows reserved name). A newer CSV flags a recipe whose
-prompt changed since its image ("changed since its image"); nothing is sent
-until **Redo selected**. Recipes missing from the newer CSV are kept, marked
-"not in the latest CSV".
+import is refused, with the rows listed, if an ID is empty (a row with any
+cell but no ID), a duplicate (ignoring upper/lower case) or not safe as a file
+name (letters, digits, `.`, `_`, `-`; starts with a letter or digit; at most
+64 characters; no trailing dot; not a Windows reserved name). Completely empty
+lines (nothing, or only empty cells) are ignored and counted ("3 empty lines
+ignored"). A CSV inside a job's folder is refused. A newer CSV flags a recipe
+whose prompt changed since its image ("changed since its image"); nothing is
+sent until **Redo selected**. Recipes missing from the newer CSV (sent or not)
+are kept, marked "not in the latest CSV", and never sent again. Long loops
+(validation, writing, hashing, a chunk's estimate) wait for the event loop
+every few thousand rows.
 
 **Prompt.** A template filled from `{title}`, `{visual_description}`,
 `{ingredient_names}` and `{style}` (the preset's text, copied into the job).
@@ -66,40 +77,71 @@ sent. Each line: `/v1/images/generations` with `model`, `prompt`,
 `size: "1600x1200"`, `quality`, `output_format: "jpeg"`,
 `output_compression: 100`, `n: 1`; `custom_id` = the recipe ID.
 
-**Sending a chunk.** The next N unsent rows in CSV order (or the Retry failed
-or Redo selected rows), at most 50,000 and 200 MB; no master may already be
-at `masters\<id>.jpg`; free space ≥ N × 3 MB + 1 GB on the job's and the
-data folder's drives. The estimate (batch price) and its maximum are shown,
-with the credit / billed-to-card split and the budgets; the OK is given on
-the PC. Then: the chunk is written to the log (synced) and its maximum held;
-the limits are checked a last time; the `.jsonl` is uploaded (logged); the
-batch is created with `metadata` `{app, job, chunk}` (logged). After a
-restart: not uploaded → not sent; uploaded but no batch id → the app lists
-batches back to that time and takes the one with the chunk's metadata, or
-counts it as not sent; submitted → checked again. A recipe in a submitted or
-finished chunk is never picked again.
+**Sending a chunk.** The next N unsent rows in CSV order (or the Retry failed,
+Redo selected or Send these again rows), at most 50,000 and 200 MB; no master
+may already be at `masters\<id>.jpg`; free space ≥ N × 3 MB + 1 GB on the
+job's and the data folder's drives. The estimate (batch price) and its maximum
+are shown, with the credit / billed-to-card split and the budgets; the OK is
+given on the PC, and it covers exactly that: the recipe IDs and each prompt's
+hash, the maximum, the card's part and the budgets that warn or block (the
+send uses the approved rows, never picked again; anything different: "Look at
+the estimate again"). From Send until the batch is made (or nothing was
+sent) the job is locked: no import, cancel, other send or backup import. Then:
+the chunk is written to the log (synced) and its maximum held; the `.jsonl`
+is uploaded (logged); the limits and the card's part are checked a last time
+(anything changed: nothing is made, the hold is released, "Your limits
+changed; ask again"); the batch is created with `metadata` `{app, job,
+chunk}` (logged). After a restart: not uploaded → not sent; uploaded but no
+batch id → the app lists batches back to that time and takes the one with the
+chunk's metadata; not found 10 minutes after the attempt → **unknown**;
+submitted → checked again. A chunk's state only moves forward (a late Cancel
+answer never reopens it).
+
+**If in doubt, never send again.** A chunk whose batch can't be found (any
+reason: the list's page limit, a timeout) may have been made: it ends as
+"unknown" and its maximum stays held until the end of that month. Its recipes,
+and recipes whose results OpenAI no longer has ("paid, results lost"), are
+unknown: never picked by Next chunk or Retry failed, only by **Send these
+again** ("they may be paid twice") or Redo selected. A `log.ndjson` that
+can't be read stops its job (every recipe unknown, nothing sent or imported)
+until it can be read at a start; it's never taken as empty.
+
+**One job, one key.** A job records the key of its first chunk (its id and
+the start of its SHA-256, never the key) and uses only that key for every
+upload, create, search, check, download and cancel. If that key is removed or
+changed, the job pauses and says so.
 
 **Ends.** Completed, expired or cancelled: the output and error files are
 downloaded (streamed to `tmp\`) and read line by line; every image is saved
 as `masters\<id>.jpg` and logged before the next. Failed validation: nothing
 ran, nothing charged, the rows go back to unsent with OpenAI's message.
 Failed, expired or cancelled lines are sent again only with **Retry failed**.
+A results file OpenAI no longer has (404, or past its 30 days): its recipes
+are "paid, results lost" (unknown), each counting its share of the maximum.
 Cancel says completed images are still charged.
 
-**Money.** The batch budget is its own line (like video): it never counts
-toward or is blocked by the daily cap, and counts toward the OpenAI and
-overall budgets. Batch spend is OpenAI image spend for the credit. A chunk's
-maximum is held from the log entry before upload until its results are
-settled: at the larger of the lines' own usage and the batch's usage totals
-at the highest rates. Validation failures and chunks never sent are released
-at $0.
+**Money.** The batch budget is its own line (like video), always a hard stop
+(no checkbox): it never counts toward or is blocked by the daily cap, and
+counts toward the OpenAI and overall budgets. Batch spend is OpenAI image
+spend for the credit, dated when OpenAI ended the batch. A chunk's maximum is
+held from the log entry before upload until its results are settled: at the
+larger of the lines' own usage and the batch's usage totals at the highest
+rates. At a start, no hold comes back for a chunk whose spend is already
+recorded. Validation failures and chunks never sent are released at $0. The
+Billing page shows a job's spend as "Batch: <job name>".
 
 **Saving.** A master is created only if the name is free. A file there the app
 didn't write is never overwritten: the paid image goes to `clashes\<id>.jpg`
-and is flagged. A crash between writing and logging is found at the next
-start (same bytes → counted once). Redo moves the old files into
-`replaced\<date>\` just before the new one is written; nothing is ever
-deleted. Optional WebP copies (ffmpeg, fixed arguments): centre-crop to 4:3
+and is flagged; Redo is refused for it until that file is moved ("resolve the
+clash first"). A crash between writing and logging is found at the next start
+(same bytes in `masters\` or `clashes\` → counted once). Redo (done or
+unknown rows only) moves the old files into `replaced\<date>\` just before
+the new one is written; nothing is ever deleted. The log is the truth:
+`results.csv` is written whole from it by one writer at a time, after every
+500 images, when a chunk ends and at every start. Before `results.csv` or
+`check-report.csv` is written, a file there that isn't the one the app last
+wrote (SHA-256) is moved into `replaced\<date>\` first. Leftover `.part` and
+`.tmp` files are reported by the final check and never deleted. Optional WebP copies (ffmpeg, fixed arguments): centre-crop to 4:3
 only if needed, 1200 × 900, `libwebp` quality 86; optional 1600 × 1200 in
 `web-large\`. A final check writes `check-report.csv` (missing, orphan,
 wrong size, mismatched name, duplicates, clashes).

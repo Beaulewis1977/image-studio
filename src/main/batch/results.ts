@@ -3,35 +3,43 @@
 // whole file in memory), and every image is saved as masters\<id>.jpg and
 // logged before the next line. Then the chunk is settled and results.csv is
 // written again. Safe to run again after a crash: a recipe already saved for
-// this chunk is skipped, and a master already there with the same bytes is
-// just logged.
+// this chunk is skipped, and a master (or a clash) already there with the
+// same bytes is just logged.
 //
 // Never over a file: a master's name taken by a file the app didn't write
 // sends the paid image to clashes\. Redo moves the old master (and its WebP
 // copies) into replaced\<date>\ just before the new one is written. Nothing
-// of yours is ever deleted; the app's own temporary files are.
+// of yours is ever deleted; the app's own temporary files are (through the
+// delete rule). Every write in the job's folder goes through its folder rule.
+//
+// The log is the truth: results.csv is only ever written whole from it (one
+// writer at a time), after every few hundred images, when a chunk ends and
+// at every start.
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { appendFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
-import { basename, dirname, join, win32 } from 'node:path'
+import { mkdir, readFile, readdir, rename, stat } from 'node:fs/promises'
+import { dirname, join, win32 } from 'node:path'
 import { BATCH_HEIGHT, BATCH_WIDTH, idKey, type BatchJob } from '@shared/batch'
 import { uniqueName } from '@shared/naming'
 import type { Cost } from '@shared/providers/types'
-import { writeFileAtomic } from '../core/json-store'
 import { moveNoOverwrite, writeNewFile } from '../core/file-moves'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import { imageSize } from '../chat/image-store'
 import type { SpendLedger } from '../chat/spend'
 import { runFfmpeg, type FfmpegExe } from '../media/ffmpeg-run'
-import type { BatchResult, ImageBatchOps } from '../providers/types'
+import type { BatchResult } from '../providers/types'
+import { assertJobPath, jobDir, moveToReplaced, removeTemp, writeOwnFile } from './folder'
 import type { ChunkRecord, FailEvent, ImgEvent } from './log'
-import { holdKey } from './service'
-import type { BatchStore } from './store'
+import { holdKey, type JobOps } from './service'
+import { BREATHE_EVERY, breathe, type BatchStore } from './store'
 
 /** The longest results line read (an image is ~1–2 MB as base64). */
 export const MAX_LINE_BYTES = 64 * 1024 * 1024
+
+/** results.csv is written again after this many images are saved (and when a chunk ends). */
+export const CSV_EVERY = 500
 
 export const WEBP = { width: 1200, height: 900, quality: 86 }
 
@@ -49,7 +57,8 @@ export const RESULTS_HEADER = [
 export interface ResultsDeps {
   store: BatchStore
   spend: SpendLedger
-  ops: () => ImageBatchOps | null
+  /** OpenAI's batch operations with the job's own key. */
+  opsFor: (job: BatchJob) => JobOps
   dataDir: string
   /** The app's ffmpeg, for WebP copies (null: not set up). */
   ffmpeg?: () => Promise<FfmpegExe | null>
@@ -121,15 +130,17 @@ export function csvLine(fields: (string | number | undefined)[]): string {
   return fields.map(csvField).join(',') + '\r\n'
 }
 
-function dayStamp(t: number): string {
-  const d = new Date(t)
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+/** OpenAI no longer has a results file (deleted, or past its 30 days). */
+const isGone = (err: unknown): boolean => {
+  const status = (err as { info?: { status?: number } }).info?.status
+  return status === 404 || status === 410
 }
 
 export class BatchResults {
   /** results.csv couldn't be written (open in another program?), by job. */
   readonly csvProblems = new Map<string, string>()
+  /** Images saved since results.csv was last written, by job. */
+  private unwritten = new Map<string, number>()
 
   constructor(private readonly d: ResultsDeps) {}
 
@@ -141,10 +152,17 @@ export class BatchResults {
     return join(this.d.store.jobDir(job.id), 'tmp', name)
   }
 
+  /** At start: every job's results.csv written again from its log (it may have missed the last images). */
+  async resume(): Promise<void> {
+    for (const job of this.d.store.list()) if (job.csv) await this.writeCsv(job)
+  }
+
   /** Download (if needed), save every image, settle the chunk. */
   async process(job: BatchJob, c: ChunkRecord): Promise<void> {
-    const ops = this.d.ops()
-    if (!ops) return
+    // Only with the job's own key (removed or changed: the job pauses and says why).
+    const k = this.d.opsFor(job)
+    if (!k.ops) throw new Error(k.problem)
+    const ops = k.ops
     const l = await this.d.store.log(job.id)
     const files: string[] = []
     let gone = false
@@ -158,14 +176,16 @@ export class BatchResults {
         const part = `${path}.part`
         await assertRealInside(part, [this.d.dataDir])
         await mkdir(dirname(part), { recursive: true })
-        await rm(part, { force: true })
+        await removeTemp(this.d.dataDir, part)
         try {
           await ops.download(id, part)
         } catch (err) {
-          // OpenAI no longer has it (past its 30 days): those recipes are failed.
-          if ((err as { info?: { status?: number } }).info?.status === 404) {
+          // OpenAI no longer has it: those recipes may be paid, so they're
+          // "paid, results lost" (unknown), never failed (Retry failed).
+          const expired = (c.remote?.resultsExpireAt ?? Infinity) < this.now()
+          if (isGone(err) || expired) {
             gone = true
-            await rm(part, { force: true })
+            await removeTemp(this.d.dataDir, part).catch(() => undefined)
             continue
           }
           throw err
@@ -197,13 +217,15 @@ export class BatchResults {
         batchId: c.batchId,
         code: gone ? 'results_gone' : 'missing',
         message: gone
-          ? 'OpenAI deleted the results before they were saved.'
+          ? 'Paid, results lost: OpenAI no longer has the results, so this image couldn’t be saved.'
           : 'No result came back for it.',
+        // Paid all the same: its share of the chunk's bound counts.
+        ...(gone ? { cost: share } : {}),
         at: this.now()
       })
     }
     await this.settle(job, c)
-    for (const path of files) await rm(path, { force: true }).catch(() => undefined)
+    for (const path of files) await removeTemp(this.d.dataDir, path).catch(() => undefined)
     await this.writeCsv(job)
     this.d.changed?.(job.id)
     await this.d
@@ -237,31 +259,20 @@ export class BatchResults {
     const img = await this.save(job, c, id, hash, res.image, cost)
     const l = await this.d.store.log(job.id)
     await l.append([img])
-    await this.appendCsv(job, [
-      id,
-      img.master,
-      img.webp,
-      img.webpLarge,
-      'done',
-      img.cost.toFixed(6),
-      img.webpError,
-      c.batchId
-    ])
+    await this.saved(job)
   }
 
-  private async failed(job: BatchJob, c: ChunkRecord, f: FailEvent): Promise<void> {
+  private async failed(job: BatchJob, _c: ChunkRecord, f: FailEvent): Promise<void> {
     const l = await this.d.store.log(job.id)
     await l.append([f])
-    await this.appendCsv(job, [
-      f.id,
-      '',
-      '',
-      '',
-      'failed',
-      (f.cost ?? 0).toFixed(6),
-      f.message,
-      c.batchId
-    ])
+    await this.saved(job)
+  }
+
+  /** results.csv again after every CSV_EVERY results. */
+  private async saved(job: BatchJob): Promise<void> {
+    const n = (this.unwritten.get(job.id) ?? 0) + 1
+    this.unwritten.set(job.id, n)
+    if (n >= CSV_EVERY) await this.writeCsv(job)
   }
 
   /** Save one image (never over a file), then its WebP copies. */
@@ -283,7 +294,8 @@ export class BatchResults {
     let master = rel('masters', name)
     let clash = false
     const target = join(job.folder, 'masters', name)
-    await mkdir(dirname(target), { recursive: true })
+    await jobDir(job.folder, dirname(target))
+    await assertJobPath(job.folder, target)
     const there = await readFile(target).catch(() => null)
     let write = true
     if (there) {
@@ -296,6 +308,7 @@ export class BatchResults {
     } else if (before) await this.replace(job, before)
     if (write && !clash) {
       try {
+        await assertJobPath(job.folder, target)
         await writeNewFile(target, bytes)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
@@ -304,11 +317,27 @@ export class BatchResults {
     }
     if (clash) {
       const dir = join(job.folder, 'clashes')
-      await mkdir(dir, { recursive: true })
-      const taken = new Set((await readdir(dir)).map((n) => n.toLowerCase()))
-      const free = uniqueName(id, ext, (n) => taken.has(n.toLowerCase()))
-      await writeNewFile(join(dir, free), bytes)
-      master = rel('clashes', free)
+      await jobDir(job.folder, dir)
+      const names = await readdir(dir)
+      // Saved there before a crash (the same bytes): that file is this image, never a second clash.
+      let same: string | null = null
+      for (const n of names) {
+        if (!new RegExp(`^${id.replace(/[.]/g, '\\.')}( \\(\\d+\\))?\\.${ext}$`, 'i').test(n))
+          continue
+        const b = await readFile(join(dir, n)).catch(() => null)
+        if (b && sha256(b) === sum) {
+          same = n
+          break
+        }
+      }
+      if (same) master = rel('clashes', same)
+      else {
+        const taken = new Set(names.map((n) => n.toLowerCase()))
+        const free = uniqueName(id, ext, (n) => taken.has(n.toLowerCase()))
+        await assertJobPath(job.folder, join(dir, free))
+        await writeNewFile(join(dir, free), bytes)
+        master = rel('clashes', free)
+      }
     }
     const img: ImgEvent = {
       t: 'img',
@@ -332,20 +361,8 @@ export class BatchResults {
 
   /** Redo: the old master and its WebP copies move into replaced\<date>\ (never deleted). */
   private async replace(job: BatchJob, before: ImgEvent): Promise<void> {
-    const day = join(job.folder, 'replaced', dayStamp(this.now()))
-    for (const file of [before.master, before.webp, before.webpLarge]) {
-      if (!file) continue
-      const from = join(job.folder, file)
-      if (!(await stat(from).catch(() => null))) continue
-      const dir = join(day, dirname(file))
-      await mkdir(dir, { recursive: true })
-      const taken = new Set((await readdir(dir)).map((n) => n.toLowerCase()))
-      const dot = basename(file).lastIndexOf('.')
-      const free = uniqueName(basename(file).slice(0, dot), basename(file).slice(dot + 1), (n) =>
-        taken.has(n.toLowerCase())
-      )
-      await moveNoOverwrite(from, join(dir, free))
-    }
+    for (const file of [before.master, before.webp, before.webpLarge])
+      if (file) await moveToReplaced(job.folder, file, this.now())
   }
 
   /** WebP copies with the app's ffmpeg (free, on this PC). A failure is noted, the master stays. */
@@ -367,7 +384,7 @@ export class BatchResults {
     for (const [key, folder, w, h] of sizes) {
       try {
         const dir = join(job.folder, folder)
-        await mkdir(dir, { recursive: true })
+        await jobDir(job.folder, dir)
         const final = join(dir, `${id}.webp`)
         if (await stat(final).catch(() => null)) {
           if (!again) throw new Error(`${folder}\\${id}.webp is already there`)
@@ -382,6 +399,7 @@ export class BatchResults {
           timeoutMs: 120_000
         })
         if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').at(-1) || 'ffmpeg failed')
+        await assertJobPath(job.folder, final)
         await moveNoOverwrite(tmp, final)
         out[key] = rel(folder, `${id}.webp`)
       } catch (err) {
@@ -393,7 +411,7 @@ export class BatchResults {
 
   /** The chunk's cost: the larger of its images' own and the batch's usage totals. */
   private async settle(job: BatchJob, c: ChunkRecord): Promise<void> {
-    const ops = this.d.ops()
+    const ops = this.d.opsFor(job).ops
     const l = await this.d.store.log(job.id)
     let sum = 0
     for (const id of c.ids) {
@@ -416,13 +434,14 @@ export class BatchResults {
       usd,
       unknown: false
     }
+    // Dated when OpenAI ended the batch (its month's budgets count it), not when it's saved here.
     await this.d.spend.add(
       cost,
       { openai: usd },
       `batch:${job.id}`,
       c.id,
       holdKey(c.id),
-      this.now(),
+      c.endedAt ?? this.now(),
       true
     )
     this.d.spend.release(holdKey(c.id))
@@ -431,48 +450,51 @@ export class BatchResults {
 
   // ─── results.csv ───────────────────────────────────────────────────────
 
-  private csvPath(job: BatchJob): string {
-    return join(job.folder, 'results.csv')
-  }
-
-  private async appendCsv(job: BatchJob, fields: (string | number | undefined)[]): Promise<void> {
-    const path = this.csvPath(job)
-    try {
-      const head = (await stat(path).catch(() => null)) ? '' : csvLine(RESULTS_HEADER)
-      await appendFile(path, head + csvLine(fields), 'utf8')
-    } catch (err) {
-      this.csvProblems.set(job.id, csvProblem(err))
-    }
-  }
-
-  /** results.csv again, one row per recipe in the CSV's order (then those not in it). */
+  /**
+   * results.csv, written whole from the log (one row per recipe in the CSV's
+   * order, then those not in it), one writer at a time. A results.csv there
+   * that isn't the one the app wrote last is moved into replaced\<date>\ first.
+   */
   async writeCsv(job: BatchJob): Promise<void> {
-    const l = await this.d.store.log(job.id)
-    const { list, byKey } = await this.d.store.recipesOf(job.id)
-    const out: string[] = [csvLine(RESULTS_HEADER)]
-    const row = (id: string): string => {
-      const o = l.outcomeOf(id)
-      const status = l.statusOf(id)
-      const word = status === 'unsent' ? 'not_sent' : status
-      if (o?.t === 'img' && status === 'done')
-        return csvLine([
-          id,
-          o.master,
-          o.webp,
-          o.webpLarge,
-          word,
-          o.cost.toFixed(6),
-          o.webpError,
-          o.batchId
-        ])
-      if (o?.t === 'fail' && status === 'failed')
-        return csvLine([id, '', '', '', word, (o.cost ?? 0).toFixed(6), o.message, o.batchId])
-      return csvLine([id, '', '', '', word, '', '', ''])
+    this.unwritten.delete(job.id)
+    const text = async (): Promise<string> => {
+      const l = await this.d.store.log(job.id)
+      const { list, byKey } = await this.d.store.recipesOf(job.id)
+      const out: string[] = [csvLine(RESULTS_HEADER)]
+      const row = (id: string): string => {
+        const o = l.outcomeOf(id)
+        const status = l.statusOf(id)
+        const word = status === 'unsent' ? 'not_sent' : status
+        if (o?.t === 'img' && status === 'done')
+          return csvLine([
+            id,
+            o.master,
+            o.webp,
+            o.webpLarge,
+            word,
+            o.cost.toFixed(6),
+            o.webpError,
+            o.batchId
+          ])
+        if (o?.t === 'fail' && (status === 'failed' || status === 'unknown'))
+          return csvLine([id, '', '', '', word, (o.cost ?? 0).toFixed(6), o.message, o.batchId])
+        return csvLine([id, '', '', '', word, '', '', ''])
+      }
+      for (let i = 0; i < list.length; i++) {
+        if (i % (BREATHE_EVERY * 5) === 0) await breathe()
+        out.push(row(list[i].id))
+      }
+      for (const o of l.outcomes()) if (!byKey.has(idKey(o.id))) out.push(row(o.id))
+      return out.join('')
     }
-    for (const r of list) out.push(row(r.id))
-    for (const o of l.outcomes()) if (!byKey.has(idKey(o.id))) out.push(row(o.id))
     try {
-      await writeFileAtomic(this.csvPath(job), out.join(''), [job.folder])
+      await writeOwnFile(
+        job,
+        'results.csv',
+        text,
+        (sum) => this.d.store.setWritten(job.id, 'results.csv', sum),
+        this.now()
+      )
       this.csvProblems.delete(job.id)
     } catch (err) {
       this.csvProblems.set(job.id, csvProblem(err))

@@ -7,7 +7,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BatchResults } from '../src/main/batch/results'
-import { BatchService } from '../src/main/batch/service'
+import { BatchService, type JobOps } from '../src/main/batch/service'
 import { BatchStore } from '../src/main/batch/store'
 import { SpendLedger } from '../src/main/chat/spend'
 import { checkApiBase } from '../src/main/core/net-guard'
@@ -64,11 +64,12 @@ beforeEach(async () => {
     () => spending
   )
   await spend.load()
-  const results = new BatchResults({ store, spend, ops: () => ops, dataDir: data, now: () => now })
+  const opsFor = (): JobOps => ({ ops, key: { id: 'k1', fp: 'fp-k1', name: 'Personal' } })
+  const results = new BatchResults({ store, spend, opsFor, dataDir: data, now: () => now })
   svc = new BatchService({
     store,
     spend,
-    ops: () => ops,
+    opsFor,
     spending: () => spending,
     dataDir: data,
     now: () => now,

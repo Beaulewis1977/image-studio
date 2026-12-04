@@ -13,6 +13,7 @@ import {
   allowedEntry,
   applyPendingImport,
   BACKUP_ITEMS,
+  dataFiles,
   createBackup,
   IMPORT_NOTE,
   NEVER_BACKED_UP,
@@ -274,6 +275,27 @@ describe('importing a backup (on a copy of a data folder)', () => {
       'db/costs-cache.json',
       'logs/main.log'
     ])
+      expect(allowedEntry(bad), bad).toBe(false)
+  })
+
+  it('batch jobs’ records are backed up (which recipes were sent and paid), never their tmp\\ or refs\\', async () => {
+    const job = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    const top = join(data, 'batch')
+    await mkdir(join(top, job, 'tmp'), { recursive: true })
+    await mkdir(join(top, job, 'refs'), { recursive: true })
+    await writeFile(join(top, 'jobs.json'), '{"jobs":[]}')
+    await writeFile(join(top, job, 'recipes.ndjson'), '["RS-1","a","",""]\n')
+    await writeFile(join(top, job, 'log.ndjson'), '{"t":"fail"}\n')
+    await writeFile(join(top, job, 'tmp', 'c1.jsonl'), 'x')
+    await writeFile(join(top, job, 'refs', 'abc.jpg'), 'x')
+    const names = (await dataFiles(data)).map((f) => f.name).filter((n) => n.startsWith('batch/'))
+    expect(names.sort()).toEqual([
+      `batch/${job}/log.ndjson`,
+      `batch/${job}/recipes.ndjson`,
+      'batch/jobs.json'
+    ])
+    for (const n of names) expect(allowedEntry(n), n).toBe(true)
+    for (const bad of [`batch/${job}/tmp/c1.jsonl`, `batch/${job}/refs/abc.jpg`, 'batch/x.json'])
       expect(allowedEntry(bad), bad).toBe(false)
   })
 

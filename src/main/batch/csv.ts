@@ -28,6 +28,8 @@ export class CsvParser {
   private line = 1
   private rowLine = 1
   private any = false
+  /** Completely empty lines skipped (nothing, or only empty cells: ",,,"). */
+  empty = 0
 
   constructor(private readonly onRow: (fields: string[], line: number) => void) {}
 
@@ -109,24 +111,29 @@ export class CsvParser {
   }
 
   private endRow(): void {
-    if (!this.any && this.field === '' && this.row.length === 0) return // a blank line
+    if (!this.any && this.field === '' && this.row.length === 0) {
+      this.empty++ // a blank line
+      return
+    }
     this.endField()
     const row = this.row
     this.row = []
     this.any = false
-    // A row of only empty fields (",,,") is skipped too.
-    if (row.some((f) => f !== '')) this.onRow(row, this.rowLine)
+    // A row of only empty cells (",,,") is an empty line too: skipped, and counted.
+    if (row.some((f) => f.trim() !== '')) this.onRow(row, this.rowLine)
+    else this.empty++
   }
 }
 
 /**
  * Read a CSV file a piece at a time. Invalid UTF-8 is refused (Excel: save as
  * "CSV UTF-8"). `onRow` may return false to stop early (only the header).
+ * Resolves with the number of completely empty lines skipped.
  */
 export async function readCsv(
   path: string,
   onRow: (fields: string[], line: number) => boolean | void
-): Promise<void> {
+): Promise<{ empty: number }> {
   const st = await stat(path)
   if (!st.isFile()) throw new CsvError('That isn’t a file.')
   if (st.size > CSV_LIMITS.bytes) throw new CsvError('The CSV is larger than 512 MB.')
@@ -146,7 +153,7 @@ export async function readCsv(
         throw new CsvError('The file isn’t UTF-8 text. In Excel, save it as “CSV UTF-8”.')
       }
       parser.push(text)
-      if (stop) return
+      if (stop) return { empty: parser.empty }
       // Let the app breathe between pieces (a big import never freezes it).
       await new Promise<void>((r) => setImmediate(r))
     }
@@ -156,6 +163,7 @@ export async function readCsv(
       throw new CsvError('The file isn’t UTF-8 text. In Excel, save it as “CSV UTF-8”.')
     }
     parser.end()
+    return { empty: parser.empty }
   } finally {
     stream.destroy()
   }

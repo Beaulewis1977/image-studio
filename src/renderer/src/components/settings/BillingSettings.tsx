@@ -242,12 +242,15 @@ function BudgetRow({
   label,
   hint,
   value,
-  onSave
+  onSave,
+  alwaysHardStop = false
 }: {
   label: string
   hint: string
   value: BudgetLimit
   onSave: (v: BudgetLimit) => void
+  /** Always a hard stop (the batch budget): no checkbox. */
+  alwaysHardStop?: boolean
 }) {
   return (
     <Row label={label} hint={hint}>
@@ -260,15 +263,17 @@ function BudgetRow({
           disabled={!value.enabled}
           onSave={(usd) => onSave({ ...value, usd })}
         />
-        <label className="flex items-center gap-1.5 text-[12.5px]">
-          <Checkbox
-            checked={value.hardStop}
-            onCheckedChange={(v) => onSave({ ...value, hardStop: v === true })}
-            disabled={!value.enabled}
-            aria-label={`${label}: hard stop`}
-          />
-          Hard stop
-        </label>
+        {!alwaysHardStop && (
+          <label className="flex items-center gap-1.5 text-[12.5px]">
+            <Checkbox
+              checked={value.hardStop}
+              onCheckedChange={(v) => onSave({ ...value, hardStop: v === true })}
+              disabled={!value.enabled}
+              aria-label={`${label}: hard stop`}
+            />
+            Hard stop
+          </label>
+        )}
         <Switch
           checked={value.enabled}
           onCheckedChange={(enabled) => onSave({ ...value, enabled })}
@@ -331,9 +336,10 @@ export function BatchBudgetField({ spending, save }: { spending: SpendingSetting
     <div data-batch-budget>
       <BudgetRow
         label="Batch budget"
-        hint={`Batch chunks, per calendar month, on top of the OpenAI and overall budgets (they count it too). The daily cap never counts or stops a batch. A chunk that would go over a hard stop isn’t sent (no Send anyway): raise the budget first. Warns at ${levels}%.`}
+        hint={`Batch chunks, per calendar month, on top of the OpenAI and overall budgets (they count it too). The daily cap never counts or stops a batch. Always a hard stop: a chunk that would go over it isn’t sent (no Send anyway); raise the budget first. Warns at ${levels}%.`}
         value={spending.batch}
-        onSave={(batch) => save({ batch })}
+        onSave={(batch) => save({ batch: { ...batch, hardStop: true } })}
+        alwaysHardStop
       />
     </div>
   )

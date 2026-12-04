@@ -7,12 +7,11 @@
 // thumbnail (Phase 4), made first if needed; 404 when it can't be made.
 
 import { createReadStream } from 'node:fs'
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { protocol } from 'electron'
 import { ASSET_SCHEME, BATCH_SCHEME } from '../core/net-guard'
 import { videoSpan } from '../core/byte-range'
-import { isInside } from '../core/safe-paths'
 
 /** Before the app is ready: the scheme is standard and secure (so <img> can load it). */
 export function registerAssetScheme(): void {
@@ -29,11 +28,11 @@ export function registerAssetScheme(): void {
 
 /**
  * studio-batch://<job id>/<recipe id> (Phase 15): a master a batch job
- * recorded, only from inside that job's folder (both real paths, links
- * followed), never any other file.
+ * recorded, read only through the job's folder rule and only with the bytes
+ * recorded for it (`masterOf` does both), never any other file.
  */
 export function handleBatchProtocol(
-  masterOf: (jobId: string, recipeId: string) => Promise<{ path: string; folder: string } | null>
+  masterOf: (jobId: string, recipeId: string) => Promise<Buffer | null>
 ): void {
   protocol.handle(BATCH_SCHEME, async (req) => {
     const m =
@@ -41,31 +40,18 @@ export function handleBatchProtocol(
         req.url
       )
     if (!m) return new Response('Not found', { status: 404 })
-    const f = await masterOf(m[1], decodeURIComponent(m[2])).catch(() => null)
-    if (!f) return new Response('Not found', { status: 404 })
-    try {
-      const [file, root] = await Promise.all([realpath(f.path), realpath(f.folder)])
-      if (!isInside(file, root) || file.toLowerCase() === root.toLowerCase())
-        return new Response('Not found', { status: 404 })
-      if (!(await stat(file)).isFile()) return new Response('Not found', { status: 404 })
-      const bytes = await readFile(file)
-      const type = /\.png$/i.test(file)
-        ? 'image/png'
-        : /\.webp$/i.test(file)
-          ? 'image/webp'
-          : 'image/jpeg'
-      return new Response(bytes, {
-        status: 200,
-        headers: {
-          'Content-Type': type,
-          'Content-Security-Policy': "default-src 'none'; sandbox",
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'private, max-age=3600'
-        }
-      })
-    } catch {
-      return new Response('Not available', { status: 404 })
-    }
+    const bytes = await masterOf(m[1], decodeURIComponent(m[2])).catch(() => null)
+    if (!bytes) return new Response('Not found', { status: 404 })
+    const type = bytes[0] === 0x89 ? 'image/png' : bytes[0] === 0x52 ? 'image/webp' : 'image/jpeg'
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': type,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=3600'
+      }
+    })
   })
 }
 

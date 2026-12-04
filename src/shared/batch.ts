@@ -54,6 +54,8 @@ export interface BatchRecipe {
   title: string
   visual: string
   ingredients: string
+  /** Not in the latest CSV (kept from an earlier one; never sent again). */
+  missing?: true
 }
 
 /**
@@ -102,7 +104,24 @@ export interface BatchJob extends BatchJobSettings {
   locked: boolean
   /** The last CSV imported. */
   csv: { name: string; importedAt: number; rows: number; columns: ColumnMap } | null
+  /**
+   * The OpenAI key it uses (recorded with its first chunk; never the key
+   * itself): every request of the job goes with that key only.
+   */
+  key?: BatchKey
+  /** SHA-256 of the results.csv and check-report.csv the app last wrote (anything else there is yours). */
+  written?: Partial<Record<OwnFile, string>>
 }
+
+/** A saved key, by its id and the start of its SHA-256 (never the key). */
+export interface BatchKey {
+  id: string
+  fp: string
+  name: string
+}
+
+/** The files the app writes in a job's folder (besides images). */
+export type OwnFile = 'results.csv' | 'check-report.csv'
 
 export const DEFAULT_JOB_SETTINGS: BatchJobSettings = {
   presetId: null,
@@ -202,9 +221,10 @@ export function templateProblem(template: string): string | null {
 /**
  * A recipe's state in a job: never sent; in a chunk being sent or at OpenAI;
  * its image saved; failed (or expired or cancelled: only Retry failed sends it
- * again).
+ * again); unknown (it may be paid at OpenAI: its batch couldn't be found, or
+ * its results are gone; sent again only with "Send these again" or Redo).
  */
-export type RowStatus = 'unsent' | 'sending' | 'sent' | 'done' | 'failed'
+export type RowStatus = 'unsent' | 'sending' | 'sent' | 'done' | 'failed' | 'unknown'
 
 export type RowFilter = 'all' | RowStatus | 'changed' | 'missing'
 
@@ -236,7 +256,8 @@ export const ROW_PAGE = 100
 
 /** What the PC asks for: the next N unsent rows, the failed ones, or chosen ones made again. */
 export interface ChunkRequest {
-  kind: 'next' | 'retry' | 'redo'
+  /** `again`: recipes whose result is unknown (they may be paid twice). */
+  kind: 'next' | 'retry' | 'redo' | 'again'
   size?: number
   ids?: string[]
 }
@@ -259,7 +280,14 @@ export interface ChunkPlan {
 }
 
 export type ImportResult =
-  | { ok: true; rows: number; changed: number; missing: number }
+  | {
+      ok: true
+      rows: number
+      changed: number
+      missing: number
+      /** Completely empty lines, ignored. */
+      emptyLines: number
+    }
   | { ok: false; problems: ImportProblem[]; total: number; message?: string }
 
 export interface RowsPage {
@@ -306,6 +334,8 @@ export interface JobSummary {
   open: ChunkView | null
   csvProblem?: string
   check?: CheckView
+  /** The job can't go on (its record can't be read): nothing is sent for it. */
+  stopped?: string
 }
 
 /** The exact request for one of the first recipes (shown before anything is sent). */

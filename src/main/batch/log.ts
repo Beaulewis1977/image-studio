@@ -3,10 +3,12 @@
 // image saved or failed. Never jobs.ndjson: its startup closes jobs that have
 // no chat. A recipe in a chunk that's open (being sent, at OpenAI, or being
 // saved) is never picked for another chunk; one that's done or failed only
-// by Redo selected or Retry failed.
+// by Redo selected or Retry failed; one whose result is unknown (it may be
+// paid) only by "Send these again" or Redo selected. A log that can't be read
+// is never taken as empty: the job stops (every recipe unknown, nothing sent).
 
 import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
-import { idKey, type RowStatus } from '../../shared/batch'
+import { idKey, type ChunkRequest, type RowStatus } from '../../shared/batch'
 
 /**
  * A chunk's steps: written (synced) before anything goes to OpenAI, then
@@ -15,9 +17,30 @@ import { idKey, type RowStatus } from '../../shared/batch'
  * `submitted`: the batch exists (its id is known). `downloaded`: OpenAI
  * finished it and the results are being saved. `done`: every result saved
  * and the cost settled. `not-sent`: no batch was ever created (nothing ran,
- * nothing charged).
+ * nothing charged). `unknown`: it was uploaded but its batch couldn't be
+ * found; it may have been made (and be paid), so its recipes are never sent
+ * again by Next chunk or Retry failed. A chunk's state only moves forward.
  */
-export type ChunkState = 'preparing' | 'uploaded' | 'submitted' | 'downloaded' | 'done' | 'not-sent'
+export type ChunkState =
+  'preparing' | 'uploaded' | 'submitted' | 'downloaded' | 'done' | 'not-sent' | 'unknown'
+
+/** How far each state is (a chunk never goes back; the ends are final). */
+const RANK: Record<ChunkState, number> = {
+  preparing: 0,
+  uploaded: 1,
+  submitted: 2,
+  downloaded: 3,
+  done: 4,
+  'not-sent': 4,
+  unknown: 4
+}
+
+/** Results with these codes may be paid: the recipe is unknown, never failed (Retry). */
+export const LOST_CODES: ReadonlySet<string> = new Set(['unknown', 'results_gone'])
+
+/** Why a job is stopped when its log can't be read. */
+export const LOG_UNREADABLE =
+  'This job’s record (log.ndjson in the app’s data folder) can’t be read, so the job is stopped: nothing is sent for it, and no recipe counts as not sent. Close any program that has the file open, then restart the app.'
 
 export const OPEN_STATES: ReadonlySet<ChunkState> = new Set([
   'preparing',
@@ -46,7 +69,7 @@ export interface ChunkRecord {
   jobId: string
   /** 1, 2, 3… in the job. */
   seq: number
-  kind: 'next' | 'retry' | 'redo'
+  kind: ChunkRequest['kind']
   /** The recipe IDs sent, and each one's prompt hash (same order). */
   ids: string[]
   hashes: string[]
@@ -108,6 +131,8 @@ export class JobLog {
   /** Recipes in an open chunk → that chunk. */
   private open = new Map<string, string>()
   private rows = 0
+  /** The file is there but couldn't be read: nothing is known, nothing is written. */
+  unreadable = false
 
   constructor(
     readonly path: string,
@@ -115,9 +140,11 @@ export class JobLog {
   ) {}
 
   async load(): Promise<void> {
-    const { rows } = await readNdjson<LogEvent>(this.path)
+    const { rows, unreadable } = await readNdjson<LogEvent>(this.path)
     this.chunks.clear()
     this.outcome.clear()
+    this.unreadable = !!unreadable
+    if (this.unreadable) return
     for (const e of rows) this.apply(e)
     this.rows = rows.length
     this.reopen()
@@ -149,15 +176,26 @@ export class JobLog {
 
   /** Write events (synced to disk before this resolves), then apply them. */
   async append(events: LogEvent[]): Promise<void> {
+    if (this.unreadable) throw new Error(LOG_UNREADABLE)
     await appendNdjson(this.path, events, this.roots(), true)
     for (const e of events) this.apply(e)
     this.rows += events.length
     if (events.some((e) => e.t === 'chunk')) this.reopen()
   }
 
-  /** Record a chunk's new state (synced). */
-  async put(c: ChunkRecord): Promise<void> {
+  /**
+   * Record a chunk's new state (synced). Never backwards, and an ended chunk
+   * stays as it ended (a late answer can't reopen it): false, nothing written.
+   */
+  async put(c: ChunkRecord): Promise<boolean> {
+    const cur = this.chunks.get(c.id)
+    if (
+      cur &&
+      (RANK[c.state] < RANK[cur.state] || (RANK[cur.state] === 4 && c.state !== cur.state))
+    )
+      return false
     await this.append([{ t: 'chunk', c }])
+    return true
   }
 
   chunk(id: string): ChunkRecord | undefined {
@@ -193,6 +231,7 @@ export class JobLog {
   }
 
   statusOf(id: string): RowStatus {
+    if (this.unreadable) return 'unknown'
     const open = this.open.get(idKey(id))
     if (open) {
       const c = this.chunks.get(open)
@@ -200,6 +239,7 @@ export class JobLog {
     }
     const o = this.outcome.get(idKey(id))
     if (!o) return 'unsent'
-    return o.t === 'img' ? 'done' : 'failed'
+    if (o.t === 'img') return 'done'
+    return LOST_CODES.has(o.code) ? 'unknown' : 'failed'
   }
 }

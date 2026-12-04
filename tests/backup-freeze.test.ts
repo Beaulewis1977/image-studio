@@ -77,7 +77,7 @@ describe('one backup or import at a time', () => {
   it('the app’s own freeze is the one tested here', () => {
     const main = readFileSync(join(import.meta.dirname, '../src/main/index.ts'), 'utf8')
     expect(main).toMatch(
-      /if \(jobs\.frozen \|\| jobs\.active\(\)\.length \|\| batchStore\.anyOpenNow\(\)\) return false/
+      /if \(jobs\.frozen \|\| jobs\.active\(\)\.length \|\| batchStore\.anyOpenNow\(\) \|\| batch\.anyBusy\(\)\)\s+return false/
     )
   })
 

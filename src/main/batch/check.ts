@@ -2,16 +2,21 @@
 // WebP copies if they're on), each name is exactly its ID, each size is what
 // was asked for (1600 × 1200; 1200 × 900 and 1600 × 1200 for the WebPs), no
 // ID twice, no file in masters\ or web\ that no recipe owns, no master
-// missing. Written as check-report.csv in the job's folder; only headers are
-// read (a few KB of each file).
+// missing, and files left by an interrupted save (reported, never deleted).
+// Written as check-report.csv in the job's folder (a check-report.csv there
+// the app didn't write last is moved into replaced\<date>\ first); only
+// headers are read (a few KB of each file).
 
 import { open, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BATCH_HEIGHT, BATCH_WIDTH, idKey, type BatchJob } from '@shared/batch'
-import { writeFileAtomic } from '../core/json-store'
 import { imageSize } from '../chat/image-store'
+import { writeOwnFile } from './folder'
 import { csvLine, WEBP } from './results'
 import type { BatchStore } from './store'
+
+/** A file a save or a write left when it was cut short (the app's own temporary names). */
+const LEFT_OVER = /\.(part|tmp)$/i
 
 export interface CheckSummary {
   at: number
@@ -109,21 +114,24 @@ export async function runCheck(
         )
     }
   }
-  // Files no finished recipe owns.
-  for (const folder of ['masters', 'web', 'web-large'])
+  // Files no finished recipe owns, and files a cut-short save left (never deleted).
+  for (const folder of ['masters', 'web', 'web-large', 'clashes'])
     for (const name of await names(join(job.folder, folder))) {
       const file = `${folder}\\${name}`
       if (owned.has(file.toLowerCase())) continue
-      add(
-        'orphan',
-        name.replace(/\.[^.]*$/, ''),
-        file,
-        name.endsWith('.part')
-          ? 'A file left by an interrupted save.'
-          : 'No finished recipe has this file.'
-      )
+      if (LEFT_OVER.test(name))
+        add('leftover', '', file, 'A file left by an interrupted save (the app never deletes it).')
+      else add('orphan', name.replace(/\.[^.]*$/, ''), file, 'No finished recipe has this file.')
     }
-  const report = join(job.folder, 'check-report.csv')
-  await writeFileAtomic(report, rows.join(''), [job.folder])
+  for (const name of await names(job.folder))
+    if (LEFT_OVER.test(name))
+      add('leftover', '', name, 'A file left by an interrupted write (the app never deletes it).')
+  await writeOwnFile(
+    job,
+    'check-report.csv',
+    async () => rows.join(''),
+    (sum) => store.setWritten(job.id, 'check-report.csv', sum),
+    now
+  )
   return { at: now, checked, problems: rows.length - 1, byKind, report: 'check-report.csv' }
 }

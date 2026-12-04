@@ -20,6 +20,8 @@ export function billingSummary(o: {
   projects: readonly Project[]
   costs: CostsReader | null
   now: number
+  /** Batch jobs (Phase 15): their spend is shown as "Batch: <job name>", never as a chat. */
+  batchJobs?: readonly { id: string; name: string }[]
 }): BillingSummary {
   const { ledger, now } = o
   const tz = ledger.timeZone()
@@ -57,9 +59,19 @@ export function billingSummary(o: {
   }
   const sessions = new Map(o.sessions.map((s) => [s.id, s]))
   const projects = new Map(o.projects.map((p) => [p.id, p]))
+  const batchJobs = new Map((o.batchJobs ?? []).map((j) => [`batch:${j.id}`, j.name]))
   const topSessions = [...perSession.entries()]
     .map(([id, usd]) => {
       const s = sessions.get(id)
+      // A batch job's spend (its rows are marked batch:<job id>): not a chat.
+      if (!s && id.startsWith('batch:'))
+        return {
+          id,
+          title: `Batch: ${batchJobs.get(id) ?? 'a job that’s gone'}`,
+          projectId: null,
+          usd,
+          gone: true
+        }
       return {
         id,
         title: s?.title ?? 'A chat in the Trash',

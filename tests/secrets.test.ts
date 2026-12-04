@@ -125,6 +125,26 @@ describe('several keys per provider (Phase 9a)', () => {
     expect(await s.get('admin')).toBe(`${KEY}admin`)
   })
 
+  it('a batch job’s own key: by its id and fingerprint, whichever key is in use (Phase 15)', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    await s.add('openai', 'Personal', KEY)
+    const personal = s.keyRef('openai')!
+    expect(personal).toMatchObject({ name: 'Personal' })
+    expect(personal.fp).toHaveLength(16)
+    expect(JSON.stringify(personal)).not.toContain(KEY.slice(8))
+    // Another key in use: the job's own key is still the one it gets.
+    await s.add('openai', 'Work', 'sk-proj-SECONDkeyQ7vR2mN8xL4kP9sT1wY6z')
+    expect(s.keyRef('openai')?.name).toBe('Work')
+    expect(s.keyRef('openai', personal.id)).toEqual(personal)
+    expect(await s.getById('openai', personal.id, personal.fp)).toBe(KEY)
+    // Not that fingerprint, or removed: none.
+    expect(await s.getById('openai', personal.id, 'ffffffffffffffff')).toBeNull()
+    await s.delete('openai', personal.id)
+    expect(s.keyRef('openai', personal.id)).toBeNull()
+    expect(await s.getById('openai', personal.id, personal.fp)).toBeNull()
+  })
+
   it('keeps the 1.0 shape in step, so an older version still finds OpenAI’s key in use', async () => {
     const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
     await s.load()

@@ -22,62 +22,87 @@ reverses the old "no batch runs" line on purpose.
   breaks inside quotes): `recipe_id`, `title`, `visual_description` and
   `ingredient_names`, mapped to your columns. It's refused, with the rows
   listed, when an ID is empty, a duplicate (ignoring case) or not safe as a
-  file name. A newer CSV flags recipes whose prompt changed since their image
-  ("changed since its image"); nothing is sent for them until **Redo
-  selected**. Recipes no longer in the CSV are kept and marked.
-- **Style and prompt:** a style preset's text (option A), or that text plus
-  its first 1–2 reference images (option B: uploaded once to OpenAI, kept 30
-  days, uploaded again after 25; sent with every request by file id). A
+  file name, or a row has cells but no ID; completely empty lines are ignored
+  and counted. A CSV inside a job's folder is never imported. A newer CSV
+  flags recipes whose prompt changed since their image ("changed since its
+  image"); nothing is sent for them until **Redo selected**. Recipes no longer
+  in the CSV (sent or not) are kept and marked "not in the latest CSV", and
+  never sent again.
+- **Style and prompt:** a style preset's text. A
   template with `{title}`, `{visual_description}`, `{ingredient_names}` and
   `{style}`; the first 3 exact requests are shown before anything is sent.
   GPT Image 2.5 Sunburst (`2026-09-08`) by default, or Flare; GPT Image 2.6
   isn't supported in batch. Low or Medium; every image 1600 × 1200 JPEG at
-  `output_compression` 100. Style, template, model, quality and reference
-  images are fixed after the first chunk.
+  `output_compression` 100. Style, template, model and quality are fixed
+  after the first chunk.
 - **Chunks:** the next N recipes not sent (your size; up to 50,000 and
-  200 MB), **Retry failed** or **Redo selected**. Each shows its estimate at
-  batch price, the most it can cost, what your credit covers and what would be
-  billed to your card, and budget warnings; it goes only after your OK on the
-  PC. One open chunk per job. **Cancel** asks OpenAI to stop (images already
-  made are still charged).
-- **The batch budget** (Settings → Batch; $25 a month, calendar month, hard
-  stop): batch spending also counts toward the OpenAI and overall budgets,
-  never the daily cap. A chunk that would go over any hard stop isn't sent
-  (no "Send anyway"), and the estimate says which budget stops it (batch,
-  OpenAI or overall). The Billing page shows the Batch line.
+  200 MB), **Retry failed** or **Redo selected** (done recipes; failed ones
+  go through Retry failed). Each shows its estimate at batch price, the most
+  it can cost, what your credit covers and what would be billed to your card,
+  and budget warnings; it goes only after your OK on the PC, and your OK
+  covers exactly that: the recipes, each prompt, the most it can cost, the
+  card's part and the budgets (anything different: "Look at the estimate
+  again"). One open chunk per job, and a job does one thing at a time: from
+  Send until its batch is made, no import, cancel or backup import.
+  **Cancel** asks OpenAI to stop (images already made are still charged).
+- **The batch budget** (Settings → Batch; $25 a month, calendar month,
+  always a hard stop): batch spending also counts toward the OpenAI and
+  overall budgets, never the daily cap. A chunk that would go over any hard
+  stop isn't sent (no "Send anyway"), and the estimate says which budget
+  stops it (batch, OpenAI or overall). The limits and the card's part are
+  checked a last time right before the batch is made (after the upload);
+  anything changed: nothing is made, "Your limits changed; ask again". A
+  chunk's cost counts on the day OpenAI ended it. The Billing page shows the
+  Batch line, and each job's spend as "Batch: <job name>".
 - **Never charged twice:** a chunk is written to the job's log before
   anything goes to OpenAI, and after each step; its maximum is held until it's
   settled. After a crash or a restart, a chunk never uploaded is not sent, one
-  whose batch id wasn't recorded is found by its metadata (or counted as not
-  sent ten minutes after the attempt), and one at OpenAI is checked every
-  minute. A recipe in a chunk that's at OpenAI or finished is never sent
-  again. A batch OpenAI refused never ran and costs nothing.
+  whose batch id wasn't recorded is found by its metadata, and one at OpenAI
+  is checked every minute. A recipe in a chunk that's at OpenAI or finished is
+  never sent again. **If in doubt, never again:** a chunk whose batch can't be
+  found (it may have been made) and recipes whose results OpenAI no longer
+  has ("paid, results lost") are **Unknown**: never picked by Next chunk or
+  Retry failed, only by **Send these again** (it says they may be paid
+  twice) or Redo selected; an unknown chunk's maximum stays held that month.
+  A job log that can't be read stops that job (never taken as empty). A batch
+  OpenAI refused never ran and costs nothing.
+- **One job, one key:** a job records the key it was first sent with (its id
+  and fingerprint, never the key) and every request of it goes with that key
+  only; if that key is removed or changed, the job pauses and says so.
 - **Results:** OpenAI's results files are downloaded into the data folder and
   read a line at a time (never a whole file in memory), and every image is
   saved before the next: `masters\<recipe_id>.jpg`, exactly as OpenAI made
   it (its content credentials stay valid; the recipe ID is in the file name
   and `results.csv`, never inside the file or on the picture). Never over a
   file: a name taken by a file the app didn't write sends the image to
-  `clashes\`; **Redo selected** moves the old file into `replaced\<date>\`
-  (nothing is deleted). The temporary files are removed once saved. A chunk
-  settles at the larger of its images' own usage and OpenAI's totals.
+  `clashes\` (once, even after a crash), and Redo is refused until you've
+  moved that file; **Redo selected** moves the old file into
+  `replaced\<date>\` (nothing is deleted). Every write in a job's folder
+  checks its real path (no links or junctions out of it), and the results'
+  thumbnails show only the bytes recorded. The temporary files are removed
+  once saved (through the delete rule). A chunk settles at the larger of its
+  images' own usage and OpenAI's totals.
 - **`results.csv`** in the job's folder (recipe_id, master file, WebP files,
-  status, cost, error, batch id): a line per image as it's saved, one row per
-  recipe after each chunk. One that's open in Excel is written again later.
+  status, cost, error, batch id): written whole from the job's log (one row
+  per recipe), after every 500 images, when a chunk ends and at every start.
+  A `results.csv` or `check-report.csv` there that the app didn't write is
+  moved into `replaced\<date>\` first, never overwritten. One that's open in
+  Excel is written again later.
+- **Backups** hold the batch jobs' records (which recipes were sent and
+  paid), never their temporary files.
 - **WebP copies** (off by default): `web\<recipe_id>.webp` at 1200 × 900,
   quality 86, and optionally `web-large\` at 1600 × 1200, with the app's
   ffmpeg (free, on this PC).
 - **Run final check** (and after each chunk): `check-report.csv` lists
   missing masters or copies, wrong sizes, wrong names, clashes, files no
-  recipe owns and duplicate IDs.
+  recipe owns, files left by an interrupted save (never deleted) and
+  duplicate IDs.
 - The results' thumbnails, a page at a time, and **Open folder**.
 
 ### Known limits
 
 - Not measured yet (the real-data check does): whether 1600 × 1200 comes
-  back exactly, the files' sizes, OpenAI's usage totals on a batch, reference
-  images by file id inside a batch (documented across two pages, not as one
-  example), the form field for a reference image's 30-day expiry, and your
+  back exactly, the files' sizes, OpenAI's usage totals on a batch, and your
   batch queue limit (only on OpenAI's Limits page; a refused batch shows
   OpenAI's message and sends nothing).
 - Estimates count a prompt's every character as a token, as elsewhere in
@@ -98,8 +123,9 @@ reverses the old "no batch runs" line on purpose.
   budgets (which one blocks; never the daily cap; the chat gate never asks
   about the batch budget), results (byte-exact masters, failures, expiry,
   clashes, a crash between saving and logging, a download that redirects,
-  Redo, `results.csv`, WebP arguments, the final check), option B, the
-  phone (no batch channel), and browser tests with held estimates and sends.
+  Redo, `results.csv`, WebP arguments, the final check), the Codex review's
+  cases (each test checked to fail without its fix), the phone (no batch
+  channel), and browser tests with held estimates and sends.
 - The OpenAI client allows `/files`, `/files/{id}/content` and
   `/batches/{id}` on the same base (fixed patterns); no new host.
 - No new dependencies. The CSV reader is the app's own.

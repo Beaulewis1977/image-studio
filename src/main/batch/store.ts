@@ -7,10 +7,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { writeFileAtomic } from '../core/json-store'
 import { imageSize } from '../chat/image-store'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { JsonStore } from '../core/json-store'
-import { readNdjson, writeNdjson } from '../core/ndjson'
+import { readNdjson } from '../core/ndjson'
+import { isInside } from '../core/safe-paths'
 import {
   BATCH_COLUMNS,
   BATCH_MODELS,
@@ -28,12 +29,14 @@ import {
   type BatchColumn,
   type BatchJob,
   type BatchJobSettings,
+  type BatchKey,
   type BatchRecipe,
   type BatchRef,
   type BatchRow,
   type ColumnMap,
   type ImportProblem,
   type ImportResult,
+  type OwnFile,
   type RowFilter,
   type RowsPage,
   type RowStatus
@@ -45,6 +48,10 @@ export class BatchError extends Error {}
 
 /** At most this many problem rows are listed (the count says how many there are). */
 export const MAX_LISTED_PROBLEMS = 2_000
+
+/** Long loops wait for the event loop every so many rows (a 100,000-row job never blocks the app). */
+export const BREATHE_EVERY = 2_000
+export const breathe = (): Promise<void> => new Promise((r) => setImmediate(r))
 
 export interface CsvHeader {
   headers: string[]
@@ -225,11 +232,22 @@ export class BatchStore {
     await this.file.flush()
   }
 
-  /** Mark a job's settings as fixed (its first chunk is being sent). */
-  async lock(id: string): Promise<void> {
+  /**
+   * Mark a job's settings as fixed (its first chunk is being sent), and
+   * record the key it's sent with: the job uses only that key from then on.
+   */
+  async lock(id: string, key?: BatchKey): Promise<void> {
     const job = this.get(id)
-    if (job.locked) return
+    if (job.locked && (job.key || !key)) return
     job.locked = true
+    if (key && !job.key) job.key = { id: key.id, fp: key.fp, name: key.name }
+    await this.file.flush()
+  }
+
+  /** The SHA-256 of results.csv or check-report.csv as the app just wrote it. */
+  async setWritten(id: string, name: OwnFile, sum: string): Promise<void> {
+    const job = this.get(id)
+    job.written = { ...job.written, [name]: sum }
     await this.file.flush()
   }
 
@@ -266,6 +284,15 @@ export class BatchStore {
     const job = this.get(id)
     if (await this.hasOpenChunk(id))
       throw new BatchError('Wait until the chunk at OpenAI is finished before importing a new CSV.')
+    // Never from a job's folder: the app writes its own results.csv there.
+    const real = await realpath(path).catch(() => path)
+    for (const j of this.file.value.jobs) {
+      const folder = await realpath(j.folder).catch(() => j.folder)
+      if (isInside(real, folder) || isInside(path, j.folder))
+        throw new BatchError(
+          'That CSV is in a batch job’s folder, where the app writes its own files. Copy it somewhere else and import the copy.'
+        )
+    }
     const head: { index: Record<BatchColumn, number> | null } = { index: null }
     const list: BatchRecipe[] = []
     const problems: ImportProblem[] = []
@@ -275,8 +302,9 @@ export class BatchStore {
       total++
       if (problems.length < MAX_LISTED_PROBLEMS) problems.push(p)
     }
+    let empty: number
     try {
-      await readCsv(path, (fields) => {
+      ;({ empty } = await readCsv(path, (fields) => {
         if (!head.index) {
           const hs = fields.map((f) => f.trim())
           const ix = {} as Record<BatchColumn, number>
@@ -305,7 +333,7 @@ export class BatchStore {
           visual: get('visual_description'),
           ingredients: get('ingredient_names')
         })
-      })
+      }))
     } catch (err) {
       if (err instanceof BatchError) throw err
       throw new BatchError(
@@ -318,28 +346,24 @@ export class BatchStore {
     if (list.length === 0)
       return { ok: false, problems: [], total: 0, message: 'The CSV has no recipes.' }
     // Every prompt must fit OpenAI's limit.
-    const long = list.findIndex(
-      (r) => fillPrompt(job.template, r, job.style).length > MAX_PROMPT_CHARS
+    for (let i = 0; i < list.length; i++) {
+      if (i % BREATHE_EVERY === 0) await breathe()
+      if (fillPrompt(job.template, list[i], job.style).length > MAX_PROMPT_CHARS)
+        return {
+          ok: false,
+          problems: [
+            { row: i + 1, id: list[i].id, problem: 'its prompt is longer than 32,000 characters' }
+          ],
+          total: 1
+        }
+    }
+    // Recipes of the last import that aren't in this one stay, marked "not in
+    // the latest CSV" (never sent again).
+    const before = job.csv ? (await this.recipesOf(id)).list : []
+    const all = list.concat(
+      before.filter((r) => !seen.has(idKey(r.id))).map((r) => ({ ...r, missing: true as const }))
     )
-    if (long >= 0)
-      return {
-        ok: false,
-        problems: [
-          {
-            row: long + 1,
-            id: list[long].id,
-            problem: 'its prompt is longer than 32,000 characters'
-          }
-        ],
-        total: 1
-      }
-    await writeNdjson(
-      join(this.jobDir(id), 'recipes.ndjson'),
-      list.map((r) => [r.id, r.title, r.visual, r.ingredients]),
-      [this.dataDir]
-    )
-    this.recipes.delete(id)
-    this.hashes.delete(id)
+    await this.writeRecipes(id, all)
     job.csv = {
       name: basename(path),
       importedAt: Date.now(),
@@ -352,25 +376,58 @@ export class BatchStore {
       ok: true,
       rows: list.length,
       changed: page.counts.changed,
-      missing: page.counts.missing
+      missing: page.counts.missing,
+      emptyLines: empty
     }
   }
 
-  /** A job's recipes (from its last import), cached. */
-  async recipesOf(id: string): Promise<{ list: BatchRecipe[]; byKey: Map<string, BatchRecipe> }> {
-    const hit = this.recipes.get(id)
-    if (hit) return hit
-    const { rows } = await readNdjson<string[]>(join(this.jobDir(id), 'recipes.ndjson'))
-    const list: BatchRecipe[] = []
-    for (const r of rows)
-      if (Array.isArray(r) && typeof r[0] === 'string')
-        list.push({ id: r[0], title: r[1] ?? '', visual: r[2] ?? '', ingredients: r[3] ?? '' })
-    const byKey = new Map(list.map((r) => [idKey(r.id), r]))
-    const entry = { list, byKey }
+  /** recipes.ndjson (the last import, then the recipes kept from earlier ones), written a piece at a time. */
+  private async writeRecipes(id: string, all: BatchRecipe[]): Promise<void> {
+    const parts: string[] = []
+    for (let i = 0; i < all.length; i++) {
+      if (i % BREATHE_EVERY === 0) await breathe()
+      const r = all[i]
+      const row: (string | number)[] = [r.id, r.title, r.visual, r.ingredients]
+      if (r.missing) row.push(1)
+      parts.push(JSON.stringify(row))
+    }
+    await writeFileAtomic(
+      join(this.jobDir(id), 'recipes.ndjson'),
+      parts.length ? parts.join('\n') + '\n' : '',
+      [this.dataDir]
+    )
+    this.hashes.delete(id)
+    this.cache(id, all)
+  }
+
+  private cache(
+    id: string,
+    list: BatchRecipe[]
+  ): { list: BatchRecipe[]; byKey: Map<string, BatchRecipe> } {
+    const entry = { list, byKey: new Map(list.map((r) => [idKey(r.id), r])) }
+    this.recipes.delete(id)
     // Two jobs at most stay in memory.
     if (this.recipes.size >= 2) this.recipes.delete(this.recipes.keys().next().value as string)
     this.recipes.set(id, entry)
     return entry
+  }
+
+  /** A job's recipes (from its last import, then those kept from earlier ones), cached. */
+  async recipesOf(id: string): Promise<{ list: BatchRecipe[]; byKey: Map<string, BatchRecipe> }> {
+    const hit = this.recipes.get(id)
+    if (hit) return hit
+    const { rows } = await readNdjson<(string | number)[]>(join(this.jobDir(id), 'recipes.ndjson'))
+    const list: BatchRecipe[] = []
+    for (const r of rows)
+      if (Array.isArray(r) && typeof r[0] === 'string')
+        list.push({
+          id: r[0],
+          title: String(r[1] ?? ''),
+          visual: String(r[2] ?? ''),
+          ingredients: String(r[3] ?? ''),
+          ...(r[4] === 1 ? { missing: true as const } : {})
+        })
+    return this.cache(id, list)
   }
 
   /** A recipe's prompt in this job, now. */
@@ -386,19 +443,23 @@ export class BatchStore {
     if (hit && hit.key === key) return hit.byKey
     const { list } = await this.recipesOf(id)
     const byKey = new Map<string, string>()
-    for (const r of list) byKey.set(idKey(r.id), promptHash(this.promptOf(job, r)))
+    for (let i = 0; i < list.length; i++) {
+      if (i % BREATHE_EVERY === 0) await breathe()
+      byKey.set(idKey(list[i].id), promptHash(this.promptOf(job, list[i])))
+    }
     this.hashes.set(id, { key, byKey })
     return byKey
   }
 
-  /** Any job with a chunk open now (logs are loaded at start). */
+  /** Any job with a chunk open now, or a log that can't be read (logs are loaded at start). */
   anyOpenNow(): boolean {
-    for (const l of this.logs.values()) if (l.openChunks().length) return true
+    for (const l of this.logs.values()) if (l.unreadable || l.openChunks().length) return true
     return false
   }
 
   async hasOpenChunk(id: string): Promise<boolean> {
-    return (await this.log(id)).openChunks().length > 0
+    const l = await this.log(id)
+    return l.unreadable || l.openChunks().length > 0
   }
 
   /** One page of a job's recipes, by filter, with the count for each filter. */
@@ -413,6 +474,7 @@ export class BatchStore {
       sent: 0,
       done: 0,
       failed: 0,
+      unknown: 0,
       changed: 0,
       missing: 0
     }
@@ -452,8 +514,9 @@ export class BatchStore {
       if (row.changed) counts.changed++
       if (row.missing) counts.missing++
     }
-    for (const r of list) {
-      const row = rowOf(r.id, r.title, false)
+    for (let i = 0; i < list.length; i++) {
+      if (i % (BREATHE_EVERY * 5) === 0) await breathe()
+      const row = rowOf(list[i].id, list[i].title, !!list[i].missing)
       count(row)
       take(row)
     }

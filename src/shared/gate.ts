@@ -308,6 +308,8 @@ export interface BatchCheck {
   blocks: BatchBlock[]
   /** Budgets past your warning levels with this chunk (it can be sent). */
   warnings: string[]
+  /** Each warning's budget and level (`scope:75`, `scope:over`): what your OK covers. */
+  levels: string[]
   /** Part billed to your card, and credit notes. */
   card: CardCheck
 }
@@ -326,6 +328,7 @@ export function batchCheck(
 ): BatchCheck {
   const blocks: BatchBlock[] = []
   const warnings: string[] = []
+  const levels: string[] = []
   for (const b of budgets) {
     if (b.scope === 'video') continue
     const used = b.spentUsd + b.reservedUsd
@@ -342,6 +345,7 @@ export function batchCheck(
     }
     const level = warnLevel(after / b.limitUsd, warnAt)
     if (!level) continue
+    levels.push(`${b.scope}:${after > b.limitUsd ? 'over' : level}`)
     const label = b.scope === 'batch' ? 'Batch' : b.scope === 'overall' ? 'Overall' : b.label
     warnings.push(
       after > b.limitUsd
@@ -349,5 +353,5 @@ export function batchCheck(
         : `${label} budget: ${Math.floor((after / b.limitUsd) * 100)}% of ${usd(b.limitUsd)} with this chunk at most.`
     )
   }
-  return { blocks, warnings, card }
+  return { blocks, warnings, levels, card }
 }

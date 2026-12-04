@@ -3,10 +3,11 @@
 // into replaced\, a crash mid-save, results.csv, WebP copies and the final
 // check. Fake OpenAI server, fake ffmpeg and temp folders only.
 
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runCheck } from '../src/main/batch/check'
+import { readJobFile, removeTemp as removeTempFile } from '../src/main/batch/folder'
 import type { ChunkRecord } from '../src/main/batch/log'
 import { BatchResults, readLines, webpArgs } from '../src/main/batch/results'
 import { BatchService, holdKey } from '../src/main/batch/service'
@@ -17,7 +18,7 @@ import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { createOpenAIBatchOps } from '../src/main/providers/openai/batch'
 import { OpenAIClient } from '../src/main/providers/openai/client'
 import type { ImageBatchOps } from '../src/main/providers/types'
-import type { BatchJob, ColumnMap } from '../src/shared/batch'
+import type { BatchJob, BatchKey, ColumnMap } from '../src/shared/batch'
 import { monthRange } from '../src/shared/billing'
 import { DEFAULT_SETTINGS, type SpendingSettings } from '../src/shared/types'
 import { fakeBatchImage, finishBatch, type FinishOptions } from '../tools/fake-openai/batches'
@@ -47,6 +48,7 @@ let results: BatchResults
 let job: BatchJob
 let now = Date.now()
 let ffmpegOn = true
+const KEY: BatchKey = { id: 'k1', fp: 'fp-k1', name: 'Personal' }
 
 async function restart(): Promise<void> {
   store = new BatchStore(data, () => main)
@@ -61,7 +63,7 @@ async function restart(): Promise<void> {
   results = new BatchResults({
     store,
     spend,
-    ops: () => ops,
+    opsFor: () => ({ ops, key: KEY }),
     dataDir: data,
     now: () => now,
     ffmpeg: async () =>
@@ -75,13 +77,14 @@ async function restart(): Promise<void> {
   svc = new BatchService({
     store,
     spend,
-    ops: () => ops,
+    opsFor: () => ({ ops, key: KEY }),
     spending: () => spending,
     dataDir: data,
     now: () => now,
     results: (j, c) => results.process(j, c)
   })
   await svc.resume()
+  await results.resume()
 }
 
 beforeEach(async () => {
@@ -266,23 +269,102 @@ describe('saving a chunk’s results', () => {
     expect((await store.log(job.id)).chunk(c.id)!.state).toBe('done')
     expect(spend.heldNow()).toBe(0)
   })
-  it('results OpenAI deleted (404) leave those recipes failed, never resent by Next', async () => {
+  it('results OpenAI no longer has (404): paid, results lost; never resent by Next or Retry', async () => {
     const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
     const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
-    finishBatch(fake.batches, c.batchId!)
+    finishBatch(fake.batches, c.batchId!, { noUsage: true })
     const out = fake.batches.batches.get(c.batchId!)!.obj.output_file_id as string
     fake.batches.files.delete(out)
     await svc.tick()
     const l = await store.log(job.id)
     expect(l.outcomeOf('RS-000001')).toMatchObject({ t: 'fail', code: 'results_gone' })
+    expect(l.statusOf('RS-000001')).toBe('unknown')
     expect((await svc.plan(job.id, { kind: 'next', size: 5 })).firstIds).toEqual([
       'RS-000003',
       'RS-000004'
     ])
+    expect((await svc.plan(job.id, { kind: 'retry' })).count).toBe(0)
+    expect((await svc.plan(job.id, { kind: 'again' })).firstIds).toEqual(['RS-000001', 'RS-000002'])
+    // Paid all the same: with no usage reported, the chunk counts its bound.
+    const done = l.chunk(c.id)!
+    expect(done.state).toBe('done')
+    expect(done.cost).toBeCloseTo(c.bound, 10)
+    expect(await csvText()).toMatch(/^RS-000001,,,,unknown,[\d.]+,"Paid, results lost/m)
+  })
+  it('the spend is dated when OpenAI ended the batch, not when it’s saved here', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    finishBatch(fake.batches, c.batchId!)
+    // Collected 3 days later (the app was closed).
+    now += 3 * 86_400_000
+    await svc.tick()
+    const done = (await store.log(job.id)).chunk(c.id)!
+    expect(done.state).toBe('done')
+    const ended = fake.batches.batches.get(c.batchId!)!.obj.completed_at as number
+    expect(done.endedAt).toBe(ended * 1000)
+    const rows = spend.rowsIn({ start: 0, end: Number.MAX_SAFE_INTEGER })
+    expect(rows.map((r) => r.at)).toEqual([ended * 1000])
+  })
+  it('a restart after its cost is recorded but before it’s marked done: never held again', async () => {
+    const c = await run({ kind: 'next', size: 2 })
+    expect(c.state).toBe('done')
+    // As if the app closed right after the spend row was written.
+    const l = await store.log(job.id)
+    await l.append([{ t: 'chunk', c: { ...c, state: 'downloaded', cost: undefined } }])
+    await restart()
+    expect(spend.heldNow()).toBe(0)
+    await svc.tick()
+    expect((await store.log(job.id)).chunk(c.id)!.state).toBe('done')
+    expect(spend.rowsIn({ start: 0, end: Number.MAX_SAFE_INTEGER })).toHaveLength(1)
+    expect(spend.heldNow()).toBe(0)
+  })
+  it('a clash saved just before a crash isn’t saved a second time', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 1 })
+    const c = await svc.send(job.id, { kind: 'next', size: 1 }, plan.token)
+    await mkdir(join(job.folder, 'masters'), { recursive: true })
+    await writeFile(join(job.folder, 'masters', 'RS-000001.jpg'), 'mine')
+    // Saved to clashes\ before the app closed, not logged yet.
+    await mkdir(join(job.folder, 'clashes'), { recursive: true })
+    await writeFile(join(job.folder, 'clashes', 'RS-000001.jpg'), fakeBatchImage('RS-000001'))
+    finishBatch(fake.batches, c.batchId!)
+    await restart()
+    await svc.tick()
+    expect(await readdir(join(job.folder, 'clashes'))).toEqual(['RS-000001.jpg'])
+    expect((await store.log(job.id)).outcomeOf('RS-000001')).toMatchObject({
+      master: 'clashes\\RS-000001.jpg',
+      clash: true
+    })
+  })
+  it('the folder rule: a junction in place of masters\\ is refused; nothing is written outside', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 1 })
+    const c = await svc.send(job.id, { kind: 'next', size: 1 }, plan.token)
+    const outside = join(dir, 'Outside')
+    await mkdir(outside)
+    await symlink(outside, join(job.folder, 'masters'), 'junction')
+    finishBatch(fake.batches, c.batchId!)
+    await svc.tick()
+    expect(await readdir(outside)).toEqual([])
+    expect(svc.problems.get(c.id)).toMatch(/Refusing to touch a file outside/)
+    expect((await store.log(job.id)).chunk(c.id)!.state).toBe('downloaded')
   })
 })
 
 describe('Redo selected', () => {
+  it('is refused while the old image is a clash you haven’t resolved', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 1 })
+    const c = await svc.send(job.id, { kind: 'next', size: 1 }, plan.token)
+    await mkdir(join(job.folder, 'masters'), { recursive: true })
+    await writeFile(join(job.folder, 'masters', 'RS-000001.jpg'), 'mine')
+    finishBatch(fake.batches, c.batchId!)
+    await svc.tick()
+    const redo = await svc.plan(job.id, { kind: 'redo', ids: ['RS-000001'] })
+    expect(redo.problems).toContainEqual(
+      expect.stringMatching(/^Resolve the clash first for RS-000001/)
+    )
+    // Your file moved away: Redo can go, and the old clash moves into replaced\.
+    await rm(join(job.folder, 'masters', 'RS-000001.jpg'))
+    expect((await svc.plan(job.id, { kind: 'redo', ids: ['RS-000001'] })).problems).toEqual([])
+  })
   it('moves the old master into replaced\\<date>\\ (kept) just before the new one is saved', async () => {
     await run({ kind: 'next', size: 2 })
     const old = await readFile(join(job.folder, 'masters', 'RS-000001.jpg'))
@@ -350,6 +432,50 @@ describe('WebP copies', () => {
 })
 
 describe('results.csv and the final check', () => {
+  it('a results.csv the app didn’t write is moved into replaced\\<date>\\ first, never overwritten', async () => {
+    await writeFile(join(job.folder, 'results.csv'), 'my own spreadsheet')
+    await writeFile(join(job.folder, 'check-report.csv'), 'my own notes')
+    await run({ kind: 'next', size: 1 })
+    const day = (await readdir(join(job.folder, 'replaced')))[0]
+    expect(await readFile(join(job.folder, 'replaced', day, 'results.csv'), 'utf8')).toBe(
+      'my own spreadsheet'
+    )
+    expect(await readFile(join(job.folder, 'replaced', day, 'check-report.csv'), 'utf8')).toBe(
+      'my own notes'
+    )
+    expect(await csvText()).toMatch(/^RS-000001,masters\\RS-000001\.jpg,,,done,/m)
+    // The app's own file is written over the next time (nothing more moved).
+    await results.writeCsv(job)
+    expect(await readdir(join(job.folder, 'replaced', day))).toEqual([
+      'check-report.csv',
+      'results.csv'
+    ])
+  })
+  it('results.csv is written whole from the log at every start', async () => {
+    await run({ kind: 'next', size: 2 })
+    // The app closed before its last results.csv: here, none at all.
+    await rm(join(job.folder, 'results.csv'))
+    await restart()
+    expect(await csvText()).toMatch(/^RS-000002,masters\\RS-000002\.jpg,,,done,/m)
+  })
+  it('a CSV in a job’s folder is never imported (the app writes there)', async () => {
+    const inside = join(job.folder, 'mine.csv')
+    await writeFile(inside, 'recipe_id,title,visual_description,ingredient_names\nRS-9,a,,\n')
+    await expect(svc.import(job.id, inside, COLS)).rejects.toThrow(/in a batch job’s folder/)
+  })
+  it('files left by a cut-short save are reported, never deleted', async () => {
+    await run({ kind: 'next', size: 1 })
+    await mkdir(join(job.folder, 'clashes'), { recursive: true })
+    const left = [
+      join(job.folder, 'masters', 'RS-000002.jpg.ab12cd34.part'),
+      join(job.folder, 'clashes', 'RS-000003.jpg.ab12cd34.part'),
+      join(job.folder, 'results.csv.123.ab12cd34.tmp')
+    ]
+    for (const f of left) await writeFile(f, 'x')
+    const sum = await runCheck(store, job, now)
+    expect(sum.byKind.leftover).toBe(3)
+    for (const f of left) expect(await stat(f)).toBeTruthy()
+  })
   it('results.csv that can’t be written is noted; images are saved all the same', async () => {
     await mkdir(join(job.folder, 'results.csv'))
     const c = await run({ kind: 'next', size: 1 })
@@ -374,6 +500,46 @@ describe('results.csv and the final check', () => {
       /^size,RS-000002,masters\\RS-000002\.jpg,1536 × 1152 \(asked for 1600 × 1200\)\.$/m
     )
     expect(report).toMatch(/^orphan,stray,masters\\stray\.jpg,/m)
+  })
+})
+
+describe('the folder rule', () => {
+  it('the Batch page reads a master only through it, and only with its recorded bytes', async () => {
+    await run({ kind: 'next', size: 1 })
+    const o = (await store.log(job.id)).outcomeOf('RS-000001')!
+    if (o.t !== 'img') throw new Error('no image')
+    const file = join(job.folder, o.master)
+    expect(
+      (await readJobFile(job.folder, file, o.sha256))?.equals(fakeBatchImage('RS-000001'))
+    ).toBe(true)
+    // Another file at the recorded name: not shown.
+    await rm(file)
+    await writeFile(file, solidJpeg(1600, 1200, 30))
+    expect(await readJobFile(job.folder, file, o.sha256)).toBeNull()
+    // The job's folder replaced by a junction to somewhere else: not shown.
+    const elsewhere = join(dir, 'Elsewhere')
+    await mkdir(join(elsewhere, 'masters'), { recursive: true })
+    await writeFile(join(elsewhere, 'masters', 'RS-000001.jpg'), fakeBatchImage('RS-000001'))
+    const moved = `${job.folder}-moved`
+    const { rename } = await import('node:fs/promises')
+    await rename(job.folder, moved)
+    await symlink(elsewhere, job.folder, 'junction')
+    expect(await readJobFile(job.folder, file, o.sha256)).toBeNull()
+  })
+  it('temp files in the data folder are removed only through the delete rule', async () => {
+    const tmp = join(store.jobDir(job.id), 'tmp')
+    await mkdir(tmp, { recursive: true })
+    await writeFile(join(tmp, 'mine.jsonl'), 'x')
+    await removeTempFile(data, join(tmp, 'mine.jsonl'))
+    expect(await stat(join(tmp, 'mine.jsonl')).catch(() => null)).toBeNull()
+    // A junction to somewhere else in its place: what's there stays.
+    const outside = join(dir, 'Kept')
+    await mkdir(outside)
+    await writeFile(join(outside, 'x.jsonl'), 'keep')
+    await rm(tmp, { recursive: true })
+    await symlink(outside, tmp, 'junction')
+    await removeTempFile(data, join(tmp, 'x.jsonl'))
+    expect(await readFile(join(outside, 'x.jsonl'), 'utf8')).toBe('keep')
   })
 })
 

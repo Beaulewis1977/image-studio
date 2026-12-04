@@ -58,9 +58,9 @@ describe('the Batch page', () => {
         .toBe('C:\\Users\\alex\\Documents\\Recipe batches')
       const budget = page.locator('[data-setting-id="batch.budget"] [data-batch-budget]')
       expect(await budget.getByLabel('Batch budget amount').inputValue()).toMatch(/25/)
-      expect(await budget.getByLabel('Batch budget: hard stop').getAttribute('data-state')).toBe(
-        'checked'
-      )
+      // Always a hard stop: no checkbox to turn it off.
+      expect(await budget.getByLabel('Batch budget: hard stop').count()).toBe(0)
+      expect(await budget.textContent()).toMatch(/Always a hard stop/)
       await page.getByRole('button', { name: 'Back to the app' }).click()
       await openBatch(page)
       await batchPage(page).getByText('No batch job yet').waitFor()
@@ -209,6 +209,55 @@ describe('the Batch page', () => {
         'OpenAI budget: It would go over your OpenAI budget of $10'
       )
       expect(await main.locator('[data-batch-send]').isDisabled()).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('unknown recipes go again only with “Send these again”, which warns they may be paid twice', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as {
+            stub: { batch: { rows: Record<string, { status: string }[]> } }
+          }
+        ).stub.batch
+        for (const r of s.rows['job-recipe-test-a'].slice(6, 8)) r.status = 'unknown'
+      })
+      await openBatch(page)
+      const main = batchPage(page)
+      const again = main.locator('[data-batch-again]')
+      expect(await again.textContent()).toContain('Send these again (2): they may be paid twice')
+      await again.click()
+      await main.locator('[data-batch-again-warning]').waitFor()
+      const [plan] = await calls(page, 'batchPlan')
+      expect(plan[1]).toEqual({ kind: 'again' })
+      expect(await main.locator('[data-batch-filter="unknown"]').textContent()).toContain('(2)')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a job whose record can’t be read is stopped: it says so and offers nothing to send', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as { stub: { batch: { stopped: Record<string, string> } } }
+        ).stub.batch
+        s.stopped['job-recipe-test-a'] = 'This job’s record can’t be read, so the job is stopped.'
+      })
+      await openBatch(page)
+      const main = batchPage(page)
+      expect(await main.locator('[data-batch-stopped]').textContent()).toContain('is stopped')
+      expect(await main.locator('[data-batch-estimate-next]').count()).toBe(0)
     } finally {
       await closePage(page)
     }

@@ -69,7 +69,7 @@ import { ToolFallback } from './providers/openai/tool-fallback'
 import { EffortMemory } from './providers/openai/effort-memory'
 import { effortLabel } from '@shared/options'
 import { ProviderRegistry } from './providers/registry'
-import type { Provider } from './providers/types'
+import type { ImageBatchOps, Provider } from './providers/types'
 import {
   handleAssetProtocol,
   handleBatchProtocol,
@@ -77,7 +77,7 @@ import {
 } from './services/asset-protocol'
 import { Database } from './services/db'
 import { defaultLibraryDir, ensureLibrary } from './services/library'
-import { SecretsService, type KeyBox } from './services/secrets'
+import { LEGACY_PROVIDER, SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
 import { applyPendingImport } from './services/backup'
@@ -113,7 +113,9 @@ import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { registerBatchIpc } from './ipc-batch'
 import { BatchStore } from './batch/store'
-import { BatchService } from './batch/service'
+import { BatchService, jobKey, type JobOps } from './batch/service'
+import { readJobFile } from './batch/folder'
+import type { BatchJob } from '@shared/batch'
 import { BatchResults } from './batch/results'
 import { runCheck, type CheckSummary } from './batch/check'
 import { seedBatchFixtures } from './fixtures/batch'
@@ -373,13 +375,13 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api', GEMINI_ID))
     await secrets.add(GEMINI_ID, 'Personal', FAKE_GEMINI_KEY)
 
-  const client = new OpenAIClient({
+  const clientOpts = {
     base: apiBase,
     fetcher: createFetcher(),
     streamFetcher: createStreamFetcher(),
-    getKey: (kind) => secrets.get(kind),
     userAgent: `ImageStudio/${app.getVersion()}`
-  })
+  }
+  const client = new OpenAIClient({ ...clientOpts, getKey: (kind) => secrets.get(kind) })
   const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
   await models.load()
   const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
@@ -661,13 +663,31 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       (shade) => solidJpeg(1600, 1200, shade)
     ).catch((err: unknown) => log.warn(`Batch fixtures: ${(err as Error).message}`))
   const batchOps = createOpenAIBatchOps(() => client)
-  const batchOpsIfKey = (): typeof batchOps | null => (secrets.has('api') ? batchOps : null)
+  // One job, one key: each job's requests go with its own key only (its id
+  // and fingerprint recorded with its first chunk), through a client of its own.
+  const batchOpsByKey = new Map<string, ImageBatchOps>()
+  const batchOpsFor = (job: BatchJob): JobOps => {
+    const r = jobKey(job, (id) => secrets.keyRef(LEGACY_PROVIDER, id))
+    if ('problem' in r) return { ops: null, problem: r.problem }
+    const k = r.key
+    let ops = batchOpsByKey.get(`${k.id}:${k.fp}`)
+    if (!ops) {
+      const own = new OpenAIClient({
+        ...clientOpts,
+        getKey: (kind) =>
+          kind === 'api' ? secrets.getById(LEGACY_PROVIDER, k.id, k.fp) : Promise.resolve(null)
+      })
+      ops = createOpenAIBatchOps(() => own)
+      batchOpsByKey.set(`${k.id}:${k.fp}`, ops)
+    }
+    return { ops, key: k }
+  }
   let batchNotify: (jobId: string) => void = () => undefined
   const batchChecks = new Map<string, CheckSummary>()
   const batchResults = new BatchResults({
     store: batchStore,
     spend,
-    ops: batchOpsIfKey,
+    opsFor: batchOpsFor,
     dataDir,
     ffmpeg: () => ffmpeg.exe(),
     changed: (id) => batchNotify(id),
@@ -678,7 +698,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const batch = new BatchService({
     store: batchStore,
     spend,
-    ops: batchOpsIfKey,
+    opsFor: batchOpsFor,
     spending: () => settings.value.spending,
     dataDir,
     frozen: () => (jobs.frozen ? 'A backup or an import is running: wait until it’s done.' : null),
@@ -687,7 +707,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     ...(layout ? { pollMs: 3_000 } : {})
   })
   await batch.resume()
-  // The Batch page's thumbnails: only masters a job recorded, inside its folder.
+  // results.csv again from each job's log (it may have missed the last images).
+  void batchResults
+    .resume()
+    .catch((err: unknown) => log.warn(`Batch results.csv: ${(err as Error).message}`))
+  // The Batch page's thumbnails: only masters a job recorded, through its
+  // folder rule, and only with the bytes recorded.
   handleBatchProtocol(async (jobId, recipeId) => {
     const job = batchStore.list().find((j) => j.id === jobId)
     if (!job) return null
@@ -695,7 +720,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     const o = l.outcomeOf(recipeId)
     if (o?.t !== 'img' || l.statusOf(recipeId) !== 'done') return null
     if (!/^(masters|clashes)\\[^\\/]+$/.test(o.master)) return null
-    return { path: join(job.folder, o.master), folder: job.folder }
+    return readJobFile(job.folder, join(job.folder, o.master), o.sha256)
   })
 
   const info = (): AppInfo => ({
@@ -819,6 +844,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     trash,
     spend,
     costs,
+    batchJobs: () => batchStore.list(),
     window: () => mainWindow,
     applyTheme
   })
@@ -987,8 +1013,10 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fixtures: FIXTURES,
     freeze: (why) => {
       // One at a time: a backup or an import already under way keeps its freeze.
-      // A batch chunk open at OpenAI too: an import would lose its record.
-      if (jobs.frozen || jobs.active().length || batchStore.anyOpenNow()) return false
+      // A batch chunk open at OpenAI, or one being sent (or a CSV import), too:
+      // an import would lose its record.
+      if (jobs.frozen || jobs.active().length || batchStore.anyOpenNow() || batch.anyBusy())
+        return false
       jobs.frozen = why
       return true
     },

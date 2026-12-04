@@ -18,6 +18,7 @@ import {
 import { applySettingsPatch } from '../src/shared/settings-schema'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { makeTemp, removeTemp } from './helpers'
+import { longestBlock } from './event-loop'
 
 const COLS: ColumnMap = {
   recipe_id: 'recipe_id',
@@ -55,6 +56,18 @@ describe('CSV reader', () => {
       ['1', '5" pan'],
       ['2', 'x']
     ])
+  })
+  it('counts the completely empty lines it skips (nothing, or only empty cells)', () => {
+    const rows: string[][] = []
+    const p = new CsvParser((f) => rows.push(f))
+    p.push('a,b\r\n\r\n , \r\n1,2\r\n,,\r\n,x\r\n')
+    p.end()
+    expect(rows).toEqual([
+      ['a', 'b'],
+      ['1', '2'],
+      ['', 'x']
+    ])
+    expect(p.empty).toBe(3)
   })
   it('refuses a quoted field that never closes', () => {
     expect(() => parse('a,b\n1,"open\n')).toThrow(/never closed/)
@@ -231,16 +244,75 @@ describe('jobs', () => {
           at: 1
         }
       ])
-    // A newer CSV: RS-1's title changed, RS-250 is gone.
+    // A newer CSV: RS-1's title changed, RS-250 is gone (kept, "not in the latest CSV").
     const next = rows.slice(0, 249).map((r, i) => (i === 0 ? 'RS-1,Apple pie,Plated,x | y' : r))
     const r = await store.import(job.id, await csv('b.csv', next), COLS)
-    expect(r).toEqual({ ok: true, rows: 249, changed: 1, missing: 0 })
+    expect(r).toEqual({ ok: true, rows: 249, changed: 1, missing: 1, emptyLines: 0 })
     const changed = await store.rows(job.id, 'changed', 0)
     expect(changed.rows.map((x) => [x.id, x.status, x.master])).toEqual([
       ['RS-1', 'done', 'masters\\RS-1.jpg']
     ])
-    expect(changed.counts).toMatchObject({ all: 249, done: 2, unsent: 247, changed: 1, missing: 0 })
+    expect(changed.counts).toMatchObject({ all: 250, done: 2, unsent: 248, changed: 1, missing: 1 })
   })
+  it('keeps a recipe a newer CSV leaves out, even one never sent, and says so', async () => {
+    const job = await store.create('A')
+    await store.import(job.id, await csv('a.csv', ['RS-1,a,,', 'RS-2,b,,', 'RS-3,c,,']), COLS)
+    expect(await store.import(job.id, await csv('b.csv', ['RS-1,a,,']), COLS)).toMatchObject({
+      ok: true,
+      rows: 1,
+      missing: 2
+    })
+    // Kept through another import, and after a restart.
+    await store.import(job.id, await csv('c.csv', ['RS-1,a,,', 'RS-4,d,,']), COLS)
+    const again = new BatchStore(data, () => main)
+    await again.load()
+    const missing = await again.rows(job.id, 'missing', 0)
+    expect(missing.rows.map((x) => [x.id, x.title, x.status, x.missing])).toEqual([
+      ['RS-2', 'b', 'unsent', true],
+      ['RS-3', 'c', 'unsent', true]
+    ])
+    expect(missing.counts).toMatchObject({ all: 4, missing: 2 })
+  })
+  it('ignores completely empty lines (and counts them); a row with cells but no ID is refused', async () => {
+    const job = await store.create('A')
+    const p = join(dir, 'e.csv')
+    await writeFile(
+      p,
+      'recipe_id,title,visual_description,ingredient_names\r\nRS-1,a,,\r\n\r\n,,,\r\nRS-2,b,,\r\n , , , \r\n'
+    )
+    expect(await store.import(job.id, p, COLS)).toEqual({
+      ok: true,
+      rows: 2,
+      changed: 0,
+      missing: 0,
+      emptyLines: 3
+    })
+    const bad = join(dir, 'f.csv')
+    await writeFile(bad, 'recipe_id,title,visual_description,ingredient_names\nRS-1,a,,\n,Soup,,\n')
+    const r = await store.import(job.id, bad, COLS)
+    expect(r).toMatchObject({ ok: false, total: 1, problems: [{ id: '', problem: 'empty ID' }] })
+  })
+  it('imports 100,000 rows without blocking the app for long', async () => {
+    const job = await store.create('Big')
+    const p = join(dir, 'big.csv')
+    const lines = ['recipe_id,title,visual_description,ingredient_names']
+    // A realistic description (about 250 characters) per recipe.
+    const looks =
+      'A golden, crisp dish plated on a white ceramic plate with soft window light, a few herbs on the side, steam rising gently, a linen napkin and a fork beside it on a light oak table; the sauce is glossy and the edges are browned.'
+    for (let i = 1; i <= 100_000; i++)
+      lines.push(
+        `RS-${String(i).padStart(6, '0')},"Dish ${i}","${looks}",flour | eggs | milk | butter`
+      )
+    await writeFile(p, lines.join('\r\n'))
+    let rows = 0
+    const block = await longestBlock(async () => {
+      const r = await store.import(job.id, p, COLS)
+      rows = r.ok ? r.rows : 0
+    })
+    expect(rows).toBe(100_000)
+    // Never a pause you’d feel (main-thread CPU between turns; measured 2026-12-04: 16–32 ms; 109–172 ms before it waited between rows).
+    expect(block).toBeLessThan(80)
+  }, 60_000)
   it('keeps a recipe that has a record but isn’t in the latest CSV', async () => {
     const job = await store.create('A')
     await store.import(job.id, await csv('a.csv', ['RS-1,a,,', 'RS-2,b,,']), COLS)
@@ -251,7 +323,7 @@ describe('jobs', () => {
     await store.import(job.id, await csv('b.csv', ['RS-1,a,,']), COLS)
     const missing = await store.rows(job.id, 'missing', 0)
     expect(missing.rows).toEqual([
-      { id: 'RS-2', title: '', status: 'failed', changed: false, missing: true, error: 'Expired' }
+      { id: 'RS-2', title: 'b', status: 'failed', changed: false, missing: true, error: 'Expired' }
     ])
   })
   it('fixes style, template, model and quality after the first chunk', async () => {

@@ -3,6 +3,7 @@
 // so the Batch page looks real without spending anything. More can be sent
 // to the fake server (it finishes a batch in a few checks).
 
+import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { idKey } from '@shared/batch'
@@ -89,7 +90,8 @@ export async function seedBatchFixtures(
         width: 1600,
         height: 1200,
         bytes: bytes.length,
-        sha256: `fixture${i}`,
+        // The real bytes' hash: the Batch page shows a master only with its recorded bytes.
+        sha256: createHash('sha256').update(bytes).digest('hex'),
         cost: 0.0036,
         at: at + 40 * 60_000
       }

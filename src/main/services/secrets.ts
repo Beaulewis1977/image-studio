@@ -480,6 +480,30 @@ export class SecretsService {
     const p = this.store.value.providers[provider]
     const id = kind === 'admin' ? (provider === LEGACY_PROVIDER ? 'admin' : null) : p?.active
     if (!id) return null
+    return this.decryptSaved(provider, id)
+  }
+
+  /**
+   * A saved key by its id and fingerprint (a batch job's own key, Phase 15),
+   * whichever key is in use; its id, the start of its SHA-256 and its name
+   * only (never the key). No id: the key in use. null when there's none.
+   */
+  keyRef(provider: string, id?: string): { id: string; fp: string; name: string } | null {
+    const p = this.store.value.providers[provider]
+    const want = id ?? p?.active
+    const k = want ? p?.keys.find((x) => x.id === want) : undefined
+    return k ? { id: k.id, fp: k.fp.slice(0, 16), name: k.name } : null
+  }
+
+  /** That key, decrypted (main process only), only while its fingerprint is still `fp`. */
+  async getById(provider: string, id: string, fp: string): Promise<string | null> {
+    const ref = this.keyRef(provider, id)
+    if (!ref || ref.fp !== fp) return null
+    return this.decryptSaved(provider, id)
+  }
+
+  private async decryptSaved(provider: string, id: string): Promise<string | null> {
+    const p = this.store.value.providers[provider]
     const saved = id === 'admin' ? p?.admin : p?.keys.find((k) => k.id === id)
     if (!saved) return null
     const slot = slotOf(provider, id)

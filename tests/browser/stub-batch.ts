@@ -30,6 +30,8 @@ export interface BatchStubState {
   importProblems: ImportProblem[] | null
   /** Budgets the next estimates say block a chunk. */
   blocks: BatchBlock[]
+  /** Jobs that can't go on (their record can't be read), by job id. */
+  stopped: Record<string, string>
 }
 
 const FOLDER = 'C:\\Users\\alex\\Documents\\Recipe batches'
@@ -75,7 +77,8 @@ export function newBatchStub(seed: boolean): BatchStubState {
     planHold: null,
     sendHold: null,
     importProblems: null,
-    blocks: []
+    blocks: [],
+    stopped: {}
   }
   if (seed) {
     const j = job('Recipe test A', {
@@ -117,6 +120,10 @@ export function newBatchStub(seed: boolean): BatchStubState {
   return s
 }
 
+/** The status each request picks (Redo picks by id). */
+const want = (kind: string): string =>
+  kind === 'retry' ? 'failed' : kind === 'again' ? 'unknown' : 'unsent'
+
 const counts = (rows: BatchRow[]): Record<RowFilter, number> => {
   const c: Record<RowFilter, number> = {
     all: 0,
@@ -125,6 +132,7 @@ const counts = (rows: BatchRow[]): Record<RowFilter, number> => {
     sent: 0,
     done: 0,
     failed: 0,
+    unknown: 0,
     changed: 0,
     missing: 0
   }
@@ -187,7 +195,8 @@ export function batchApi(
       s.jobs.map((j) => {
         const open =
           (s.chunks[j.id] ?? []).find((c) => c.state !== 'done' && c.state !== 'not-sent') ?? null
-        return { job: j, counts: counts(s.rows[j.id] ?? []), open }
+        const stopped = s.stopped[j.id]
+        return { job: j, counts: counts(s.rows[j.id] ?? []), open, ...(stopped ? { stopped } : {}) }
       }),
     batchCreate: async (name) => {
       log('batchCreate', name)
@@ -249,7 +258,7 @@ export function batchApi(
       s.rows[id] = recipes(120, 0)
       get(id).csv = { name: 'recipes.csv', importedAt: Date.now(), rows: 120, columns }
       emit(id)
-      return { ok: true, rows: 120, changed: 0, missing: 0 }
+      return { ok: true, rows: 120, changed: 0, missing: 0, emptyLines: 0 }
     },
     batchRows: async (id, filter, page) => {
       const all = s.rows[id] ?? []
@@ -279,9 +288,7 @@ export function batchApi(
       const pick =
         req.kind === 'redo'
           ? rows.filter((r) => req.ids?.includes(r.id))
-          : rows
-              .filter((r) => r.status === (req.kind === 'retry' ? 'failed' : 'unsent'))
-              .slice(0, req.size ?? 50_000)
+          : rows.filter((r) => r.status === want(req.kind)).slice(0, req.size ?? 50_000)
       return {
         jobId: id,
         kind: req.kind,
@@ -290,7 +297,7 @@ export function batchApi(
         estimateUsd: pick.length * 0.0036,
         boundUsd: pick.length * 0.0046,
         inputBytes: pick.length * 900,
-        check: { blocks: s.blocks, warnings: [], card: { cardUsd: 0, notes: [] } },
+        check: { blocks: s.blocks, warnings: [], levels: [], card: { cardUsd: 0, notes: [] } },
         problems: [],
         token: `tok-${req.kind}-${pick.length}`
       }
@@ -302,9 +309,7 @@ export function batchApi(
       const pick =
         req.kind === 'redo'
           ? rows.filter((r) => req.ids?.includes(r.id))
-          : rows
-              .filter((r) => r.status === (req.kind === 'retry' ? 'failed' : 'unsent'))
-              .slice(0, req.size ?? 50_000)
+          : rows.filter((r) => r.status === want(req.kind)).slice(0, req.size ?? 50_000)
       for (const r of pick) r.status = 'sent'
       const list = (s.chunks[id] ??= [])
       const c: ChunkView = {
