@@ -566,11 +566,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     libraryDir,
     db,
     // (The Trash is made below; this is only called when you rename.)
-    trashedPaths: () =>
-      trash
-        .list()
-        .flatMap((i) => i.entries.filter((e) => e.kind === 'image'))
-        .map((e) => (e.record as Asset).path)
+    trashedPaths: () => trash.inPlacePaths()
   })
   // Thumbnails: made by a hidden, sandboxed worker window, cached in thumbs\.
   const thumbWorker = new ThumbWorker(join(__dirname, '../preload'))

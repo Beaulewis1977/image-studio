@@ -481,3 +481,145 @@ describe('review fixes, round 3', () => {
     expect(await exists(join(library, 'fox.json'))).toBe(true)
   })
 })
+
+// 1.7.2: a name a moved file left free. An image trashed earlier moved its
+// file into .trash; a new image saved later under that name is its own file,
+// never "shared" with the old record (it was left in the library).
+describe('1.7.2: a name an earlier trashed image left free', () => {
+  const shaOf = (s: string): string => createHash('sha256').update(s).digest('hex')
+
+  /** A in the Trash (its file moved), then B saved under A's old name. */
+  async function reused(
+    name = 'fox',
+    [a, b] = ['a', 'b']
+  ): Promise<{ p: string; first: { id: string } }> {
+    const p = await img(a, `${name}.png`)
+    const [first] = await trash.trashImages([a])
+    expect(await exists(p)).toBe(false)
+    await img(b, `${name}.png`)
+    expect(await readFile(p, 'utf8')).toBe(`bytes of ${b}`)
+    return { p, first }
+  }
+
+  it('the new image’s file moves into the Trash (nothing kept in place, nothing overwritten)', async () => {
+    const { p, first } = await reused()
+    const [second] = await trash.trashImages(['b'])
+    expect(second.files.map((f) => f.from)).toEqual([p])
+    expect(await exists(p)).toBe(false)
+    expect(await readFile(join(library, '.trash', second.id, 'fox.png'), 'utf8')).toBe('bytes of b')
+    expect(await readFile(join(library, '.trash', first.id, 'fox.png'), 'utf8')).toBe('bytes of a')
+  })
+
+  it('restore in either order: the first back gets the name, the other a free one', async () => {
+    for (const [name, firstBack] of [
+      ['fox', 'older'],
+      ['owl', 'newer']
+    ] as const) {
+      const [a, b] = [`${name}-a`, `${name}-b`]
+      const { p, first } = await reused(name, [a, b])
+      const [second] = await trash.trashImages([b])
+      const [x, y] = firstBack === 'older' ? [first, second] : [second, first]
+      await trash.restore([x.id])
+      await trash.restore([y.id])
+      const [named, freed] = firstBack === 'older' ? [a, b] : [b, a]
+      expect(db.assets.get(named)!.path).toBe(p)
+      expect(await readFile(p, 'utf8')).toBe(`bytes of ${named}`)
+      expect(db.assets.get(freed)!.path).toBe(join(library, `${name} (2).png`))
+      expect(await readFile(join(library, `${name} (2).png`), 'utf8')).toBe(`bytes of ${freed}`)
+    }
+  })
+
+  it('renaming the new image renames its file (the old record in the Trash doesn’t hold its name)', async () => {
+    const { FileOps } = await import('../src/main/gallery/files')
+    await reused()
+    const ops = new FileOps({
+      dataDir: data,
+      libraryDir: () => library,
+      db,
+      trashedPaths: () => trash.inPlacePaths()
+    })
+    expect(await ops.renameEffect('b')).toBe('file')
+    expect(trash.inPlacePaths()).toEqual([])
+  })
+
+  it('a truly shared file still stays in place (another image uses it)', async () => {
+    const p = await img('a', 'fox.png')
+    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', createdAt: 1 })
+    const [item] = await trash.trashImages(['a'])
+    expect(item.files).toEqual([])
+    expect(await readFile(p, 'utf8')).toBe('bytes of a')
+    expect(trash.inPlacePaths()).toEqual([p])
+  })
+
+  it('a file kept in place goes when its item is emptied, even with a moved record of that name in the Trash', async () => {
+    // As in your data from 1.7.1: B kept in place (another image used it then),
+    // while A's record with the same old name sits in the Trash, its file moved.
+    const { p, first } = await reused()
+    const sha = shaOf('bytes of b')
+    db.assets.put({ ...db.assets.get('b')!, sha256: sha })
+    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', sha256: sha, createdAt: 1 })
+    const [second] = await trash.trashImages(['b'])
+    expect(second.files).toEqual([])
+    db.assets.remove('c')
+    const one = await trash.prepareDelete([second.id])
+    expect(one.files).toBe(1)
+    await trash.deleteForever(one.token)
+    expect(await exists(p)).toBe(false)
+    // A's own file in its Trash folder is untouched.
+    expect(await readFile(join(library, '.trash', first.id, 'fox.png'), 'utf8')).toBe('bytes of a')
+  })
+
+  it('Empty Trash never deletes a file a live image uses', async () => {
+    const p = await img('a', 'fox.png')
+    const sha = shaOf('bytes of a')
+    db.assets.put({ ...db.assets.get('a')!, sha256: sha })
+    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', sha256: sha, createdAt: 1 })
+    await trash.trashImages(['a'])
+    const all = await trash.prepareDelete('all')
+    expect(all.files).toBe(0)
+    await trash.deleteForever(all.token)
+    expect(await readFile(p, 'utf8')).toBe('bytes of a')
+    expect(db.assets.get('c')!.path).toBe(p)
+  })
+
+  it('Empty Trash never deletes a kept file whose bytes no longer match the record', async () => {
+    const p = await img('a', 'fox.png')
+    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', createdAt: 1 })
+    await trash.trashImages(['a'])
+    db.assets.remove('c')
+    await writeFile(p, 'CHANGED IN ANOTHER APP')
+    const all = await trash.prepareDelete('all')
+    expect(all.files).toBe(0)
+    await trash.deleteForever(all.token)
+    expect(await readFile(p, 'utf8')).toBe('CHANGED IN ANOTHER APP')
+  })
+
+  it('Empty Trash never touches a file outside the library and data folders (even if trash.json names one)', async () => {
+    const outside = join(dir, 'elsewhere')
+    await mkdir(outside, { recursive: true })
+    const kept = join(outside, 'mine.png')
+    const moved = join(outside, 'moved.png')
+    await writeFile(kept, 'my own file')
+    await writeFile(moved, 'my other file')
+    const p = await img('a', 'fox.png')
+    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', createdAt: 1 })
+    const [item] = await trash.trashImages(['a'])
+    const [other] = await trash.trashImages(['c'])
+    await trash.flush()
+    // A trash.json edited by hand (or damaged): it names files outside.
+    const file = JSON.parse(await readFile(join(data, 'trash.json'), 'utf8')) as {
+      items: { id: string; kept?: { path: string; sha256: string }[]; files: unknown[] }[]
+    }
+    for (const i of file.items) {
+      if (i.id === item.id) i.kept = [{ path: kept, sha256: shaOf('my own file') }]
+      if (i.id === other.id) i.files = [{ from: p, to: moved, bytes: 13 }]
+    }
+    await writeFile(join(data, 'trash.json'), JSON.stringify(file))
+    trash = make()
+    await trash.load()
+    const all = await trash.prepareDelete('all')
+    await trash.deleteForever(all.token).catch(() => undefined)
+    expect(await readFile(kept, 'utf8')).toBe('my own file')
+    expect(await readFile(moved, 'utf8')).toBe('my other file')
+  })
+})

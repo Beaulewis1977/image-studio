@@ -613,14 +613,14 @@ export class TrashService {
     const kept: KeptFile[] = []
     const names = new Set<string>()
     const moving = new Set(list.map((a) => a.id))
-    // A file another record still uses (an image that stays, or one already in
-    // the Trash) never moves: only these records go, and the file stays put.
+    // A file another record still uses (an image that stays, or one in the
+    // Trash whose file stayed put) never moves: only these records go, and the
+    // file stays put. A name a trashed image's moved file left free doesn't count.
     const usedElsewhere = new Set<string>()
     for (const a of this.o.db.assets.list())
       if (!moving.has(a.id)) usedElsewhere.add(a.path.toLowerCase())
     for (const i of this.store.value.items)
-      for (const e of i.entries)
-        if (e.kind === 'image') usedElsewhere.add((e.record as Asset).path.toLowerCase())
+      for (const p of pathsInPlace(i)) usedElsewhere.add(p.toLowerCase())
     const taken = new Set<string>()
     const place = (base: string, ext: string): string => {
       // Two files with the same name (from different folders) each keep theirs.
@@ -1139,8 +1139,7 @@ export class TrashService {
     const used = new Set(this.o.db.assets.list().map((a) => a.path.toLowerCase()))
     for (const i of this.store.value.items) {
       if (ids.has(i.id)) continue
-      for (const e of i.entries)
-        if (e.kind === 'image') used.add((e.record as Asset).path.toLowerCase())
+      for (const p of pathsInPlace(i)) used.add(p.toLowerCase())
     }
     const checked = new Map<string, SharedDelete | null>()
     for (const i of this.store.value.items) {
@@ -1159,6 +1158,14 @@ export class TrashService {
     return [...checked.values()].filter((o): o is SharedDelete => !!o)
   }
 
+  /**
+   * The library paths images in the Trash still use where they are (see
+   * pathsInPlace): renaming a file one of them uses changes only the app's name.
+   */
+  inPlacePaths(): string[] {
+    return this.store.value.items.flatMap(pathsInPlace)
+  }
+
   /** Bytes the Trash's files take. */
   bytes(): number {
     return this.store.value.items.reduce((n, i) => n + i.files.reduce((m, f) => m + f.bytes, 0), 0)
@@ -1168,6 +1175,20 @@ export class TrashService {
     await this.queue
     await this.store.idle()
   }
+}
+
+/**
+ * The paths an item's images still use where they were: every image record's
+ * path except a file the Trash moved into its own folder. A moved file's old
+ * name is free (a new image can be saved under it), so it never makes that
+ * new image's file count as shared.
+ */
+function pathsInPlace(i: StoredItem): string[] {
+  const moved = new Set(i.files.map((f) => f.from.toLowerCase()))
+  return i.entries
+    .filter((e) => e.kind === 'image')
+    .map((e) => (e.record as Asset).path)
+    .filter((p): p is string => !!p && !moved.has(p.toLowerCase()))
 }
 
 /** "Image “fox”", or "12 images". */
