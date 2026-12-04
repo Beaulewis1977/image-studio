@@ -22,7 +22,7 @@ import { reachability } from '../core/file-moves'
 import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
-import { mayRemove } from '../core/delete-check'
+import { mayRemove, removeFile } from '../core/delete-check'
 import { shortHash } from './query'
 
 export const THUMBS_DIR = 'thumbs'
@@ -208,9 +208,9 @@ export class ThumbnailService {
     for (const n of names)
       if (n.toLowerCase().startsWith(`${id}-`.toLowerCase()) && n.endsWith('.webp')) {
         // Through the delete check: thumbs's real path inside the data folder's.
+        // Refused, or it couldn't be deleted: it stays, counted.
         const c = await mayRemove(join(folder, n), this.dir, [this.d.dataDir])
-        if (c === 'no') left++
-        if (c === 'yes') await unlink(join(folder, n)).catch(() => undefined)
+        if (c === 'no' || (c === 'yes' && !(await removeFile(join(folder, n))))) left++
       }
     return left
   }

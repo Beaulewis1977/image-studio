@@ -54,7 +54,7 @@ import {
 import { log } from '../core/logger'
 import { IMAGE_EXTS, isOurSidecar, ownSidecar, sidecarOf } from '../core/sidecar'
 import { assertRealInside, isInside } from '../core/safe-paths'
-import { mayDelete, Uses } from '../core/delete-check'
+import { mayDelete, removeFile, Uses } from '../core/delete-check'
 import { imageSize } from '../chat/image-store'
 import { inspectImage } from '../edits/inspect'
 import { animFields } from '../media/anim-info'
@@ -695,11 +695,15 @@ export async function removeAppCopies(
       const check = await mayDelete(c.path, root, [dataDir], c.sha256, uses)
       if (check === 'no') left++
       if (check !== 'yes') continue
-      await unlink(c.path)
-      removed++
+      // One that can't be deleted (open in another app) stays, counted.
+      if (await removeFile(c.path)) removed++
+      else {
+        left++
+        log.warn(`Couldn’t remove an app copy: ${c.path}`)
+      }
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
-        log.warn(`Couldn’t remove an app copy: ${(err as Error).message}`)
+      left++
+      log.warn(`Couldn’t remove an app copy: ${(err as Error).message}`)
     }
   }
   return { removed, left }

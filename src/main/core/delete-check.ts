@@ -17,7 +17,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, realpath } from 'node:fs/promises'
+import { lstat, realpath, unlink } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { isInside } from './safe-paths'
 
@@ -96,6 +96,18 @@ export class Uses {
     }
     return false
   }
+}
+
+/**
+ * Delete a file that passed the check. False when it's still there (Windows
+ * can let another app read a file but not delete it): the caller counts it as
+ * left on disk. A file already gone counts as removed.
+ */
+export async function removeFile(file: string): Promise<boolean> {
+  return unlink(file).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => err.code === 'ENOENT'
+  )
 }
 
 /** The Trash's own files and the app's copies: mayRemove, plus the recorded bytes and no other use. */

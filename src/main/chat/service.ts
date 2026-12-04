@@ -17,7 +17,7 @@ import { printFits, type PrintSize } from '@shared/print'
 import { keepOutsideMask } from '../edits/keep'
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
-import { mayRemove } from '../core/delete-check'
+import { mayRemove, removeFile } from '../core/delete-check'
 import type {
   ChatChange,
   ConfirmNeed,
@@ -971,13 +971,12 @@ export class ChatService {
    */
   async forgetSession(sid: string): Promise<number> {
     await this.stopAll(sid)
-    const { unlink } = await import('node:fs/promises')
     const file = messagesPath(this.d.dataDir, sid)
     const c = await mayRemove(file, dirname(file), [this.d.dataDir])
-    if (c === 'yes') await unlink(file).catch(() => undefined)
+    const gone = c === 'gone' || (c === 'yes' && (await removeFile(file)))
     this.activity.delete(sid)
-    // Left on disk (counted in "files left"): the check refused it.
-    return c === 'no' ? 1 : 0
+    // Left on disk (counted in "files left"): refused, or it couldn't be deleted.
+    return gone ? 0 : 1
   }
 
   /** Search titles and messages. */
