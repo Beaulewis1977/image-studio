@@ -3,6 +3,44 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.7.2: Fixes (queued replies, Trash, links)
+
+A small patch release for things the 1.7.1 real-data check found. The causes
+were found from the app's own records and the code ($0). Checked against
+OpenAI's background mode guide on 2026-12-03.
+
+### Fixed
+
+- **A reply picked up after a restart could wait at OpenAI for a long time
+  with no sign of it.** After 2 minutes still queued, the card now says:
+  "Still queued at OpenAI after 2 minutes: it hasn't started yet. You can
+  keep waiting, or press Stop to cancel it there." The note goes as soon as
+  OpenAI starts on it, and when the reply ends. OpenAI's docs give no time
+  limit for a queued reply, so the app keeps checking and never cancels it by
+  itself; Stop works as before (a stopped reply may have been charged).
+- **Trashing an image could leave its file in the library** when an earlier
+  image with the same name was already in the Trash (its file had moved
+  there, freeing the name). The file now moves into the Trash, and Restore
+  brings it back under its name, or a free one if that's taken (never over a
+  file). Renaming such an image renames its file too. A file already left in
+  place goes when you empty the Trash (only if it's still the same file).
+- **A link the app won't open** (such as `sandbox:/mnt/data/img_1.png`, which
+  a model sometimes writes) did nothing when clicked. It now says "Link not
+  opened", as other links the app refuses do. Which links open is unchanged.
+
+### Behind the scenes
+
+- The Keep test "never reads or writes the chat log" could fail on a busy PC:
+  the test's own delayed chat save landed while Keep ran. Keep never touches
+  the chat log; the test now waits for its own save first, and a second case
+  slows Keep down to prove it. No assertion was loosened.
+- Tests with the fake servers only: a reply held queued until the test
+  releases it (the note, Stop, the finish), the Trash with a reused name
+  (moves, restore in both orders, rename, Empty Trash never deleting a file a
+  live image uses, a file whose bytes changed, or one outside the library and
+  data folders); browser tests for the note with Stop and for the link note.
+- No new dependencies. The attachment and image-input code is unchanged.
+
 ## 1.7.1: Message icons and fixes
 
 A small patch release: message actions you can find, and fixes for things
