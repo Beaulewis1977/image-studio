@@ -154,7 +154,9 @@ describe('deleting for good', () => {
     ).store.value.items[0].files[0].to = precious
     const p = await trash.prepareDelete([item.id])
     const r = await trash.deleteForever(p.token)
-    expect(r.deleted).toBe(0)
+    // 1.7.2: the file outside the Trash folder stays on disk and is counted;
+    // the item (what you chose to delete) goes.
+    expect(r).toMatchObject({ deleted: 1, left: 1 })
     expect(await readFile(precious, 'utf8')).toBe('KEEP')
   })
 
