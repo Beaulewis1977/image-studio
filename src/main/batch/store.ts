@@ -29,7 +29,9 @@ import {
   type BatchRow,
   type ColumnMap,
   type ImportProblem,
+  type ImportResult,
   type RowFilter,
+  type RowsPage,
   type RowStatus
 } from '../../shared/batch'
 import { CsvError, readCsv } from './csv'
@@ -44,16 +46,6 @@ export interface CsvHeader {
   headers: string[]
   /** Each column matched to a header with the same name (ignoring case, spaces and dashes). */
   suggested: Partial<ColumnMap>
-}
-
-export type ImportResult =
-  | { ok: true; rows: number; changed: number; missing: number }
-  | { ok: false; problems: ImportProblem[]; total: number; message?: string }
-
-export interface RowsPage {
-  rows: BatchRow[]
-  total: number
-  counts: Record<RowFilter, number>
 }
 
 interface JobsFile {
@@ -356,6 +348,12 @@ export class BatchStore {
     for (const r of list) byKey.set(idKey(r.id), promptHash(this.promptOf(job, r)))
     this.hashes.set(id, { key, byKey })
     return byKey
+  }
+
+  /** Any job with a chunk open now (logs are loaded at start). */
+  anyOpenNow(): boolean {
+    for (const l of this.logs.values()) if (l.openChunks().length) return true
+    return false
   }
 
   async hasOpenChunk(id: string): Promise<boolean> {

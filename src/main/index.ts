@@ -18,6 +18,7 @@ import {
 import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ConnectionResult, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
+import { solidJpeg } from '@tools/fake-openai/jpeg'
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '@tools/fake-gemini/server'
 import { startFakeCompat, type FakeCompat } from '@tools/fake-compat/server'
 import { ChatService } from './chat/service'
@@ -69,7 +70,11 @@ import { EffortMemory } from './providers/openai/effort-memory'
 import { effortLabel } from '@shared/options'
 import { ProviderRegistry } from './providers/registry'
 import type { Provider } from './providers/types'
-import { handleAssetProtocol, registerAssetScheme } from './services/asset-protocol'
+import {
+  handleAssetProtocol,
+  handleBatchProtocol,
+  registerAssetScheme
+} from './services/asset-protocol'
 import { Database } from './services/db'
 import { defaultLibraryDir, ensureLibrary } from './services/library'
 import { SecretsService, type KeyBox } from './services/secrets'
@@ -106,6 +111,13 @@ import { webAssets } from './phone/web-assets'
 import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
+import { registerBatchIpc } from './ipc-batch'
+import { BatchStore } from './batch/store'
+import { BatchService } from './batch/service'
+import { BatchResults } from './batch/results'
+import { runCheck, type CheckSummary } from './batch/check'
+import { seedBatchFixtures } from './fixtures/batch'
+import { createOpenAIBatchOps } from './providers/openai/batch'
 import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
 import { SvgRenderWindow } from './media/svg-render'
@@ -270,7 +282,7 @@ async function main(): Promise<void> {
       images: FIXTURE_IMAGES,
       chatMessages: FIXTURE_CHAT
     })
-    fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()) })
+    fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()), autoBatches: true })
     apiBase = checkApiBase(fake.base, true)
     fakeGemini = await startFakeGemini()
     geminiBase = checkApiBase(fakeGemini.base, true)
@@ -634,6 +646,58 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     (id, size) => thumbs.get(id, size)
   )
 
+  // Batch from spreadsheet (Phase 15): its own jobs, log and budget; never
+  // the chat list, the gallery or the phone. Open chunks are held again
+  // before anything can be sent.
+  if (layout && !settings.value.batch.folder)
+    settings.update({ batch: { folder: join(layout.root, 'batch') } })
+  const batchStore = new BatchStore(dataDir, () => settings.value.batch.folder)
+  await batchStore.load()
+  if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1')
+    await seedBatchFixtures(
+      batchStore,
+      join(layout.root, 'batch'),
+      join(layout.root, 'recipes-sample.csv'),
+      (shade) => solidJpeg(1600, 1200, shade)
+    ).catch((err: unknown) => log.warn(`Batch fixtures: ${(err as Error).message}`))
+  const batchOps = createOpenAIBatchOps(() => client)
+  const batchOpsIfKey = (): typeof batchOps | null => (secrets.has('api') ? batchOps : null)
+  let batchNotify: (jobId: string) => void = () => undefined
+  const batchChecks = new Map<string, CheckSummary>()
+  const batchResults = new BatchResults({
+    store: batchStore,
+    spend,
+    ops: batchOpsIfKey,
+    dataDir,
+    ffmpeg: () => ffmpeg.exe(),
+    changed: (id) => batchNotify(id),
+    saved: async (job) => {
+      batchChecks.set(job.id, await runCheck(batchStore, job))
+    }
+  })
+  const batch = new BatchService({
+    store: batchStore,
+    spend,
+    ops: batchOpsIfKey,
+    spending: () => settings.value.spending,
+    dataDir,
+    frozen: () => (jobs.frozen ? 'A backup or an import is running: wait until it’s done.' : null),
+    changed: (id) => batchNotify(id),
+    results: (j, c) => batchResults.process(j, c),
+    ...(layout ? { pollMs: 3_000 } : {})
+  })
+  await batch.resume()
+  // The Batch page's thumbnails: only masters a job recorded, inside its folder.
+  handleBatchProtocol(async (jobId, recipeId) => {
+    const job = batchStore.list().find((j) => j.id === jobId)
+    if (!job) return null
+    const l = await batchStore.log(job.id)
+    const o = l.outcomeOf(recipeId)
+    if (o?.t !== 'img' || l.statusOf(recipeId) !== 'done') return null
+    if (!/^(masters|clashes)\\[^\\/]+$/.test(o.master)) return null
+    return { path: join(job.folder, o.master), folder: job.folder }
+  })
+
   const info = (): AppInfo => ({
     version: app.getVersion(),
     fixtures: FIXTURES,
@@ -891,6 +955,19 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
   policy = withPush(policy ?? { bases: [apiBase, geminiBase], grants })
+  registerBatchIpc({
+    store: batchStore,
+    service: batch,
+    results: batchResults,
+    lines: batchOps,
+    presets: () => db.presets.list(),
+    window: () => mainWindow,
+    fixtures: FIXTURES,
+    setFolder: (folder) => {
+      settings.update({ batch: { folder } })
+    },
+    checks: batchChecks
+  })
   registerMediaIpc({
     ffmpeg,
     convert,
@@ -906,7 +983,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fixtures: FIXTURES,
     freeze: (why) => {
       // One at a time: a backup or an import already under way keeps its freeze.
-      if (jobs.frozen || jobs.active().length) return false
+      // A batch chunk open at OpenAI too: an import would lose its record.
+      if (jobs.frozen || jobs.active().length || batchStore.anyOpenNow()) return false
       jobs.frozen = why
       return true
     },
@@ -931,6 +1009,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     w.webContents.send(channel, toRenderer(value))
   }
   ffmpeg.onChange(() => send('ffmpeg:changed', null))
+  batchNotify = (jobId) => send('batch:changed', { jobId })
+  batch.start()
   convert.onChange((j) => send('convert:changed', j))
   gallery.onChange(() => {
     send('gallery:changed', null)

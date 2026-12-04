@@ -2,6 +2,8 @@
 // and the tests share. Pure: no Node, no DOM. Docs facts and the design are
 // in docs/batch-spreadsheet.md (checked 2026-12-04).
 
+import type { BatchCheck } from './gate'
+
 /** The image models OpenAI's Batch API takes (GPT Image 2.5 only; 2.6 isn't supported). */
 export const BATCH_MODELS = [
   { id: 'gpt-image-2.5-sunburst-2026-09-08', label: 'GPT Image 2.5 Sunburst (2026-09-08)' },
@@ -205,3 +207,101 @@ export interface ImportProblem {
 }
 
 export const ROW_PAGE = 100
+
+// ─── What the Batch page and the main process exchange ─────────────────
+
+/** What the PC asks for: the next N unsent rows, the failed ones, or chosen ones made again. */
+export interface ChunkRequest {
+  kind: 'next' | 'retry' | 'redo'
+  size?: number
+  ids?: string[]
+}
+
+/** What a chunk would be, for the estimate dialog. */
+export interface ChunkPlan {
+  jobId: string
+  kind: ChunkRequest['kind']
+  count: number
+  /** The first few recipe IDs (the dialog lists them). */
+  firstIds: string[]
+  estimateUsd: number
+  boundUsd: number
+  inputBytes: number
+  check: BatchCheck
+  /** Why it can't be sent now (besides budgets). */
+  problems: string[]
+  /** The same plan when sent (the IDs and the bound). */
+  token: string
+}
+
+export type ImportResult =
+  | { ok: true; rows: number; changed: number; missing: number }
+  | { ok: false; problems: ImportProblem[]; total: number; message?: string }
+
+export interface RowsPage {
+  rows: BatchRow[]
+  total: number
+  counts: Record<RowFilter, number>
+}
+
+/** A chunk on the Batch page. */
+export interface ChunkView {
+  id: string
+  seq: number
+  kind: ChunkRequest['kind']
+  count: number
+  /** The app's step: preparing, uploaded, submitted, downloaded, done, not-sent. */
+  state: string
+  /** OpenAI's status word, and how far it is. */
+  status?: string
+  completed?: number
+  failed?: number
+  estimate: number
+  bound: number
+  cost?: number
+  batchId?: string
+  createdAt: number
+  endedAt?: number
+  resultsExpireAt?: number | null
+  error?: string
+  /** The last problem following it (it's tried again every minute). */
+  problem?: string
+}
+
+export interface CheckView {
+  at: number
+  checked: number
+  problems: number
+  byKind: Record<string, number>
+  report: string
+}
+
+export interface JobSummary {
+  job: BatchJob
+  counts: Record<RowFilter, number>
+  open: ChunkView | null
+  csvProblem?: string
+  check?: CheckView
+}
+
+/** The exact request for one of the first recipes (shown before anything is sent). */
+export interface PromptPreview {
+  id: string
+  title: string
+  prompt: string
+  request: Record<string, unknown>
+}
+
+export interface ThumbPage {
+  items: { id: string; url: string; master: string }[]
+  total: number
+}
+
+export interface CsvPick {
+  path: string
+  name: string
+  headers: string[]
+  suggested: Partial<ColumnMap>
+}
+
+export const THUMB_PAGE = 48

@@ -14,6 +14,7 @@ import {
   Archive,
   ChevronRight,
   Images,
+  Layers,
   Loader2,
   MessageSquare,
   MoreHorizontal,
@@ -558,6 +559,12 @@ export function Sidebar() {
           icon={<Images />}
           label="Gallery"
           onClick={() => set({ view: 'gallery' })}
+        />
+        <Item
+          active={view === 'batch'}
+          icon={<Layers />}
+          label="Batch"
+          onClick={() => set({ view: 'batch' })}
         />
         <Item
           active={view === 'billing'}

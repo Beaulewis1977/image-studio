@@ -72,7 +72,9 @@ import { ModelPicker } from '@/components/models/ModelPicker'
 import { PresetList } from '@/components/PresetList'
 import { PreviewInstructions, SkillsSettings } from '@/components/settings/SkillsSettings'
 import { PhoneSettingsSection } from '@/components/settings/PhoneSettings'
+import { BatchFolder } from '@/components/settings/BatchSettings'
 import {
+  BatchBudgetField,
   BudgetFields,
   CostsProjectField,
   CreditFields,
@@ -1038,6 +1040,15 @@ export function SettingsView() {
 
           <SettingsSection id="phone">
             <PhoneSettingsSection />
+          </SettingsSection>
+
+          <SettingsSection id="batch">
+            <SettingItem id="batch.folder">
+              <BatchFolder />
+            </SettingItem>
+            <SettingItem id="batch.budget">
+              <BatchBudgetField spending={settings.spending} save={updateSpending} />
+            </SettingItem>
           </SettingsSection>
 
           <SettingsSection id="video">

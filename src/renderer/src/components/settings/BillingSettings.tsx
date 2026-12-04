@@ -324,6 +324,21 @@ export function BudgetFields({
   )
 }
 
+/** Settings → Batch (Phase 15): the batch budget. */
+export function BatchBudgetField({ spending, save }: { spending: SpendingSettings; save: Save }) {
+  const levels = spending.warnAt.join('% and ')
+  return (
+    <div data-batch-budget>
+      <BudgetRow
+        label="Batch budget"
+        hint={`Batch chunks, per calendar month, on top of the OpenAI and overall budgets (they count it too). The daily cap never counts or stops a batch. A chunk that would go over a hard stop isn’t sent (no Send anyway): raise the budget first. Warns at ${levels}%.`}
+        value={spending.batch}
+        onSave={(batch) => save({ batch })}
+      />
+    </div>
+  )
+}
+
 export function WarnAtField({ spending, save }: { spending: SpendingSettings; save: Save }) {
   const [text, setText] = useState(spending.warnAt.join(', '))
   const parse = (t: string): number[] | null => {

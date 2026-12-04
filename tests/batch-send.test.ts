@@ -404,3 +404,11 @@ describe('the chat gate', () => {
     expect(spendWarnings(est, [batchLine], undefined, [75, 90])).toEqual([])
   })
 })
+
+describe('the phone', () => {
+  it('has no batch channel on its allow-list', async () => {
+    const { RPC } = await import('../src/main/phone/rpc')
+    expect(Object.keys(RPC).filter((k) => /batch/i.test(k))).toEqual([])
+    expect(Object.values(RPC).filter((m) => m.channel.startsWith('batch:'))).toEqual([])
+  })
+})

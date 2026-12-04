@@ -23,6 +23,7 @@ export type SectionId =
   | 'library'
   | 'gallery'
   | 'phone'
+  | 'batch'
   | 'video'
   | 'data'
   | 'advanced'
@@ -140,6 +141,14 @@ export const SECTIONS: SectionDef[] = [
       'Use Image Studio from your phone over your Tailscale tailnet. Off by default; your keys never leave this PC.',
     icon: 'phone',
     keywords: ['mobile', 'tailscale', 'pair']
+  },
+  {
+    id: 'batch',
+    title: 'Batch',
+    description:
+      'One image per row of a spreadsheet with OpenAI’s Batch API (half price, within 24 hours), on the Batch page.',
+    icon: 'layers',
+    keywords: ['batch', 'csv', 'spreadsheet', 'recipes', 'chunk', 'jobs']
   },
   {
     id: 'video',
@@ -581,8 +590,7 @@ export const SETTINGS: SettingDef[] = [
       'spending.overall',
       'spending.providers.openai.budget',
       'spending.providers.google.budget',
-      'spending.video',
-      'spending.batch'
+      'spending.video'
     ]
   },
   {
@@ -758,6 +766,26 @@ export const SETTINGS: SettingDef[] = [
     keywords: ['gif', 'animation', 'frames', 'frame length', 'animated']
   },
 
+  // Batch (Phase 15)
+  {
+    id: 'batch.folder',
+    section: 'batch',
+    label: 'Main folder',
+    description:
+      'Every batch job gets its own folder inside it (never an existing one): masters, results.csv, the check report.',
+    keywords: ['folder', 'location', 'path', 'jobs', 'output'],
+    keys: ['batch.folder']
+  },
+  {
+    id: 'batch.budget',
+    section: 'batch',
+    label: 'Batch budget',
+    description:
+      'Batch spending per calendar month, on top of the OpenAI and overall budgets (it counts toward both). Never counted or stopped by the daily cap. A chunk that would go over a hard stop isn’t sent.',
+    keywords: ['budget', 'hard stop', 'limit', 'month', 'cost'],
+    keys: ['spending.batch']
+  },
+
   // Library & files
   {
     id: 'library.folder',
@@ -909,8 +937,7 @@ export const SET_ELSEWHERE: Record<string, string> = {
   window: 'The window’s size and place (saved when you move it)',
   phone:
     'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)',
-  print: 'Settings → Library & files → Print sizes (your own list, never reset)',
-  batch: 'The Batch page (Phase 15): its main folder'
+  print: 'Settings → Library & files → Print sizes (your own list, never reset)'
 }
 
 export type TargetKind = 'section' | 'sub' | 'setting'

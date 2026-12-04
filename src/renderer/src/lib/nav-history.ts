@@ -6,7 +6,15 @@
 // newest entry instead of adding one. History lives in memory only.
 
 export type NavView =
-  'home' | 'session' | 'project' | 'gallery' | 'billing' | 'archived' | 'trash' | 'settings'
+  | 'home'
+  | 'session'
+  | 'project'
+  | 'gallery'
+  | 'batch'
+  | 'billing'
+  | 'archived'
+  | 'trash'
+  | 'settings'
 
 export interface NavState {
   view: NavView

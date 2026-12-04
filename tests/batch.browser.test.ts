@@ -1,0 +1,235 @@
+// Browser test: the Batch page and Settings → Batch (Phase 15), with the
+// stub API (tests/browser/stub-batch.ts): no network, no files. Estimates and
+// sends are held until the test lets them through (race-free).
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import { unavailableReason } from './browser-harness'
+import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+
+let h: Harness | undefined
+beforeAll(async () => {
+  h = await startApp('batch-browser')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+type Stub = {
+  calls: { name: string; args: unknown[] }[]
+  batch: {
+    planHold: (() => void)[] | null
+    sendHold: (() => void)[] | null
+    importProblems: { row: number; id: string; problem: string }[] | null
+    blocks: { scope: string; label: string; message: string }[]
+  }
+}
+
+const calls = async (page: Page, name: string): Promise<unknown[][]> =>
+  (await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.calls))
+    .filter((c) => c.name === name)
+    .map((c) => c.args)
+
+const side = (page: Page) => page.locator('[data-main-sidebar]')
+const batchPage = (page: Page) => page.getByRole('main', { name: 'Batch' })
+
+async function openBatch(page: Page): Promise<void> {
+  await side(page)
+    .getByRole('button', { name: /^Batch/ })
+    .click()
+  await batchPage(page).waitFor()
+}
+
+describe('the Batch page', () => {
+  it('asks for the main folder first; Settings → Batch chooses it and shows the batch budget', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openBatch(page)
+      await batchPage(page).locator('[data-batch-to-settings]').click()
+      const row = page.locator('[data-setting-id="batch.folder"]')
+      await row.waitFor()
+      expect(await row.locator('[data-batch-folder]').textContent()).toBe('Not chosen yet')
+      await row.getByRole('button', { name: 'Choose folder…' }).click()
+      await expect
+        .poll(() => row.locator('[data-batch-folder]').textContent())
+        .toBe('C:\\Users\\alex\\Documents\\Recipe batches')
+      const budget = page.locator('[data-setting-id="batch.budget"] [data-batch-budget]')
+      expect(await budget.getByLabel('Batch budget amount').inputValue()).toMatch(/25/)
+      expect(await budget.getByLabel('Batch budget: hard stop').getAttribute('data-state')).toBe(
+        'checked'
+      )
+      await page.getByRole('button', { name: 'Back to the app' }).click()
+      await openBatch(page)
+      await batchPage(page).getByText('No batch job yet').waitFor()
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('makes a job (never over an existing folder), imports a CSV with the columns mapped, and pages the rows', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await openBatch(page)
+      const main = batchPage(page)
+      await main.locator('[data-batch-new]').click()
+      await main.locator('[data-batch-new-name]').fill('Taken')
+      await main.locator('[data-batch-create]').click()
+      await page.getByText('No job made').waitFor()
+      await main.locator('[data-batch-new-name]').fill('Recipe test B')
+      await main.locator('[data-batch-create]').click()
+      await main.locator('[data-batch-title]', { hasText: 'Recipe test B' }).waitFor()
+      // Import: recipe_id isn't matched by name, so it's chosen here.
+      await main.locator('[data-batch-pick-csv]').click()
+      const mapping = main.locator('[data-batch-mapping]')
+      await mapping.waitFor()
+      expect(await main.locator('[data-batch-import-run]').isDisabled()).toBe(true)
+      await mapping.getByLabel('Column for recipe_id').click()
+      await page.getByRole('option', { name: 'Recipe ID' }).click()
+      await main.locator('[data-batch-import-run]').click()
+      await page.getByText('Imported 120 recipes').waitFor()
+      const [args] = await calls(page, 'batchImport')
+      expect(args[2]).toEqual({
+        recipe_id: 'Recipe ID',
+        title: 'title',
+        visual_description: 'visual_description',
+        ingredient_names: 'ingredient_names'
+      })
+      const table = main.locator('[data-batch-rows]')
+      await expect.poll(() => table.locator('[data-batch-row]').count()).toBe(100)
+      await main.locator('[data-batch-rows-next]').click()
+      await expect.poll(() => table.locator('[data-batch-row]').count()).toBe(20)
+      expect(await table.locator('[data-batch-row]').first().getAttribute('data-batch-row')).toBe(
+        'RS-000101'
+      )
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a refused import lists the rows to fix and changes nothing', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: Stub }).stub.batch.importProblems = [
+          { row: 4, id: '', problem: 'empty ID' },
+          { row: 9, id: 'rs-000002', problem: 'the same ID as row 2 (ignoring case)' }
+        ]
+      })
+      await openBatch(page)
+      const main = batchPage(page)
+      await main.locator('[data-batch-pick-csv]').click()
+      await main.getByLabel('Column for recipe_id').click()
+      await page.getByRole('option', { name: 'Recipe ID' }).click()
+      await main.locator('[data-batch-import-run]').click()
+      const problems = main.locator('[data-batch-problems]')
+      await problems.waitFor()
+      expect(await problems.textContent()).toContain('Not imported: 2 rows to fix')
+      expect(await problems.locator('[data-batch-problem-row="9"]').textContent()).toBe(
+        'Row 9 (rs-000002): the same ID as row 2 (ignoring case)'
+      )
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a chunk: estimate first (held), then your OK, then it’s sent; Cancel says what’s charged', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await openBatch(page)
+      const main = batchPage(page)
+      // The job is locked after its first chunk: style, model, quality and template can't change.
+      await main.locator('[data-batch-locked]').waitFor()
+      expect(await main.locator('[data-batch-template]').isDisabled()).toBe(true)
+      expect(await main.locator('[data-batch-thumb]').count()).toBe(6)
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: Stub }).stub.batch.planHold = []
+      })
+      await main.locator('[data-batch-size]').fill('20')
+      await main.locator('[data-batch-estimate-next]').click()
+      await expect.poll(async () => (await calls(page, 'batchPlan')).length).toBe(1)
+      // Held: nothing shown and nothing sent yet.
+      expect(await main.locator('[data-batch-estimate]').count()).toBe(0)
+      await page.evaluate(() => {
+        const s = (globalThis as unknown as { stub: Stub }).stub.batch
+        const held = s.planHold ?? []
+        s.planHold = null
+        for (const r of held) r()
+      })
+      const est = main.locator('[data-batch-estimate]')
+      await est.waitFor()
+      expect(await est.locator('[data-batch-estimate-usd]').textContent()).toBe('$0.07')
+      expect(await calls(page, 'batchSend')).toEqual([])
+      await est.locator('[data-batch-send]').click()
+      const dialog = page.getByRole('alertdialog')
+      expect(await dialog.locator('[data-batch-confirm]').textContent()).toContain('20 images')
+      await dialog.getByRole('button', { name: /^Send \(about/ }).click()
+      await main.locator('[data-batch-open="submitted"]').waitFor()
+      const [sent] = await calls(page, 'batchSend')
+      expect(sent).toEqual(['job-recipe-test-a', { kind: 'next', size: 20 }, 'tok-next-20'])
+      await main.locator('[data-batch-cancel]').click()
+      const cancel = page.getByRole('alertdialog')
+      expect(await cancel.textContent()).toContain('still charged')
+      await cancel.getByRole('button', { name: 'Cancel the chunk' }).click()
+      await expect.poll(async () => (await calls(page, 'batchCancel')).length).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a budget’s hard stop blocks the chunk and says which budget', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: Stub }).stub.batch.blocks = [
+          {
+            scope: 'openai',
+            label: 'OpenAI',
+            message:
+              'It would go over your OpenAI budget of $10 (used: $9.90, this chunk: up to $0.09). Raise it in Settings → Billing & budget, or send a smaller chunk.'
+          }
+        ]
+      })
+      await openBatch(page)
+      const main = batchPage(page)
+      await main.locator('[data-batch-estimate-next]').click()
+      const blocked = main.locator('[data-batch-blocked="openai"]')
+      await blocked.waitFor()
+      expect(await blocked.textContent()).toContain(
+        'OpenAI budget: It would go over your OpenAI budget of $10'
+      )
+      expect(await main.locator('[data-batch-send]').isDisabled()).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Redo selected estimates only the chosen rows', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await openBatch(page)
+      const main = batchPage(page)
+      await main.locator('[data-batch-filter="done"]').click()
+      await main.getByLabel('Select RS-000002').click()
+      await main.getByLabel('Select RS-000004').click()
+      await main.locator('[data-batch-redo]').click()
+      await main.locator('[data-batch-estimate]').waitFor()
+      const [plan] = await calls(page, 'batchPlan')
+      expect(plan[1]).toEqual({ kind: 'redo', ids: ['RS-000002', 'RS-000004'] })
+      expect(await main.locator('[data-batch-estimate]').textContent()).toContain('2 images')
+    } finally {
+      await closePage(page)
+    }
+  })
+})

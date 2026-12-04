@@ -330,6 +330,9 @@ function insideFolder(url: string, dir: string): boolean {
 /** The app's own protocol for images (studio-asset://<id>), served only for known assets. */
 export const ASSET_SCHEME = 'studio-asset'
 
+/** A batch job's masters (Phase 15): studio-batch://<job id>/<recipe id>, only ones the job recorded. */
+export const BATCH_SCHEME = 'studio-batch'
+
 /**
  * The window's own requests: only the app's files (inside `rendererDir`, the
  * built renderer folder: never another file on this PC), data/blob URLs,
@@ -343,6 +346,7 @@ export function rendererRequestAllowed(
   return (
     (url.startsWith('file:') && insideFolder(url, rendererDir)) ||
     url.startsWith(`${ASSET_SCHEME}:`) ||
+    url.startsWith(`${BATCH_SCHEME}:`) ||
     url.startsWith('devtools:') ||
     url.startsWith('data:') ||
     url.startsWith('blob:') ||

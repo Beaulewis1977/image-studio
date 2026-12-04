@@ -12,6 +12,7 @@ import { toast } from 'sonner'
 import {
   FolderOpen,
   Images,
+  Layers,
   Keyboard,
   MessageSquare,
   Monitor,
@@ -273,6 +274,13 @@ function PaletteBody() {
                 onSelect={run(() => set({ view: 'gallery' }))}
               >
                 Gallery
+              </Item>
+              <Item
+                value="batch spreadsheet csv recipes jobs chunks"
+                icon={<Layers />}
+                onSelect={run(() => set({ view: 'batch' }))}
+              >
+                Batch
               </Item>
               <Item
                 value="billing credit budget spend match my balance costs"

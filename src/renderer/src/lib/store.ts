@@ -17,7 +17,15 @@ import {
 import { api } from './api'
 
 export type View =
-  'home' | 'session' | 'project' | 'gallery' | 'billing' | 'archived' | 'trash' | 'settings'
+  | 'home'
+  | 'session'
+  | 'project'
+  | 'gallery'
+  | 'batch'
+  | 'billing'
+  | 'archived'
+  | 'trash'
+  | 'settings'
 
 export interface State {
   loaded: boolean
@@ -90,6 +98,7 @@ export function readLastView(): Pick<State, 'view' | 'sessionId' | 'projectId'> 
       'session',
       'project',
       'gallery',
+      'batch',
       'billing',
       'archived',
       'trash',

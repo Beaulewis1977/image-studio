@@ -23,9 +23,11 @@ import {
   idKey,
   templateProblem,
   type BatchJob,
-  type BatchRecipe
+  type BatchRecipe,
+  type ChunkPlan,
+  type ChunkRequest
 } from '@shared/batch'
-import { batchCheck, type BatchCheck } from '@shared/gate'
+import { batchCheck } from '@shared/gate'
 import { addCosts } from '@shared/pricing'
 import type { Cost } from '@shared/providers/types'
 import type { SpendingSettings } from '@shared/types'
@@ -35,30 +37,6 @@ import type { SpendLedger } from '../chat/spend'
 import type { BatchImageLine, BatchInfo, ImageBatchOps } from '../providers/types'
 import { OPEN_STATES, type ChunkRecord, type ChunkRemote } from './log'
 import { BatchError, promptHash, type BatchStore } from './store'
-
-/** What the PC asks for: the next N unsent rows, the failed ones, or chosen ones made again. */
-export interface ChunkRequest {
-  kind: 'next' | 'retry' | 'redo'
-  size?: number
-  ids?: string[]
-}
-
-/** What a chunk would be, for the estimate dialog. */
-export interface ChunkPlan {
-  jobId: string
-  kind: ChunkRequest['kind']
-  count: number
-  /** The first few recipe IDs (the dialog lists them). */
-  firstIds: string[]
-  estimateUsd: number
-  boundUsd: number
-  inputBytes: number
-  check: BatchCheck
-  /** Why it can't be sent now (besides budgets). */
-  problems: string[]
-  /** The same plan when sent (the IDs and the bound). */
-  token: string
-}
 
 export interface BatchDeps {
   store: BatchStore
@@ -74,6 +52,8 @@ export interface BatchDeps {
   changed?: (jobId: string) => void
   /** Results of an ended chunk (saving images; settles the chunk). */
   results?: (job: BatchJob, chunk: ChunkRecord) => Promise<void>
+  /** How often open batches are checked (default POLL_MS; fixtures mode: a few seconds). */
+  pollMs?: number
 }
 
 /** How often open batches are checked while the app runs. */
@@ -89,6 +69,8 @@ export const holdKey = (chunkId: string): string => `batch:${chunkId}`
 export class BatchService {
   private sending: Promise<unknown> = Promise.resolve()
   private busy = new Set<string>()
+  /** The last problem following a chunk (tried again every minute), by chunk. */
+  readonly problems = new Map<string, string>()
   private timer: NodeJS.Timeout | undefined
   private ticking = false
 
@@ -123,7 +105,7 @@ export class BatchService {
   /** Check open batches now and every POLL_MS. */
   start(): void {
     void this.tick()
-    this.timer = setInterval(() => void this.tick(), POLL_MS)
+    this.timer = setInterval(() => void this.tick(), this.d.pollMs ?? POLL_MS)
     this.timer.unref?.()
   }
 
@@ -402,8 +384,11 @@ export class BatchService {
           this.busy.add(c.id)
           try {
             await this.follow(job, c)
+            this.problems.delete(c.id)
           } catch (err) {
+            this.problems.set(c.id, (err as Error).message)
             log.warn(`Batch chunk ${c.seq} of “${job.name}”: ${(err as Error).message}`)
+            this.changed(job.id)
           } finally {
             this.busy.delete(c.id)
           }
