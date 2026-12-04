@@ -27,6 +27,29 @@ OpenAI's background mode guide on 2026-12-03.
 - **A link the app won't open** (such as `sandbox:/mnt/data/img_1.png`, which
   a model sometimes writes) did nothing when clicked. It now says "Link not
   opened", as other links the app refuses do. Which links open is unchanged.
+- **Emptying the Trash is stricter** (it's the app's only permanent delete;
+  this was so in every earlier version). A file is deleted for good only if:
+  - it's inside the library's Trash folder, the app's own uploads or pending
+    folder, or (a file left in place) the library itself, with each folder
+    taken from your current settings, never from the Trash's own list;
+  - it still has exactly the contents recorded for it;
+  - no image and nothing else in the Trash uses it.
+
+  Anything else stays on disk, and the Trash says how many files it left.
+  Files moved to the Trash from 1.7.2 on have their contents recorded.
+
+- **Locate…** no longer accepts a file inside the Trash folder or the app's
+  data folder ("Pick the image from its own folder, not the Trash."), so an
+  image is never linked to a file the Trash will delete.
+
+### Known limits
+
+- If you replace an image's file yourself in Explorer, renaming it in the
+  app moves the file that's there now.
+- Sidecar files (`.json` next to an image) and skill files that went to the
+  Trash before 1.7.2 have no recorded contents, so emptying the Trash leaves
+  them on disk (in the library's `.trash` folder). Images and uploads are
+  deleted as before.
 
 ### Behind the scenes
 
@@ -39,6 +62,10 @@ OpenAI's background mode guide on 2026-12-03.
   (moves, restore in both orders, rename, Empty Trash never deleting a file a
   live image uses, a file whose bytes changed, or one outside the library and
   data folders); browser tests for the note with Stop and for the link note.
+- Tests for every permanent delete: a Trash list naming another folder, a
+  file a live image or another Trash item uses, changed or unrecorded
+  contents, and Locate… into the Trash (also through a junction); each
+  fails on the code before 1.7.2.
 - No new dependencies. The attachment and image-input code is unchanged.
 
 ## 1.7.1: Message icons and fixes
