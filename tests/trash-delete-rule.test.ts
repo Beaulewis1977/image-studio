@@ -6,12 +6,15 @@
 // folder. Temp folders only; nothing outside them is touched.
 
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Database } from '../src/main/services/db'
 import { TrashService } from '../src/main/services/trash'
 import { FileOps, removeAppCopies } from '../src/main/gallery/files'
+import { ThumbnailService } from '../src/main/gallery/thumbs'
+import { messagesPath } from '../src/main/chat/session-log'
+import { chatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
 
 let dir: string
@@ -117,7 +120,9 @@ describe('P1: the folder comes from the settings, never from trash.json', () => 
     const r = await emptyAll()
     expect(await readFile(victim, 'utf8')).toBe('my own photo')
     expect(await readFile(victimKept, 'utf8')).toBe('my other photo')
-    expect(r.left).toBe(1)
+    // Both stay, each counted: the moved one outside this library's Trash
+    // folder, and the file kept in place (never deleted for good).
+    expect(r.left).toBe(2)
     // The real moved file in this library's Trash was never named, so it stays too.
     expect(await exists(join(library, '.trash', moved.id, 'fox.png'))).toBe(true)
     expect(p).toBeTruthy()
@@ -230,5 +235,112 @@ describe('P1: only the bytes that were recorded are deleted', () => {
       true,
       true
     ])
+  })
+})
+
+describe('round 2: every folder deleted from is really inside the data folder or the Trash', () => {
+  /** Replace `folder` (inside the data folder) by a junction to `target` outside it. */
+  async function junctionOut(folder: string, target: string): Promise<void> {
+    await mkdir(target, { recursive: true })
+    await rm(folder, { recursive: true, force: true })
+    await mkdir(join(folder, '..'), { recursive: true })
+    await symlink(target, folder, 'junction')
+  }
+
+  it('uploads leading outside the data folder: nothing deleted there (counted)', async () => {
+    const outside = join(dir, 'elsewhere-uploads')
+    await junctionOut(join(data, 'uploads'), outside)
+    await writeFile(join(outside, 'u.png'), 'upload')
+    const r = await removeAppCopies(
+      data,
+      [{ path: join(data, 'uploads', 'u.png'), sha256: sha('upload') }],
+      new Set<string>()
+    )
+    expect(r).toEqual({ removed: 0, left: 1 })
+    expect(await readFile(join(outside, 'u.png'), 'utf8')).toBe('upload')
+  })
+
+  it('db/messages leading outside: a deleted chat’s history elsewhere is never removed', async () => {
+    const h = await chatHarness('trash-rule-messages')
+    try {
+      const s = h.chat.createSession()
+      const outside = join(h.dir, 'elsewhere-messages')
+      await junctionOut(join(h.dataDir, 'db', 'messages'), outside)
+      await writeFile(join(outside, `${s.id}.ndjson`), 'my own notes')
+      await h.chat.forgetSession(s.id)
+      expect(await readFile(join(outside, `${s.id}.ndjson`), 'utf8')).toBe('my own notes')
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('…but a chat’s history in the data folder itself goes', async () => {
+    const h = await chatHarness('trash-rule-messages-ok')
+    try {
+      const s = h.chat.createSession()
+      const file = messagesPath(h.dataDir, s.id)
+      await mkdir(join(file, '..'), { recursive: true })
+      await writeFile(file, '{}\n')
+      await h.chat.forgetSession(s.id)
+      expect(await exists(file)).toBe(false)
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('thumbs leading outside: a deleted image’s thumbnails elsewhere are never removed', async () => {
+    const outside = join(dir, 'elsewhere-thumbs')
+    await junctionOut(join(data, 'thumbs'), outside)
+    await mkdir(join(outside, 'ab'), { recursive: true })
+    await writeFile(join(outside, 'ab', 'abc-256.webp'), 'mine')
+    const thumbs = new ThumbnailService({
+      dataDir: data,
+      fileOf: async () => null,
+      asset: () => undefined,
+      assets: () => [],
+      render: async () => new Uint8Array(),
+      readFile: async () => new Uint8Array(),
+      onFileState: () => undefined
+    })
+    await thumbs.forget('abc')
+    expect(await readFile(join(outside, 'ab', 'abc-256.webp'), 'utf8')).toBe('mine')
+  })
+
+  it('a live image reaching a Trash file through a junction keeps it (compared by real path)', async () => {
+    await img('a', 'fox.png')
+    const [item] = await trash.trashImages(['a'])
+    // Older data: an image linked through a junction in the library into the Trash.
+    await symlink(join(library, '.trash', item.id), join(library, 'shortcut'), 'junction')
+    db.assets.put({
+      id: 'b',
+      path: join(library, 'shortcut', 'fox.png'),
+      name: 'b',
+      format: 'png',
+      createdAt: 1
+    })
+    const r = await emptyAll()
+    expect(await readFile(join(library, '.trash', item.id, 'fox.png'), 'utf8')).toBe('bytes of a')
+    expect(r.left).toBe(1)
+  })
+})
+
+describe('round 2: emptying the thumbnail cache (Settings → Data)', () => {
+  it('thumbs leading outside the data folder: nothing removed there', async () => {
+    const outside = join(dir, 'elsewhere-cache')
+    await mkdir(outside, { recursive: true })
+    await symlink(outside, join(data, 'thumbs'), 'junction')
+    await mkdir(join(outside, 'ab'), { recursive: true })
+    await writeFile(join(outside, 'ab', 'abc-256.webp'), 'mine')
+    const thumbs = new ThumbnailService({
+      dataDir: data,
+      fileOf: async () => null,
+      asset: () => undefined,
+      assets: () => [],
+      render: async () => new Uint8Array(),
+      readFile: async () => new Uint8Array(),
+      onFileState: () => undefined
+    })
+    expect(await thumbs.clear()).toBe(0)
+    expect(await readFile(join(outside, 'ab', 'abc-256.webp'), 'utf8')).toBe('mine')
   })
 })

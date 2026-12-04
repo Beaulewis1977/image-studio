@@ -23,20 +23,25 @@ OpenAI's background mode guide on 2026-12-03.
   there, freeing the name). The file now moves into the Trash, and Restore
   brings it back under its name, or a free one if that's taken (never over a
   file). Renaming such an image renames its file too. A file already left in
-  place goes when you empty the Trash (only if it's still the same file).
+  place stays on disk when you empty the Trash (see below).
 - **A link the app won't open** (such as `sandbox:/mnt/data/img_1.png`, which
   a model sometimes writes) did nothing when clicked. It now says "Link not
   opened", as other links the app refuses do. Which links open is unchanged.
 - **Emptying the Trash is stricter** (it's the app's only permanent delete;
   this was so in every earlier version). A file is deleted for good only if:
-  - it's inside the library's Trash folder, the app's own uploads or pending
-    folder, or (a file left in place) the library itself, with each folder
-    taken from your current settings, never from the Trash's own list;
+  - it's one the Trash moved into the library's Trash folder, or the app's
+    own copy (an upload or a waiting image), with each folder taken from your
+    current settings, never from the Trash's own list;
+  - that folder really is inside the app's data folder or the library's Trash
+    folder (a link or junction can't lead a delete anywhere else); the same
+    goes for a deleted chat's history and an image's thumbnails;
   - it still has exactly the contents recorded for it;
   - no image and nothing else in the Trash uses it.
 
-  Anything else stays on disk, and the Trash says how many files it left.
-  Files moved to the Trash from 1.7.2 on have their contents recorded.
+  A file left in place in your library (because another image used it when
+  it went to the Trash) is never deleted for good. Everything that stays on
+  disk is counted once, and the Trash says how many files it left. Files
+  moved to the Trash from 1.7.2 on have their contents recorded.
 
 - **Locate…** no longer accepts a file inside the Trash folder or the app's
   data folder ("Pick the image from its own folder, not the Trash."), so an
@@ -46,6 +51,9 @@ OpenAI's background mode guide on 2026-12-03.
 
 - If you replace an image's file yourself in Explorer, renaming it in the
   app moves the file that's there now.
+- Files left in place in your library when they went to the Trash stay on
+  disk after you empty it (the Trash says how many); delete them yourself if
+  you don't need them.
 - Sidecar files (`.json` next to an image) and skill files that went to the
   Trash before 1.7.2 have no recorded contents, so emptying the Trash leaves
   them on disk (in the library's `.trash` folder). Images and uploads are
@@ -63,9 +71,11 @@ OpenAI's background mode guide on 2026-12-03.
   live image uses, a file whose bytes changed, or one outside the library and
   data folders); browser tests for the note with Stop and for the link note.
 - Tests for every permanent delete: a Trash list naming another folder, a
-  file a live image or another Trash item uses, changed or unrecorded
-  contents, and Locate… into the Trash (also through a junction); each
-  fails on the code before 1.7.2.
+  file a live image or another Trash item uses (also through a junction),
+  changed or unrecorded contents, uploads, chat history and thumbnail
+  folders leading outside the data folder, files left in place staying, the
+  count of files left, and Locate… into the Trash (also through a junction);
+  each fails on the code before it.
 - No new dependencies. The attachment and image-input code is unchanged.
 
 ## 1.7.1: Message icons and fixes

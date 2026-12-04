@@ -16,6 +16,8 @@
 import { printFits, type PrintSize } from '@shared/print'
 import { keepOutsideMask } from '../edits/keep'
 import { createHash, randomUUID } from 'node:crypto'
+import { dirname } from 'node:path'
+import { mayRemove } from '../core/delete-check'
 import type {
   ChatChange,
   ConfirmNeed,
@@ -962,11 +964,17 @@ export class ChatService {
     this.rts.delete(sid)
   }
 
-  /** A chat's messages file, removed after a permanent delete you confirmed. */
+  /**
+   * A chat's messages file, removed after a permanent delete you confirmed:
+   * only through the delete check (core/delete-check: db\messages's real path
+   * inside the data folder's, the file a regular file inside it).
+   */
   async forgetSession(sid: string): Promise<void> {
     await this.stopAll(sid)
     const { unlink } = await import('node:fs/promises')
-    await unlink(messagesPath(this.d.dataDir, sid)).catch(() => undefined)
+    const file = messagesPath(this.d.dataDir, sid)
+    if ((await mayRemove(file, dirname(file), [this.d.dataDir])) === 'yes')
+      await unlink(file).catch(() => undefined)
     this.activity.delete(sid)
   }
 

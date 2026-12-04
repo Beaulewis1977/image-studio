@@ -318,7 +318,7 @@ describe('review fixes, round 2', () => {
     expect(await readFile(join(library, 'fox.json'), 'utf8')).toBe('NOT THE IMAGE’S')
     expect(await exists(p)).toBe(false)
   })
-  it('a shared file trashed in two steps goes when its last record is deleted for good', async () => {
+  it('a shared file trashed in two steps is never deleted for good (1.7.2): it stays, counted once', async () => {
     const p = await img('a', 'fox.png')
     const sha = shaOf('bytes of a')
     db.assets.put({ ...db.assets.get('a')!, sha256: sha })
@@ -327,16 +327,16 @@ describe('review fixes, round 2', () => {
     const [first] = await trash.trashImages(['a'])
     const [second] = await trash.trashImages(['b'])
     expect([first.files, second.files]).toEqual([[], []])
-    // Deleting one: the other still uses it.
     const one = await trash.prepareDelete([first.id])
     expect(one.files).toBe(0)
     await trash.deleteForever(one.token)
-    expect(await exists(p)).toBe(true)
     const last = await trash.prepareDelete([second.id])
-    expect(last.files).toBe(2)
-    await trash.deleteForever(last.token)
-    expect(await exists(p)).toBe(false)
-    expect(await exists(join(library, 'fox.json'))).toBe(false)
+    expect(last.files).toBe(0)
+    const r = await trash.deleteForever(last.token)
+    // The image and its sidecar stay in the library, each counted once.
+    expect(r).toMatchObject({ deleted: 1, left: 2 })
+    expect(await exists(p)).toBe(true)
+    expect(await exists(join(library, 'fox.json'))).toBe(true)
   })
   it('…but a file whose bytes no longer match the image is never deleted', async () => {
     const p = await img('a', 'fox.png')
@@ -402,31 +402,24 @@ describe('review fixes, round 3', () => {
     expect((await trash.purgeOlderThan(30)).deleted).toBe(1)
     expect(await readFile(p, 'utf8')).toBe('bytes of c')
   })
-  it('automatic emptying still removes a shared file whose last images it empties', async () => {
+  it('automatic emptying never deletes a kept file either (two items keeping it: counted once)', async () => {
     const { p } = await sharedKept()
     await trash.flush()
     opts = { now: () => Date.now() + 40 * 86_400_000 }
     trash = make()
     await trash.load()
-    expect((await trash.purgeOlderThan(30)).deleted).toBe(2)
-    expect(await exists(p)).toBe(false)
+    expect(await trash.purgeOlderThan(30)).toMatchObject({ deleted: 2, left: 1 })
+    expect(await exists(p)).toBe(true)
   })
-  it('a shared file that can’t be deleted keeps its items in the Trash, to try again', async () => {
+  it('a kept file open in another app doesn’t hold its items (it’s never deleted anyway)', async () => {
     const { p } = await sharedKept()
     busy.path = p
     const preview = await trash.prepareDelete('all')
-    expect(preview.files).toBe(1)
+    expect(preview.files).toBe(0)
     const r = await trash.deleteForever(preview.token)
-    expect(r.deleted).toBe(0)
-    expect(r.failed).toHaveLength(2)
-    expect(trash.list()).toHaveLength(2)
+    expect(r).toMatchObject({ deleted: 2, failed: [], left: 1 })
+    expect(trash.list()).toHaveLength(0)
     expect(await exists(p)).toBe(true)
-    // Closed in the other app: deleting again works.
-    busy.path = null
-    const again = await trash.prepareDelete('all')
-    expect(again.files).toBe(1)
-    expect((await trash.deleteForever(again.token)).deleted).toBe(2)
-    expect(await exists(p)).toBe(false)
   })
   it('a partial restore leaves the rest still owning the shared file', async () => {
     const p = await img('a', 'fox.png')
@@ -466,18 +459,17 @@ describe('review fixes, round 3', () => {
     for (const n of ['fox.json', 'owl.json', 'fox.jpg'])
       expect(await exists(join(library, n))).toBe(true)
   })
-  it('a shared file’s sidecar goes with its last image only if it’s still that sidecar', async () => {
+  it('a kept file and its sidecar both stay, each counted once', async () => {
     const p = await img('a', 'fox.png')
     await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio' }))
     db.assets.put({ id: 'b', path: p, name: 'b', format: 'png', createdAt: 1 })
     await trash.trashImages(['a'])
     await trash.trashImages(['b'])
-    // The sidecar changed since (another app wrote over it): it stays.
-    await writeFile(join(library, 'fox.json'), JSON.stringify({ app: 'Image Studio', note: 'x' }))
     const all = await trash.prepareDelete('all')
-    expect(all.files).toBe(1)
-    await trash.deleteForever(all.token)
-    expect(await exists(p)).toBe(false)
+    expect(all.files).toBe(0)
+    const r = await trash.deleteForever(all.token)
+    expect(r).toMatchObject({ deleted: 2, left: 2 })
+    expect(await exists(p)).toBe(true)
     expect(await exists(join(library, 'fox.json'))).toBe(true)
   })
 })
@@ -551,21 +543,19 @@ describe('1.7.2: a name an earlier trashed image left free', () => {
     expect(trash.inPlacePaths()).toEqual([p])
   })
 
-  it('a file kept in place goes when its item is emptied, even with a moved record of that name in the Trash', async () => {
+  it('a file kept in place stays when its item is emptied (counted); the moved file of that name is untouched', async () => {
     // As in your data from 1.7.1: B kept in place (another image used it then),
     // while A's record with the same old name sits in the Trash, its file moved.
     const { p, first } = await reused()
-    const sha = shaOf('bytes of b')
-    db.assets.put({ ...db.assets.get('b')!, sha256: sha })
-    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', sha256: sha, createdAt: 1 })
+    db.assets.put({ id: 'c', path: p, name: 'c', format: 'png', createdAt: 1 })
     const [second] = await trash.trashImages(['b'])
     expect(second.files).toEqual([])
     db.assets.remove('c')
     const one = await trash.prepareDelete([second.id])
-    expect(one.files).toBe(1)
-    await trash.deleteForever(one.token)
-    expect(await exists(p)).toBe(false)
-    // A's own file in its Trash folder is untouched.
+    expect(one.files).toBe(0)
+    const r = await trash.deleteForever(one.token)
+    expect(r).toMatchObject({ deleted: 1, left: 1 })
+    expect(await readFile(p, 'utf8')).toBe('bytes of b')
     expect(await readFile(join(library, '.trash', first.id, 'fox.png'), 'utf8')).toBe('bytes of a')
   })
 

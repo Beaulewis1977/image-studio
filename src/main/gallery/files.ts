@@ -54,7 +54,7 @@ import {
 import { log } from '../core/logger'
 import { IMAGE_EXTS, isOurSidecar, ownSidecar, sidecarOf } from '../core/sidecar'
 import { assertRealInside, isInside } from '../core/safe-paths'
-import { mayDelete } from '../core/delete-check'
+import { mayDelete, Uses } from '../core/delete-check'
 import { imageSize } from '../chat/image-store'
 import { inspectImage } from '../edits/inspect'
 import { animFields } from '../media/anim-info'
@@ -677,9 +677,10 @@ async function readSidecar(path: string): Promise<{
 export async function removeAppCopies(
   dataDir: string,
   copies: readonly { path: string; sha256?: string }[],
-  used: ReadonlySet<string>
+  used: Iterable<string>
 ): Promise<{ removed: number; left: number }> {
   const own = [join(dataDir, 'uploads'), join(dataDir, 'pending')]
+  const uses = new Uses(used)
   let removed = 0
   let left = 0
   const seen = new Set<string>()
@@ -689,7 +690,9 @@ export async function removeAppCopies(
     if (!root || seen.has(key)) continue
     seen.add(key)
     try {
-      const check = await mayDelete(c.path, root, c.sha256, used)
+      // The folder's real path must be inside the data folder's (a junction
+      // for uploads can't lead a delete elsewhere).
+      const check = await mayDelete(c.path, root, [dataDir], c.sha256, uses)
       if (check === 'no') left++
       if (check !== 'yes') continue
       await unlink(c.path)
