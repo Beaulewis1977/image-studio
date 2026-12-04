@@ -8,6 +8,10 @@
 // Video (Phase 9b, approved 2026-11-28) isn't counted or held against the
 // daily cap: it has its own monthly budget (spending.video), on top of the
 // overall and provider budgets, which count it as usual.
+//
+// Batch (Phase 15, approved 2026-12-04) is the same: never counted or held
+// against the daily cap, its own monthly budget (spending.batch), and the
+// OpenAI and overall budgets count it. Its rows are marked `batch`.
 
 import { join } from 'node:path'
 import {
@@ -37,6 +41,8 @@ interface Held {
   by?: Record<string, number>
   /** A video's hold: not against the daily cap (the video budget has it). */
   video?: boolean
+  /** A batch chunk's hold (Phase 15): not against the daily cap (the batch budget has it). */
+  batch?: boolean
 }
 
 /** The kinds of spend a credit covers. */
@@ -58,6 +64,8 @@ export interface SpendRow {
   messageId: string
   /** The request (journal id): each one counts once, even when it's picked up again. */
   jobId?: string
+  /** Batch spending (Phase 15): its own budget, never the daily cap. */
+  batch?: true
   estimated?: boolean
 }
 
@@ -141,12 +149,15 @@ export class SpendLedger {
 
   /**
    * What's held right now (requests under way, and today's holds), in all or
-   * for one provider. `kind`: only video holds, or none of them (the daily cap).
+   * for one provider. `kind`: only video holds, only batch holds, or neither
+   * (`not-video`: what the daily cap counts).
    */
-  heldNow(provider?: string, kind?: 'video' | 'not-video'): number {
+  heldNow(provider?: string, kind?: 'video' | 'batch' | 'not-video'): number {
     const day = this.dayOf(this.now())
     const part = (h: Held): number => {
-      if (kind === 'video' ? !h.video : kind === 'not-video' && h.video) return 0
+      if (kind === 'video' && !h.video) return 0
+      if (kind === 'batch' && !h.batch) return 0
+      if (kind === 'not-video' && (h.video || h.batch)) return 0
       return provider === undefined ? h.usd : h.by ? (h.by[provider] ?? 0) : h.usd
     }
     let reserved = 0
@@ -159,15 +170,24 @@ export class SpendLedger {
 
   /**
    * Today against the daily cap: spent (known prices) and held by requests
-   * under way (and work that may have been charged), video left out (it has
-   * its own budget, approved 2026-11-28).
+   * under way (and work that may have been charged), video and batch left
+   * out (each has its own budget: approved 2026-11-28 and 2026-12-04).
    */
   today(): { spent: number; reserved: number } {
     const range = dayRange(this.now(), this.timeZone())
     return {
-      spent: this.spentIn(range) - this.spentIn(range, undefined, ['video']),
+      spent:
+        this.spentIn(range) - this.spentIn(range, undefined, ['video']) - this.batchSpentIn(range),
       reserved: this.heldNow(undefined, 'not-video')
     }
+  }
+
+  /** Batch spending in a range (Phase 15; its rows are whole batch chunks). */
+  batchSpentIn(r: Range): number {
+    let sum = 0
+    for (const row of this.rows)
+      if (row.batch && row.at >= r.start && row.at < r.end) sum += row.usd
+    return sum
   }
 
   /** Today's video (its own line on the Billing page): spent, and held by clips under way. */
@@ -207,8 +227,21 @@ export class SpendLedger {
    * Hold `usd` for a request under way (`by`: its split by provider; `video`:
    * a video's, not against the daily cap).
    */
-  reserve(key: string, usd: number, by?: Record<string, number>, video?: boolean): void {
-    if (usd > 0) this.reserved.set(key, { usd, ...(by ? { by } : {}), ...(video ? { video } : {}) })
+  reserve(
+    key: string,
+    usd: number,
+    by?: Record<string, number>,
+    video?: boolean,
+    /** A batch chunk's (Phase 15): not against the daily cap. */
+    batch?: boolean
+  ): void {
+    if (usd > 0)
+      this.reserved.set(key, {
+        usd,
+        ...(by ? { by } : {}),
+        ...(video ? { video } : {}),
+        ...(batch ? { batch } : {})
+      })
   }
 
   /** Hold `usd` against one day (work that may have been charged that day). */
@@ -317,6 +350,18 @@ export class SpendLedger {
         )
       : null
     if (video) out.push(video)
+    // Batch (Phase 15), per calendar month, last.
+    const batch = s.batch
+      ? budgetLine(
+          s.batch,
+          'batch',
+          'Batch',
+          month,
+          this.batchSpentIn(month),
+          this.heldNow(undefined, 'batch')
+        )
+      : null
+    if (batch) out.push(batch)
     return out
   }
 
@@ -358,7 +403,9 @@ export class SpendLedger {
     messageId: string,
     jobId?: string,
     /** When it completed (a charge put right later still counts on that day). */
-    at?: number
+    at?: number,
+    /** A batch chunk's (Phase 15): its own budget, never the daily cap. */
+    batch?: boolean
   ): Promise<boolean> {
     if (jobId && this.counted.has(jobId)) return false
     const busy = jobId ? this.inflight.get(jobId) : undefined
@@ -367,7 +414,7 @@ export class SpendLedger {
       return false
     }
     if (!jobId) return this.addRow(cost, by, sessionId, messageId, undefined, at)
-    const run = this.addRow(cost, by, sessionId, messageId, jobId, at)
+    const run = this.addRow(cost, by, sessionId, messageId, jobId, at, batch)
     this.inflight.set(jobId, run)
     try {
       return await run
@@ -382,7 +429,8 @@ export class SpendLedger {
     sessionId: string,
     messageId: string,
     jobId?: string,
-    when?: number
+    when?: number,
+    batch?: boolean
   ): Promise<boolean> {
     const again = jobId ? this.unsaved.get(jobId) : undefined
     if (again) return this.write(again, jobId)
@@ -398,7 +446,8 @@ export class SpendLedger {
       sessionId,
       messageId,
       ...(jobId ? { jobId } : {}),
-      ...(cost.estimated ? { estimated: true } : {})
+      ...(cost.estimated ? { estimated: true } : {}),
+      ...(batch ? { batch: true as const } : {})
     }
     this.rows.push(row)
     return this.write(row, jobId)

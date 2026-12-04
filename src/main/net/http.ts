@@ -8,7 +8,8 @@
 export interface FetchInit {
   method: 'GET' | 'POST' | 'DELETE'
   headers: Record<string, string>
-  body?: string
+  /** JSON text, or a multipart form (a file upload, Phase 15). */
+  body?: string | FormData
   signal?: AbortSignal
 }
 

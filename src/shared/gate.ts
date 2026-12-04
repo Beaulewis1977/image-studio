@@ -127,6 +127,8 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
   }
   const out: ConfirmNeed[] = []
   for (const b of i.budgets ?? []) {
+    // The batch budget is only for batch chunks (batchCheck).
+    if (b.scope === 'batch') continue
     const part = partOf(b, chk)
     if (b.scope === 'video' && !(part > 0) && !i.video) continue
     if (b.scope !== 'overall' && !(part > 0) && !chk.unknown) continue
@@ -267,6 +269,7 @@ export function spendWarnings(
 ): SpendWarning[] {
   const out: SpendWarning[] = []
   for (const b of budgets) {
+    if (b.scope === 'batch') continue
     const after = b.spentUsd + b.reservedUsd + partOf(b, estimate)
     const level = warnLevel(after / b.limitUsd, warnAt)
     if (!level) continue
@@ -289,4 +292,62 @@ export function confirmLabel(need: ConfirmNeed, fallback = 'Send'): string {
   if (need.reason === 'budget') return 'Send anyway'
   if (need.reason === 'billed-to-card') return 'Send (billed to card)'
   return fallback
+}
+
+// ─── Batch chunks (Phase 15, approved 2026-12-04) ───────────────────────
+
+/** A budget that stops a batch chunk: which one, and what to do. */
+export interface BatchBlock {
+  scope: string
+  label: string
+  message: string
+}
+
+export interface BatchCheck {
+  /** Budgets this chunk would go over that have a hard stop (no override): it can't be sent. */
+  blocks: BatchBlock[]
+  /** Budgets past your warning levels with this chunk (it can be sent). */
+  warnings: string[]
+  /** Part billed to your card, and credit notes. */
+  card: CardCheck
+}
+
+/**
+ * A batch chunk against the budgets, at the most it can cost (`boundUsd`).
+ * It counts toward the batch budget, the OpenAI budget and the overall one,
+ * never the daily cap (or the video budget). Over any hard stop it's blocked
+ * outright (no "Send anyway"), and the block says which budget.
+ */
+export function batchCheck(
+  boundUsd: number,
+  budgets: readonly BudgetLine[],
+  card: CardCheck,
+  warnAt: readonly number[]
+): BatchCheck {
+  const blocks: BatchBlock[] = []
+  const warnings: string[] = []
+  for (const b of budgets) {
+    if (b.scope === 'video') continue
+    const used = b.spentUsd + b.reservedUsd
+    const after = used + boundUsd
+    const name = b.scope === 'batch' ? 'batch' : b.scope === 'overall' ? 'overall' : `${b.label}`
+    const where = b.scope === 'batch' ? 'Settings → Batch' : 'Settings → Billing & budget'
+    if (after > b.limitUsd && b.hardStop) {
+      blocks.push({
+        scope: b.scope,
+        label: b.scope === 'batch' ? 'Batch' : b.scope === 'overall' ? 'Overall' : b.label,
+        message: `It would go over your ${name} budget of ${usd(b.limitUsd)} (used: ${usd(used)}, this chunk: up to ${usd(boundUsd)}). Raise it in ${where}, or send a smaller chunk.`
+      })
+      continue
+    }
+    const level = warnLevel(after / b.limitUsd, warnAt)
+    if (!level) continue
+    const label = b.scope === 'batch' ? 'Batch' : b.scope === 'overall' ? 'Overall' : b.label
+    warnings.push(
+      after > b.limitUsd
+        ? `${label} budget: over ${usd(b.limitUsd)} (${usd(after)} with this chunk at most).`
+        : `${label} budget: ${Math.floor((after / b.limitUsd) * 100)}% of ${usd(b.limitUsd)} with this chunk at most.`
+    )
+  }
+  return { blocks, warnings, card }
 }
