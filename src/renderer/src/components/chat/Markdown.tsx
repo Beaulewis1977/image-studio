@@ -2,7 +2,9 @@
 // (MIT, Copyright (c) 2026 Beau Lewis): react-markdown with GitHub-flavored
 // Markdown and no raw HTML (react-markdown never renders HTML from the text),
 // images in the text are never loaded (no network), and links open in your
-// browser only if the app allows them (the main process checks each one).
+// browser only if the app allows them (the main process checks each one). A
+// link react-markdown blanked (a scheme it won't keep, such as sandbox:) says
+// so too, as a refused one does (1.7.2).
 
 import { memo } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
@@ -10,18 +12,24 @@ import remarkGfm from 'remark-gfm'
 import { toast } from 'sonner'
 import { api, errorMessage } from '@/lib/api'
 
+/** What the main process says when it refuses a link (shell:openExternal). */
+const NOT_OPENED = 'Only the providers’ own pages open from here.'
+
 const components: Components = {
   a: ({ href, children }) => (
     <a
       href={href}
       onClick={(e) => {
         e.preventDefault()
-        if (href)
-          api
-            .openExternal(href)
-            .catch((err: unknown) =>
-              toast.error('Link not opened', { description: errorMessage(err) })
-            )
+        if (!href) {
+          toast.error('Link not opened', { description: NOT_OPENED })
+          return
+        }
+        api
+          .openExternal(href)
+          .catch((err: unknown) =>
+            toast.error('Link not opened', { description: errorMessage(err) })
+          )
       }}
       className="text-primary underline underline-offset-2"
     >

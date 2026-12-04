@@ -579,6 +579,21 @@ export function installStubApi(opts: StubOptions = {}): StubState {
                 ]
               }
             ]
+          : []),
+        ...(opts.replyText !== undefined
+          ? [
+              {
+                id: 'm-a4',
+                sessionId: 's-3',
+                role: 'assistant' as const,
+                createdAt: NOW - H + 4,
+                updatedAt: NOW - H + 4,
+                status: 'done' as const,
+                text: opts.replyText,
+                replyTo: 'm-u1',
+                items: []
+              }
+            ]
           : [])
       ]
     }

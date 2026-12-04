@@ -42,4 +42,6 @@ export interface StubOptions {
   presetFrame?: boolean
   /** “Cozy reading nook” ends with a finished reply that made one image (img-2) (1.7.1). */
   oneImageReply?: boolean
+  /** “Cozy reading nook” ends with a finished reply with this text (1.7.2). */
+  replyText?: string
 }
