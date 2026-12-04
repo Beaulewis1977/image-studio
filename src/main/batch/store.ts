@@ -225,10 +225,21 @@ export class BatchStore {
     return r
   }
 
-  /** Record a reference image's upload (allowed after the first chunk: the image is the same). */
-  async setRefUpload(jobId: string, sha256: string, fileId: string, at: number): Promise<void> {
+  /**
+   * Record a reference image's upload and the key it was made with (allowed
+   * after the first chunk: the image is the same).
+   */
+  async setRefUpload(
+    jobId: string,
+    sha256: string,
+    fileId: string,
+    at: number,
+    keyFp: string
+  ): Promise<void> {
     const job = this.get(jobId)
-    job.refs = job.refs.map((r) => (r.sha256 === sha256 ? { ...r, fileId, uploadedAt: at } : r))
+    job.refs = job.refs.map((r) =>
+      r.sha256 === sha256 ? { ...r, fileId, uploadedAt: at, keyFp } : r
+    )
     await this.file.flush()
   }
 

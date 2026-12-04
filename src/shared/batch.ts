@@ -71,6 +71,8 @@ export interface BatchRef {
   height: number
   fileId?: string
   uploadedAt?: number
+  /** The key it was uploaded with (an upload is used only with that key). */
+  keyFp?: string
 }
 
 /** At most this many reference images per job (option B). */

@@ -150,15 +150,47 @@ describe('option B: reference images', () => {
     await svc.send(b.id, { kind: 'next', size: 1 }, plan.token)
     expect(vision()).toHaveLength(4)
   })
-  it('a reference image that can’t be uploaded sends nothing', async () => {
-    fake.batches.failUploads = true
+  it('reference images go only after the chunk is recorded and held; one that fails asks for nothing', async () => {
+    const real = ops
+    const seen: [number, number][] = []
+    let calls = 0
+    ops = {
+      ...real,
+      uploadImage: async (file, mime) => {
+        seen.push([(await store.log(b.id)).allChunks().length, spend.heldNow(undefined, 'batch')])
+        // The first one goes; the second is refused.
+        if (++calls === 2) throw new Error('refused')
+        return real.uploadImage(file, mime)
+      }
+    }
     const plan = await svc.plan(b.id, { kind: 'next', size: 2 })
     await expect(svc.send(b.id, { kind: 'next', size: 2 }, plan.token)).rejects.toThrow(
-      /reference image couldn’t be uploaded/
+      /^A reference image couldn’t be uploaded; no images were requested/
     )
-    expect((await store.log(b.id)).allChunks()).toEqual([])
+    expect(seen.map(([n]) => n)).toEqual([1, 1])
+    expect(seen.every(([, held]) => held > 0)).toBe(true)
+    const [c] = (await store.log(b.id)).allChunks()
+    expect(c).toMatchObject({
+      state: 'not-sent',
+      error: 'A reference image couldn’t be uploaded; no images were requested.'
+    })
     expect(fake.batches.batches.size).toBe(0)
+    expect([...fake.batches.files.values()].some((f) => f.purpose === 'batch')).toBe(false)
     expect(spend.heldNow()).toBe(0)
+  })
+  it('an upload made with another key is never used: uploaded again with the job’s key', async () => {
+    const job = store.get(b.id)
+    for (const r of job.refs)
+      await store.setRefUpload(b.id, r.sha256, 'file-otherkey000001', now, 'fp-other')
+    const plan = await svc.plan(b.id, { kind: 'next', size: 1 })
+    const c = await svc.send(b.id, { kind: 'next', size: 1 }, plan.token)
+    expect(c.state).toBe('submitted')
+    const ids = vision()
+    expect(ids).toHaveLength(2)
+    expect(fake.batches.sent.get('RS-000001')).toMatchObject({
+      images: ids.map((file_id) => ({ file_id }))
+    })
+    expect(store.get(b.id).refs.map((r) => r.keyFp)).toEqual(['fp-k1', 'fp-k1'])
   })
   it('reference images are fixed after the first chunk, like the style', async () => {
     const plan = await svc.plan(b.id, { kind: 'next', size: 1 })
