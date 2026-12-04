@@ -142,6 +142,8 @@ export const spendingSchema = z.object({
   overall: budgetSchema,
   // Phase 9b: a settings file from before it has none (on, $5, hard stop).
   video: budgetSchema.default({ ...DEFAULT_SETTINGS.spending.video }),
+  // Phase 15: a settings file from before it has none (on, $25, hard stop).
+  batch: budgetSchema.default({ ...DEFAULT_SETTINGS.spending.batch }),
   providers: z
     .record(providerId, providerSpendingSchema)
     .refine((r) => Object.keys(r).length <= 50, { message: 'Too many providers' })
@@ -263,6 +265,8 @@ export const settingsSchema = z.object({
   animation: animationSchema,
   skills: z.object({ off: z.array(z.string().regex(/^[a-z0-9-]{1,64}$/)).max(500) }),
   print: printSettingsSchema,
+  // Phase 15: a settings file from before it has none (no main folder yet).
+  batch: z.object({ folder: z.string().min(3).max(1000).nullable() }).default({ folder: null }),
   onboarded: z.boolean(),
   window: z
     .object({

@@ -174,6 +174,13 @@ export interface SpendingSettings {
    */
   video: BudgetLimit
   /**
+   * Batch from spreadsheet (Phase 15), per calendar month: on top of the
+   * OpenAI and overall budgets (it counts toward both). Never counted or
+   * blocked by the daily cap; this is its stop (on by default, $25, hard
+   * stop, no override).
+   */
+  batch: BudgetLimit
+  /**
    * Per provider (by id). Its budget follows its credit's period when the
    * credit is on, else the calendar month.
    */
@@ -209,6 +216,9 @@ export const DEFAULT_GOOGLE_SPENDING: ProviderSpending = {
 
 /** The video budget's default (Phase 9b, approved 2026-11-28): on, $5 a month, hard stop. */
 export const DEFAULT_VIDEO_BUDGET: BudgetLimit = { enabled: true, usd: 5, hardStop: true }
+
+/** The batch budget's default (Phase 15, approved 2026-12-04): on, $25 a month, hard stop. */
+export const DEFAULT_BATCH_BUDGET: BudgetLimit = { enabled: true, usd: 25, hardStop: true }
 
 /** A provider's spending settings (the defaults for one not set up yet). */
 export function providerSpending(s: SpendingSettings, provider: string): ProviderSpending {
@@ -300,6 +310,8 @@ export interface AppSettings {
    * folder Save for print last used is kept by the main process only.
    */
   print: { sizes: PrintSize[] }
+  /** Settings → Batch (Phase 15): the main folder batch jobs get their folders in (null: not chosen). */
+  batch: { folder: string | null }
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
   window?: WindowBounds
@@ -342,6 +354,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     warnAt: [75, 90],
     overall: { enabled: false, usd: 100, hardStop: false },
     video: { ...DEFAULT_VIDEO_BUDGET },
+    batch: { ...DEFAULT_BATCH_BUDGET },
     providers: { openai: DEFAULT_PROVIDER_SPENDING, google: DEFAULT_GOOGLE_SPENDING }
   },
   advanced: { resumableChats: true },
@@ -360,6 +373,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animation: { ...DEFAULT_ANIMATION },
   skills: { off: [] },
   print: { sizes: [] },
+  batch: { folder: null },
   onboarded: false
 }
 

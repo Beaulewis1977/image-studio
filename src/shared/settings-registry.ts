@@ -581,7 +581,8 @@ export const SETTINGS: SettingDef[] = [
       'spending.overall',
       'spending.providers.openai.budget',
       'spending.providers.google.budget',
-      'spending.video'
+      'spending.video',
+      'spending.batch'
     ]
   },
   {
@@ -908,7 +909,8 @@ export const SET_ELSEWHERE: Record<string, string> = {
   window: 'The window’s size and place (saved when you move it)',
   phone:
     'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)',
-  print: 'Settings → Library & files → Print sizes (your own list, never reset)'
+  print: 'Settings → Library & files → Print sizes (your own list, never reset)',
+  batch: 'The Batch page (Phase 15): its main folder'
 }
 
 export type TargetKind = 'section' | 'sub' | 'setting'
