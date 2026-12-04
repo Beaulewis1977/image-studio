@@ -23,10 +23,19 @@ export function setPhonePolicy(p: PhonePolicy): void {
 }
 
 let readOnly = false
+const readOnlyListeners = new Set<() => void>()
 
 /** The phone is read-only (Settings → Phone & remote, as the phone last heard): no writes shown. */
 export function setPhoneReadOnly(v: boolean): void {
+  if (readOnly === v) return
   readOnly = v
+  readOnlyListeners.forEach((cb) => cb())
+}
+
+/** Called when the read-only flag changes (for useSyncExternalStore: open messages re-render). */
+export function subscribePhoneReadOnly(cb: () => void): () => void {
+  readOnlyListeners.add(cb)
+  return () => readOnlyListeners.delete(cb)
 }
 
 /** On the phone in read-only mode (the PC refuses its writes anyway). */

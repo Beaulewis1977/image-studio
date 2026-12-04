@@ -181,8 +181,6 @@ async function paired(): Promise<{ ctx: BrowserContext; page: Page }> {
 }
 
 describe('the phone app', () => {
-  /** The chat the first test makes (a finished reply; the read-only test opens it). */
-  let foxChat: string | undefined
   it('pairs, sends from the phone, streams, shows the image (token in a header only)', async ({
     skip
   }) => {
@@ -212,7 +210,6 @@ describe('the phone app', () => {
         .toBeGreaterThan(0)
       // On the PC: the message is the phone's.
       const sid = (await page.locator('[data-chat]').getAttribute('data-chat'))!
-      foxChat = sid
       const user = (await h.messages(sid)).find((m) => m.role === 'user')
       expect(user?.origin).toBe('phone')
       // The token never appears in an address.
@@ -549,6 +546,12 @@ describe('the phone app', () => {
 
   it('read-only: a banner, no New chat, and sending is refused', async ({ skip }) => {
     if (!browser) return skip(unavailableReason)
+    // Its own chat with a finished reply (sent on the PC), so this test runs alone.
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a paper crane'))
+    expect((await h.idle(s.id)).some((m) => m.role === 'assistant' && m.status === 'done')).toBe(
+      true
+    )
     const { ctx, page } = await paired()
     try {
       await phone.update({ readOnly: true })
@@ -557,13 +560,17 @@ describe('the phone app', () => {
         .poll(() => page.getByRole('button', { name: 'New chat', exact: true }).count())
         .toBe(0)
       // A chat's messages (1.7.1): Copy only; Branch and Edit & resend are writes the PC refuses.
-      // The chat the first test sent (its reply is done).
-      expect(foxChat).toBeTruthy()
-      await page.locator(`[data-phone-chat="${foxChat}"]`).click()
+      await page.locator(`[data-phone-chat="${s.id}"]`).click()
       await page.locator('[data-message="user"]').first().waitFor()
       expect(await page.locator('[data-message-actions] button').count()).toBeGreaterThan(0)
       for (const name of ['Branch', 'Edit & resend', 'Regenerate'])
         expect(await page.getByRole('button', { name }).count()).toBe(0)
+      // Live, with this chat still open: the writes follow the PC's setting both ways.
+      const branch = page.getByRole('button', { name: 'Branch' })
+      await phone.update({ readOnly: false })
+      await expect.poll(() => branch.count()).toBe(1)
+      await phone.update({ readOnly: true })
+      await expect.poll(() => branch.count()).toBe(0)
     } finally {
       await phone.update({ readOnly: false })
       await ctx.close()

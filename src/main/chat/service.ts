@@ -125,6 +125,7 @@ import {
 } from './context'
 import type { ImageStore } from './image-store'
 import {
+  KEEP_FINISHED_MS,
   RESOLVE_AFTER_MS,
   stillOwed,
   type JobJournal,
@@ -2659,6 +2660,8 @@ export class ChatService {
               : i
         )
       }))
+      // Its read-back already reported every request's usage: the flag follows it.
+      if (stopped) this.followCharged(sid, rt, asstId)
       this.setActivity(sid, stopped ? null : 'failed')
     } finally {
       // A chat round or Direct request whose job is left open (it may still be
@@ -5025,8 +5028,45 @@ export class ChatService {
       await r.log.flush()
       await this.d.jobs.chargedLate(job.id, cost)
       this.d.spend.release(maybeKey(job.id))
+      if (this.followCharged(job.sessionId, r, job.messageId)) await r.log.flush()
       this.touch(job.sessionId)
     })
+  }
+
+  /**
+   * A reply you stopped whose every request has now reported its usage: its
+   * "may have been charged" follows what they cost (nothing: "Not charged";
+   * something: no flag, the cost shows as usual), so Retry doesn't ask "may
+   * charge again" for nothing. Only the flag changes: holds and counting are
+   * untouched. It stays "maybe" while any request of it is unsettled, open,
+   * owed or could still be picked up, for a video, when its cost isn't known,
+   * and for a reply older than the journal keeps its requests (some may no
+   * longer be listed). Returns whether it changed.
+   */
+  private followCharged(sid: string, rt: Runtime, id: string): boolean {
+    const m = rt.log.get(id)
+    if (!m || m.role !== 'assistant' || m.status !== 'stopped' || m.charged !== 'maybe')
+      return false
+    if (this.now() - m.createdAt >= KEEP_FINISHED_MS) return false
+    const jobs = this.d.jobs.forMessage(id)
+    const open = (j: JobRecord): boolean =>
+      j.op === 'video' ||
+      !!j.maybeCharged ||
+      !!j.unsaved ||
+      stillOwed(j) ||
+      j.state === 'submitting' ||
+      j.state === 'running' ||
+      j.state === 'unknown' ||
+      // A request that could still be picked up instead of paying again (Retry).
+      (!!j.handle && !j.stopRequested && !m.costJobs?.includes(j.id))
+    if (!jobs.length || jobs.some(open)) return false
+    if (m.cost?.unknown) return false
+    const nothing = !(m.cost && m.cost.usd > 0)
+    this.patch(sid, rt, id, (x) => {
+      const { charged: _was, ...rest } = x
+      return nothing ? { ...rest, charged: 'no' as const } : rest
+    })
+    return true
   }
 
   /**

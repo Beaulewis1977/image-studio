@@ -136,7 +136,8 @@ export interface JobRecord {
   updatedAt: number
 }
 
-const KEEP_FINISHED_MS = 7 * 86_400_000
+/** Finished jobs are kept in the journal this long (then dropped at a start). */
+export const KEEP_FINISHED_MS = 7 * 86_400_000
 /** A month and a day: a maybe-charged video's hold lasts until its calendar month ends. */
 const KEEP_MAYBE_VIDEO_MS = 32 * 86_400_000
 

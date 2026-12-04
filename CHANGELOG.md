@@ -19,7 +19,8 @@ conversation-state guides on 2026-12-03.
   finished image: that image's own Regenerate dialog, with its estimate
   first) and **Branch**. Each has a tooltip and a name, and Tab reaches it,
   in light and dark. The phone shows only what it can do there: Copy, and
-  Branch / Edit & resend unless it's read-only.
+  Branch / Edit & resend unless it's read-only (an open chat follows that
+  setting at once).
 
 ### Fixed
 
@@ -27,7 +28,7 @@ conversation-state guides on 2026-12-03.
   step, the app sent OpenAI that step's own tool calls again (OpenAI already
   had them in the reply it was continuing). The chat model then saw each
   call twice with one result, and GPT-6 Luna sometimes made the same call
-  again: your records have five such replies, among them the 14c check's
+  again: your records have four such replies, among them the 14c check's
   `red-umbrella_1` and `_2` ($0.0605 against an estimate of $0.0534: two
   images at $0.0296 each). A continued step now sends only the tool's
   result, as OpenAI's examples do. A chat that can't be continued (resumable
@@ -41,7 +42,8 @@ conversation-state guides on 2026-12-03.
 - **The estimate** in Chat mode with the app's image tools now counts an
   earlier image that a follow-up with nothing attached ("make the sky
   darker") may edit: one input image at the image model's own figure (1,536
-  tokens for GPT Image, 1,120 for Nano Banana), only when the model can edit.
+  tokens for GPT Image, 1,120 for the Gemini 3.x image models and 1,032 for
+  gemini-2.5-flash-image), only when the model can edit.
   Estimates only go up; each edit is still priced from the images it really
   sends, and asks when it needs to.
 - **Editing an image in the Trash** from a chat said the model "can't take it
@@ -57,7 +59,9 @@ conversation-state guides on 2026-12-03.
   OpenAI reports what it used. For every stopped step in the checks OpenAI
   reported nothing (`"usage": null`, as its cancel example shows), so the app
   can't know it was $0. When OpenAI does report usage, even $0, that's what
-  counts and the hold goes (as before).
+  counts and the hold goes (as before), and once every request of a stopped
+  reply has reported, the reply says so: "Not charged." at $0, or just its
+  cost, and Retry no longer asks "may charge again" for it.
 - Regenerate isn't offered on a text-only reply or on one with several
   images (each image card's ⋯ menu has it).
 
@@ -66,7 +70,8 @@ conversation-state guides on 2026-12-03.
 - Tests with the fake servers for every path a continued step takes (after a
   tool call, a follow-up edit, a skill read then the image, Retry of an
   interrupted reply, a reply picked up after a restart, and the rebuilt
-  request), the stopped step's read-back, the estimate, the Trash message and
+  request), the stopped step's read-back (and the reply's flag after it),
+  the estimate, the Trash message and
   RGB prints; browser tests for the icons (both themes, keyboard) and the
   phone.
 - No change to the tool guidance or the skills texts. The attachment and

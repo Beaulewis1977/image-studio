@@ -3,7 +3,7 @@
 // happened to it: still arriving, stopped, interrupted (kept, with Retry),
 // failed (the reason, with Retry), or a Retry that may charge again.
 
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -37,7 +37,7 @@ import { fileTrays } from '@/lib/composer-drafts'
 import { FileChips } from './FileTray'
 import { startDraft } from '@/lib/composer-drafts'
 import { animateInComposer } from '@/lib/animate'
-import { onPhone, onlyOnPc, phoneReadOnly } from '@/lib/platform'
+import { onPhone, onlyOnPc, phoneReadOnly, subscribePhoneReadOnly } from '@/lib/platform'
 import { ImageActionDialog } from '../edit/ImageActionDialog'
 import { Markdown } from './Markdown'
 import { PromptCard } from './PromptCard'
@@ -418,6 +418,7 @@ function Status({ m }: { m: Message }) {
         data-status="stopped"
       >
         Stopped.
+        {m.charged === 'no' && <span data-not-charged>Not charged.</span>}
         {again ?? (
           <button type="button" className="text-primary hover:underline" onClick={retry}>
             Retry
@@ -485,8 +486,11 @@ function ActionIcon({
   )
 }
 
-/** Branch and Edit & resend are writes: the phone shows them only when it isn't read-only. */
-const canBranch = (): boolean => !phoneReadOnly()
+/**
+ * Branch and Edit & resend are writes: the phone shows them only when it isn't
+ * read-only. Live: an open chat re-renders when the PC changes the setting.
+ */
+const useCanBranch = (): boolean => !useSyncExternalStore(subscribePhoneReadOnly, phoneReadOnly)
 
 /** The one finished image a reply made, if it made exactly one. */
 function onlyImage(m: Message): string | undefined {
@@ -547,6 +551,7 @@ export const MessageView = memo(function MessageView({
 }) {
   const catalog = useCatalog()
   const set = useApp((s) => s.set)
+  const canBranch = useCanBranch()
   if (m.role === 'user')
     return (
       <div className="group flex justify-end" data-message="user" data-message-id={m.id}>
@@ -618,7 +623,7 @@ export const MessageView = memo(function MessageView({
                 <Copy />
               </ActionIcon>
             )}
-            {m.status === 'done' && canBranch() && (
+            {m.status === 'done' && canBranch && (
               <ActionIcon
                 label="Edit & resend"
                 tip="Edit and send again: opens a new chat with everything before this message, and this message in the box. This chat isn’t changed."
@@ -663,7 +668,7 @@ export const MessageView = memo(function MessageView({
           </ActionIcon>
         )}
         {regen && <RegenerateIcon key={regen} m={m} assetId={regen} />}
-        {BRANCHABLE.has(m.status) && canBranch() && (
+        {BRANCHABLE.has(m.status) && canBranch && (
           <ActionIcon
             label="Branch"
             tip="Branch: a new chat with everything up to here"
