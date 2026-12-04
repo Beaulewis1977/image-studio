@@ -4,7 +4,7 @@ About 100,000 recipe images for the Recipe Slot web app, one per recipe, all
 the same style and size, made with OpenAI's **Batch API** (half price,
 finished within 24 h). Its own **Batch page** and **Settings → Batch**; it
 touches the rest of the app as little as possible. Plan approved 2026-12-04;
-built on `feat/batch-spreadsheet` (one PR), before Phase 12 (now 1.9) and
+built on `feat/batch-spreadsheet` (one PR; option B is its own commit, so it can be dropped alone), before Phase 12 (now 1.9) and
 Phase 13 (now 1.10). This reverses the old "no batch runs" line on purpose.
 
 ## Docs checked (2026-12-04)

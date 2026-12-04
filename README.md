@@ -16,6 +16,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [Image skills and "What was sent"](#image-skills-and-what-was-sent)
 - [Prompt helper, image roles and presets with images](#prompt-helper-image-roles-and-presets-with-images)
 - [Print sizes, Save for print, templates and keeping outside the mask](#print-sizes-save-for-print-templates-and-keeping-outside-the-mask)
+- [Batch from spreadsheet](#batch-from-spreadsheet)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
 - [Projects and style presets](#projects-and-style-presets)
@@ -140,6 +141,17 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 - **Templates**: a style preset can bring a fixed image (a card frame you cleaned in Photoshop, say) as the image to edit, with a saved mask for the part that changes.
 - **Keep outside the mask** (a button on a masked edit's result card, PC only, free): a second image keeps every pixel outside the mask exactly as it was sent, checked pixel by pixel ("Checked: 0 pixels changed outside the mask"). The model's own result is kept too. PNG results only; it runs only when you press it.
 
+## Batch from spreadsheet
+
+The **Batch** page (from 1.8) makes one image per row of a CSV with OpenAI's Batch API: half price, finished within 24 hours, every image the same style and size. Nothing goes into your chats, the gallery or the phone.
+
+- **Jobs:** choose a main folder in **Settings → Batch**; each job gets its own folder inside it (never an existing one) with `masters\`, `results.csv` and `check-report.csv`.
+- **Import CSV** (UTF-8; quotes, commas and line breaks inside quotes are fine) with `recipe_id`, `title`, `visual_description` and `ingredient_names`, mapped to your column names. An import with an empty, duplicate (any case) or unsafe ID is refused and lists the rows. A newer CSV flags recipes whose prompt changed since their image; nothing is sent for them until **Redo selected**.
+- **Style:** a style preset's text (option A), and optionally its first 1–2 reference images (option B: uploaded once, sent with every request, about $0.006 more per image each). A prompt template with `{title}`, `{visual_description}`, `{ingredient_names}` and `{style}`; the first 3 exact requests are shown before anything is sent. GPT Image 2.5 Sunburst (2026-09-08) by default, or Flare (2.6 isn't available in batch); Low or Medium; 1600 × 1200 JPEG. Fixed after the first chunk.
+- **Chunks** of the size you choose (try 20 first): each shows its estimate at batch price and the most it can cost, and goes only after your OK on the PC. One chunk at a time per job; a recipe is never sent twice, even after a crash or a restart. **Cancel** stops it at OpenAI (images already made are still charged). Failed or expired recipes go again only with **Retry failed**.
+- **Batch budget** (Settings → Batch, $25 a month with a hard stop by default): it also counts toward your OpenAI and overall budgets, never the daily cap. A chunk over any hard stop isn't sent, and the estimate says which budget stops it.
+- **Results:** each image is saved exactly as OpenAI made it (its content credentials stay valid) as `masters\<recipe_id>.jpg`; the ID is in the file name and `results.csv` only. Never over a file: a taken name sends the image to `clashes\`, and Redo moves the old file into `replaced\<date>\`. Optional WebP copies (1200 × 900, quality 86) with the app's ffmpeg. **Run final check** writes `check-report.csv` (missing, wrong size, wrong name, orphans). A paged view of the results, and **Open folder**.
+
 ## Edits, masks and references
 
 - Attach, paste or drag in reference images, or use any image from the chat or gallery.
@@ -224,7 +236,7 @@ The app connects only to these hosts, and every request is checked against an al
 
 | Host                                                                                                       | When                                                                                                                         |
 | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `api.openai.com`                                                                                           | Every OpenAI request (chat, images, models, the optional Costs API).                                                         |
+| `api.openai.com`                                                                                           | Every OpenAI request (chat, images, models, batches and their files, the optional Costs API).                                |
 | `generativelanguage.googleapis.com` (`/v1beta` only)                                                       | Every Gemini request (chat, images, video, models), with a Google key in use. Images and videos come back inline.            |
 | The HTTPS address OpenAI returns for your own result                                                       | Downloading a generated result, if OpenAI serves it from storage; never with your key.                                       |
 | The custom endpoints you add (their base address only)                                                     | Every request to that endpoint, with its key; an image link only on the endpoint's own host, never with your key.            |

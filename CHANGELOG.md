@@ -3,6 +3,107 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.8.0: Batch from spreadsheet (Phase 15)
+
+One image per row of a CSV, all the same style and size, made with OpenAI's
+Batch API (half price, finished within 24 hours): about 100,000 recipe images
+for the Recipe Slot app, a chunk at a time. Checked on 2026-12-04 against
+OpenAI's Batch guide, the Batches and Files references, the image generation
+guide and the Images references, the pricing page, the content provenance
+guide and the API credits page (details in `docs/batch-spreadsheet.md`). This
+reverses the old "no batch runs" line on purpose.
+
+### Added
+
+- **The Batch page** (sidebar and command palette). Jobs, each with its own
+  folder inside the main folder you choose in **Settings → Batch** (never an
+  existing folder). Nothing goes into the chat list, the gallery or the phone.
+- **Import CSV** (UTF-8 with or without a BOM; quotes, `""`, commas and line
+  breaks inside quotes): `recipe_id`, `title`, `visual_description` and
+  `ingredient_names`, mapped to your columns. It's refused, with the rows
+  listed, when an ID is empty, a duplicate (ignoring case) or not safe as a
+  file name. A newer CSV flags recipes whose prompt changed since their image
+  ("changed since its image"); nothing is sent for them until **Redo
+  selected**. Recipes no longer in the CSV are kept and marked.
+- **Style and prompt:** a style preset's text (option A), or that text plus
+  its first 1–2 reference images (option B: uploaded once to OpenAI, kept 30
+  days, uploaded again after 25; sent with every request by file id). A
+  template with `{title}`, `{visual_description}`, `{ingredient_names}` and
+  `{style}`; the first 3 exact requests are shown before anything is sent.
+  GPT Image 2.5 Sunburst (`2026-09-08`) by default, or Flare; GPT Image 2.6
+  isn't supported in batch. Low or Medium; every image 1600 × 1200 JPEG at
+  `output_compression` 100. Style, template, model, quality and reference
+  images are fixed after the first chunk.
+- **Chunks:** the next N recipes not sent (your size; up to 50,000 and
+  200 MB), **Retry failed** or **Redo selected**. Each shows its estimate at
+  batch price, the most it can cost, what your credit covers and what would be
+  billed to your card, and budget warnings; it goes only after your OK on the
+  PC. One open chunk per job. **Cancel** asks OpenAI to stop (images already
+  made are still charged).
+- **The batch budget** (Settings → Batch; $25 a month, calendar month, hard
+  stop): batch spending also counts toward the OpenAI and overall budgets,
+  never the daily cap. A chunk that would go over any hard stop isn't sent
+  (no "Send anyway"), and the estimate says which budget stops it (batch,
+  OpenAI or overall). The Billing page shows the Batch line.
+- **Never charged twice:** a chunk is written to the job's log before
+  anything goes to OpenAI, and after each step; its maximum is held until it's
+  settled. After a crash or a restart, a chunk never uploaded is not sent, one
+  whose batch id wasn't recorded is found by its metadata (or counted as not
+  sent ten minutes after the attempt), and one at OpenAI is checked every
+  minute. A recipe in a chunk that's at OpenAI or finished is never sent
+  again. A batch OpenAI refused never ran and costs nothing.
+- **Results:** OpenAI's results files are downloaded into the data folder and
+  read a line at a time (never a whole file in memory), and every image is
+  saved before the next: `masters\<recipe_id>.jpg`, exactly as OpenAI made
+  it (its content credentials stay valid; the recipe ID is in the file name
+  and `results.csv`, never inside the file or on the picture). Never over a
+  file: a name taken by a file the app didn't write sends the image to
+  `clashes\`; **Redo selected** moves the old file into `replaced\<date>\`
+  (nothing is deleted). The temporary files are removed once saved. A chunk
+  settles at the larger of its images' own usage and OpenAI's totals.
+- **`results.csv`** in the job's folder (recipe_id, master file, WebP files,
+  status, cost, error, batch id): a line per image as it's saved, one row per
+  recipe after each chunk. One that's open in Excel is written again later.
+- **WebP copies** (off by default): `web\<recipe_id>.webp` at 1200 × 900,
+  quality 86, and optionally `web-large\` at 1600 × 1200, with the app's
+  ffmpeg (free, on this PC).
+- **Run final check** (and after each chunk): `check-report.csv` lists
+  missing masters or copies, wrong sizes, wrong names, clashes, files no
+  recipe owns and duplicate IDs.
+- The results' thumbnails, a page at a time, and **Open folder**.
+
+### Known limits
+
+- Not measured yet (the real-data check does): whether 1600 × 1200 comes
+  back exactly, the files' sizes, OpenAI's usage totals on a batch, reference
+  images by file id inside a batch (documented across two pages, not as one
+  example), the form field for a reference image's 30-day expiry, and your
+  batch queue limit (only on OpenAI's Limits page; a refused batch shows
+  OpenAI's message and sends nothing).
+- Estimates count a prompt's every character as a token, as elsewhere in
+  the app, so they're above what's charged.
+- Results of a batch that finished while the app was closed are saved at the
+  next start; OpenAI keeps them 30 days.
+- WebP copies run ffmpeg once per image: slow for very large jobs (Google's
+  cwebp on `masters\` works as well).
+- Whether your ChatGPT Pro API credit covers batch isn't stated (it covers
+  "paid API Platform usage", and only Codex is excluded); the Billing page
+  counts batch spend against it.
+
+### Behind the scenes
+
+- Tests with the fake servers only, and temp folders: the fake Files and
+  Batch API (batches move along only when a test says so), the CSV reader
+  (100,000 rows), every point a send can stop at, restart and resume, the
+  budgets (which one blocks; never the daily cap; the chat gate never asks
+  about the batch budget), results (byte-exact masters, failures, expiry,
+  clashes, a crash between saving and logging, a download that redirects,
+  Redo, `results.csv`, WebP arguments, the final check), option B, the
+  phone (no batch channel), and browser tests with held estimates and sends.
+- The OpenAI client allows `/files`, `/files/{id}/content` and
+  `/batches/{id}` on the same base (fixed patterns); no new host.
+- No new dependencies. The CSV reader is the app's own.
+
 ## 1.7.2: Fixes (queued replies, Trash, links)
 
 A small patch release for things the 1.7.1 real-data check found. The causes
