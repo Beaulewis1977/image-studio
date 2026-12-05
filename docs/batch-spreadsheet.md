@@ -40,6 +40,12 @@ preset, preset-reference and template code (14b/14c) is unchanged.
 7. One open chunk per job at a time.
 8. Phase 15, built before 12.
 9. `output_compression` 100.
+10. Four simple rules (2026-12-05, after Codex round 5, instead of finer
+    distinctions): **one resend warning** (every resend says "may be paid
+    twice"); **one spending rule** (a settled chunk counts OpenAI's reported
+    usage, or its whole bound when none is reported; per-image costs are for
+    information only); **no credit / card split for batches** (always
+    treated as billed to card); **a resolved hold stays resolved**.
 
 ## Design
 
@@ -100,10 +106,11 @@ sent. Each line: `/v1/images/generations` with `model`, `prompt`,
 Redo selected or Send these again rows), at most 50,000 and 200 MB; no master
 may already be at `masters\<id>.jpg`; free space ≥ N × 3 MB + 1 GB on the
 job's and the data folder's drives. The estimate (batch price) and its maximum
-are shown, with the credit / billed-to-card split and the budgets. **The OK is
+are shown, all of it treated as billed to card (no credit split), with the
+budgets. **The OK is
 the exact upload:** the request `.jsonl` is made at the estimate in the job's
 `tmp\` and its SHA-256 is part of the OK, with the recipe IDs and each
-prompt's hash, the maximum, the card's part and the budgets that warn or
+prompt's hash, the maximum and the budgets that warn or
 block. Send reads the file once into memory, hashes that buffer and uploads
 that same buffer (never reopened by path). Any change to the job's settings or CSV
 after the estimate, or anything else different, asks again ("Look at the
@@ -114,7 +121,7 @@ maximum held; **every recipe ID is appended (synced) to both sent lists**
 (`sent.ndjson` in the data folder, then `.sent.ndjson` in the job's folder);
 the file is uploaded (logged); the job's folders are checked again; then,
 as the very last step before Create with no other wait in between, the
-limits and the card's part (anything changed: nothing is made, the hold is
+limits (anything changed: nothing is made, the hold is
 released, "Your limits changed; ask again"); the batch is created with
 `metadata` `{app, job, chunk}` (logged). After a restart: not uploaded → not sent; uploaded but no
 batch id → the app lists batches back to that time and takes the one with the
@@ -135,11 +142,12 @@ chunk whose batch can't be found (any reason: the list's page limit, a
 timeout), a chunk OpenAI never created (upload refused, limits changed,
 failed validation), a completed request with no usable line in the output
 file, and results OpenAI no longer has ("paid, results lost"). Unknown
-recipes go again only with **Send these again** or Redo selected. Every
-resend says plainly what's known, with counts: "OpenAI never created this
-batch; nothing was charged" for a chunk never created, and "may be paid
-twice" for unknown or "paid, results lost" recipes (Redo selected too). "A
-recipe is never sent twice" is shown only for Next chunk, where it's true.
+recipes go again only with **Send these again** or Redo selected. **One
+resend warning:** every resend (Send these again, Retry failed, Redo
+selected) says "These recipes were sent before, so they may be paid twice",
+with no other label or variant; "A recipe is never sent twice" is shown only
+for Next chunk, where it's true. An unknown recipe's row always says "it may
+be paid", whatever its latest chunk was.
 If the log or either sent list is missing, empty, can't be read, has no
 header line, or has a line that isn't JSON or whose fields aren't exactly the
 expected types (flags are booleans, times and sequence numbers are numbers,
@@ -175,29 +183,32 @@ ran, nothing charged, its recipes are unknown (on the sent lists). Lines in
 the error file (failed, expired or cancelled) are sent again only with
 **Retry failed**. A recipe with no usable output line, or whose results file
 OpenAI no longer has (404, or past its 30 days), is "paid, results lost"
-(unknown) only if OpenAI's completed count is higher than the outputs saved;
-when the two are equal, it never ran: "OpenAI never ran these; nothing was
-charged" (sent again only with Send these again, without the "may be paid
-twice" warning). The same for cancelled and expired batches (a batch
-cancelled before anything ran costs nothing). Cancel says completed images
-are still charged.
+(unknown), whatever OpenAI's counts say. The same for cancelled and expired
+batches (a batch cancelled before anything ran reports usage 0, so it
+settles at $0, and its recipes are unknown). Cancel says completed images
+are still charged. (Journals from 25f168f may hold a `never_ran` failure: it
+reads as unknown, like any other.)
 
 **Money.** The batch budget is its own line (like video), always on and
 always a hard stop (no switch, no checkbox: only its amount changes): it
 never counts toward or is blocked by the daily cap, and
-counts toward the OpenAI and overall budgets. Batch spend is OpenAI image
-spend for the credit, dated when OpenAI ended the batch. A chunk's maximum is
-held from the log entry before upload until its results are settled, from the
-batch as recorded in the log when it ended (never a second lookup): when the
-batch reports usage (even 0), at the larger of the results' own costs and
-that usage at the highest rates, never at the maximum; only when OpenAI
-reports no usage at all, at the maximum. The credit / card split applies
-only when the job's key is the OpenAI key Billing's credit is set up for (the
-key in use); a job with another key is estimated and approved as all billed
-to card. At
+counts toward the OpenAI and overall budgets. **No credit / card split:**
+batch spend is always treated as billed to card in the estimate and the OK
+(whatever the key); the Billing page still counts it as OpenAI spend, dated
+when OpenAI ended the batch, so a chat never counts on credit a batch may
+have used (the chat, image and video rules are unchanged). A chunk's maximum is
+held from the log entry before upload until its results are settled.
+**One spending rule:** a settled chunk counts OpenAI's reported usage (even
+0), priced at the highest rates from the batch as recorded in the log when
+it ended (never a second lookup); if none is reported, its whole maximum.
+Each image's own cost (`results.csv`, the Batch page) is for information
+only and never used for budgets or settlement. At
 a start, no hold comes back for a chunk whose spend is already recorded. An
 unknown chunk's maximum stays held, in every month, until you resolve it
 (**Resolve…** on the chunk, which says to check OpenAI's Batches page first);
+**a resolved hold stays resolved:** later reads of the same records (a
+restart, the job's records back, the chunk turning unknown) never hold it
+again;
 in a stopped or set-aside job, Resolve… is offered for a chunk still at
 OpenAI too, and it releases only that chunk's hold (recorded in `jobs.json`,
 never in the job's own records). A stopped or set-aside job writes nothing to

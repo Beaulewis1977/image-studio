@@ -215,7 +215,7 @@ describe('the Batch page', () => {
     }
   })
 
-  it('unknown recipes go again only with “Send these again”, which says plainly what’s known', async ({
+  it('unknown recipes go again only with “Send these again”, with the one resend warning', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -236,22 +236,12 @@ describe('the Batch page', () => {
       await again.click()
       const warning = main.locator('[data-batch-again-warning]')
       await warning.waitFor()
-      // Unknown, maybe paid: "may be paid twice".
-      expect(await warning.textContent()).toContain('2 recipes may already be paid at OpenAI')
-      expect(await warning.textContent()).toContain('may be paid twice')
+      // One warning for every resend, always "may be paid twice".
+      expect(await warning.textContent()).toBe(
+        'These recipes were sent before, so they may be paid twice.'
+      )
       const [plan] = await calls(page, 'batchPlan')
       expect(plan[1]).toEqual({ kind: 'again' })
-      // Their batch was never created: said plainly, and no "paid twice".
-      await page.evaluate(() => {
-        ;(
-          globalThis as unknown as { stub: { batch: { neverCreated: number } } }
-        ).stub.batch.neverCreated = 2
-      })
-      await again.click()
-      await expect
-        .poll(() => warning.textContent())
-        .toContain('OpenAI never created this batch; nothing was charged')
-      expect(await warning.textContent()).not.toContain('paid twice')
       expect(await main.locator('[data-batch-filter="unknown"]').textContent()).toContain('(2)')
     } finally {
       await closePage(page)
@@ -409,8 +399,8 @@ describe('the Batch page', () => {
       await main.locator('[data-batch-redo]').click()
       const warning = main.locator('[data-batch-again-warning]')
       await warning.waitFor()
-      expect(await warning.textContent()).toContain(
-        '1 recipe may already be paid at OpenAI, so it may be paid twice.'
+      expect(await warning.textContent()).toBe(
+        'These recipes were sent before, so they may be paid twice.'
       )
       await main.locator('[data-batch-send]').click()
       const dialog = page.getByRole('alertdialog')

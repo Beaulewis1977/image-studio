@@ -11,6 +11,7 @@ import {
   jobKey,
   NO_JOB_KEY,
   NOT_FOUND_AFTER_MS,
+  BATCH_CARD,
   SET_ASIDE,
   SPEND_UNREADABLE,
   type JobOps
@@ -25,7 +26,13 @@ import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { createOpenAIBatchOps } from '../src/main/providers/openai/batch'
 import { OpenAIClient } from '../src/main/providers/openai/client'
 import type { ImageBatchOps } from '../src/main/providers/types'
-import type { BatchJob, BatchKey, ColumnMap } from '../src/shared/batch'
+import {
+  RESEND_WARNING,
+  resendWarning,
+  type BatchJob,
+  type BatchKey,
+  type ColumnMap
+} from '../src/shared/batch'
 import { DEFAULT_SETTINGS, type SpendingSettings } from '../src/shared/types'
 import { finishBatch } from '../tools/fake-openai/batches'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
@@ -320,44 +327,37 @@ describe('sending', () => {
     expect(spend.heldNow()).toBe(0)
     expect(await status('RS-000001')).toBe('unknown')
   })
-  it('an OK covers the card’s part: more of it billed to the card since the estimate asks again', async () => {
+  it('batch spend is always treated as billed to card (no credit split); a chat’s split is unchanged', async () => {
     spending.providers.openai = {
       ...spending.providers.openai,
       credit: {
         ...spending.providers.openai.credit,
         enabled: true,
-        monthlyUsd: 1,
+        monthlyUsd: 100,
         renewalDay: 1,
-        balance: { usd: 1, at: now - 60_000 },
+        balance: { usd: 100, at: now - 60_000 },
         paidFallback: true
       }
     }
     const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
-    expect(plan.check.card.cardUsd).toBe(0)
-    // Chat spend uses the credit up meanwhile: the chunk would now go to the card.
-    const chat = 0.9999
-    await spend.add(
-      {
-        lines: [
-          {
-            category: 'chat',
-            model: { provider: 'openai', model: 'm' },
-            unit: 'input_token',
-            quantity: 1,
-            usd: chat
-          }
-        ],
-        usd: chat,
-        unknown: false
-      },
-      { openai: chat },
-      's1',
-      'm1'
-    )
-    await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(
-      /changed since its estimate/
-    )
-    expect(fake.batches.files.size).toBe(0)
+    expect(plan.check.card.cardUsd).toBeCloseTo(plan.boundUsd, 10)
+    expect(plan.check.card.notes).toEqual([BATCH_CARD])
+    // A chat request still counts on the credit, as before.
+    const chat = 0.01
+    const card = spend.snapshot({
+      lines: [
+        {
+          category: 'chat',
+          model: { provider: 'openai', model: 'm' },
+          unit: 'input_token',
+          quantity: 1,
+          usd: chat
+        }
+      ],
+      usd: chat,
+      unknown: false
+    }).card
+    expect(card.cardUsd).toBe(0)
   })
   it('an OK covers each prompt: a newer CSV that changes one (same length) asks again', async () => {
     const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
@@ -1006,19 +1006,17 @@ describe('Codex round 3', () => {
     )
     expect((await svc.cancel(job.id, c.id)).remote?.status).toBe('cancelling')
   })
-  it('says what’s known: a chunk OpenAI never created was charged nothing', async () => {
+  it('one row label: a chunk OpenAI never created is “may be paid” like any other unknown', async () => {
     fake.batches.failUploads = true
     await expect(send(3)).rejects.toThrow(/Nothing was sent/)
     fake.batches.failUploads = false
     const rows = await store.rows(job.id, 'unknown', 0)
     expect(rows.rows.map((r) => r.error)).toEqual(
       Array(3).fill(
-        'OpenAI never created this batch; nothing was charged. It goes again only with Send these again.'
+        'Sent before, with no result on record: it may be paid. It goes again only with Send these again (it may be paid twice) or Redo selected.'
       )
     )
-    expect((await svc.plan(job.id, { kind: 'again' })).neverCreated).toBe(3)
-    // A chunk whose batch can't be found is different: it may be paid.
-    expect((await svc.plan(job.id, { kind: 'next', size: 2 })).neverCreated).toBeUndefined()
+    expect(Object.keys(await svc.plan(job.id, { kind: 'again' }))).not.toContain('neverCreated')
   })
 })
 
@@ -1175,20 +1173,11 @@ describe('Codex round 4', () => {
     // The next chunk is numbered past every chunk on the sent lists too.
     expect((await store.log(job.id)).nextSeq()).toBe(3)
   })
-  it('a resend counts the recipes that may be paid twice (Redo selected too)', async () => {
-    fake.batches.nextCreate = '500'
-    const lost = await send(1)
-    now += NOT_FOUND_AFTER_MS + 1
-    await svc.tick()
-    expect((await chunkOf(lost.id)).state).toBe('unknown')
-    const redo = await svc.plan(job.id, { kind: 'redo', ids: ['RS-000001'] })
-    expect(redo).toMatchObject({ count: 1, maybePaid: 1, neverCreated: 0 })
-    fake.batches.failUploads = true
-    await expect(send(2)).rejects.toThrow(/Nothing was sent/)
-    fake.batches.failUploads = false
-    const again = await svc.plan(job.id, { kind: 'again' })
-    expect(again).toMatchObject({ count: 3, maybePaid: 1, neverCreated: 2 })
-    expect((await svc.plan(job.id, { kind: 'next', size: 1 })).maybePaid).toBeUndefined()
+  it('one resend warning: every resend says “may be paid twice”; only Next chunk says nothing', () => {
+    for (const kind of ['again', 'redo', 'retry'] as const)
+      expect(resendWarning(kind)).toBe(RESEND_WARNING)
+    expect(RESEND_WARNING).toMatch(/may be paid twice/)
+    expect(resendWarning('next')).toBeNull()
   })
 })
 
@@ -1241,33 +1230,6 @@ describe('setting a stopped job aside', () => {
 })
 
 describe('Codex round 5 and the RC18 check', () => {
-  it('the credit split applies only to the key Billing’s credit is for; another key is all billed to card', async () => {
-    let credit: string | null = KEY.fp
-    svc = new BatchService({
-      store,
-      spend,
-      opsFor: (j) => opsFor(j),
-      spending: () => spending,
-      dataDir: data,
-      now: () => now,
-      creditKeyFp: () => credit
-    })
-    spending.providers = {
-      ...spending.providers,
-      openai: {
-        ...spending.providers.openai,
-        credit: { ...spending.providers.openai.credit, enabled: true, monthlyUsd: 100 }
-      }
-    }
-    const same = await svc.plan(job.id, { kind: 'next', size: 3 })
-    expect(same.check.card.cardUsd).toBe(0)
-    credit = 'fp-another-key'
-    const other = await svc.plan(job.id, { kind: 'next', size: 3 })
-    expect(other.check.card.cardUsd).toBeCloseTo(other.boundUsd, 10)
-    expect(other.check.card.notes.join(' ')).toMatch(
-      /isn’t the OpenAI key your credit is set up for/
-    )
-  })
   it('a stopped or set-aside job writes nothing to its folder (no results.csv or report rebuild)', async () => {
     await send(2)
     const before = await readdir(job.folder)
@@ -1293,6 +1255,24 @@ describe('Codex round 5 and the RC18 check', () => {
     await restart()
     expect(spend.heldNow(undefined, 'batch')).toBe(0)
     expect(store.get(job.id).resolved?.[c.id]).toBeDefined()
+  })
+  it('a resolved hold stays resolved: the job’s records back, a restart never holds it again', async () => {
+    const c = await send(2)
+    const list = await readFile(store.jobSentPath(job), 'utf8')
+    await writeFile(store.jobSentPath(job), '{"broken":', { flag: 'a' })
+    await restart()
+    await svc.resolve(job.id, c.id)
+    expect(spend.heldNow(undefined, 'batch')).toBe(0)
+    // The record is put back (a drive reconnected): the job carries on, the hold stays released.
+    await writeFile(store.jobSentPath(job), list)
+    await restart()
+    expect((await store.log(job.id)).stopped).toBeNull()
+    expect(spend.heldNow(undefined, 'batch')).toBe(0)
+    // Later its batch can't be found and it turns unknown: still never held again.
+    const l = await store.log(job.id)
+    await l.put({ ...(await chunkOf(c.id)), state: 'unknown', endedAt: now })
+    await restart()
+    expect(spend.heldNow(undefined, 'batch')).toBe(0)
   })
   it('a healthy job’s open chunk can’t be resolved (it’s still followed)', async () => {
     const c = await send(2)

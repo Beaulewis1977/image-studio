@@ -24,6 +24,7 @@ import {
   MAX_CHUNK,
   ROW_PAGE,
   THUMB_PAGE,
+  resendWarning,
   type BatchColumn,
   type BatchJob,
   type BatchQuality,
@@ -128,41 +129,13 @@ function Section({
   )
 }
 
-/**
- * What's known about recipes sent again: those whose batch OpenAI never
- * created (nothing was charged), and those that may already be paid.
- */
-function resendText(plan: ChunkPlan): string | null {
-  const never = Math.min(plan.neverCreated ?? 0, plan.count)
-  const ran = Math.min(plan.neverRan ?? 0, plan.count)
-  const maybe = Math.min(plan.maybePaid ?? 0, plan.count)
-  if (!never && !ran && !maybe) return null
-  if (!maybe && !ran && never === plan.count)
-    return 'OpenAI never created this batch; nothing was charged for these recipes.'
-  if (!maybe && !never && ran === plan.count)
-    return 'OpenAI never ran these; nothing was charged for them.'
-  const notRun = ran
-    ? `OpenAI never ran ${plural(ran, 'recipe')}; nothing was charged for ${ran === 1 ? 'it' : 'them'}.`
-    : ''
-  const paid = maybe
-    ? `${plural(maybe, 'recipe')} may already be paid at OpenAI, so ${maybe === 1 ? 'it' : 'they'} may be paid twice.`
-    : ''
-  const notCharged = never
-    ? `${plural(never, 'recipe')} ${never === 1 ? 'was' : 'were'} in a batch OpenAI never created (nothing was charged).`
-    : ''
-  return [notCharged, notRun, paid].filter(Boolean).join(' ')
-}
-
-/** What the OK means for this kind of chunk: "never sent twice" only when it's true. */
+/** What the OK means for this kind of chunk: "never sent twice" only for Next chunk. */
 function confirmText(plan: ChunkPlan): string {
   const head = 'This is paid: about the amount below, at most the second figure.'
-  const note = resendText(plan)
-  if (plan.kind === 'next') return `${head} A recipe is never sent twice.`
-  if (plan.kind === 'retry')
-    return `${head} These recipes failed at OpenAI (nothing was charged for them) and are sent again.`
-  if (plan.kind === 'redo')
-    return `${head} These recipes are made again; their old images move to replaced.${note ? ` ${note}` : ''}`
-  return `${head}${note ? ` ${note}` : ''}`
+  const warning = resendWarning(plan.kind)
+  if (!warning) return `${head} A recipe is never sent twice.`
+  const redo = plan.kind === 'redo' ? ' Their old images move to replaced.' : ''
+  return `${head} ${warning}${redo}`
 }
 
 /** The estimate for a chunk, its budgets and problems, and the Send button. */
@@ -189,10 +162,10 @@ function Estimate({ plan, onSend, busy }: { plan: ChunkPlan; onSend: () => void;
             : ''}
         </div>
       )}
-      {resendText(plan) && (
+      {resendWarning(plan.kind) && (
         <p className="mt-2 text-warning" data-batch-again-warning>
           <TriangleAlert className="mr-1 inline size-3.5" />
-          {resendText(plan)}
+          {resendWarning(plan.kind)}
         </p>
       )}
       {plan.check.card.cardUsd > 0 && (

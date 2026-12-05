@@ -32,8 +32,6 @@ export interface BatchStubState {
   blocks: BatchBlock[]
   /** Jobs that can't go on (their record can't be read), by job id. */
   stopped: Record<string, string>
-  /** Send these again: how many were in batches OpenAI never created. */
-  neverCreated: number
 }
 
 const FOLDER = 'C:\\Users\\alex\\Documents\\Recipe batches'
@@ -80,8 +78,7 @@ export function newBatchStub(seed: boolean): BatchStubState {
     sendHold: null,
     importProblems: null,
     blocks: [],
-    stopped: {},
-    neverCreated: 0
+    stopped: {}
   }
   if (seed) {
     const j = job('Recipe test A', {
@@ -295,13 +292,6 @@ export function batchApi(
         inputBytes: pick.length * 900,
         check: { blocks: s.blocks, warnings: [], levels: [], card: { cardUsd: 0, notes: [] } },
         problems: [],
-        ...(req.kind === 'again' || req.kind === 'redo'
-          ? (() => {
-              const unknown = pick.filter((r) => r.status === 'unknown').length
-              const never = Math.min(s.neverCreated, unknown)
-              return { neverCreated: never, maybePaid: unknown - never }
-            })()
-          : {}),
         token: `tok-${req.kind}-${pick.length}`
       }
     },

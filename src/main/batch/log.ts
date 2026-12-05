@@ -405,20 +405,6 @@ export class JobLog {
     return this.listed.has(idKey(id))
   }
 
-  /** OpenAI ended its batch without running it (completed counted only the outputs saved): nothing was charged. */
-  neverRan(id: string): boolean {
-    const o = this.outcomeOf(id)
-    return (
-      o?.t === 'fail' && o.code === 'never_ran' && o.chunk === this.latest.get(idKey(id))?.chunk
-    )
-  }
-
-  /** Its latest chunk never became a batch at OpenAI (nothing was charged for it). */
-  neverCreated(id: string): boolean {
-    const last = this.latest.get(idKey(id))
-    return !!last && this.chunks.get(last.chunk)?.state === 'not-sent' && !this.outcomeOf(id)
-  }
-
   private apply(e: LogEvent): void {
     if (e.t === 'chunk') {
       this.chunks.set(e.c.id, e.c)

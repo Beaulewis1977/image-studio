@@ -262,6 +262,16 @@ export interface ChunkRequest {
   ids?: string[]
 }
 
+/**
+ * The one warning for every resend (anything but Next chunk): its recipes
+ * were sent before, so they may be paid twice.
+ */
+export const RESEND_WARNING = 'These recipes were sent before, so they may be paid twice.'
+
+/** The resend warning for a kind of chunk: none only for Next chunk (it never picks a recipe sent before). */
+export const resendWarning = (kind: ChunkRequest['kind']): string | null =>
+  kind === 'next' ? null : RESEND_WARNING
+
 /** What a chunk would be, for the estimate dialog. */
 export interface ChunkPlan {
   jobId: string
@@ -275,12 +285,6 @@ export interface ChunkPlan {
   check: BatchCheck
   /** Why it can't be sent now (besides budgets). */
   problems: string[]
-  /** Send these again: how many of them were in batches OpenAI never created (nothing was charged). */
-  neverCreated?: number
-  /** A resend: how many OpenAI never ran (their batch ended before them; nothing was charged). */
-  neverRan?: number
-  /** A resend: how many may already be paid at OpenAI (unknown, or paid with results lost): they may be paid twice. */
-  maybePaid?: number
   /** The same plan when sent (the IDs and the bound). */
   token: string
 }

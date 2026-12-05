@@ -19,8 +19,10 @@
 // Only a line in OpenAI's error file with an error makes a recipe failed
 // (Retry failed). A request with no usable line in the output file, or
 // results OpenAI no longer has, is "paid, results lost" (unknown). The chunk
-// settles at the batch as recorded in the log when it ended (its usage
-// totals), never a second lookup.
+// settles at OpenAI's reported usage, as recorded in the log when the batch
+// ended (never a second lookup), or at its whole bound when none is reported.
+// An image's own cost is for information only (results.csv, the Batch page).
+// Old journals may have a `never_ran` failure (25f168f): it's unknown too.
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -210,7 +212,6 @@ export class BatchResults {
     const want = new Map(c.ids.map((id, i) => [idKey(id), { id, hash: c.hashes[i] ?? '' }]))
     const handled = new Set<string>()
     for (const id of c.ids) if (l.outcomeOf(id)?.chunk === c.id) handled.add(idKey(id))
-    const share = c.ids.length ? c.bound / c.ids.length : 0
     for (const [kind, path] of files)
       await readLines(path, async (text) => {
         const res = ops.parseResult(text, job.model)
@@ -218,47 +219,23 @@ export class BatchResults {
         const w = want.get(idKey(res.customId))
         if (!w || handled.has(idKey(w.id))) return
         handled.add(idKey(w.id))
-        await this.one(job, c, w.id, w.hash, res, share, kind === 'err')
+        await this.one(job, c, w.id, w.hash, res, kind === 'err')
       })
-    // Recipes with no usable line in either file. Paid, results lost only if
-    // OpenAI says it completed more than the outputs saved here; otherwise
-    // they never ran (nothing charged: Send these again, no warning).
-    const fromOutputs = c.ids.filter((id) => {
-      const o = l.outcomeOf(id)
-      return o?.chunk === c.id && (o.t === 'img' || !o.retry)
-    }).length
-    const ranMore = (c.remote?.completed ?? Infinity) > fromOutputs
-    const usage = !!c.remote?.usage
+    // Recipes with no usable line in either file: OpenAI may have made (and
+    // charged) them, so paid, results lost (never Retry failed).
     for (const w of want.values()) {
       if (handled.has(idKey(w.id))) continue
-      await this.failed(
-        job,
-        c,
-        ranMore
-          ? {
-              t: 'fail',
-              id: w.id,
-              chunk: c.id,
-              batchId: c.batchId,
-              code: gone ? 'results_gone' : 'results_lost',
-              message: gone
-                ? 'Paid, results lost: OpenAI no longer has the results, so this image couldn’t be saved.'
-                : 'Paid, results lost: OpenAI’s results have no line for it, so it may be paid.',
-              // With no usage reported, its share of the chunk's bound counts.
-              ...(usage ? {} : { cost: share }),
-              at: this.now()
-            }
-          : {
-              t: 'fail',
-              id: w.id,
-              chunk: c.id,
-              batchId: c.batchId,
-              code: 'never_ran',
-              message:
-                'OpenAI never ran this request; nothing was charged. It goes again only with Send these again.',
-              at: this.now()
-            }
-      )
+      await this.failed(job, c, {
+        t: 'fail',
+        id: w.id,
+        chunk: c.id,
+        batchId: c.batchId,
+        code: gone ? 'results_gone' : 'results_lost',
+        message: gone
+          ? 'Paid, results lost: OpenAI no longer has the results, so this image couldn’t be saved.'
+          : 'Paid, results lost: OpenAI’s results have no line for it, so it may be paid.',
+        at: this.now()
+      })
     }
     await this.settle(job, c)
     for (const [, path] of files) await removeTemp(this.d.dataDir, path).catch(() => undefined)
@@ -275,7 +252,6 @@ export class BatchResults {
     id: string,
     hash: string,
     res: BatchResult,
-    share: number,
     /** The line is in OpenAI's error file. */
     fromErrors: boolean
   ): Promise<void> {
@@ -289,19 +265,15 @@ export class BatchResults {
         batchId: c.batchId,
         code: res.code,
         message: fromErrors ? res.message : `Paid, results lost: ${res.message}`,
-        ...(fromErrors
-          ? res.cost && res.cost.usd > 0
-            ? { cost: res.cost.usd }
-            : {}
-          : { cost: res.cost && res.cost.usd > 0 ? res.cost.usd : share }),
+        // What OpenAI reported for its line, if anything (for information only).
+        ...(res.cost && res.cost.usd > 0 ? { cost: res.cost.usd } : {}),
         ...(fromErrors ? { retry: true as const } : {}),
         at: this.now()
       })
       return
     }
-    // An image with no usage reported counts its share of the chunk's bound.
-    const cost = res.cost.usd > 0 ? res.cost.usd : share
-    const img = await this.save(job, c, id, hash, res.image, cost)
+    // What OpenAI reported for its line (for information only; 0 if nothing).
+    const img = await this.save(job, c, id, hash, res.image, res.cost.usd)
     const l = await this.d.store.log(job.id)
     await l.append([img])
     await this.saved(job)
@@ -456,25 +428,15 @@ export class BatchResults {
   }
 
   /**
-   * The chunk's cost, from the batch as recorded in the log when it ended (no
-   * second lookup): with usage reported (even 0), the larger of its results'
-   * own costs and that usage, never the bound; with no usage reported at
-   * all, the bound.
+   * The chunk's cost, one rule: OpenAI's reported usage (even 0), priced as
+   * recorded in the log when the batch ended (no second lookup); if none is
+   * reported, its whole bound. Per-image costs never count here.
    */
   private async settle(job: BatchJob, c: ChunkRecord): Promise<void> {
     const l = await this.d.store.log(job.id)
     const rec = l.chunk(c.id) ?? c
-    let sum = 0
-    for (const id of c.ids) {
-      const o = l.outcomeOf(id)
-      if (o?.chunk === c.id) sum += o.cost ?? 0
-    }
-    const usage = rec.remote?.usage
-    const priced = rec.remote?.usageUsd
-    const usd =
-      usage && typeof priced === 'number' && Number.isFinite(priced)
-        ? Math.max(sum, priced)
-        : Math.max(sum, rec.bound)
+    const priced = rec.remote?.usage ? rec.remote.usageUsd : null
+    const usd = typeof priced === 'number' && Number.isFinite(priced) ? priced : rec.bound
     const cost: Cost = {
       lines: [
         {

@@ -10,7 +10,7 @@ import { runCheck } from '../src/main/batch/check'
 import { readJobFile, removeTemp as removeTempFile } from '../src/main/batch/folder'
 import { headerOf, type ChunkRecord } from '../src/main/batch/log'
 import { BatchResults, readLines, webpArgs } from '../src/main/batch/results'
-import { BatchService, holdKey } from '../src/main/batch/service'
+import { BatchService, holdKey, NOT_FOUND_AFTER_MS } from '../src/main/batch/service'
 import { BatchStore } from '../src/main/batch/store'
 import { SpendLedger } from '../src/main/chat/spend'
 import { checkApiBase } from '../src/main/core/net-guard'
@@ -673,8 +673,8 @@ describe('the folder rule in the final check and clash recovery', () => {
   })
 })
 
-describe('settling from OpenAI’s own counts (the RC18 C check)', () => {
-  it('a batch cancelled before anything ran (usage 0, no files) costs nothing; its recipes never ran', async () => {
+describe('one spending rule and one resend warning (the RC18 C check, Codex round 5)', () => {
+  it('a batch cancelled before anything ran (usage 0, no files) settles at its usage, $0; its recipes are unknown', async () => {
     const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
     const c = await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
     Object.assign(fake.batches.batches.get(c.batchId!)!.obj, {
@@ -690,34 +690,52 @@ describe('settling from OpenAI’s own counts (the RC18 C check)', () => {
     const done = l.chunk(c.id)!
     expect(done.state).toBe('done')
     expect(done.cost).toBe(0)
+    expect(spend.heldNow()).toBe(0)
+    // No "never ran" label: unknown, sent again only with Send these again (which warns).
     for (const id of ['RS-000001', 'RS-000002', 'RS-000003']) {
-      expect(l.outcomeOf(id)).toMatchObject({ t: 'fail', code: 'never_ran' })
-      expect(l.neverRan(id)).toBe(true)
+      expect(l.outcomeOf(id)).toMatchObject({ t: 'fail', code: 'results_lost' })
+      expect(l.statusOf(id)).toBe('unknown')
     }
-    const again = await svc.plan(job.id, { kind: 'again' })
-    expect(again).toMatchObject({ count: 3, neverRan: 3, maybePaid: 0 })
-    expect(await csvText()).toMatch(
-      /^RS-000001,,,,unknown,0\.000000,OpenAI never ran this request/m
-    )
+    expect((await svc.plan(job.id, { kind: 'again' })).count).toBe(3)
   })
-  it('an expired batch: recipes past OpenAI’s completed count never ran; settled at its usage, not the bound', async () => {
+  it('a cancelled resend never hides an earlier possible charge: the rows still say “may be paid”', async () => {
+    // The first batch can't be found: unknown.
+    fake.batches.nextCreate = '500'
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const lost = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    now += NOT_FOUND_AFTER_MS + 1
+    await svc.tick()
+    expect((await store.log(job.id)).chunk(lost.id)!.state).toBe('unknown')
+    // Send these again, cancelled before it runs.
+    const again = await svc.plan(job.id, { kind: 'again' })
+    const c = await svc.send(job.id, { kind: 'again' }, again.token)
+    Object.assign(fake.batches.batches.get(c.batchId!)!.obj, {
+      status: 'cancelled',
+      cancelled_at: Math.floor(now / 1000),
+      output_file_id: null,
+      error_file_id: null,
+      request_counts: { total: 0, completed: 0, failed: 0 },
+      usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
+    })
+    await svc.tick()
+    const rows = await store.rows(job.id, 'unknown', 0)
+    expect(rows.rows.map((r) => r.id)).toEqual(['RS-000001', 'RS-000002'])
+    for (const r of rows.rows) expect(r.error).toMatch(/may be paid/)
+    expect((await svc.plan(job.id, { kind: 'again' })).kind).toBe('again')
+  })
+  it('an expired batch with a missing line: paid, results lost whatever OpenAI’s completed count; settled at its usage', async () => {
     const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
     const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
     finishBatch(fake.batches, c.batchId!, { status: 'expired', drop: ['RS-000002'] })
-    // OpenAI counts one completed request: the one saved.
     const obj = fake.batches.batches.get(c.batchId!)!.obj
     obj.request_counts = { total: 2, completed: 1, failed: 0 }
     await svc.tick()
     const l = await store.log(job.id)
-    expect(l.outcomeOf('RS-000002')).toMatchObject({ t: 'fail', code: 'never_ran' })
+    expect(l.outcomeOf('RS-000002')).toMatchObject({ t: 'fail', code: 'results_lost' })
     const done = l.chunk(c.id)!
-    expect(done.cost).toBeLessThan(c.bound)
-    expect(done.cost).toBeCloseTo(
-      Math.max(l.outcomeOf('RS-000001')!.cost ?? 0, done.remote!.usageUsd!),
-      10
-    )
+    expect(done.cost).toBeCloseTo(done.remote!.usageUsd!, 10)
   })
-  it('usage reported as 0 with a result line missing: paid, results lost, but settled at max(results, usage), never the bound', async () => {
+  it('usage reported as 0: settled at 0 even though the images report their own costs (for information only)', async () => {
     const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
     const c = await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
     finishBatch(fake.batches, c.batchId!, { drop: ['RS-000002'] })
@@ -729,9 +747,19 @@ describe('settling from OpenAI’s own counts (the RC18 C check)', () => {
     await svc.tick()
     const l = await store.log(job.id)
     expect(l.outcomeOf('RS-000002')).toMatchObject({ t: 'fail', code: 'results_lost' })
-    const images = ['RS-000001', 'RS-000003'].reduce((s, id) => s + (l.outcomeOf(id)!.cost ?? 0), 0)
-    expect(l.chunk(c.id)!.cost).toBeCloseTo(images, 10)
-    expect(l.chunk(c.id)!.cost).toBeLessThan(c.bound)
+    expect(l.outcomeOf('RS-000002')!.cost).toBeUndefined()
+    expect(l.outcomeOf('RS-000001')!.cost).toBeGreaterThan(0)
+    expect(l.chunk(c.id)!.cost).toBe(0)
+    expect(spend.batchSpentIn(monthRange(now, spend.timeZone()))).toBe(0)
+  })
+  it('no usage reported: settled at the whole bound, never the images’ own costs', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    finishBatch(fake.batches, c.batchId!, { noUsage: true })
+    await svc.tick()
+    const l = await store.log(job.id)
+    expect(l.statusOf('RS-000001')).toBe('done')
+    expect(l.chunk(c.id)!.cost).toBeCloseTo(c.bound, 10)
   })
 })
 

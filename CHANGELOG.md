@@ -40,12 +40,12 @@ reverses the old "no batch runs" line on purpose.
 - **Chunks:** the next N recipes not sent (your size; up to 50,000 and
   200 MB), **Retry failed** or **Redo selected** (done recipes; failed ones
   go through Retry failed). Each shows its estimate at batch price, the most
-  it can cost, what your credit covers and what would be billed to your card,
-  and budget warnings; it goes only after your OK on the PC, and your OK is
+  it can cost (all of it treated as billed to your card: no credit split) and
+  budget warnings; it goes only after your OK on the PC, and your OK is
   the exact upload: the request file is made when the estimate is shown, and
   Send reads it once, checks its SHA-256 and uploads exactly those bytes,
   with the recipes, each prompt,
-  the most it can cost, the card's part and the budgets. Any change to the
+  the most it can cost and the budgets. Any change to the
   job's settings or CSV after the estimate, or anything else different: "Look
   at the estimate again". One open chunk per job, and a job does one thing at
   a time: from Send until its batch is made, no import, settings change,
@@ -56,7 +56,7 @@ reverses the old "no batch runs" line on purpose.
   always on and always a hard stop: only its amount changes): batch spending also counts toward the OpenAI and
   overall budgets, never the daily cap. A chunk that would go over any hard
   stop isn't sent (no "Send anyway"), and the estimate says which budget
-  stops it (batch, OpenAI or overall). The limits and the card's part are
+  stops it (batch, OpenAI or overall). The limits are
   checked a last time as the very last step before the batch is made (after
   the upload and the folder check, with no wait in between); anything
   changed: nothing is made, "Your limits changed; ask again". A
@@ -75,11 +75,12 @@ reverses the old "no batch runs" line on purpose.
   (a batch that can't be found, a chunk OpenAI never created, a completed
   request with no output line, results OpenAI no longer has: "paid, results
   lost") is **Unknown**, and goes again only with **Send these again** or
-  Redo selected. Every resend says what's known, with counts: "OpenAI never
-  created this batch; nothing was charged", or how many may be paid twice
-  (Redo selected too); "a recipe is never sent twice" only for Next chunk. An
+  Redo selected. **One resend warning:** every resend (Send these again,
+  Retry failed, Redo selected) says "These recipes were sent before, so they
+  may be paid twice"; "a recipe is never sent twice" only for Next chunk. An
   unknown chunk's maximum stays held, in every month, until you resolve it
-  (**Resolve…**, after checking OpenAI's Batches page). Every record file
+  (**Resolve…**, after checking OpenAI's Batches page); a chunk you resolved
+  is never held again, even after a restart. Every record file
   starts with a header line; one that's missing, empty, can't be read or has
   a damaged line, or a field that isn't exactly the expected type, stops that
   job with a clear message (never taken as empty), and **pauses batch
@@ -89,9 +90,7 @@ reverses the old "no batch runs" line on purpose.
   never sends, imports or redoes, and the other jobs send again. Nothing is
   freed for it (its readable holds stay until Resolve…), its folder and
   files are left as they are, and its holds still come from the app's own
-  journal. A recipe whose batch ended before it ran (OpenAI's completed count
-  equals the outputs saved) is "OpenAI never ran these; nothing was charged",
-  sent again only with Send these again (no "may be paid twice"). Resolve…
+  journal. Resolve…
   also works on a stopped or set-aside job's chunk still at OpenAI (only that
   chunk's hold goes). A stopped or set-aside job writes nothing to its
   folder. A damaged `jobs.json`, or a spending record that can't be read,
@@ -119,10 +118,11 @@ reverses the old "no batch runs" line on purpose.
   inside it, and they're checked once more right before a batch is made; if
   the folder's real path changes, the job pauses. The
   results' thumbnails show only the bytes recorded. The app's temporary files
-  in its data folder are removed once used (through the delete rule). A chunk
-  settles at the larger of its results' own costs and OpenAI's usage totals
-  (even 0; never the bound unless OpenAI reports no usage at all), as
-  recorded when the batch ended.
+  in its data folder are removed once used (through the delete rule).
+  **One spending rule:** a chunk settles at OpenAI's reported usage (even 0),
+  as recorded when the batch ended, or at its whole maximum when none is
+  reported. Each image's own cost (in `results.csv` and on the Batch page) is
+  for information only.
 - **`results.csv`** in the job's folder (recipe_id, master file, WebP files,
   status, cost, error, batch id): written whole from the job's log (one row
   per recipe), after every 500 images, when a chunk ends and at every start.
@@ -152,9 +152,9 @@ reverses the old "no batch runs" line on purpose.
   next start; OpenAI keeps them 30 days.
 - results.csv and check-report.csv belong to the app; keep your own edits in
   a copy.
-- The credit / card split for a batch applies only to the key in use (the
-  key Billing's OpenAI credit is for); a job with another key is shown and
-  approved as all billed to card.
+- Batch spend is always treated as billed to card (no credit split, whatever
+  the key); the Billing page still counts it as OpenAI spend, so chats never
+  count on credit a batch may have used.
 - WebP copies run ffmpeg once per image: slow for very large jobs (Google's
   cwebp on `masters\` works as well).
 - Whether your ChatGPT Pro API credit covers batch isn't stated (it covers

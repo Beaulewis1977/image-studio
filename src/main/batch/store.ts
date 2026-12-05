@@ -725,9 +725,7 @@ export class BatchStore {
       if (status === 'unknown' && !row.error)
         row.error = log.stopped
           ? 'The job is stopped (see above).'
-          : log.neverCreated(rid)
-            ? 'OpenAI never created this batch; nothing was charged. It goes again only with Send these again.'
-            : 'Sent before, with no result on record: it may be paid. It goes again only with Send these again (it may be paid twice) or Redo selected.'
+          : 'Sent before, with no result on record: it may be paid. It goes again only with Send these again (it may be paid twice) or Redo selected.'
       return row
     }
     const count = (row: BatchRow): void => {
