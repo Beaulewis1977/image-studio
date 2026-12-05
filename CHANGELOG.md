@@ -83,8 +83,13 @@ reverses the old "no batch runs" line on purpose.
   starts with a header line; one that's missing, empty, can't be read or has
   a damaged line, or a field that isn't exactly the expected type, stops that
   job with a clear message (never taken as empty), and **pauses batch
-  sending for every job** (naming it) until it can be read again; nothing is
-  freed for it, and its holds still come from the app's own journal. A
+  sending for every job** (naming it) until it can be read again, or until
+  you **Set this job aside…** (it warns that its batches already at OpenAI
+  may still finish and be charged): the job is then read-only for good,
+  never sends, imports or redoes, and the other jobs send again. Nothing is
+  freed for it (its readable holds stay until Resolve…), its folder and
+  files are left as they are, and its holds still come from the app's own
+  journal. A
   record file that disappears while the app is open is never made again: the
   send stops. A batch OpenAI refused never ran and costs nothing. Every chunk
   state change goes through one writer that only moves forward.

@@ -709,6 +709,7 @@ export const phoneApi: StudioApi = {
   batchSend: onPc('Batch jobs'),
   batchCancel: onPc('Batch jobs'),
   batchResolve: onPc('Batch jobs'),
+  batchSetAside: onPc('Batch jobs'),
   batchChunks: async () => [],
   batchThumbs: onPc('Batch jobs'),
   batchOpenFolder: onPc('Batch jobs'),

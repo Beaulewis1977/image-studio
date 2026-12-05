@@ -235,6 +235,10 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
     )
   )
   handle(
+    'batch:setAside',
+    pc(async (id: unknown) => d.service.setAside(str(id, 'job')))
+  )
+  handle(
     'batch:resolve',
     pc(async (id: unknown, chunk: unknown) =>
       chunkView(await d.service.resolve(str(id, 'job'), str(chunk, 'chunk', 100)))

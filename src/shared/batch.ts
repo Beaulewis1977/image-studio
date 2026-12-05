@@ -90,6 +90,12 @@ export interface BatchJob extends BatchJobSettings {
    * itself): every request of the job goes with that key only.
    */
   key?: BatchKey
+  /**
+   * A stopped job you set aside (when): permanently read-only (it never
+   * sends, imports or redoes again), and it no longer pauses the other jobs.
+   * Its folder and files stay exactly as they are.
+   */
+  setAside?: number
   /** SHA-256 of the results.csv and check-report.csv the app last wrote (anything else there is yours). */
   written?: Partial<Record<OwnFile, string>>
 }

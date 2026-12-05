@@ -64,6 +64,8 @@ export type JobOps = { ops: ImageBatchOps; key: BatchKey } | { ops: null; proble
 export const NO_KEY = 'Add your OpenAI API key in Settings → Providers & accounts.'
 export const CHANGED = 'The chunk changed since its estimate. Look at the estimate again.'
 export const LIMITS_CHANGED = 'Your limits changed; ask again.'
+export const SET_ASIDE =
+  'This job was set aside: it’s read-only and never sends, imports or redoes again.'
 
 export const NO_JOB_KEY =
   'This job sent a chunk before the app recorded which key it uses (an earlier build), so it’s paused and sends nothing. Make a new job for new chunks.'
@@ -222,6 +224,7 @@ export class BatchService {
   /** Import a CSV (never while the job sends or cancels, during a backup's import, or into a stopped job). Your last OK is gone. */
   import(jobId: string, path: string, columns: ColumnMap): Promise<ImportResult> {
     return this.locked(jobId, 'the CSV import', async () => {
+      if (this.d.store.get(jobId).setAside) throw new BatchError(SET_ASIDE)
       const stopped = (await this.d.store.log(jobId)).stopped
       if (stopped) throw new BatchError(stopped)
       const frozen = this.d.frozen?.()
@@ -234,8 +237,23 @@ export class BatchService {
   /** Change a job's settings (never while it sends). Your last OK is gone. */
   update(jobId: string, patch: Partial<BatchJobSettings>): Promise<BatchJob> {
     return this.locked(jobId, 'the settings change', async () => {
+      if (this.d.store.get(jobId).setAside) throw new BatchError(SET_ASIDE)
       await this.forget(jobId)
       return this.d.store.update(jobId, patch)
+    })
+  }
+
+  /**
+   * Set a stopped job aside (you confirmed the warning): read-only for good,
+   * and the app-wide pause lifts for the other jobs. Holds the app can still
+   * read for it stay until Resolve…; its folder and files stay as they are.
+   */
+  setAside(jobId: string): Promise<BatchJob> {
+    return this.locked(jobId, 'setting the job aside', async () => {
+      await this.forget(jobId)
+      const job = await this.d.store.setAside(jobId, this.now())
+      this.changed(jobId)
+      return job
     })
   }
 
@@ -360,6 +378,7 @@ export class BatchService {
     const ops = k.ops
     const problems: string[] = []
     const l = await this.d.store.log(jobId)
+    if (job.setAside) problems.push(SET_ASIDE)
     if (l.stopped) problems.push(l.stopped)
     // Any job's records damaged or unreadable: sending pauses for every job.
     const other = this.d.store.stoppedJob()

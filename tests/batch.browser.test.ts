@@ -314,6 +314,37 @@ describe('the Batch page', () => {
     }
   })
 
+  it('a stopped job can be set aside, after a warning about batches still at OpenAI', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as { stub: { batch: { stopped: Record<string, string> } } }
+        ).stub.batch
+        s.stopped['job-recipe-test-a'] = 'This job is stopped: its log is damaged.'
+      })
+      await openBatch(page)
+      const main = batchPage(page)
+      await main.locator('[data-batch-set-aside-button]').click()
+      const dialog = page.getByRole('alertdialog')
+      await dialog.waitFor()
+      const text = await dialog.textContent()
+      expect(text).toContain('This job will never send again.')
+      expect(text).toContain(
+        "Any of its batches already at OpenAI may still finish and be charged: check OpenAI's Batches page."
+      )
+      await dialog.getByRole('button', { name: 'Set aside' }).click()
+      await expect.poll(async () => (await calls(page, 'batchSetAside')).length).toBe(1)
+      await main.locator('[data-batch-set-aside]').waitFor()
+      expect(await main.locator('[data-batch-set-aside-button]').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Redo selected with an unknown recipe says it may be paid twice (never “never sent twice”)', async ({
     skip
   }) => {

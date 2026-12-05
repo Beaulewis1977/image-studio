@@ -544,10 +544,27 @@ export class BatchStore {
    */
   stoppedJob(): { name: string; why: string } | null {
     for (const job of this.file.value.jobs) {
+      // A job you set aside no longer pauses the others.
+      if (job.setAside) continue
       const why = this.logs.get(job.id)?.stopped
       if (why) return { name: job.name, why }
     }
     return null
+  }
+
+  /**
+   * Set a stopped job aside (recorded in jobs.json, never in its own records
+   * or folder): read-only for good. Nothing of it is moved or deleted.
+   */
+  async setAside(id: string, at: number): Promise<BatchJob> {
+    const job = this.get(id)
+    if (!(await this.log(id)).stopped)
+      throw new BatchError('Only a stopped job (its records missing or damaged) can be set aside.')
+    if (!job.setAside) {
+      job.setAside = at
+      await this.file.flush()
+    }
+    return job
   }
 
   async hasOpenChunk(id: string): Promise<boolean> {

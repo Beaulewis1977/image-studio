@@ -701,6 +701,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
   const [confirm, setConfirm] = useState(false)
   const [cancelling, setCancelling] = useState<ChunkView | null>(null)
   const [resolving, setResolving] = useState<ChunkView | null>(null)
+  const [settingAside, setSettingAside] = useState(false)
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState<RowFilter>('all')
   const [rowPage, setRowPage] = useState(0)
@@ -825,7 +826,23 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
             className="rounded-lg border border-destructive p-2 text-[13px] text-destructive"
             data-batch-stopped
           >
-            {current.stopped}
+            {current.stopped}{' '}
+            {job.setAside ? (
+              <span className="block pt-1" data-batch-set-aside>
+                Set aside {new Date(job.setAside).toLocaleDateString()}: read-only, it never sends,
+                imports or redoes again. The other jobs send as usual.
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-1"
+                onClick={() => setSettingAside(true)}
+                data-batch-set-aside-button
+              >
+                Set this job aside…
+              </Button>
+            )}
           </p>
         )}
         {current?.csvProblem && (
@@ -1149,6 +1166,24 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
           </ul>
         )}
       </ConfirmDialog>
+      <ConfirmDialog
+        open={settingAside}
+        onOpenChange={(o) => !o && setSettingAside(false)}
+        icon={<TriangleAlert className="size-4 text-destructive" />}
+        title="Set this job aside?"
+        description="This job will never send again. Any of its batches already at OpenAI may still finish and be charged: check OpenAI's Batches page. Its folder and files stay exactly as they are, and the other jobs can send again."
+        confirmLabel="Set aside"
+        destructive
+        onConfirm={async () => {
+          try {
+            await api.batchSetAside(jobId)
+            reloadJobs()
+            loadJob()
+          } catch (e) {
+            toast.error('Not set aside', { description: errorMessage(e) })
+          }
+        }}
+      />
       <ConfirmDialog
         open={!!resolving}
         onOpenChange={(o) => !o && setResolving(null)}

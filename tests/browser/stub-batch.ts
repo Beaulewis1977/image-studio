@@ -165,6 +165,7 @@ type BatchApi = Pick<
   | 'batchSend'
   | 'batchCancel'
   | 'batchResolve'
+  | 'batchSetAside'
   | 'batchChunks'
   | 'batchThumbs'
   | 'batchOpenFolder'
@@ -338,6 +339,13 @@ export function batchApi(
       c.status = 'cancelling'
       emit(id)
       return c
+    },
+    batchSetAside: async (id) => {
+      log('batchSetAside', id)
+      const j = get(id)
+      j.setAside = Date.now()
+      emit(id)
+      return j
     },
     batchResolve: async (id, chunkId) => {
       log('batchResolve', id, chunkId)

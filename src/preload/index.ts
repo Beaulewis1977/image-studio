@@ -246,6 +246,7 @@ const api: StudioApi = {
   batchSend: (id, req, token) => invoke('batch:send', id, req, token),
   batchCancel: (id, chunkId) => invoke('batch:cancel', id, chunkId),
   batchResolve: (id, chunkId) => invoke('batch:resolve', id, chunkId),
+  batchSetAside: (id) => invoke('batch:setAside', id),
   batchChunks: (id) => invoke('batch:chunks', id),
   batchThumbs: (id, page) => invoke('batch:thumbs', id, page),
   batchOpenFolder: (id) => invoke('batch:openFolder', id),

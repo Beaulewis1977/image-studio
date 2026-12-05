@@ -146,7 +146,14 @@ expected types (flags are booleans, times and sequence numbers are numbers,
 states and kinds are known values), the job stops with a clear message
 (every recipe unknown, nothing sent or imported) until it's put back and the
 app restarts; it's never taken as empty. **While any job is stopped, batch
-sending pauses for every job**, with a message naming that job. A stopped
+sending pauses for every job**, with a message naming that job, until its records can be read again or you
+set it aside: **Set this job aside…** warns "This job will never send again.
+Any of its batches already at OpenAI may still finish and be charged: check
+OpenAI's Batches page." After you confirm, the job is permanently read-only
+(it never sends, imports or redoes; recorded in `jobs.json`), the pause lifts
+for the other jobs, and any holds the app can still read for it stay until
+Resolve… (an unreadable journal has nothing to hold: the warning covers
+that). Its folder and files are left exactly as they are. A stopped
 job is left as it is (nothing checked, saved or freed): its holds come from
 the journal (the app's data folder) alone, every open or unknown chunk's
 bound held at each start until it's resolved. (A

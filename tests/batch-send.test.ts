@@ -11,6 +11,7 @@ import {
   jobKey,
   NO_JOB_KEY,
   NOT_FOUND_AFTER_MS,
+  SET_ASIDE,
   type JobOps
 } from '../src/main/batch/service'
 import { BatchStore, mainFolderProblem } from '../src/main/batch/store'
@@ -1185,5 +1186,53 @@ describe('Codex round 4', () => {
     const again = await svc.plan(job.id, { kind: 'again' })
     expect(again).toMatchObject({ count: 3, maybePaid: 1, neverCreated: 2 })
     expect((await svc.plan(job.id, { kind: 'next', size: 1 })).maybePaid).toBeUndefined()
+  })
+})
+
+describe('setting a stopped job aside', () => {
+  it('makes it read-only for good, lifts the app-wide pause, keeps its holds and leaves its files as they are', async () => {
+    const other = await store.create('Recipe test B')
+    const csv = join(dir, 'b.csv')
+    await writeFile(
+      csv,
+      'recipe_id,title,visual_description,ingredient_names\nRB-1,Dish,Plated,a\n'
+    )
+    await store.import(other.id, csv, COLS)
+    const c = await send(2)
+    await writeFile(store.jobSentPath(job), '{"broken":', { flag: 'a' })
+    await restart()
+    // Not stopped: nothing to set aside.
+    await expect(svc.setAside(other.id)).rejects.toThrow(/Only a stopped job/)
+    expect((await svc.plan(other.id, { kind: 'next', size: 1 })).problems[0]).toMatch(
+      /paused for every job/
+    )
+    const before = (await readdir(job.folder)).sort()
+    const listBefore = await readFile(store.jobSentPath(job), 'utf8')
+    await svc.setAside(job.id)
+    // The other jobs send again; this one never sends, imports or redoes.
+    const plan = await svc.plan(other.id, { kind: 'next', size: 1 })
+    expect(plan.problems).toEqual([])
+    for (const req of [
+      { kind: 'next' as const, size: 1 },
+      { kind: 'redo' as const, ids: ['RS-000001'] },
+      { kind: 'again' as const }
+    ])
+      expect((await svc.plan(job.id, req)).problems).toContain(SET_ASIDE)
+    await expect(svc.import(job.id, join(dir, 'r.csv'), COLS)).rejects.toThrow(/set aside/)
+    // Its holds stay until Resolve…; its folder and files are exactly as they were.
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(c.bound, 10)
+    expect((await readdir(job.folder)).sort()).toEqual(before)
+    expect(await readFile(store.jobSentPath(job), 'utf8')).toBe(listBefore)
+    // For good: after a restart too.
+    await restart()
+    expect(store.get(job.id).setAside).toBeDefined()
+    expect((await svc.plan(other.id, { kind: 'next', size: 1 })).problems).toEqual([])
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(c.bound, 10)
+    await svc.send(
+      other.id,
+      { kind: 'next', size: 1 },
+      (await svc.plan(other.id, { kind: 'next', size: 1 })).token
+    )
+    expect(batches()).toHaveLength(2)
   })
 })

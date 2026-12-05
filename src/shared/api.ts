@@ -687,6 +687,8 @@ export interface StudioApi {
   batchCancel(id: string, chunkId: string): Promise<ChunkView>
   /** An unknown chunk you checked on OpenAI's site: its bound is no longer held. */
   batchResolve(id: string, chunkId: string): Promise<ChunkView>
+  /** Set a stopped job aside: read-only for good; the other jobs send again. */
+  batchSetAside(id: string): Promise<BatchJob>
   batchChunks(id: string): Promise<ChunkView[]>
   batchThumbs(id: string, page: number): Promise<ThumbPage>
   batchOpenFolder(id: string): Promise<void>
