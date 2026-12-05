@@ -57,8 +57,9 @@ reverses the old "no batch runs" line on purpose.
   overall budgets, never the daily cap. A chunk that would go over any hard
   stop isn't sent (no "Send anyway"), and the estimate says which budget
   stops it (batch, OpenAI or overall). The limits and the card's part are
-  checked a last time right before the batch is made (after the upload);
-  anything changed: nothing is made, "Your limits changed; ask again". A
+  checked a last time as the very last step before the batch is made (after
+  the upload and the folder check, with no wait in between); anything
+  changed: nothing is made, "Your limits changed; ask again". A
   chunk's cost counts on the day OpenAI ended it. The Billing page shows the
   Batch line, and each job's spend as "Batch: <job name>".
 - **Never charged twice:** a chunk is written to the job's log before
@@ -70,17 +71,20 @@ reverses the old "no batch runs" line on purpose.
   `.sent.ndjson` in the job's folder before its upload, read back as a union.
   Next chunk never picks a recipe on either list; Retry failed takes only
   recipes OpenAI's error file reported with an error, in each recipe's latest
-  chunk. **If in doubt, never again:** anything else sent without a result
+  chunk (by the journal's sequence numbers, never the clock). **If in doubt, never again:** anything else sent without a result
   (a batch that can't be found, a chunk OpenAI never created, a completed
   request with no output line, results OpenAI no longer has: "paid, results
   lost") is **Unknown**, and goes again only with **Send these again** or
-  Redo selected. The estimate says what's known: "OpenAI never created this
-  batch; nothing was charged", or that they may be paid twice. An unknown
-  chunk's maximum stays held, in every month, until you resolve it
+  Redo selected. Every resend says what's known, with counts: "OpenAI never
+  created this batch; nothing was charged", or how many may be paid twice
+  (Redo selected too); "a recipe is never sent twice" only for Next chunk. An
+  unknown chunk's maximum stays held, in every month, until you resolve it
   (**Resolve…**, after checking OpenAI's Batches page). Every record file
   starts with a header line; one that's missing, empty, can't be read or has
-  a damaged or incomplete line stops that job with a clear message (never
-  taken as empty), and its holds still come from the app's own journal. A
+  a damaged line, or a field that isn't exactly the expected type, stops that
+  job with a clear message (never taken as empty), and **pauses batch
+  sending for every job** (naming it) until it can be read again; nothing is
+  freed for it, and its holds still come from the app's own journal. A
   record file that disappears while the app is open is never made again: the
   send stops. A batch OpenAI refused never ran and costs nothing. Every chunk
   state change goes through one writer that only moves forward.

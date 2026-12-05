@@ -744,7 +744,7 @@ describe('the sent lists', () => {
 describe('Retry failed and Redo selected', () => {
   it('Retry picks only rows OpenAI’s error file reported; Redo only done rows (or unknown)', async () => {
     const l = await store.log(job.id)
-    await store.addSent(job, 'c0', ['RS-000002', 'RS-000003', 'RS-000006'], 1)
+    await store.addSent(job, { id: 'c0', seq: 1 }, ['RS-000002', 'RS-000003', 'RS-000006'], 1)
     await l.append([
       {
         t: 'fail',
@@ -849,7 +849,7 @@ describe('the phone', () => {
 describe('Codex round 3', () => {
   it('the sent lists are merged as a union: Retry uses each recipe’s latest chunk across both lists and the journal', async () => {
     const l = await store.log(job.id)
-    await store.addSent(job, 'c0', ['RS-000002'], 1)
+    await store.addSent(job, { id: 'c0', seq: 1 }, ['RS-000002'], 1)
     await l.append([
       {
         t: 'fail',
@@ -865,7 +865,7 @@ describe('Codex round 3', () => {
     // A later chunk on the app's list only (the job folder's list never got it).
     await writeFile(
       store.sentPath(),
-      `${JSON.stringify({ job: job.id, chunk: 'c9', ids: ['RS-000002'], at: 5 })}\n`,
+      `${JSON.stringify({ job: job.id, chunk: 'c9', seq: 9, ids: ['RS-000002'], at: 5 })}\n`,
       { flag: 'a' }
     )
     await restart()
@@ -1015,5 +1015,175 @@ describe('Codex round 3', () => {
     expect((await svc.plan(job.id, { kind: 'again' })).neverCreated).toBe(3)
     // A chunk whose batch can't be found is different: it may be paid.
     expect((await svc.plan(job.id, { kind: 'next', size: 2 })).neverCreated).toBeUndefined()
+  })
+})
+
+describe('Codex round 4', () => {
+  it('the limits check is the very last step before Create (the folder recheck comes first), with no await between', async () => {
+    const events: string[] = []
+    const warnAt = spending.warnAt
+    Object.defineProperty(spending, 'warnAt', {
+      configurable: true,
+      get() {
+        events.push('limits')
+        queueMicrotask(() => events.push('tick'))
+        return warnAt
+      }
+    })
+    const real = ops
+    ops = {
+      ...real,
+      create: (...a) => {
+        events.push('create')
+        return real.create(...a)
+      }
+    }
+    const c = await send(3)
+    expect(c.state).toBe('submitted')
+    const at = events.lastIndexOf('create')
+    expect(events[at - 1]).toBe('limits')
+  })
+  for (const [what, row] of [
+    [
+      'a flag that isn’t a boolean',
+      { t: 'fail', id: 'RS-000001', chunk: 'c1', code: 'x', message: 'm', retry: 1, at: 1 }
+    ],
+    [
+      'a time that isn’t a number',
+      { t: 'fail', id: 'RS-000001', chunk: 'c1', code: 'x', message: 'm', at: '2026-12-04' }
+    ],
+    [
+      'an unknown status',
+      {
+        t: 'chunk',
+        c: {
+          id: 'c1',
+          jobId: 'j',
+          seq: 1,
+          kind: 'next',
+          ids: ['RS-000001'],
+          hashes: ['h'],
+          estimate: 1,
+          bound: 1,
+          state: 'paused',
+          createdAt: 1
+        }
+      }
+    ],
+    [
+      'an unknown chunk kind',
+      {
+        t: 'chunk',
+        c: {
+          id: 'c1',
+          jobId: 'j',
+          seq: 1,
+          kind: 'later',
+          ids: ['RS-000001'],
+          hashes: ['h'],
+          estimate: 1,
+          bound: 1,
+          state: 'done',
+          createdAt: 1
+        }
+      }
+    ],
+    [
+      'a clash flag that isn’t a boolean',
+      {
+        t: 'img',
+        id: 'RS-000001',
+        chunk: 'c1',
+        batchId: 'b',
+        hash: 'h',
+        master: 'masters\\RS-000001.jpg',
+        clash: 'no',
+        width: 1,
+        height: 1,
+        bytes: 1,
+        sha256: 's',
+        cost: 0,
+        at: 1
+      }
+    ]
+  ] as const)
+    it(`a journal row with ${what} is damaged: the job stops`, async () => {
+      await writeFile(
+        join(store.jobDir(job.id), 'log.ndjson'),
+        `${HEADER.log}${JSON.stringify(row)}\n`
+      )
+      await restart()
+      expect((await store.log(job.id)).stopped).toMatch(/This job is stopped: its log/)
+    })
+  for (const [what, row] of [
+    ['a time that isn’t a number', { chunk: 'c1', seq: 1, ids: ['RS-000001'], at: '1' }],
+    ['no sequence number', { chunk: 'c1', ids: ['RS-000001'], at: 1 }],
+    ['a sequence number that isn’t whole', { chunk: 'c1', seq: 1.5, ids: ['RS-000001'], at: 1 }]
+  ] as const)
+    it(`a sent-list row with ${what} is damaged: the job stops`, async () => {
+      await writeFile(store.jobSentPath(job), `${HEADER.sent}${JSON.stringify(row)}\n`)
+      await restart()
+      expect((await store.log(job.id)).stopped).toMatch(/the job folder’s sent list/)
+    })
+  it('a damaged record pauses sending for every job (naming it), and frees no budget', async () => {
+    const other = await store.create('Recipe test B')
+    const csv = join(dir, 'b.csv')
+    await writeFile(
+      csv,
+      'recipe_id,title,visual_description,ingredient_names\nRB-1,Dish,Plated,a\n'
+    )
+    await store.import(other.id, csv, COLS)
+    const c = await send(2)
+    await writeFile(store.jobSentPath(job), '{"broken":', { flag: 'a' })
+    await restart()
+    const plan = await svc.plan(other.id, { kind: 'next', size: 1 })
+    expect(plan.count).toBe(1)
+    expect(plan.problems[0]).toMatch(/paused for every job: the records of the job “Recipe test A”/)
+    await expect(svc.send(other.id, { kind: 'next', size: 1 }, plan.token)).rejects.toThrow(
+      /paused for every job/
+    )
+    // The stopped job is left as it is: still held, never checked or settled.
+    finishBatch(fake.batches, c.batchId!)
+    await svc.tick()
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(c.bound, 10)
+    expect((await chunkOf(c.id)).state).toBe('submitted')
+    expect(batches()).toHaveLength(1)
+  })
+  it('the latest chunk and the next chunk number come from the journal’s sequence numbers, never the clock', async () => {
+    const l = await store.log(job.id)
+    // The clock went back between two chunks: chunk 2 has the earlier time.
+    await store.addSent(job, { id: 'c1', seq: 1 }, ['RS-000002'], 100)
+    await store.addSent(job, { id: 'c2', seq: 2 }, ['RS-000002'], 50)
+    await l.append([
+      {
+        t: 'fail',
+        id: 'RS-000002',
+        chunk: 'c2',
+        code: 'batch_expired',
+        message: 'Expired',
+        retry: true,
+        at: 50
+      }
+    ])
+    await restart()
+    expect(await status('RS-000002')).toBe('failed')
+    expect((await svc.plan(job.id, { kind: 'retry' })).firstIds).toEqual(['RS-000002'])
+    // The next chunk is numbered past every chunk on the sent lists too.
+    expect((await store.log(job.id)).nextSeq()).toBe(3)
+  })
+  it('a resend counts the recipes that may be paid twice (Redo selected too)', async () => {
+    fake.batches.nextCreate = '500'
+    const lost = await send(1)
+    now += NOT_FOUND_AFTER_MS + 1
+    await svc.tick()
+    expect((await chunkOf(lost.id)).state).toBe('unknown')
+    const redo = await svc.plan(job.id, { kind: 'redo', ids: ['RS-000001'] })
+    expect(redo).toMatchObject({ count: 1, maybePaid: 1, neverCreated: 0 })
+    fake.batches.failUploads = true
+    await expect(send(2)).rejects.toThrow(/Nothing was sent/)
+    fake.batches.failUploads = false
+    const again = await svc.plan(job.id, { kind: 'again' })
+    expect(again).toMatchObject({ count: 3, maybePaid: 1, neverCreated: 2 })
+    expect((await svc.plan(job.id, { kind: 'next', size: 1 })).maybePaid).toBeUndefined()
   })
 })

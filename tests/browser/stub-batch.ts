@@ -294,7 +294,13 @@ export function batchApi(
         inputBytes: pick.length * 900,
         check: { blocks: s.blocks, warnings: [], levels: [], card: { cardUsd: 0, notes: [] } },
         problems: [],
-        ...(req.kind === 'again' ? { neverCreated: Math.min(s.neverCreated, pick.length) } : {}),
+        ...(req.kind === 'again' || req.kind === 'redo'
+          ? (() => {
+              const unknown = pick.filter((r) => r.status === 'unknown').length
+              const never = Math.min(s.neverCreated, unknown)
+              return { neverCreated: never, maybePaid: unknown - never }
+            })()
+          : {}),
         token: `tok-${req.kind}-${pick.length}`
       }
     },

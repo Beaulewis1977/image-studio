@@ -112,10 +112,11 @@ made (or nothing was sent) the job is locked: no import, settings change,
 cancel or other send. Then: the chunk is written to the log (synced) and its
 maximum held; **every recipe ID is appended (synced) to both sent lists**
 (`sent.ndjson` in the data folder, then `.sent.ndjson` in the job's folder);
-the file is uploaded (logged); the limits and the card's part are checked a last time
-(anything changed: nothing is made, the hold is released, "Your limits
-changed; ask again"); the batch is created with `metadata` `{app, job,
-chunk}` (logged). After a restart: not uploaded → not sent; uploaded but no
+the file is uploaded (logged); the job's folders are checked again; then,
+as the very last step before Create with no other wait in between, the
+limits and the card's part (anything changed: nothing is made, the hold is
+released, "Your limits changed; ask again"); the batch is created with
+`metadata` `{app, job, chunk}` (logged). After a restart: not uploaded → not sent; uploaded but no
 batch id → the app lists batches back to that time and takes the one with the
 chunk's metadata; not found 10 minutes after the attempt → **unknown**;
 submitted → checked again. Every chunk state change goes through one
@@ -126,20 +127,29 @@ answer never reopens a chunk).
 merged as a union (never one overwriting the other): Next chunk never picks a
 recipe on either list, and Retry failed takes only recipes OpenAI's error
 file reported with an error, in each recipe's latest chunk across both lists
-and the journal. Everything else on a list without a result is **unknown**: a
+and the journal. "Latest" and every other ordering use the journal's own
+sequence number (each sent-list row carries it), never the clock; the next
+chunk is numbered past every chunk in the journal and on the lists.
+Everything else on a list without a result is **unknown**: a
 chunk whose batch can't be found (any reason: the list's page limit, a
 timeout), a chunk OpenAI never created (upload refused, limits changed,
 failed validation), a completed request with no usable line in the output
 file, and results OpenAI no longer has ("paid, results lost"). Unknown
-recipes go again only with **Send these again** or Redo selected; the
-estimate says plainly what's known: "OpenAI never created this batch; nothing
-was charged" for a chunk never created, "may be paid twice" only for the
-others. If the log or either sent list is missing, empty, can't be read, has
-no header line or has a line that isn't JSON or lacks a field, the job stops
-with a clear message (every recipe unknown, nothing sent or imported) until
-it's put back and the app restarts; it's never taken as empty. A stopped
-job's holds still come from the journal (the app's data folder) alone: every
-open or unknown chunk's bound is held at each start until it's resolved. (A
+recipes go again only with **Send these again** or Redo selected. Every
+resend says plainly what's known, with counts: "OpenAI never created this
+batch; nothing was charged" for a chunk never created, and "may be paid
+twice" for unknown or "paid, results lost" recipes (Redo selected too). "A
+recipe is never sent twice" is shown only for Next chunk, where it's true.
+If the log or either sent list is missing, empty, can't be read, has no
+header line, or has a line that isn't JSON or whose fields aren't exactly the
+expected types (flags are booleans, times and sequence numbers are numbers,
+states and kinds are known values), the job stops with a clear message
+(every recipe unknown, nothing sent or imported) until it's put back and the
+app restarts; it's never taken as empty. **While any job is stopped, batch
+sending pauses for every job**, with a message naming that job. A stopped
+job is left as it is (nothing checked, saved or freed): its holds come from
+the journal (the app's data folder) alone, every open or unknown chunk's
+bound held at each start until it's resolved. (A
 crash between a chunk's journal entry and its sent-list writes puts its
 recipes back with Next chunk: nothing was uploaded, so OpenAI can't have
 charged.)

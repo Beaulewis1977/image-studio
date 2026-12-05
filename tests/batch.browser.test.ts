@@ -314,6 +314,40 @@ describe('the Batch page', () => {
     }
   })
 
+  it('Redo selected with an unknown recipe says it may be paid twice (never “never sent twice”)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as {
+            stub: { batch: { rows: Record<string, { status: string }[]> } }
+          }
+        ).stub.batch
+        s.rows['job-recipe-test-a'][6].status = 'unknown'
+      })
+      await openBatch(page)
+      const main = batchPage(page)
+      await main.locator('[data-batch-filter="unknown"]').click()
+      await main.getByLabel('Select RS-000007').click()
+      await main.locator('[data-batch-redo]').click()
+      const warning = main.locator('[data-batch-again-warning]')
+      await warning.waitFor()
+      expect(await warning.textContent()).toContain(
+        '1 recipe may already be paid at OpenAI, so it may be paid twice.'
+      )
+      await main.locator('[data-batch-send]').click()
+      const dialog = page.getByRole('alertdialog')
+      await dialog.waitFor()
+      expect(await dialog.textContent()).toContain('may be paid twice')
+      expect(await dialog.textContent()).not.toContain('never sent twice')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Redo selected estimates only the chosen rows', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h, { batchJob: true })

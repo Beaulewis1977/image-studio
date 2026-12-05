@@ -198,10 +198,16 @@ export class BatchStore {
    * app's, then the job folder's (through the folder rule). Never makes a
    * list: one that went missing while the app was open stops the send.
    */
-  async addSent(job: BatchJob, chunk: string, ids: string[], at: number): Promise<void> {
+  async addSent(
+    job: BatchJob,
+    c: { id: string; seq: number },
+    ids: string[],
+    at: number
+  ): Promise<void> {
     const l = await this.log(job.id)
     if (l.stopped) throw new BatchError(l.stopped)
-    const row: SentRow = { job: job.id, chunk, ids, at }
+    const chunk = c.id
+    const row: SentRow = { job: job.id, chunk, seq: c.seq, ids, at }
     const gone = (what: string) => (err: unknown) => {
       throw (err as NodeJS.ErrnoException).code === 'ENOENT'
         ? new BatchError(
@@ -212,10 +218,10 @@ export class BatchStore {
     await appendNdjson(this.sentPath(), [row], [this.dataDir], true, true).catch(
       gone('The app’s sent list (sent.ndjson)')
     )
-    l.markSent(chunk, ids, at)
+    l.markSent(chunk, ids, c.seq)
     const own = this.jobSentPath(job)
     await assertJobPath(job, own)
-    await appendNdjson(own, [{ chunk, ids, at }], [job.folder], true, true).catch(
+    await appendNdjson(own, [{ chunk, seq: c.seq, ids, at }], [job.folder], true, true).catch(
       gone('The job folder’s sent list (.sent.ndjson)')
     )
   }
@@ -530,6 +536,18 @@ export class BatchStore {
     }
     this.hashes.set(id, { key, byKey })
     return byKey
+  }
+
+  /**
+   * A job whose journal or sent list can't be read or is damaged (records are
+   * read at start): while there's one, batch sending pauses for every job.
+   */
+  stoppedJob(): { name: string; why: string } | null {
+    for (const job of this.file.value.jobs) {
+      const why = this.logs.get(job.id)?.stopped
+      if (why) return { name: job.name, why }
+    }
+    return null
   }
 
   async hasOpenChunk(id: string): Promise<boolean> {

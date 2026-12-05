@@ -124,14 +124,31 @@ function Section({
  * What's known about recipes sent again: those whose batch OpenAI never
  * created (nothing was charged), and those that may already be paid.
  */
-function againText(plan: ChunkPlan): string {
+function resendText(plan: ChunkPlan): string | null {
   const never = Math.min(plan.neverCreated ?? 0, plan.count)
-  const maybe = plan.count - never
-  if (!maybe) return 'OpenAI never created this batch; nothing was charged for these recipes.'
-  const paid = `${plural(maybe, 'recipe')} may already be paid at OpenAI, so ${maybe === 1 ? 'it' : 'they'} may be paid twice.`
-  return never
-    ? `${plural(never, 'recipe')} ${never === 1 ? 'was' : 'were'} in a batch OpenAI never created (nothing was charged); ${paid}`
-    : paid
+  const maybe = Math.min(plan.maybePaid ?? 0, plan.count)
+  if (!never && !maybe) return null
+  if (!maybe && never === plan.count)
+    return 'OpenAI never created this batch; nothing was charged for these recipes.'
+  const paid = maybe
+    ? `${plural(maybe, 'recipe')} may already be paid at OpenAI, so ${maybe === 1 ? 'it' : 'they'} may be paid twice.`
+    : ''
+  const notCharged = never
+    ? `${plural(never, 'recipe')} ${never === 1 ? 'was' : 'were'} in a batch OpenAI never created (nothing was charged).`
+    : ''
+  return [notCharged, paid].filter(Boolean).join(' ')
+}
+
+/** What the OK means for this kind of chunk: "never sent twice" only when it's true. */
+function confirmText(plan: ChunkPlan): string {
+  const head = 'This is paid: about the amount below, at most the second figure.'
+  const note = resendText(plan)
+  if (plan.kind === 'next') return `${head} A recipe is never sent twice.`
+  if (plan.kind === 'retry')
+    return `${head} These recipes failed at OpenAI (nothing was charged for them) and are sent again.`
+  if (plan.kind === 'redo')
+    return `${head} These recipes are made again; their old images move to replaced.${note ? ` ${note}` : ''}`
+  return `${head}${note ? ` ${note}` : ''}`
 }
 
 /** The estimate for a chunk, its budgets and problems, and the Send button. */
@@ -158,10 +175,10 @@ function Estimate({ plan, onSend, busy }: { plan: ChunkPlan; onSend: () => void;
             : ''}
         </div>
       )}
-      {plan.kind === 'again' && (
+      {resendText(plan) && (
         <p className="mt-2 text-warning" data-batch-again-warning>
           <TriangleAlert className="mr-1 inline size-3.5" />
-          {againText(plan)}
+          {resendText(plan)}
         </p>
       )}
       {plan.check.card.cardUsd > 0 && (
@@ -1116,11 +1133,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
         open={confirm && !!plan}
         onOpenChange={(o) => !o && setConfirm(false)}
         title={plan ? `Send ${plural(plan.plan.count, 'image')} to OpenAI?` : 'Send?'}
-        description={
-          plan?.plan.kind === 'again'
-            ? `This is paid: about the amount below, at most the second figure. ${againText(plan.plan)}`
-            : 'This is paid: about the amount below, at most the second figure. A recipe is never sent twice.'
-        }
+        description={plan ? confirmText(plan.plan) : ''}
         confirmLabel={plan ? `Send (about ${formatUsd(plan.plan.estimateUsd)})` : 'Send'}
         onConfirm={send}
       >

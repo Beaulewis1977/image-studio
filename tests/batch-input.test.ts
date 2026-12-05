@@ -227,7 +227,7 @@ describe('jobs', () => {
     // RS-1 and RS-2 have images (made with today's prompts).
     const log = await store.log(job.id)
     const hashes = await store.hashesOf(job.id)
-    await store.addSent(job, 'c1', ['RS-1', 'RS-2'], 1)
+    await store.addSent(job, { id: 'c1', seq: 1 }, ['RS-1', 'RS-2'], 1)
     for (const id of ['RS-1', 'RS-2'])
       await log.append([
         {
@@ -318,7 +318,7 @@ describe('jobs', () => {
     const job = await store.create('A')
     await store.import(job.id, await csv('a.csv', ['RS-1,a,,', 'RS-2,b,,']), COLS)
     const log = await store.log(job.id)
-    await store.addSent(job, 'c1', ['RS-2'], 1)
+    await store.addSent(job, { id: 'c1', seq: 1 }, ['RS-2'], 1)
     await log.append([
       {
         t: 'fail',

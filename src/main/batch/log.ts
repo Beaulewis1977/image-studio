@@ -64,41 +64,109 @@ export interface StrictRead<T> {
   rows: T[]
 }
 
+// Exact types only: a value of another type (a string time, a number flag,
+// an unknown status) makes the record damaged.
+type Row = Record<string, unknown>
+const isObj = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v)
 const str = (v: unknown): v is string => typeof v === 'string' && v.length > 0
+const text = (v: unknown): v is string => typeof v === 'string'
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const int = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0
+const seqOk = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1
 const strs = (v: unknown): v is string[] => Array.isArray(v) && v.every(str)
+const opt = (v: unknown, ok: (x: unknown) => boolean): boolean => v === undefined || ok(v)
+const orNull = (v: unknown, ok: (x: unknown) => boolean): boolean => v === null || ok(v)
+const KINDS: readonly unknown[] = ['next', 'retry', 'redo', 'again']
 
-/** A journal row with every field it needs, of the right type. */
+function validRemote(r: unknown): boolean {
+  if (!isObj(r)) return false
+  return (
+    text(r.status) &&
+    int(r.total) &&
+    int(r.completed) &&
+    int(r.failed) &&
+    opt(r.outputFileId, (v) => orNull(v, str)) &&
+    opt(r.errorFileId, (v) => orNull(v, str)) &&
+    opt(r.resultsExpireAt, (v) => orNull(v, num)) &&
+    opt(r.usage, (v) => orNull(v, (u) => isObj(u) && num(u.input) && num(u.output))) &&
+    opt(r.usageUsd, (v) => orNull(v, num)) &&
+    opt(r.errors, (v) => orNull(v, text))
+  )
+}
+
+function validChunk(c: unknown): boolean {
+  if (!isObj(c)) return false
+  return (
+    str(c.id) &&
+    str(c.jobId) &&
+    seqOk(c.seq) &&
+    KINDS.includes(c.kind) &&
+    strs(c.ids) &&
+    Array.isArray(c.hashes) &&
+    c.hashes.every(text) &&
+    c.hashes.length === c.ids.length &&
+    num(c.estimate) &&
+    num(c.bound) &&
+    typeof c.state === 'string' &&
+    Object.hasOwn(RANK, c.state) &&
+    num(c.createdAt) &&
+    opt(c.inputFileId, str) &&
+    opt(c.batchId, str) &&
+    opt(c.submittedAt, num) &&
+    opt(c.remote, validRemote) &&
+    opt(c.endedAt, num) &&
+    opt(c.cost, num) &&
+    opt(c.error, text) &&
+    opt(c.resolvedAt, num)
+  )
+}
+
+/** A journal row with every field it needs, each of exactly the right type. */
 export function validEvent(e: unknown): e is LogEvent {
-  if (!e || typeof e !== 'object') return false
-  const x = e as Record<string, unknown>
-  if (x.t === 'chunk') {
-    const c = x.c as Record<string, unknown> | null
+  if (!isObj(e)) return false
+  if (e.t === 'chunk') return validChunk(e.c)
+  if (e.t === 'img')
     return (
-      !!c &&
-      typeof c === 'object' &&
-      str(c.id) &&
-      num(c.seq) &&
-      strs(c.ids) &&
-      Array.isArray(c.hashes) &&
-      num(c.bound) &&
-      num(c.createdAt) &&
-      typeof c.state === 'string' &&
-      c.state in RANK
+      str(e.id) &&
+      str(e.chunk) &&
+      text(e.batchId) &&
+      text(e.hash) &&
+      str(e.master) &&
+      opt(e.clash, (v) => v === true) &&
+      int(e.width) &&
+      int(e.height) &&
+      int(e.bytes) &&
+      str(e.sha256) &&
+      num(e.cost) &&
+      opt(e.webp, str) &&
+      opt(e.webpLarge, str) &&
+      opt(e.webpError, text) &&
+      num(e.at)
     )
-  }
-  if (x.t === 'img')
-    return str(x.id) && str(x.chunk) && str(x.master) && str(x.sha256) && num(x.cost)
-  if (x.t === 'fail')
-    return str(x.id) && str(x.chunk) && str(x.code) && typeof x.message === 'string'
+  if (e.t === 'fail')
+    return (
+      str(e.id) &&
+      str(e.chunk) &&
+      opt(e.batchId, text) &&
+      str(e.code) &&
+      text(e.message) &&
+      opt(e.cost, num) &&
+      opt(e.retry, (v) => v === true) &&
+      num(e.at)
+    )
   return false
 }
 
-/** A sent-list row with every field it needs (`job` in the app's list). */
+/** A sent-list row with every field it needs, each of exactly the right type (`job` in the app's list). */
 export function validSent(r: unknown, needJob: boolean): r is SentRow {
-  if (!r || typeof r !== 'object') return false
-  const x = r as Record<string, unknown>
-  return str(x.chunk) && strs(x.ids) && num(x.at) && (!needJob || str(x.job))
+  if (!isObj(r)) return false
+  return (
+    str(r.chunk) &&
+    seqOk(r.seq) &&
+    strs(r.ids) &&
+    num(r.at) &&
+    (needJob ? str(r.job) : r.job === undefined)
+  )
 }
 
 /**
@@ -135,7 +203,13 @@ export async function readStrict<T>(
     if (first) {
       first = false
       const h = row as Record<string, unknown> | null
-      if (!h || h.t !== 'header' || h.file !== want.file || h.v !== want.v) damaged = true
+      const exact =
+        isObj(h) &&
+        Object.keys(h).length === 3 &&
+        h.t === 'header' &&
+        h.file === want.file &&
+        h.v === want.v
+      if (!exact) damaged = true
       else continue
     }
     if (valid(row)) rows.push(row)
@@ -145,10 +219,12 @@ export async function readStrict<T>(
   return { state: damaged ? 'damaged' : 'ok', rows }
 }
 
-/** One row of a sent list: a chunk's recipes, before its upload. */
+/** One row of a sent list: a chunk's recipes, before its upload (`job`: the app's list only). */
 export interface SentRow {
-  job: string
+  job?: string
   chunk: string
+  /** The chunk's journal sequence number (what orders chunks; never the time). */
+  seq: number
   ids: string[]
   at: number
 }
@@ -255,8 +331,10 @@ export class JobLog {
   private open = new Map<string, string>()
   /** Recipes on either sent list. */
   private listed = new Set<string>()
-  /** Each recipe's latest chunk, across both sent lists and the journal (by time). */
-  private latest = new Map<string, { chunk: string; at: number }>()
+  /** Each recipe's latest chunk, across both sent lists and the journal (by journal sequence number). */
+  private latest = new Map<string, { chunk: string; seq: number }>()
+  /** The highest chunk sequence number on either sent list. */
+  private listedSeq = 0
   private rows = 0
   /** Why the job is stopped (a record missing, unreadable or damaged): nothing is sent or written. */
   stopped: string | null = null
@@ -281,11 +359,12 @@ export class JobLog {
     this.outcome.clear()
     this.listed.clear()
     this.latest.clear()
+    this.listedSeq = 0
     this.stopped = null
     this.logBad = r.state !== 'ok'
     for (const e of r.rows) this.apply(e)
     for (const list of lists)
-      for (const row of list.read.rows) this.noteSent(row.chunk, row.ids, row.at)
+      for (const row of list.read.rows) this.noteSent(row.chunk, row.ids, row.seq)
     this.rows = r.rows.length
     if (this.logBad) this.stopped = stoppedBecause('its log (log.ndjson in the app’s data folder)')
     for (const list of lists)
@@ -301,25 +380,24 @@ export class JobLog {
   }
 
   /** On a sent list: listed, and its latest chunk if this one is later (a union, never an overwrite). */
-  private noteSent(chunk: string, ids: string[], at: number): void {
+  private noteSent(chunk: string, ids: string[], seq: number): void {
+    this.listedSeq = Math.max(this.listedSeq, seq)
     for (const id of ids) {
       this.listed.add(idKey(id))
-      this.noteLatest(id, chunk, at)
+      this.noteLatest(id, chunk, seq)
     }
   }
 
-  private noteLatest(id: string, chunk: string, at: number): void {
+  /** The later chunk by its journal sequence number only (never by time). */
+  private noteLatest(id: string, chunk: string, seq: number): void {
     const k = idKey(id)
     const cur = this.latest.get(k)
-    // Later wins; at the same time, the later chunk (its journal sequence).
-    const seq = (c: string): number => this.chunks.get(c)?.seq ?? 0
-    if (!cur || at > cur.at || (at === cur.at && seq(chunk) >= seq(cur.chunk)))
-      this.latest.set(k, { chunk, at })
+    if (!cur || seq >= cur.seq) this.latest.set(k, { chunk, seq })
   }
 
   /** A chunk's recipes are on both sent lists now (written by the store). */
-  markSent(chunk: string, ids: string[], at: number): void {
-    this.noteSent(chunk, ids, at)
+  markSent(chunk: string, ids: string[], seq: number): void {
+    this.noteSent(chunk, ids, seq)
   }
 
   /** Is a recipe on a sent list? */
@@ -336,7 +414,7 @@ export class JobLog {
   private apply(e: LogEvent): void {
     if (e.t === 'chunk') {
       this.chunks.set(e.c.id, e.c)
-      for (const id of e.c.ids) this.noteLatest(id, e.c.id, e.c.createdAt)
+      for (const id of e.c.ids) this.noteLatest(id, e.c.id, e.c.seq)
     } else this.outcome.set(idKey(e.id), e)
   }
 
@@ -409,8 +487,9 @@ export class JobLog {
     return this.allChunks().filter((c) => OPEN_STATES.has(c.state))
   }
 
+  /** The next chunk's sequence number: past every chunk in the journal and on the sent lists. */
   nextSeq(): number {
-    let n = 0
+    let n = this.listedSeq
     for (const c of this.chunks.values()) n = Math.max(n, c.seq)
     return n + 1
   }

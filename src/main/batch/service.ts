@@ -361,6 +361,12 @@ export class BatchService {
     const problems: string[] = []
     const l = await this.d.store.log(jobId)
     if (l.stopped) problems.push(l.stopped)
+    // Any job's records damaged or unreadable: sending pauses for every job.
+    const other = this.d.store.stoppedJob()
+    if (other && !l.stopped)
+      problems.push(
+        `Batch sending is paused for every job: the records of the job “${other.name}” can’t be read or are damaged. Nothing is sent until they can be read again (put them back as they were, then restart the app), and no budget held for it is freed.`
+      )
     const moved = await folderProblem(job)
     if (moved) problems.push(moved)
     const open = l.openChunks()[0]
@@ -457,7 +463,14 @@ export class BatchService {
     const check = this.checkNow(bound)
     const ids = picked.map((r) => r.id)
     // Send these again: which ones OpenAI never made a batch of (nothing was charged).
-    const neverCreated = req.kind === 'again' ? ids.filter((id) => l.neverCreated(id)).length : 0
+    // A resend (Send these again, Redo selected): how many were in batches
+    // OpenAI never created (nothing was charged), and how many may already be
+    // paid (unknown, or paid with results lost): those may be paid twice.
+    const resend = req.kind === 'again' || req.kind === 'redo'
+    const neverCreated = resend ? ids.filter((id) => l.neverCreated(id)).length : 0
+    const maybePaid = resend
+      ? ids.filter((id) => l.statusOf(id) === 'unknown' && !l.neverCreated(id)).length
+      : 0
     const sha = file.digest('hex')
     return {
       plan: {
@@ -470,7 +483,7 @@ export class BatchService {
         inputBytes: bytes,
         check,
         problems,
-        ...(req.kind === 'again' ? { neverCreated } : {}),
+        ...(resend ? { neverCreated, maybePaid } : {}),
         token: tokenOf(jobId, req.kind, ids, hashes, bound.usd, check, sha)
       },
       picked,
@@ -552,7 +565,7 @@ export class BatchService {
       try {
         await this.d.store.lock(jobId, k.key)
         // 2. Every recipe on both sent lists (synced), then the approved file is uploaded.
-        await this.d.store.addSent(job, c.id, c.ids, this.now())
+        await this.d.store.addSent(job, c, c.ids, this.now())
         fileId = await ops.uploadInput(bytes)
       } catch (err) {
         await this.notSent(job, c, `The upload didn’t work: ${(err as Error).message}`)
@@ -563,8 +576,15 @@ export class BatchService {
       }
       c = { ...c, state: 'uploaded', inputFileId: fileId, submittedAt: this.now() }
       await l.put(c)
-      // 3. The limits and the card's part a last time, right before the batch
-      // is made (its own hold set aside, then held again in the same step).
+      // 3. The job's folders a last time (moved or now a link: nothing is made).
+      const moved = await folderProblem(job)
+      if (moved) {
+        await this.notSent(job, c, moved)
+        await drop()
+        throw new BatchError(`Nothing was made: ${moved}`)
+      }
+      // The limits and the card's part, the very last step before Create (its
+      // own hold set aside, then held again), with no other await in between.
       // Anything different from your OK: nothing is made.
       this.d.spend.release(holdKey(c.id))
       const last = this.checkNow(full.bound)
@@ -576,13 +596,6 @@ export class BatchService {
         )
       }
       this.hold(c)
-      // The job's folders a last time too (moved or now a link: nothing is made).
-      const moved = await folderProblem(job)
-      if (moved) {
-        await this.notSent(job, c, moved)
-        await drop()
-        throw new BatchError(`Nothing was made: ${moved}`)
-      }
       // 4. The batch.
       let info: BatchInfo
       try {
@@ -679,6 +692,11 @@ export class BatchService {
     try {
       for (const job of this.d.store.list()) {
         const l = await this.d.store.log(job.id)
+        // A stopped job is left as it is: nothing checked, saved or freed (its holds stay).
+        if (l.stopped) {
+          for (const c of l.openChunks()) this.problems.set(c.id, l.stopped)
+          continue
+        }
         for (const c of l.openChunks()) {
           if (this.busy.has(c.id)) continue
           this.busy.add(c.id)

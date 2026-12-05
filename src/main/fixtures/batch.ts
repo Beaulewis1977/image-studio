@@ -62,7 +62,7 @@ export async function seedBatchFixtures(
   const at = Date.now() - 3 * 3_600_000
   await store.addSent(
     job,
-    'fixture-chunk-1',
+    { id: 'fixture-chunk-1', seq: 1 },
     done.map((r) => r[0]),
     at
   )
