@@ -5,7 +5,9 @@
 // missing, and files left by an interrupted save (reported, never deleted).
 // Written as check-report.csv in the job's folder (a check-report.csv there
 // the app didn't write last is moved into replaced\<date>\ first); only
-// headers are read (a few KB of each file).
+// headers are read (a few KB of each file). The whole check, the scan
+// included, runs inside the report's writer queue, so an older check never
+// lands over a newer one.
 
 import { open, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -52,6 +54,31 @@ export async function runCheck(
   job: BatchJob,
   now = Date.now()
 ): Promise<CheckSummary> {
+  let summary: CheckSummary | null = null
+  await writeOwnFile(
+    job,
+    'check-report.csv',
+    async () => {
+      const r = await scan(store, job)
+      summary = {
+        at: now,
+        checked: r.checked,
+        problems: r.rows.length - 1,
+        byKind: r.byKind,
+        report: 'check-report.csv'
+      }
+      return r.rows.join('')
+    },
+    (sum) => store.setWritten(job.id, 'check-report.csv', sum),
+    now
+  )
+  return summary as unknown as CheckSummary
+}
+
+async function scan(
+  store: BatchStore,
+  job: BatchJob
+): Promise<{ rows: string[]; checked: number; byKind: Record<string, number> }> {
   const l = await store.log(job.id)
   const { list } = await store.recipesOf(job.id)
   const rows: string[] = [csvLine(['problem', 'recipe_id', 'file', 'details'])]
@@ -126,12 +153,5 @@ export async function runCheck(
   for (const name of await names(job.folder))
     if (LEFT_OVER.test(name))
       add('leftover', '', name, 'A file left by an interrupted write (the app never deletes it).')
-  await writeOwnFile(
-    job,
-    'check-report.csv',
-    async () => rows.join(''),
-    (sum) => store.setWritten(job.id, 'check-report.csv', sum),
-    now
-  )
-  return { at: now, checked, problems: rows.length - 1, byKind, report: 'check-report.csv' }
+  return { rows, checked, byKind }
 }

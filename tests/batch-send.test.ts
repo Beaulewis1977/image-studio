@@ -2,13 +2,14 @@
 // money hold, at every point the app could close. Fake OpenAI server and
 // temp folders only: nothing here reaches a real API.
 
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   BatchService,
   holdKey,
   jobKey,
+  NO_JOB_KEY,
   NOT_FOUND_AFTER_MS,
   type JobOps
 } from '../src/main/batch/service'
@@ -153,8 +154,8 @@ describe('a chunk’s estimate', () => {
     expect(plan.check.blocks[1].message).toMatch(/OpenAI budget.*Settings → Billing & budget/)
     expect(fake.batches.files.size).toBe(0)
   })
-  it('the batch budget is always a hard stop (even with an older “hard stop” off)', async () => {
-    spending.batch = { enabled: true, usd: 0.001, hardStop: false }
+  it('the batch budget is always on and always a hard stop (even with an older switch or “hard stop” off)', async () => {
+    spending.batch = { enabled: false, usd: 0.001, hardStop: false }
     const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
     expect(plan.check.blocks.map((b) => b.scope)).toEqual(['batch'])
     await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(
@@ -236,7 +237,9 @@ describe('sending', () => {
     expect(c.state).toBe('not-sent')
     expect(batches()).toEqual([])
     expect(spend.heldNow()).toBe(0)
-    expect(await status('RS-000001')).toBe('unsent')
+    // On the sent lists before the upload: never picked by Next again.
+    expect(await status('RS-000001')).toBe('unknown')
+    expect(await status('RS-000004')).toBe('unsent')
   })
   it('a batch OpenAI refuses (4xx) is not sent', async () => {
     fake.batches.nextCreate = '400'
@@ -269,7 +272,10 @@ describe('sending', () => {
       'RS-000005'
     ])
     expect((await svc.plan(job.id, { kind: 'retry' })).count).toBe(0)
-    // Still held after a restart (this month), and still unknown.
+    // Still held after a restart, in every month after (until you resolve it), and still unknown.
+    await restart()
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(c.bound, 10)
+    now += 70 * 86_400_000
     await restart()
     expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(c.bound, 10)
     // Only "Send these again" (warned: they may be paid twice) or Redo selected picks them.
@@ -278,6 +284,12 @@ describe('sending', () => {
     const redo = await svc.plan(job.id, { kind: 'redo', ids: ['RS-000002'] })
     expect(redo.firstIds).toEqual(['RS-000002'])
     expect(batches()).toEqual([])
+    // Resolved: no longer held (after a restart too); its recipes stay unknown.
+    expect((await svc.resolve(job.id, c.id)).resolvedAt).toBeDefined()
+    expect(spend.heldNow(undefined, 'batch')).toBe(0)
+    await restart()
+    expect(spend.heldNow(undefined, 'batch')).toBe(0)
+    expect(await status('RS-000001')).toBe('unknown')
   })
   it('the limits are checked a last time right before the batch is made (after the upload)', async () => {
     const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
@@ -297,7 +309,7 @@ describe('sending', () => {
     expect(batches()).toEqual([])
     expect((await store.log(job.id)).allChunks()[0].state).toBe('not-sent')
     expect(spend.heldNow()).toBe(0)
-    expect(await status('RS-000001')).toBe('unsent')
+    expect(await status('RS-000001')).toBe('unknown')
   })
   it('an OK covers the card’s part: more of it billed to the card since the estimate asks again', async () => {
     spending.providers.openai = {
@@ -356,7 +368,7 @@ describe('sending', () => {
     )
     expect(fake.batches.files.size).toBe(0)
   })
-  it('one lock per send: no import (and no backup import) until the batch is made', async () => {
+  it('one lock per send: no import, settings change or other send until the batch is made', async () => {
     const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
     const real = ops
     let go: () => void = () => undefined
@@ -369,8 +381,10 @@ describe('sending', () => {
       }
     }
     const sending = svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
-    expect(svc.anyBusy()).toBe(true)
     await expect(svc.import(job.id, join(dir, 'r.csv'), COLS)).rejects.toThrow(
+      /Wait until the chunk being sent is done/
+    )
+    await expect(svc.update(job.id, { quality: 'medium' })).rejects.toThrow(
       /Wait until the chunk being sent is done/
     )
     await expect(svc.send(job.id, { kind: 'next', size: 1 }, plan.token)).rejects.toThrow(
@@ -378,7 +392,7 @@ describe('sending', () => {
     )
     go()
     expect((await sending).state).toBe('submitted')
-    expect(svc.anyBusy()).toBe(false)
+    expect(store.get(job.id).quality).toBe('low')
     expect(batches()).toHaveLength(1)
   })
   it('a 50,000-image chunk’s estimate never blocks the app for long', async () => {
@@ -467,7 +481,8 @@ describe('after a restart', () => {
     expect(after.state).toBe('not-sent')
     expect(after.error).toMatch(/Enqueued token limit/)
     expect(spend.heldNow()).toBe(0)
-    expect(await status('RS-000001')).toBe('unsent')
+    // On the sent lists: only Send these again (or Redo) sends it again.
+    expect(await status('RS-000001')).toBe('unknown')
   })
 })
 
@@ -500,63 +515,144 @@ describe('cancel', () => {
     expect(await l.put({ ...c, state: 'submitted' })).toBe(false)
     expect((await chunkOf(c.id)).state).toBe('downloaded')
   })
+  it('one status writer: two changes at once are checked in turn (a late one never reopens)', async () => {
+    const c = await send(3)
+    const l = await store.log(job.id)
+    // Both start from "submitted": the ending is written first, the late answer after it.
+    const [ended, late] = await Promise.all([
+      l.put({ ...c, state: 'downloaded' }),
+      l.put({ ...c, state: 'submitted', remote: { ...c.remote!, status: 'cancelling' } })
+    ])
+    expect([ended, late]).toEqual([true, false])
+    expect((await chunkOf(c.id)).state).toBe('downloaded')
+    await restart()
+    expect((await chunkOf(c.id)).state).toBe('downloaded')
+  })
+})
+
+describe('your OK is the exact upload', () => {
+  it('the request file is made at the estimate, and exactly that file is uploaded', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const tmp = join(store.jobDir(job.id), 'tmp')
+    const [name] = await readdir(tmp)
+    const made = await readFile(join(tmp, name))
+    const real = ops
+    let sent: Buffer | null = null
+    ops = {
+      ...real,
+      uploadInput: async (file) => {
+        sent = await readFile(file)
+        return real.uploadInput(file)
+      }
+    }
+    await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
+    expect(sent).toEqual(made)
+    // Used: removed (the app's own temp file).
+    expect(await readdir(tmp)).toEqual([])
+  })
+  it('a request file changed since the estimate is never uploaded: ask again', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const tmp = join(store.jobDir(job.id), 'tmp')
+    const [name] = await readdir(tmp)
+    await writeFile(join(tmp, name), '{"custom_id":"RS-000001","method":"POST"}\n', { flag: 'a' })
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(
+      /changed since its estimate/
+    )
+    expect(fake.batches.files.size).toBe(0)
+    expect((await store.log(job.id)).allChunks()).toEqual([])
+  })
+  it('a settings change after the estimate asks again (even one that leaves the requests alike)', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    await svc.update(job.id, { webp: true })
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(
+      /changed since its estimate/
+    )
+    expect(fake.batches.files.size).toBe(0)
+  })
+  it('a job is style text only: every request makes an image from a prompt (no input images)', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const tmp = join(store.jobDir(job.id), 'tmp')
+    const text = await readFile(join(tmp, (await readdir(tmp))[0]), 'utf8')
+    const lines = text.trim().split('\n')
+    for (const l of lines) {
+      const x = JSON.parse(l) as { url: string; body: Record<string, unknown> }
+      expect(x.url).toBe('/v1/images/generations')
+      expect(Object.keys(x.body).sort()).toEqual(
+        ['model', 'n', 'output_compression', 'output_format', 'prompt', 'quality', 'size'].sort()
+      )
+    }
+    expect(plan.count).toBe(3)
+  })
 })
 
 describe('one job, one key', () => {
-  it('a job keeps the key it was first sent with; removed or changed, it pauses and says so', async () => {
+  it('a job keeps the key it was first sent with (by fingerprint); removed, it pauses; the same key added again resumes it', async () => {
     const used: string[] = []
-    const keys: Record<string, BatchKey> = {
-      a: { id: 'a', fp: 'fp-a', name: 'Personal' },
-      b: { id: 'b', fp: 'fp-b', name: 'Work' }
-    }
+    // Saved keys by id; a job finds its own by fingerprint.
+    let saved: BatchKey[] = [
+      { id: 'a', fp: 'fp-a', name: 'Personal' },
+      { id: 'b', fp: 'fp-b', name: 'Work' }
+    ]
     let active = 'a'
+    const find = (fp?: string): BatchKey | null =>
+      saved.find((k) => (fp === undefined ? k.id === active : k.fp === fp)) ?? null
     const opsByKey = new Map<string, ImageBatchOps>()
     opsFor = (j) => {
-      const r = jobKey(j, (id) => keys[id ?? active] ?? null)
+      const r = jobKey(j, find)
       if ('problem' in r) return { ops: null, problem: r.problem }
-      let o = opsByKey.get(r.key.id)
+      let o = opsByKey.get(r.key.fp)
       if (!o) {
-        const id = r.key.id
+        const fp = r.key.fp
         const c = new OpenAIClient({
           base: checkApiBase(fake.base, true),
           fetcher: createFetcher(fetch),
           streamFetcher: createStreamFetcher(fetch),
           getKey: async () => {
-            used.push(id)
-            return `sk-fake-ok-batchkey${id}0000001`
+            used.push(fp)
+            return `sk-fake-ok-batchkey${fp}0000001`
           }
         })
         o = createOpenAIBatchOps(() => c)
-        opsByKey.set(id, o)
+        opsByKey.set(fp, o)
       }
       return { ops: o, key: r.key }
     }
     const c = await send(3)
-    expect(store.get(job.id).key).toEqual(keys.a)
+    expect(store.get(job.id).key).toEqual(saved[0])
     // Another key in use now: this job still goes with its own.
     active = 'b'
     used.length = 0
     await svc.tick()
-    expect(used).toEqual(['a'])
+    expect(used).toEqual(['fp-a'])
     // Its key removed: the job pauses (nothing sent or checked) and says so.
-    delete keys.a
+    saved = saved.filter((k) => k.id !== 'a')
     used.length = 0
     await svc.tick()
     expect(used).toEqual([])
-    expect(svc.problems.get(c.id)).toMatch(/“Personal”\) was removed or changed/)
+    expect(svc.problems.get(c.id)).toMatch(/“Personal”\) isn’t saved any more/)
     expect((await svc.plan(job.id, { kind: 'next', size: 1 })).problems).toContainEqual(
-      expect.stringMatching(/was removed or changed, so the job is paused/)
+      expect.stringMatching(/so the job is paused/)
     )
-    // Changed (same id, another key): paused too.
-    keys.a = { id: 'a', fp: 'fp-other', name: 'Personal' }
-    expect(jobKey(store.get(job.id), (id) => keys[id ?? active] ?? null)).toMatchObject({
-      problem: expect.stringMatching(/removed or changed/)
+    // The same key added again (a new id, the same fingerprint): the job goes on.
+    saved.push({ id: 'a2', fp: 'fp-a', name: 'Personal again' })
+    await svc.tick()
+    expect(used).toEqual(['fp-a'])
+    expect(svc.problems.get(c.id)).toBeUndefined()
+  })
+  it('a job that sent with no key recorded (an earlier build) is paused and sends nothing', async () => {
+    const find = (): BatchKey => KEY
+    expect(jobKey({ ...store.get(job.id), locked: true, key: undefined }, find)).toEqual({
+      problem: NO_JOB_KEY
+    })
+    // A job that never sent takes the key in use at its first chunk.
+    expect(jobKey({ ...store.get(job.id), locked: false, key: undefined }, find)).toEqual({
+      key: KEY
     })
   })
 })
 
-describe('a job log that can’t be read', () => {
-  it('stops the job: never taken as empty, nothing sent or imported', async () => {
+describe('a job’s records missing or damaged', () => {
+  it('a log that can’t be read stops the job: never taken as empty, nothing sent or imported', async () => {
     await send(3)
     const path = join(store.jobDir(job.id), 'log.ndjson')
     await rm(path)
@@ -564,26 +660,98 @@ describe('a job log that can’t be read', () => {
     await mkdir(path)
     await restart()
     const l = await store.log(job.id)
-    expect(l.unreadable).toBe(true)
+    expect(l.stopped).toMatch(/its log \(log\.ndjson/)
     expect(l.statusOf('RS-000004')).toBe('unknown')
     const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
     expect(plan.count).toBe(0)
-    expect(plan.problems[0]).toMatch(/log\.ndjson .* can’t be read, so the job is stopped/)
+    expect(plan.problems[0]).toMatch(/This job is stopped: its log/)
     await expect(svc.send(job.id, { kind: 'next', size: 2 }, plan.token)).rejects.toThrow(
-      /can’t be read/
+      /This job is stopped/
     )
-    await expect(svc.import(job.id, join(dir, 'r.csv'), COLS)).rejects.toThrow(/can’t be read/)
-    // A backup's import waits too.
-    expect(store.anyOpenNow()).toBe(true)
+    await expect(svc.import(job.id, join(dir, 'r.csv'), COLS)).rejects.toThrow(
+      /This job is stopped/
+    )
     expect(batches()).toHaveLength(1)
+  })
+  const damage = async (path: string, how: 'missing' | 'damaged'): Promise<void> => {
+    if (how === 'missing') await rm(path)
+    else await writeFile(path, '{"chunk":"x","ids":["RS-000001"]}\n{"chunk":', { flag: 'a' })
+  }
+  for (const [what, file] of [
+    ['log', (): string => join(store.jobDir(job.id), 'log.ndjson')],
+    ['app sent list', (): string => store.sentPath()],
+    ['job folder sent list', (): string => store.jobSentPath(job)]
+  ] as const)
+    for (const how of ['missing', 'damaged'] as const)
+      it(`a ${what} that is ${how} (the job sent a chunk) stops the job`, async () => {
+        await send(3)
+        await damage(file(), how)
+        await restart()
+        const l = await store.log(job.id)
+        expect(l.stopped).toMatch(/This job is stopped/)
+        expect(l.statusOf('RS-000004')).toBe('unknown')
+        const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+        expect(plan.count).toBe(0)
+        expect(plan.problems[0]).toMatch(/This job is stopped/)
+        expect(batches()).toHaveLength(1)
+      })
+})
+
+describe('the sent lists', () => {
+  it('every recipe of a chunk is on both lists (synced) before the upload', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const real = ops
+    const seen: string[][] = []
+    ops = {
+      ...real,
+      uploadInput: async (file) => {
+        for (const p of [store.sentPath(), store.jobSentPath(job)])
+          seen.push(
+            (await readFile(p, 'utf8'))
+              .trim()
+              .split('\n')
+              .flatMap((l) => (JSON.parse(l) as { ids: string[] }).ids)
+          )
+        return real.uploadInput(file)
+      }
+    }
+    await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
+    const ids = ['RS-000001', 'RS-000002', 'RS-000003']
+    expect(seen).toEqual([ids, ids])
+  })
+  it('Next never picks a recipe on either list, even with its log lost', async () => {
+    await send(3)
+    // The log goes back to empty (a record from before the chunk): the lists still know.
+    await writeFile(join(store.jobDir(job.id), 'log.ndjson'), '')
+    await restart()
+    const plan = await svc.plan(job.id, { kind: 'next', size: 5 })
+    expect(plan.firstIds).toEqual(['RS-000004', 'RS-000005'])
+    // Only on the job folder's list (the app's lost that row): still never picked.
+    await writeFile(store.sentPath(), '')
+    await restart()
+    expect((await svc.plan(job.id, { kind: 'next', size: 5 })).firstIds).toEqual([
+      'RS-000004',
+      'RS-000005'
+    ])
   })
 })
 
 describe('Retry failed and Redo selected', () => {
-  it('Retry picks failed rows; Redo only done rows (failed ones go through Retry)', async () => {
+  it('Retry picks only rows OpenAI’s error file reported; Redo only done rows (or unknown)', async () => {
     const l = await store.log(job.id)
+    await store.addSent(job, 'c0', ['RS-000002', 'RS-000003', 'RS-000006'], 1)
     await l.append([
-      { t: 'fail', id: 'RS-000002', chunk: 'c0', code: 'batch_expired', message: 'Expired', at: 1 },
+      {
+        t: 'fail',
+        id: 'RS-000002',
+        chunk: 'c0',
+        code: 'batch_expired',
+        message: 'Expired',
+        retry: true,
+        at: 1
+      },
+      // A completed request with no output line: paid, results lost (never Retry).
+      { t: 'fail', id: 'RS-000006', chunk: 'c0', code: 'results_lost', message: 'Lost', at: 1 },
       {
         t: 'img',
         id: 'RS-000003',
@@ -601,6 +769,7 @@ describe('Retry failed and Redo selected', () => {
     ])
     const retry = await svc.plan(job.id, { kind: 'retry' })
     expect(retry.firstIds).toEqual(['RS-000002'])
+    expect(await status('RS-000006')).toBe('unknown')
     const redo = await svc.plan(job.id, {
       kind: 'redo',
       ids: ['RS-000003', 'RS-000001', 'rs-000002']

@@ -77,6 +77,9 @@ export interface BatchJob extends BatchJobSettings {
   name: string
   /** The job's folder: <main folder>\<name>. */
   folder: string
+  /** Its real path, and its main folder's, recorded when it was made (the folder rule checks them). */
+  folderReal?: string
+  mainReal?: string
   createdAt: number
   /** Its first chunk was sent: style, template, model and quality can't change. */
   locked: boolean
@@ -91,7 +94,7 @@ export interface BatchJob extends BatchJobSettings {
   written?: Partial<Record<OwnFile, string>>
 }
 
-/** A saved key, by its id and the start of its SHA-256 (never the key). */
+/** A saved key, matched by its fingerprint (the start of its SHA-256, never the key); its id and name as they were. */
 export interface BatchKey {
   id: string
   fp: string
@@ -204,6 +207,19 @@ export type RowStatus = 'unsent' | 'sending' | 'sent' | 'done' | 'failed' | 'unk
 
 export type RowFilter = 'all' | RowStatus | 'changed' | 'missing'
 
+/** Every row filter the Batch page can ask for (anything else is taken as all). */
+export const ROW_FILTERS: readonly RowFilter[] = [
+  'all',
+  'unsent',
+  'sending',
+  'sent',
+  'done',
+  'failed',
+  'unknown',
+  'changed',
+  'missing'
+]
+
 /** One row of the Batch page's recipe table. */
 export interface BatchRow {
   id: string
@@ -292,6 +308,8 @@ export interface ChunkView {
   endedAt?: number
   resultsExpireAt?: number | null
   error?: string
+  /** An unknown chunk you resolved (its bound is no longer held). */
+  resolvedAt?: number
   /** The last problem following it (it's tried again every minute). */
   problem?: string
 }

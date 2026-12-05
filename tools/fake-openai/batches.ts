@@ -130,6 +130,8 @@ export interface FinishOptions {
   undone?: string[]
   /** Leave the batch's usage totals out. */
   noUsage?: boolean
+  /** custom_ids made (and counted) whose output line is left out of the results file. */
+  drop?: string[]
 }
 
 /** End a batch now: its output and error files are made. */
@@ -139,6 +141,7 @@ export function finishBatch(state: FakeBatchState, id: string, o: FinishOptions 
   const status = o.status ?? 'completed'
   const fail = new Set(o.fail ?? [])
   const undone = new Set(o.undone ?? [])
+  const drop = new Set(o.drop ?? [])
   const out: string[] = []
   const errs: string[] = []
   let input = 0
@@ -192,6 +195,7 @@ export function finishBatch(state: FakeBatchState, id: string, o: FinishOptions 
     input += textTokens
     output += outT
     completed++
+    if (drop.has(cid)) continue
     out.push(
       JSON.stringify({
         id: nextId('batch_req_'),

@@ -1,15 +1,16 @@
 // Batch jobs (Phase 15): each has a name, its own folder inside the main
 // folder (Settings → Batch), an imported CSV and its settings. The app's own
-// records are in <data>\batch\: jobs.json (every job), and per job
-// recipes.ndjson (the last import) and log.ndjson (chunks and images).
-// Nothing here goes to the network.
+// records are in <data>\batch\: jobs.json (every job), sent.ndjson (every
+// recipe ever put in a chunk, by job), and per job recipes.ndjson (the last
+// import) and log.ndjson (chunks and images). A job's folder carries its own
+// sent list too (.sent.ndjson). Nothing here goes to the network.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, realpath, stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { JsonStore, writeFileAtomic } from '../core/json-store'
-import { readNdjson } from '../core/ndjson'
-import { isInside } from '../core/safe-paths'
+import { appendNdjson, readNdjson } from '../core/ndjson'
+import { assertRealInside, isInside } from '../core/safe-paths'
 import {
   BATCH_COLUMNS,
   BATCH_MODELS,
@@ -38,7 +39,8 @@ import {
   type RowStatus
 } from '../../shared/batch'
 import { CsvError, readCsv } from './csv'
-import { JobLog } from './log'
+import { assertJobPath, folderProblem } from './folder'
+import { JobLog, readStrict, type SentList, type SentRow } from './log'
 
 export class BatchError extends Error {}
 
@@ -64,6 +66,13 @@ export function promptHash(prompt: string): string {
   return createHash('sha256').update(prompt, 'utf8').digest('hex').slice(0, 32)
 }
 
+/** Make an empty file if it isn't there (never changes one that is). */
+async function touch(path: string, roots: readonly string[]): Promise<void> {
+  await assertRealInside(path, roots)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, '', { flag: 'a' })
+}
+
 const norm = (h: string): string =>
   h
     .trim()
@@ -81,7 +90,9 @@ export class BatchStore {
   constructor(
     private readonly dataDir: string,
     /** Settings → Batch → main folder (null: not chosen yet). */
-    private readonly mainFolder: () => string | null
+    private readonly mainFolder: () => string | null,
+    /** Its real path, recorded when it was chosen (a job is made only while it's the same). */
+    private readonly mainReal: () => string | null = () => null
   ) {
     this.file = new JsonStore<JobsFile>(join(this.dir(), 'jobs.json'), [dataDir], () => ({
       jobs: []
@@ -94,6 +105,16 @@ export class BatchStore {
 
   jobDir(id: string): string {
     return join(this.dir(), id)
+  }
+
+  /** The app's sent list (every job's). */
+  sentPath(): string {
+    return join(this.dir(), 'sent.ndjson')
+  }
+
+  /** A job's own sent list, in its folder. */
+  jobSentPath(job: BatchJob): string {
+    return join(job.folder, '.sent.ndjson')
   }
 
   async load(): Promise<void> {
@@ -113,15 +134,49 @@ export class BatchStore {
     return j
   }
 
-  /** The job's log (loaded once). */
+  /** The job's log and sent lists (loaded once, at start). */
   async log(id: string): Promise<JobLog> {
     let l = this.logs.get(id)
     if (!l) {
+      const job = this.get(id)
       l = new JobLog(join(this.jobDir(id), 'log.ndjson'), () => [this.dataDir])
-      await l.load()
+      const app = await readStrict<SentRow>(this.sentPath())
+      const own: SentList['read'] = await assertJobPath(job, this.jobSentPath(job)).then(
+        () => readStrict<SentRow>(this.jobSentPath(job)),
+        async () => ({
+          state: 'refused' as const,
+          rows: [],
+          why: (await folderProblem(job)) ?? 'The job’s folder can’t be read.'
+        })
+      )
+      await l.load(
+        [
+          {
+            what: 'the app’s sent list (sent.ndjson in the app’s data folder)',
+            read: { ...app, rows: app.rows.filter((r) => r && r.job === id) }
+          },
+          { what: 'the job folder’s sent list (.sent.ndjson)', read: own }
+        ],
+        job.locked
+      )
       this.logs.set(id, l)
     }
     return l
+  }
+
+  /**
+   * Put a chunk's recipes on both sent lists (synced), before its upload: the
+   * app's, then the job folder's (through the folder rule).
+   */
+  async addSent(job: BatchJob, chunk: string, ids: string[], at: number): Promise<void> {
+    const l = await this.log(job.id)
+    if (l.stopped) throw new BatchError(l.stopped)
+    const row: SentRow = { job: job.id, chunk, ids, at }
+    await appendNdjson(this.sentPath(), [row], [this.dataDir], true)
+    l.markSent(chunk, ids)
+    const own = this.jobSentPath(job)
+    await assertJobPath(job, own)
+    await appendNdjson(own, [{ chunk, ids, at }], [job.folder], true)
   }
 
   /**
@@ -136,6 +191,12 @@ export class BatchStore {
     const st = await stat(main).catch(() => null)
     if (!st?.isDirectory())
       throw new BatchError('The main folder isn’t there. Choose it again in Settings → Batch.')
+    const mainReal = await realpath(main)
+    const recorded = this.mainReal()
+    if (recorded && recorded.toLowerCase() !== mainReal.toLowerCase())
+      throw new BatchError(
+        'The main folder isn’t the folder it was when you chose it (moved, or now a link). Choose it again in Settings → Batch.'
+      )
     if (this.file.value.jobs.some((j) => j.name.toLowerCase() === name.toLowerCase()))
       throw new BatchError(`There’s already a job named “${name}”.`)
     const folder = join(main, name)
@@ -154,10 +215,17 @@ export class BatchStore {
       id: randomUUID(),
       name,
       folder,
+      folderReal: await realpath(folder),
+      mainReal,
       createdAt: Date.now(),
       locked: false,
       csv: null
     }
+    // Its records exist from the start (empty): later, a missing one was lost.
+    await touch(join(this.jobDir(job.id), 'log.ndjson'), [this.dataDir])
+    await touch(this.sentPath(), [this.dataDir])
+    await assertJobPath(job, this.jobSentPath(job))
+    await touch(this.jobSentPath(job), [folder])
     this.file.value.jobs.push(job)
     await this.file.flush()
     return job
@@ -340,21 +408,27 @@ export class BatchStore {
     }
   }
 
-  /** recipes.ndjson (the last import, then the recipes kept from earlier ones), written a piece at a time. */
+  /**
+   * recipes.ndjson (the last import, then the recipes kept from earlier ones),
+   * written in pieces (never one whole-file string), atomic.
+   */
   private async writeRecipes(id: string, all: BatchRecipe[]): Promise<void> {
-    const parts: string[] = []
-    for (let i = 0; i < all.length; i++) {
-      if (i % BREATHE_EVERY === 0) await breathe()
-      const r = all[i]
-      const row: (string | number)[] = [r.id, r.title, r.visual, r.ingredients]
-      if (r.missing) row.push(1)
-      parts.push(JSON.stringify(row))
+    async function* pieces(): AsyncGenerator<string> {
+      let part = ''
+      for (let i = 0; i < all.length; i++) {
+        const r = all[i]
+        const row: (string | number)[] = [r.id, r.title, r.visual, r.ingredients]
+        if (r.missing) row.push(1)
+        part += JSON.stringify(row) + '\n'
+        if (part.length > 256 * 1024 || (i + 1) % BREATHE_EVERY === 0) {
+          yield part
+          part = ''
+          await breathe()
+        }
+      }
+      if (part) yield part
     }
-    await writeFileAtomic(
-      join(this.jobDir(id), 'recipes.ndjson'),
-      parts.length ? parts.join('\n') + '\n' : '',
-      [this.dataDir]
-    )
+    await writeFileAtomic(join(this.jobDir(id), 'recipes.ndjson'), pieces(), [this.dataDir])
     this.hashes.delete(id)
     this.cache(id, all)
   }
@@ -410,15 +484,9 @@ export class BatchStore {
     return byKey
   }
 
-  /** Any job with a chunk open now, or a log that can't be read (logs are loaded at start). */
-  anyOpenNow(): boolean {
-    for (const l of this.logs.values()) if (l.unreadable || l.openChunks().length) return true
-    return false
-  }
-
   async hasOpenChunk(id: string): Promise<boolean> {
     const l = await this.log(id)
-    return l.unreadable || l.openChunks().length > 0
+    return !!l.stopped || l.openChunks().length > 0
   }
 
   /** One page of a job's recipes, by filter, with the count for each filter. */
@@ -465,6 +533,10 @@ export class BatchStore {
         row.error = o.message
         row.batchId = o.batchId
       }
+      if (status === 'unknown' && !row.error)
+        row.error = log.stopped
+          ? 'The job is stopped (see above).'
+          : 'Sent before, with no result on record: it may be paid. It goes again only with Send these again or Redo selected.'
       return row
     }
     const count = (row: BatchRow): void => {

@@ -254,20 +254,13 @@ export class SpendLedger {
    * may have been charged, or is gone at Google: Phase 9b). It counts against
    * the month's budgets (never the daily cap) until then.
    */
-  holdForMonth(
-    key: string,
-    at: number,
-    usd: number,
-    by?: Record<string, number>,
-    /** A batch chunk that may have been charged (Phase 15): the batch budget's, not the video's. */
-    kind: 'video' | 'batch' = 'video'
-  ): void {
+  holdForMonth(key: string, at: number, usd: number, by?: Record<string, number>): void {
     if (usd > 0)
       this.dayHolds.set(key, {
         day: '',
         until: monthRange(at, this.timeZone()).end,
         usd,
-        ...(kind === 'batch' ? { batch: true } : { video: true }),
+        video: true,
         ...(by ? { by } : {})
       })
   }
@@ -357,10 +350,11 @@ export class SpendLedger {
         )
       : null
     if (video) out.push(video)
-    // Batch (Phase 15), per calendar month, last. Always a hard stop.
+    // Batch (Phase 15), per calendar month, last. Always on, always a hard
+    // stop (only its amount changes; an older settings file's switch is ignored).
     const batch = s.batch
       ? budgetLine(
-          { ...s.batch, hardStop: true },
+          { ...s.batch, enabled: true, hardStop: true },
           'batch',
           'Batch',
           month,

@@ -685,6 +685,8 @@ export interface StudioApi {
   batchSend(id: string, req: ChunkRequest, token: string): Promise<ChunkView>
   /** Cancel at OpenAI (images already made are still charged). */
   batchCancel(id: string, chunkId: string): Promise<ChunkView>
+  /** An unknown chunk you checked on OpenAI's site: its bound is no longer held. */
+  batchResolve(id: string, chunkId: string): Promise<ChunkView>
   batchChunks(id: string): Promise<ChunkView[]>
   batchThumbs(id: string, page: number): Promise<ThumbPage>
   batchOpenFolder(id: string): Promise<void>

@@ -2,27 +2,33 @@
 //  - a chunk is written to the job's log (synced) before anything goes to
 //    OpenAI, and after each step; its most-it-can-cost is held from then
 //    until it's settled (batch lane: never the daily cap);
-//  - a recipe in an open chunk is never put in another one;
+//  - every recipe of a chunk is on both sent lists (synced) before its
+//    upload; Next chunk never picks one, Retry failed only one OpenAI's error
+//    file reported with an error;
 //  - after a restart: a chunk never uploaded is "not sent"; one uploaded but
 //    with no batch id is looked up by its metadata (found: followed; not
 //    found 10 minutes after the attempt: "unknown", since it may have been
-//    made); a submitted one is checked again;
+//    made); a submitted one is checked again; an unknown one stays held (in
+//    every month) until you resolve it;
 //  - if in doubt, never send again: a recipe whose result is unknown (its
 //    batch can't be found, or OpenAI no longer has its results) is never
 //    picked by Next chunk or Retry failed, only by "Send these again" (it may
 //    be paid twice) or Redo selected;
 //  - a batch OpenAI refused (failed validation) never ran: nothing charged;
 //  - one job, one key: every request of a job goes with the key it was first
-//    sent with; if that key is removed or changed, the job pauses;
-//  - your OK covers exactly what it showed (the recipes, each prompt, the
-//    bound, the card's part and the budgets); the limits and the card's part
-//    are checked a last time right before the batch is made.
+//    sent with (matched by its fingerprint, so the same key added again
+//    resumes it); if that key is removed, the job pauses;
+//  - your OK covers exactly the upload: the request file is made at the
+//    estimate (its SHA-256 in the OK) and exactly that file is uploaded; any
+//    change to the job's settings or CSV since asks again; the limits and the
+//    card's part are checked a last time right before the batch is made.
 // One chunk is sent at a time (app-wide), one chunk is open per job, and a
-// job does one thing at a time (a send, an import or a cancel).
+// job does one thing at a time (a send, an import, a settings change or a
+// cancel).
 
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { mkdir, stat, statfs } from 'node:fs/promises'
+import { mkdir, readdir, stat, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { once } from 'node:events'
 import {
@@ -33,6 +39,7 @@ import {
   idKey,
   templateProblem,
   type BatchJob,
+  type BatchJobSettings,
   type BatchKey,
   type BatchRecipe,
   type ChunkPlan,
@@ -43,18 +50,13 @@ import {
 import { batchCheck, type BatchCheck } from '@shared/gate'
 import type { Cost, CostLine } from '@shared/providers/types'
 import type { SpendingSettings } from '@shared/types'
+import { sha256File } from '../core/delete-check'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { SpendLedger } from '../chat/spend'
 import type { BatchImageLine, BatchInfo, ImageBatchOps } from '../providers/types'
-import { removeTemp } from './folder'
-import {
-  LOG_UNREADABLE,
-  OPEN_STATES,
-  type ChunkRecord,
-  type ChunkRemote,
-  type FailEvent
-} from './log'
+import { folderProblem, removeTemp } from './folder'
+import { OPEN_STATES, type ChunkRecord, type ChunkRemote, type FailEvent } from './log'
 import { BREATHE_EVERY, BatchError, breathe, promptHash, type BatchStore } from './store'
 
 /** A job's batch operations, with its own key (or why it can't go on). */
@@ -64,23 +66,29 @@ export const NO_KEY = 'Add your OpenAI API key in Settings → Providers & accou
 export const CHANGED = 'The chunk changed since its estimate. Look at the estimate again.'
 export const LIMITS_CHANGED = 'Your limits changed; ask again.'
 
+export const NO_JOB_KEY =
+  'This job sent a chunk before the app recorded which key it uses (an earlier build), so it’s paused and sends nothing. Make a new job for new chunks.'
+
 /**
  * The key a job uses (one job, one key): the one recorded with its first
- * chunk; before that, the key in use now. `find(id)`: a saved OpenAI key by
- * id, or (no id) the key in use; null when there's none.
+ * chunk, found by its fingerprint (the same key added again resumes the job);
+ * before that, the key in use now. A job that sent a chunk with no key
+ * recorded (an earlier build) is paused. `find(fp)`: a saved OpenAI key with
+ * that fingerprint, or (no fp) the key in use; null when there's none.
  */
 export function jobKey(
   job: BatchJob,
-  find: (id?: string) => BatchKey | null
+  find: (fp?: string) => BatchKey | null
 ): { key: BatchKey } | { problem: string } {
   if (!job.key) {
+    if (job.locked) return { problem: NO_JOB_KEY }
     const now = find()
     return now ? { key: now } : { problem: NO_KEY }
   }
-  const k = find(job.key.id)
-  if (!k || k.fp !== job.key.fp)
+  const k = find(job.key.fp)
+  if (!k)
     return {
-      problem: `The OpenAI key this job was sent with (“${job.key.name}”) was removed or changed, so the job is paused: nothing is sent, checked or saved for it. Add that key again in Settings → Providers & accounts.`
+      problem: `The OpenAI key this job was sent with (“${job.key.name}”) isn’t saved any more, so the job is paused: nothing is sent, checked or saved for it. Add that same key again in Settings → Providers & accounts.`
     }
   return { key: k }
 }
@@ -113,12 +121,22 @@ export const DISK_SPARE = 1024 * 1024 * 1024
 
 export const holdKey = (chunkId: string): string => `batch:${chunkId}`
 
-/** A plan with what sending it needs: the approved rows, their prompt hashes, the bound. */
+/** A plan with what sending it needs: the approved rows, their prompt hashes, the bound, the request file. */
 interface FullPlan {
   plan: ChunkPlan
   picked: BatchRecipe[]
   hashes: string[]
   bound: Cost
+  /** The request file's lines and its SHA-256 (what's uploaded). */
+  lines: string[]
+  sha: string
+}
+
+/** Your OK: the estimate's token and the exact request file it covers. */
+interface Approval {
+  token: string
+  file: string
+  sha: string
 }
 
 export class BatchService {
@@ -130,6 +148,8 @@ export class BatchService {
   readonly problems = new Map<string, string>()
   private timer: NodeJS.Timeout | undefined
   private ticking = false
+  /** The last estimate of each job, with its request file (made when it was shown). */
+  private approvals = new Map<string, Approval>()
 
   constructor(private readonly d: BatchDeps) {}
 
@@ -144,10 +164,16 @@ export class BatchService {
   /**
    * At start: chunks never uploaded are not sent; every other open chunk's
    * bound is held again, unless its cost is already recorded (it was settled
-   * just before the app closed); an unknown one stays held this month.
+   * just before the app closed); an unknown one stays held until you resolve
+   * it. Estimates' request files left by the last run are removed (the app's
+   * own, through the delete rule).
    */
   async resume(): Promise<void> {
     for (const job of this.d.store.list()) {
+      const tmp = join(this.d.store.jobDir(job.id), 'tmp')
+      for (const n of await readdir(tmp).catch(() => [] as string[]))
+        if (/^plan-[0-9a-f]{32}\.jsonl$/.test(n))
+          await removeTemp(this.d.dataDir, join(tmp, n)).catch(() => undefined)
       const l = await this.d.store.log(job.id)
       for (const c of l.allChunks()) {
         if (c.state === 'unknown') this.holdUnknown(c)
@@ -169,20 +195,9 @@ export class BatchService {
     this.d.spend.reserve(holdKey(c.id), c.bound, { openai: c.bound }, false, true)
   }
 
-  /** A chunk that may have been charged: its bound held until the end of the month it ended in. */
+  /** A chunk that may have been charged: its bound held (in every month) until you resolve it. */
   private holdUnknown(c: ChunkRecord): void {
-    this.d.spend.holdForMonth(
-      holdKey(c.id),
-      c.endedAt ?? c.createdAt,
-      c.bound,
-      { openai: c.bound },
-      'batch'
-    )
-  }
-
-  /** Anything under way in a job (a send, an import, a cancel): a backup's import waits. */
-  anyBusy(): boolean {
-    return this.locks.size > 0
+    if (!c.resolvedAt) this.hold(c)
   }
 
   /** One thing at a time per job: refused while another is under way. */
@@ -197,13 +212,48 @@ export class BatchService {
     }
   }
 
-  /** Import a CSV (never while the job sends or cancels, during a backup's import, or into a stopped job). */
+  /** Import a CSV (never while the job sends or cancels, during a backup's import, or into a stopped job). Your last OK is gone. */
   import(jobId: string, path: string, columns: ColumnMap): Promise<ImportResult> {
     return this.locked(jobId, 'the CSV import', async () => {
-      if ((await this.d.store.log(jobId)).unreadable) throw new BatchError(LOG_UNREADABLE)
+      const stopped = (await this.d.store.log(jobId)).stopped
+      if (stopped) throw new BatchError(stopped)
       const frozen = this.d.frozen?.()
       if (frozen) throw new BatchError(frozen)
+      await this.forget(jobId)
       return this.d.store.import(jobId, path, columns)
+    })
+  }
+
+  /** Change a job's settings (never while it sends). Your last OK is gone. */
+  update(jobId: string, patch: Partial<BatchJobSettings>): Promise<BatchJob> {
+    return this.locked(jobId, 'the settings change', async () => {
+      await this.forget(jobId)
+      return this.d.store.update(jobId, patch)
+    })
+  }
+
+  /** Drop a job's last OK and its request file. */
+  private async forget(jobId: string): Promise<void> {
+    const a = this.approvals.get(jobId)
+    this.approvals.delete(jobId)
+    if (a) await removeTemp(this.d.dataDir, a.file).catch(() => undefined)
+  }
+
+  /**
+   * An unknown chunk you resolved (you checked on OpenAI's site): its bound
+   * is no longer held. Its recipes stay unknown (Send these again or Redo).
+   */
+  resolve(jobId: string, chunkId: string): Promise<ChunkRecord> {
+    return this.locked(jobId, 'the chunk being resolved', async () => {
+      const l = await this.d.store.log(jobId)
+      const c = l.chunk(chunkId)
+      if (!c || c.state !== 'unknown') throw new BatchError('Only an unknown chunk is resolved.')
+      if (c.resolvedAt) return c
+      const next = { ...c, resolvedAt: this.now() }
+      if (!(await l.put(next))) throw new BatchError('That chunk changed meanwhile.')
+      this.d.spend.release(holdKey(c.id))
+      this.changed(jobId)
+      return next
     })
   }
 
@@ -269,8 +319,21 @@ export class BatchService {
     }
   }
 
+  /**
+   * The estimate you're shown. When it can be sent, its request file is made
+   * now (in the job's tmp folder) and its SHA-256 is part of the OK: Send
+   * uploads exactly that file.
+   */
   async plan(jobId: string, req: ChunkRequest): Promise<ChunkPlan> {
-    return (await this.planFull(jobId, req)).plan
+    return this.locked(jobId, 'the estimate', async () => {
+      const full = await this.planFull(jobId, req)
+      await this.forget(jobId)
+      if (full.plan.problems.length || full.plan.check.blocks.length) return full.plan
+      const file = this.tmpFile(jobId, `plan-${full.plan.token}.jsonl`)
+      await this.writeLines(file, full.lines)
+      this.approvals.set(jobId, { token: full.plan.token, file, sha: full.sha })
+      return full.plan
+    })
   }
 
   /** The budgets and the card's part for a chunk at its most (`bound`), now. */
@@ -289,7 +352,9 @@ export class BatchService {
     const ops = k.ops
     const problems: string[] = []
     const l = await this.d.store.log(jobId)
-    if (l.unreadable) problems.push(LOG_UNREADABLE)
+    if (l.stopped) problems.push(l.stopped)
+    const moved = await folderProblem(job)
+    if (moved) problems.push(moved)
     const open = l.openChunks()[0]
     if (open) problems.push(`Chunk ${open.seq} isn’t finished yet: one chunk at a time per job.`)
     if (!k.ops) problems.push(k.problem)
@@ -326,6 +391,8 @@ export class BatchService {
     // The lines, the estimate and the bound (added up as it goes: a
     // 50,000-image chunk never blocks the app).
     const hashes: string[] = []
+    const lines: string[] = []
+    const file = createHash('sha256')
     const estimate = new CostSum()
     const boundSum = new CostSum()
     let bytes = 0
@@ -334,7 +401,10 @@ export class BatchService {
         if (i % BREATHE_EVERY === 0) await breathe()
         const line = this.lineOf(job, picked[i])
         hashes.push(promptHash(line.prompt))
-        bytes += Buffer.byteLength(ops.line(line), 'utf8') + 1
+        const text = ops.line(line)
+        lines.push(text)
+        file.update(`${text}\n`, 'utf8')
+        bytes += Buffer.byteLength(text, 'utf8') + 1
         const e = ops.estimate(line)
         if (!e) {
           problems.push('This model’s price isn’t known for a batch.')
@@ -378,6 +448,7 @@ export class BatchService {
     }
     const check = this.checkNow(bound)
     const ids = picked.map((r) => r.id)
+    const sha = file.digest('hex')
     return {
       plan: {
         jobId,
@@ -389,20 +460,23 @@ export class BatchService {
         inputBytes: bytes,
         check,
         problems,
-        token: tokenOf(jobId, req.kind, ids, hashes, bound.usd, check)
+        token: tokenOf(jobId, req.kind, ids, hashes, bound.usd, check, sha)
       },
       picked,
       hashes,
-      bound
+      bound,
+      lines,
+      sha
     }
   }
 
   // ─── Sending ───────────────────────────────────────────────────────────
 
   /**
-   * Send a chunk you OK'd on the PC (the same plan: its token). One send at a
-   * time, and the job is locked from now until its batch is made (or nothing
-   * was sent): no import, cancel or other send for it meanwhile.
+   * Send a chunk you OK'd on the PC (the same plan: its token, and exactly
+   * its request file). One send at a time, and the job is locked from now
+   * until its batch is made (or nothing was sent): no import, settings
+   * change, cancel or other send for it meanwhile.
    */
   send(jobId: string, req: ChunkRequest, token: string): Promise<ChunkRecord> {
     return this.locked(jobId, 'the chunk being sent', () => {
@@ -414,18 +488,29 @@ export class BatchService {
 
   private async sendNow(jobId: string, req: ChunkRequest, token: string): Promise<ChunkRecord> {
     const job = this.d.store.get(jobId)
+    // Your OK: the last estimate shown, and nothing changed since (settings,
+    // CSV, rows, prices, budgets: the same token), and its file as it was made.
+    const ok = this.approvals.get(jobId)
+    const match = ok?.token === token ? ok : null
+    if (match) this.approvals.delete(jobId)
+    const file = match?.file ?? ''
+    const drop = (): Promise<void> =>
+      file ? removeTemp(this.d.dataDir, file).catch(() => undefined) : Promise.resolve()
+    const refuse = async (why: string): Promise<never> => {
+      await drop()
+      throw new BatchError(why)
+    }
     const full = await this.planFull(jobId, req)
     const plan = full.plan
-    if (plan.problems.length) throw new BatchError(plan.problems[0])
-    if (plan.check.blocks.length) throw new BatchError(plan.check.blocks[0].message)
-    if (plan.token !== token) throw new BatchError(CHANGED)
+    if (plan.problems.length) return refuse(plan.problems[0])
+    if (plan.check.blocks.length) return refuse(plan.check.blocks[0].message)
+    if (!match || plan.token !== token || (await sha256File(file)) !== match.sha)
+      return refuse(CHANGED)
     const k = this.d.opsFor(job)
-    if (!k.ops) throw new BatchError(k.problem)
+    if (!k.ops) return refuse(k.problem)
     const ops = k.ops
-    // The rows you OK'd, never picked again; their prompts must still be the ones you OK'd.
+    // The rows you OK'd, never picked again.
     const picked = full.picked
-    const lines = picked.map((r) => this.lineOf(job, r))
-    if (lines.some((x, i) => promptHash(x.prompt) !== full.hashes[i])) throw new BatchError(CHANGED)
     const l = await this.d.store.log(jobId)
     let c: ChunkRecord = {
       id: randomUUID(),
@@ -443,21 +528,22 @@ export class BatchService {
     try {
       // 1. On disk before anything else, then its bound held; the job's
       // settings and key are fixed from now on.
-      await l.put(c)
+      try {
+        await l.put(c)
+      } catch (err) {
+        return await refuse(`Nothing was sent: ${(err as Error).message}`)
+      }
       this.hold(c)
       this.changed(jobId)
-      await this.d.store.lock(jobId, k.key)
-      // 2. The input file, then the upload.
-      const file = this.tmpFile(jobId, `${c.id}.jsonl`)
       let fileId: string
       try {
-        await this.writeLines(
-          file,
-          lines.map((x) => ops.line(x))
-        )
+        await this.d.store.lock(jobId, k.key)
+        // 2. Every recipe on both sent lists (synced), then the approved file is uploaded.
+        await this.d.store.addSent(job, c.id, c.ids, this.now())
         fileId = await ops.uploadInput(file)
       } catch (err) {
         await this.notSent(job, c, `The upload didn’t work: ${(err as Error).message}`)
+        await drop()
         throw new BatchError(
           `Nothing was sent: the upload didn’t work (${(err as Error).message}).`
         )
@@ -471,6 +557,7 @@ export class BatchService {
       const last = this.checkNow(full.bound)
       if (last.blocks.length || checkKey(last) !== checkKey(plan.check)) {
         await this.notSent(job, c, LIMITS_CHANGED)
+        await drop()
         throw new BatchError(
           last.blocks.length ? `${LIMITS_CHANGED} ${last.blocks[0].message}` : LIMITS_CHANGED
         )
@@ -482,6 +569,7 @@ export class BatchService {
         info = await ops.create(fileId, { app: 'image-studio', job: jobId, chunk: c.id })
       } catch (err) {
         const status = (err as { info?: { status?: number } }).info?.status
+        await drop()
         if (status !== undefined && status >= 400 && status < 500) {
           await this.notSent(job, c, (err as Error).message)
           throw new BatchError(`OpenAI refused the batch: ${(err as Error).message}`)
@@ -493,7 +581,7 @@ export class BatchService {
       }
       c = { ...c, state: 'submitted', batchId: info.id, remote: remoteOf(info) }
       await l.put(c)
-      await removeTemp(this.d.dataDir, file).catch(() => undefined)
+      await drop()
       this.changed(jobId)
       return c
     } finally {
@@ -519,19 +607,21 @@ export class BatchService {
     }
   }
 
-  /** A chunk that was never created at OpenAI: nothing ran, nothing charged. */
+  /**
+   * A chunk that was never created at OpenAI: nothing ran, nothing charged.
+   * Its recipes stay on the sent lists (unknown: Send these again or Redo).
+   */
   private async notSent(job: BatchJob, c: ChunkRecord, why: string): Promise<void> {
     const l = await this.d.store.log(job.id)
     await l.put({ ...c, state: 'not-sent', endedAt: this.now(), error: why })
     this.d.spend.release(holdKey(c.id))
-    await removeTemp(this.d.dataDir, this.tmpFile(job.id, `${c.id}.jsonl`)).catch(() => undefined)
     this.changed(job.id)
   }
 
   /**
    * An uploaded chunk whose batch can't be found: it may have been made (and
    * be paid), so it ends as "unknown". Its recipes are never sent again by
-   * Next chunk or Retry failed, and its bound stays held this month.
+   * Next chunk or Retry failed, and its bound stays held until you resolve it.
    */
   private async markUnknown(job: BatchJob, c: ChunkRecord): Promise<void> {
     const l = await this.d.store.log(job.id)
@@ -556,9 +646,7 @@ export class BatchService {
         'OpenAI didn’t answer when its batch was made, and the batch can’t be found: it may have been made, and be paid. Check your batches on OpenAI’s site; its recipes are sent again only with Send these again (they may be paid twice) or Redo selected.'
     }
     await l.put(next)
-    this.d.spend.release(holdKey(c.id))
     this.holdUnknown(next)
-    await removeTemp(this.d.dataDir, this.tmpFile(job.id, `${c.id}.jsonl`)).catch(() => undefined)
     this.changed(job.id)
   }
 
@@ -595,6 +683,8 @@ export class BatchService {
     // Only with the job's own key: removed or changed, the job pauses (and says why).
     const k = this.d.opsFor(job)
     if (!k.ops) throw new BatchError(k.problem)
+    const moved = await folderProblem(job)
+    if (moved) throw new BatchError(moved)
     if (c.state === 'uploaded') return this.findUploaded(job, c, k.ops)
     if (c.state === 'submitted') return this.check(job, c, k.ops)
     if (c.state === 'downloaded' && this.d.results) return this.d.results(job, c)
@@ -615,7 +705,6 @@ export class BatchService {
     const l = await this.d.store.log(job.id)
     if (found) {
       await l.put({ ...c, state: 'submitted', batchId: found.id, remote: remoteOf(found) })
-      await removeTemp(this.d.dataDir, this.tmpFile(job.id, `${c.id}.jsonl`)).catch(() => undefined)
       this.changed(job.id)
       return
     }
@@ -636,13 +725,15 @@ export class BatchService {
       return
     }
     if (info.ended) {
+      // The batch as it ended, usage totals priced, recorded now: settling uses only this.
+      const usd = info.usage ? ops.usageBound(job.model, info.usage) : null
       const next: ChunkRecord = {
         ...c,
         state: 'downloaded',
-        remote,
+        remote: { ...remote, usageUsd: usd !== null && Number.isFinite(usd) ? usd : null },
         endedAt: info.endedAt ?? this.now()
       }
-      await l.put(next)
+      if (!(await l.put(next))) return
       this.changed(job.id)
       if (this.d.results) await this.d.results(job, next)
       return
@@ -723,17 +814,19 @@ function remoteOf(b: BatchInfo): ChunkRemote {
   }
 }
 
-/** The OK's token: the recipes, each prompt's hash, the bound, the budgets and the card's part. */
+/** The OK's token: the recipes, each prompt's hash, the bound, the budgets, the card's part and the request file. */
 function tokenOf(
   jobId: string,
   kind: string,
   ids: string[],
   hashes: string[],
   bound: number,
-  check: BatchCheck
+  check: BatchCheck,
+  /** The request file's SHA-256. */
+  file: string
 ): string {
   const h = createHash('sha256').update(
-    `${jobId}\u0000${kind}\u0000${bound.toFixed(6)}\u0000${checkKey(check)}\u0000`
+    `${jobId}\u0000${kind}\u0000${bound.toFixed(6)}\u0000${checkKey(check)}\u0000${file}\u0000`
   )
   for (let i = 0; i < ids.length; i++) h.update(`${ids[i]}\u0000${hashes[i] ?? ''}\u0000`)
   return h.digest('hex').slice(0, 32)

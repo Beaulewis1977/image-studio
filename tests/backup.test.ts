@@ -278,25 +278,28 @@ describe('importing a backup (on a copy of a data folder)', () => {
       expect(allowedEntry(bad), bad).toBe(false)
   })
 
-  it('batch jobs’ records are backed up (which recipes were sent and paid), never their tmp\\ or refs\\', async () => {
+  it('batch jobs’ records are never backed up, and a restore leaves them exactly as they are', async () => {
     const job = '0f8fad5b-d9cb-469f-a165-70867728950e'
     const top = join(data, 'batch')
-    await mkdir(join(top, job, 'tmp'), { recursive: true })
-    await mkdir(join(top, job, 'refs'), { recursive: true })
+    await mkdir(join(top, job), { recursive: true })
     await writeFile(join(top, 'jobs.json'), '{"jobs":[]}')
-    await writeFile(join(top, job, 'recipes.ndjson'), '["RS-1","a","",""]\n')
+    const one = '{"job":"j","chunk":"c1","ids":["RS-1"],"at":1}\n'
+    await writeFile(join(top, 'sent.ndjson'), one)
     await writeFile(join(top, job, 'log.ndjson'), '{"t":"fail"}\n')
-    await writeFile(join(top, job, 'tmp', 'c1.jsonl'), 'x')
-    await writeFile(join(top, job, 'refs', 'abc.jpg'), 'x')
-    const names = (await dataFiles(data)).map((f) => f.name).filter((n) => n.startsWith('batch/'))
-    expect(names.sort()).toEqual([
-      `batch/${job}/log.ndjson`,
-      `batch/${job}/recipes.ndjson`,
-      'batch/jobs.json'
-    ])
-    for (const n of names) expect(allowedEntry(n), n).toBe(true)
-    for (const bad of [`batch/${job}/tmp/c1.jsonl`, `batch/${job}/refs/abc.jpg`, 'batch/x.json'])
-      expect(allowedEntry(bad), bad).toBe(false)
+    expect((await dataFiles(data)).filter((f) => f.name.startsWith('batch/'))).toEqual([])
+    for (const n of ['batch/jobs.json', 'batch/sent.ndjson', `batch/${job}/log.ndjson`])
+      expect(allowedEntry(n), n).toBe(false)
+    const zip = await backupFrom({ library: false })
+    // Sent after the backup: a restore never rolls it back.
+    await writeFile(
+      join(top, 'sent.ndjson'),
+      one + '{"job":"j","chunk":"c2","ids":["RS-2"],"at":2}\n'
+    )
+    await prepareImport({ zipPath: zip, dataDir: data })
+    await applyPendingImport(data, library, () => undefined)
+    expect(await readFile(join(top, 'sent.ndjson'), 'utf8')).toContain('"c2"')
+    expect(await readFile(join(top, job, 'log.ndjson'), 'utf8')).toBe('{"t":"fail"}\n')
+    expect(await readFile(join(top, 'jobs.json'), 'utf8')).toBe('{"jobs":[]}')
   })
 
   describe('review of PR #24', () => {

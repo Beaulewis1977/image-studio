@@ -4,8 +4,13 @@ About 100,000 recipe images for the Recipe Slot web app, one per recipe, all
 the same style and size, made with OpenAI's **Batch API** (half price,
 finished within 24 h). Its own **Batch page** and **Settings → Batch**; it
 touches the rest of the app as little as possible. Plan approved 2026-12-04;
-built on `feat/batch-spreadsheet` (one PR; option B is its own commit, so it can be dropped alone), before Phase 12 (now 1.9) and
+built on `feat/batch-spreadsheet` (one PR), before Phase 12 (now 1.9) and
 Phase 13 (now 1.10). This reverses the old "no batch runs" line on purpose.
+
+**A job is style text only.** Option B (a preset's reference images) was
+dropped from 1.8 after review round 2 (2026-12-04); reference images may come
+later as their own PR. The Batch page only reads a preset's style text; the
+preset, preset-reference and template code (14b/14c) is unchanged.
 
 ## Docs checked (2026-12-04)
 
@@ -13,13 +18,13 @@ Phase 13 (now 1.10). This reverses the old "no batch runs" line on purpose.
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Which image models work in a batch?       | **GPT Image 2.5 only:** `gpt-image-2.5-sunburst` and `gpt-image-2.5-flare`, including their `2026-09-08` snapshots, on `/v1/images/generations` and `/v1/images/edits`. The 2.6 model pages say Batch **"Not supported"** (the pricing page lists 2.6 batch rates, but the model pages and the Batch guide win). No 2.5 shutdown date. Default: `gpt-image-2.5-sunburst-2026-09-08`. | [Batch guide](https://developers.openai.com/api/docs/guides/batch), [2.5 Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst), [2.6 Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst), [Deprecations](https://developers.openai.com/api/docs/deprecations) |
 | Batch prices (2.5)                        | Per 1M tokens: text input $2.50, image input $4.00, image output $15.00 (half of standard). Cached-input rates apply only to the Responses API's image tool, never to the Images API.                                                                                                                                                                                                | [Pricing](https://developers.openai.com/api/docs/pricing)                                                                                                                                                                                                                                                           |
-| Tokens at 1600 × 1200                     | The guide's calculator (same formula as the app's `imageOutputTokens`): **189** output tokens at Low, **424** at Medium. With ~300 prompt tokens: ≈ $0.0036 (Low) or $0.0071 (Medium) per image; 100,000 ≈ $360 or $710. Each reference image adds ~1,536 input tokens (≈ $0.0061).                                                                                                  | [Image guide](https://developers.openai.com/api/docs/guides/image-generation)                                                                                                                                                                                                                                       |
+| Tokens at 1600 × 1200                     | The guide's calculator (same formula as the app's `imageOutputTokens`): **189** output tokens at Low, **424** at Medium. With ~300 prompt tokens: ≈ $0.0036 (Low) or $0.0071 (Medium) per image; 100,000 ≈ $360 or $710. (Option B, not in 1.8: each reference image would add ~1,536 input tokens, ≈ $0.0061.)                                                                      | [Image guide](https://developers.openai.com/api/docs/guides/image-generation)                                                                                                                                                                                                                                       |
 | Size and format                           | Custom `WIDTHxHEIGHT`, multiples of 16, 655,360–8,294,400 pixels, aspect 1:3–3:1, edges ≤ 3840: 1600 × 1200 fits. `output_format: "jpeg"`, `output_compression` 0–100, default 100 (sent as 100). Whether the image comes back at exactly 1600 × 1200 isn't stated: **measured** in the real-data check.                                                                             | [Image guide](https://developers.openai.com/api/docs/guides/image-generation), [Images generate](https://developers.openai.com/api/reference/resources/images/methods/generate)                                                                                                                                     |
 | How images come back                      | GPT Image models always return base64 (`b64_json`), never a URL, so each results line carries its image (roughly 1 MB). Results file sizes aren't documented: **measured**.                                                                                                                                                                                                          | [Images generate](https://developers.openai.com/api/reference/resources/images/methods/generate)                                                                                                                                                                                                                    |
 | Batch rules                               | A `.jsonl` input file (purpose `batch`), one model per file, up to 50,000 requests and 200 MB; a unique `custom_id` per line; results in any order; failures in the error file; `completion_window` `24h` only; statuses validating → in_progress → finalizing → completed (or failed, expired, cancelling, cancelled); `metadata` up to 16 pairs; `usage` totals on the batch.      | [Batch guide](https://developers.openai.com/api/docs/guides/batch), [Batches](https://developers.openai.com/api/reference/resources/batches)                                                                                                                                                                        |
 | Cancel, expiry                            | Cancelling lets requests under way finish (up to 10 minutes); finished ones are charged. An expired batch charges its finished requests and writes the rest as `batch_expired`. Output and error files expire 30 days after they're created (`output_expires_after`, 1 hour to 30 days).                                                                                             | [Batch guide](https://developers.openai.com/api/docs/guides/batch)                                                                                                                                                                                                                                                  |
 | Limits                                    | Batches don't count against the normal per-minute limits. The **queue limit** caps the input tokens queued per model (counted when a batch is created, freed when it completes); it's only on the account's Limits page. If a batch is refused, the app shows OpenAI's message.                                                                                                      | [Rate limits](https://developers.openai.com/api/docs/guides/rate-limits)                                                                                                                                                                                                                                            |
-| Reference images (option B)               | The Batch guide accepts `/v1/images/edits` with the endpoint's own body; the edits body takes `images: [{ "file_id": … }]` (up to 16); the image guide uploads image inputs with purpose `vision` (kept until deleted, or `expires_after` 1 hour to 30 days). Documented across those pages, not as one batch example: **checked** in the real-data check.                           | [Images edit](https://developers.openai.com/api/reference/resources/images/methods/edit), [Files upload](https://developers.openai.com/api/reference/resources/files/methods/create)                                                                                                                                |
+| Reference images (option B, not in 1.8)   | The Batch guide accepts `/v1/images/edits` with the endpoint's own body; the edits body takes `images: [{ "file_id": … }]` (up to 16); the image guide uploads image inputs with purpose `vision` (kept until deleted, or `expires_after` 1 hour to 30 days). Documented across those pages, not as one batch example: **checked** in the real-data check.                           | [Images edit](https://developers.openai.com/api/reference/resources/images/methods/edit), [Files upload](https://developers.openai.com/api/reference/resources/files/methods/create)                                                                                                                                |
 | Content credentials                       | OpenAI images carry signed C2PA credentials and SynthID. A signed manifest covers the file's bytes, so masters are saved **byte-exact**: the recipe ID is only in the file name and `results.csv` (no metadata writer).                                                                                                                                                              | [Content provenance](https://developers.openai.com/api/docs/guides/content-provenance)                                                                                                                                                                                                                              |
 | Does the ChatGPT Pro API credit cover it? | It covers "paid API Platform usage billed to the linked organization", including the Images API; Batch isn't named, and only Codex is excluded. Checked on the Billing page after the real-data check.                                                                                                                                                                               | [API credits](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)                                                                                                                                                                                                                                    |
 | Network                                   | Everything is on `https://api.openai.com/v1`: `/files`, `/batches`, `/files/{id}/content`. Redirects are never followed (a download that redirects fails).                                                                                                                                                                                                                           | [Files content](https://developers.openai.com/api/reference/resources/files/methods/content)                                                                                                                                                                                                                        |
@@ -31,8 +36,8 @@ Phase 13 (now 1.10). This reverses the old "no batch runs" line on purpose.
 2. Masters byte-exact; the ID is in the file name and `results.csv` only.
 3. A job's style, template, model and quality are fixed after its first chunk.
 4. `results.csv` gets a line per image, and is rewritten (one row per recipe, in CSV order) after each chunk, a Redo and an import.
-5. The batch budget (calendar month, $25, hard stop) also counts toward the OpenAI and overall budgets, never the daily cap; no override. The estimate says which budget blocks a chunk.
-6. Option B (reference images) is its own commit, after A works.
+5. The batch budget (calendar month, $25) is always on and always a hard stop (only its amount changes); it also counts toward the OpenAI and overall budgets, never the daily cap; no override. The estimate says which budget blocks a chunk.
+6. Option B (reference images) was its own commit; dropped from 1.8 after review round 2. Reference images may come later as their own PR.
 7. One open chunk per job at a time.
 8. Phase 15, built before 12.
 9. `output_compression` 100.
@@ -42,19 +47,26 @@ Phase 13 (now 1.10). This reverses the old "no batch runs" line on purpose.
 **Folders.** Settings → Batch → main folder. A new job makes `<main>\<job name>\`
 (never an existing folder), with `masters\`, `results.csv`, `check-report.csv`,
 `replaced\<YYYY-MM-DD>\`, `clashes\` (only if needed), `web\` and `web-large\`
-(only if WebP is on). The app's own records are in
-`%APPDATA%\ImageStudio\batch\<jobId>\`: `job.json`, `recipes.ndjson` (the
-last import), `log.ndjson` (append-only: every chunk step and every image) and
-`tmp\` (the outgoing `.jsonl` and downloaded results files, removed once
-used, through the delete rule). Backups hold `jobs.json`, `recipes.ndjson`
-and `log.ndjson` (never `tmp\` or `refs\`). Nothing goes into the chat list
-or the gallery, and nothing to the phone.
+(only if WebP is on), and `.sent.ndjson` (the job's own sent list). The app's
+own records are in `%APPDATA%\ImageStudio\batch\`: `jobs.json`, `sent.ndjson`
+(every job's sent list) and per job `<jobId>\recipes.ndjson` (the last
+import), `log.ndjson` (append-only: every chunk step and every image) and
+`tmp\` (the request file made at the estimate and downloaded results files,
+removed once used, through the delete rule). A job's log and both sent lists
+are made (empty) with the job. **Backups never hold batch records**, and a
+restore leaves the batch folder exactly as it is: a job's folder carries its
+own sent list. Nothing goes into the chat list or the gallery, and nothing to
+the phone.
 
-**Folder rule** (like 1.7.2's delete rule). Every write, move and thumbnail
-read in a job's folder: the job's folder is no link or junction and its real
-path is inside the main folder's real path; the target's real parent is inside
-the job's folder; otherwise it's refused. The Batch page shows a master only
-if its bytes match the SHA-256 recorded for it.
+**Folder rule** (like 1.7.2's delete rule). The main folder's real path is
+recorded when it's chosen (a job is made only while it's the same), and a
+job's folder's and its main folder's real paths when the job is made. Every
+write, move, append and read in a job's folder: the job's folder is no link
+or junction and both real paths are still the ones recorded (if not, the job
+pauses: nothing sent, checked or saved); nothing between the job's folder and
+the target is a link or junction, nor the target itself, and its real parent
+is inside the job's folder; otherwise it's refused. The Batch page shows a
+master only if its bytes match the SHA-256 recorded for it.
 
 **Input.** A CSV (UTF-8, with or without a BOM; quotes, `""`, commas and line
 breaks inside quotes; CRLF or LF). Columns matched by name, changeable. The
@@ -81,54 +93,71 @@ sent. Each line: `/v1/images/generations` with `model`, `prompt`,
 Redo selected or Send these again rows), at most 50,000 and 200 MB; no master
 may already be at `masters\<id>.jpg`; free space ≥ N × 3 MB + 1 GB on the
 job's and the data folder's drives. The estimate (batch price) and its maximum
-are shown, with the credit / billed-to-card split and the budgets; the OK is
-given on the PC, and it covers exactly that: the recipe IDs and each prompt's
-hash, the maximum, the card's part and the budgets that warn or block (the
-send uses the approved rows, never picked again; anything different: "Look at
-the estimate again"). From Send until the batch is made (or nothing was
-sent) the job is locked: no import, cancel, other send or backup import. Then:
-the chunk is written to the log (synced) and its maximum held; the `.jsonl`
-is uploaded (logged); the limits and the card's part are checked a last time
+are shown, with the credit / billed-to-card split and the budgets. **The OK is
+the exact upload:** the request `.jsonl` is made at the estimate in the job's
+`tmp\` and its SHA-256 is part of the OK, with the recipe IDs and each
+prompt's hash, the maximum, the card's part and the budgets that warn or
+block; Send uploads exactly that file. Any change to the job's settings or CSV
+after the estimate, or anything else different, asks again ("Look at the
+estimate again"). The OK is given on the PC. From Send until the batch is
+made (or nothing was sent) the job is locked: no import, settings change,
+cancel or other send. Then: the chunk is written to the log (synced) and its
+maximum held; **every recipe ID is appended (synced) to both sent lists**
+(`sent.ndjson` in the data folder, then `.sent.ndjson` in the job's folder);
+the file is uploaded (logged); the limits and the card's part are checked a last time
 (anything changed: nothing is made, the hold is released, "Your limits
 changed; ask again"); the batch is created with `metadata` `{app, job,
 chunk}` (logged). After a restart: not uploaded → not sent; uploaded but no
 batch id → the app lists batches back to that time and takes the one with the
 chunk's metadata; not found 10 minutes after the attempt → **unknown**;
-submitted → checked again. A chunk's state only moves forward (a late Cancel
-answer never reopens it).
+submitted → checked again. Every chunk state change goes through one
+serialized writer that checks "forward only" when it writes (a late Cancel
+answer never reopens a chunk).
 
-**If in doubt, never send again.** A chunk whose batch can't be found (any
-reason: the list's page limit, a timeout) may have been made: it ends as
-"unknown" and its maximum stays held until the end of that month. Its recipes,
-and recipes whose results OpenAI no longer has ("paid, results lost"), are
-unknown: never picked by Next chunk or Retry failed, only by **Send these
-again** ("they may be paid twice") or Redo selected. A `log.ndjson` that
-can't be read stops its job (every recipe unknown, nothing sent or imported)
-until it can be read at a start; it's never taken as empty.
+**If in doubt, never send again.** The sent lists are permanent: Next chunk
+never picks a recipe on either list, and Retry failed takes only recipes
+OpenAI's error file reported with an error (in the chunk they were last sent
+in). Everything else on a list without a result is **unknown**: a chunk
+whose batch can't be found (any reason: the list's page limit, a timeout), a
+chunk that was uploaded but never made (refused, limits changed, failed
+validation), a completed request with no usable line in the output file, and
+results OpenAI no longer has ("paid, results lost"). Unknown recipes go again
+only with **Send these again** ("they may be paid twice") or Redo selected.
+If the log or either sent list is missing, can't be read or has a damaged
+line while the job has any chunk, the job stops with a clear message (every
+recipe unknown, nothing sent or imported) until it's put back and the app
+restarts; it's never taken as empty.
 
-**One job, one key.** A job records the key of its first chunk (its id and
-the start of its SHA-256, never the key) and uses only that key for every
-upload, create, search, check, download and cancel. If that key is removed or
-changed, the job pauses and says so.
+**One job, one key.** A job records the key of its first chunk (its
+fingerprint, the start of its SHA-256, never the key) and uses only that key
+for every upload, create, search, check, download and cancel, matched by
+fingerprint: the same key added again resumes the job. If that key is
+removed, the job pauses and says so. A job that sent a chunk with no key
+recorded (an earlier build) is paused and refuses to send.
 
 **Ends.** Completed, expired or cancelled: the output and error files are
 downloaded (streamed to `tmp\`) and read line by line; every image is saved
 as `masters\<id>.jpg` and logged before the next. Failed validation: nothing
-ran, nothing charged, the rows go back to unsent with OpenAI's message.
-Failed, expired or cancelled lines are sent again only with **Retry failed**.
-A results file OpenAI no longer has (404, or past its 30 days): its recipes
-are "paid, results lost" (unknown), each counting its share of the maximum.
-Cancel says completed images are still charged.
+ran, nothing charged, its recipes are unknown (on the sent lists). Lines in
+the error file (failed, expired or cancelled) are sent again only with
+**Retry failed**. A completed request with no usable output line, or a
+results file OpenAI no longer has (404, or past its 30 days): "paid, results
+lost" (unknown), each counting its share of the maximum. Cancel says
+completed images are still charged.
 
-**Money.** The batch budget is its own line (like video), always a hard stop
-(no checkbox): it never counts toward or is blocked by the daily cap, and
+**Money.** The batch budget is its own line (like video), always on and
+always a hard stop (no switch, no checkbox: only its amount changes): it
+never counts toward or is blocked by the daily cap, and
 counts toward the OpenAI and overall budgets. Batch spend is OpenAI image
 spend for the credit, dated when OpenAI ended the batch. A chunk's maximum is
 held from the log entry before upload until its results are settled: at the
 larger of the lines' own usage and the batch's usage totals at the highest
-rates. At a start, no hold comes back for a chunk whose spend is already
-recorded. Validation failures and chunks never sent are released at $0. The
-Billing page shows a job's spend as "Batch: <job name>".
+rates, as recorded in the log when the batch ended (never a second lookup). At
+a start, no hold comes back for a chunk whose spend is already recorded. An
+unknown chunk's maximum stays held, in every month, until you resolve it
+(**Resolve…** on the chunk, after checking on OpenAI's site). Validation
+failures and chunks never sent are released at $0. The Billing page shows a
+job's spend as "Batch: <job name>".
 
 **Saving.** A master is created only if the name is free. A file there the app
 didn't write is never overwritten: the paid image goes to `clashes\<id>.jpg`
@@ -140,8 +169,12 @@ the new one is written; nothing is ever deleted. The log is the truth:
 `results.csv` is written whole from it by one writer at a time, after every
 500 images, when a chunk ends and at every start. Before `results.csv` or
 `check-report.csv` is written, a file there that isn't the one the app last
-wrote (SHA-256) is moved into `replaced\<date>\` first. Leftover `.part` and
-`.tmp` files are reported by the final check and never deleted. Optional WebP copies (ffmpeg, fixed arguments): centre-crop to 4:3
+wrote (SHA-256) is moved into `replaced\<date>\` first. The whole final
+check, its scan included, runs inside that writer queue. Known limit: these
+two files belong to the app; keep your own edits in a copy. The app's own
+temporary files in the data folder (downloads, request files) are removed
+through the 1.7.2 delete rule; leftover `.part` and `.tmp` files in a job's
+folder are reported by the final check and never deleted. Optional WebP copies (ffmpeg, fixed arguments): centre-crop to 4:3
 only if needed, 1200 × 900, `libwebp` quality 86; optional 1600 × 1200 in
 `web-large\`. A final check writes `check-report.csv` (missing, orphan,
 wrong size, mismatched name, duplicates, clashes).

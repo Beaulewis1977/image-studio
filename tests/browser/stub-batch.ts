@@ -161,6 +161,7 @@ type BatchApi = Pick<
   | 'batchPlan'
   | 'batchSend'
   | 'batchCancel'
+  | 'batchResolve'
   | 'batchChunks'
   | 'batchThumbs'
   | 'batchOpenFolder'
@@ -325,6 +326,13 @@ export function batchApi(
       log('batchCancel', id, chunkId)
       const c = (s.chunks[id] ?? []).find((x) => x.id === chunkId)!
       c.status = 'cancelling'
+      emit(id)
+      return c
+    },
+    batchResolve: async (id, chunkId) => {
+      log('batchResolve', id, chunkId)
+      const c = (s.chunks[id] ?? []).find((x) => x.id === chunkId)!
+      c.resolvedAt = Date.now()
       emit(id)
       return c
     },

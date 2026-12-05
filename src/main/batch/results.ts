@@ -15,6 +15,12 @@
 // The log is the truth: results.csv is only ever written whole from it (one
 // writer at a time), after every few hundred images, when a chunk ends and
 // at every start.
+//
+// Only a line in OpenAI's error file with an error makes a recipe failed
+// (Retry failed). A request with no usable line in the output file, or
+// results OpenAI no longer has, is "paid, results lost" (unknown). The chunk
+// settles at the batch as recorded in the log when it ended (its usage
+// totals), never a second lookup.
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -164,7 +170,7 @@ export class BatchResults {
     if (!k.ops) throw new Error(k.problem)
     const ops = k.ops
     const l = await this.d.store.log(job.id)
-    const files: string[] = []
+    const files: [kind: 'out' | 'err', path: string][] = []
     let gone = false
     for (const [kind, id] of [
       ['out', c.remote?.outputFileId],
@@ -192,22 +198,23 @@ export class BatchResults {
         }
         await rename(part, path)
       }
-      files.push(path)
+      files.push([kind, path])
     }
     const want = new Map(c.ids.map((id, i) => [idKey(id), { id, hash: c.hashes[i] ?? '' }]))
     const handled = new Set<string>()
     for (const id of c.ids) if (l.outcomeOf(id)?.chunk === c.id) handled.add(idKey(id))
     const share = c.ids.length ? c.bound / c.ids.length : 0
-    for (const path of files)
+    for (const [kind, path] of files)
       await readLines(path, async (text) => {
         const res = ops.parseResult(text, job.model)
         if (!res) return
         const w = want.get(idKey(res.customId))
         if (!w || handled.has(idKey(w.id))) return
         handled.add(idKey(w.id))
-        await this.one(job, c, w.id, w.hash, res, share)
+        await this.one(job, c, w.id, w.hash, res, share, kind === 'err')
       })
-    // Recipes with no line in either file.
+    // Recipes with no usable line in either file: OpenAI may have made (and
+    // charged) them, so paid, results lost (never Retry failed).
     for (const w of want.values()) {
       if (handled.has(idKey(w.id))) continue
       await this.failed(job, c, {
@@ -215,17 +222,17 @@ export class BatchResults {
         id: w.id,
         chunk: c.id,
         batchId: c.batchId,
-        code: gone ? 'results_gone' : 'missing',
+        code: gone ? 'results_gone' : 'results_lost',
         message: gone
           ? 'Paid, results lost: OpenAI no longer has the results, so this image couldn’t be saved.'
-          : 'No result came back for it.',
+          : 'Paid, results lost: OpenAI’s results have no line for it, so it may be paid.',
         // Paid all the same: its share of the chunk's bound counts.
-        ...(gone ? { cost: share } : {}),
+        cost: share,
         at: this.now()
       })
     }
     await this.settle(job, c)
-    for (const path of files) await removeTemp(this.d.dataDir, path).catch(() => undefined)
+    for (const [, path] of files) await removeTemp(this.d.dataDir, path).catch(() => undefined)
     await this.writeCsv(job)
     this.d.changed?.(job.id)
     await this.d
@@ -239,17 +246,26 @@ export class BatchResults {
     id: string,
     hash: string,
     res: BatchResult,
-    share: number
+    share: number,
+    /** The line is in OpenAI's error file. */
+    fromErrors: boolean
   ): Promise<void> {
     if (!res.ok) {
+      // Only the error file's errors are failed (Retry failed); a line in the
+      // output file with no image is paid, results lost.
       await this.failed(job, c, {
         t: 'fail',
         id,
         chunk: c.id,
         batchId: c.batchId,
         code: res.code,
-        message: res.message,
-        ...(res.cost && res.cost.usd > 0 ? { cost: res.cost.usd } : {}),
+        message: fromErrors ? res.message : `Paid, results lost: ${res.message}`,
+        ...(fromErrors
+          ? res.cost && res.cost.usd > 0
+            ? { cost: res.cost.usd }
+            : {}
+          : { cost: res.cost && res.cost.usd > 0 ? res.cost.usd : share }),
+        ...(fromErrors ? { retry: true as const } : {}),
         at: this.now()
       })
       return
@@ -294,8 +310,8 @@ export class BatchResults {
     let master = rel('masters', name)
     let clash = false
     const target = join(job.folder, 'masters', name)
-    await jobDir(job.folder, dirname(target))
-    await assertJobPath(job.folder, target)
+    await jobDir(job, dirname(target))
+    await assertJobPath(job, target)
     const there = await readFile(target).catch(() => null)
     let write = true
     if (there) {
@@ -308,7 +324,7 @@ export class BatchResults {
     } else if (before) await this.replace(job, before)
     if (write && !clash) {
       try {
-        await assertJobPath(job.folder, target)
+        await assertJobPath(job, target)
         await writeNewFile(target, bytes)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
@@ -317,7 +333,7 @@ export class BatchResults {
     }
     if (clash) {
       const dir = join(job.folder, 'clashes')
-      await jobDir(job.folder, dir)
+      await jobDir(job, dir)
       const names = await readdir(dir)
       // Saved there before a crash (the same bytes): that file is this image, never a second clash.
       let same: string | null = null
@@ -334,7 +350,7 @@ export class BatchResults {
       else {
         const taken = new Set(names.map((n) => n.toLowerCase()))
         const free = uniqueName(id, ext, (n) => taken.has(n.toLowerCase()))
-        await assertJobPath(job.folder, join(dir, free))
+        await assertJobPath(job, join(dir, free))
         await writeNewFile(join(dir, free), bytes)
         master = rel('clashes', free)
       }
@@ -362,7 +378,7 @@ export class BatchResults {
   /** Redo: the old master and its WebP copies move into replaced\<date>\ (never deleted). */
   private async replace(job: BatchJob, before: ImgEvent): Promise<void> {
     for (const file of [before.master, before.webp, before.webpLarge])
-      if (file) await moveToReplaced(job.folder, file, this.now())
+      if (file) await moveToReplaced(job, file, this.now())
   }
 
   /** WebP copies with the app's ffmpeg (free, on this PC). A failure is noted, the master stays. */
@@ -384,7 +400,7 @@ export class BatchResults {
     for (const [key, folder, w, h] of sizes) {
       try {
         const dir = join(job.folder, folder)
-        await jobDir(job.folder, dir)
+        await jobDir(job, dir)
         const final = join(dir, `${id}.webp`)
         if (await stat(final).catch(() => null)) {
           if (!again) throw new Error(`${folder}\\${id}.webp is already there`)
@@ -399,7 +415,7 @@ export class BatchResults {
           timeoutMs: 120_000
         })
         if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').at(-1) || 'ffmpeg failed')
-        await assertJobPath(job.folder, final)
+        await assertJobPath(job, final)
         await moveNoOverwrite(tmp, final)
         out[key] = rel(folder, `${id}.webp`)
       } catch (err) {
@@ -409,17 +425,19 @@ export class BatchResults {
     return out
   }
 
-  /** The chunk's cost: the larger of its images' own and the batch's usage totals. */
+  /**
+   * The chunk's cost: the larger of its images' own and the batch's usage
+   * totals, as recorded in the log when the batch ended (no second lookup).
+   */
   private async settle(job: BatchJob, c: ChunkRecord): Promise<void> {
-    const ops = this.d.opsFor(job).ops
     const l = await this.d.store.log(job.id)
+    const rec = l.chunk(c.id) ?? c
     let sum = 0
     for (const id of c.ids) {
       const o = l.outcomeOf(id)
       if (o?.chunk === c.id) sum += o.cost ?? 0
     }
-    const usage = c.remote?.usage
-    const fromUsage = usage && ops ? ops.usageBound(job.model, usage) : 0
+    const fromUsage = rec.remote?.usageUsd ?? 0
     const usd = Math.max(sum, Number.isFinite(fromUsage) ? fromUsage : 0)
     const cost: Cost = {
       lines: [
@@ -445,7 +463,7 @@ export class BatchResults {
       true
     )
     this.d.spend.release(holdKey(c.id))
-    await l.put({ ...c, state: 'done', cost: usd, endedAt: c.endedAt ?? this.now() })
+    await l.put({ ...rec, state: 'done', cost: usd, endedAt: rec.endedAt ?? this.now() })
   }
 
   // ─── results.csv ───────────────────────────────────────────────────────

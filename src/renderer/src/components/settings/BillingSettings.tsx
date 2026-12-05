@@ -243,15 +243,16 @@ function BudgetRow({
   hint,
   value,
   onSave,
-  alwaysHardStop = false
+  always = false
 }: {
   label: string
   hint: string
   value: BudgetLimit
   onSave: (v: BudgetLimit) => void
-  /** Always a hard stop (the batch budget): no checkbox. */
-  alwaysHardStop?: boolean
+  /** Always on and always a hard stop (the batch budget): only its amount changes. */
+  always?: boolean
 }) {
+  const on = always || value.enabled
   return (
     <Row label={label} hint={hint}>
       <div className="flex items-center gap-3">
@@ -260,10 +261,10 @@ function BudgetRow({
           value={value.usd}
           min={0.01}
           label={`${label} amount`}
-          disabled={!value.enabled}
+          disabled={!on}
           onSave={(usd) => onSave({ ...value, usd })}
         />
-        {!alwaysHardStop && (
+        {!always && (
           <label className="flex items-center gap-1.5 text-[12.5px]">
             <Checkbox
               checked={value.hardStop}
@@ -274,11 +275,13 @@ function BudgetRow({
             Hard stop
           </label>
         )}
-        <Switch
-          checked={value.enabled}
-          onCheckedChange={(enabled) => onSave({ ...value, enabled })}
-          aria-label={label}
-        />
+        {!always && (
+          <Switch
+            checked={value.enabled}
+            onCheckedChange={(enabled) => onSave({ ...value, enabled })}
+            aria-label={label}
+          />
+        )}
       </div>
     </Row>
   )
@@ -336,10 +339,10 @@ export function BatchBudgetField({ spending, save }: { spending: SpendingSetting
     <div data-batch-budget>
       <BudgetRow
         label="Batch budget"
-        hint={`Batch chunks, per calendar month, on top of the OpenAI and overall budgets (they count it too). The daily cap never counts or stops a batch. Always a hard stop: a chunk that would go over it isn’t sent (no Send anyway); raise the budget first. Warns at ${levels}%.`}
+        hint={`Batch chunks, per calendar month, on top of the OpenAI and overall budgets (they count it too). The daily cap never counts or stops a batch. Always on and always a hard stop (only the amount changes): a chunk that would go over it isn’t sent (no Send anyway); raise the budget first. Warns at ${levels}%.`}
         value={spending.batch}
-        onSave={(batch) => save({ batch: { ...batch, hardStop: true } })}
-        alwaysHardStop
+        onSave={(batch) => save({ batch: { ...batch, enabled: true, hardStop: true } })}
+        always
       />
     </div>
   )

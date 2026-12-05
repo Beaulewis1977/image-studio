@@ -55,10 +55,9 @@ export const BACKUP_ITEMS = [
   'endpoints.json',
   // Phase 14a: your skills (SKILL.md text) and the texts "What was sent" points to (no keys).
   'skills',
-  'texts',
-  // Phase 15: batch jobs' records (jobs.json, and each job's recipes.ndjson and
-  // log.ndjson: which recipes were sent and paid), never their tmp\ or refs\.
-  'batch'
+  'texts'
+  // Never batch\ (Phase 15): a restore leaves batch jobs' records exactly as
+  // they are, and each job's folder carries its own sent list.
 ] as const
 /** Inside those, never: caches that are made again. */
 const SKIP_INSIDE = new Set(['db/costs-cache.json'])
@@ -185,25 +184,6 @@ async function libraryFile(name: string, siblings: Set<string>, path: string): P
  */
 const SKILL_ENTRY = /^skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/SKILL\.md$/
 const TEXT_ENTRY = /^texts\/[0-9a-f]{64}\.txt$/
-const BATCH_ENTRY = /^batch\/(?:jobs\.json|[0-9a-f-]{36}\/(?:recipes|log)\.ndjson)$/
-
-/** Batch jobs' records only (Phase 15): jobs.json, then each job's recipes.ndjson and log.ndjson. */
-async function batchFiles(dataDir: string, out: FileItem[]): Promise<void> {
-  const top = join(dataDir, 'batch')
-  const st = await lstat(top).catch(() => null)
-  if (!st?.isDirectory() || st.isSymbolicLink()) return
-  const add = async (name: string, path: string): Promise<void> => {
-    const f = await lstat(path).catch(() => null)
-    if (BATCH_ENTRY.test(name) && f?.isFile() && !f.isSymbolicLink())
-      out.push({ name, path, size: f.size, mtime: f.mtimeMs })
-  }
-  await add('batch/jobs.json', join(top, 'jobs.json'))
-  for (const e of await readdir(top, { withFileTypes: true })) {
-    if (!e.isDirectory()) continue
-    for (const f of ['recipes.ndjson', 'log.ndjson'])
-      await add(`batch/${e.name}/${f}`, join(top, e.name, f))
-  }
-}
 
 async function skillAndTextFiles(
   dataDir: string,
@@ -237,10 +217,6 @@ export async function dataFiles(dataDir: string): Promise<FileItem[]> {
   for (const item of BACKUP_ITEMS) {
     if (item === 'skills' || item === 'texts') {
       await skillAndTextFiles(dataDir, item, out)
-      continue
-    }
-    if (item === 'batch') {
-      await batchFiles(dataDir, out)
       continue
     }
     const path = join(dataDir, item)
@@ -482,7 +458,6 @@ export function allowedEntry(name: string): boolean {
   // Your skills and the sent texts: only their own files (Phase 14a).
   if (top === 'skills') return SKILL_ENTRY.test(name)
   if (top === 'texts') return TEXT_ENTRY.test(name)
-  if (top === 'batch') return BATCH_ENTRY.test(name)
   // A file is exactly its name; a folder has something in it (never
   // "settings.json/x", a folder where the settings file belongs).
   if (isFileItem(top) ? parts.length !== 1 : parts.length < 2) return false

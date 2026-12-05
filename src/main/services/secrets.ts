@@ -484,22 +484,24 @@ export class SecretsService {
   }
 
   /**
-   * A saved key by its id and fingerprint (a batch job's own key, Phase 15),
-   * whichever key is in use; its id, the start of its SHA-256 and its name
-   * only (never the key). No id: the key in use. null when there's none.
+   * A saved key by its fingerprint (a batch job's own key, Phase 15: the
+   * same key added again is found again), whichever key is in use; its id,
+   * the start of its SHA-256 and its name only (never the key). No `fp`: the
+   * key in use. null when there's none.
    */
-  keyRef(provider: string, id?: string): { id: string; fp: string; name: string } | null {
+  keyRef(provider: string, fp?: string): { id: string; fp: string; name: string } | null {
     const p = this.store.value.providers[provider]
-    const want = id ?? p?.active
-    const k = want ? p?.keys.find((x) => x.id === want) : undefined
+    const k =
+      fp === undefined
+        ? p?.keys.find((x) => x.id === p.active)
+        : p?.keys.find((x) => x.fp.slice(0, 16) === fp)
     return k ? { id: k.id, fp: k.fp.slice(0, 16), name: k.name } : null
   }
 
-  /** That key, decrypted (main process only), only while its fingerprint is still `fp`. */
-  async getById(provider: string, id: string, fp: string): Promise<string | null> {
-    const ref = this.keyRef(provider, id)
-    if (!ref || ref.fp !== fp) return null
-    return this.decryptSaved(provider, id)
+  /** The saved key with that fingerprint, decrypted (main process only). */
+  async getByFp(provider: string, fp: string): Promise<string | null> {
+    const ref = this.keyRef(provider, fp)
+    return ref ? this.decryptSaved(provider, ref.id) : null
   }
 
   private async decryptSaved(provider: string, id: string): Promise<string | null> {

@@ -8,6 +8,7 @@ import {
   BATCH_COMPRESSION,
   BATCH_SIZE,
   BATCH_COLUMNS,
+  ROW_FILTERS,
   ROW_PAGE,
   THUMB_PAGE,
   type BatchJob,
@@ -24,7 +25,7 @@ import {
 import type { StylePreset } from '@shared/entities'
 import { handle, originOf } from './ipc-guard'
 import { runCheck, type CheckSummary } from './batch/check'
-import { LOG_UNREADABLE, type ChunkRecord } from './batch/log'
+import type { ChunkRecord } from './batch/log'
 import type { BatchResults } from './batch/results'
 import type { BatchService } from './batch/service'
 import { BatchError, type BatchStore } from './batch/store'
@@ -40,21 +41,10 @@ export interface BatchIpcDeps {
   window(): BrowserWindow | undefined
   fixtures: boolean
   /** Settings → Batch → main folder chosen. */
-  setFolder(folder: string): void
+  setFolder(folder: string): Promise<void>
   /** The last final check of each job (this run). */
   checks: Map<string, CheckSummary>
 }
-
-const ROW_FILTERS: RowFilter[] = [
-  'all',
-  'unsent',
-  'sending',
-  'sent',
-  'done',
-  'failed',
-  'changed',
-  'missing'
-]
 
 function str(v: unknown, what: string, max = 1000): string {
   if (typeof v !== 'string' || v.length > max) throw new BatchError(`Not a valid ${what}.`)
@@ -98,6 +88,7 @@ export function chunkView(c: ChunkRecord, problem?: string): ChunkView {
     createdAt: c.createdAt,
     ...(c.endedAt ? { endedAt: c.endedAt } : {}),
     ...(c.error ? { error: c.error } : {}),
+    ...(c.resolvedAt ? { resolvedAt: c.resolvedAt } : {}),
     ...(problem ? { problem } : {})
   }
 }
@@ -125,7 +116,7 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
       open: open ? chunkView(open, d.service.problems.get(open.id)) : null,
       ...(csvProblem ? { csvProblem } : {}),
       ...(check ? { check } : {}),
-      ...(l.unreadable ? { stopped: LOG_UNREADABLE } : {})
+      ...(l.stopped ? { stopped: l.stopped } : {})
     }
   }
 
@@ -145,7 +136,7 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
       for (const k of ['template', 'model', 'quality'] as const)
         if (typeof p[k] === 'string') (out as Record<string, unknown>)[k] = p[k]
       for (const k of ['webp', 'webpLarge'] as const) if (typeof p[k] === 'boolean') out[k] = p[k]
-      return d.store.update(str(id, 'job'), out)
+      return d.service.update(str(id, 'job'), out)
     })
   )
   // The style: a preset's text, copied into the job (later changes to the preset don't reach it).
@@ -153,10 +144,10 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
     'batch:usePreset',
     pc(async (id: unknown, presetId: unknown) => {
       if (presetId === null)
-        return d.store.update(str(id, 'job'), { presetId: null, presetName: null, style: '' })
+        return d.service.update(str(id, 'job'), { presetId: null, presetName: null, style: '' })
       const p = d.presets().find((x) => x.id === presetId)
       if (!p) throw new BatchError('That style preset isn’t there any more.')
-      return d.store.update(str(id, 'job'), {
+      return d.service.update(str(id, 'job'), {
         presetId: p.id,
         presetName: p.name,
         style: p.text ?? ''
@@ -244,6 +235,12 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
     )
   )
   handle(
+    'batch:resolve',
+    pc(async (id: unknown, chunk: unknown) =>
+      chunkView(await d.service.resolve(str(id, 'job'), str(chunk, 'chunk', 100)))
+    )
+  )
+  handle(
     'batch:chunks',
     pc(async (id: unknown) =>
       (await d.store.log(str(id, 'job')))
@@ -309,7 +306,7 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
       const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
       const folder = r.canceled ? undefined : r.filePaths[0]
       if (!folder) return null
-      d.setFolder(folder)
+      await d.setFolder(folder)
       return folder
     })
   )

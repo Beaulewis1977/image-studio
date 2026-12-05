@@ -311,7 +311,11 @@ export interface AppSettings {
    */
   print: { sizes: PrintSize[] }
   /** Settings → Batch (Phase 15): the main folder batch jobs get their folders in (null: not chosen). */
-  batch: { folder: string | null }
+  batch: {
+    folder: string | null
+    /** Its real path when it was chosen (a job is made only while it's the same). */
+    real?: string | null
+  }
   /** The first-run setup was finished or skipped. */
   onboarded: boolean
   window?: WindowBounds

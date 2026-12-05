@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { idKey } from '@shared/batch'
+import { idKey, type BatchKey } from '@shared/batch'
 import type { BatchStore } from '../batch/store'
 
 const RECIPES: [string, string, string, string][] = [
@@ -29,7 +29,9 @@ export async function seedBatchFixtures(
   folder: string,
   csv: string,
   /** A flat sample JPEG at 1600 × 1200 (the fake server's; the entry point passes it). */
-  sample: (shade: number) => Buffer
+  sample: (shade: number) => Buffer,
+  /** The fake key in use (the job records it, like a real first chunk). */
+  key: BatchKey | null
 ): Promise<void> {
   if (store.list().length) return
   await mkdir(folder, { recursive: true })
@@ -53,11 +55,17 @@ export async function seedBatchFixtures(
     visual_description: 'visual_description',
     ingredient_names: 'ingredient_names'
   })
-  await store.lock(job.id)
+  await store.lock(job.id, key ?? undefined)
   const log = await store.log(job.id)
   const hashes = await store.hashesOf(job.id)
   const done = RECIPES.slice(0, 6)
   const at = Date.now() - 3 * 3_600_000
+  await store.addSent(
+    job,
+    'fixture-chunk-1',
+    done.map((r) => r[0]),
+    at
+  )
   await mkdir(join(job.folder, 'masters'), { recursive: true })
   await log.put({
     id: 'fixture-chunk-1',

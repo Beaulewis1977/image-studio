@@ -1,13 +1,21 @@
 // A batch job's own log (Phase 15): append-only NDJSON in the app's data
 // folder, one row per chunk step (the latest row per chunk wins) and one per
 // image saved or failed. Never jobs.ndjson: its startup closes jobs that have
-// no chat. A recipe in a chunk that's open (being sent, at OpenAI, or being
-// saved) is never picked for another chunk; one that's done or failed only
-// by Redo selected or Retry failed; one whose result is unknown (it may be
-// paid) only by "Send these again" or Redo selected. A log that can't be read
-// is never taken as empty: the job stops (every recipe unknown, nothing sent).
+// no chat.
+//
+// Two permanent "sent" lists back it up: <data>\batch\sent.ndjson and
+// .sent.ndjson in the job's folder. Every recipe of a chunk is on both
+// (synced) before its upload. Next chunk never picks a recipe on either list;
+// Retry failed picks only recipes OpenAI's error file reported with an error
+// (in the chunk they were last sent in). A recipe whose result is unknown (it
+// may be paid) goes again only with "Send these again" or Redo selected.
+//
+// The log or a list that's missing, unreadable or has a damaged line while the
+// job has any chunk is never taken as empty: the job stops (every recipe
+// unknown, nothing sent or imported).
 
-import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
+import { readFile } from 'node:fs/promises'
+import { appendNdjson, writeNdjson } from '../core/ndjson'
 import { idKey, type ChunkRequest, type RowStatus } from '../../shared/batch'
 
 /**
@@ -35,12 +43,49 @@ const RANK: Record<ChunkState, number> = {
   unknown: 4
 }
 
-/** Results with these codes may be paid: the recipe is unknown, never failed (Retry). */
-export const LOST_CODES: ReadonlySet<string> = new Set(['unknown', 'results_gone'])
+/** Why a job is stopped: one of its records is missing, unreadable or damaged. */
+export const stoppedBecause = (what: string): string =>
+  `This job is stopped: ${what} is missing, can’t be read or has a damaged line, so the app can’t tell which recipes were sent. Nothing is sent or imported for it, and no recipe counts as not sent. Put the file back as it was (or close the program that has it open), then restart the app.`
 
-/** Why a job is stopped when its log can't be read. */
-export const LOG_UNREADABLE =
-  'This job’s record (log.ndjson in the app’s data folder) can’t be read, so the job is stopped: nothing is sent for it, and no recipe counts as not sent. Close any program that has the file open, then restart the app.'
+/** How a record file read: every line, or why not. */
+export type StrictRead<T> =
+  { state: 'ok'; rows: T[] } | { state: 'missing' | 'unreadable' | 'damaged'; rows: T[] }
+
+/** Read an NDJSON record strictly: any line that isn't JSON makes it damaged (never skipped). */
+export async function readStrict<T>(path: string): Promise<StrictRead<T>> {
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (err) {
+    const missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT'
+    return { state: missing ? 'missing' : 'unreadable', rows: [] }
+  }
+  const rows: T[] = []
+  for (const line of text.split('\n')) {
+    const l = line.trim()
+    if (!l) continue
+    try {
+      rows.push(JSON.parse(l) as T)
+    } catch {
+      return { state: 'damaged', rows: [] }
+    }
+  }
+  return { state: 'ok', rows }
+}
+
+/** One row of a sent list: a chunk's recipes, before its upload. */
+export interface SentRow {
+  job: string
+  chunk: string
+  ids: string[]
+  at: number
+}
+
+/** A sent list as read at start (`what`: how the stop message names it). */
+export interface SentList {
+  what: string
+  read: StrictRead<SentRow> | { state: 'refused'; rows: SentRow[]; why: string }
+}
 
 export const OPEN_STATES: ReadonlySet<ChunkState> = new Set([
   'preparing',
@@ -61,6 +106,8 @@ export interface ChunkRemote {
   resultsExpireAt?: number | null
   /** Its usage totals, when OpenAI reports them. */
   usage?: { input: number; output: number } | null
+  /** Those totals at the dearest rates (USD), worked out when the batch ended. */
+  usageUsd?: number | null
   errors?: string | null
 }
 
@@ -87,6 +134,8 @@ export interface ChunkRecord {
   cost?: number
   /** Why it was not sent, or OpenAI's message for a failed batch. */
   error?: string
+  /** An unknown chunk you resolved: its bound is no longer held. */
+  resolvedAt?: number
 }
 
 /** An image saved for a recipe. */
@@ -120,6 +169,8 @@ export interface FailEvent {
   message: string
   /** What OpenAI reported it cost, if anything (usually nothing). */
   cost?: number
+  /** OpenAI's error file reported it with an error: Retry failed may send it again. */
+  retry?: true
   at: number
 }
 
@@ -130,28 +181,67 @@ export class JobLog {
   private outcome = new Map<string, ImgEvent | FailEvent>()
   /** Recipes in an open chunk → that chunk. */
   private open = new Map<string, string>()
+  /** Recipes on either sent list → the last chunk they were sent in. */
+  private sent = new Map<string, string>()
   private rows = 0
-  /** The file is there but couldn't be read: nothing is known, nothing is written. */
-  unreadable = false
+  /** Why the job is stopped (a record missing, unreadable or damaged): nothing is sent or written. */
+  stopped: string | null = null
+  /** Every write, one at a time (a chunk's state is checked when it's written). */
+  private chain: Promise<unknown> = Promise.resolve()
 
   constructor(
     readonly path: string,
     private readonly roots: () => readonly string[]
   ) {}
 
-  async load(): Promise<void> {
-    const { rows, unreadable } = await readNdjson<LogEvent>(this.path)
+  /**
+   * Load the log and the sent lists. `hadChunks`: the job sent a chunk before
+   * (its settings are fixed). The log or a list missing then, or any of them
+   * unreadable or damaged: the job is stopped.
+   */
+  async load(lists: SentList[] = [], hadChunks = false): Promise<void> {
+    const r = await readStrict<LogEvent>(this.path)
     this.chunks.clear()
     this.outcome.clear()
-    this.unreadable = !!unreadable
-    if (this.unreadable) return
-    for (const e of rows) this.apply(e)
-    this.rows = rows.length
+    this.sent.clear()
+    this.stopped = null
+    for (const e of r.rows) this.apply(e)
+    for (const list of lists) for (const row of list.read.rows) this.noteSent(row.chunk, row.ids)
+    this.rows = r.rows.length
+    const any = hadChunks || this.chunks.size > 0 || this.sent.size > 0
+    if (r.state === 'unreadable' || r.state === 'damaged' || (any && r.state === 'missing'))
+      this.stopped = stoppedBecause('its log (log.ndjson in the app’s data folder)')
+    for (const list of lists)
+      if (this.stopped) break
+      else if (list.read.state === 'refused') this.stopped = list.read.why
+      else if (list.read.state !== 'ok' && (any || list.read.state !== 'missing'))
+        this.stopped = stoppedBecause(list.what)
+    if (this.stopped) {
+      this.chunks.clear()
+      this.outcome.clear()
+      this.open.clear()
+      return
+    }
     this.reopen()
     // Superseded chunk rows add up: written again compactly (atomic) when
     // there are many more rows than facts.
     const facts = this.chunks.size + this.outcome.size
-    if (this.rows > facts * 2 + 1000) await this.compact()
+    if (this.rows > facts * 2 + 1000) await this.serial(() => this.compact())
+  }
+
+  private noteSent(chunk: string, ids: unknown): void {
+    if (typeof chunk !== 'string' || !Array.isArray(ids)) return
+    for (const id of ids) if (typeof id === 'string') this.sent.set(idKey(id), chunk)
+  }
+
+  /** A chunk's recipes are on both sent lists now (written by the store). */
+  markSent(chunk: string, ids: string[]): void {
+    this.noteSent(chunk, ids)
+  }
+
+  /** Is a recipe on a sent list? */
+  wasSent(id: string): boolean {
+    return this.sent.has(idKey(id))
   }
 
   private apply(e: LogEvent): void {
@@ -174,28 +264,45 @@ export class JobLog {
     this.rows = out.length
   }
 
-  /** Write events (synced to disk before this resolves), then apply them. */
-  async append(events: LogEvent[]): Promise<void> {
-    if (this.unreadable) throw new Error(LOG_UNREADABLE)
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn)
+    this.chain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  private async write(events: LogEvent[]): Promise<void> {
+    if (this.stopped) throw new Error(this.stopped)
     await appendNdjson(this.path, events, this.roots(), true)
     for (const e of events) this.apply(e)
     this.rows += events.length
     if (events.some((e) => e.t === 'chunk')) this.reopen()
   }
 
+  /** Write events (synced to disk before this resolves), then apply them. */
+  append(events: LogEvent[]): Promise<void> {
+    return this.serial(() => this.write(events))
+  }
+
   /**
-   * Record a chunk's new state (synced). Never backwards, and an ended chunk
-   * stays as it ended (a late answer can't reopen it): false, nothing written.
+   * The one writer of a chunk's state (synced), one write at a time: checked
+   * against the state on record when it's written. Never backwards, and an
+   * ended chunk stays as it ended (a late answer can't reopen it): false,
+   * nothing written.
    */
-  async put(c: ChunkRecord): Promise<boolean> {
-    const cur = this.chunks.get(c.id)
-    if (
-      cur &&
-      (RANK[c.state] < RANK[cur.state] || (RANK[cur.state] === 4 && c.state !== cur.state))
-    )
-      return false
-    await this.append([{ t: 'chunk', c }])
-    return true
+  put(c: ChunkRecord): Promise<boolean> {
+    return this.serial(async () => {
+      const cur = this.chunks.get(c.id)
+      if (
+        cur &&
+        (RANK[c.state] < RANK[cur.state] || (RANK[cur.state] === 4 && c.state !== cur.state))
+      )
+        return false
+      await this.write([{ t: 'chunk', c }])
+      return true
+    })
   }
 
   chunk(id: string): ChunkRecord | undefined {
@@ -230,16 +337,24 @@ export class JobLog {
     return this.open.get(idKey(id))
   }
 
+  /**
+   * A recipe's status. Only an outcome of the chunk it was last sent in
+   * counts; anything else on a sent list is unknown (it may be paid). Failed
+   * (Retry failed) only when OpenAI's error file reported it.
+   */
   statusOf(id: string): RowStatus {
-    if (this.unreadable) return 'unknown'
-    const open = this.open.get(idKey(id))
+    if (this.stopped) return 'unknown'
+    const k = idKey(id)
+    const open = this.open.get(k)
     if (open) {
       const c = this.chunks.get(open)
       return c && (c.state === 'preparing' || c.state === 'uploaded') ? 'sending' : 'sent'
     }
-    const o = this.outcome.get(idKey(id))
-    if (!o) return 'unsent'
+    const last = this.sent.get(k)
+    const o = this.outcome.get(k)
+    if (!o) return last ? 'unknown' : 'unsent'
+    if (o.chunk !== last) return 'unknown'
     if (o.t === 'img') return 'done'
-    return LOST_CODES.has(o.code) ? 'unknown' : 'failed'
+    return o.retry ? 'failed' : 'unknown'
   }
 }

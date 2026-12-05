@@ -669,6 +669,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
   const [plan, setPlan] = useState<{ req: ChunkRequest; plan: ChunkPlan } | null>(null)
   const [confirm, setConfirm] = useState(false)
   const [cancelling, setCancelling] = useState<ChunkView | null>(null)
+  const [resolving, setResolving] = useState<ChunkView | null>(null)
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState<RowFilter>('all')
   const [rowPage, setRowPage] = useState(0)
@@ -727,6 +728,17 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
       setPlan(null)
     } finally {
       setBusy(false)
+    }
+  }
+
+  const resolve = async (): Promise<void> => {
+    if (!resolving) return
+    try {
+      await api.batchResolve(jobId, resolving.id)
+      loadJob()
+      reloadJobs()
+    } catch (e) {
+      toast.error('Not resolved', { description: errorMessage(e) })
     }
   }
 
@@ -907,6 +919,23 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
                     {c.cost !== undefined ? formatUsd(c.cost) : `about ${formatUsd(c.estimate)}`}
                   </span>
                   {c.error && <span className="w-full text-muted-foreground">{c.error}</span>}
+                  {c.state === 'unknown' && (
+                    <span className="flex w-full items-center gap-2 text-muted-foreground">
+                      {c.resolvedAt
+                        ? `Resolved ${new Date(c.resolvedAt).toLocaleDateString()}: its most-it-can-cost isn’t held any more.`
+                        : `Its most-it-can-cost (${formatUsd(c.bound)}) stays held in every month until you resolve it.`}
+                      {!c.resolvedAt && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setResolving(c)}
+                          data-batch-resolve={c.seq}
+                        >
+                          Resolve…
+                        </Button>
+                      )}
+                    </span>
+                  )}
                   {c.state !== 'done' &&
                     c.state !== 'not-sent' &&
                     c.state !== 'unknown' &&
@@ -1093,6 +1122,16 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
           </ul>
         )}
       </ConfirmDialog>
+      <ConfirmDialog
+        open={!!resolving}
+        onOpenChange={(o) => !o && setResolving(null)}
+        icon={<TriangleAlert className="size-4 text-destructive" />}
+        title={resolving ? `Resolve chunk ${resolving.seq}?` : 'Resolve?'}
+        description="Do this only after you’ve checked your batches on OpenAI’s site (and your spending there). Its most-it-can-cost is no longer held against your budgets. Its recipes stay Unknown: they go again only with Send these again or Redo selected."
+        confirmLabel="Resolve"
+        destructive
+        onConfirm={resolve}
+      />
       <ConfirmDialog
         open={!!cancelling}
         onOpenChange={(o) => !o && setCancelling(null)}

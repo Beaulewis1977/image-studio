@@ -20,9 +20,12 @@ async function syncDir(dir: string): Promise<void> {
   await fh.close().catch(() => undefined)
 }
 
+/** What writeFileAtomic writes: the whole content, or its pieces in order (never joined in memory). */
+export type AtomicData = string | Uint8Array | AsyncIterable<string>
+
 export function writeFileAtomic(
   path: string,
-  data: string | Uint8Array,
+  data: AtomicData,
   roots: readonly string[]
 ): Promise<void> {
   // Never cut short by a forced quit: finished, or not started (the old file stays).
@@ -31,7 +34,7 @@ export function writeFileAtomic(
 
 async function writeAtomicNow(
   path: string,
-  data: string | Uint8Array,
+  data: AtomicData,
   roots: readonly string[]
 ): Promise<void> {
   await assertRealInside(path, roots)
@@ -41,7 +44,9 @@ async function writeAtomicNow(
   // file, so a power cut leaves the old file or the new one, never a lost write.
   const fh = await open(tmp, 'wx')
   try {
-    await fh.writeFile(data, typeof data === 'string' ? 'utf8' : undefined)
+    if (typeof data === 'string' || data instanceof Uint8Array)
+      await fh.writeFile(data, typeof data === 'string' ? 'utf8' : undefined)
+    else for await (const piece of data) await fh.writeFile(piece, 'utf8')
     await fh.sync()
   } finally {
     await fh.close()

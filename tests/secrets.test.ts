@@ -125,7 +125,7 @@ describe('several keys per provider (Phase 9a)', () => {
     expect(await s.get('admin')).toBe(`${KEY}admin`)
   })
 
-  it('a batch job’s own key: by its id and fingerprint, whichever key is in use (Phase 15)', async () => {
+  it('a batch job’s own key: by its fingerprint, whichever key is in use; the same key added again is found (Phase 15)', async () => {
     const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
     await s.load()
     await s.add('openai', 'Personal', KEY)
@@ -136,13 +136,20 @@ describe('several keys per provider (Phase 9a)', () => {
     // Another key in use: the job's own key is still the one it gets.
     await s.add('openai', 'Work', 'sk-proj-SECONDkeyQ7vR2mN8xL4kP9sT1wY6z')
     expect(s.keyRef('openai')?.name).toBe('Work')
-    expect(s.keyRef('openai', personal.id)).toEqual(personal)
-    expect(await s.getById('openai', personal.id, personal.fp)).toBe(KEY)
+    expect(s.keyRef('openai', personal.fp)).toEqual(personal)
+    expect(await s.getByFp('openai', personal.fp)).toBe(KEY)
     // Not that fingerprint, or removed: none.
-    expect(await s.getById('openai', personal.id, 'ffffffffffffffff')).toBeNull()
+    expect(await s.getByFp('openai', 'ffffffffffffffff')).toBeNull()
     await s.delete('openai', personal.id)
-    expect(s.keyRef('openai', personal.id)).toBeNull()
-    expect(await s.getById('openai', personal.id, personal.fp)).toBeNull()
+    expect(s.keyRef('openai', personal.fp)).toBeNull()
+    expect(await s.getByFp('openai', personal.fp)).toBeNull()
+    // The same key added again (a new id): found by its fingerprint.
+    await s.add('openai', 'Personal again', KEY)
+    expect(s.keyRef('openai', personal.fp)).toMatchObject({
+      fp: personal.fp,
+      name: 'Personal again'
+    })
+    expect(await s.getByFp('openai', personal.fp)).toBe(KEY)
   })
 
   it('keeps the 1.0 shape in step, so an older version still finds OpenAI’s key in use', async () => {

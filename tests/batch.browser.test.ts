@@ -58,9 +58,10 @@ describe('the Batch page', () => {
         .toBe('C:\\Users\\alex\\Documents\\Recipe batches')
       const budget = page.locator('[data-setting-id="batch.budget"] [data-batch-budget]')
       expect(await budget.getByLabel('Batch budget amount').inputValue()).toMatch(/25/)
-      // Always a hard stop: no checkbox to turn it off.
+      // Always on and always a hard stop: no checkbox and no switch, only the amount.
       expect(await budget.getByLabel('Batch budget: hard stop').count()).toBe(0)
-      expect(await budget.textContent()).toMatch(/Always a hard stop/)
+      expect(await budget.getByRole('switch').count()).toBe(0)
+      expect(await budget.textContent()).toMatch(/Always on and always a hard stop/)
       await page.getByRole('button', { name: 'Back to the app' }).click()
       await openBatch(page)
       await batchPage(page).getByText('No batch job yet').waitFor()

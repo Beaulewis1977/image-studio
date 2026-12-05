@@ -266,7 +266,12 @@ export const settingsSchema = z.object({
   skills: z.object({ off: z.array(z.string().regex(/^[a-z0-9-]{1,64}$/)).max(500) }),
   print: printSettingsSchema,
   // Phase 15: a settings file from before it has none (no main folder yet).
-  batch: z.object({ folder: z.string().min(3).max(1000).nullable() }).default({ folder: null }),
+  batch: z
+    .object({
+      folder: z.string().min(3).max(1000).nullable(),
+      real: z.string().min(3).max(1000).nullable().optional()
+    })
+    .default({ folder: null }),
   onboarded: z.boolean(),
   window: z
     .object({

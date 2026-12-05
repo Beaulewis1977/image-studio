@@ -3,7 +3,7 @@
 // `--fixtures --fake-providers`) and the chat runner. Window setup adapted
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
-import { readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import {
   app,
@@ -651,34 +651,46 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   // Batch from spreadsheet (Phase 15): its own jobs, log and budget; never
   // the chat list, the gallery or the phone. Open chunks are held again
   // before anything can be sent.
-  if (layout && !settings.value.batch.folder)
-    settings.update({ batch: { folder: join(layout.root, 'batch') } })
-  const batchStore = new BatchStore(dataDir, () => settings.value.batch.folder)
+  if (layout && !settings.value.batch.folder) {
+    await mkdir(join(layout.root, 'batch'), { recursive: true })
+    settings.update({
+      batch: {
+        folder: join(layout.root, 'batch'),
+        real: await realpath(join(layout.root, 'batch'))
+      }
+    })
+  }
+  const batchStore = new BatchStore(
+    dataDir,
+    () => settings.value.batch.folder,
+    () => settings.value.batch.real ?? null
+  )
   await batchStore.load()
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1')
     await seedBatchFixtures(
       batchStore,
       join(layout.root, 'batch'),
       join(layout.root, 'recipes-sample.csv'),
-      (shade) => solidJpeg(1600, 1200, shade)
+      (shade) => solidJpeg(1600, 1200, shade),
+      secrets.keyRef(LEGACY_PROVIDER)
     ).catch((err: unknown) => log.warn(`Batch fixtures: ${(err as Error).message}`))
   const batchOps = createOpenAIBatchOps(() => client)
   // One job, one key: each job's requests go with its own key only (its id
   // and fingerprint recorded with its first chunk), through a client of its own.
   const batchOpsByKey = new Map<string, ImageBatchOps>()
   const batchOpsFor = (job: BatchJob): JobOps => {
-    const r = jobKey(job, (id) => secrets.keyRef(LEGACY_PROVIDER, id))
+    const r = jobKey(job, (fp) => secrets.keyRef(LEGACY_PROVIDER, fp))
     if ('problem' in r) return { ops: null, problem: r.problem }
     const k = r.key
-    let ops = batchOpsByKey.get(`${k.id}:${k.fp}`)
+    let ops = batchOpsByKey.get(k.fp)
     if (!ops) {
       const own = new OpenAIClient({
         ...clientOpts,
         getKey: (kind) =>
-          kind === 'api' ? secrets.getById(LEGACY_PROVIDER, k.id, k.fp) : Promise.resolve(null)
+          kind === 'api' ? secrets.getByFp(LEGACY_PROVIDER, k.fp) : Promise.resolve(null)
       })
       ops = createOpenAIBatchOps(() => own)
-      batchOpsByKey.set(`${k.id}:${k.fp}`, ops)
+      batchOpsByKey.set(k.fp, ops)
     }
     return { ops, key: k }
   }
@@ -720,7 +732,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     const o = l.outcomeOf(recipeId)
     if (o?.t !== 'img' || l.statusOf(recipeId) !== 'done') return null
     if (!/^(masters|clashes)\\[^\\/]+$/.test(o.master)) return null
-    return readJobFile(job.folder, join(job.folder, o.master), o.sha256)
+    return readJobFile(job, join(job.folder, o.master), o.sha256)
   })
 
   const info = (): AppInfo => ({
@@ -989,8 +1001,9 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     presets: () => db.presets.list(),
     window: () => mainWindow,
     fixtures: FIXTURES,
-    setFolder: (folder) => {
-      settings.update({ batch: { folder } })
+    // The main folder and its real path, recorded when it's chosen.
+    setFolder: async (folder) => {
+      settings.update({ batch: { folder, real: await realpath(folder) } })
     },
     checks: batchChecks
   })
@@ -1009,10 +1022,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fixtures: FIXTURES,
     freeze: (why) => {
       // One at a time: a backup or an import already under way keeps its freeze.
-      // A batch chunk open at OpenAI, or one being sent (or a CSV import), too:
-      // an import would lose its record.
-      if (jobs.frozen || jobs.active().length || batchStore.anyOpenNow() || batch.anyBusy())
-        return false
+      // (Batch records aren't in backups: an import never touches them.)
+      if (jobs.frozen || jobs.active().length) return false
       jobs.frozen = why
       return true
     },
