@@ -5,11 +5,12 @@
 
 import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Readable } from 'node:stream'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCheck } from '../src/main/batch/check'
 import { readJobFile, removeTemp as removeTempFile } from '../src/main/batch/folder'
 import { headerOf, type ChunkRecord } from '../src/main/batch/log'
-import { BatchResults, readLines, webpArgs } from '../src/main/batch/results'
+import { BatchResults, CSV_BUSY, readLines, webpArgs } from '../src/main/batch/results'
 import { BatchService, holdKey, NOT_FOUND_AFTER_MS } from '../src/main/batch/service'
 import { BatchStore } from '../src/main/batch/store'
 import { SpendLedger } from '../src/main/chat/spend'
@@ -26,6 +27,48 @@ import { solidJpeg } from '../tools/fake-openai/jpeg'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
 import { FAKE_FFMPEG } from './convert-harness'
 import { makeTemp, removeTemp } from './helpers'
+
+/**
+ * results.csv open in Excel: renaming onto it (or moving it) fails with
+ * EBUSY; with `unreadable`, reading it fails too. Off unless a test turns it on.
+ */
+const lock = vi.hoisted(() => ({ on: false, unreadable: false, csvWrites: 0 }))
+const isCsv = (p: unknown): boolean => String(p).toLowerCase().endsWith('results.csv')
+const busy = (): Error =>
+  Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    rename: async (from: string, to: string) => {
+      if (isCsv(to)) {
+        if (lock.on) throw busy()
+        lock.csvWrites++
+      }
+      return real.rename(from, to)
+    },
+    link: async (from: string, to: string) => {
+      if (lock.on && isCsv(from)) throw busy()
+      return real.link(from, to)
+    }
+  }
+})
+
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...real,
+    createReadStream: ((path: string, o?: unknown) =>
+      lock.on && lock.unreadable && isCsv(path)
+        ? new Readable({
+            read() {
+              this.destroy(busy())
+            }
+          })
+        : real.createReadStream(path, o as never)) as typeof real.createReadStream
+  }
+})
 
 const COLS: ColumnMap = {
   recipe_id: 'recipe_id',
@@ -98,6 +141,7 @@ beforeEach(async () => {
   now = Date.now()
   ffmpegOn = true
   keyGone = false
+  Object.assign(lock, { on: false, unreadable: false, csvWrites: 0 })
   spending = structuredClone(DEFAULT_SETTINGS.spending)
   const client = new OpenAIClient({
     base: checkApiBase(fake.base, true),
@@ -519,8 +563,10 @@ describe('results.csv and the final check', () => {
       order.push('written')
       return store.setWritten(...a)
     }
+    // No report yet: the first check writes one; the second (the same contents) writes nothing.
+    await rm(join(job.folder, 'check-report.csv'))
     await Promise.all([runCheck(watched, job, now), runCheck(watched, job, now)])
-    expect(order).toEqual(['scan', 'written', 'scan', 'written'])
+    expect(order).toEqual(['scan', 'written', 'scan'])
   })
   it('a results.csv the app didn’t write is moved into replaced\\<date>\\ first, never overwritten', async () => {
     await writeFile(join(job.folder, 'results.csv'), 'my own spreadsheet')
@@ -670,6 +716,72 @@ describe('the folder rule in the final check and clash recovery', () => {
     expect((await store.log(job.id)).outcomeOf('RS-000001')).toBeUndefined()
     expect(await readdir(join(job.folder, 'clashes'))).toEqual(['RS-000001.jpg'])
     expect(await readdir(outside)).toEqual([])
+  })
+})
+
+describe('results.csv open in another program (Excel locks it)', () => {
+  const tmpLeft = async (): Promise<string[]> =>
+    (await readdir(job.folder)).filter((n) => n.toLowerCase().endsWith('.tmp'))
+
+  it('is written only when its contents change (a start with nothing new doesn’t touch it)', async () => {
+    await run({ kind: 'next', size: 2 })
+    const writes = lock.csvWrites
+    expect(writes).toBeGreaterThan(0)
+    await restart()
+    await results.writeCsv(store.get(job.id))
+    expect(lock.csvWrites).toBe(writes)
+    // Even locked, an unchanged file isn't a problem.
+    lock.on = true
+    await restart()
+    expect(results.csvProblems.get(job.id)).toBeUndefined()
+  })
+  it('locked when a chunk settles, at a start and on a Redo: nothing fails, the old file stays whole, then it updates', async () => {
+    await run({ kind: 'next', size: 1 })
+    const before = await csvText()
+    lock.on = true
+    // A chunk settles: saved, settled, logged; results.csv left as it was.
+    const c = await run({ kind: 'next', size: 2 })
+    expect(c.state).toBe('done')
+    expect(spend.hasCounted(holdKey(c.id))).toBe(true)
+    expect(spend.heldNow()).toBe(0)
+    const l = await store.log(job.id)
+    expect(l.statusOf('RS-000002')).toBe('done')
+    expect(l.statusOf('RS-000003')).toBe('done')
+    expect(await csvText()).toBe(before)
+    expect(await tmpLeft()).toEqual([])
+    expect(results.csvProblems.get(job.id)).toBe(CSV_BUSY)
+    // A start while it's still open: the job carries on (not stopped, Next works).
+    await restart()
+    expect((await store.log(job.id)).stopped).toBeNull()
+    expect(results.csvProblems.get(job.id)).toBe(CSV_BUSY)
+    expect((await svc.plan(job.id, { kind: 'next', size: 1 })).problems).toEqual([])
+    // A Redo: the new master is saved and the old one moved; results.csv still waits.
+    const redo = await run({ kind: 'redo', ids: ['RS-000001'] })
+    expect(redo.state).toBe('done')
+    expect(await readdir(join(job.folder, 'replaced'))).toHaveLength(1)
+    expect(await csvText()).toBe(before)
+    // Closed: the next start writes every row.
+    lock.on = false
+    await restart()
+    expect(results.csvProblems.get(job.id)).toBeUndefined()
+    const rows = (await csvText()).trim().split('\r\n').slice(1)
+    expect(rows.map((r) => r.split(',').slice(0, 5).join(','))).toEqual([
+      'RS-000001,masters\\RS-000001.jpg,,,done',
+      'RS-000002,masters\\RS-000002.jpg,,,done',
+      'RS-000003,masters\\RS-000003.jpg,,,done',
+      'RS-000004,,,,not_sent'
+    ])
+  })
+  it('locked so it can’t even be read: it’s never taken for your own file or moved into replaced', async () => {
+    await run({ kind: 'next', size: 1 })
+    const before = await csvText()
+    Object.assign(lock, { on: true, unreadable: true })
+    const c = await run({ kind: 'next', size: 1 })
+    expect(c.state).toBe('done')
+    expect(results.csvProblems.get(job.id)).toBe(CSV_BUSY)
+    expect(await stat(join(job.folder, 'replaced')).catch(() => null)).toBeNull()
+    Object.assign(lock, { on: false, unreadable: false })
+    expect(await csvText()).toBe(before)
   })
 })
 

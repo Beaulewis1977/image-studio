@@ -153,9 +153,12 @@ const writing = new Map<string, Promise<unknown>>()
  * time per file: `text` (everything it reads included) runs inside the queue,
  * so an older snapshot never lands over a newer one. A file there that isn't
  * the one the app wrote last (by SHA-256) is moved into replaced\<date>\
- * first; then the new one is written (atomic) and its SHA-256 recorded with
- * `recorded`. These files belong to the app (a known limit: keep your own
- * edits in a copy).
+ * first; then the new one is written (atomic: a temp file renamed over the
+ * old one, never half a file) and its SHA-256 recorded with `recorded`.
+ * Written only when its contents change. One that's there but can't be read
+ * (open in another program) is left as it is: an EBUSY error, nothing moved.
+ * These files belong to the app (a known limit: keep your own edits in a
+ * copy).
  */
 export function writeOwnFile(
   job: BatchJob,
@@ -175,7 +178,12 @@ export function writeOwnFile(
       if (st && !st.isFile()) throw new Error(`${name} in the job’s folder isn’t a file.`)
       if (st) {
         const there = await sha256File(target)
-        if (!there || there !== job.written?.[name]) await moveToReplaced(job, name, now)
+        // There but unreadable: open in another program. Nothing is moved or written.
+        if (!there)
+          throw Object.assign(new Error(`${name} is open in another program.`), { code: 'EBUSY' })
+        // The app's own file with the same contents: nothing to write.
+        if (there === job.written?.[name] && there === sha256(body)) return
+        if (there !== job.written?.[name]) await moveToReplaced(job, name, now)
       }
       await assertJobPath(job, target)
       await writeFileAtomic(target, body, [job.folder])

@@ -290,7 +290,18 @@ export function batchApi(
         estimateUsd: pick.length * 0.0036,
         boundUsd: pick.length * 0.0046,
         inputBytes: pick.length * 900,
-        check: { blocks: s.blocks, warnings: [], levels: [], card: { cardUsd: 0, notes: [] } },
+        // As the app does: batch spend is always treated as billed to card (the whole bound).
+        check: {
+          blocks: s.blocks,
+          warnings: [],
+          levels: [],
+          card: {
+            cardUsd: pick.length * 0.0046,
+            notes: [
+              'Batch spend is treated as billed to your card: the app doesn’t count on your credit for it.'
+            ]
+          }
+        },
         problems: [],
         token: `tok-${req.kind}-${pick.length}`
       }

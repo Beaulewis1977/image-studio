@@ -169,8 +169,8 @@ function Estimate({ plan, onSend, busy }: { plan: ChunkPlan; onSend: () => void;
         </p>
       )}
       {plan.check.card.cardUsd > 0 && (
-        <p className="mt-2 text-warning">
-          About {formatUsd(plan.check.card.cardUsd)} of this is billed to your card.
+        <p className="mt-2 text-warning" data-batch-card>
+          About {formatUsd(plan.check.card.cardUsd)} of this is treated as billed to your card.
         </p>
       )}
       {plan.check.card.notes.map((n) => (
@@ -1166,7 +1166,9 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
               About {formatUsd(plan.plan.estimateUsd)}, at most {formatUsd(plan.plan.boundUsd)}
             </li>
             {plan.plan.check.card.cardUsd > 0 && (
-              <li>About {formatUsd(plan.plan.check.card.cardUsd)} billed to your card</li>
+              <li>
+                About {formatUsd(plan.plan.check.card.cardUsd)} treated as billed to your card
+              </li>
             )}
           </ul>
         )}

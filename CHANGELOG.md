@@ -127,8 +127,12 @@ reverses the old "no batch runs" line on purpose.
   status, cost, error, batch id): written whole from the job's log (one row
   per recipe), after every 500 images, when a chunk ends and at every start.
   A `results.csv` or `check-report.csv` there that the app didn't write is
-  moved into `replaced\<date>\` first, never overwritten. One that's open in
-  Excel is written again later.
+  moved into `replaced\<date>\` first, never overwritten. It's written only
+  when its contents change, always as a whole new file (never half a file
+  over the old one). One that's open in Excel (locked) fails nothing: the
+  records stay as they are, the Batch page says "results.csv is open in
+  another program; it will update once it's closed", and it's written again
+  at the next chunk or start.
 - **Backups never hold batch records**, and restoring one leaves them exactly
   as they are (a job's folder carries its own sent list).
 - **WebP copies** (off by default): `web\<recipe_id>.webp` at 1200 × 900,

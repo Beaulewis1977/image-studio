@@ -520,10 +520,13 @@ export class BatchResults {
   }
 }
 
+/** results.csv is open in another program (Excel locks it): nothing fails; it's written again at the next settle or start. */
+export const CSV_BUSY = 'results.csv is open in another program; it will update once it’s closed.'
+
 function csvProblem(err: unknown): string {
-  const code = (err as NodeJS.ErrnoException).code
-  return code === 'EBUSY' || code === 'EPERM'
-    ? 'results.csv is open in another program: it’s written again when you close it (after the next chunk, or with Write results.csv).'
+  const code = (err as NodeJS.ErrnoException).code ?? ''
+  return ['EBUSY', 'EPERM', 'EACCES'].includes(code)
+    ? CSV_BUSY
     : `results.csv couldn’t be written: ${(err as Error).message}`
 }
 

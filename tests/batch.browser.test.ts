@@ -170,9 +170,16 @@ describe('the Batch page', () => {
       await est.waitFor()
       expect(await est.locator('[data-batch-estimate-usd]').textContent()).toBe('$0.07')
       expect(await calls(page, 'batchSend')).toEqual([])
+      // Batch spend is treated as billed to card (the whole bound), said so in both places.
+      expect(await est.locator('[data-batch-card]').textContent()).toBe(
+        'About $0.09 of this is treated as billed to your card.'
+      )
       await est.locator('[data-batch-send]').click()
       const dialog = page.getByRole('alertdialog')
-      expect(await dialog.locator('[data-batch-confirm]').textContent()).toContain('20 images')
+      const confirm = await dialog.locator('[data-batch-confirm]').textContent()
+      expect(confirm).toContain('20 images')
+      expect(confirm).toContain('About $0.09 treated as billed to your card')
+      expect(confirm).not.toMatch(/\d is billed to your card|\d billed to your card/)
       await dialog.getByRole('button', { name: /^Send \(about/ }).click()
       await main.locator('[data-batch-open="submitted"]').waitFor()
       const [sent] = await calls(page, 'batchSend')
