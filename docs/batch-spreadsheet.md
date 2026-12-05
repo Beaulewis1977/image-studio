@@ -173,22 +173,39 @@ downloaded (streamed to `tmp\`) and read line by line; every image is saved
 as `masters\<id>.jpg` and logged before the next. Failed validation: nothing
 ran, nothing charged, its recipes are unknown (on the sent lists). Lines in
 the error file (failed, expired or cancelled) are sent again only with
-**Retry failed**. A completed request with no usable output line, or a
-results file OpenAI no longer has (404, or past its 30 days): "paid, results
-lost" (unknown), each counting its share of the maximum. Cancel says
-completed images are still charged.
+**Retry failed**. A recipe with no usable output line, or whose results file
+OpenAI no longer has (404, or past its 30 days), is "paid, results lost"
+(unknown) only if OpenAI's completed count is higher than the outputs saved;
+when the two are equal, it never ran: "OpenAI never ran these; nothing was
+charged" (sent again only with Send these again, without the "may be paid
+twice" warning). The same for cancelled and expired batches (a batch
+cancelled before anything ran costs nothing). Cancel says completed images
+are still charged.
 
 **Money.** The batch budget is its own line (like video), always on and
 always a hard stop (no switch, no checkbox: only its amount changes): it
 never counts toward or is blocked by the daily cap, and
 counts toward the OpenAI and overall budgets. Batch spend is OpenAI image
 spend for the credit, dated when OpenAI ended the batch. A chunk's maximum is
-held from the log entry before upload until its results are settled: at the
-larger of the lines' own usage and the batch's usage totals at the highest
-rates, as recorded in the log when the batch ended (never a second lookup). At
+held from the log entry before upload until its results are settled, from the
+batch as recorded in the log when it ended (never a second lookup): when the
+batch reports usage (even 0), at the larger of the results' own costs and
+that usage at the highest rates, never at the maximum; only when OpenAI
+reports no usage at all, at the maximum. The credit / card split applies
+only when the job's key is the OpenAI key Billing's credit is set up for (the
+key in use); a job with another key is estimated and approved as all billed
+to card. At
 a start, no hold comes back for a chunk whose spend is already recorded. An
 unknown chunk's maximum stays held, in every month, until you resolve it
-(**Resolve…** on the chunk, which says to check OpenAI's Batches page first). Validation
+(**Resolve…** on the chunk, which says to check OpenAI's Batches page first);
+in a stopped or set-aside job, Resolve… is offered for a chunk still at
+OpenAI too, and it releases only that chunk's hold (recorded in `jobs.json`,
+never in the job's own records). A stopped or set-aside job writes nothing to
+its folder (no `results.csv` or report rebuild). `jobs.json` is read as
+strictly as the journal: there but unreadable or damaged, batch sending
+pauses for every job and the file is never written over (only a truly
+missing file, on first use, starts empty). A spending record
+(`spend.ndjson`) that can't be read pauses batch sending too. Validation
 failures and chunks never sent are released at $0. The Billing page shows a
 job's spend as "Batch: <job name>".
 

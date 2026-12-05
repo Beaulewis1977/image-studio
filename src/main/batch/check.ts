@@ -15,7 +15,7 @@ import { BATCH_HEIGHT, BATCH_WIDTH, idKey, type BatchJob } from '@shared/batch'
 import { imageSize } from '../chat/image-store'
 import { listJobDir, openJobFile, writeOwnFile, type JobPaths } from './folder'
 import { csvLine, WEBP } from './results'
-import type { BatchStore } from './store'
+import { BatchError, type BatchStore } from './store'
 
 /** A file a save or a write left when it was cut short (the app's own temporary names). */
 const LEFT_OVER = /\.(part|tmp)$/i
@@ -57,6 +57,11 @@ export async function runCheck(
   job: BatchJob,
   now = Date.now()
 ): Promise<CheckSummary> {
+  // A stopped or set-aside job's folder is never written to (no report).
+  if (store.inactive(job))
+    throw new BatchError(
+      'This job is stopped or set aside: nothing is written to its folder (no check report).'
+    )
   let summary: CheckSummary | null = null
   await writeOwnFile(
     job,

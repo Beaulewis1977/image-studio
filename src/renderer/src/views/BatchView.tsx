@@ -77,6 +77,14 @@ const STATUS_LABEL: Record<string, string> = {
   unknown: 'Unknown (sent, no result)'
 }
 
+/** A chunk still at OpenAI (or on its way): in a stopped or set-aside job, Resolve… is offered for it too. */
+const OPEN_CHUNK: ReadonlySet<string> = new Set([
+  'preparing',
+  'uploaded',
+  'submitted',
+  'downloaded'
+])
+
 const STATE_LABEL: Record<string, string> = {
   preparing: 'Preparing',
   uploaded: 'Uploaded (finding its batch)',
@@ -126,17 +134,23 @@ function Section({
  */
 function resendText(plan: ChunkPlan): string | null {
   const never = Math.min(plan.neverCreated ?? 0, plan.count)
+  const ran = Math.min(plan.neverRan ?? 0, plan.count)
   const maybe = Math.min(plan.maybePaid ?? 0, plan.count)
-  if (!never && !maybe) return null
-  if (!maybe && never === plan.count)
+  if (!never && !ran && !maybe) return null
+  if (!maybe && !ran && never === plan.count)
     return 'OpenAI never created this batch; nothing was charged for these recipes.'
+  if (!maybe && !never && ran === plan.count)
+    return 'OpenAI never ran these; nothing was charged for them.'
+  const notRun = ran
+    ? `OpenAI never ran ${plural(ran, 'recipe')}; nothing was charged for ${ran === 1 ? 'it' : 'them'}.`
+    : ''
   const paid = maybe
     ? `${plural(maybe, 'recipe')} may already be paid at OpenAI, so ${maybe === 1 ? 'it' : 'they'} may be paid twice.`
     : ''
   const notCharged = never
     ? `${plural(never, 'recipe')} ${never === 1 ? 'was' : 'were'} in a batch OpenAI never created (nothing was charged).`
     : ''
-  return [notCharged, paid].filter(Boolean).join(' ')
+  return [notCharged, notRun, paid].filter(Boolean).join(' ')
 }
 
 /** What the OK means for this kind of chunk: "never sent twice" only when it's true. */
@@ -555,6 +569,8 @@ export function BatchView() {
   const set = useApp((s) => s.set)
   const folder = useApp((s) => s.settings.batch?.folder ?? null)
   const [jobs, setJobs] = useState<JobSummary[] | null>(null)
+  /** The job list itself can't be used (jobs.json damaged): why. */
+  const [jobsProblem, setJobsProblem] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [newName, setNewName] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
@@ -562,9 +578,16 @@ export function BatchView() {
 
   useEffect(() => {
     let alive = true
-    void api.batchJobs().then((list) => {
-      if (alive) setJobs(list)
-    })
+    void api.batchJobs().then(
+      (list) => {
+        if (!alive) return
+        setJobs(list)
+        setJobsProblem(null)
+      },
+      (e: unknown) => {
+        if (alive) setJobsProblem(errorMessage(e))
+      }
+    )
     return () => {
       alive = false
     }
@@ -620,6 +643,14 @@ export function BatchView() {
           </Button>
         }
       />
+      {jobsProblem && (
+        <p
+          className="mx-6 mt-3 rounded-lg border border-destructive p-2 text-[13px] text-destructive"
+          data-batch-jobs-problem
+        >
+          {jobsProblem}
+        </p>
+      )}
       <div className="flex min-h-0 flex-1">
         <nav
           aria-label="Batch jobs"
@@ -967,7 +998,8 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
                     {c.cost !== undefined ? formatUsd(c.cost) : `about ${formatUsd(c.estimate)}`}
                   </span>
                   {c.error && <span className="w-full text-muted-foreground">{c.error}</span>}
-                  {c.state === 'unknown' && (
+                  {(c.state === 'unknown' ||
+                    ((current.stopped || job.setAside) && OPEN_CHUNK.has(c.state))) && (
                     <span className="flex w-full items-center gap-2 text-muted-foreground">
                       {c.resolvedAt
                         ? `Resolved ${new Date(c.resolvedAt).toLocaleDateString()}: its most-it-can-cost isn’t held any more.`

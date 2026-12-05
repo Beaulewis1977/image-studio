@@ -96,6 +96,8 @@ export interface BatchJob extends BatchJobSettings {
    * Its folder and files stay exactly as they are.
    */
   setAside?: number
+  /** Chunks you resolved (Resolve…) → when: their holds are no longer kept. */
+  resolved?: Record<string, number>
   /** SHA-256 of the results.csv and check-report.csv the app last wrote (anything else there is yours). */
   written?: Partial<Record<OwnFile, string>>
 }
@@ -275,6 +277,8 @@ export interface ChunkPlan {
   problems: string[]
   /** Send these again: how many of them were in batches OpenAI never created (nothing was charged). */
   neverCreated?: number
+  /** A resend: how many OpenAI never ran (their batch ended before them; nothing was charged). */
+  neverRan?: number
   /** A resend: how many may already be paid at OpenAI (unknown, or paid with results lost): they may be paid twice. */
   maybePaid?: number
   /** The same plan when sent (the IDs and the bound). */

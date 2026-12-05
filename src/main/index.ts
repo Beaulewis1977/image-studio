@@ -713,6 +713,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     spend,
     opsFor: batchOpsFor,
     spending: () => settings.value.spending,
+    // Billing's OpenAI credit is for the key in use: a job with another key is billed to the card.
+    creditKeyFp: () => secrets.keyRef(LEGACY_PROVIDER)?.fp ?? null,
     dataDir,
     frozen: () => (jobs.frozen ? 'A backup or an import is running: wait until it’s done.' : null),
     changed: (id) => batchNotify(id),

@@ -12,9 +12,12 @@ import {
   NO_JOB_KEY,
   NOT_FOUND_AFTER_MS,
   SET_ASIDE,
+  SPEND_UNREADABLE,
   type JobOps
 } from '../src/main/batch/service'
 import { BatchStore, mainFolderProblem } from '../src/main/batch/store'
+import { BatchResults } from '../src/main/batch/results'
+import { runCheck } from '../src/main/batch/check'
 import { headerOf, type ChunkRecord } from '../src/main/batch/log'
 import { SpendLedger } from '../src/main/chat/spend'
 import { checkApiBase } from '../src/main/core/net-guard'
@@ -1234,5 +1237,90 @@ describe('setting a stopped job aside', () => {
       (await svc.plan(other.id, { kind: 'next', size: 1 })).token
     )
     expect(batches()).toHaveLength(2)
+  })
+})
+
+describe('Codex round 5 and the RC18 check', () => {
+  it('the credit split applies only to the key Billing’s credit is for; another key is all billed to card', async () => {
+    let credit: string | null = KEY.fp
+    svc = new BatchService({
+      store,
+      spend,
+      opsFor: (j) => opsFor(j),
+      spending: () => spending,
+      dataDir: data,
+      now: () => now,
+      creditKeyFp: () => credit
+    })
+    spending.providers = {
+      ...spending.providers,
+      openai: {
+        ...spending.providers.openai,
+        credit: { ...spending.providers.openai.credit, enabled: true, monthlyUsd: 100 }
+      }
+    }
+    const same = await svc.plan(job.id, { kind: 'next', size: 3 })
+    expect(same.check.card.cardUsd).toBe(0)
+    credit = 'fp-another-key'
+    const other = await svc.plan(job.id, { kind: 'next', size: 3 })
+    expect(other.check.card.cardUsd).toBeCloseTo(other.boundUsd, 10)
+    expect(other.check.card.notes.join(' ')).toMatch(
+      /isn’t the OpenAI key your credit is set up for/
+    )
+  })
+  it('a stopped or set-aside job writes nothing to its folder (no results.csv or report rebuild)', async () => {
+    await send(2)
+    const before = await readdir(job.folder)
+    await writeFile(store.jobSentPath(job), '{"broken":', { flag: 'a' })
+    await restart()
+    const results = new BatchResults({ store, spend, opsFor: (j) => opsFor(j), dataDir: data })
+    await results.resume()
+    await results.writeCsv(store.get(job.id))
+    await expect(runCheck(store, store.get(job.id))).rejects.toThrow(/nothing is written/)
+    await svc.setAside(job.id)
+    await results.writeCsv(store.get(job.id))
+    expect((await readdir(job.folder)).sort()).toEqual([...before].sort())
+  })
+  it('Resolve… works on an open chunk of a stopped job, releasing only that chunk’s hold', async () => {
+    const c = await send(2)
+    await writeFile(store.jobSentPath(job), '{"broken":', { flag: 'a' })
+    await restart()
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(c.bound, 10)
+    const r = await svc.resolve(job.id, c.id)
+    expect(r.resolvedAt).toBeDefined()
+    expect(spend.heldNow(undefined, 'batch')).toBe(0)
+    // Recorded in jobs.json (the job's own records may be the damaged ones): kept after a restart.
+    await restart()
+    expect(spend.heldNow(undefined, 'batch')).toBe(0)
+    expect(store.get(job.id).resolved?.[c.id]).toBeDefined()
+  })
+  it('a healthy job’s open chunk can’t be resolved (it’s still followed)', async () => {
+    const c = await send(2)
+    await expect(svc.resolve(job.id, c.id)).rejects.toThrow(/Only an unknown chunk/)
+  })
+  for (const [what, body] of [
+    ['not JSON', '{"jobs":['],
+    ['a job with a wrong field', '{"jobs":[{"id":"x","name":"A","locked":"no"}]}']
+  ] as const)
+    it(`jobs.json that’s ${what} pauses all batch sending and is never written over`, async () => {
+      const path = join(data, 'batch', 'jobs.json')
+      await writeFile(path, body)
+      await restart()
+      expect(store.jobsProblem).toMatch(/jobs\.json .* can’t be read or is damaged/)
+      expect(store.stoppedJob()?.why).toMatch(/paused for every job/)
+      await expect(store.create('Another')).rejects.toThrow(/paused for every job/)
+      expect(await readFile(path, 'utf8')).toBe(body)
+      expect((await readdir(join(data, 'batch'))).filter((n) => n.includes('corrupt'))).toEqual([])
+    })
+  it('a jobs.json that’s truly missing starts empty (first use)', async () => {
+    await rm(join(data, 'batch', 'jobs.json'))
+    await restart()
+    expect(store.jobsProblem).toBeNull()
+    expect(store.list()).toEqual([])
+  })
+  it('a spending record that can’t be read pauses batch sending', async () => {
+    spend.unreadable = true
+    const plan = await svc.plan(job.id, { kind: 'next', size: 1 })
+    expect(plan.problems).toContain(SPEND_UNREADABLE)
   })
 })

@@ -314,6 +314,49 @@ describe('the Batch page', () => {
     }
   })
 
+  it('Resolve… is offered for a stopped job’s chunk still at OpenAI, and the page says why', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as {
+            stub: {
+              batch: {
+                stopped: Record<string, string>
+                chunks: Record<string, Record<string, unknown>[]>
+              }
+            }
+          }
+        ).stub.batch
+        s.stopped['job-recipe-test-a'] = 'This job is stopped: its log is damaged.'
+        s.chunks['job-recipe-test-a'] = [
+          {
+            id: 'c-open',
+            seq: 1,
+            kind: 'next',
+            count: 2,
+            state: 'submitted',
+            estimate: 0.007,
+            bound: 0.009,
+            createdAt: Date.now()
+          }
+        ]
+      })
+      await openBatch(page)
+      await batchPage(page).locator('[data-batch-resolve="1"]').click()
+      const dialog = page.getByRole('alertdialog')
+      await dialog.waitFor()
+      expect(await dialog.textContent()).toContain('First check OpenAI’s Batches page')
+      await dialog.getByRole('button', { name: 'Resolve' }).click()
+      await expect.poll(async () => (await calls(page, 'batchResolve')).length).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('a stopped job can be set aside, after a warning about batches still at OpenAI', async ({
     skip
   }) => {

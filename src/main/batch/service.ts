@@ -64,6 +64,8 @@ export type JobOps = { ops: ImageBatchOps; key: BatchKey } | { ops: null; proble
 export const NO_KEY = 'Add your OpenAI API key in Settings → Providers & accounts.'
 export const CHANGED = 'The chunk changed since its estimate. Look at the estimate again.'
 export const LIMITS_CHANGED = 'Your limits changed; ask again.'
+export const SPEND_UNREADABLE =
+  'Your spending record (spend.ndjson in the app’s data folder) can’t be read, so batch sending is paused: the budgets can’t be checked. Close any program that has it open, then restart the app.'
 export const SET_ASIDE =
   'This job was set aside: it’s read-only and never sends, imports or redoes again.'
 
@@ -101,6 +103,8 @@ export interface BatchDeps {
   opsFor: (job: BatchJob) => JobOps
   spending: () => SpendingSettings
   dataDir: string
+  /** The fingerprint of the OpenAI key Billing's credit is set up for (the key in use); unset: no check. */
+  creditKeyFp?: () => string | null
   /** A backup or an import is running: nothing is sent. */
   frozen?: () => string | null
   now?: () => number
@@ -176,16 +180,17 @@ export class BatchService {
         if (/^plan-[0-9a-f]{32}\.jsonl$/.test(n))
           await removeTemp(this.d.dataDir, join(tmp, n)).catch(() => undefined)
       const l = await this.d.store.log(job.id)
-      // A stopped job: holds from the journal alone (every open or unknown
-      // chunk's bound, until it's resolved); nothing is written.
-      if (l.stopped) {
+      // A stopped or set-aside job: holds from the journal alone (every open
+      // or unknown chunk's bound, until it's resolved); nothing is written.
+      if (l.stopped || job.setAside) {
         for (const c of l.allChunks())
-          if (c.state === 'unknown') this.holdUnknown(c)
+          if (resolved(job, c)) continue
+          else if (c.state === 'unknown') this.hold(c)
           else if (OPEN_STATES.has(c.state) && !this.d.spend.hasCounted(holdKey(c.id))) this.hold(c)
         continue
       }
       for (const c of l.allChunks()) {
-        if (c.state === 'unknown') this.holdUnknown(c)
+        if (c.state === 'unknown') this.holdUnknown(job, c)
         if (!OPEN_STATES.has(c.state)) continue
         if (c.state === 'preparing') {
           await this.notSent(
@@ -205,8 +210,8 @@ export class BatchService {
   }
 
   /** A chunk that may have been charged: its bound held (in every month) until you resolve it. */
-  private holdUnknown(c: ChunkRecord): void {
-    if (!c.resolvedAt) this.hold(c)
+  private holdUnknown(job: BatchJob, c: ChunkRecord): void {
+    if (!resolved(job, c)) this.hold(c)
   }
 
   /** One thing at a time per job: refused while another is under way. */
@@ -270,16 +275,24 @@ export class BatchService {
    */
   resolve(jobId: string, chunkId: string): Promise<ChunkRecord> {
     return this.locked(jobId, 'the chunk being resolved', async () => {
+      const job = this.d.store.get(jobId)
       const l = await this.d.store.log(jobId)
       const c = l.chunk(chunkId)
-      if (!c || c.state !== 'unknown') throw new BatchError('Only an unknown chunk is resolved.')
-      if (c.resolvedAt) return c
-      const next = { ...c, resolvedAt: this.now() }
-      // Allowed in a stopped job whose journal is fine (its holds come from it).
-      if (!(await l.put(next, true))) throw new BatchError('That chunk changed meanwhile.')
-      this.d.spend.release(holdKey(c.id))
-      this.changed(jobId)
-      return next
+      // An unknown chunk; in a stopped or set-aside job, an open one too
+      // (nothing follows it any more).
+      const inactive = !!l.stopped || !!job.setAside
+      if (!c || !(c.state === 'unknown' || (inactive && OPEN_STATES.has(c.state))))
+        throw new BatchError(
+          'Only an unknown chunk (or, in a stopped or set-aside job, one at OpenAI) is resolved.'
+        )
+      const at = this.now()
+      if (!resolved(job, c)) {
+        // Recorded in jobs.json (never in the job's own records): only this chunk's hold goes.
+        await this.d.store.resolve(jobId, c.id, at)
+        this.d.spend.release(holdKey(c.id))
+        this.changed(jobId)
+      }
+      return { ...c, resolvedAt: c.resolvedAt ?? job.resolved?.[c.id] ?? at }
     })
   }
 
@@ -363,13 +376,23 @@ export class BatchService {
   }
 
   /** The budgets and the card's part for a chunk at its most (`bound`), now. */
-  private checkNow(bound: Cost): BatchCheck {
-    return batchCheck(
-      bound.usd,
-      this.d.spend.budgets(['openai']),
-      this.d.spend.snapshot(bound).card,
-      this.d.spending().warnAt
-    )
+  /**
+   * The budgets and the card's part for a chunk at its most (`bound`), now.
+   * The credit split applies only when the job's key is the key Billing's
+   * OpenAI credit is set up for (the key in use); otherwise all of it is
+   * billed to the card.
+   */
+  private checkNow(bound: Cost, key: BatchKey | null): BatchCheck {
+    let card = this.d.spend.snapshot(bound).card
+    const creditFp = this.d.creditKeyFp?.()
+    if (key && this.d.creditKeyFp && key.fp !== creditFp)
+      card = {
+        cardUsd: bound.usd,
+        notes: [
+          `This job’s key (“${key.name}”) isn’t the OpenAI key your credit is set up for (the key in use), so all of it is billed to your card.`
+        ]
+      }
+    return batchCheck(bound.usd, this.d.spend.budgets(['openai']), card, this.d.spending().warnAt)
   }
 
   private async planFull(jobId: string, req: ChunkRequest): Promise<FullPlan> {
@@ -380,12 +403,16 @@ export class BatchService {
     const l = await this.d.store.log(jobId)
     if (job.setAside) problems.push(SET_ASIDE)
     if (l.stopped) problems.push(l.stopped)
-    // Any job's records damaged or unreadable: sending pauses for every job.
+    // Any job's records (or the job list) damaged or unreadable, or the
+    // spending record unreadable: sending pauses for every job.
     const other = this.d.store.stoppedJob()
     if (other && !l.stopped)
       problems.push(
-        `Batch sending is paused for every job: the records of the job “${other.name}” can’t be read or are damaged. Nothing is sent until they can be read again (put them back as they were, then restart the app), and no budget held for it is freed.`
+        other.name === 'jobs.json'
+          ? other.why
+          : `Batch sending is paused for every job: the records of the job “${other.name}” can’t be read or are damaged. Nothing is sent until they can be read again (put them back as they were, then restart the app) or you set that job aside, and no budget held for it is freed.`
       )
+    if (this.d.spend.unreadable) problems.push(SPEND_UNREADABLE)
     const moved = await folderProblem(job)
     if (moved) problems.push(moved)
     const open = l.openChunks()[0]
@@ -479,7 +506,7 @@ export class BatchService {
           )
       }
     }
-    const check = this.checkNow(bound)
+    const check = this.checkNow(bound, k.ops ? k.key : null)
     const ids = picked.map((r) => r.id)
     // Send these again: which ones OpenAI never made a batch of (nothing was charged).
     // A resend (Send these again, Redo selected): how many were in batches
@@ -487,8 +514,10 @@ export class BatchService {
     // paid (unknown, or paid with results lost): those may be paid twice.
     const resend = req.kind === 'again' || req.kind === 'redo'
     const neverCreated = resend ? ids.filter((id) => l.neverCreated(id)).length : 0
+    const neverRan = resend ? ids.filter((id) => l.neverRan(id)).length : 0
     const maybePaid = resend
-      ? ids.filter((id) => l.statusOf(id) === 'unknown' && !l.neverCreated(id)).length
+      ? ids.filter((id) => l.statusOf(id) === 'unknown' && !l.neverCreated(id) && !l.neverRan(id))
+          .length
       : 0
     const sha = file.digest('hex')
     return {
@@ -502,7 +531,7 @@ export class BatchService {
         inputBytes: bytes,
         check,
         problems,
-        ...(resend ? { neverCreated, maybePaid } : {}),
+        ...(resend ? { neverCreated, neverRan, maybePaid } : {}),
         token: tokenOf(jobId, req.kind, ids, hashes, bound.usd, check, sha)
       },
       picked,
@@ -606,7 +635,7 @@ export class BatchService {
       // own hold set aside, then held again), with no other await in between.
       // Anything different from your OK: nothing is made.
       this.d.spend.release(holdKey(c.id))
-      const last = this.checkNow(full.bound)
+      const last = this.checkNow(full.bound, k.key)
       if (last.blocks.length || checkKey(last) !== checkKey(plan.check)) {
         await this.notSent(job, c, LIMITS_CHANGED)
         await drop()
@@ -698,7 +727,7 @@ export class BatchService {
         'OpenAI didn’t answer when its batch was made, and the batch can’t be found: it may have been made, and be paid. Check OpenAI’s Batches page; its recipes are sent again only with Send these again (they may be paid twice) or Redo selected.'
     }
     await l.put(next)
-    this.holdUnknown(next)
+    this.holdUnknown(job, next)
     this.changed(job.id)
   }
 
@@ -712,8 +741,9 @@ export class BatchService {
       for (const job of this.d.store.list()) {
         const l = await this.d.store.log(job.id)
         // A stopped job is left as it is: nothing checked, saved or freed (its holds stay).
-        if (l.stopped) {
-          for (const c of l.openChunks()) this.problems.set(c.id, l.stopped)
+        // Stopped or set aside: nothing checked, saved, written or freed.
+        if (l.stopped || job.setAside) {
+          for (const c of l.openChunks()) this.problems.set(c.id, l.stopped ?? SET_ASIDE)
           continue
         }
         for (const c of l.openChunks()) {
@@ -827,6 +857,10 @@ export class BatchService {
 }
 
 const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
+
+/** A chunk you resolved: in its record (before 1.8's last fixes) or in jobs.json. */
+const resolved = (job: BatchJob, c: ChunkRecord): boolean =>
+  !!c.resolvedAt || !!job.resolved?.[c.id]
 
 /** Costs added up, merged by model and unit (linear, however many recipes). */
 class CostSum {

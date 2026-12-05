@@ -89,7 +89,13 @@ reverses the old "no batch runs" line on purpose.
   never sends, imports or redoes, and the other jobs send again. Nothing is
   freed for it (its readable holds stay until Resolve…), its folder and
   files are left as they are, and its holds still come from the app's own
-  journal. A
+  journal. A recipe whose batch ended before it ran (OpenAI's completed count
+  equals the outputs saved) is "OpenAI never ran these; nothing was charged",
+  sent again only with Send these again (no "may be paid twice"). Resolve…
+  also works on a stopped or set-aside job's chunk still at OpenAI (only that
+  chunk's hold goes). A stopped or set-aside job writes nothing to its
+  folder. A damaged `jobs.json`, or a spending record that can't be read,
+  pauses batch sending (the job list is never written over). A
   record file that disappears while the app is open is never made again: the
   send stops. A batch OpenAI refused never ran and costs nothing. Every chunk
   state change goes through one writer that only moves forward.
@@ -114,7 +120,8 @@ reverses the old "no batch runs" line on purpose.
   the folder's real path changes, the job pauses. The
   results' thumbnails show only the bytes recorded. The app's temporary files
   in its data folder are removed once used (through the delete rule). A chunk
-  settles at the larger of its images' own usage and OpenAI's totals, as
+  settles at the larger of its results' own costs and OpenAI's usage totals
+  (even 0; never the bound unless OpenAI reports no usage at all), as
   recorded when the batch ended.
 - **`results.csv`** in the job's folder (recipe_id, master file, WebP files,
   status, cost, error, batch id): written whole from the job's log (one row
@@ -145,6 +152,9 @@ reverses the old "no batch runs" line on purpose.
   next start; OpenAI keeps them 30 days.
 - results.csv and check-report.csv belong to the app; keep your own edits in
   a copy.
+- The credit / card split for a batch applies only to the key in use (the
+  key Billing's OpenAI credit is for); a job with another key is shown and
+  approved as all billed to card.
 - WebP copies run ffmpeg once per image: slow for very large jobs (Google's
   cwebp on `masters\` works as well).
 - Whether your ChatGPT Pro API credit covers batch isn't stated (it covers

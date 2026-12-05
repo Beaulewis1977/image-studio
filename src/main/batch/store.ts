@@ -6,7 +6,7 @@
 // sent list too (.sent.ndjson). Nothing here goes to the network.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { JsonStore, writeFileAtomic } from '../core/json-store'
 import { appendNdjson, readNdjson } from '../core/ndjson'
@@ -103,6 +103,54 @@ export async function mainFolderProblem(
   return null
 }
 
+/** Why batch sending pauses when jobs.json can't be used. */
+export const JOBS_BROKEN =
+  'The batch job list (jobs.json in the app’s data folder) can’t be read or is damaged, so batch sending is paused for every job and the file is left as it is. Put it back as it was, then restart the app.'
+
+type Obj = Record<string, unknown>
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
+const isStr = (v: unknown): v is string => typeof v === 'string'
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const optional = (v: unknown, ok: (x: unknown) => boolean): boolean => v === undefined || ok(v)
+const strOrNull = (v: unknown): boolean => v === null || isStr(v)
+
+/** A job in jobs.json with every field it needs, each of exactly the right type (as written since 1.8). */
+export function validJob(j: unknown): j is BatchJob {
+  if (!isObj(j)) return false
+  const csv = j.csv
+  const csvOk =
+    csv === null ||
+    (isObj(csv) &&
+      isStr(csv.name) &&
+      isNum(csv.importedAt) &&
+      Number.isInteger(csv.rows) &&
+      isObj(csv.columns) &&
+      BATCH_COLUMNS.every((c) => isStr((csv.columns as Obj)[c])))
+  return (
+    isStr(j.id) &&
+    j.id.length > 0 &&
+    isStr(j.name) &&
+    isStr(j.folder) &&
+    isNum(j.createdAt) &&
+    typeof j.locked === 'boolean' &&
+    csvOk &&
+    strOrNull(j.presetId) &&
+    strOrNull(j.presetName) &&
+    isStr(j.style) &&
+    isStr(j.template) &&
+    BATCH_MODELS.some((m) => m.id === j.model) &&
+    (BATCH_QUALITIES as readonly unknown[]).includes(j.quality) &&
+    typeof j.webp === 'boolean' &&
+    typeof j.webpLarge === 'boolean' &&
+    optional(j.folderReal, isStr) &&
+    optional(j.mainReal, isStr) &&
+    optional(j.key, (k) => isObj(k) && isStr(k.id) && isStr(k.fp) && isStr(k.name)) &&
+    optional(j.written, (w) => isObj(w) && Object.values(w).every(isStr)) &&
+    optional(j.setAside, isNum) &&
+    optional(j.resolved, (r) => isObj(r) && Object.values(r).every(isNum))
+  )
+}
+
 const norm = (h: string): string =>
   h
     .trim()
@@ -114,6 +162,8 @@ export class BatchStore {
   /** The recipes of the jobs used lately (a big import is ~50 MB in memory). */
   private recipes = new Map<string, { list: BatchRecipe[]; byKey: Map<string, BatchRecipe> }>()
   private logs = new Map<string, JobLog>()
+  /** jobs.json is there but unreadable or damaged: nothing is sent, and it's never written over. */
+  private broken: string | null = null
   /** Prompt hashes, by job, for its current template and style. */
   private hashes = new Map<string, { key: string; byKey: Map<string, string> }>()
 
@@ -149,11 +199,65 @@ export class BatchStore {
     return join(job.folder, '.sent.ndjson')
   }
 
+  /**
+   * Load jobs.json strictly, like the journal: missing (first use) starts
+   * empty; there but unreadable or damaged (not JSON, or a job with a missing
+   * or wrong field), batch sending pauses for every job and the file is never
+   * written over.
+   */
   async load(): Promise<void> {
+    const path = join(this.dir(), 'jobs.json')
+    this.broken = null
+    let text: string | null = null
+    try {
+      text = await readFile(path, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.broken = JOBS_BROKEN
+    }
+    if (text !== null) {
+      let raw: unknown
+      try {
+        raw = JSON.parse(text)
+      } catch {
+        raw = null
+      }
+      const jobs = isObj(raw) && Array.isArray(raw.jobs) ? raw.jobs : null
+      if (!jobs || !jobs.every(validJob)) this.broken = JOBS_BROKEN
+    }
+    if (this.broken) {
+      this.file.value.jobs = []
+      return
+    }
     await this.file.load()
-    const jobs = Array.isArray(this.file.value.jobs) ? this.file.value.jobs : []
-    this.file.value.jobs = jobs.filter((j) => j && typeof j.id === 'string')
     for (const j of this.file.value.jobs) await this.log(j.id)
+  }
+
+  /** A stopped or set-aside job (records are read at start): nothing is written to its folder. */
+  inactive(job: BatchJob): boolean {
+    return !!job.setAside || !!this.logs.get(job.id)?.stopped
+  }
+
+  /** Why jobs.json can't be used (unreadable or damaged), or null. */
+  get jobsProblem(): string | null {
+    return this.broken
+  }
+
+  /** Save jobs.json: never while it's damaged (it's never written over then). */
+  private async save(): Promise<void> {
+    if (this.broken) throw new BatchError(this.broken)
+    await this.file.flush()
+  }
+
+  /**
+   * An open or unknown chunk you resolved (Resolve…), recorded in jobs.json
+   * (never in the job's own records, which may be the damaged ones): its
+   * hold is no longer kept.
+   */
+  async resolve(id: string, chunkId: string, at: number): Promise<void> {
+    const job = this.get(id)
+    if (job.resolved?.[chunkId]) return
+    job.resolved = { ...job.resolved, [chunkId]: at }
+    await this.save()
   }
 
   list(): BatchJob[] {
@@ -231,6 +335,7 @@ export class BatchStore {
    * (a folder of that name already there refuses it).
    */
   async create(name: string): Promise<BatchJob> {
+    if (this.broken) throw new BatchError(this.broken)
     const bad = jobNameProblem(name)
     if (bad) throw new BatchError(bad)
     const main = this.mainFolder()
@@ -281,7 +386,7 @@ export class BatchStore {
     await assertJobPath(job, this.jobSentPath(job))
     await startRecord(this.jobSentPath(job), 'sent', [folder])
     this.file.value.jobs.push(job)
-    await this.file.flush()
+    await this.save()
     return job
   }
 
@@ -309,7 +414,7 @@ export class BatchStore {
     next.webpLarge = !!next.webp && !!next.webpLarge
     Object.assign(job, next)
     this.hashes.delete(id)
-    await this.file.flush()
+    await this.save()
     return job
   }
 
@@ -322,14 +427,14 @@ export class BatchStore {
     if (job.locked && (job.key || !key)) return
     job.locked = true
     if (key && !job.key) job.key = { id: key.id, fp: key.fp, name: key.name }
-    await this.file.flush()
+    await this.save()
   }
 
   /** The SHA-256 of results.csv or check-report.csv as the app just wrote it. */
   async setWritten(id: string, name: OwnFile, sum: string): Promise<void> {
     const job = this.get(id)
     job.written = { ...job.written, [name]: sum }
-    await this.file.flush()
+    await this.save()
   }
 
   // ─── CSV ───────────────────────────────────────────────────────────────
@@ -451,7 +556,7 @@ export class BatchStore {
       rows: list.length,
       columns: { ...columns }
     }
-    await this.file.flush()
+    await this.save()
     const page = await this.rows(id, 'all', 0)
     return {
       ok: true,
@@ -543,6 +648,7 @@ export class BatchStore {
    * read at start): while there's one, batch sending pauses for every job.
    */
   stoppedJob(): { name: string; why: string } | null {
+    if (this.broken) return { name: 'jobs.json', why: this.broken }
     for (const job of this.file.value.jobs) {
       // A job you set aside no longer pauses the others.
       if (job.setAside) continue
@@ -562,7 +668,7 @@ export class BatchStore {
       throw new BatchError('Only a stopped job (its records missing or damaged) can be set aside.')
     if (!job.setAside) {
       job.setAside = at
-      await this.file.flush()
+      await this.save()
     }
     return job
   }

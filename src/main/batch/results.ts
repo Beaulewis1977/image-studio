@@ -220,23 +220,45 @@ export class BatchResults {
         handled.add(idKey(w.id))
         await this.one(job, c, w.id, w.hash, res, share, kind === 'err')
       })
-    // Recipes with no usable line in either file: OpenAI may have made (and
-    // charged) them, so paid, results lost (never Retry failed).
+    // Recipes with no usable line in either file. Paid, results lost only if
+    // OpenAI says it completed more than the outputs saved here; otherwise
+    // they never ran (nothing charged: Send these again, no warning).
+    const fromOutputs = c.ids.filter((id) => {
+      const o = l.outcomeOf(id)
+      return o?.chunk === c.id && (o.t === 'img' || !o.retry)
+    }).length
+    const ranMore = (c.remote?.completed ?? Infinity) > fromOutputs
+    const usage = !!c.remote?.usage
     for (const w of want.values()) {
       if (handled.has(idKey(w.id))) continue
-      await this.failed(job, c, {
-        t: 'fail',
-        id: w.id,
-        chunk: c.id,
-        batchId: c.batchId,
-        code: gone ? 'results_gone' : 'results_lost',
-        message: gone
-          ? 'Paid, results lost: OpenAI no longer has the results, so this image couldn’t be saved.'
-          : 'Paid, results lost: OpenAI’s results have no line for it, so it may be paid.',
-        // Paid all the same: its share of the chunk's bound counts.
-        cost: share,
-        at: this.now()
-      })
+      await this.failed(
+        job,
+        c,
+        ranMore
+          ? {
+              t: 'fail',
+              id: w.id,
+              chunk: c.id,
+              batchId: c.batchId,
+              code: gone ? 'results_gone' : 'results_lost',
+              message: gone
+                ? 'Paid, results lost: OpenAI no longer has the results, so this image couldn’t be saved.'
+                : 'Paid, results lost: OpenAI’s results have no line for it, so it may be paid.',
+              // With no usage reported, its share of the chunk's bound counts.
+              ...(usage ? {} : { cost: share }),
+              at: this.now()
+            }
+          : {
+              t: 'fail',
+              id: w.id,
+              chunk: c.id,
+              batchId: c.batchId,
+              code: 'never_ran',
+              message:
+                'OpenAI never ran this request; nothing was charged. It goes again only with Send these again.',
+              at: this.now()
+            }
+      )
     }
     await this.settle(job, c)
     for (const [, path] of files) await removeTemp(this.d.dataDir, path).catch(() => undefined)
@@ -434,8 +456,10 @@ export class BatchResults {
   }
 
   /**
-   * The chunk's cost: the larger of its images' own and the batch's usage
-   * totals, as recorded in the log when the batch ended (no second lookup).
+   * The chunk's cost, from the batch as recorded in the log when it ended (no
+   * second lookup): with usage reported (even 0), the larger of its results'
+   * own costs and that usage, never the bound; with no usage reported at
+   * all, the bound.
    */
   private async settle(job: BatchJob, c: ChunkRecord): Promise<void> {
     const l = await this.d.store.log(job.id)
@@ -445,8 +469,12 @@ export class BatchResults {
       const o = l.outcomeOf(id)
       if (o?.chunk === c.id) sum += o.cost ?? 0
     }
-    const fromUsage = rec.remote?.usageUsd ?? 0
-    const usd = Math.max(sum, Number.isFinite(fromUsage) ? fromUsage : 0)
+    const usage = rec.remote?.usage
+    const priced = rec.remote?.usageUsd
+    const usd =
+      usage && typeof priced === 'number' && Number.isFinite(priced)
+        ? Math.max(sum, priced)
+        : Math.max(sum, rec.bound)
     const cost: Cost = {
       lines: [
         {
@@ -483,6 +511,8 @@ export class BatchResults {
    */
   async writeCsv(job: BatchJob): Promise<void> {
     this.unwritten.delete(job.id)
+    // A stopped or set-aside job's folder is never written to.
+    if (this.d.store.inactive(job)) return
     const text = async (): Promise<string> => {
       const l = await this.d.store.log(job.id)
       const { list, byKey } = await this.d.store.recipesOf(job.id)

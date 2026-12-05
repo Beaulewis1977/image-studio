@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runCheck } from '../src/main/batch/check'
 import { readJobFile, removeTemp as removeTempFile } from '../src/main/batch/folder'
-import type { ChunkRecord } from '../src/main/batch/log'
+import { headerOf, type ChunkRecord } from '../src/main/batch/log'
 import { BatchResults, readLines, webpArgs } from '../src/main/batch/results'
 import { BatchService, holdKey } from '../src/main/batch/service'
 import { BatchStore } from '../src/main/batch/store'
@@ -670,5 +670,186 @@ describe('the folder rule in the final check and clash recovery', () => {
     expect((await store.log(job.id)).outcomeOf('RS-000001')).toBeUndefined()
     expect(await readdir(join(job.folder, 'clashes'))).toEqual(['RS-000001.jpg'])
     expect(await readdir(outside)).toEqual([])
+  })
+})
+
+describe('settling from OpenAI’s own counts (the RC18 C check)', () => {
+  it('a batch cancelled before anything ran (usage 0, no files) costs nothing; its recipes never ran', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const c = await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
+    Object.assign(fake.batches.batches.get(c.batchId!)!.obj, {
+      status: 'cancelled',
+      cancelled_at: Math.floor(now / 1000),
+      output_file_id: null,
+      error_file_id: null,
+      request_counts: { total: 0, completed: 0, failed: 0 },
+      usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
+    })
+    await svc.tick()
+    const l = await store.log(job.id)
+    const done = l.chunk(c.id)!
+    expect(done.state).toBe('done')
+    expect(done.cost).toBe(0)
+    for (const id of ['RS-000001', 'RS-000002', 'RS-000003']) {
+      expect(l.outcomeOf(id)).toMatchObject({ t: 'fail', code: 'never_ran' })
+      expect(l.neverRan(id)).toBe(true)
+    }
+    const again = await svc.plan(job.id, { kind: 'again' })
+    expect(again).toMatchObject({ count: 3, neverRan: 3, maybePaid: 0 })
+    expect(await csvText()).toMatch(
+      /^RS-000001,,,,unknown,0\.000000,OpenAI never ran this request/m
+    )
+  })
+  it('an expired batch: recipes past OpenAI’s completed count never ran; settled at its usage, not the bound', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+    const c = await svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    finishBatch(fake.batches, c.batchId!, { status: 'expired', drop: ['RS-000002'] })
+    // OpenAI counts one completed request: the one saved.
+    const obj = fake.batches.batches.get(c.batchId!)!.obj
+    obj.request_counts = { total: 2, completed: 1, failed: 0 }
+    await svc.tick()
+    const l = await store.log(job.id)
+    expect(l.outcomeOf('RS-000002')).toMatchObject({ t: 'fail', code: 'never_ran' })
+    const done = l.chunk(c.id)!
+    expect(done.cost).toBeLessThan(c.bound)
+    expect(done.cost).toBeCloseTo(
+      Math.max(l.outcomeOf('RS-000001')!.cost ?? 0, done.remote!.usageUsd!),
+      10
+    )
+  })
+  it('usage reported as 0 with a result line missing: paid, results lost, but settled at max(results, usage), never the bound', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const c = await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
+    finishBatch(fake.batches, c.batchId!, { drop: ['RS-000002'] })
+    fake.batches.batches.get(c.batchId!)!.obj.usage = {
+      input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0
+    }
+    await svc.tick()
+    const l = await store.log(job.id)
+    expect(l.outcomeOf('RS-000002')).toMatchObject({ t: 'fail', code: 'results_lost' })
+    const images = ['RS-000001', 'RS-000003'].reduce((s, id) => s + (l.outcomeOf(id)!.cost ?? 0), 0)
+    expect(l.chunk(c.id)!.cost).toBeCloseTo(images, 10)
+    expect(l.chunk(c.id)!.cost).toBeLessThan(c.bound)
+  })
+})
+
+describe('records made by the d8719cb build (the real-data check’s jobs)', () => {
+  it('load and carry on normally: not stopped, not paused, followed to the end, Next picks the rest', async () => {
+    const c = (await (async () => {
+      const plan = await svc.plan(job.id, { kind: 'next', size: 2 })
+      return svc.send(job.id, { kind: 'next', size: 2 }, plan.token)
+    })())!
+    const j = store.get(job.id)
+    // Exactly the fields d8719cb wrote, in its shapes.
+    const old = {
+      presetId: j.presetId,
+      presetName: j.presetName,
+      style: j.style,
+      template: j.template,
+      model: j.model,
+      quality: j.quality,
+      webp: j.webp,
+      webpLarge: j.webpLarge,
+      id: j.id,
+      name: j.name,
+      folder: j.folder,
+      folderReal: j.folderReal,
+      mainReal: j.mainReal,
+      createdAt: j.createdAt,
+      locked: true,
+      csv: j.csv,
+      key: j.key,
+      written: { 'results.csv': 'a'.repeat(64) }
+    }
+    await writeFile(join(data, 'batch', 'jobs.json'), JSON.stringify({ jobs: [old] }, null, 2))
+    const unknownChunk = {
+      id: 'c-old-unknown',
+      jobId: j.id,
+      seq: 1,
+      kind: 'next',
+      ids: ['RS-000004'],
+      hashes: ['h'],
+      estimate: 0.004,
+      bound: 0.005,
+      state: 'unknown',
+      createdAt: now - 1000,
+      inputFileId: 'file-old',
+      submittedAt: now - 1000,
+      endedAt: now - 500,
+      error: 'Unknown',
+      resolvedAt: now - 100
+    }
+    const sent = {
+      chunk: c.id,
+      seq: 2,
+      ids: c.ids,
+      at: now
+    }
+    const log = [
+      headerOf('log'),
+      { t: 'chunk', c: unknownChunk },
+      {
+        t: 'fail',
+        id: 'RS-000004',
+        chunk: 'c-old-unknown',
+        code: 'unknown',
+        message: 'Unknown',
+        at: now - 500
+      },
+      {
+        t: 'chunk',
+        c: {
+          ...c,
+          seq: 2,
+          remote: {
+            status: 'validating',
+            total: 2,
+            completed: 0,
+            failed: 0,
+            outputFileId: null,
+            errorFileId: null,
+            resultsExpireAt: null,
+            usage: null,
+            errors: null
+          }
+        }
+      }
+    ]
+    await writeFile(
+      join(store.jobDir(j.id), 'log.ndjson'),
+      log.map((r) => JSON.stringify(r)).join('\n') + '\n'
+    )
+    const lists = (job: boolean): string =>
+      [
+        headerOf('sent'),
+        {
+          ...(job ? { job: j.id } : {}),
+          chunk: 'c-old-unknown',
+          seq: 1,
+          ids: ['RS-000004'],
+          at: now - 1000
+        },
+        { ...(job ? { job: j.id } : {}), ...sent }
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n'
+    await writeFile(store.sentPath(), lists(true))
+    await writeFile(store.jobSentPath(j), lists(false))
+    await restart()
+    const l = await store.log(j.id)
+    expect(store.jobsProblem).toBeNull()
+    expect(l.stopped).toBeNull()
+    expect(store.stoppedJob()).toBeNull()
+    // The old unknown chunk stays resolved (its record's resolvedAt); the open one is held and followed.
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(c.bound, 10)
+    finishBatch(fake.batches, c.batchId!)
+    await svc.tick()
+    expect(l.chunk(c.id)!.state).toBe('done')
+    expect(l.statusOf('RS-000001')).toBe('done')
+    expect(l.statusOf('RS-000004')).toBe('unknown')
+    expect((await svc.plan(j.id, { kind: 'next', size: 5 })).firstIds).toEqual(['RS-000003'])
+    expect(l.nextSeq()).toBe(3)
   })
 })

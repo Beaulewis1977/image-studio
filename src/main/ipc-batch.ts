@@ -66,7 +66,8 @@ function request(v: unknown): ChunkRequest {
   return { kind, ...(size !== undefined ? { size } : {}), ...(ids ? { ids } : {}) }
 }
 
-export function chunkView(c: ChunkRecord, problem?: string): ChunkView {
+export function chunkView(c: ChunkRecord, problem?: string, job?: BatchJob): ChunkView {
+  const resolvedAt = c.resolvedAt ?? job?.resolved?.[c.id]
   return {
     id: c.id,
     seq: c.seq,
@@ -88,7 +89,7 @@ export function chunkView(c: ChunkRecord, problem?: string): ChunkView {
     createdAt: c.createdAt,
     ...(c.endedAt ? { endedAt: c.endedAt } : {}),
     ...(c.error ? { error: c.error } : {}),
-    ...(c.resolvedAt ? { resolvedAt: c.resolvedAt } : {}),
+    ...(resolvedAt ? { resolvedAt } : {}),
     ...(problem ? { problem } : {})
   }
 }
@@ -113,7 +114,7 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
     return {
       job,
       counts,
-      open: open ? chunkView(open, d.service.problems.get(open.id)) : null,
+      open: open ? chunkView(open, d.service.problems.get(open.id), job) : null,
       ...(csvProblem ? { csvProblem } : {}),
       ...(check ? { check } : {}),
       ...(l.stopped ? { stopped: l.stopped } : {})
@@ -122,7 +123,11 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
 
   handle(
     'batch:jobs',
-    pc(async () => Promise.all(d.store.list().map(summary)))
+    pc(async () => {
+      // The job list itself can't be used: say so (sending is paused for every job).
+      if (d.store.jobsProblem) throw new BatchError(d.store.jobsProblem)
+      return Promise.all(d.store.list().map(summary))
+    })
   )
   handle(
     'batch:create',
@@ -246,12 +251,13 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
   )
   handle(
     'batch:chunks',
-    pc(async (id: unknown) =>
-      (await d.store.log(str(id, 'job')))
+    pc(async (id: unknown) => {
+      const job = d.store.get(str(id, 'job'))
+      return (await d.store.log(job.id))
         .allChunks()
         .reverse()
-        .map((c) => chunkView(c, d.service.problems.get(c.id)))
-    )
+        .map((c) => chunkView(c, d.service.problems.get(c.id), job))
+    })
   )
   handle(
     'batch:thumbs',
