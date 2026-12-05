@@ -24,7 +24,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, readFile, readdir, rename, stat } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat } from 'node:fs/promises'
 import { dirname, join, win32 } from 'node:path'
 import { BATCH_HEIGHT, BATCH_WIDTH, idKey, type BatchJob } from '@shared/batch'
 import { uniqueName } from '@shared/naming'
@@ -36,7 +36,14 @@ import { imageSize } from '../chat/image-store'
 import type { SpendLedger } from '../chat/spend'
 import { runFfmpeg, type FfmpegExe } from '../media/ffmpeg-run'
 import type { BatchResult } from '../providers/types'
-import { assertJobPath, jobDir, moveToReplaced, removeTemp, writeOwnFile } from './folder'
+import {
+  assertJobPath,
+  jobDir,
+  listJobDir,
+  moveToReplaced,
+  removeTemp,
+  writeOwnFile
+} from './folder'
 import type { ChunkRecord, FailEvent, ImgEvent } from './log'
 import { holdKey, type JobOps } from './service'
 import { BREATHE_EVERY, breathe, type BatchStore } from './store'
@@ -334,12 +341,13 @@ export class BatchResults {
     if (clash) {
       const dir = join(job.folder, 'clashes')
       await jobDir(job, dir)
-      const names = await readdir(dir)
+      const names = (await listJobDir(job, dir)).filter((e) => e.isFile()).map((e) => e.name)
       // Saved there before a crash (the same bytes): that file is this image, never a second clash.
       let same: string | null = null
       for (const n of names) {
         if (!new RegExp(`^${id.replace(/[.]/g, '\\.')}( \\(\\d+\\))?\\.${ext}$`, 'i').test(n))
           continue
+        await assertJobPath(job, join(dir, n))
         const b = await readFile(join(dir, n)).catch(() => null)
         if (b && sha256(b) === sum) {
           same = n

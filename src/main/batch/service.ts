@@ -28,7 +28,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { mkdir, readdir, stat, statfs } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { once } from 'node:events'
 import {
@@ -50,7 +50,6 @@ import {
 import { batchCheck, type BatchCheck } from '@shared/gate'
 import type { Cost, CostLine } from '@shared/providers/types'
 import type { SpendingSettings } from '@shared/types'
-import { sha256File } from '../core/delete-check'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { SpendLedger } from '../chat/spend'
@@ -175,6 +174,14 @@ export class BatchService {
         if (/^plan-[0-9a-f]{32}\.jsonl$/.test(n))
           await removeTemp(this.d.dataDir, join(tmp, n)).catch(() => undefined)
       const l = await this.d.store.log(job.id)
+      // A stopped job: holds from the journal alone (every open or unknown
+      // chunk's bound, until it's resolved); nothing is written.
+      if (l.stopped) {
+        for (const c of l.allChunks())
+          if (c.state === 'unknown') this.holdUnknown(c)
+          else if (OPEN_STATES.has(c.state) && !this.d.spend.hasCounted(holdKey(c.id))) this.hold(c)
+        continue
+      }
       for (const c of l.allChunks()) {
         if (c.state === 'unknown') this.holdUnknown(c)
         if (!OPEN_STATES.has(c.state)) continue
@@ -250,7 +257,8 @@ export class BatchService {
       if (!c || c.state !== 'unknown') throw new BatchError('Only an unknown chunk is resolved.')
       if (c.resolvedAt) return c
       const next = { ...c, resolvedAt: this.now() }
-      if (!(await l.put(next))) throw new BatchError('That chunk changed meanwhile.')
+      // Allowed in a stopped job whose journal is fine (its holds come from it).
+      if (!(await l.put(next, true))) throw new BatchError('That chunk changed meanwhile.')
       this.d.spend.release(holdKey(c.id))
       this.changed(jobId)
       return next
@@ -448,6 +456,8 @@ export class BatchService {
     }
     const check = this.checkNow(bound)
     const ids = picked.map((r) => r.id)
+    // Send these again: which ones OpenAI never made a batch of (nothing was charged).
+    const neverCreated = req.kind === 'again' ? ids.filter((id) => l.neverCreated(id)).length : 0
     const sha = file.digest('hex')
     return {
       plan: {
@@ -460,6 +470,7 @@ export class BatchService {
         inputBytes: bytes,
         check,
         problems,
+        ...(req.kind === 'again' ? { neverCreated } : {}),
         token: tokenOf(jobId, req.kind, ids, hashes, bound.usd, check, sha)
       },
       picked,
@@ -504,7 +515,9 @@ export class BatchService {
     const plan = full.plan
     if (plan.problems.length) return refuse(plan.problems[0])
     if (plan.check.blocks.length) return refuse(plan.check.blocks[0].message)
-    if (!match || plan.token !== token || (await sha256File(file)) !== match.sha)
+    // The file is read once: exactly the bytes hashed here are uploaded.
+    const bytes = match ? await readFile(file).catch(() => null) : null
+    if (!match || plan.token !== token || !bytes || sha256(bytes) !== match.sha)
       return refuse(CHANGED)
     const k = this.d.opsFor(job)
     if (!k.ops) return refuse(k.problem)
@@ -540,7 +553,7 @@ export class BatchService {
         await this.d.store.lock(jobId, k.key)
         // 2. Every recipe on both sent lists (synced), then the approved file is uploaded.
         await this.d.store.addSent(job, c.id, c.ids, this.now())
-        fileId = await ops.uploadInput(file)
+        fileId = await ops.uploadInput(bytes)
       } catch (err) {
         await this.notSent(job, c, `The upload didn’t work: ${(err as Error).message}`)
         await drop()
@@ -563,6 +576,13 @@ export class BatchService {
         )
       }
       this.hold(c)
+      // The job's folders a last time too (moved or now a link: nothing is made).
+      const moved = await folderProblem(job)
+      if (moved) {
+        await this.notSent(job, c, moved)
+        await drop()
+        throw new BatchError(`Nothing was made: ${moved}`)
+      }
       // 4. The batch.
       let info: BatchInfo
       try {
@@ -643,7 +663,7 @@ export class BatchService {
       state: 'unknown',
       endedAt: at,
       error:
-        'OpenAI didn’t answer when its batch was made, and the batch can’t be found: it may have been made, and be paid. Check your batches on OpenAI’s site; its recipes are sent again only with Send these again (they may be paid twice) or Redo selected.'
+        'OpenAI didn’t answer when its batch was made, and the batch can’t be found: it may have been made, and be paid. Check OpenAI’s Batches page; its recipes are sent again only with Send these again (they may be paid twice) or Redo selected.'
     }
     await l.put(next)
     this.holdUnknown(next)
@@ -768,6 +788,8 @@ export class BatchService {
     })
   }
 }
+
+const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
 
 /** Costs added up, merged by model and unit (linear, however many recipes). */
 class CostSum {

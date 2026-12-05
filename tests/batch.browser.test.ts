@@ -215,7 +215,7 @@ describe('the Batch page', () => {
     }
   })
 
-  it('unknown recipes go again only with “Send these again”, which warns they may be paid twice', async ({
+  it('unknown recipes go again only with “Send these again”, which says plainly what’s known', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -232,12 +232,62 @@ describe('the Batch page', () => {
       await openBatch(page)
       const main = batchPage(page)
       const again = main.locator('[data-batch-again]')
-      expect(await again.textContent()).toContain('Send these again (2): they may be paid twice')
+      expect(await again.textContent()).toContain('Send these again (2)')
       await again.click()
-      await main.locator('[data-batch-again-warning]').waitFor()
+      const warning = main.locator('[data-batch-again-warning]')
+      await warning.waitFor()
+      // Unknown, maybe paid: "may be paid twice".
+      expect(await warning.textContent()).toContain('2 recipes may already be paid at OpenAI')
+      expect(await warning.textContent()).toContain('may be paid twice')
       const [plan] = await calls(page, 'batchPlan')
       expect(plan[1]).toEqual({ kind: 'again' })
+      // Their batch was never created: said plainly, and no "paid twice".
+      await page.evaluate(() => {
+        ;(
+          globalThis as unknown as { stub: { batch: { neverCreated: number } } }
+        ).stub.batch.neverCreated = 2
+      })
+      await again.click()
+      await expect
+        .poll(() => warning.textContent())
+        .toContain('OpenAI never created this batch; nothing was charged')
+      expect(await warning.textContent()).not.toContain('paid twice')
       expect(await main.locator('[data-batch-filter="unknown"]').textContent()).toContain('(2)')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('Resolve… on an unknown chunk says to check OpenAI’s Batches page first', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as {
+            stub: { batch: { chunks: Record<string, Record<string, unknown>[]> } }
+          }
+        ).stub.batch
+        s.chunks['job-recipe-test-a'] = [
+          {
+            id: 'c-unknown',
+            seq: 1,
+            kind: 'next',
+            count: 2,
+            state: 'unknown',
+            estimate: 0.007,
+            bound: 0.009,
+            createdAt: Date.now()
+          }
+        ]
+      })
+      await openBatch(page)
+      await batchPage(page).locator('[data-batch-resolve="1"]').click()
+      const dialog = page.getByRole('alertdialog')
+      await dialog.waitFor()
+      expect(await dialog.textContent()).toContain('First check OpenAI’s Batches page')
+      await dialog.getByRole('button', { name: 'Resolve' }).click()
+      await expect.poll(async () => (await calls(page, 'batchResolve')).length).toBe(1)
     } finally {
       await closePage(page)
     }

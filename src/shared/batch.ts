@@ -267,6 +267,8 @@ export interface ChunkPlan {
   check: BatchCheck
   /** Why it can't be sent now (besides budgets). */
   problems: string[]
+  /** Send these again: how many of them were in batches OpenAI never created (nothing was charged). */
+  neverCreated?: number
   /** The same plan when sent (the IDs and the bound). */
   token: string
 }

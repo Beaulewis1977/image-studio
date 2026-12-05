@@ -493,7 +493,8 @@ export interface ImageBatchOps {
   estimate(l: BatchImageLine): { estimate: UsageLine[]; bound: UsageLine[] } | null
   /** The most a batch's usage totals can cost (every input token at the dearest input rate). */
   usageBound(model: string, usage: { input: number; output: number }): number
-  uploadInput(file: string, signal?: AbortSignal): Promise<string>
+  /** Upload the request file: exactly these bytes (the ones the OK hashed). */
+  uploadInput(bytes: Uint8Array, signal?: AbortSignal): Promise<string>
   create(inputFileId: string, metadata: Record<string, string>): Promise<BatchInfo>
   get(id: string): Promise<BatchInfo>
   list(after?: string): Promise<{ data: BatchInfo[]; more: boolean }>

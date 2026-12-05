@@ -5,15 +5,15 @@
 // missing, and files left by an interrupted save (reported, never deleted).
 // Written as check-report.csv in the job's folder (a check-report.csv there
 // the app didn't write last is moved into replaced\<date>\ first); only
-// headers are read (a few KB of each file). The whole check, the scan
+// headers are read (a few KB of each file). Every read and listing goes
+// through the job's folder rule (recorded real paths, no links). The whole check, the scan
 // included, runs inside the report's writer queue, so an older check never
 // lands over a newer one.
 
-import { open, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BATCH_HEIGHT, BATCH_WIDTH, idKey, type BatchJob } from '@shared/batch'
 import { imageSize } from '../chat/image-store'
-import { writeOwnFile } from './folder'
+import { listJobDir, openJobFile, writeOwnFile, type JobPaths } from './folder'
 import { csvLine, WEBP } from './results'
 import type { BatchStore } from './store'
 
@@ -31,8 +31,12 @@ export interface CheckSummary {
   report: string
 }
 
-async function header(path: string): Promise<{ width: number; height: number } | null | 'gone'> {
-  const fh = await open(path, 'r').catch(() => null)
+/** An image's size from its first bytes, read through the folder rule ('gone': not there). */
+async function header(
+  job: JobPaths,
+  path: string
+): Promise<{ width: number; height: number } | null | 'gone'> {
+  const fh = await openJobFile(job, path)
   if (!fh) return 'gone'
   try {
     const buf = Buffer.alloc(256 * 1024)
@@ -43,10 +47,9 @@ async function header(path: string): Promise<{ width: number; height: number } |
   }
 }
 
-async function names(dir: string): Promise<string[]> {
-  return (await readdir(dir, { withFileTypes: true }).catch(() => []))
-    .filter((e) => e.isFile())
-    .map((e) => e.name)
+/** The files in a folder of the job's, listed through the folder rule. */
+async function names(job: JobPaths, dir: string): Promise<string[]> {
+  return (await listJobDir(job, dir)).filter((e) => e.isFile()).map((e) => e.name)
 }
 
 export async function runCheck(
@@ -109,7 +112,7 @@ async function scan(
     const want = `${o.id}.jpg`
     if (!o.clash && basename(o.master) !== want)
       add('name', o.id, o.master, `The file should be named ${want}.`)
-    const size = await header(join(job.folder, o.master))
+    const size = await header(job, join(job.folder, o.master))
     if (size === 'gone') add('missing', o.id, o.master, 'The master isn’t in the folder.')
     else if (!size) add('unreadable', o.id, o.master, 'Not a readable image.')
     else if (size.width !== BATCH_WIDTH || size.height !== BATCH_HEIGHT)
@@ -130,7 +133,7 @@ async function scan(
         add('missing', o.id, expected, o.webpError ?? 'No WebP copy was made.')
         continue
       }
-      const s = await header(join(job.folder, file))
+      const s = await header(job, join(job.folder, file))
       if (s === 'gone') add('missing', o.id, file, 'The WebP copy isn’t in the folder.')
       else if (!s || s.width !== w || s.height !== h)
         add(
@@ -143,14 +146,14 @@ async function scan(
   }
   // Files no finished recipe owns, and files a cut-short save left (never deleted).
   for (const folder of ['masters', 'web', 'web-large', 'clashes'])
-    for (const name of await names(join(job.folder, folder))) {
+    for (const name of await names(job, join(job.folder, folder))) {
       const file = `${folder}\\${name}`
       if (owned.has(file.toLowerCase())) continue
       if (LEFT_OVER.test(name))
         add('leftover', '', file, 'A file left by an interrupted save (the app never deletes it).')
       else add('orphan', name.replace(/\.[^.]*$/, ''), file, 'No finished recipe has this file.')
     }
-  for (const name of await names(job.folder))
+  for (const name of await names(job, job.folder))
     if (LEFT_OVER.test(name))
       add('leftover', '', name, 'A file left by an interrupted write (the app never deletes it).')
   return { rows, checked, byKind }

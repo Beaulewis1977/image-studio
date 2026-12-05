@@ -8,7 +8,7 @@
 // snapshots) are supported. Everything stays on the API base: /files,
 // /files/{id}/content and /batches.
 
-import { createWriteStream, openAsBlob } from 'node:fs'
+import { createWriteStream } from 'node:fs'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
@@ -199,10 +199,14 @@ export function createOpenAIBatchOps(client: () => OpenAIClient): ImageBatchOps 
       return (usage.input * dearIn + usage.output * row[2]) / 1_000_000
     },
 
-    async uploadInput(file, signal) {
+    async uploadInput(bytes, signal) {
       const form = new FormData()
       form.append('purpose', 'batch')
-      form.append('file', await openAsBlob(file, { type: 'application/jsonl' }), 'batch.jsonl')
+      form.append(
+        'file',
+        new Blob([Buffer.from(bytes)], { type: 'application/jsonl' }),
+        'batch.jsonl'
+      )
       const res = await client().request<Json>('POST', '/files', {
         form,
         signal,

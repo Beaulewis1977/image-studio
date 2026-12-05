@@ -13,7 +13,8 @@
 // left in a job's folder are reported, never deleted.
 
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
+import { lstat, mkdir, open, readdir, readFile, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { uniqueName } from '@shared/naming'
 import type { BatchJob, OwnFile } from '@shared/batch'
@@ -72,6 +73,19 @@ export async function assertJobPath(job: JobPaths, target: string): Promise<void
     if (st.isSymbolicLink()) refuse(target)
   }
   await assertRealInside(target, [job.folder])
+}
+
+/** A folder's entries in the job's folder (the job's folder itself, or one in it), through the rule. */
+export async function listJobDir(job: JobPaths, dir: string): Promise<Dirent[]> {
+  if (same(dir, job.folder)) await realJobFolder(job)
+  else await assertJobPath(job, dir)
+  return readdir(dir, { withFileTypes: true }).catch(() => [])
+}
+
+/** Open a file in the job's folder for reading, through the rule (null: not there). */
+export async function openJobFile(job: JobPaths, target: string): Promise<FileHandle | null> {
+  await assertJobPath(job, target)
+  return open(target, 'r').catch(() => null)
 }
 
 /** `assertJobPath`, then the folder `dir` (in the job's folder) made. */

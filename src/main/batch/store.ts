@@ -40,7 +40,15 @@ import {
 } from '../../shared/batch'
 import { CsvError, readCsv } from './csv'
 import { assertJobPath, folderProblem } from './folder'
-import { JobLog, readStrict, type SentList, type SentRow } from './log'
+import {
+  JobLog,
+  headerOf,
+  readStrict,
+  validSent,
+  type RecordKind,
+  type SentList,
+  type SentRow
+} from './log'
 
 export class BatchError extends Error {}
 
@@ -66,11 +74,33 @@ export function promptHash(prompt: string): string {
   return createHash('sha256').update(prompt, 'utf8').digest('hex').slice(0, 32)
 }
 
-/** Make an empty file if it isn't there (never changes one that is). */
-async function touch(path: string, roots: readonly string[]): Promise<void> {
+/** Make a record file with its header line (never over one that's there). */
+async function startRecord(
+  path: string,
+  kind: RecordKind,
+  roots: readonly string[]
+): Promise<void> {
   await assertRealInside(path, roots)
   await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, '', { flag: 'a' })
+  await writeFile(path, `${JSON.stringify(headerOf(kind))}\n`, { flag: 'wx' })
+}
+
+/**
+ * Why `folder` can't be the main folder for batch jobs: it's in (or is) the
+ * app's data folder or the image library. null: it can.
+ */
+export async function mainFolderProblem(
+  folder: string,
+  notIn: readonly string[]
+): Promise<string | null> {
+  const real = await realpath(folder).catch(() => null)
+  if (!real) return 'That folder isn’t there.'
+  for (const dir of notIn) {
+    const other = await realpath(dir).catch(() => dir)
+    if (isInside(real, other) || real.toLowerCase() === other.toLowerCase())
+      return 'The main folder can’t be inside the app’s data folder or the image library. Choose another folder.'
+  }
+  return null
 }
 
 const norm = (h: string): string =>
@@ -92,7 +122,9 @@ export class BatchStore {
     /** Settings → Batch → main folder (null: not chosen yet). */
     private readonly mainFolder: () => string | null,
     /** Its real path, recorded when it was chosen (a job is made only while it's the same). */
-    private readonly mainReal: () => string | null = () => null
+    private readonly mainReal: () => string | null = () => null,
+    /** Folders the main folder can't be in: the image library (the data folder always). */
+    private readonly notIn: () => readonly string[] = () => []
   ) {
     this.file = new JsonStore<JobsFile>(join(this.dir(), 'jobs.json'), [dataDir], () => ({
       jobs: []
@@ -140,25 +172,22 @@ export class BatchStore {
     if (!l) {
       const job = this.get(id)
       l = new JobLog(join(this.jobDir(id), 'log.ndjson'), () => [this.dataDir])
-      const app = await readStrict<SentRow>(this.sentPath())
+      const app = await readStrict(this.sentPath(), 'sent', (r): r is SentRow => validSent(r, true))
       const own: SentList['read'] = await assertJobPath(job, this.jobSentPath(job)).then(
-        () => readStrict<SentRow>(this.jobSentPath(job)),
+        () => readStrict(this.jobSentPath(job), 'sent', (r): r is SentRow => validSent(r, false)),
         async () => ({
           state: 'refused' as const,
           rows: [],
           why: (await folderProblem(job)) ?? 'The job’s folder can’t be read.'
         })
       )
-      await l.load(
-        [
-          {
-            what: 'the app’s sent list (sent.ndjson in the app’s data folder)',
-            read: { ...app, rows: app.rows.filter((r) => r && r.job === id) }
-          },
-          { what: 'the job folder’s sent list (.sent.ndjson)', read: own }
-        ],
-        job.locked
-      )
+      await l.load([
+        {
+          what: 'the app’s sent list (sent.ndjson in the app’s data folder)',
+          read: { ...app, rows: app.rows.filter((r) => r && r.job === id) }
+        },
+        { what: 'the job folder’s sent list (.sent.ndjson)', read: own }
+      ])
       this.logs.set(id, l)
     }
     return l
@@ -166,17 +195,29 @@ export class BatchStore {
 
   /**
    * Put a chunk's recipes on both sent lists (synced), before its upload: the
-   * app's, then the job folder's (through the folder rule).
+   * app's, then the job folder's (through the folder rule). Never makes a
+   * list: one that went missing while the app was open stops the send.
    */
   async addSent(job: BatchJob, chunk: string, ids: string[], at: number): Promise<void> {
     const l = await this.log(job.id)
     if (l.stopped) throw new BatchError(l.stopped)
     const row: SentRow = { job: job.id, chunk, ids, at }
-    await appendNdjson(this.sentPath(), [row], [this.dataDir], true)
-    l.markSent(chunk, ids)
+    const gone = (what: string) => (err: unknown) => {
+      throw (err as NodeJS.ErrnoException).code === 'ENOENT'
+        ? new BatchError(
+            `${what} is missing, so nothing was sent. Put it back, then restart the app.`
+          )
+        : err
+    }
+    await appendNdjson(this.sentPath(), [row], [this.dataDir], true, true).catch(
+      gone('The app’s sent list (sent.ndjson)')
+    )
+    l.markSent(chunk, ids, at)
     const own = this.jobSentPath(job)
     await assertJobPath(job, own)
-    await appendNdjson(own, [{ chunk, ids, at }], [job.folder], true)
+    await appendNdjson(own, [{ chunk, ids, at }], [job.folder], true, true).catch(
+      gone('The job folder’s sent list (.sent.ndjson)')
+    )
   }
 
   /**
@@ -192,6 +233,8 @@ export class BatchStore {
     if (!st?.isDirectory())
       throw new BatchError('The main folder isn’t there. Choose it again in Settings → Batch.')
     const mainReal = await realpath(main)
+    const inside = await mainFolderProblem(main, [this.dataDir, ...this.notIn()])
+    if (inside) throw new BatchError(inside)
     const recorded = this.mainReal()
     if (recorded && recorded.toLowerCase() !== mainReal.toLowerCase())
       throw new BatchError(
@@ -221,11 +264,16 @@ export class BatchStore {
       locked: false,
       csv: null
     }
-    // Its records exist from the start (empty): later, a missing one was lost.
-    await touch(join(this.jobDir(job.id), 'log.ndjson'), [this.dataDir])
-    await touch(this.sentPath(), [this.dataDir])
+    // Its records exist from the start, each with its header line: later, a
+    // missing or headerless one was lost or damaged. The app's sent list is
+    // made only with the first job (missing later, every job stops).
+    await startRecord(join(this.jobDir(job.id), 'log.ndjson'), 'log', [this.dataDir])
+    if (!this.file.value.jobs.length)
+      await startRecord(this.sentPath(), 'sent', [this.dataDir]).catch((err: unknown) => {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+      })
     await assertJobPath(job, this.jobSentPath(job))
-    await touch(this.jobSentPath(job), [folder])
+    await startRecord(this.jobSentPath(job), 'sent', [folder])
     this.file.value.jobs.push(job)
     await this.file.flush()
     return job
@@ -536,7 +584,9 @@ export class BatchStore {
       if (status === 'unknown' && !row.error)
         row.error = log.stopped
           ? 'The job is stopped (see above).'
-          : 'Sent before, with no result on record: it may be paid. It goes again only with Send these again or Redo selected.'
+          : log.neverCreated(rid)
+            ? 'OpenAI never created this batch; nothing was charged. It goes again only with Send these again.'
+            : 'Sent before, with no result on record: it may be paid. It goes again only with Send these again (it may be paid twice) or Redo selected.'
       return row
     }
     const count = (row: BatchRow): void => {

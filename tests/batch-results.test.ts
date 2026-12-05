@@ -644,3 +644,31 @@ describe('reading results files', () => {
     await expect(readLines(p, async () => undefined, 1024 * 1024)).rejects.toThrow(/too long/)
   })
 })
+
+describe('the folder rule in the final check and clash recovery', () => {
+  it('the final check lists and reads only through it: a link inside the job’s folder is refused', async () => {
+    await run({ kind: 'next', size: 1 })
+    const inside = join(job.folder, 'elsewhere')
+    await mkdir(inside)
+    await writeFile(join(inside, 'stray.jpg'), 'x')
+    await symlink(inside, join(job.folder, 'clashes'), 'junction')
+    await expect(runCheck(store, job, now)).rejects.toThrow(/Refusing to touch a file outside/)
+  })
+  it('clash recovery reads the clashes folder only through it: a link there is refused, nothing saved', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 1 })
+    const c = await svc.send(job.id, { kind: 'next', size: 1 }, plan.token)
+    // A file the app didn't write takes the master's name; clashes\ holds a link of the image's name.
+    await mkdir(join(job.folder, 'masters'))
+    await writeFile(join(job.folder, 'masters', 'RS-000001.jpg'), 'not ours')
+    const outside = join(dir, 'Outside')
+    await mkdir(outside)
+    await mkdir(join(job.folder, 'clashes'))
+    await symlink(outside, join(job.folder, 'clashes', 'RS-000001.jpg'), 'junction')
+    finishBatch(fake.batches, c.batchId!)
+    await svc.tick()
+    expect(svc.problems.get(c.id)).toMatch(/Refusing to touch a file outside/)
+    expect((await store.log(job.id)).outcomeOf('RS-000001')).toBeUndefined()
+    expect(await readdir(join(job.folder, 'clashes'))).toEqual(['RS-000001.jpg'])
+    expect(await readdir(outside)).toEqual([])
+  })
+})

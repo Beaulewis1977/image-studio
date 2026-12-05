@@ -112,7 +112,7 @@ import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { registerBatchIpc } from './ipc-batch'
-import { BatchStore } from './batch/store'
+import { BatchStore, mainFolderProblem } from './batch/store'
 import { BatchService, jobKey, type JobOps } from './batch/service'
 import { readJobFile } from './batch/folder'
 import type { BatchJob } from '@shared/batch'
@@ -663,7 +663,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const batchStore = new BatchStore(
     dataDir,
     () => settings.value.batch.folder,
-    () => settings.value.batch.real ?? null
+    () => settings.value.batch.real ?? null,
+    () => [libraryDir()]
   )
   await batchStore.load()
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1')
@@ -1003,6 +1004,9 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fixtures: FIXTURES,
     // The main folder and its real path, recorded when it's chosen.
     setFolder: async (folder) => {
+      // Never inside the app's data folder or the image library.
+      const bad = await mainFolderProblem(folder, [dataDir, libraryDir()])
+      if (bad) throw new Error(bad)
       settings.update({ batch: { folder, real: await realpath(folder) } })
     },
     checks: batchChecks

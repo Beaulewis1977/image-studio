@@ -2,7 +2,7 @@
 // money hold, at every point the app could close. Fake OpenAI server and
 // temp folders only: nothing here reaches a real API.
 
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -13,8 +13,8 @@ import {
   NOT_FOUND_AFTER_MS,
   type JobOps
 } from '../src/main/batch/service'
-import { BatchStore } from '../src/main/batch/store'
-import type { ChunkRecord } from '../src/main/batch/log'
+import { BatchStore, mainFolderProblem } from '../src/main/batch/store'
+import { headerOf, type ChunkRecord } from '../src/main/batch/log'
 import { SpendLedger } from '../src/main/chat/spend'
 import { checkApiBase } from '../src/main/core/net-guard'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
@@ -48,6 +48,11 @@ let job: BatchJob
 let now = Date.now()
 let ended: string[] = []
 const KEY: BatchKey = { id: 'k1', fp: 'fp-k1', name: 'Personal' }
+/** A record file holding only its header line (as a new job's are). */
+const HEADER = {
+  log: `${JSON.stringify(headerOf('log'))}\n`,
+  sent: `${JSON.stringify(headerOf('sent'))}\n`
+}
 /** The job's ops (a test can swap in its own keys). */
 let opsFor: (j: BatchJob) => JobOps = () => ({ ops, key: KEY })
 
@@ -541,7 +546,7 @@ describe('your OK is the exact upload', () => {
     ops = {
       ...real,
       uploadInput: async (file) => {
-        sent = await readFile(file)
+        sent = Buffer.from(file)
         return real.uploadInput(file)
       }
     }
@@ -710,7 +715,7 @@ describe('the sent lists', () => {
             (await readFile(p, 'utf8'))
               .trim()
               .split('\n')
-              .flatMap((l) => (JSON.parse(l) as { ids: string[] }).ids)
+              .flatMap((l) => (JSON.parse(l) as { ids?: string[] }).ids ?? [])
           )
         return real.uploadInput(file)
       }
@@ -722,12 +727,12 @@ describe('the sent lists', () => {
   it('Next never picks a recipe on either list, even with its log lost', async () => {
     await send(3)
     // The log goes back to empty (a record from before the chunk): the lists still know.
-    await writeFile(join(store.jobDir(job.id), 'log.ndjson'), '')
+    await writeFile(join(store.jobDir(job.id), 'log.ndjson'), HEADER.log)
     await restart()
     const plan = await svc.plan(job.id, { kind: 'next', size: 5 })
     expect(plan.firstIds).toEqual(['RS-000004', 'RS-000005'])
     // Only on the job folder's list (the app's lost that row): still never picked.
-    await writeFile(store.sentPath(), '')
+    await writeFile(store.sentPath(), HEADER.sent)
     await restart()
     expect((await svc.plan(job.id, { kind: 'next', size: 5 })).firstIds).toEqual([
       'RS-000004',
@@ -838,5 +843,177 @@ describe('the phone', () => {
     const { RPC } = await import('../src/main/phone/rpc')
     expect(Object.keys(RPC).filter((k) => /batch/i.test(k))).toEqual([])
     expect(Object.values(RPC).filter((m) => m.channel.startsWith('batch:'))).toEqual([])
+  })
+})
+
+describe('Codex round 3', () => {
+  it('the sent lists are merged as a union: Retry uses each recipe’s latest chunk across both lists and the journal', async () => {
+    const l = await store.log(job.id)
+    await store.addSent(job, 'c0', ['RS-000002'], 1)
+    await l.append([
+      {
+        t: 'fail',
+        id: 'RS-000002',
+        chunk: 'c0',
+        code: 'batch_expired',
+        message: 'Expired',
+        retry: true,
+        at: 1
+      }
+    ])
+    expect((await svc.plan(job.id, { kind: 'retry' })).firstIds).toEqual(['RS-000002'])
+    // A later chunk on the app's list only (the job folder's list never got it).
+    await writeFile(
+      store.sentPath(),
+      `${JSON.stringify({ job: job.id, chunk: 'c9', ids: ['RS-000002'], at: 5 })}\n`,
+      { flag: 'a' }
+    )
+    await restart()
+    expect(await status('RS-000002')).toBe('unknown')
+    expect((await svc.plan(job.id, { kind: 'retry' })).count).toBe(0)
+  })
+  for (const [what, body] of [
+    ['an empty file', ''],
+    ['no header line', '{"chunk":"c1","ids":["RS-000001"],"at":1}\n'],
+    ['a row with a wrong field', `${HEADER.sent}{"chunk":"c1","ids":"RS-000001","at":1}\n`],
+    ['a null row', `${HEADER.sent}null\n`]
+  ] as const)
+    it(`a job folder’s sent list with ${what} is damaged: the job stops (never a throw)`, async () => {
+      await writeFile(store.jobSentPath(job), body)
+      await restart()
+      const l = await store.log(job.id)
+      expect(l.stopped).toMatch(/This job is stopped: the job folder’s sent list/)
+      expect(l.statusOf('RS-000001')).toBe('unknown')
+      expect((await svc.plan(job.id, { kind: 'next', size: 2 })).count).toBe(0)
+    })
+  it('a journal row with a missing field is damaged: the job stops', async () => {
+    await writeFile(
+      join(store.jobDir(job.id), 'log.ndjson'),
+      `${HEADER.log}{"t":"img","id":"RS-000001","chunk":"c1"}\n`
+    )
+    await restart()
+    expect((await store.log(job.id)).stopped).toMatch(/This job is stopped: its log/)
+  })
+  for (const which of ['the job folder’s sent list', 'the app’s sent list', 'the journal'] as const)
+    it(`${which} gone while the app is open: the send stops, and it isn’t made again`, async () => {
+      const path =
+        which === 'the journal'
+          ? join(store.jobDir(job.id), 'log.ndjson')
+          : which === 'the app’s sent list'
+            ? store.sentPath()
+            : store.jobSentPath(job)
+      await rm(path)
+      await expect(send(3)).rejects.toThrow(/Nothing was sent/)
+      expect(fake.batches.files.size).toBe(0)
+      await expect(stat(path)).rejects.toThrow()
+    })
+  it('a stopped job still holds every open or unknown chunk’s bound at a start, until it’s resolved', async () => {
+    // Chunk 1 ends unknown (its batch can't be found); chunk 2 is at OpenAI.
+    fake.batches.nextCreate = '500'
+    const unknown = await send(2)
+    now += NOT_FOUND_AFTER_MS + 1
+    await svc.tick()
+    expect((await chunkOf(unknown.id)).state).toBe('unknown')
+    const open = await send(2)
+    expect(open.state).toBe('submitted')
+    // The job folder's list damaged: stopped at the next start, both still held.
+    await writeFile(store.jobSentPath(job), '{"broken":', { flag: 'a' })
+    await restart()
+    expect((await store.log(job.id)).stopped).toMatch(/stopped/)
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(unknown.bound + open.bound, 10)
+    // Resolved: no longer held (the journal is fine, so it's recorded).
+    await svc.resolve(job.id, unknown.id)
+    await restart()
+    expect(spend.heldNow(undefined, 'batch')).toBeCloseTo(open.bound, 10)
+  })
+  it('the exact bytes that were hashed are uploaded (the file changed meanwhile never is)', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const tmp = join(store.jobDir(job.id), 'tmp')
+    const file = join(tmp, (await readdir(tmp))[0])
+    const made = await readFile(file)
+    // The file changes after the send read it (here: while the sent lists are written).
+    const add = store.addSent.bind(store)
+    store.addSent = async (...a) => {
+      await writeFile(file, '{"custom_id":"other"}\n', { flag: 'a' })
+      return add(...a)
+    }
+    const real = ops
+    let sent: Buffer | null = null
+    ops = {
+      ...real,
+      uploadInput: async (bytes) => {
+        sent = Buffer.from(bytes)
+        return real.uploadInput(bytes)
+      }
+    }
+    await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
+    expect(sent).toEqual(made)
+  })
+  it('the main folder can’t be inside the app’s data folder or the image library', async () => {
+    const lib = join(dir, 'Library')
+    await mkdir(join(lib, 'Batch'), { recursive: true })
+    await mkdir(join(data, 'Batch'), { recursive: true })
+    expect(await mainFolderProblem(join(lib, 'Batch'), [data, lib])).toMatch(/can’t be inside/)
+    expect(await mainFolderProblem(data, [data, lib])).toMatch(/can’t be inside/)
+    expect(await mainFolderProblem(main, [data, lib])).toBeNull()
+    for (const [m, notIn] of [
+      [join(data, 'Batch'), []],
+      [join(lib, 'Batch'), [lib]]
+    ] as const) {
+      const s = new BatchStore(
+        data,
+        () => m,
+        () => null,
+        () => notIn
+      )
+      await s.load()
+      await expect(s.create('Inside')).rejects.toThrow(/can’t be inside/)
+    }
+  })
+  it('the recorded folders are checked again right before Create: changed, nothing is made', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const real = ops
+    ops = {
+      ...real,
+      uploadInput: async (bytes) => {
+        const id = await real.uploadInput(bytes)
+        // The main folder becomes a junction to another folder meanwhile.
+        const other = join(dir, 'Batch-other')
+        await mkdir(join(other, 'Recipe test A'), { recursive: true })
+        await rename(main, join(dir, 'Batch-old'))
+        await symlink(other, main, 'junction')
+        return id
+      }
+    }
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(
+      /Nothing was made/
+    )
+    expect(batches()).toEqual([])
+    expect((await store.log(job.id)).allChunks()[0].state).toBe('not-sent')
+  })
+  it('Cancel works while a job is paused by its folder (it touches no files)', async () => {
+    const c = await send(3)
+    const other = join(dir, 'Batch-other')
+    await mkdir(join(other, 'Recipe test A'), { recursive: true })
+    await rename(main, join(dir, 'Batch-old'))
+    await symlink(other, main, 'junction')
+    expect((await svc.plan(job.id, { kind: 'next', size: 1 })).problems).toContainEqual(
+      expect.stringMatching(/so the job is paused/)
+    )
+    expect((await svc.cancel(job.id, c.id)).remote?.status).toBe('cancelling')
+  })
+  it('says what’s known: a chunk OpenAI never created was charged nothing', async () => {
+    fake.batches.failUploads = true
+    await expect(send(3)).rejects.toThrow(/Nothing was sent/)
+    fake.batches.failUploads = false
+    const rows = await store.rows(job.id, 'unknown', 0)
+    expect(rows.rows.map((r) => r.error)).toEqual(
+      Array(3).fill(
+        'OpenAI never created this batch; nothing was charged. It goes again only with Send these again.'
+      )
+    )
+    expect((await svc.plan(job.id, { kind: 'again' })).neverCreated).toBe(3)
+    // A chunk whose batch can't be found is different: it may be paid.
+    expect((await svc.plan(job.id, { kind: 'next', size: 2 })).neverCreated).toBeUndefined()
   })
 })

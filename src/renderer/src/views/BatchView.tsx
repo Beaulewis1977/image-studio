@@ -63,7 +63,7 @@ const FILTERS: { value: RowFilter; label: string }[] = [
   { value: 'sent', label: 'At OpenAI' },
   { value: 'done', label: 'Done' },
   { value: 'failed', label: 'Failed' },
-  { value: 'unknown', label: 'Unknown (may be paid)' },
+  { value: 'unknown', label: 'Unknown (sent, no result)' },
   { value: 'changed', label: 'Changed since its image' },
   { value: 'missing', label: 'Not in the latest CSV' }
 ]
@@ -74,7 +74,7 @@ const STATUS_LABEL: Record<string, string> = {
   sent: 'At OpenAI',
   done: 'Done',
   failed: 'Failed',
-  unknown: 'Unknown: may be paid'
+  unknown: 'Unknown (sent, no result)'
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -83,7 +83,7 @@ const STATE_LABEL: Record<string, string> = {
   submitted: 'At OpenAI',
   downloaded: 'Saving results',
   done: 'Done',
-  'not-sent': 'Not sent',
+  'not-sent': 'Never created at OpenAI (nothing charged)',
   unknown: 'Unknown: may be paid'
 }
 
@@ -120,6 +120,20 @@ function Section({
   )
 }
 
+/**
+ * What's known about recipes sent again: those whose batch OpenAI never
+ * created (nothing was charged), and those that may already be paid.
+ */
+function againText(plan: ChunkPlan): string {
+  const never = Math.min(plan.neverCreated ?? 0, plan.count)
+  const maybe = plan.count - never
+  if (!maybe) return 'OpenAI never created this batch; nothing was charged for these recipes.'
+  const paid = `${plural(maybe, 'recipe')} may already be paid at OpenAI, so ${maybe === 1 ? 'it' : 'they'} may be paid twice.`
+  return never
+    ? `${plural(never, 'recipe')} ${never === 1 ? 'was' : 'were'} in a batch OpenAI never created (nothing was charged); ${paid}`
+    : paid
+}
+
 /** The estimate for a chunk, its budgets and problems, and the Send button. */
 function Estimate({ plan, onSend, busy }: { plan: ChunkPlan; onSend: () => void; busy: boolean }) {
   const blocked = plan.check.blocks.length > 0 || plan.problems.length > 0
@@ -147,7 +161,7 @@ function Estimate({ plan, onSend, busy }: { plan: ChunkPlan; onSend: () => void;
       {plan.kind === 'again' && (
         <p className="mt-2 text-warning" data-batch-again-warning>
           <TriangleAlert className="mr-1 inline size-3.5" />
-          These recipes may already be paid at OpenAI: sending them again may pay twice.
+          {againText(plan)}
         </p>
       )}
       {plan.check.card.cardUsd > 0 && (
@@ -900,7 +914,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
                   onClick={() => void estimate({ kind: 'again' })}
                   data-batch-again
                 >
-                  <TriangleAlert /> Send these again ({counts.unknown}): they may be paid twice
+                  <TriangleAlert /> Send these again ({counts.unknown})…
                 </Button>
               )}
             </div>
@@ -1104,7 +1118,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
         title={plan ? `Send ${plural(plan.plan.count, 'image')} to OpenAI?` : 'Send?'}
         description={
           plan?.plan.kind === 'again'
-            ? 'This is paid: about the amount below, at most the second figure. These recipes may already be paid at OpenAI, so they may be paid twice.'
+            ? `This is paid: about the amount below, at most the second figure. ${againText(plan.plan)}`
             : 'This is paid: about the amount below, at most the second figure. A recipe is never sent twice.'
         }
         confirmLabel={plan ? `Send (about ${formatUsd(plan.plan.estimateUsd)})` : 'Send'}
@@ -1127,7 +1141,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
         onOpenChange={(o) => !o && setResolving(null)}
         icon={<TriangleAlert className="size-4 text-destructive" />}
         title={resolving ? `Resolve chunk ${resolving.seq}?` : 'Resolve?'}
-        description="Do this only after you’ve checked your batches on OpenAI’s site (and your spending there). Its most-it-can-cost is no longer held against your budgets. Its recipes stay Unknown: they go again only with Send these again or Redo selected."
+        description="First check OpenAI’s Batches page for this batch (and your spending there). Resolve only once you know what happened: its most-it-can-cost is then no longer held against your budgets. Its recipes stay Unknown: they go again only with Send these again or Redo selected."
         confirmLabel="Resolve"
         destructive
         onConfirm={resolve}

@@ -17,7 +17,9 @@ reverses the old "no batch runs" line on purpose.
 
 - **The Batch page** (sidebar and command palette). Jobs, each with its own
   folder inside the main folder you choose in **Settings → Batch** (never an
-  existing folder). Nothing goes into the chat list, the gallery or the phone.
+  existing folder; the main folder can't be inside the app's data folder or
+  the image library). Nothing goes into the chat list, the gallery or the
+  phone.
 - **Import CSV** (UTF-8 with or without a BOM; quotes, `""`, commas and line
   breaks inside quotes): `recipe_id`, `title`, `visual_description` and
   `ingredient_names`, mapped to your columns. It's refused, with the rows
@@ -40,14 +42,16 @@ reverses the old "no batch runs" line on purpose.
   go through Retry failed). Each shows its estimate at batch price, the most
   it can cost, what your credit covers and what would be billed to your card,
   and budget warnings; it goes only after your OK on the PC, and your OK is
-  the exact upload: the request file is made when the estimate is shown and
-  exactly that file (its SHA-256) is uploaded, with the recipes, each prompt,
+  the exact upload: the request file is made when the estimate is shown, and
+  Send reads it once, checks its SHA-256 and uploads exactly those bytes,
+  with the recipes, each prompt,
   the most it can cost, the card's part and the budgets. Any change to the
   job's settings or CSV after the estimate, or anything else different: "Look
   at the estimate again". One open chunk per job, and a job does one thing at
   a time: from Send until its batch is made, no import, settings change,
   cancel or other send.
-  **Cancel** asks OpenAI to stop (images already made are still charged).
+  **Cancel** asks OpenAI to stop (images already made are still charged); it
+  works even while a job is paused (it touches no files).
 - **The batch budget** (Settings → Batch; $25 a month, calendar month,
   always on and always a hard stop: only its amount changes): batch spending also counts toward the OpenAI and
   overall budgets, never the daily cap. A chunk that would go over any hard
@@ -63,17 +67,22 @@ reverses the old "no batch runs" line on purpose.
   whose batch id wasn't recorded is found by its metadata, and one at OpenAI
   is checked every minute. **Two permanent sent lists:** every recipe of a
   chunk is written (synced) to `sent.ndjson` in the app's data folder and to
-  `.sent.ndjson` in the job's folder before its upload. Next chunk never
-  picks a recipe on either list; Retry failed takes only recipes OpenAI's
-  error file reported with an error. **If in doubt, never again:** anything
-  else sent without a result (a batch that can't be found, a chunk uploaded
-  but never made, a completed request with no output line, results OpenAI no
-  longer has: "paid, results lost") is **Unknown**, and goes again only with
-  **Send these again** (it says they may be paid twice) or Redo selected. An
-  unknown chunk's maximum stays held, in every month, until you resolve it
-  (**Resolve…**). A job's log or sent list that's missing, can't be read or
-  has a damaged line stops that job with a clear message (never taken as
-  empty). A batch OpenAI refused never ran and costs nothing. Every chunk
+  `.sent.ndjson` in the job's folder before its upload, read back as a union.
+  Next chunk never picks a recipe on either list; Retry failed takes only
+  recipes OpenAI's error file reported with an error, in each recipe's latest
+  chunk. **If in doubt, never again:** anything else sent without a result
+  (a batch that can't be found, a chunk OpenAI never created, a completed
+  request with no output line, results OpenAI no longer has: "paid, results
+  lost") is **Unknown**, and goes again only with **Send these again** or
+  Redo selected. The estimate says what's known: "OpenAI never created this
+  batch; nothing was charged", or that they may be paid twice. An unknown
+  chunk's maximum stays held, in every month, until you resolve it
+  (**Resolve…**, after checking OpenAI's Batches page). Every record file
+  starts with a header line; one that's missing, empty, can't be read or has
+  a damaged or incomplete line stops that job with a clear message (never
+  taken as empty), and its holds still come from the app's own journal. A
+  record file that disappears while the app is open is never made again: the
+  send stops. A batch OpenAI refused never ran and costs nothing. Every chunk
   state change goes through one writer that only moves forward.
 - **One job, one key:** a job records the key it was first sent with (its
   fingerprint, never the key) and every request of it goes with that key
@@ -90,8 +99,10 @@ reverses the old "no batch runs" line on purpose.
   moved that file; **Redo selected** moves the old file into
   `replaced\<date>\` (nothing is deleted). The main folder's real path is
   recorded when you choose it, and a job's when it's made: every write,
-  move, append and read in a job's folder checks them and refuses any link or
-  junction inside it; if the folder's real path changes, the job pauses. The
+  move, append, read and folder listing in a job's folder (the final check
+  and clash recovery included) checks them and refuses any link or junction
+  inside it, and they're checked once more right before a batch is made; if
+  the folder's real path changes, the job pauses. The
   results' thumbnails show only the bytes recorded. The app's temporary files
   in its data folder are removed once used (through the delete rule). A chunk
   settles at the larger of its images' own usage and OpenAI's totals, as
