@@ -5,11 +5,9 @@
 // Nothing here goes to the network.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { writeFileAtomic } from '../core/json-store'
-import { imageSize } from '../chat/image-store'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { JsonStore } from '../core/json-store'
+import { JsonStore, writeFileAtomic } from '../core/json-store'
 import { readNdjson } from '../core/ndjson'
 import { isInside } from '../core/safe-paths'
 import {
@@ -19,7 +17,6 @@ import {
   DEFAULT_JOB_SETTINGS,
   LOCKED_SETTINGS,
   MAX_PROMPT_CHARS,
-  MAX_REFS,
   ROW_PAGE,
   fillPrompt,
   idKey,
@@ -31,7 +28,6 @@ import {
   type BatchJobSettings,
   type BatchKey,
   type BatchRecipe,
-  type BatchRef,
   type BatchRow,
   type ColumnMap,
   type ImportProblem,
@@ -103,10 +99,7 @@ export class BatchStore {
   async load(): Promise<void> {
     await this.file.load()
     const jobs = Array.isArray(this.file.value.jobs) ? this.file.value.jobs : []
-    // Jobs from before option B have no reference images.
-    this.file.value.jobs = jobs
-      .filter((j) => j && typeof j.id === 'string')
-      .map((j) => ({ ...j, refs: Array.isArray(j.refs) ? j.refs : [] }))
+    this.file.value.jobs = jobs.filter((j) => j && typeof j.id === 'string')
     for (const j of this.file.value.jobs) await this.log(j.id)
   }
 
@@ -186,8 +179,6 @@ export class BatchStore {
     if (!BATCH_MODELS.some((m) => m.id === next.model))
       throw new BatchError('That model can’t be used in a batch.')
     if (!BATCH_QUALITIES.includes(next.quality)) throw new BatchError('Quality is Low or Medium.')
-    if (!Array.isArray(next.refs) || next.refs.length > MAX_REFS)
-      throw new BatchError(`At most ${MAX_REFS} reference images.`)
     if (typeof next.style !== 'string' || next.style.length > 8_000)
       throw new BatchError('The style text is longer than 8,000 characters.')
     const t = templateProblem(next.template)
@@ -198,49 +189,6 @@ export class BatchStore {
     this.hashes.delete(id)
     await this.file.flush()
     return job
-  }
-
-  // ─── Reference images (option B) ───────────────────────────────────────
-
-  /** Where a job keeps its copy of a reference image (the data folder). */
-  refPath(jobId: string, r: BatchRef): string {
-    const ext = r.mime === 'image/png' ? 'png' : r.mime === 'image/webp' ? 'webp' : 'jpg'
-    return join(this.jobDir(jobId), 'refs', `${r.sha256}.${ext}`)
-  }
-
-  /** Copy an image into the job (option B); its record (not uploaded yet). */
-  async saveRef(jobId: string, bytes: Uint8Array, mime: string, name: string): Promise<BatchRef> {
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(mime))
-      throw new BatchError('A reference image must be a PNG, JPEG or WebP.')
-    const size = imageSize(bytes)
-    if (!size) throw new BatchError('That reference image can’t be read.')
-    const r: BatchRef = {
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-      name: name.slice(0, 200),
-      mime,
-      width: size.width,
-      height: size.height
-    }
-    await writeFileAtomic(this.refPath(jobId, r), bytes, [this.dataDir])
-    return r
-  }
-
-  /**
-   * Record a reference image's upload and the key it was made with (allowed
-   * after the first chunk: the image is the same).
-   */
-  async setRefUpload(
-    jobId: string,
-    sha256: string,
-    fileId: string,
-    at: number,
-    keyFp: string
-  ): Promise<void> {
-    const job = this.get(jobId)
-    job.refs = job.refs.map((r) =>
-      r.sha256 === sha256 ? { ...r, fileId, uploadedAt: at, keyFp } : r
-    )
-    await this.file.flush()
   }
 
   /**

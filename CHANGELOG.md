@@ -28,17 +28,13 @@ reverses the old "no batch runs" line on purpose.
   image"); nothing is sent for them until **Redo selected**. Recipes no longer
   in the CSV (sent or not) are kept and marked "not in the latest CSV", and
   never sent again.
-- **Style and prompt:** a style preset's text (option A), or that text plus
-  its first 1–2 reference images (option B: uploaded once to OpenAI with the
-  job's key, only after the chunk is recorded and held, kept 30 days,
-  uploaded again after 25; sent with every request by file id; one that
-  can't be uploaded ends the chunk before any image is asked for). A
+- **Style and prompt:** a style preset's text. A
   template with `{title}`, `{visual_description}`, `{ingredient_names}` and
   `{style}`; the first 3 exact requests are shown before anything is sent.
   GPT Image 2.5 Sunburst (`2026-09-08`) by default, or Flare; GPT Image 2.6
   isn't supported in batch. Low or Medium; every image 1600 × 1200 JPEG at
-  `output_compression` 100. Style, template, model, quality and reference
-  images are fixed after the first chunk.
+  `output_compression` 100. Style, template, model and quality are fixed
+  after the first chunk.
 - **Chunks:** the next N recipes not sent (your size; up to 50,000 and
   200 MB), **Retry failed** or **Redo selected** (done recipes; failed ones
   go through Retry failed). Each shows its estimate at batch price, the most
@@ -106,9 +102,7 @@ reverses the old "no batch runs" line on purpose.
 ### Known limits
 
 - Not measured yet (the real-data check does): whether 1600 × 1200 comes
-  back exactly, the files' sizes, OpenAI's usage totals on a batch, reference
-  images by file id inside a batch (documented across two pages, not as one
-  example), the form field for a reference image's 30-day expiry, and your
+  back exactly, the files' sizes, OpenAI's usage totals on a batch, and your
   batch queue limit (only on OpenAI's Limits page; a refused batch shows
   OpenAI's message and sends nothing).
 - Estimates count a prompt's every character as a token, as elsewhere in
@@ -130,7 +124,7 @@ reverses the old "no batch runs" line on purpose.
   about the batch budget), results (byte-exact masters, failures, expiry,
   clashes, a crash between saving and logging, a download that redirects,
   Redo, `results.csv`, WebP arguments, the final check), the Codex review's
-  cases (each test checked to fail without its fix), option B, the phone (no batch
+  cases (each test checked to fail without its fix), the phone (no batch
   channel), and browser tests with held estimates and sends.
 - The OpenAI client allows `/files`, `/files/{id}/content` and
   `/batches/{id}` on the same base (fixed patterns); no new host.

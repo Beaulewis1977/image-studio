@@ -238,7 +238,6 @@ const api: StudioApi = {
   batchCreate: (name) => invoke('batch:create', name),
   batchUpdate: (id, patch) => invoke('batch:update', id, patch),
   batchUsePreset: (id, presetId) => invoke('batch:usePreset', id, presetId),
-  batchUseRefs: (id, on) => invoke('batch:useRefs', id, on),
   batchPickCsv: () => invoke('batch:pickCsv'),
   batchImport: (id, path, columns) => invoke('batch:import', id, path, columns),
   batchRows: (id, filter, page) => invoke('batch:rows', id, filter, page),

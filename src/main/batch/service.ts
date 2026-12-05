@@ -29,7 +29,6 @@ import {
   BATCH_COMPRESSION,
   BATCH_SIZE,
   MAX_CHUNK,
-  REF_REUPLOAD_MS,
   MAX_INPUT_BYTES,
   idKey,
   templateProblem,
@@ -64,7 +63,6 @@ export type JobOps = { ops: ImageBatchOps; key: BatchKey } | { ops: null; proble
 export const NO_KEY = 'Add your OpenAI API key in Settings → Providers & accounts.'
 export const CHANGED = 'The chunk changed since its estimate. Look at the estimate again.'
 export const LIMITS_CHANGED = 'Your limits changed; ask again.'
-export const REF_FAILED = 'A reference image couldn’t be uploaded; no images were requested.'
 
 /**
  * The key a job uses (one job, one key): the one recorded with its first
@@ -260,7 +258,6 @@ export class BatchService {
   }
 
   private lineOf(job: BatchJob, r: BatchRecipe): BatchImageLine {
-    const refs = job.refs ?? []
     return {
       customId: r.id,
       model: job.model,
@@ -268,32 +265,7 @@ export class BatchService {
       size: BATCH_SIZE,
       quality: job.quality,
       format: 'jpeg',
-      compression: BATCH_COMPRESSION,
-      // Option B: the reference images (their file ids once uploaded).
-      ...(refs.length
-        ? {
-            images: refs.map((x) => x.fileId ?? 'file-pending'),
-            imageDims: refs.map((x) => ({ width: x.width, height: x.height }))
-          }
-        : {})
-    }
-  }
-
-  /**
-   * Option B: each reference image uploaded with the job's key (again when
-   * its upload is 25 days old, or was made with another key). Free.
-   */
-  private async ensureRefs(job: BatchJob, ops: ImageBatchOps, key: BatchKey): Promise<void> {
-    for (const r of job.refs ?? []) {
-      if (
-        r.fileId &&
-        r.uploadedAt &&
-        r.keyFp === key.fp &&
-        this.now() - r.uploadedAt < REF_REUPLOAD_MS
-      )
-        continue
-      const id = await ops.uploadImage(this.d.store.refPath(job.id, r), r.mime)
-      await this.d.store.setRefUpload(job.id, r.sha256, id, this.now(), key.fp)
+      compression: BATCH_COMPRESSION
     }
   }
 
@@ -452,8 +424,8 @@ export class BatchService {
     const ops = k.ops
     // The rows you OK'd, never picked again; their prompts must still be the ones you OK'd.
     const picked = full.picked
-    if (picked.some((r, i) => promptHash(this.d.store.promptOf(job, r)) !== full.hashes[i]))
-      throw new BatchError(CHANGED)
+    const lines = picked.map((r) => this.lineOf(job, r))
+    if (lines.some((x, i) => promptHash(x.prompt) !== full.hashes[i])) throw new BatchError(CHANGED)
     const l = await this.d.store.log(jobId)
     let c: ChunkRecord = {
       id: randomUUID(),
@@ -475,15 +447,6 @@ export class BatchService {
       this.hold(c)
       this.changed(jobId)
       await this.d.store.lock(jobId, k.key)
-      // Option B: the reference images, only now (recorded and held): one
-      // that can't be uploaded ends the chunk before any image is asked for.
-      try {
-        await this.ensureRefs(job, ops, k.key)
-      } catch (err) {
-        await this.notSent(job, c, REF_FAILED)
-        throw new BatchError(`${REF_FAILED} (${(err as Error).message})`)
-      }
-      const lines = picked.map((r) => this.lineOf(job, r))
       // 2. The input file, then the upload.
       const file = this.tmpFile(jobId, `${c.id}.jsonl`)
       let fileId: string
@@ -516,11 +479,7 @@ export class BatchService {
       // 4. The batch.
       let info: BatchInfo
       try {
-        info = await ops.create(
-          fileId,
-          { app: 'image-studio', job: jobId, chunk: c.id },
-          (job.refs ?? []).length > 0
-        )
+        info = await ops.create(fileId, { app: 'image-studio', job: jobId, chunk: c.id })
       } catch (err) {
         const status = (err as { info?: { status?: number } }).info?.status
         if (status !== undefined && status >= 400 && status < 500) {

@@ -58,36 +58,12 @@ export interface BatchRecipe {
   missing?: true
 }
 
-/**
- * A reference image (option B): copied into the job when you choose it,
- * uploaded to OpenAI once (purpose "vision", kept 30 days) and sent with
- * every request by its file id; uploaded again when it's 25 days old.
- */
-export interface BatchRef {
-  sha256: string
-  name: string
-  mime: string
-  width: number
-  height: number
-  fileId?: string
-  uploadedAt?: number
-  /** The key it was uploaded with (an upload is used only with that key). */
-  keyFp?: string
-}
-
-/** At most this many reference images per job (option B). */
-export const MAX_REFS = 2
-/** A reference image's upload is used for this long, then made again (OpenAI keeps it 30 days). */
-export const REF_REUPLOAD_MS = 25 * 24 * 3_600_000
-
 /** A job's settings (style, template, model and quality are fixed after its first chunk). */
 export interface BatchJobSettings {
   /** The style preset it came from (its text is copied into `style`). */
   presetId: string | null
   presetName: string | null
   style: string
-  /** Option B: the preset's first 1–2 reference images (empty: option A, style text only). */
-  refs: BatchRef[]
   template: string
   model: BatchModel
   quality: BatchQuality
@@ -129,7 +105,6 @@ export const DEFAULT_JOB_SETTINGS: BatchJobSettings = {
   presetId: null,
   presetName: null,
   style: '',
-  refs: [],
   template: DEFAULT_TEMPLATE,
   model: DEFAULT_BATCH_MODEL,
   quality: 'low',
@@ -142,7 +117,6 @@ export const LOCKED_SETTINGS: readonly (keyof BatchJobSettings)[] = [
   'presetId',
   'presetName',
   'style',
-  'refs',
   'template',
   'model',
   'quality'

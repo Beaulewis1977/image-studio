@@ -701,7 +701,6 @@ export const phoneApi: StudioApi = {
   batchCreate: onPc('Batch jobs'),
   batchUpdate: onPc('Batch jobs'),
   batchUsePreset: onPc('Batch jobs'),
-  batchUseRefs: onPc('Batch jobs'),
   batchPickCsv: onPc('Batch jobs'),
   batchImport: onPc('Batch jobs'),
   batchRows: onPc('Batch jobs'),

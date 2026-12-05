@@ -8,7 +8,6 @@ import {
   BATCH_COMPRESSION,
   BATCH_SIZE,
   BATCH_COLUMNS,
-  MAX_REFS,
   ROW_PAGE,
   THUMB_PAGE,
   type BatchJob,
@@ -38,10 +37,6 @@ export interface BatchIpcDeps {
   /** For the request preview (no key needed to build a line). */
   lines: ImageBatchOps
   presets: () => StylePreset[]
-  /** A preset's reference image (option B): its bytes, type and name. */
-  presetImage: (
-    assetId: string
-  ) => Promise<{ bytes: Uint8Array; mime: string; name: string } | null>
   window(): BrowserWindow | undefined
   fixtures: boolean
   /** Settings → Batch → main folder chosen. */
@@ -157,40 +152,15 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
   handle(
     'batch:usePreset',
     pc(async (id: unknown, presetId: unknown) => {
-      // Another preset: option A again (its images are chosen with batch:useRefs).
       if (presetId === null)
-        return d.store.update(str(id, 'job'), {
-          presetId: null,
-          presetName: null,
-          style: '',
-          refs: []
-        })
+        return d.store.update(str(id, 'job'), { presetId: null, presetName: null, style: '' })
       const p = d.presets().find((x) => x.id === presetId)
       if (!p) throw new BatchError('That style preset isn’t there any more.')
       return d.store.update(str(id, 'job'), {
         presetId: p.id,
         presetName: p.name,
-        style: p.text ?? '',
-        refs: []
+        style: p.text ?? ''
       })
-    })
-  )
-  // Option B: the preset's first 1–2 reference images, copied into the job (off: option A).
-  handle(
-    'batch:useRefs',
-    pc(async (id: unknown, on: unknown) => {
-      const job = d.store.get(str(id, 'job'))
-      if (on !== true) return d.store.update(job.id, { refs: [] })
-      const p = d.presets().find((x) => x.id === job.presetId)
-      const ids = (p?.references ?? []).map((r) => r.assetId).slice(0, MAX_REFS)
-      if (!ids.length) throw new BatchError('This job’s style preset has no reference images.')
-      const refs = []
-      for (const assetId of ids) {
-        const img = await d.presetImage(assetId)
-        if (!img) throw new BatchError('A reference image of the preset isn’t there any more.')
-        refs.push(await d.store.saveRef(job.id, img.bytes, img.mime, img.name))
-      }
-      return d.store.update(job.id, { refs })
     })
   )
   handle(
@@ -250,15 +220,7 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
             size: BATCH_SIZE,
             quality: job.quality,
             format: 'jpeg',
-            compression: BATCH_COMPRESSION,
-            // Option B: shown with a stand-in id (each image is uploaded when a chunk is sent).
-            ...(job.refs.length
-              ? {
-                  images: job.refs.map(
-                    (r, i) => r.fileId ?? `(Image ${i + 1}: ${r.name}, uploaded when sent)`
-                  )
-                }
-              : {})
+            compression: BATCH_COMPRESSION
           })
         ) as Record<string, unknown>
         return { id: r.id, title: r.title, prompt, request: line }
