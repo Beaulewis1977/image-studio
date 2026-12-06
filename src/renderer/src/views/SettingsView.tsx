@@ -20,7 +20,7 @@ import {
   optionLabel
 } from '@shared/options'
 import { refKey, type ModelKind, type ModelRef } from '@shared/providers/types'
-import { matchSetting, resolveTarget, settingDef } from '@shared/settings-registry'
+import { matchSetting, resolveTarget, SECTIONS, settingDef } from '@shared/settings-registry'
 import { formatBytes, plural } from '@shared/format'
 import { REFERENCE_EDGE_OPTION } from '@shared/edits'
 import { renderPattern } from '@shared/naming'
@@ -45,6 +45,7 @@ import {
   saveLastSection,
   settingsIn,
   settingsUi,
+  useMatchCounts,
   useSettingsUi,
   visibleSettingIds
 } from '@/lib/settings-ui'
@@ -148,7 +149,22 @@ function useSave(): (patch: Partial<AppSettings>, what?: string) => Promise<bool
 
 // ─── The page ────────────────────────────────────────────────────────────
 
+/**
+ * The Settings page. Opening it takes two steps, each its own task: first an
+ * empty page (all the click itself has to do), then the page proper, whose
+ * sections go on one per task (see RevealSections). No one step blocks for long.
+ */
 export function SettingsView() {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    const t = window.setTimeout(() => setReady(true), 0)
+    return () => window.clearTimeout(t)
+  }, [])
+  if (!ready) return <main aria-label="Settings" className="relative h-full bg-background" />
+  return <SettingsPage />
+}
+
+function SettingsPage() {
   const settings = useApp((s) => s.settings)
   const projects = useApp((s) => s.projects)
   const info = useApp((s) => s.info)
@@ -198,7 +214,7 @@ export function SettingsView() {
     if (!r || !c) return
     const ui = useSettingsUi.getState()
     if (ui.query.trim()) {
-      const shown = visibleSettingIds(ui.mounted, ui.query)
+      const shown = visibleSettingIds(ui.query)
       const hidden =
         r.kind === 'setting'
           ? !matchSetting(settingDef(r.id)!, ui.query).match
@@ -226,7 +242,11 @@ export function SettingsView() {
     const tick = (): void => {
       if (!settingsUi.linkCurrent(token)) return
       if (targetTop(c, r.id) !== null) return go(r.id, r.kind)
-      if (performance.now() - started < 1500) {
+      // Sections still going on the page can hold the target; give them time.
+      if (
+        performance.now() - started < 1500 ||
+        useSettingsUi.getState().revealed < SECTIONS.length
+      ) {
         requestAnimationFrame(tick)
         return
       }
@@ -366,6 +386,7 @@ export function SettingsView() {
           )}
           {searching && <NoResults />}
 
+          <RevealSections />
           <SettingsSection id="general">
             <SettingItem id="general.theme">
               <Row label="Theme">
@@ -1281,6 +1302,24 @@ export function SettingsView() {
   )
 }
 
+/**
+ * Puts the sections after the first few on the page, one per task, so opening
+ * Settings never blocks for long. A component of its own: the page itself
+ * doesn't render again at each step.
+ */
+function RevealSections() {
+  const revealed = useSettingsUi((s) => s.revealed)
+  useEffect(() => {
+    if (revealed >= SECTIONS.length) return
+    // 1 ms: each section is its own task, with the browser free to take input between.
+    const t = window.setTimeout(() => settingsUi.revealNext(), 1)
+    return () => window.clearTimeout(t)
+  }, [revealed])
+  // Settings left: the next visit starts light again.
+  useEffect(() => () => settingsUi.hideSections(), [])
+  return null
+}
+
 function SeeAlsoFooter() {
   return (
     <div className="mt-10 border-t border-border pt-4 text-xs text-muted-foreground">
@@ -1293,12 +1332,8 @@ function SeeAlsoFooter() {
 /** "No settings match": shown when a search hides everything. */
 function NoResults() {
   const query = useSettingsUi((s) => s.query)
-  const mounted = useSettingsUi((s) => s.mounted)
-  const any = Object.keys(mounted).some((id) => {
-    const d = settingDef(id)
-    return d && matchSetting(d, query).match
-  })
-  if (any) return null
+  const { total } = useMatchCounts()
+  if (total > 0) return null
   return (
     <div className="mt-10 rounded-lg border border-dashed border-border px-4 py-8 text-center text-[13px] text-muted-foreground">
       No settings match “{query.trim()}”.{' '}

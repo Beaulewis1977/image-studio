@@ -66,7 +66,9 @@ export function SidebarSlot() {
   return (
     <div
       className={cn(
-        'relative shrink-0 overflow-hidden border-r border-border',
+        // overflow-clip, not -hidden: this slot must never scroll (the menu's scrollIntoView
+        // once nudged it 1 px sideways, since its content is 1 px wider than the border leaves).
+        'relative shrink-0 overflow-clip border-r border-border',
         !dragging && 'transition-[width] duration-200 ease-out motion-reduce:transition-none',
         !open && 'border-r-0'
       )}
