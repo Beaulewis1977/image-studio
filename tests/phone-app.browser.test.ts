@@ -369,7 +369,9 @@ describe('the phone app', () => {
     try {
       await page.getByRole('button', { name: 'New chat' }).click()
       await page.locator('[data-chat]').waitFor()
-      // The fake server answers slowly for this key (3 s).
+      // This key's replies are held by the fake server until we let them go
+      // (not a timer: the test can't be slower than the reply).
+      h.fake.holdSlow()
       h.key.value = 'sk-fake-slow-chattestchattest01'
       const box = page.getByRole('textbox', { name: 'Message' })
       await box.fill('first')
@@ -387,7 +389,9 @@ describe('the phone app', () => {
           timeout: 15_000
         })
         .toBe(1)
+      // Nothing is held now: the sent messages get their replies.
       h.key.value = key
+      h.fake.releaseSlow()
       await expect
         .poll(() => page.locator('[data-message="assistant"][data-status="done"]').count(), {
           timeout: 30_000
@@ -395,6 +399,7 @@ describe('the phone app', () => {
         .toBe(2)
       await expect.poll(() => page.locator('[data-queue] [data-queued]').count()).toBe(0)
     } finally {
+      h.fake.releaseSlow()
       h.key.value = key
       await ctx.close()
     }
