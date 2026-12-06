@@ -41,6 +41,11 @@ export function billingFixture(settings: AppSettings): BillingSummary {
       { id: 's-1', title: 'Mascot: friendly fox', projectId: 'p-brand', usd: 6.2, gone: false },
       { id: 'gone', title: 'A chat in the Trash', projectId: null, usd: 0.4, gone: true }
     ],
+    batchJobs: [
+      { id: 'job-a', name: 'Recipe test A', usd: 0.031, state: 'shown' },
+      { id: 'job-w', name: 'RC18 W', usd: 0.006346, state: 'trashed' },
+      { id: 'job-c', name: 'RC18 C', usd: 0.0011, state: 'removed' }
+    ],
     topProjects: [
       { id: 'p-brand', name: 'Brand kit', usd: 6.2 },
       { id: null, name: 'No project', usd: 6.2 }

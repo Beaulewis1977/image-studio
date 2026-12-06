@@ -251,6 +251,52 @@ only if needed, 1200 × 900, `libwebp` quality 86; optional 1600 × 1200 in
 `web-large\`. A final check writes `check-report.csv` (missing, orphan,
 wrong size, mismatched name, duplicates, clashes).
 
+## 1.8.1 follow-ups (approved 2026-12-05)
+
+**Move job to Trash.** Only a job with nothing open goes: no chunk uploaded,
+at OpenAI or being saved; no unresolved hold (an unknown chunk is resolved
+first); no send, import, estimate or cancel under way; no `results.csv` or
+`check-report.csv` being written; never a stopped or set-aside job (it
+stays on the Batch page). Otherwise the button is disabled and says why. It's
+checked again inside the job's lock, with no wait before the mark. The job is
+only marked in `jobs.json` (`trashed: {at, item}`, the Trash item's id) and
+shown in the app's Trash as its own kind (`batchJob`): it leaves the Batch
+page, counts as inactive (nothing is written to its folder, not even
+`results.csv` at a start) and never pauses the other jobs. Nothing in its
+folder is moved, renamed or deleted; its records, both sent lists, its
+spending and the batch budget stay exactly as they were. Its name stays taken
+while it's in the Trash (so a restore can never clash). **Restore** clears the
+mark: back as it was. **Empty Trash** deletes no file: it takes the item off
+the Trash list and marks the job `removed: {at}`, hidden for good, with every
+record kept (its entry, `log.ndjson`, `recipes.ndjson`, both sent lists,
+spending); its folder is yours to delete by hand. A removed job's name is free
+again (a new job still needs a new folder). Restore and Empty act only on a
+job marked with that Trash item; a job marked with no Trash item (the app
+closed between the two writes, or a backup brought back an older Trash) is
+back on the Batch page at the next start. The job list is read before the
+Trash at start, so an Empty Trash the app closed in the middle of (or
+automatic emptying) is finished for batch jobs too. The Batch page's
+thumbnails (`studio-batch://`) treat a job in the Trash or removed as
+unknown. PC only.
+
+**"Changed since its estimate" says what changed.** Only the message
+changes: what's compared, and the rule that any change drops the OK, are as
+in 1.8.0. A settings change names the setting (style, prompt template, model,
+quality, WebP copies, large WebP copies), an import "the CSV"; otherwise the
+cause from the OK's parts: other recipes, the prompts, the most it can cost,
+the budgets (a warning level or a block), or the request file. An estimate
+that isn't the latest (a newer one, or after a restart) says so. A refused
+CSV import that dropped an OK says it was refused (nothing in the job
+changed), never "the CSV changed".
+
+**Billing.** A "Batch jobs this month" card lists every job with batch spend
+this month (most first, never cut short), named, with "(in the Trash)" or
+"(removed)". Batch rows are no longer among the chats. No amount changes.
+
+**Unreadable spending record.** If `db\spend.ndjson` is there but can't be
+read, every paid send is blocked (chat, images, video, tools, the phone),
+whatever the daily cap, with no override; batch sending was already paused.
+
 ## Known limits
 
 - A `check-report.csv` that's locked (or can't be changed) during Final check

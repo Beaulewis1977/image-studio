@@ -590,6 +590,25 @@ export function BillingView() {
             </Card>
           </div>
 
+          {sum.batchJobs.length > 0 && (
+            <Card title="Batch jobs this month">
+              <ul className="space-y-1 text-[13px]" data-batch-jobs>
+                {sum.batchJobs.map((j) => (
+                  <li key={j.id} className="flex items-center gap-2" data-batch-job={j.id}>
+                    <span
+                      className={cn('truncate', j.state !== 'shown' && 'text-muted-foreground')}
+                    >
+                      {j.name}
+                      {j.state === 'trashed' && ' (in the Trash)'}
+                      {j.state === 'removed' && ' (removed)'}
+                    </span>
+                    <span className="ml-auto tabular-nums">{usd(j.usd)}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
           <PendingChecks items={pending} tz={tz} onDone={load} />
 
           <Card title="The last 12 months">

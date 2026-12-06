@@ -1448,7 +1448,9 @@ ${notesBlock}`
                     ? confirm.blocked
                       ? confirm.reason === 'budget'
                         ? ' · over budget'
-                        : ' · over daily cap'
+                        : confirm.reason === 'spend-unreadable'
+                          ? ' · spending record can’t be read'
+                          : ' · over daily cap'
                       : confirm.reason === 'budget'
                         ? ' · over budget, asks first'
                         : confirm.reason === 'billed-to-card'

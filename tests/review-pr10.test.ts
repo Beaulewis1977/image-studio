@@ -29,6 +29,7 @@ import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
 import { chatHarness, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
 import { FAKE_TOOL, fakeTool } from './fake-tool'
 import { makeTemp, removeTemp } from './helpers'
+import { untilChat } from './until'
 
 const CHI = 'America/Chicago'
 const H = 3_600_000
@@ -173,26 +174,25 @@ describe('1b. a tool call’s OK covers only the reasons it was shown', () => {
         { key: string; status: string; confirm?: { reason: string } } | undefined
       return { a, t }
     }
-    await expect.poll(async () => (await card()).t?.status).toBe('waiting')
+    // Each wait is for the chat's own change, never a time slot (1.8.1).
+    await untilChat(h.chat, s.id, async () => (await card()).t?.status === 'waiting')
     expect((await card()).t?.confirm?.reason).toBe('approval')
     // Another chat used up the overall budget while it waited.
     h.settings.spending.overall = { enabled: true, usd: 0.0001, hardStop: true }
     let c = await card()
     await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
-    await expect.poll(async () => (await card()).t?.confirm?.reason).toBe('budget')
+    await untilChat(h.chat, s.id, async () => (await card()).t?.confirm?.reason === 'budget')
     expect(f.runs).toHaveLength(0)
     c = await card()
     await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
-    await expect.poll(() => f.runs.length).toBe(1)
     // The reply's next step is over the budget too: it waits for its own OK.
-    await expect
-      .poll(async () => {
-        const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
-        return a?.items?.some(
-          (i) => i.type === 'tool' && i.name === 'next_step' && i.status === 'waiting'
-        )
-      })
-      .toBe(true)
+    await untilChat(h.chat, s.id, async () => {
+      const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
+      return !!a?.items?.some(
+        (i) => i.type === 'tool' && i.name === 'next_step' && i.status === 'waiting'
+      )
+    })
+    expect(f.runs).toHaveLength(1)
     await h.chat.stop(s.id)
   })
 })

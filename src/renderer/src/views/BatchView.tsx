@@ -3,7 +3,7 @@
 // estimate and is sent only after your OK here (never from the phone).
 // Nothing here goes into the chat list or the gallery.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   ChevronLeft,
@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Send,
   Square,
+  Trash2,
   TriangleAlert
 } from 'lucide-react'
 import {
@@ -25,6 +26,7 @@ import {
   ROW_PAGE,
   THUMB_PAGE,
   resendWarning,
+  trashJobText,
   type BatchColumn,
   type BatchJob,
   type BatchQuality,
@@ -48,6 +50,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input, Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
+import { Tooltip } from '@/components/ui/tooltip'
 import {
   Select,
   SelectContent,
@@ -706,6 +709,19 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
   const [cancelling, setCancelling] = useState<ChunkView | null>(null)
   const [resolving, setResolving] = useState<ChunkView | null>(null)
   const [settingAside, setSettingAside] = useState(false)
+  const [trashing, setTrashing] = useState(false)
+  // A final check or a results.csv write started here and not finished: the
+  // main process refuses Move to Trash meanwhile, so the button says so too.
+  const [writing, setWriting] = useState(0)
+  const whileWriting = <T,>(p: Promise<T>): Promise<T> => {
+    setWriting((n) => n + 1)
+    return p.finally(() => setWriting((n) => n - 1))
+  }
+  const trashBlock =
+    current.trashBlock ??
+    (writing > 0
+      ? 'Its results.csv or check report is being written: try again in a moment.'
+      : null)
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState<RowFilter>('all')
   const [rowPage, setRowPage] = useState(0)
@@ -715,8 +731,12 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
   const [thumbs, setThumbs] = useState<ThumbPage | null>(null)
   const [tick, setTick] = useState(0)
   const loadJob = useCallback(() => setTick((t) => t + 1), [])
+  // Moved to the Trash from here: never asked for again (its change event
+  // arrives before the move's answer).
+  const trashed = useRef(false)
 
   useEffect(() => {
+    if (trashed.current) return
     let alive = true
     void Promise.all([
       api.batchChunks(jobId),
@@ -805,8 +825,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
             size="sm"
             variant="outline"
             onClick={() =>
-              void api
-                .batchCheck(job.id)
+              void whileWriting(api.batchCheck(job.id))
                 .then((c) =>
                   toast(
                     c.problems
@@ -824,6 +843,26 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
           >
             <ListChecks /> Run final check
           </Button>
+          {/* Move job to Trash (1.8.1): only with nothing open; otherwise disabled, saying why. */}
+          <Tooltip content={trashBlock ?? 'Hide this job; restore it from the Trash'}>
+            <span tabIndex={trashBlock ? 0 : -1} data-batch-trash-wrap>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!!trashBlock}
+                aria-describedby={trashBlock ? `trash-block-${jobId}` : undefined}
+                onClick={() => setTrashing(true)}
+                data-batch-trash
+              >
+                <Trash2 /> Move job to Trash
+              </Button>
+            </span>
+          </Tooltip>
+          {trashBlock && (
+            <span id={`trash-block-${jobId}`} className="sr-only" data-batch-trash-block>
+              {trashBlock}
+            </span>
+          )}
         </div>
         {current?.stopped && (
           <p
@@ -855,7 +894,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
             <Button
               size="xs"
               variant="ghost"
-              onClick={() => void api.batchWriteCsv(job.id).then(loadJobs)}
+              onClick={() => void whileWriting(api.batchWriteCsv(job.id)).then(loadJobs)}
             >
               Write results.csv
             </Button>
@@ -1173,6 +1212,29 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
           </ul>
         )}
       </ConfirmDialog>
+      <ConfirmDialog
+        open={trashing}
+        onOpenChange={(o) => !o && setTrashing(false)}
+        icon={<Trash2 className="size-4" />}
+        title={`Move “${job.name}” to the Trash?`}
+        description={trashJobText(job.name)}
+        confirmLabel="Move to Trash"
+        onConfirm={async () => {
+          try {
+            trashed.current = true
+            await api.batchTrash(jobId)
+            toast(`Moved “${job.name}” to the Trash`, {
+              description: 'Its folder is unchanged. Restore it from the Trash.'
+            })
+            reloadJobs()
+          } catch (e) {
+            trashed.current = false
+            toast.error('Not moved to the Trash', { description: errorMessage(e) })
+            reloadJobs()
+            loadJob()
+          }
+        }}
+      />
       <ConfirmDialog
         open={settingAside}
         onOpenChange={(o) => !o && setSettingAside(false)}

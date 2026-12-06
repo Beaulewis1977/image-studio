@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
 import type { Cost } from '../src/shared/providers/types'
-import { PaidWork } from '../src/main/chat/paid-work'
+import { PaidWork, SPEND_UNREADABLE } from '../src/main/chat/paid-work'
 import { SpendLedger } from '../src/main/chat/spend'
 import { localDay } from '../src/shared/dates'
 import { makeTemp, removeTemp } from './helpers'
@@ -50,11 +50,24 @@ describe('paid work', () => {
       }
     )
     const r = paid.claimChat('k', chatCost, chatCost, 100_000)
-    expect(r.block).toMatchObject({ reason: 'daily-cap', blocked: true })
-    expect(r.block!.message).toMatch(/couldn’t be read/)
+    expect(r.block).toMatchObject({
+      reason: 'spend-unreadable',
+      blocked: true,
+      message: SPEND_UNREADABLE
+    })
     expect(spend.today().reserved).toBe(0)
-    // With the cap off, the record doesn't stop anything (as before).
+    // 1.8.1: with the cap off too (no spend is known, so no budget can be
+    // checked), and for a video, a Direct image or a tool: nothing is held.
     settings.spending = { ...settings.spending, dailyCap: { enabled: false, usd: 5 } }
+    expect(paid.claimChat('k', chatCost, null, 100_000).block).toMatchObject({
+      reason: 'spend-unreadable',
+      blocked: true
+    })
+    expect(paid.claim('v', chatCost, true)).toMatchObject({ reason: 'spend-unreadable' })
+    expect(paid.claim('d', chatCost)).toMatchObject({ reason: 'spend-unreadable' })
+    expect(spend.heldNow()).toBe(0)
+    // Readable again (after a restart): the cap off stops nothing, as before.
+    spend.unreadable = false
     expect(paid.claimChat('k', chatCost, null, 100_000).block).toBeUndefined()
   })
 

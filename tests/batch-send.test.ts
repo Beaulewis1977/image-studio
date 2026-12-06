@@ -31,6 +31,7 @@ import {
   resendWarning,
   type BatchJob,
   type BatchKey,
+  type ChunkPlan,
   type ColumnMap
 } from '../src/shared/batch'
 import { DEFAULT_SETTINGS, type SpendingSettings } from '../src/shared/types'
@@ -591,6 +592,135 @@ describe('your OK is the exact upload', () => {
       )
     }
     expect(plan.count).toBe(3)
+  })
+})
+
+describe('“changed since its estimate” names what changed (1.8.1: the message only)', () => {
+  const r2 = async (): Promise<string> => {
+    const csv = join(dir, 'r2.csv')
+    await writeFile(
+      csv,
+      [
+        'recipe_id,title,visual_description,ingredient_names',
+        ...[1, 2, 3, 4, 5].map((i) => `RS-00000${i},Dish ${i},"Plated, warm",a | b`)
+      ].join('\n')
+    )
+    return csv
+  }
+  // Every change that refused in 1.8.0 still refuses (nothing uploaded, no
+  // chunk), now saying what changed.
+  const cases: [string, (plan: ChunkPlan) => Promise<string | void>, string][] = [
+    ['quality', async () => void (await svc.update(job.id, { quality: 'medium' })), 'the quality'],
+    [
+      'model',
+      async () => void (await svc.update(job.id, { model: 'gpt-image-2.5-flare-2026-09-08' })),
+      'the model'
+    ],
+    [
+      'template',
+      async () => void (await svc.update(job.id, { template: '{title} on a plate. {style}' })),
+      'the prompt template'
+    ],
+    ['style', async () => void (await svc.update(job.id, { style: 'Warm light.' })), 'the style'],
+    ['WebP copies', async () => void (await svc.update(job.id, { webp: true })), 'WebP copies'],
+    [
+      'two changes',
+      async () => {
+        await svc.update(job.id, { quality: 'medium' })
+        await svc.update(job.id, { webp: true, webpLarge: true })
+      },
+      'the quality, WebP copies and large WebP copies'
+    ],
+    [
+      'settings saved with nothing different',
+      async () => void (await svc.update(job.id, { quality: 'low' })),
+      'the job’s settings'
+    ],
+    ['the CSV', async () => void (await svc.import(job.id, await r2(), COLS)), 'the CSV'],
+    [
+      'the budgets',
+      async (plan) => {
+        // The chunk now reaches the overall budget's 75% warning (no hard
+        // stop, so it isn't blocked): the estimate's budgets changed.
+        spending.overall = { enabled: true, usd: plan.boundUsd / 0.8, hardStop: false }
+      },
+      'the budgets (a limit, or spending since)'
+    ],
+    [
+      'the request file',
+      async () => {
+        const tmp = join(store.jobDir(job.id), 'tmp')
+        const [name] = await readdir(tmp)
+        await writeFile(join(tmp, name), '{"custom_id":"RS-000001"}\n', { flag: 'a' })
+      },
+      'the request file'
+    ]
+  ]
+  it.each(cases)('%s: refused, nothing sent, and named', async (_n, change, what) => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    expect(plan.problems).toEqual([])
+    await change(plan)
+    const err = await svc.send(job.id, { kind: 'next', size: 3 }, plan.token).catch((e) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toBe(
+      `The chunk changed since its estimate: ${what} changed. Look at the estimate again.`
+    )
+    expect(fake.batches.files.size).toBe(0)
+    expect((await store.log(job.id)).allChunks()).toEqual([])
+  })
+
+  it('other recipes than the estimate’s: refused, named', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    await expect(svc.send(job.id, { kind: 'next', size: 2 }, plan.token)).rejects.toThrow(
+      'The chunk changed since its estimate: the recipes in the chunk changed. Look at the estimate again.'
+    )
+    expect(fake.batches.files.size).toBe(0)
+  })
+
+  it('an estimate that isn’t the latest (a newer one, or after a restart): refused, said so', async () => {
+    const older = await svc.plan(job.id, { kind: 'next', size: 2 })
+    await svc.plan(job.id, { kind: 'next', size: 3 })
+    const latest =
+      'The chunk changed since its estimate: it isn’t the latest estimate any more (a newer one was made, or the app restarted). Look at the estimate again.'
+    await expect(svc.send(job.id, { kind: 'next', size: 2 }, older.token)).rejects.toThrow(latest)
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    await restart()
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(latest)
+    expect(fake.batches.files.size).toBe(0)
+  })
+
+  it('a refused CSV import drops the OK (as in 1.8.0) and says it was refused, never “the CSV changed”', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const bad = join(dir, 'dup.csv')
+    await writeFile(
+      bad,
+      'recipe_id,title,visual_description,ingredient_names\nRS-000001,A,,\nrs-000001,B,,\n'
+    )
+    expect(await svc.import(job.id, bad, COLS)).toMatchObject({ ok: false })
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(
+      'Your estimate was dropped when a CSV import was refused (nothing in the job changed). Look at the estimate again.'
+    )
+    expect(fake.batches.files.size).toBe(0)
+  })
+
+  it('a refused import with no estimate shown drops nothing, and names nothing', async () => {
+    const bad = join(dir, 'dup.csv')
+    await writeFile(
+      bad,
+      'recipe_id,title,visual_description,ingredient_names\nRS-000001,A,,\nrs-000001,B,,\n'
+    )
+    expect(await svc.import(job.id, bad, COLS)).toMatchObject({ ok: false })
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, 'not-an-ok')).rejects.toThrow(
+      'it isn’t the latest estimate any more'
+    )
+  })
+
+  it('a new estimate after a change sends as usual (what dropped the old one is forgotten)', async () => {
+    await svc.plan(job.id, { kind: 'next', size: 3 })
+    await svc.update(job.id, { webp: true })
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const c = await svc.send(job.id, { kind: 'next', size: 3 }, plan.token)
+    expect(c.ids).toHaveLength(3)
   })
 })
 

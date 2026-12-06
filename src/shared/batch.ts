@@ -96,6 +96,18 @@ export interface BatchJob extends BatchJobSettings {
    * Its folder and files stay exactly as they are.
    */
   setAside?: number
+  /**
+   * In the app's Trash (1.8.1): when, and the Trash item's id. Hidden from the
+   * Batch page; its folder, records, sent lists and spending stay exactly as
+   * they are; its name stays taken. Restore brings it back as it was.
+   */
+  trashed?: { at: number; item: string }
+  /**
+   * Taken out of the Trash for good (Empty Trash, 1.8.1): hidden for good.
+   * Every record of it stays (this entry, its log, its CSV copy, both sent
+   * lists, its spending); its folder is never touched. Its name is free again.
+   */
+  removed?: { at: number }
   /** Chunks you resolved (Resolve…) → when: their holds are no longer kept. */
   resolved?: Record<string, number>
   /** SHA-256 of the results.csv and check-report.csv the app last wrote (anything else there is yours). */
@@ -348,6 +360,27 @@ export interface JobSummary {
   check?: CheckView
   /** The job can't go on (its record can't be read): nothing is sent for it. */
   stopped?: string
+  /** Why it can't be moved to the Trash now (1.8.1), or null when it can. */
+  trashBlock: string | null
+}
+
+/** A batch job's record in the app's Trash (1.8.1): only what names it; the job itself stays in jobs.json. */
+export interface BatchJobRecord {
+  id: string
+  name: string
+  folder: string
+  /** The Trash item it belongs to (Restore and Empty Trash act only on a job marked with it). */
+  item: string
+}
+
+/** The Move job to Trash confirmation (1.8.1). */
+export function trashJobText(name: string): string {
+  return (
+    `“${name}” leaves the Batch page; you can restore it from the Trash. ` +
+    'Nothing in its folder is moved, renamed or deleted (masters, results.csv, replaced\\ and the rest stay where they are). ' +
+    'Its spending stays counted in Billing and the batch budget, and its recipes stay on the sent lists. ' +
+    'Emptying the Trash later only removes it from the Trash list; the app keeps its small records, and never touches its folder: that’s yours to delete by hand.'
+  )
 }
 
 /** The exact request for one of the first recipes (shown before anything is sent). */

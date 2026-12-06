@@ -10,6 +10,7 @@ import type { DocFacts } from './documents'
 import type { Cost, ModelRef } from './providers/types'
 import type { ToolSource } from './tool-source'
 import type { SentRecord } from './sent'
+import type { BatchJobRecord } from './batch'
 
 /**
  * A project's reference image (Phase 5): `always` is attached to every
@@ -302,6 +303,8 @@ export type EntityKind =
   | 'recipePreset'
   /** One of your skills (Phase 14a). */
   | 'skill'
+  /** A batch job (1.8.1): only its record in the Trash; nothing of it is moved. */
+  | 'batchJob'
 
 /**
  * A saved conversion (Phase 7b): a recipe without its images (and without a
@@ -318,7 +321,15 @@ export interface RecipePreset {
 export interface TrashEntry {
   kind: EntityKind
   /** The record as it was, so it can be put back. */
-  record: Project | Session | Asset | Collection | StylePreset | RecipePreset | SkillRecord
+  record:
+    | Project
+    | Session
+    | Asset
+    | Collection
+    | StylePreset
+    | RecipePreset
+    | SkillRecord
+    | BatchJobRecord
 }
 
 /** One of your skills in the Trash (Phase 14a): its whole SKILL.md, so it can come back. */
@@ -364,6 +375,8 @@ export interface DeletePreview {
   items: number
   files: number
   bytes: number
+  /** Batch jobs among them (1.8.1): only taken off the list; their records and folders stay. */
+  batchJobs: number
   expiresAt: number
 }
 

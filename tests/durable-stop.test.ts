@@ -26,6 +26,7 @@ import {
   type HarnessSettings
 } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
+import { afterCall, untilClosed } from './until'
 
 let h: ChatHarness | undefined
 let dir: string | undefined
@@ -573,8 +574,11 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
     const { sid, asstId } = await sendAndWaitPost(h, 'Draw a red kite over the sea, please')
     // The save never finishes (the process ends first).
     h.images.save = () => new Promise(() => undefined)
+    // Waits for the journal to close the round (never a time slot: 1.8.1).
+    const closed = untilClosed(h.jobs, roundOf(h, asstId)!.id)
     void h.chat.stop(sid)
-    await vi.waitFor(() => expect(roundOf(h!, asstId)?.state).toBe('cancelled'))
+    await closed
+    expect(roundOf(h, asstId)?.state).toBe('cancelled')
     const jobsPath = h.jobs.path
     await h.restart({ kill: true })
     // On disk, in the row that closed it.
@@ -583,15 +587,16 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
       .split('\n')
       .map((l) => JSON.parse(l) as { j: JobRecord })
       .filter((r) => r.j.messageId === asstId)
-    expect(rows.find((r) => r.j.state === 'cancelled')?.j.imagesOwed).toBe(true)
+    const owed = rows.find((r) => r.j.state === 'cancelled')!.j
+    expect(owed.imagesOwed).toBe(true)
+    // The read-back after the start saves the image, writes the reply, then
+    // records that nothing is owed: the test waits for that last step itself.
+    const saved = afterCall(h.jobs, 'setImagesOwed', (id) => id === owed.id)
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
-      expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
-    })
-    await vi.waitFor(() =>
-      expect(h!.jobs.forMessage(asstId).find((j) => j.op === 'chat')?.imagesOwed).toBeUndefined()
-    )
+    await saved
+    const m = (await h.messages(sid)).find((x) => x.id === asstId)!
+    expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
+    expect(h.jobs.forMessage(asstId).find((j) => j.op === 'chat')?.imagesOwed).toBeUndefined()
     expect(calls(h, POSTS)).toBe(1)
   })
 

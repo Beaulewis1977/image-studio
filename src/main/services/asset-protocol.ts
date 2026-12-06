@@ -49,7 +49,9 @@ export function handleBatchProtocol(
         'Content-Type': type,
         'Content-Security-Policy': "default-src 'none'; sandbox",
         'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'private, max-age=3600'
+        // Never kept by the window's cache (1.8.1): every request comes here,
+        // so a job moved to the Trash (or removed) shows no thumbnail at once.
+        'Cache-Control': 'no-store'
       }
     })
   })

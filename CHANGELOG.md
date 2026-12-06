@@ -3,6 +3,74 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.8.1: Batch follow-ups (job Trash, clearer refusals, Billing per job)
+
+Small fixes after 1.8.0. No new dependencies, hosts or settings.
+
+### Added
+
+- **Move job to Trash** on the Batch page. Only a job with nothing open goes
+  (no chunk uploaded, at OpenAI or being saved; no unresolved hold; no send,
+  import, estimate or cancel under way; no `results.csv` or check report
+  being written; never a stopped or set-aside job); otherwise the button is
+  disabled and says why. The job leaves the Batch page and shows in the
+  app's Trash. Nothing in its folder is moved, renamed or deleted; its
+  spending, the Billing totals and the batch budget stay as they were, and
+  its recipes stay on both sent lists (a restored job never sends them again
+  without the "may be paid twice" resend). Its name stays taken while it's in
+  the Trash. **Restore** brings it back as it was. **Empty Trash** deletes no
+  file: it only takes the job off the Trash list (hidden for good, its name
+  free again); the app keeps its small records, and its folder is yours to
+  delete by hand. The confirmation says all this. PC only.
+- **Billing:** a "Batch jobs this month" card lists every job's batch spend
+  (the list of 8 left small jobs out), named, with "(in the Trash)" or
+  "(removed)". Batch spend is no longer listed among the chats. No amount
+  changes.
+
+### Changed
+
+- **"The chunk changed since its estimate"** now says what changed: the
+  setting (style, prompt template, model, quality, WebP copies), the CSV,
+  other recipes, the prompts, the most it can cost, the budgets, or the
+  request file; or that the estimate isn't the latest one (a newer one, or
+  after a restart). A CSV import that was refused says so ("nothing in the
+  job changed"). What's compared, and "any change drops the OK", are as in
+  1.8.0.
+- **A spending record that can't be read** (`db\spend.ndjson`, open in
+  another program, say) now blocks every paid send, whatever the daily cap:
+  chats, images, video, tools, Retry and the phone. Before, only the daily cap
+  stopped them, and the monthly and video budgets counted $0 spent. It's a
+  hard stop with no "Send anyway". Batch sending was already paused.
+
+### Known limits
+
+- While the spending record can't be read, requests priced at a known $0
+  (a custom endpoint whose prices you set to $0, say) are blocked too: the
+  rule is simply "nothing is sent until the record can be read".
+- If the batch job list (`jobs.json`) can't be read, nothing changes for
+  batch jobs or their Trash entries: Restore and Empty Trash leave them as
+  they are. An Empty Trash the app closed in the middle of then waits for a
+  start that can read the list, and until then the Trash refuses changes (as
+  for any unfinished Trash operation).
+- If the app closes in the middle of restoring a batch job, the job may be
+  back on the Batch page while its Trash entry stays; restoring or emptying
+  that entry then does nothing.
+- A trashed or removed job's folder isn't checked or written: deleting or
+  moving it by hand is up to you (a restored job whose folder moved pauses,
+  as in 1.8.0).
+
+### Behind the scenes
+
+- Flaky tests made race-free, never loosened: the two "never blocks the main
+  process" PNG tests measure the main thread's own CPU time (same limits;
+  each still fails when the work stops yielding), and two chat tests that
+  flaked once under load in PR #40 (`durable-stop` "the app quitting while a
+  stopped reply's finished image is being saved", `review-pr10` "1b … a hard
+  stop reached while it waited for Allow") wait for the event itself instead
+  of a hidden 1-second wait.
+- Tests with the fake servers and temp folders only; each new test checked
+  to fail with its fix undone.
+
 ## 1.8.0: Batch from spreadsheet (Phase 15)
 
 One image per row of a CSV, all the same style and size, made with OpenAI's

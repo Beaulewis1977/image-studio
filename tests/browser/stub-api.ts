@@ -936,7 +936,13 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       (v) => {
         state.settings = v
       },
-      () => state.presets
+      () => state.presets,
+      {
+        list: () => state.trash,
+        set: (items) => {
+          state.trash = items
+        }
+      }
     ),
     releaseImageMemory: () => undefined,
     restorePrintSize: async (size) => {
@@ -1894,6 +1900,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     listTrash: async () => state.trash,
     restoreFromTrash: async (ids, only) => {
       log('restoreFromTrash', ids, ...(only ? [only] : []))
+      // A batch job comes back to the Batch page (1.8.1).
+      for (const t of state.trash)
+        if (ids.includes(t.id))
+          for (const j of state.batch.jobs) if (j.trashed?.item === t.id) delete j.trashed
       return galleryApi.restoreItems(ids, only)
     },
     prepareDelete: async (ids) => {
@@ -1905,6 +1915,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         items: chosen.length,
         files: chosen.reduce((n, t) => n + t.files.length, 0),
         bytes: chosen.reduce((n, t) => n + t.files.reduce((m, f) => m + f.bytes, 0), 0),
+        batchJobs: chosen.filter((t) => t.entries.some((e) => e.kind === 'batchJob')).length,
         expiresAt: Date.now() + 120_000
       }
     },
@@ -1918,6 +1929,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         const labels = state.trash.filter((t) => ids.includes(t.id)).map((t) => t.label)
         return { deleted: 0, unavailable: [], failed: labels }
       }
+      // A batch job is only marked removed (1.8.1): nothing of it is deleted.
+      for (const j of state.batch.jobs)
+        if (j.trashed && ids.includes(j.trashed.item)) {
+          delete j.trashed
+          j.removed = { at: Date.now() }
+        }
       state.trash = state.trash.filter((t) => !ids.includes(t.id))
       return { deleted: ids.length, unavailable: [], failed: [] }
     },

@@ -97,8 +97,8 @@ export interface IpcDeps {
   skills: SkillStore
   spend: SpendLedger
   costs: CostsReader
-  /** Batch jobs (Phase 15), for the Billing page's "Batch: <job name>". */
-  batchJobs?: () => readonly { id: string; name: string }[]
+  /** Batch jobs (Phase 15), in the Trash or removed from it too (1.8.1): the Billing page's per-job batch spend. */
+  batchJobs?: () => readonly { id: string; name: string; trashed?: unknown; removed?: unknown }[]
   window: () => BrowserWindow | undefined
   applyTheme: (pref: ThemePref, resolved: 'light' | 'dark') => void
 }

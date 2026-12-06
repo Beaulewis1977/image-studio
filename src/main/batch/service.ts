@@ -42,6 +42,7 @@ import {
   idKey,
   templateProblem,
   type BatchJob,
+  type BatchJobRecord,
   type BatchJobSettings,
   type BatchKey,
   type BatchRecipe,
@@ -57,7 +58,7 @@ import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { SpendLedger } from '../chat/spend'
 import type { BatchImageLine, BatchInfo, ImageBatchOps } from '../providers/types'
-import { folderProblem, removeTemp } from './folder'
+import { folderProblem, removeTemp, writingIn } from './folder'
 import { OPEN_STATES, type ChunkRecord, type ChunkRemote, type FailEvent } from './log'
 import { BREATHE_EVERY, BatchError, breathe, promptHash, type BatchStore } from './store'
 
@@ -66,6 +67,37 @@ export type JobOps = { ops: ImageBatchOps; key: BatchKey } | { ops: null; proble
 
 export const NO_KEY = 'Add your OpenAI API key in Settings → Providers & accounts.'
 export const CHANGED = 'The chunk changed since its estimate. Look at the estimate again.'
+
+/**
+ * Why an OK was dropped, named (1.8.1): only the message changes. What's
+ * compared, and the rule that any change drops the OK, are as in 1.8.0.
+ */
+export function changedMessage(what: readonly string[] | null): string {
+  const refused = !!what?.includes(IMPORT_REFUSED)
+  what = what?.filter((w) => w !== IMPORT_REFUSED) ?? null
+  // Only a refused import dropped it: nothing in the job changed.
+  if (refused && !what?.length)
+    return 'Your estimate was dropped when a CSV import was refused (nothing in the job changed). Look at the estimate again.'
+  if (!what?.length)
+    return 'The chunk changed since its estimate: it isn’t the latest estimate any more (a newer one was made, or the app restarted). Look at the estimate again.'
+  const list =
+    what.length === 1 ? what[0] : `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}`
+  return `The chunk changed since its estimate: ${list} changed. Look at the estimate again.`
+}
+
+/** A refused import dropped the OK (it changed nothing): said as such, never "the CSV changed". */
+export const IMPORT_REFUSED = '(a refused CSV import)'
+
+/** A job setting's name in that message. */
+const SETTING_NAMES: Partial<Record<keyof BatchJobSettings, string>> = {
+  presetId: 'the style',
+  style: 'the style',
+  template: 'the prompt template',
+  model: 'the model',
+  quality: 'the quality',
+  webp: 'WebP copies',
+  webpLarge: 'large WebP copies'
+}
 export const LIMITS_CHANGED = 'Your limits changed; ask again.'
 export const SPEND_UNREADABLE =
   'Your spending record (spend.ndjson in the app’s data folder) can’t be read, so batch sending is paused: the budgets can’t be checked. Close any program that has it open, then restart the app.'
@@ -74,6 +106,9 @@ export const BATCH_CARD =
   'Batch spend is treated as billed to your card: the app doesn’t count on your credit for it.'
 export const SET_ASIDE =
   'This job was set aside: it’s read-only and never sends, imports or redoes again.'
+
+/** A stopped or set-aside job can't go to the Trash (1.8.1). */
+export const TRASH_STAYS = 'A stopped or set-aside job stays on the Batch page.'
 
 export const NO_JOB_KEY =
   'This job sent a chunk before the app recorded which key it uses (an earlier build), so it’s paused and sends nothing. Make a new job for new chunks.'
@@ -85,6 +120,46 @@ export const NO_JOB_KEY =
  * recorded (an earlier build) is paused. `find(fp)`: a saved OpenAI key with
  * that fingerprint, or (no fp) the key in use; null when there's none.
  */
+/**
+ * The Trash's batch job hooks (1.8.1). Restore and Empty Trash work from the
+ * job store alone, so a Trash operation finished at start (an interrupted
+ * Empty Trash, automatic emptying) handles batch jobs before the batch
+ * service exists. Moving a job to the Trash needs the service (its checks).
+ */
+export function batchTrashHooks(
+  store: BatchStore,
+  service: () => BatchService | undefined,
+  now: () => number = Date.now,
+  /** The Trash list changed for a batch job (the window's Trash count). */
+  changed?: () => void
+): {
+  trash(id: string, item: string): Promise<BatchJobRecord>
+  restore(rec: BatchJobRecord): Promise<void>
+  remove(rec: BatchJobRecord): Promise<void>
+  changed?: () => void
+} {
+  return {
+    changed,
+    trash: (id, item) => {
+      const s = service()
+      if (!s) return Promise.reject(new BatchError('Batch jobs aren’t ready yet.'))
+      return s.trash(id, item)
+    },
+    // The job list can't be read (jobs.json): nothing changes for batch jobs
+    // or their Trash entries; the Trash keeps them for a start that can read it.
+    restore: async (rec) => {
+      if (store.jobsProblem) throw new BatchError(store.jobsProblem)
+      const s = service()
+      if (s) await s.untrash(rec)
+      else await store.unmarkTrashed(rec.id, rec.item)
+    },
+    remove: async (rec) => {
+      if (store.jobsProblem) throw new BatchError(store.jobsProblem)
+      await store.markRemoved(rec.id, rec.item, now())
+    }
+  }
+}
+
 export function jobKey(
   job: BatchJob,
   find: (fp?: string) => BatchKey | null
@@ -146,6 +221,26 @@ interface Approval {
   token: string
   file: string
   sha: string
+  /** What the OK covers, part by part (only to name what changed). */
+  parts: Parts
+}
+
+/** The parts of an OK (each one is in its token too). */
+interface Parts {
+  recipes: string
+  prompts: string
+  bound: string
+  budgets: string
+  file: string
+}
+
+/** Each part's name in the "changed since its estimate" message. */
+const PART_NAMES: Record<keyof Parts, string> = {
+  recipes: 'the recipes in the chunk',
+  prompts: 'the prompts',
+  bound: 'the most it can cost',
+  budgets: 'the budgets (a limit, or spending since)',
+  file: 'the request file'
 }
 
 export class BatchService {
@@ -159,6 +254,8 @@ export class BatchService {
   private ticking = false
   /** The last estimate of each job, with its request file (made when it was shown). */
   private approvals = new Map<string, Approval>()
+  /** Why a job's last OK was dropped (a settings change, an import), to name it if Send is refused. */
+  private dropped = new Map<string, string[]>()
 
   constructor(private readonly d: BatchDeps) {}
 
@@ -234,16 +331,33 @@ export class BatchService {
       if (stopped) throw new BatchError(stopped)
       const frozen = this.d.frozen?.()
       if (frozen) throw new BatchError(frozen)
-      await this.forget(jobId)
-      return this.d.store.import(jobId, path, columns)
+      // The OK is dropped by any import (as in 1.8.0); what's named depends on
+      // how it went: "the CSV" when it was imported, "refused" when it wasn't.
+      const dropped = await this.forget(jobId)
+      const name = (why: string): void => {
+        if (dropped) this.dropped.set(jobId, [...(this.dropped.get(jobId) ?? []), why])
+      }
+      try {
+        const r = await this.d.store.import(jobId, path, columns)
+        name(r.ok ? 'the CSV' : IMPORT_REFUSED)
+        return r
+      } catch (err) {
+        name(IMPORT_REFUSED)
+        throw err
+      }
     })
   }
 
   /** Change a job's settings (never while it sends). Your last OK is gone. */
   update(jobId: string, patch: Partial<BatchJobSettings>): Promise<BatchJob> {
     return this.locked(jobId, 'the settings change', async () => {
-      if (this.d.store.get(jobId).setAside) throw new BatchError(SET_ASIDE)
-      await this.forget(jobId)
+      const job = this.d.store.get(jobId)
+      if (job.setAside) throw new BatchError(SET_ASIDE)
+      // Any settings change drops the OK (as in 1.8.0); what changed is named.
+      const what = new Set<string>()
+      for (const k of Object.keys(patch) as (keyof BatchJobSettings)[])
+        if (patch[k] !== job[k] && SETTING_NAMES[k]) what.add(SETTING_NAMES[k])
+      await this.forget(jobId, what.size ? [...what] : ['the job’s settings'])
       return this.d.store.update(jobId, patch)
     })
   }
@@ -262,11 +376,74 @@ export class BatchService {
     })
   }
 
-  /** Drop a job's last OK and its request file. */
-  private async forget(jobId: string): Promise<void> {
+  // ─── The Trash (1.8.1) ────────────────────────────────────────────────
+
+  /**
+   * Why a job can't go to the Trash now, or null: only a job with nothing
+   * open (no chunk uploaded, at OpenAI or being saved; no unresolved hold; no
+   * send, import, estimate or cancel under way; no results.csv or report
+   * being written), and never a stopped or set-aside job.
+   */
+  async trashBlock(jobId: string): Promise<string | null> {
+    const busy = this.locks.get(jobId)
+    if (busy) return `Wait until ${busy} is done.`
+    return this.trashProblem(jobId)
+  }
+
+  private async trashProblem(jobId: string): Promise<string | null> {
+    const job = this.d.store.find(jobId)
+    if (!job || job.removed) return 'That job isn’t there any more.'
+    if (job.trashed) return 'That job is already in the Trash.'
+    const l = await this.d.store.log(jobId)
+    if (job.setAside || l.stopped) return TRASH_STAYS
+    if (l.openChunks().length || [...this.busy].some((id) => l.chunk(id)))
+      return 'A chunk is still at OpenAI or being saved: wait until it’s done.'
+    if (l.allChunks().some((c) => c.state === 'unknown' && !resolved(job, c)))
+      return 'A chunk’s most is still held: Resolve… it first.'
+    if (writingIn(job))
+      return 'Its results.csv or check report is being written: try again in a moment.'
+    return null
+  }
+
+  /**
+   * Move a job to the Trash (the Trash calls this with its new item's id):
+   * checked again inside the job's lock, then only marked in jobs.json. Its
+   * folder, records, sent lists, spending and holds are left as they are.
+   */
+  trash(jobId: string, item: string): Promise<BatchJobRecord> {
+    return this.locked(jobId, 'moving the job to the Trash', async () => {
+      const why = await this.trashProblem(jobId)
+      if (why) throw new BatchError(why)
+      const job = this.d.store.get(jobId)
+      // Checked once more with no wait before the mark (a save or a write can't start in between).
+      const l = await this.d.store.log(jobId)
+      if (l.openChunks().length || writingIn(job))
+        throw new BatchError('The job just started something: try again in a moment.')
+      // The mark is set before markTrashed's first wait: from here, nothing writes to the folder.
+      await this.d.store.markTrashed(jobId, item, this.now())
+      await this.forget(jobId)
+      this.changed(jobId)
+      return { id: job.id, name: job.name, folder: job.folder, item }
+    })
+  }
+
+  /** Back from the Trash as it was (only a job marked with that Trash item; anything else: nothing happens). */
+  async untrash(rec: BatchJobRecord): Promise<void> {
+    if (await this.d.store.unmarkTrashed(rec.id, rec.item)) this.changed(rec.id)
+  }
+
+  /** Emptied from the Trash: hidden for good; nothing deleted (only a job marked with that Trash item). */
+  async removeTrashed(rec: BatchJobRecord): Promise<void> {
+    await this.d.store.markRemoved(rec.id, rec.item, this.now())
+  }
+
+  /** Drop a job's last OK and its request file (`why`: what changed, kept to name it). */
+  private async forget(jobId: string, why?: readonly string[]): Promise<boolean> {
     const a = this.approvals.get(jobId)
     this.approvals.delete(jobId)
+    if (why) this.dropped.set(jobId, [...new Set([...(this.dropped.get(jobId) ?? []), ...why])])
     if (a) await removeTemp(this.d.dataDir, a.file).catch(() => undefined)
+    return !!a
   }
 
   /**
@@ -367,10 +544,17 @@ export class BatchService {
     return this.locked(jobId, 'the estimate', async () => {
       const full = await this.planFull(jobId, req)
       await this.forget(jobId)
+      // A new estimate: what dropped the last one no longer matters.
+      this.dropped.delete(jobId)
       if (full.plan.problems.length || full.plan.check.blocks.length) return full.plan
       const file = this.tmpFile(jobId, `plan-${full.plan.token}.jsonl`)
       await this.writeLines(file, full.lines)
-      this.approvals.set(jobId, { token: full.plan.token, file, sha: full.sha })
+      this.approvals.set(jobId, {
+        token: full.plan.token,
+        file,
+        sha: full.sha,
+        parts: partsOf(full)
+      })
       return full.plan
     })
   }
@@ -559,8 +743,15 @@ export class BatchService {
     if (plan.check.blocks.length) return refuse(plan.check.blocks[0].message)
     // The file is read once: exactly the bytes hashed here are uploaded.
     const bytes = match ? await readFile(file).catch(() => null) : null
-    if (!match || plan.token !== token || !bytes || sha256(bytes) !== match.sha)
-      return refuse(CHANGED)
+    if (!match || plan.token !== token || !bytes || sha256(bytes) !== match.sha) {
+      // Refused exactly as in 1.8.0; the message names what changed, when it's known.
+      let what: string[] | null = null
+      if (!ok) what = this.dropped.get(jobId) ?? null
+      else if (match) {
+        what = partsChanged(match.parts, partsOf(full), !!bytes && sha256(bytes) === match.sha)
+      }
+      return refuse(changedMessage(what))
+    }
     const k = this.d.opsFor(job)
     if (!k.ops) return refuse(k.problem)
     const ops = k.ops
@@ -885,6 +1076,42 @@ function remoteOf(b: BatchInfo): ChunkRemote {
     resultsExpireAt: b.ended && b.endedAt ? b.endedAt + 30 * 24 * 3_600_000 : null,
     usage: b.usage,
     errors: b.errors
+  }
+}
+
+/**
+ * What changed between an OK and now, named by cause: other recipes (their
+ * prompts, bound and file follow), else the prompts, else the most it can
+ * cost (prices); the budgets on their own; the request file only when
+ * nothing else explains it (or it was changed on disk).
+ */
+function partsChanged(was: Parts, now: Parts, fileIntact: boolean): string[] {
+  const out: (keyof Parts)[] = []
+  if (was.recipes !== now.recipes) out.push('recipes')
+  else if (was.prompts !== now.prompts) out.push('prompts')
+  else if (was.bound !== now.bound) out.push('bound')
+  if (was.budgets !== now.budgets) out.push('budgets')
+  if (!fileIntact || (!out.some((k) => k !== 'budgets') && was.file !== now.file)) out.push('file')
+  return out.map((k) => PART_NAMES[k])
+}
+
+/** An OK's parts (the same things as its token), each one hashed. */
+function partsOf(full: {
+  picked: { id: string }[]
+  hashes: string[]
+  bound: Cost
+  sha: string
+  plan: { check: BatchCheck }
+}): Parts {
+  const h = (xs: readonly string[]): string =>
+    createHash('sha256').update(xs.join('\u0000'), 'utf8').digest('hex')
+  return {
+    recipes: h(full.picked.map((r) => r.id)),
+    prompts: h(full.hashes),
+    bound: full.bound.usd.toFixed(6),
+    // The card's part is the whole bound (no credit split): named as the bound.
+    budgets: JSON.stringify([full.plan.check.blocks.map((b) => b.scope), full.plan.check.levels]),
+    file: full.sha
   }
 }
 

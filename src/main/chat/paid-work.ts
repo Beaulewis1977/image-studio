@@ -19,6 +19,10 @@ import type { HoldParts, JobRecord, RoundProgress } from './jobs'
 import { finished, type Live, type Runtime } from './runtime'
 import type { ChatServiceDeps } from './service'
 
+/** The spending record can't be read (1.8.1): every paid send is blocked, with no override. */
+export const SPEND_UNREADABLE =
+  'Your spending record (db\\spend.ndjson in the app’s data folder) can’t be read, so today’s and this month’s spend aren’t known and your budgets can’t be checked. Nothing that costs money is sent until it can be read: close any program that has it open, then restart the app.'
+
 /** What it needs from the chat service (the same methods it called there). */
 export interface PaidWorkHost {
   patch(
@@ -133,15 +137,16 @@ export class PaidWork {
    */
   capBlock(cost: Cost, video = false): ConfirmNeed | null {
     const spending = { ...this.d.settings().spending, askAboveUsd: Number.POSITIVE_INFINITY }
-    // Video isn't counted by the daily cap (its own budget is its stop).
-    if (spending.dailyCap.enabled && this.d.spend.unreadable && !video)
+    // The spending record couldn't be read (1.8.1): no spend is known (today's
+    // or this month's), so no cap or budget can be checked. Nothing paid is
+    // sent, whatever the daily cap, video too: a hard stop with no override,
+    // on the PC and the phone alike.
+    if (this.d.spend.unreadable)
       return {
-        reason: 'daily-cap',
+        reason: 'spend-unreadable',
         estimateUsd: cost.usd,
-        limitUsd: spending.dailyCap.usd,
         blocked: true,
-        message:
-          'The spending record couldn’t be read, so today’s spend isn’t known and your daily cap can’t be checked. Nothing is sent until it can be read (restart the app; check the data folder’s db\\spend.ndjson).'
+        message: SPEND_UNREADABLE
       }
     // A price that isn't known is blocked too (the gate's hard stop), never just asked about.
     const n = gate({ estimate: cost, spending, ...this.d.spend.snapshot(cost), video })
@@ -292,8 +297,8 @@ export class PaidWork {
     // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
     const est = cap.enabled && bound ? bound : estimate
     if (cap.enabled && est.unknown) return { block: this.capBlock(est)! }
-    // Today's spend isn't known (the record couldn't be read): nothing is sent.
-    if (cap.enabled && this.d.spend.unreadable) return { block: this.capBlock(est)! }
+    // No spend is known (the record couldn't be read): nothing is sent, whatever the cap.
+    if (this.d.spend.unreadable) return { block: this.capBlock(est)! }
     const out = est.lines.find(
       (l) => l.unit === 'output_token' && typeof l.usd === 'number' && l.usd > 0 && l.quantity > 0
     )

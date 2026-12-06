@@ -152,7 +152,7 @@ import {
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { heldAs, holdKey, maybeKey, PaidWork } from './paid-work'
+import { heldAs, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
@@ -299,6 +299,13 @@ function needsKey(p: Provider | undefined): string {
 }
 
 /** A clip's limits changed between your OK and its sending (Phase 9b): it asks again. */
+/** Why a hard stop can't be OK'd (no "Send anyway"; the phone gets the same). */
+function hardStopText(need: ConfirmNeed): string {
+  return need.reason === 'spend-unreadable'
+    ? SPEND_UNREADABLE
+    : 'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
+}
+
 export const LIMITS_CHANGED = 'Your limits changed'
 const LIMITS_CHANGED_MORE =
   'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
@@ -2064,10 +2071,7 @@ export class ChatService {
       await this.removeQueued(sid, messageId)
       return
     }
-    if (m.confirm?.blocked)
-      throw new Error(
-        'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
-      )
+    if (m.confirm?.blocked) throw new Error(hardStopText(m.confirm))
     approve(rt, messageId, m.confirm)
     rt.log.put({ ...m, status: 'queued', confirm: undefined, updatedAt: this.now() })
     rt.paused = false
@@ -2081,10 +2085,7 @@ export class ChatService {
    * a hard stop, budget, card, video or approval; never the prompt helper's).
    */
   private phoneMayOk(need: ConfirmNeed | undefined, helper?: boolean): void {
-    if (need?.blocked)
-      throw new Error(
-        'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
-      )
+    if (need?.blocked) throw new Error(hardStopText(need))
     if (!phoneMayConfirm(need, this.phonePolicy(helper))) throw new PcOnlyError()
   }
 
@@ -2191,17 +2192,21 @@ export class ChatService {
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
-    // A video asks as any new clip does (at its bound, on the PC).
-    const need = est.video
-      ? (est.confirm ?? null)
-      : gate({
-          estimate: est.cost,
-          spending: this.d.settings().spending,
-          ...this.d.spend.snapshot(est.cost),
-          // Sending again at a known $0 can't charge anything twice: no question.
-          mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
-          ...this.from(origin, user.helper)
-        })
+    // A video asks as any new clip does (at its bound, on the PC). A spending
+    // record that can't be read is a hard stop first (1.8.1): no OK asked for.
+    const unreadable = this.d.spend.unreadable ? this.paid.capBlock(est.cost, !!est.video) : null
+    const need = unreadable
+      ? unreadable
+      : est.video
+        ? (est.confirm ?? null)
+        : gate({
+            estimate: est.cost,
+            spending: this.d.settings().spending,
+            ...this.d.spend.snapshot(est.cost),
+            // Sending again at a known $0 can't charge anything twice: no question.
+            mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
+            ...this.from(origin, user.helper)
+          })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
@@ -2228,10 +2233,7 @@ export class ChatService {
       this.touch(sid, a.id)
       return
     }
-    if (a.confirm?.blocked)
-      throw new Error(
-        'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
-      )
+    if (a.confirm?.blocked) throw new Error(hardStopText(a.confirm))
     if (origin === 'phone') this.phoneMayOk(a.confirm, a.helper)
     approve(rt, `retry:${a.id}`, a.confirm)
     await this.retry(sid, assistantId, origin)
