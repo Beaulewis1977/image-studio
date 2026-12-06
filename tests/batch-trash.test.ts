@@ -87,6 +87,8 @@ let job: BatchJob
 let now = Date.now()
 /** A gate the upload waits on (a send under way), or null. */
 let uploadGate: Promise<void> | null = null
+/** The Trash's change signal for batch jobs: the Trash list's length each time it came. */
+let signals: number[] = []
 
 async function restart(): Promise<void> {
   svc?.stop()
@@ -138,7 +140,8 @@ async function restart(): Promise<void> {
     batchJobs: batchTrashHooks(
       store,
       () => s,
-      () => now
+      () => now,
+      () => signals.push(trash.list().length)
     )
   })
   await trash.load()
@@ -157,6 +160,7 @@ beforeEach(async () => {
   await mkdir(library)
   now = Date.now()
   uploadGate = null
+  signals = []
   csvHold.waiting = null
   csvHold.arrived = null
   spending = structuredClone(DEFAULT_SETTINGS.spending)
@@ -244,6 +248,24 @@ async function records(): Promise<unknown> {
 
 const moveToTrash = () => trash.trash('batchJob', job.id)
 const emptyTrash = async () => trash.deleteForever((await trash.prepareDelete('all')).token)
+
+describe('the window’s Trash count (1.8.1)', () => {
+  it('Move to Trash, Restore and Empty Trash each signal a change once the Trash list is saved; a refused move doesn’t', async () => {
+    const open = await sendNext(2)
+    await expect(moveToTrash()).rejects.toThrow('A chunk is still at OpenAI')
+    expect(signals).toEqual([])
+    finishBatch(fake.batches, open.batchId!, {})
+    await svc.tick()
+    const item = await moveToTrash()
+    expect(signals).toEqual([1])
+    await trash.restore([item.id])
+    expect(signals).toEqual([1, 0])
+    await moveToTrash()
+    expect(signals).toEqual([1, 0, 1])
+    await emptyTrash()
+    expect(signals).toEqual([1, 0, 1, 0])
+  })
+})
 
 describe('Move job to Trash: only a job with nothing open', () => {
   it('a job with a settled chunk goes; one at OpenAI, being sent, unknown or stopped says why and stays', async () => {

@@ -172,8 +172,12 @@ export interface TrashOptions {
     trash(id: string, item: string): Promise<BatchJobRecord>
     restore(rec: BatchJobRecord): Promise<void>
     remove(rec: BatchJobRecord): Promise<void>
+    /** The Trash list changed for a batch job (the window's Trash count; 1.8.1). */
+    changed?: () => void
   }
 }
+
+const isBatch = (i: TrashItem): boolean => i.entries.some((e) => e.kind === 'batchJob')
 
 async function exists(p: string): Promise<boolean> {
   return lstat(p).then(
@@ -754,13 +758,15 @@ export class TrashService {
       if (!this.o.batchJobs) throw new Error('Batch jobs can’t be moved to the Trash here.')
       const rec = await this.o.batchJobs.trash(id, itemId)
       try {
-        return await this.commitTrash(
+        const item = await this.commitTrash(
           itemId,
           [{ kind, record: rec }],
           [],
           `Batch job “${rec.name}”`,
           trashRoot
         )
+        this.o.batchJobs.changed?.()
+        return item
       } catch (err) {
         await this.o.batchJobs.restore(rec).catch(() => undefined)
         throw err
@@ -849,16 +855,19 @@ export class TrashService {
       const items = this.store.value.items
         .filter((i) => wanted.has(i.id))
         .sort((a, b) => hasProject(b) - hasProject(a))
+      let batch = false
       for (const item of items) {
         try {
           renamed.push(...(await this.restoreOne(item, only ? new Set(only) : undefined)))
           restored++
+          if (isBatch(item)) batch = true
         } catch (err) {
           if (!(err instanceof FileUnavailableError)) throw err
           log.warn(err.message)
           unavailable.push(item.label)
         }
       }
+      if (batch) this.o.batchJobs?.changed?.()
       return { restored, renamed, unavailable }
     })
   }
@@ -1156,6 +1165,7 @@ export class TrashService {
       d.items = d.items.filter((i) => !done.has(i.id))
     })
     await this.store.flush()
+    if (items.some((i) => done.has(i.id) && isBatch(i))) this.o.batchJobs?.changed?.()
     // The app's own copies (uploads, pending) go after: they're counted by the
     // cleanup (other folders, so never the same file twice).
     let copiesLeft = 0

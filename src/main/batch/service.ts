@@ -129,13 +129,17 @@ export const NO_JOB_KEY =
 export function batchTrashHooks(
   store: BatchStore,
   service: () => BatchService | undefined,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  /** The Trash list changed for a batch job (the window's Trash count). */
+  changed?: () => void
 ): {
   trash(id: string, item: string): Promise<BatchJobRecord>
   restore(rec: BatchJobRecord): Promise<void>
   remove(rec: BatchJobRecord): Promise<void>
+  changed?: () => void
 } {
   return {
+    changed,
     trash: (id, item) => {
       const s = service()
       if (!s) return Promise.reject(new BatchError('Batch jobs aren’t ready yet.'))

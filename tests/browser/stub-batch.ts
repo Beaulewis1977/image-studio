@@ -194,6 +194,12 @@ export function batchApi(
     if (!j) throw new Error('That job isn’t there any more.')
     return j
   }
+  // As the main process: a job in the Trash isn't shown (the ask is logged, 1.8.1).
+  const shown = (id: string, name: string): void => {
+    if (!get(id).trashed) return
+    log('batchAskedInTrash', name, id)
+    throw new Error('That job is in the Trash.')
+  }
   // Why a job can't go to the Trash (the main process's rules, by what the stub knows).
   const trashBlock = (j: BatchJob): string | null => {
     if (s.stopped[j.id] || j.setAside) return 'A stopped or set-aside job stays on the Batch page.'
@@ -274,6 +280,7 @@ export function batchApi(
       return { ok: true, rows: 120, changed: 0, missing: 0, emptyLines: 0 }
     },
     batchRows: async (id, filter, page) => {
+      shown(id, 'batchRows')
       const all = s.rows[id] ?? []
       const list = all.filter((r) => match(r, filter))
       return {
@@ -395,8 +402,12 @@ export function batchApi(
       emit(id)
       return c
     },
-    batchChunks: async (id) => [...(s.chunks[id] ?? [])],
+    batchChunks: async (id) => {
+      shown(id, 'batchChunks')
+      return [...(s.chunks[id] ?? [])]
+    },
     batchThumbs: async (id, page) => {
+      shown(id, 'batchThumbs')
       const done = (s.rows[id] ?? []).filter((r) => r.status === 'done')
       return {
         total: done.length,

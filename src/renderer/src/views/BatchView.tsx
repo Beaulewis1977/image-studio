@@ -3,7 +3,7 @@
 // estimate and is sent only after your OK here (never from the phone).
 // Nothing here goes into the chat list or the gallery.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   ChevronLeft,
@@ -731,8 +731,12 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
   const [thumbs, setThumbs] = useState<ThumbPage | null>(null)
   const [tick, setTick] = useState(0)
   const loadJob = useCallback(() => setTick((t) => t + 1), [])
+  // Moved to the Trash from here: never asked for again (its change event
+  // arrives before the move's answer).
+  const trashed = useRef(false)
 
   useEffect(() => {
+    if (trashed.current) return
     let alive = true
     void Promise.all([
       api.batchChunks(jobId),
@@ -1217,14 +1221,17 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
         confirmLabel="Move to Trash"
         onConfirm={async () => {
           try {
+            trashed.current = true
             await api.batchTrash(jobId)
             toast(`Moved “${job.name}” to the Trash`, {
               description: 'Its folder is unchanged. Restore it from the Trash.'
             })
             reloadJobs()
           } catch (e) {
+            trashed.current = false
             toast.error('Not moved to the Trash', { description: errorMessage(e) })
             reloadJobs()
+            loadJob()
           }
         }}
       />

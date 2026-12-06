@@ -533,6 +533,8 @@ describe('Move job to Trash (1.8.1)', () => {
       await dialog.getByRole('button', { name: 'Move to Trash' }).click()
       await main.getByText('No batch job yet').waitFor()
       expect(await calls(page, 'batchTrash')).toEqual([['job-recipe-test-a']])
+      // The page never asks again for the job it just moved (its change event comes first).
+      expect(await calls(page, 'batchAskedInTrash')).toEqual([])
 
       await side(page)
         .getByRole('button', { name: /^Trash/ })

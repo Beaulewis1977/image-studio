@@ -613,13 +613,20 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   )
   await batchStore.load()
   const batchTrash: { service?: BatchService } = {}
+  // The window's Trash count follows batch jobs too (set once the window can hear).
+  let trashChanged: () => void = () => undefined
   const trash = new TrashService({
     path: join(dataDir, 'trash.json'),
     roots,
     db,
     libraryDir,
     skills,
-    batchJobs: batchTrashHooks(batchStore, () => batchTrash.service),
+    batchJobs: batchTrashHooks(
+      batchStore,
+      () => batchTrash.service,
+      Date.now,
+      () => trashChanged()
+    ),
     // After a permanent delete you confirmed: a deleted chat's messages file goes
     // too, and for images the app's own data (its copy of an upload or a waiting
     // image, and its thumbnails); a deleted collection leaves its images.
@@ -1057,6 +1064,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   }
   ffmpeg.onChange(() => send('ffmpeg:changed', null))
   batchNotify = (jobId) => send('batch:changed', { jobId })
+  trashChanged = () => send('sessions:changed', null)
   batch.start()
   convert.onChange((j) => send('convert:changed', j))
   gallery.onChange(() => {
