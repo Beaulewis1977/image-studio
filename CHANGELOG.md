@@ -3,6 +3,46 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.8.2: CI stability (Settings opens in steps)
+
+A small fix release: some browser tests failed at random on CI's Windows
+runner. No new features, settings, hosts or dependencies; saving and every
+setting work as before.
+
+### Changed
+
+- **Settings opens in steps.** It used to put all 14 sections on the page in
+  one long pass (about 1.1 s in one block at a 4× slower CPU, 12 to 19 s at
+  20×), so on a slow or busy PC the click on Settings could stall or time
+  out. Now the page goes up empty at once, then the first two sections, then
+  one more section per step (a few milliseconds each at normal speed). A
+  search puts every section on at once; a link into Settings (Ctrl+,, the
+  command palette, "Add a provider", the Billing page, an amber dot, the
+  menu) waits for its section and lands on its setting as before; leaving
+  Settings while sections are still arriving cancels the rest, and the next
+  visit starts light again.
+- **The menu's sections, amber dots, "N changed" and Reset section come from
+  the saved settings and the settings list**, not from which sections are on
+  the page yet, so they are right from the first moment. (Reset section…
+  sits in the section's own header, so it appears once the section is on the
+  page; the menu or a link brings it there.)
+
+### Fixed
+
+- **The sidebar could shift 1 px sideways** when the Settings menu scrolled
+  its current section into view (the menu's items, now there from the start,
+  made it happen as Settings opened). The sidebar's slot now clips instead of
+  scrolling, so nothing can nudge it.
+
+### Fixed (tests)
+
+- The phone-app test "while a reply works: Queue it, or Stop and send now"
+  no longer races a fixed 3-second reply: the fake OpenAI server can hold a
+  slow reply until the test releases it (`holdSlow` / `releaseSlow`).
+- New tests: the Settings page's steps (with the browser's clock held), the
+  registry-based menu, dots and reset, the links, leaving mid-way, and the
+  fake server's hold.
+
 ## 1.8.1: Batch follow-ups (job Trash, clearer refusals, Billing per job)
 
 Small fixes after 1.8.0. No new dependencies, hosts or settings.
