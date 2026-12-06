@@ -230,12 +230,16 @@ the new one is written; nothing is ever deleted. The log is the truth:
 `results.csv` is written whole from it by one writer at a time, after every
 500 images, when a chunk ends and at every start, but only when its contents
 change, and always as a whole new file renamed over the old one (never half
-a file). If it's open in another program (Excel locks a CSV), nothing fails:
-the chunk still settles and the records stay as they are, the Batch page
-says "results.csv is open in another program; it will update once it's
-closed", and it's written again at the next settle or start. One that's
-there but can't even be read is left alone (never taken for your own file
-or moved). Before `results.csv` or
+a file). If it's busy (open in another program, as Excel locks a CSV, or the
+folder doesn't allow changes), nothing fails: the chunk still settles and
+the records stay as they are, the Batch page says "results.csv couldn't be
+updated: it may be open in another program, or the folder may not allow
+changes. It will update once that's fixed.", and it's written again at the
+next settle or start. Busy means any failure looking the file up other than
+"not there" (ENOENT), or reading it: then nothing is written, renamed,
+archived or moved (never taken for your own file). Final check says the same
+for `check-report.csv` ("Run Final check again once that's fixed").
+Before `results.csv` or
 `check-report.csv` is written, a file there that isn't the one the app last
 wrote (SHA-256) is moved into `replaced\<date>\` first. The whole final
 check, its scan included, runs inside that writer queue. Known limit: these
@@ -247,7 +251,13 @@ only if needed, 1200 × 900, `libwebp` quality 86; optional 1600 × 1200 in
 `web-large\`. A final check writes `check-report.csv` (missing, orphan,
 wrong size, mismatched name, duplicates, clashes).
 
-## Known limits (unreleased builds only)
+## Known limits
+
+- A `check-report.csv` that's locked (or can't be changed) during Final check
+  isn't written again at startup (only `results.csv` is): run Final check
+  again once the file is closed. The check after each chunk tries again too.
+
+### From unreleased builds only
 
 Both come from records written by unreleased development builds of this
 branch (the real-data check's jobs); neither affects a released version.

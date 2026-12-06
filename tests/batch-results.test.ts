@@ -7,7 +7,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from '
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { runCheck } from '../src/main/batch/check'
+import { REPORT_BUSY, runCheck } from '../src/main/batch/check'
 import { readJobFile, removeTemp as removeTempFile } from '../src/main/batch/folder'
 import { headerOf, type ChunkRecord } from '../src/main/batch/log'
 import { BatchResults, CSV_BUSY, readLines, webpArgs } from '../src/main/batch/results'
@@ -32,7 +32,14 @@ import { makeTemp, removeTemp } from './helpers'
  * results.csv open in Excel: renaming onto it (or moving it) fails with
  * EBUSY; with `unreadable`, reading it fails too. Off unless a test turns it on.
  */
-const lock = vi.hoisted(() => ({ on: false, unreadable: false, csvWrites: 0 }))
+const lock = vi.hoisted(() => ({
+  on: false,
+  unreadable: false,
+  csvWrites: 0,
+  /** Looking up a file whose name ends with `lstatFile` fails with this code (EACCES, EPERM). */
+  lstatErr: '',
+  lstatFile: 'results.csv'
+}))
 const isCsv = (p: unknown): boolean => String(p).toLowerCase().endsWith('results.csv')
 const busy = (): Error =>
   Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
@@ -51,7 +58,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     link: async (from: string, to: string) => {
       if (lock.on && isCsv(from)) throw busy()
       return real.link(from, to)
-    }
+    },
+    lstat: (async (path: string, o?: unknown) => {
+      if (lock.lstatErr && String(path).toLowerCase().endsWith(lock.lstatFile))
+        throw Object.assign(new Error(`${lock.lstatErr}: operation not permitted`), {
+          code: lock.lstatErr
+        })
+      return real.lstat(path, o as never)
+    }) as typeof real.lstat
   }
 })
 
@@ -141,7 +155,13 @@ beforeEach(async () => {
   now = Date.now()
   ffmpegOn = true
   keyGone = false
-  Object.assign(lock, { on: false, unreadable: false, csvWrites: 0 })
+  Object.assign(lock, {
+    on: false,
+    unreadable: false,
+    csvWrites: 0,
+    lstatErr: '',
+    lstatFile: 'results.csv'
+  })
   spending = structuredClone(DEFAULT_SETTINGS.spending)
   const client = new OpenAIClient({
     base: checkApiBase(fake.base, true),
@@ -782,6 +802,41 @@ describe('results.csv open in another program (Excel locks it)', () => {
     expect(await stat(join(job.folder, 'replaced')).catch(() => null)).toBeNull()
     Object.assign(lock, { on: false, unreadable: false })
     expect(await csvText()).toBe(before)
+  })
+  for (const code of ['EACCES', 'EPERM'])
+    it(`a lookup of your edited results.csv that fails with ${code}: busy, the file untouched, then it updates`, async () => {
+      await run({ kind: 'next', size: 1 })
+      // You edited it (it's no longer the app's), and now it can't be looked up.
+      await writeFile(join(job.folder, 'results.csv'), 'my edits')
+      lock.lstatErr = code
+      const c = await run({ kind: 'next', size: 1 })
+      expect(c.state).toBe('done')
+      expect(spend.hasCounted(holdKey(c.id))).toBe(true)
+      expect(results.csvProblems.get(job.id)).toBe(CSV_BUSY)
+      expect(await csvText()).toBe('my edits')
+      expect(await stat(join(job.folder, 'replaced')).catch(() => null)).toBeNull()
+      expect(await tmpLeft()).toEqual([])
+      // A start while it still fails: the same, nothing touched.
+      await restart()
+      expect(results.csvProblems.get(job.id)).toBe(CSV_BUSY)
+      expect(await csvText()).toBe('my edits')
+      // Fixed: your edits move into replaced\ and every row is written.
+      lock.lstatErr = ''
+      await restart()
+      expect(results.csvProblems.get(job.id)).toBeUndefined()
+      const day = (await readdir(join(job.folder, 'replaced')))[0]
+      expect(await readFile(join(job.folder, 'replaced', day, 'results.csv'), 'utf8')).toBe(
+        'my edits'
+      )
+      expect(await csvText()).toMatch(/^RS-000002,masters\\RS-000002\.jpg,,,done,/m)
+    })
+  it('check-report.csv that can’t be looked up: Final check says so and leaves it untouched', async () => {
+    await run({ kind: 'next', size: 1 })
+    await writeFile(join(job.folder, 'check-report.csv'), 'my notes')
+    Object.assign(lock, { lstatErr: 'EACCES', lstatFile: 'check-report.csv' })
+    await expect(runCheck(store, store.get(job.id), now)).rejects.toThrow(REPORT_BUSY)
+    expect(await readFile(join(job.folder, 'check-report.csv'), 'utf8')).toBe('my notes')
+    expect(await stat(join(job.folder, 'replaced')).catch(() => null)).toBeNull()
   })
 })
 

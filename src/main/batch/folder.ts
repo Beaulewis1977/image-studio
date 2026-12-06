@@ -130,7 +130,7 @@ export function dayStamp(t: number): string {
 export async function moveToReplaced(job: JobPaths, rel: string, now: number): Promise<void> {
   const from = join(job.folder, rel)
   await assertJobPath(job, from)
-  if (!(await lstat(from).catch(() => null))) return
+  if (!(await lookUp(from))) return
   const dir = join(job.folder, 'replaced', dayStamp(now), dirname(rel))
   await jobDir(job, dir)
   const taken = new Set((await readdir(dir)).map((n) => n.toLowerCase()))
@@ -145,6 +145,28 @@ export async function moveToReplaced(job: JobPaths, rel: string, now: number): P
   await moveNoOverwrite(from, join(dir, free))
 }
 
+/** Errors that mean "busy": open in another program, or the folder doesn't allow changes. */
+export const isBusy = (err: unknown): boolean =>
+  ['EBUSY', 'EPERM', 'EACCES'].includes((err as NodeJS.ErrnoException | null)?.code ?? '')
+
+const busy = (path: string): Error =>
+  Object.assign(new Error(`${basename(path)} is busy (open in another program, or not allowed).`), {
+    code: 'EBUSY'
+  })
+
+/**
+ * Is a file there? Only a real ENOENT means no file; any other failure
+ * looking it up is "busy": nothing is written, renamed, archived or moved.
+ */
+async function lookUp(path: string): Promise<Awaited<ReturnType<typeof lstat>> | null> {
+  try {
+    return await lstat(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw busy(path)
+  }
+}
+
 /** One writer at a time per file. */
 const writing = new Map<string, Promise<unknown>>()
 
@@ -155,8 +177,9 @@ const writing = new Map<string, Promise<unknown>>()
  * the one the app wrote last (by SHA-256) is moved into replaced\<date>\
  * first; then the new one is written (atomic: a temp file renamed over the
  * old one, never half a file) and its SHA-256 recorded with `recorded`.
- * Written only when its contents change. One that's there but can't be read
- * (open in another program) is left as it is: an EBUSY error, nothing moved.
+ * Written only when its contents change. One that can't be looked up (any
+ * error but ENOENT) or read is busy: left exactly as it is (an EBUSY error;
+ * nothing written, renamed, archived or moved), tried again next time.
  * These files belong to the app (a known limit: keep your own edits in a
  * copy).
  */
@@ -174,13 +197,12 @@ export function writeOwnFile(
     .then(async () => {
       await assertJobPath(job, target)
       const body = await text()
-      const st = await lstat(target).catch(() => null)
+      const st = await lookUp(target)
       if (st && !st.isFile()) throw new Error(`${name} in the job’s folder isn’t a file.`)
       if (st) {
         const there = await sha256File(target)
-        // There but unreadable: open in another program. Nothing is moved or written.
-        if (!there)
-          throw Object.assign(new Error(`${name} is open in another program.`), { code: 'EBUSY' })
+        // There but unreadable: busy. Nothing is moved or written.
+        if (!there) throw busy(target)
         // The app's own file with the same contents: nothing to write.
         if (there === job.written?.[name] && there === sha256(body)) return
         if (there !== job.written?.[name]) await moveToReplaced(job, name, now)

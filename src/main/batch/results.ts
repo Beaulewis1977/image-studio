@@ -40,6 +40,7 @@ import { runFfmpeg, type FfmpegExe } from '../media/ffmpeg-run'
 import type { BatchResult } from '../providers/types'
 import {
   assertJobPath,
+  isBusy,
   jobDir,
   listJobDir,
   moveToReplaced,
@@ -520,14 +521,12 @@ export class BatchResults {
   }
 }
 
-/** results.csv is open in another program (Excel locks it): nothing fails; it's written again at the next settle or start. */
-export const CSV_BUSY = 'results.csv is open in another program; it will update once it’s closed.'
+/** results.csv busy (open in Excel, or the folder doesn't allow changes): nothing fails; it's written again at the next settle or start. */
+export const CSV_BUSY =
+  'results.csv couldn’t be updated: it may be open in another program, or the folder may not allow changes. It will update once that’s fixed.'
 
 function csvProblem(err: unknown): string {
-  const code = (err as NodeJS.ErrnoException).code ?? ''
-  return ['EBUSY', 'EPERM', 'EACCES'].includes(code)
-    ? CSV_BUSY
-    : `results.csv couldn’t be written: ${(err as Error).message}`
+  return isBusy(err) ? CSV_BUSY : `results.csv couldn’t be written: ${(err as Error).message}`
 }
 
 /**

@@ -13,12 +13,16 @@
 import { basename, join } from 'node:path'
 import { BATCH_HEIGHT, BATCH_WIDTH, idKey, type BatchJob } from '@shared/batch'
 import { imageSize } from '../chat/image-store'
-import { listJobDir, openJobFile, writeOwnFile, type JobPaths } from './folder'
+import { isBusy, listJobDir, openJobFile, writeOwnFile, type JobPaths } from './folder'
 import { csvLine, WEBP } from './results'
 import { BatchError, type BatchStore } from './store'
 
 /** A file a save or a write left when it was cut short (the app's own temporary names). */
 const LEFT_OVER = /\.(part|tmp)$/i
+
+/** check-report.csv busy (open in another program, or the folder doesn't allow changes): nothing else fails. */
+export const REPORT_BUSY =
+  'check-report.csv couldn’t be updated: it may be open in another program, or the folder may not allow changes. Run Final check again once that’s fixed.'
 
 export interface CheckSummary {
   at: number
@@ -63,23 +67,28 @@ export async function runCheck(
       'This job is stopped or set aside: nothing is written to its folder (no check report).'
     )
   let summary: CheckSummary | null = null
-  await writeOwnFile(
-    job,
-    'check-report.csv',
-    async () => {
-      const r = await scan(store, job)
-      summary = {
-        at: now,
-        checked: r.checked,
-        problems: r.rows.length - 1,
-        byKind: r.byKind,
-        report: 'check-report.csv'
-      }
-      return r.rows.join('')
-    },
-    (sum) => store.setWritten(job.id, 'check-report.csv', sum),
-    now
-  )
+  try {
+    await writeOwnFile(
+      job,
+      'check-report.csv',
+      async () => {
+        const r = await scan(store, job)
+        summary = {
+          at: now,
+          checked: r.checked,
+          problems: r.rows.length - 1,
+          byKind: r.byKind,
+          report: 'check-report.csv'
+        }
+        return r.rows.join('')
+      },
+      (sum) => store.setWritten(job.id, 'check-report.csv', sum),
+      now
+    )
+  } catch (err) {
+    if (isBusy(err)) throw new BatchError(REPORT_BUSY)
+    throw err
+  }
   return summary as unknown as CheckSummary
 }
 
