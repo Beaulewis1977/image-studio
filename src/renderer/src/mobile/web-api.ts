@@ -696,6 +696,27 @@ export const phoneApi: StudioApi = {
   saveConvertPreset: onPc('Converting'),
   trashConvertPreset: onPc('Converting'),
   onConvertChanged: () => () => undefined,
+  // Batch from spreadsheet (Phase 15): nothing on the phone.
+  batchJobs: async () => [],
+  batchCreate: onPc('Batch jobs'),
+  batchUpdate: onPc('Batch jobs'),
+  batchUsePreset: onPc('Batch jobs'),
+  batchPickCsv: onPc('Batch jobs'),
+  batchImport: onPc('Batch jobs'),
+  batchRows: onPc('Batch jobs'),
+  batchPreview: onPc('Batch jobs'),
+  batchPlan: onPc('Batch jobs'),
+  batchSend: onPc('Batch jobs'),
+  batchCancel: onPc('Batch jobs'),
+  batchResolve: onPc('Batch jobs'),
+  batchSetAside: onPc('Batch jobs'),
+  batchChunks: async () => [],
+  batchThumbs: onPc('Batch jobs'),
+  batchOpenFolder: onPc('Batch jobs'),
+  batchCheck: onPc('Batch jobs'),
+  batchWriteCsv: onPc('Batch jobs'),
+  batchChooseFolder: onPc('Batch jobs'),
+  onBatchChanged: () => () => undefined,
 
   onModelsChanged: (cb) =>
     subscribe('models', () => {

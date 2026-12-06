@@ -7,6 +7,7 @@
 // Responses API with streaming and background mode, and the Images API
 // (responses.ts), and (Phase 5) GET /v1/organization/costs with an Admin
 // key (costs.ts); an Admin key anywhere else is refused, as the real API does.
+// Phase 15: the Files and Batch API (batches.ts).
 //
 // Choosing what happens (first match wins):
 //   1. an `x-fake-scenario: <name>` request header (tests);
@@ -21,6 +22,7 @@ import type { ApiModel } from '../../src/main/providers/openai/catalog'
 import { FAKE_MODELS } from './models'
 import { handleImages, handleResponses, newResponsesState, type ResponsesState } from './responses'
 import { handleCosts, isAdminKey, type FakeCost } from './costs'
+import { handleBatches, newBatchState, type FakeBatchState } from './batches'
 
 export type { FakeCost }
 
@@ -82,6 +84,8 @@ export interface FakeOpenAI {
   responses: ResponsesState
   /** What the Costs API reports (tests and fixtures add days to it). */
   costs: FakeCost[]
+  /** The Files and Batch API's state (Phase 15): tests move batches along. */
+  batches: FakeBatchState
   setScenario(s: Scenario): void
   close(): Promise<void>
 }
@@ -93,6 +97,8 @@ export interface FakeOptions {
   slowMs?: number
   /** What the Costs API reports. */
   costs?: FakeCost[]
+  /** Batches move one step on every GET (fixtures mode). */
+  autoBatches?: boolean
 }
 
 /** The request IDs OpenAI sends (x-request-id), fake but the same form. */
@@ -258,6 +264,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
   const models = opts.models ?? FAKE_MODELS
   const responses = newResponsesState()
   const costs: FakeCost[] = opts.costs ?? []
+  const batches = newBatchState(!!opts.autoBatches)
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -278,16 +285,17 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
       if (size > 600 * 1024 * 1024) tooBig = true
       else chunks.push(c)
     })
-    const bodyReady = new Promise<Record<string, unknown> | null>((resolve) =>
-      req.on('end', () => {
-        if (tooBig || !chunks.length) return resolve(null)
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>)
-        } catch {
-          resolve(null)
-        }
-      })
+    const rawReady = new Promise<Buffer | null>((resolve) =>
+      req.on('end', () => resolve(tooBig || !chunks.length ? null : Buffer.concat(chunks)))
     )
+    const bodyReady = rawReady.then((raw) => {
+      if (!raw) return null
+      try {
+        return JSON.parse(raw.toString('utf8')) as Record<string, unknown>
+      } catch {
+        return null
+      }
+    })
     const go = async (): Promise<void> => {
       if (!authorized) {
         sendJson(
@@ -315,6 +323,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
         sendJson(res, 200, { object: 'list', data: scenario === 'empty' ? [] : models })
         return
       }
+      if (await handleBatches(batches, req, res, url, await rawReady)) return
       const body = await bodyReady
       if (await handleResponses(responses, req, res, url, body, scenario)) return
       if (await handleImages(responses, req, res, url, body, scenario)) return
@@ -361,6 +370,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
     calls,
     responses,
     costs,
+    batches,
     setScenario: (s) => {
       current = s
     },

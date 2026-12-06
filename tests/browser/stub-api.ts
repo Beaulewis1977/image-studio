@@ -7,6 +7,7 @@
 
 import type { PrintItem } from '../../src/shared/api'
 import { billingFixture } from './stub-billing'
+import { batchApi, newBatchStub, type BatchStubState } from './stub-batch'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { Endpoint } from '../../src/shared/endpoints'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
@@ -139,6 +140,8 @@ export type { StubOptions }
 
 export interface StubState {
   calls: { name: string; args: unknown[] }[]
+  /** The Batch page's jobs, rows and chunks (Phase 15; stub-batch.ts). */
+  batch: BatchStubState
   /** The chats' messages (by session). */
   chats: Record<string, Message[]>
   settings: AppSettings
@@ -448,7 +451,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       ...(opts.renameEffectError ? { renameEffectError: opts.renameEffectError } : {}),
       ...(opts.renameDelay ? { renameDelay: opts.renameDelay } : {})
     },
-    settings: { ...structuredClone(DEFAULT_SETTINGS), onboarded: opts.onboarded ?? !opts.noKey },
+    settings: {
+      ...structuredClone(DEFAULT_SETTINGS),
+      onboarded: opts.onboarded ?? !opts.noKey,
+      ...(opts.batchJob ? { batch: { folder: 'C:\\Users\\alex\\Documents\\Recipe batches' } } : {})
+    },
+    batch: newBatchStub(!!opts.batchJob),
     keys: {
       encryptionAvailable: true,
       api: opts.noKey ? null : { kind: 'api', masked: '••••test', addedAt: NOW - H },
@@ -921,6 +929,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   )
   const api: StudioApi = {
+    ...batchApi(
+      state.batch,
+      log,
+      () => state.settings,
+      (v) => {
+        state.settings = v
+      },
+      () => state.presets
+    ),
     releaseImageMemory: () => undefined,
     restorePrintSize: async (size) => {
       log('restorePrintSize', size)

@@ -3,7 +3,7 @@
 // `--fixtures --fake-providers`) and the chat runner. Window setup adapted
 // from Claude Session Dashboard (MIT, Copyright (c) 2026 Beau Lewis).
 
-import { readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import {
   app,
@@ -18,6 +18,7 @@ import {
 import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ConnectionResult, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
+import { solidJpeg } from '@tools/fake-openai/jpeg'
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '@tools/fake-gemini/server'
 import { startFakeCompat, type FakeCompat } from '@tools/fake-compat/server'
 import { ChatService } from './chat/service'
@@ -68,11 +69,15 @@ import { ToolFallback } from './providers/openai/tool-fallback'
 import { EffortMemory } from './providers/openai/effort-memory'
 import { effortLabel } from '@shared/options'
 import { ProviderRegistry } from './providers/registry'
-import type { Provider } from './providers/types'
-import { handleAssetProtocol, registerAssetScheme } from './services/asset-protocol'
+import type { ImageBatchOps, Provider } from './providers/types'
+import {
+  handleAssetProtocol,
+  handleBatchProtocol,
+  registerAssetScheme
+} from './services/asset-protocol'
 import { Database } from './services/db'
 import { defaultLibraryDir, ensureLibrary } from './services/library'
-import { SecretsService, type KeyBox } from './services/secrets'
+import { LEGACY_PROVIDER, SecretsService, type KeyBox } from './services/secrets'
 import { SettingsService } from './services/settings'
 import { TrashService } from './services/trash'
 import { applyPendingImport } from './services/backup'
@@ -106,6 +111,15 @@ import { webAssets } from './phone/web-assets'
 import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
+import { registerBatchIpc } from './ipc-batch'
+import { BatchStore, mainFolderProblem } from './batch/store'
+import { BatchService, jobKey, type JobOps } from './batch/service'
+import { readJobFile } from './batch/folder'
+import type { BatchJob } from '@shared/batch'
+import { BatchResults } from './batch/results'
+import { runCheck, type CheckSummary } from './batch/check'
+import { seedBatchFixtures } from './fixtures/batch'
+import { createOpenAIBatchOps } from './providers/openai/batch'
 import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
 import { SvgRenderWindow } from './media/svg-render'
@@ -270,7 +284,7 @@ async function main(): Promise<void> {
       images: FIXTURE_IMAGES,
       chatMessages: FIXTURE_CHAT
     })
-    fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()) })
+    fake = await startFakeOpenAI({ costs: fixtureCosts(Date.now()), autoBatches: true })
     apiBase = checkApiBase(fake.base, true)
     fakeGemini = await startFakeGemini()
     geminiBase = checkApiBase(fakeGemini.base, true)
@@ -361,13 +375,13 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api', GEMINI_ID))
     await secrets.add(GEMINI_ID, 'Personal', FAKE_GEMINI_KEY)
 
-  const client = new OpenAIClient({
+  const clientOpts = {
     base: apiBase,
     fetcher: createFetcher(),
     streamFetcher: createStreamFetcher(),
-    getKey: (kind) => secrets.get(kind),
     userAgent: `ImageStudio/${app.getVersion()}`
-  })
+  }
+  const client = new OpenAIClient({ ...clientOpts, getKey: (kind) => secrets.get(kind) })
   const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
   await models.load()
   const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
@@ -634,6 +648,94 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     (id, size) => thumbs.get(id, size)
   )
 
+  // Batch from spreadsheet (Phase 15): its own jobs, log and budget; never
+  // the chat list, the gallery or the phone. Open chunks are held again
+  // before anything can be sent.
+  if (layout && !settings.value.batch.folder) {
+    await mkdir(join(layout.root, 'batch'), { recursive: true })
+    settings.update({
+      batch: {
+        folder: join(layout.root, 'batch'),
+        real: await realpath(join(layout.root, 'batch'))
+      }
+    })
+  }
+  const batchStore = new BatchStore(
+    dataDir,
+    () => settings.value.batch.folder,
+    () => settings.value.batch.real ?? null,
+    () => [libraryDir()]
+  )
+  await batchStore.load()
+  if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1')
+    await seedBatchFixtures(
+      batchStore,
+      join(layout.root, 'batch'),
+      join(layout.root, 'recipes-sample.csv'),
+      (shade) => solidJpeg(1600, 1200, shade),
+      secrets.keyRef(LEGACY_PROVIDER)
+    ).catch((err: unknown) => log.warn(`Batch fixtures: ${(err as Error).message}`))
+  const batchOps = createOpenAIBatchOps(() => client)
+  // One job, one key: each job's requests go with its own key only (its id
+  // and fingerprint recorded with its first chunk), through a client of its own.
+  const batchOpsByKey = new Map<string, ImageBatchOps>()
+  const batchOpsFor = (job: BatchJob): JobOps => {
+    const r = jobKey(job, (fp) => secrets.keyRef(LEGACY_PROVIDER, fp))
+    if ('problem' in r) return { ops: null, problem: r.problem }
+    const k = r.key
+    let ops = batchOpsByKey.get(k.fp)
+    if (!ops) {
+      const own = new OpenAIClient({
+        ...clientOpts,
+        getKey: (kind) =>
+          kind === 'api' ? secrets.getByFp(LEGACY_PROVIDER, k.fp) : Promise.resolve(null)
+      })
+      ops = createOpenAIBatchOps(() => own)
+      batchOpsByKey.set(k.fp, ops)
+    }
+    return { ops, key: k }
+  }
+  let batchNotify: (jobId: string) => void = () => undefined
+  const batchChecks = new Map<string, CheckSummary>()
+  const batchResults = new BatchResults({
+    store: batchStore,
+    spend,
+    opsFor: batchOpsFor,
+    dataDir,
+    ffmpeg: () => ffmpeg.exe(),
+    changed: (id) => batchNotify(id),
+    saved: async (job) => {
+      batchChecks.set(job.id, await runCheck(batchStore, job))
+    }
+  })
+  const batch = new BatchService({
+    store: batchStore,
+    spend,
+    opsFor: batchOpsFor,
+    spending: () => settings.value.spending,
+    dataDir,
+    frozen: () => (jobs.frozen ? 'A backup or an import is running: wait until it’s done.' : null),
+    changed: (id) => batchNotify(id),
+    results: (j, c) => batchResults.process(j, c),
+    ...(layout ? { pollMs: 3_000 } : {})
+  })
+  await batch.resume()
+  // results.csv again from each job's log (it may have missed the last images).
+  void batchResults
+    .resume()
+    .catch((err: unknown) => log.warn(`Batch results.csv: ${(err as Error).message}`))
+  // The Batch page's thumbnails: only masters a job recorded, through its
+  // folder rule, and only with the bytes recorded.
+  handleBatchProtocol(async (jobId, recipeId) => {
+    const job = batchStore.list().find((j) => j.id === jobId)
+    if (!job) return null
+    const l = await batchStore.log(job.id)
+    const o = l.outcomeOf(recipeId)
+    if (o?.t !== 'img' || l.statusOf(recipeId) !== 'done') return null
+    if (!/^(masters|clashes)\\[^\\/]+$/.test(o.master)) return null
+    return readJobFile(job, join(job.folder, o.master), o.sha256)
+  })
+
   const info = (): AppInfo => ({
     version: app.getVersion(),
     fixtures: FIXTURES,
@@ -755,6 +857,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     trash,
     spend,
     costs,
+    batchJobs: () => batchStore.list(),
     window: () => mainWindow,
     applyTheme
   })
@@ -891,6 +994,23 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
   policy = withPush(policy ?? { bases: [apiBase, geminiBase], grants })
+  registerBatchIpc({
+    store: batchStore,
+    service: batch,
+    results: batchResults,
+    lines: batchOps,
+    presets: () => db.presets.list(),
+    window: () => mainWindow,
+    fixtures: FIXTURES,
+    // The main folder and its real path, recorded when it's chosen.
+    setFolder: async (folder) => {
+      // Never inside the app's data folder or the image library.
+      const bad = await mainFolderProblem(folder, [dataDir, libraryDir()])
+      if (bad) throw new Error(bad)
+      settings.update({ batch: { folder, real: await realpath(folder) } })
+    },
+    checks: batchChecks
+  })
   registerMediaIpc({
     ffmpeg,
     convert,
@@ -906,6 +1026,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fixtures: FIXTURES,
     freeze: (why) => {
       // One at a time: a backup or an import already under way keeps its freeze.
+      // (Batch records aren't in backups: an import never touches them.)
       if (jobs.frozen || jobs.active().length) return false
       jobs.frozen = why
       return true
@@ -931,6 +1052,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     w.webContents.send(channel, toRenderer(value))
   }
   ffmpeg.onChange(() => send('ffmpeg:changed', null))
+  batchNotify = (jobId) => send('batch:changed', { jobId })
+  batch.start()
   convert.onChange((j) => send('convert:changed', j))
   gallery.onChange(() => {
     send('gallery:changed', null)

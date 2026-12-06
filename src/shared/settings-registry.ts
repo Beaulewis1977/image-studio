@@ -23,6 +23,7 @@ export type SectionId =
   | 'library'
   | 'gallery'
   | 'phone'
+  | 'batch'
   | 'video'
   | 'data'
   | 'advanced'
@@ -140,6 +141,14 @@ export const SECTIONS: SectionDef[] = [
       'Use Image Studio from your phone over your Tailscale tailnet. Off by default; your keys never leave this PC.',
     icon: 'phone',
     keywords: ['mobile', 'tailscale', 'pair']
+  },
+  {
+    id: 'batch',
+    title: 'Batch',
+    description:
+      'One image per row of a spreadsheet with OpenAI’s Batch API (half price, within 24 hours), on the Batch page.',
+    icon: 'layers',
+    keywords: ['batch', 'csv', 'spreadsheet', 'recipes', 'chunk', 'jobs']
   },
   {
     id: 'video',
@@ -755,6 +764,26 @@ export const SETTINGS: SettingDef[] = [
     description:
       'Frames and frame length for GIFs from GPT-Image 2.6 Sunburst and Flare (it may need preview access).',
     keywords: ['gif', 'animation', 'frames', 'frame length', 'animated']
+  },
+
+  // Batch (Phase 15)
+  {
+    id: 'batch.folder',
+    section: 'batch',
+    label: 'Main folder',
+    description:
+      'Every batch job gets its own folder inside it (never an existing one): masters, results.csv, the check report.',
+    keywords: ['folder', 'location', 'path', 'jobs', 'output'],
+    keys: ['batch.folder']
+  },
+  {
+    id: 'batch.budget',
+    section: 'batch',
+    label: 'Batch budget',
+    description:
+      'Batch spending per calendar month, on top of the OpenAI and overall budgets (it counts toward both). Never counted or stopped by the daily cap. A chunk that would go over a hard stop isn’t sent.',
+    keywords: ['budget', 'hard stop', 'limit', 'month', 'cost'],
+    keys: ['spending.batch']
   },
 
   // Library & files

@@ -11,6 +11,10 @@
 //   POST /images/generations          Direct mode
 //   POST /images/edits                Direct mode and the app's edit tool
 //   GET  /organization/costs          Admin key, read-only (Phase 5)
+//   POST /files                       a batch's input file (multipart; Phase 15, checked 2026-12-04)
+//   GET  /files/{id}/content          a batch's results file (streamed to disk)
+//   POST /batches, GET /batches       create a batch; list them (to find one after a restart)
+//   GET  /batches/{id}, POST /batches/{id}/cancel
 
 import type { KeyKind } from '@shared/types'
 import { NetworkBlockedError, outboundAllowed } from '../../core/net-guard'
@@ -30,16 +34,27 @@ export const ALLOWED_PATHS = [
   '/responses',
   '/images/generations',
   '/images/edits',
-  '/organization/costs'
+  '/organization/costs',
+  '/files',
+  '/batches'
 ] as const
 export type FixedPath = (typeof ALLOWED_PATHS)[number]
 
 /** A response id (resp_…), the only variable part of a path. */
 const RESPONSE_PATH = /^\/responses\/resp_[A-Za-z0-9_-]{1,200}(\/cancel)?$/
-export type ApiPath = FixedPath | `/responses/${string}`
+/** A batch (batch_…) and its cancel; a file's content (file-…): Phase 15. */
+const BATCH_PATH = /^\/batches\/batch_[A-Za-z0-9_-]{1,200}(\/cancel)?$/
+const FILE_CONTENT_PATH = /^\/files\/file-[A-Za-z0-9_-]{1,200}\/content$/
+export type ApiPath =
+  FixedPath | `/responses/${string}` | `/batches/${string}` | `/files/${string}/content`
 
 export function pathAllowed(path: string): path is ApiPath {
-  return (ALLOWED_PATHS as readonly string[]).includes(path) || RESPONSE_PATH.test(path)
+  return (
+    (ALLOWED_PATHS as readonly string[]).includes(path) ||
+    RESPONSE_PATH.test(path) ||
+    BATCH_PATH.test(path) ||
+    FILE_CONTENT_PATH.test(path)
+  )
 }
 
 /** Paths only the Admin key may call (read-only). */
@@ -74,6 +89,10 @@ export interface ClientOptions {
 export interface RequestOptions {
   key?: KeyKind
   body?: unknown
+  /** A multipart form instead of a JSON body (Files upload). */
+  form?: FormData
+  /** What a streamed answer is (default: server-sent events). */
+  accept?: string
   query?: [string, string][]
   signal?: AbortSignal
   timeoutMs?: number
@@ -133,7 +152,8 @@ export class OpenAIClient {
       Accept: accept,
       'User-Agent': this.opts.userAgent ?? 'ImageStudio'
     }
-    if (o.body !== undefined) headers['Content-Type'] = 'application/json'
+    // A form sets its own multipart boundary.
+    if (o.body !== undefined && !o.form) headers['Content-Type'] = 'application/json'
     return { url, headers }
   }
 
@@ -150,7 +170,7 @@ export class OpenAIClient {
         {
           method,
           headers,
-          body: o.body === undefined ? undefined : JSON.stringify(o.body),
+          body: o.form ?? (o.body === undefined ? undefined : JSON.stringify(o.body)),
           signal
         },
         o.maxBytes ?? DEFAULT_MAX_BYTES
@@ -187,7 +207,7 @@ export class OpenAIClient {
   ): Promise<{ res: StreamResult; done: () => void }> {
     const sf = this.opts.streamFetcher
     if (!sf) throw new OpenAIError(transportError('blocked', 'Streaming isn’t set up.'))
-    const { url, headers } = await this.prepare(method, path, o, 'text/event-stream')
+    const { url, headers } = await this.prepare(method, path, o, o.accept ?? 'text/event-stream')
     const stop = new AbortController()
     const signal = o.signal ? AbortSignal.any([o.signal, stop.signal]) : stop.signal
     // Until the answer starts: the usual timeout.

@@ -56,6 +56,22 @@ import type { FfmpegStatus } from './ffmpeg'
 import type { SkillInfo, SkillInput, SkillsList } from './skills'
 import type { ConvertJob, Recipe } from './recipe'
 import type {
+  BatchJob,
+  BatchJobSettings,
+  CheckView,
+  ChunkPlan,
+  ChunkRequest,
+  ChunkView,
+  ColumnMap,
+  CsvPick,
+  ImportResult,
+  JobSummary,
+  PromptPreview,
+  RowFilter,
+  RowsPage,
+  ThumbPage
+} from './batch'
+import type {
   AppInfo,
   AppSettings,
   ConnectionResult,
@@ -649,6 +665,39 @@ export interface StudioApi {
 
   /** Windows' Back / Forward (mouse side buttons, keyboard Back key). */
   onNavigate(cb: (dir: 'back' | 'forward') => void): () => void
+
+  // ─── Batch from spreadsheet (Phase 15): the PC only, never the phone ───
+  batchJobs(): Promise<JobSummary[]>
+  /** A new job: its folder inside the main folder (never an existing one). */
+  batchCreate(name: string): Promise<BatchJob>
+  /** Template, model, quality (until the first chunk) and WebP copies. */
+  batchUpdate(id: string, patch: Partial<BatchJobSettings>): Promise<BatchJob>
+  /** The style: a preset's text, copied into the job (null: none). */
+  batchUsePreset(id: string, presetId: string | null): Promise<BatchJob>
+  /** Pick a CSV (the PC's dialog) and read its header. */
+  batchPickCsv(): Promise<CsvPick | null>
+  batchImport(id: string, path: string, columns: ColumnMap): Promise<ImportResult>
+  batchRows(id: string, filter: RowFilter, page: number): Promise<RowsPage>
+  /** The exact requests for the first 3 recipes. */
+  batchPreview(id: string): Promise<PromptPreview[]>
+  batchPlan(id: string, req: ChunkRequest): Promise<ChunkPlan>
+  /** Send a chunk you OK'd (the plan's token). */
+  batchSend(id: string, req: ChunkRequest, token: string): Promise<ChunkView>
+  /** Cancel at OpenAI (images already made are still charged). */
+  batchCancel(id: string, chunkId: string): Promise<ChunkView>
+  /** An unknown chunk you checked on OpenAI's site: its bound is no longer held. */
+  batchResolve(id: string, chunkId: string): Promise<ChunkView>
+  /** Set a stopped job aside: read-only for good; the other jobs send again. */
+  batchSetAside(id: string): Promise<BatchJob>
+  batchChunks(id: string): Promise<ChunkView[]>
+  batchThumbs(id: string, page: number): Promise<ThumbPage>
+  batchOpenFolder(id: string): Promise<void>
+  batchCheck(id: string): Promise<CheckView>
+  /** Write results.csv again; resolves to a problem, or null. */
+  batchWriteCsv(id: string): Promise<string | null>
+  /** Settings → Batch: choose the main folder. */
+  batchChooseFolder(): Promise<string | null>
+  onBatchChanged(cb: (e: { jobId: string }) => void): () => void
 }
 
 /** Save for print (Phase 14c): what one image would get. */

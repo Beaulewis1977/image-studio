@@ -242,13 +242,17 @@ function BudgetRow({
   label,
   hint,
   value,
-  onSave
+  onSave,
+  always = false
 }: {
   label: string
   hint: string
   value: BudgetLimit
   onSave: (v: BudgetLimit) => void
+  /** Always on and always a hard stop (the batch budget): only its amount changes. */
+  always?: boolean
 }) {
+  const on = always || value.enabled
   return (
     <Row label={label} hint={hint}>
       <div className="flex items-center gap-3">
@@ -257,23 +261,27 @@ function BudgetRow({
           value={value.usd}
           min={0.01}
           label={`${label} amount`}
-          disabled={!value.enabled}
+          disabled={!on}
           onSave={(usd) => onSave({ ...value, usd })}
         />
-        <label className="flex items-center gap-1.5 text-[12.5px]">
-          <Checkbox
-            checked={value.hardStop}
-            onCheckedChange={(v) => onSave({ ...value, hardStop: v === true })}
-            disabled={!value.enabled}
-            aria-label={`${label}: hard stop`}
+        {!always && (
+          <label className="flex items-center gap-1.5 text-[12.5px]">
+            <Checkbox
+              checked={value.hardStop}
+              onCheckedChange={(v) => onSave({ ...value, hardStop: v === true })}
+              disabled={!value.enabled}
+              aria-label={`${label}: hard stop`}
+            />
+            Hard stop
+          </label>
+        )}
+        {!always && (
+          <Switch
+            checked={value.enabled}
+            onCheckedChange={(enabled) => onSave({ ...value, enabled })}
+            aria-label={label}
           />
-          Hard stop
-        </label>
-        <Switch
-          checked={value.enabled}
-          onCheckedChange={(enabled) => onSave({ ...value, enabled })}
-          aria-label={label}
-        />
+        )}
       </div>
     </Row>
   )
@@ -320,6 +328,22 @@ export function BudgetFields({
           />
         </div>
       )}
+    </div>
+  )
+}
+
+/** Settings → Batch (Phase 15): the batch budget. */
+export function BatchBudgetField({ spending, save }: { spending: SpendingSettings; save: Save }) {
+  const levels = spending.warnAt.join('% and ')
+  return (
+    <div data-batch-budget>
+      <BudgetRow
+        label="Batch budget"
+        hint={`Batch chunks, per calendar month, on top of the OpenAI and overall budgets (they count it too). The daily cap never counts or stops a batch. Always on and always a hard stop (only the amount changes): a chunk that would go over it isn’t sent (no Send anyway); raise the budget first. Warns at ${levels}%.`}
+        value={spending.batch}
+        onSave={(batch) => save({ batch: { ...batch, enabled: true, hardStop: true } })}
+        always
+      />
     </div>
   )
 }

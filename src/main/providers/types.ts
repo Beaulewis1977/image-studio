@@ -12,6 +12,7 @@
 //    never lost or paid for twice.
 
 import type {
+  Cost,
   ErrorInfo,
   ModelInfo,
   ModelRef,
@@ -435,6 +436,71 @@ export interface VideoOps {
   run(req: VideoRequest, ctx: OpContext): Promise<VideoOutcome>
   resume?(handle: JobHandle, ctx: OpContext): Promise<VideoOutcome>
   cancel?(handle: JobHandle): Promise<void>
+}
+
+/** A batch at the provider (Phase 15), in the app's own words. */
+export interface BatchInfo {
+  id: string
+  /** The provider's status word (OpenAI: validating, in_progress, finalizing, completed, failed, expired, cancelling, cancelled). */
+  status: string
+  /** Finished: its results (if any) can be read; nothing more will run. */
+  ended: boolean
+  /** It never ran (the input was refused): nothing was charged. */
+  refused: boolean
+  inputFileId: string | null
+  outputFileId: string | null
+  errorFileId: string | null
+  createdAt: number
+  /** When it ended (ms), if it has. */
+  endedAt: number | null
+  counts: { total: number; completed: number; failed: number }
+  /** Usage totals, when reported. */
+  usage: { input: number; output: number } | null
+  /** The provider's message for a refused batch. */
+  errors: string | null
+  metadata: Record<string, string>
+}
+
+/** One request of an image batch (one image). */
+export interface BatchImageLine {
+  customId: string
+  model: string
+  prompt: string
+  size: string
+  quality: string
+  format: 'jpeg'
+  compression: number
+}
+
+/** One result line read back: an image with its cost, or a failure. */
+export type BatchResult =
+  | { customId: string; ok: true; image: Buffer; cost: Cost; format: string | null }
+  | { customId: string; ok: false; code: string; message: string; cost: Cost | null }
+
+/**
+ * Batch image jobs (Phase 15; OpenAI's Batch API only): an input file
+ * uploaded, a batch created from it, checked until it ends, its results
+ * file downloaded a piece at a time.
+ */
+export interface ImageBatchOps {
+  /** One request line (JSON, no line break). */
+  line(l: BatchImageLine): string
+  /** A result line → its image or failure (null: not a result line). */
+  parseResult(text: string, model: string): BatchResult | null
+  /** The batch price of usage lines (USD; unknown → null). */
+  price(lines: UsageLine[]): Cost
+  /** The estimate and the most one request can cost (usage lines). */
+  estimate(l: BatchImageLine): { estimate: UsageLine[]; bound: UsageLine[] } | null
+  /** The most a batch's usage totals can cost (every input token at the dearest input rate). */
+  usageBound(model: string, usage: { input: number; output: number }): number
+  /** Upload the request file: exactly these bytes (the ones the OK hashed). */
+  uploadInput(bytes: Uint8Array, signal?: AbortSignal): Promise<string>
+  create(inputFileId: string, metadata: Record<string, string>): Promise<BatchInfo>
+  get(id: string): Promise<BatchInfo>
+  list(after?: string): Promise<{ data: BatchInfo[]; more: boolean }>
+  cancel(id: string): Promise<BatchInfo>
+  /** Download a results file into `to` (streamed); resolves with its size. */
+  download(fileId: string, to: string, signal?: AbortSignal): Promise<number>
 }
 
 export interface Provider {

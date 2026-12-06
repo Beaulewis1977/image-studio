@@ -80,8 +80,35 @@ describe('the Billing summary', () => {
       { id: 'p2', name: 'Book', usd: 0.75 }
     ])
     expect(sum.credits).toEqual([])
-    // Only the video budget, which is on by default (Phase 9b).
-    expect(sum.budgets.map((b) => b.scope)).toEqual(['video'])
+    // Only the video and batch budgets, which are on by default (Phases 9b and 15).
+    expect(sum.budgets.map((b) => b.scope)).toEqual(['video', 'batch'])
+  })
+  it('a batch job’s spend shows as “Batch: <job name>”, never as a chat in the Trash', async () => {
+    dir = await makeTemp('bsum')
+    const now = startOfDay(2026, 11, 20, CHI) + 12 * 3_600_000
+    const spending: SpendingSettings = { ...DEFAULT_SETTINGS.spending, timeZone: CHI }
+    const ledger = new SpendLedger(
+      SpendLedger.pathIn(dir),
+      () => [dir],
+      () => now,
+      () => spending
+    )
+    await ledger.load()
+    await ledger.add(cost(3), { openai: 3 }, 'batch:job-1', 'c1', 'batch:c1', now, true)
+    await ledger.add(cost(1), { openai: 1 }, 'batch:job-2', 'c2', 'batch:c2', now, true)
+    const sum = billingSummary({
+      ledger,
+      spending,
+      sessions: [],
+      projects: [],
+      costs: null,
+      now,
+      batchJobs: [{ id: 'job-1', name: 'Recipe test A' }]
+    })
+    expect(sum.topSessions).toEqual([
+      { id: 'batch:job-1', title: 'Batch: Recipe test A', projectId: null, usd: 3, gone: true },
+      { id: 'batch:job-2', title: 'Batch: a job that’s gone', projectId: null, usd: 1, gone: true }
+    ])
   })
 
   it('Image Studio’s OpenAI project: the credit period (no OpenAI budget needed) and the app’s own number for it', async () => {
@@ -138,7 +165,7 @@ describe('the Billing summary', () => {
       costs: { status: () => status, refresh: async () => status, reportedForDay: () => undefined },
       now
     })
-    expect(sum.budgets.map((b) => b.scope)).toEqual(['overall', 'video'])
+    expect(sum.budgets.map((b) => b.scope)).toEqual(['overall', 'video', 'batch'])
     expect(sum.projectSince).toBe(day(startOfDay(2026, 11, 15, CHI)))
     expect(sum.projectReported).toBeCloseTo(3.2, 9)
     expect(sum.projectLocal).toBe(3)

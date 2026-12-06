@@ -10,7 +10,7 @@ import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { protocol } from 'electron'
-import { ASSET_SCHEME } from '../core/net-guard'
+import { ASSET_SCHEME, BATCH_SCHEME } from '../core/net-guard'
 import { videoSpan } from '../core/byte-range'
 
 /** Before the app is ready: the scheme is standard and secure (so <img> can load it). */
@@ -20,8 +20,39 @@ export function registerAssetScheme(): void {
     {
       scheme: ASSET_SCHEME,
       privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
-    }
+    },
+    // The Batch page's thumbnails (Phase 15): images only.
+    { scheme: BATCH_SCHEME, privileges: { standard: true, secure: true } }
   ])
+}
+
+/**
+ * studio-batch://<job id>/<recipe id> (Phase 15): a master a batch job
+ * recorded, read only through the job's folder rule and only with the bytes
+ * recorded for it (`masterOf` does both), never any other file.
+ */
+export function handleBatchProtocol(
+  masterOf: (jobId: string, recipeId: string) => Promise<Buffer | null>
+): void {
+  protocol.handle(BATCH_SCHEME, async (req) => {
+    const m =
+      /^studio-batch:\/\/([A-Za-z0-9-]{1,80})\/([A-Za-z0-9._-]{1,64})\/?(?:\?[\w=.-]*)?$/i.exec(
+        req.url
+      )
+    if (!m) return new Response('Not found', { status: 404 })
+    const bytes = await masterOf(m[1], decodeURIComponent(m[2])).catch(() => null)
+    if (!bytes) return new Response('Not found', { status: 404 })
+    const type = bytes[0] === 0x89 ? 'image/png' : bytes[0] === 0x52 ? 'image/webp' : 'image/jpeg'
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': type,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=3600'
+      }
+    })
+  })
 }
 
 export function handleAssetProtocol(

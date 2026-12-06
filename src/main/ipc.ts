@@ -97,6 +97,8 @@ export interface IpcDeps {
   skills: SkillStore
   spend: SpendLedger
   costs: CostsReader
+  /** Batch jobs (Phase 15), for the Billing page's "Batch: <job name>". */
+  batchJobs?: () => readonly { id: string; name: string }[]
   window: () => BrowserWindow | undefined
   applyTheme: (pref: ThemePref, resolved: 'light' | 'dark') => void
 }
@@ -323,7 +325,8 @@ export function registerIpc(d: IpcDeps): void {
       sessions: d.db.sessions.list(),
       projects: d.db.projects.list(),
       costs: d.costs,
-      now: Date.now()
+      now: Date.now(),
+      batchJobs: d.batchJobs?.() ?? []
     })
   )
   // The bundled price tables (Settings shows your own prices beside them). PC only.

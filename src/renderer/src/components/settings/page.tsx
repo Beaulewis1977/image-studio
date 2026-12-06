@@ -23,6 +23,7 @@ import {
   ChevronDown,
   Database,
   Film,
+  Layers,
   Folder,
   Image,
   KeyRound,
@@ -73,6 +74,7 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
   grid: LayoutGrid,
   phone: Smartphone,
   film: Film,
+  layers: Layers,
   database: Database,
   wrench: Wrench
 }

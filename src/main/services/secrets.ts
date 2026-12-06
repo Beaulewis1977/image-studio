@@ -480,6 +480,32 @@ export class SecretsService {
     const p = this.store.value.providers[provider]
     const id = kind === 'admin' ? (provider === LEGACY_PROVIDER ? 'admin' : null) : p?.active
     if (!id) return null
+    return this.decryptSaved(provider, id)
+  }
+
+  /**
+   * A saved key by its fingerprint (a batch job's own key, Phase 15: the
+   * same key added again is found again), whichever key is in use; its id,
+   * the start of its SHA-256 and its name only (never the key). No `fp`: the
+   * key in use. null when there's none.
+   */
+  keyRef(provider: string, fp?: string): { id: string; fp: string; name: string } | null {
+    const p = this.store.value.providers[provider]
+    const k =
+      fp === undefined
+        ? p?.keys.find((x) => x.id === p.active)
+        : p?.keys.find((x) => x.fp.slice(0, 16) === fp)
+    return k ? { id: k.id, fp: k.fp.slice(0, 16), name: k.name } : null
+  }
+
+  /** The saved key with that fingerprint, decrypted (main process only). */
+  async getByFp(provider: string, fp: string): Promise<string | null> {
+    const ref = this.keyRef(provider, fp)
+    return ref ? this.decryptSaved(provider, ref.id) : null
+  }
+
+  private async decryptSaved(provider: string, id: string): Promise<string | null> {
+    const p = this.store.value.providers[provider]
     const saved = id === 'admin' ? p?.admin : p?.keys.find((k) => k.id === id)
     if (!saved) return null
     const slot = slotOf(provider, id)

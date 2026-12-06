@@ -216,7 +216,19 @@ describe('OpenAI client against the fake server', () => {
   })
 
   it('only allow-listed endpoints, and the Admin key only reads costs', async () => {
-    expect(() => client.url('/files' as never)).toThrow(NetworkBlockedError)
+    expect(() => client.url('/uploads' as never)).toThrow(NetworkBlockedError)
+    expect(() => client.url('/files/file-abc' as never)).toThrow(NetworkBlockedError)
+    expect(() => client.url('/files/file-abc/content/x' as never)).toThrow(NetworkBlockedError)
+    expect(() => client.url('/batches/batch_1/../x' as never)).toThrow(NetworkBlockedError)
+    expect(() => client.url('/batches/abc' as never)).toThrow(NetworkBlockedError)
+    // Phase 15: the Files and Batch API, on the same base.
+    expect(client.url('/files')).toBe(`${client.base}/files`)
+    expect(client.url('/batches/batch_abc123/cancel')).toBe(
+      `${client.base}/batches/batch_abc123/cancel`
+    )
+    expect(client.url('/files/file-abc123/content')).toBe(
+      `${client.base}/files/file-abc123/content`
+    )
     await expect(
       client.request('GET', '/organization/costs', { key: 'api' })
     ).rejects.toMatchObject({ info: { kind: 'blocked' } })

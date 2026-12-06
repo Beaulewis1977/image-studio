@@ -30,6 +30,7 @@
     "tests/browser/types.ts",
     "tests/browser/stub-gallery.ts",
     "tests/browser/stub-billing.ts",
+    "tests/browser/stub-batch.ts",
     "tests/browser/stub-phone.ts",
     "tests/phone-web-api.test.ts",
     "tests/renderer-lib.test.ts",

@@ -56,6 +56,8 @@ export const BACKUP_ITEMS = [
   // Phase 14a: your skills (SKILL.md text) and the texts "What was sent" points to (no keys).
   'skills',
   'texts'
+  // Never batch\ (Phase 15): a restore leaves batch jobs' records exactly as
+  // they are, and each job's folder carries its own sent list.
 ] as const
 /** Inside those, never: caches that are made again. */
 const SKIP_INSIDE = new Set(['db/costs-cache.json'])

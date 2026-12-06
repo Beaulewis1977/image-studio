@@ -25,6 +25,7 @@ import { ArchivedView } from '@/views/PlaceholderViews'
 import { ProjectView } from '@/views/ProjectView'
 import { GalleryView } from '@/views/GalleryView'
 import { BillingView } from '@/views/BillingView'
+import { BatchView } from '@/views/BatchView'
 import { ChatView } from '@/views/ChatView'
 
 const SettingsView = lazy(() =>
@@ -46,6 +47,8 @@ function Screen() {
       return <GalleryView />
     case 'billing':
       return <BillingView />
+    case 'batch':
+      return <BatchView />
     case 'session':
       return <ChatView />
     case 'project':

@@ -46,29 +46,32 @@ export async function writeNdjson(
 /**
  * Append rows. A torn last line (power loss mid-append) would swallow the
  * first new row, so it's ended first: only the torn line is lost. `sync`:
- * the rows are on disk (fsync) before this resolves.
+ * the rows are on disk (fsync) before this resolves. `existing`: never make
+ * the file (a record that went missing stays missing: this throws).
  */
 export function appendNdjson(
   path: string,
   rows: unknown[],
   roots: readonly string[],
-  sync = false
+  sync = false,
+  existing = false
 ): Promise<number> {
   if (!rows.length) return Promise.resolve(0)
   // Never cut short by a forced quit (a torn row is skipped when read, but the
   // row would be lost): finished, or not started.
-  return guardWrite(() => appendNow(path, rows, roots, sync))
+  return guardWrite(() => appendNow(path, rows, roots, sync, existing))
 }
 
 async function appendNow(
   path: string,
   rows: unknown[],
   roots: readonly string[],
-  sync: boolean
+  sync: boolean,
+  existing: boolean
 ): Promise<number> {
   await assertRealInside(path, roots)
-  await mkdir(dirname(path), { recursive: true })
-  const fh = await open(path, 'a+')
+  if (!existing) await mkdir(dirname(path), { recursive: true })
+  const fh = await open(path, existing ? 'r+' : 'a+')
   try {
     const { size } = await fh.stat()
     let lead = ''
@@ -81,7 +84,9 @@ async function appendNow(
     const data = Buffer.from(text, 'utf8')
     let done = 0
     while (done < data.length) {
-      const { bytesWritten } = await fh.write(data, done, data.length - done)
+      // 'r+' writes where it's told (the end); 'a+' always appends.
+      const at = existing ? size + done : null
+      const { bytesWritten } = await fh.write(data, done, data.length - done, at)
       if (!(bytesWritten > 0)) throw new Error('The disk took no more data (is it full?)')
       done += bytesWritten
     }
