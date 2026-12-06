@@ -83,7 +83,7 @@ describe('the Billing summary', () => {
     // Only the video and batch budgets, which are on by default (Phases 9b and 15).
     expect(sum.budgets.map((b) => b.scope)).toEqual(['video', 'batch'])
   })
-  it('a batch job’s spend shows as “Batch: <job name>”, never as a chat in the Trash', async () => {
+  it('batch spend is listed per job, every job (never cut to 8), never among the chats; amounts unchanged (1.8.1)', async () => {
     dir = await makeTemp('bsum')
     const now = startOfDay(2026, 11, 20, CHI) + 12 * 3_600_000
     const spending: SpendingSettings = { ...DEFAULT_SETTINGS.spending, timeZone: CHI }
@@ -94,21 +94,75 @@ describe('the Billing summary', () => {
       () => spending
     )
     await ledger.load()
-    await ledger.add(cost(3), { openai: 3 }, 'batch:job-1', 'c1', 'batch:c1', now, true)
-    await ledger.add(cost(1), { openai: 1 }, 'batch:job-2', 'c2', 'batch:c2', now, true)
+    // Ten chats that spent more than any batch job, and twelve small jobs.
+    for (let i = 0; i < 10; i++)
+      await ledger.add(cost(5 + i), { openai: 5 + i }, `s${i}`, `m${i}`, `j${i}`, now)
+    const jobs: { id: string; name: string; trashed?: unknown; removed?: unknown }[] = []
+    for (let i = 0; i < 12; i++) {
+      const usd = 0.001 * (i + 1)
+      await ledger.add(
+        cost(usd),
+        { openai: usd },
+        `batch:job-${i}`,
+        `c${i}`,
+        `batch:c${i}`,
+        now,
+        true
+      )
+      jobs.push({
+        id: `job-${i}`,
+        name: `Job ${i}`,
+        ...(i === 1 ? { trashed: { at: now, item: 't' } } : {}),
+        ...(i === 2 ? { removed: { at: now } } : {})
+      })
+    }
+    // One job with no record at all (it never happens since 1.8.1 keeps them; still named).
+    await ledger.add(cost(0.5), { openai: 0.5 }, 'batch:lost', 'cx', 'batch:cx', now, true)
+    const sessions = Array.from({ length: 10 }, (_, i) => ({
+      id: `s${i}`,
+      title: `Chat ${i}`,
+      projectId: null,
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 1
+    }))
     const sum = billingSummary({
       ledger,
       spending,
-      sessions: [],
+      sessions,
       projects: [],
       costs: null,
       now,
-      batchJobs: [{ id: 'job-1', name: 'Recipe test A' }]
+      batchJobs: jobs
     })
-    expect(sum.topSessions).toEqual([
-      { id: 'batch:job-1', title: 'Batch: Recipe test A', projectId: null, usd: 3, gone: true },
-      { id: 'batch:job-2', title: 'Batch: a job that’s gone', projectId: null, usd: 1, gone: true }
-    ])
+    // Chats only, the 8 that spent most.
+    expect(sum.topSessions.map((t) => t.id)).toEqual([9, 8, 7, 6, 5, 4, 3, 2].map((i) => `s${i}`))
+    // Every job with spend, most first, with its state.
+    expect(sum.batchJobs).toHaveLength(13)
+    expect(sum.batchJobs[0]).toEqual({
+      id: 'lost',
+      name: 'A job that’s gone',
+      usd: 0.5,
+      state: 'gone'
+    })
+    expect(sum.batchJobs.find((j) => j.id === 'job-1')).toEqual({
+      id: 'job-1',
+      name: 'Job 1',
+      usd: 0.002,
+      state: 'trashed'
+    })
+    expect(sum.batchJobs.find((j) => j.id === 'job-2')?.state).toBe('removed')
+    expect(sum.batchJobs.find((j) => j.id === 'job-0')).toEqual({
+      id: 'job-0',
+      name: 'Job 0',
+      usd: 0.001,
+      state: 'shown'
+    })
+    // No amount changes: the month's total, the projects' "No project" line and the batch line.
+    const batchSum = sum.batchJobs.reduce((n, j) => n + j.usd, 0)
+    const chatSum = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14].reduce((n, x) => n + x, 0)
+    expect(sum.totals.month).toBeCloseTo(chatSum + batchSum, 10)
+    expect(sum.topProjects).toEqual([{ id: null, name: 'No project', usd: sum.totals.month }])
   })
 
   it('Image Studio’s OpenAI project: the credit period (no OpenAI budget needed) and the app’s own number for it', async () => {

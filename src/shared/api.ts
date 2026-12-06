@@ -220,7 +220,19 @@ export interface BillingSummary {
   days: { day: string; usd: number }[]
   /** The last 12 months (YYYY-MM). */
   months: { month: string; usd: number }[]
+  /** The chats that spent most this month (batch jobs aren't chats: they're in `batchJobs`). */
   topSessions: { id: string; title: string; projectId: string | null; usd: number; gone: boolean }[]
+  /**
+   * Batch spend this month, per job (1.8.1): every job with spend, most first
+   * (never cut short). `state`: in the Trash, removed from it (Empty Trash),
+   * or no record of it at all.
+   */
+  batchJobs: {
+    id: string
+    name: string
+    usd: number
+    state: 'shown' | 'trashed' | 'removed' | 'gone'
+  }[]
   topProjects: { id: string | null; name: string; usd: number }[]
   credits: {
     provider: string

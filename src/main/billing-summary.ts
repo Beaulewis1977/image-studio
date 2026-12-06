@@ -20,8 +20,11 @@ export function billingSummary(o: {
   projects: readonly Project[]
   costs: CostsReader | null
   now: number
-  /** Batch jobs (Phase 15): their spend is shown as "Batch: <job name>", never as a chat. */
-  batchJobs?: readonly { id: string; name: string }[]
+  /**
+   * Batch jobs (Phase 15), those in the Trash or removed from it included
+   * (1.8.1): their spend is listed per job, never as a chat.
+   */
+  batchJobs?: readonly { id: string; name: string; trashed?: unknown; removed?: unknown }[]
 }): BillingSummary {
   const { ledger, now } = o
   const tz = ledger.timeZone()
@@ -59,19 +62,28 @@ export function billingSummary(o: {
   }
   const sessions = new Map(o.sessions.map((s) => [s.id, s]))
   const projects = new Map(o.projects.map((p) => [p.id, p]))
-  const batchJobs = new Map((o.batchJobs ?? []).map((j) => [`batch:${j.id}`, j.name]))
+  const jobs = new Map((o.batchJobs ?? []).map((j) => [`batch:${j.id}`, j]))
+  // A batch job's spend (its rows are marked batch:<job id>): listed per job
+  // (1.8.1), every one of them, never among the chats. Amounts as recorded.
+  const isBatch = (id: string): boolean => !sessions.has(id) && id.startsWith('batch:')
+  const batchList = [...perSession.entries()]
+    .filter(([id]) => isBatch(id))
+    .map(([id, usd]) => {
+      const j = jobs.get(id)
+      const state: 'shown' | 'trashed' | 'removed' | 'gone' = !j
+        ? 'gone'
+        : j.removed
+          ? 'removed'
+          : j.trashed
+            ? 'trashed'
+            : 'shown'
+      return { id: id.slice('batch:'.length), name: j?.name ?? 'A job that’s gone', usd, state }
+    })
+    .sort((a, b) => b.usd - a.usd)
   const topSessions = [...perSession.entries()]
+    .filter(([id]) => !isBatch(id))
     .map(([id, usd]) => {
       const s = sessions.get(id)
-      // A batch job's spend (its rows are marked batch:<job id>): not a chat.
-      if (!s && id.startsWith('batch:'))
-        return {
-          id,
-          title: `Batch: ${batchJobs.get(id) ?? 'a job that’s gone'}`,
-          projectId: null,
-          usd,
-          gone: true
-        }
       return {
         id,
         title: s?.title ?? 'A chat in the Trash',
@@ -138,6 +150,7 @@ export function billingSummary(o: {
     days,
     months,
     topSessions,
+    batchJobs: batchList,
     topProjects,
     credits,
     budgets,

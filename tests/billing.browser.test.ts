@@ -61,6 +61,14 @@ describe('the Billing page', () => {
       expect(await main.locator('[data-month-totals]').textContent()).toContain(
         'not split (before 0.5.0)'
       )
+      // Batch spend per job (1.8.1): every job, in the Trash or removed too, never as a chat.
+      const jobs = main.locator('[data-batch-jobs] > li')
+      expect(await jobs.allTextContents()).toEqual([
+        expect.stringMatching(/^Recipe test A\$0\.03$/),
+        expect.stringMatching(/^RC18 W \(in the Trash\)\$0\.0\d+$/),
+        expect.stringMatching(/^RC18 C \(removed\)\$0\.0\d+$/)
+      ])
+      expect(await main.locator('[data-top-chats]').textContent()).not.toContain('Batch')
       await main.locator('[data-top-projects]').getByRole('button', { name: 'Brand kit' }).click()
       await page.getByRole('main', { name: 'Project' }).waitFor()
     } finally {
