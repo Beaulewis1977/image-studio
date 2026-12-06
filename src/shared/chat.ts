@@ -140,6 +140,8 @@ export interface ConfirmNeed {
     | 'video'
     | 'may-charge-again'
     | 'daily-cap'
+    /** The spending record can't be read (1.8.1): nothing paid is sent; no override. */
+    | 'spend-unreadable'
     | 'approval'
     | 'budget'
     | 'billed-to-card'
