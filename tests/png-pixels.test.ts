@@ -18,6 +18,7 @@ import {
   writeRgbaPng
 } from '../src/main/edits/png'
 import { encodePng as fixturesEncode } from '../src/main/fixtures/png'
+import { longestBlock } from './event-loop'
 
 /** A PNG of any type from raw scanlines (each already with its filter byte). */
 function rawPng(
@@ -119,17 +120,13 @@ describe('pngPixels', () => {
     for (let i = 0; i < data.length; i++) data[i] = (i * 2654435761) >>> 24
     const png = await writeRgbaPng({ width: w, height: w, data })
     for (const decode of [async () => pngAlpha(png), () => pngPixels(png, w * w)]) {
-      // The longest time nothing else could run while it decodes (up to the next tick after it).
-      let last = performance.now()
-      let worst = 0
-      const tick = setInterval(() => {
-        const now = performance.now()
-        worst = Math.max(worst, now - last)
-        last = now
-      }, 1)
-      await decode()
-      await new Promise((r) => setTimeout(r, 5))
-      clearInterval(tick)
+      // The longest stretch nothing else could run while it decodes (up to the
+      // next turn after it), in the main thread's own CPU time: other test
+      // files running at the same time can't make it look longer.
+      const worst = await longestBlock(async () => {
+        await decode()
+        await new Promise((r) => setTimeout(r, 5))
+      })
       expect(worst).toBeLessThan(100)
     }
   })
@@ -139,16 +136,12 @@ describe('pngPixels', () => {
     const hgt = 2192
     // Random, so the IDAT stays big (about the size of the pixels).
     const data = randomFillSync(new Uint8Array(w * hgt * 4))
-    let last = performance.now()
-    let worst = 0
-    const tick = setInterval(() => {
-      const now = performance.now()
-      worst = Math.max(worst, now - last)
-      last = now
-    }, 1)
-    const png = await writeRgbaPng({ width: w, height: hgt, data })
-    await new Promise((r) => setTimeout(r, 5))
-    clearInterval(tick)
+    // In the main thread's own CPU time (see the decode test above).
+    let png: Buffer = Buffer.alloc(0)
+    const worst = await longestBlock(async () => {
+      png = await writeRgbaPng({ width: w, height: hgt, data })
+      await new Promise((r) => setTimeout(r, 5))
+    })
     expect(pngChunks(png).find((c) => c.type === 'IDAT')!.data.length).toBeGreaterThan(30_000_000)
     expect(worst).toBeLessThan(50)
   })
