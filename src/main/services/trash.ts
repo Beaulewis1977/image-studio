@@ -362,6 +362,15 @@ export class TrashService {
     const { db } = this.o
     if (j.op === 'delete') {
       await this.removeNow(j.ids)
+      // A batch job's entry that couldn't be finished (its job list can't be
+      // read, 1.8.1) keeps the journal: the Empty finishes at a later start.
+      const ids = new Set(j.ids)
+      if (
+        this.store.value.items.some(
+          (i) => ids.has(i.id) && i.entries.some((e) => e.kind === 'batchJob')
+        )
+      )
+        throw new Error('A batch job in the Trash waits until its job list can be read.')
       await this.clearJournal()
       return
     }

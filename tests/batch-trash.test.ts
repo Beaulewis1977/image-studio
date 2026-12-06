@@ -20,6 +20,7 @@ import { OpenAIClient } from '../src/main/providers/openai/client'
 import type { ImageBatchOps } from '../src/main/providers/types'
 import { Database } from '../src/main/services/db'
 import { TrashService } from '../src/main/services/trash'
+import { handleBatchProtocol } from '../src/main/services/asset-protocol'
 import { trashJobText, type BatchJob, type BatchKey, type ColumnMap } from '../src/shared/batch'
 import { monthRange } from '../src/shared/billing'
 import { DEFAULT_SETTINGS, type SpendingSettings } from '../src/shared/types'
@@ -47,6 +48,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
   }
 })
+
+/** Electron's protocol, caught: the studio-batch:// handler the app registers. */
+const proto = vi.hoisted(() => ({
+  handlers: new Map<string, (req: { url: string }) => Promise<Response>>()
+}))
+vi.mock('electron', () => ({
+  protocol: {
+    handle: (scheme: string, fn: (req: { url: string }) => Promise<Response>) => {
+      proto.handlers.set(scheme, fn)
+    }
+  }
+}))
 
 const COLS: ColumnMap = {
   recipe_id: 'recipe_id',
@@ -444,6 +457,20 @@ describe('in the Trash: hidden, nothing touched, money unchanged', () => {
     expect(await store.thumbFile('no-such-job', 'RS-000001')).toBeNull()
   })
 
+  it('studio-batch:// never lets the window keep a thumbnail, so a job moved to the Trash shows none at once', async () => {
+    await done(1)
+    // The route the app registers (index.ts), over this store.
+    handleBatchProtocol((jobId, recipeId) => store.thumbFile(jobId, recipeId))
+    const get = proto.handlers.get('studio-batch')!
+    const url = `studio-batch://${job.id}/RS-000001?v=abc`
+    const ok = await get({ url })
+    expect(ok.status).toBe(200)
+    // Not cacheable: every request reaches the Trash check, never the window's cache.
+    expect(ok.headers.get('Cache-Control')).toBe('no-store')
+    await moveToTrash()
+    expect((await get({ url })).status).toBe(404)
+  })
+
   it('an Empty Trash the app closed in the middle of is finished at the next start, before the batch service exists', async () => {
     await done(1)
     const item = await moveToTrash()
@@ -472,6 +499,54 @@ describe('in the Trash: hidden, nothing touched, money unchanged', () => {
     // Nothing of it was deleted.
     expect((await stat(join(store.jobDir(job.id), 'log.ndjson'))).isFile()).toBe(true)
     expect((await stat(join(job.folder, 'masters', 'RS-000001.jpg'))).isFile()).toBe(true)
+  })
+
+  it('an interrupted Empty Trash with jobs.json unreadable changes nothing; a start that can read it finishes it', async () => {
+    await done(1)
+    const item = await moveToTrash()
+    await writeFile(
+      join(data, 'trash-journal.json'),
+      JSON.stringify({ op: 'delete', ids: [item.id], at: now })
+    )
+    const jobsPath = join(store.dir(), 'jobs.json')
+    const good = await readFile(jobsPath)
+    // The job list can't be read at this start (damaged).
+    await writeFile(jobsPath, 'not json')
+    const start = async (): Promise<TrashService> => {
+      store = new BatchStore(data, () => main)
+      await store.load()
+      const t = new TrashService({
+        path: join(data, 'trash.json'),
+        roots: () => [data, library],
+        db,
+        libraryDir: () => library,
+        now: () => now,
+        batchJobs: batchTrashHooks(
+          store,
+          () => undefined,
+          () => now
+        )
+      })
+      await t.load()
+      // As at start: a mark with no Trash item comes back (never while the list can't be read).
+      await store.untrashOrphans(new Set(t.list().map((i) => i.id)))
+      return t
+    }
+    const first = await start()
+    expect(store.jobsProblem).toBeTruthy()
+    // Nothing changed: the entry is still in the Trash, the journal still there, jobs.json as it was.
+    expect(first.list().map((i) => i.id)).toEqual([item.id])
+    expect((await stat(join(data, 'trash-journal.json'))).isFile()).toBe(true)
+    expect(await readFile(jobsPath, 'utf8')).toBe('not json')
+    // Readable again: the next start finishes the Empty Trash.
+    await writeFile(jobsPath, good)
+    const second = await start()
+    expect(store.jobsProblem).toBeNull()
+    expect(second.list()).toHaveLength(0)
+    expect(store.find(job.id)?.removed).toEqual({ at: now })
+    expect(store.find(job.id)?.trashed).toBeUndefined()
+    expect(store.shown()).toHaveLength(0)
+    await expect(stat(join(data, 'trash-journal.json'))).rejects.toThrow()
   })
 
   it('a refused move never touches a hold that’s still there', async () => {

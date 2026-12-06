@@ -141,12 +141,16 @@ export function batchTrashHooks(
       if (!s) return Promise.reject(new BatchError('Batch jobs aren’t ready yet.'))
       return s.trash(id, item)
     },
+    // The job list can't be read (jobs.json): nothing changes for batch jobs
+    // or their Trash entries; the Trash keeps them for a start that can read it.
     restore: async (rec) => {
+      if (store.jobsProblem) throw new BatchError(store.jobsProblem)
       const s = service()
       if (s) await s.untrash(rec)
       else await store.unmarkTrashed(rec.id, rec.item)
     },
     remove: async (rec) => {
+      if (store.jobsProblem) throw new BatchError(store.jobsProblem)
       await store.markRemoved(rec.id, rec.item, now())
     }
   }

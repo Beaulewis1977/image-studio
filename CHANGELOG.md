@@ -47,6 +47,11 @@ Small fixes after 1.8.0. No new dependencies, hosts or settings.
 - While the spending record can't be read, requests priced at a known $0
   (a custom endpoint whose prices you set to $0, say) are blocked too: the
   rule is simply "nothing is sent until the record can be read".
+- If the batch job list (`jobs.json`) can't be read, nothing changes for
+  batch jobs or their Trash entries: Restore and Empty Trash leave them as
+  they are. An Empty Trash the app closed in the middle of then waits for a
+  start that can read the list, and until then the Trash refuses changes (as
+  for any unfinished Trash operation).
 - If the app closes in the middle of restoring a batch job, the job may be
   back on the Batch page while its Trash entry stays; restoring or emptying
   that entry then does nothing.
