@@ -438,3 +438,83 @@ describe('the Batch page', () => {
     }
   })
 })
+
+describe('Move job to Trash (1.8.1)', () => {
+  it('a job with a chunk at OpenAI can’t go, and says why', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as {
+            stub: { batch: { chunks: Record<string, { state: string; status?: string }[]> } }
+          }
+        ).stub.batch
+        s.chunks['job-recipe-test-a'][0].state = 'submitted'
+        s.chunks['job-recipe-test-a'][0].status = 'in_progress'
+      })
+      await openBatch(page)
+      const main = batchPage(page)
+      const button = main.locator('[data-batch-trash]')
+      await button.waitFor()
+      expect(await button.isDisabled()).toBe(true)
+      expect(await main.locator('[data-batch-trash-block]').textContent()).toBe(
+        'A chunk is still at OpenAI or being saved: wait until it’s done.'
+      )
+      expect(await button.getAttribute('aria-describedby')).toBe('trash-block-job-recipe-test-a')
+      expect(await calls(page, 'batchTrash')).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('asks first (folder untouched, money counted, what Empty Trash does), then it’s in the Trash and Restore brings it back', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await openBatch(page)
+      const main = batchPage(page)
+      const button = main.locator('[data-batch-trash]')
+      await button.waitFor()
+      expect(await button.isDisabled()).toBe(false)
+      expect(await main.locator('[data-batch-trash-block]').count()).toBe(0)
+      await button.click()
+      const dialog = page.getByRole('alertdialog')
+      await dialog.waitFor()
+      const text = await dialog.textContent()
+      expect(text).toContain('Move “Recipe test A” to the Trash?')
+      expect(text).toContain('Nothing in its folder is moved, renamed or deleted')
+      expect(text).toContain('Its spending stays counted in Billing and the batch budget')
+      expect(text).toContain(
+        'Emptying the Trash later only removes it from the Trash list; the app keeps its small records, and never touches its folder: that’s yours to delete by hand.'
+      )
+      expect(await calls(page, 'batchTrash')).toEqual([])
+      await dialog.getByRole('button', { name: 'Move to Trash' }).click()
+      await main.getByText('No batch job yet').waitFor()
+      expect(await calls(page, 'batchTrash')).toEqual([['job-recipe-test-a']])
+
+      await side(page)
+        .getByRole('button', { name: /^Trash/ })
+        .click()
+      const item = page.locator('[data-trash-item="trash-batch-job-recipe-test-a"]')
+      await item.waitFor()
+      expect(await item.textContent()).toContain('Batch job “Recipe test A”')
+      // Empty Trash says a batch job is only taken off the list.
+      await item.locator('[data-delete-forever]').click()
+      const del = page.getByRole('alertdialog')
+      expect(await del.locator('[data-delete-batch-jobs]').textContent()).toContain(
+        '1 batch job: only taken off this list.'
+      )
+      await del.getByRole('button', { name: 'Cancel' }).click()
+      await del.waitFor({ state: 'hidden' })
+      await item.locator('[data-restore]').click()
+      await item.waitFor({ state: 'detached' })
+      await openBatch(page)
+      expect(await main.locator('[data-batch-title]').textContent()).toBe('Recipe test A')
+    } finally {
+      await closePage(page)
+    }
+  })
+})

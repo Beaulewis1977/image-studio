@@ -42,6 +42,7 @@ import {
   idKey,
   templateProblem,
   type BatchJob,
+  type BatchJobRecord,
   type BatchJobSettings,
   type BatchKey,
   type BatchRecipe,
@@ -57,7 +58,7 @@ import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import type { SpendLedger } from '../chat/spend'
 import type { BatchImageLine, BatchInfo, ImageBatchOps } from '../providers/types'
-import { folderProblem, removeTemp } from './folder'
+import { folderProblem, removeTemp, writingIn } from './folder'
 import { OPEN_STATES, type ChunkRecord, type ChunkRemote, type FailEvent } from './log'
 import { BREATHE_EVERY, BatchError, breathe, promptHash, type BatchStore } from './store'
 
@@ -74,6 +75,9 @@ export const BATCH_CARD =
   'Batch spend is treated as billed to your card: the app doesn’t count on your credit for it.'
 export const SET_ASIDE =
   'This job was set aside: it’s read-only and never sends, imports or redoes again.'
+
+/** A stopped or set-aside job can't go to the Trash (1.8.1). */
+export const TRASH_STAYS = 'A stopped or set-aside job stays on the Batch page.'
 
 export const NO_JOB_KEY =
   'This job sent a chunk before the app recorded which key it uses (an earlier build), so it’s paused and sends nothing. Make a new job for new chunks.'
@@ -260,6 +264,67 @@ export class BatchService {
       this.changed(jobId)
       return job
     })
+  }
+
+  // ─── The Trash (1.8.1) ────────────────────────────────────────────────
+
+  /**
+   * Why a job can't go to the Trash now, or null: only a job with nothing
+   * open (no chunk uploaded, at OpenAI or being saved; no unresolved hold; no
+   * send, import, estimate or cancel under way; no results.csv or report
+   * being written), and never a stopped or set-aside job.
+   */
+  async trashBlock(jobId: string): Promise<string | null> {
+    const busy = this.locks.get(jobId)
+    if (busy) return `Wait until ${busy} is done.`
+    return this.trashProblem(jobId)
+  }
+
+  private async trashProblem(jobId: string): Promise<string | null> {
+    const job = this.d.store.find(jobId)
+    if (!job || job.removed) return 'That job isn’t there any more.'
+    if (job.trashed) return 'That job is already in the Trash.'
+    const l = await this.d.store.log(jobId)
+    if (job.setAside || l.stopped) return TRASH_STAYS
+    if (l.openChunks().length || [...this.busy].some((id) => l.chunk(id)))
+      return 'A chunk is still at OpenAI or being saved: wait until it’s done.'
+    if (l.allChunks().some((c) => c.state === 'unknown' && !resolved(job, c)))
+      return 'A chunk’s most is still held: Resolve… it first.'
+    if (writingIn(job))
+      return 'Its results.csv or check report is being written: try again in a moment.'
+    return null
+  }
+
+  /**
+   * Move a job to the Trash (the Trash calls this with its new item's id):
+   * checked again inside the job's lock, then only marked in jobs.json. Its
+   * folder, records, sent lists, spending and holds are left as they are.
+   */
+  trash(jobId: string, item: string): Promise<BatchJobRecord> {
+    return this.locked(jobId, 'moving the job to the Trash', async () => {
+      const why = await this.trashProblem(jobId)
+      if (why) throw new BatchError(why)
+      const job = this.d.store.get(jobId)
+      // Checked once more with no wait before the mark (a save or a write can't start in between).
+      const l = await this.d.store.log(jobId)
+      if (l.openChunks().length || writingIn(job))
+        throw new BatchError('The job just started something: try again in a moment.')
+      // The mark is set before markTrashed's first wait: from here, nothing writes to the folder.
+      await this.d.store.markTrashed(jobId, item, this.now())
+      await this.forget(jobId)
+      this.changed(jobId)
+      return { id: job.id, name: job.name, folder: job.folder, item }
+    })
+  }
+
+  /** Back from the Trash as it was (only a job marked with that Trash item; anything else: nothing happens). */
+  async untrash(rec: BatchJobRecord): Promise<void> {
+    if (await this.d.store.unmarkTrashed(rec.id, rec.item)) this.changed(rec.id)
+  }
+
+  /** Emptied from the Trash: hidden for good; nothing deleted (only a job marked with that Trash item). */
+  async removeTrashed(rec: BatchJobRecord): Promise<void> {
+    await this.d.store.markRemoved(rec.id, rec.item, this.now())
   }
 
   /** Drop a job's last OK and its request file. */

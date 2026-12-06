@@ -689,6 +689,8 @@ export interface StudioApi {
   batchResolve(id: string, chunkId: string): Promise<ChunkView>
   /** Set a stopped job aside: read-only for good; the other jobs send again. */
   batchSetAside(id: string): Promise<BatchJob>
+  /** Move a job to the app's Trash (1.8.1): only with nothing open; nothing of it is moved or deleted. */
+  batchTrash(id: string): Promise<TrashItem>
   batchChunks(id: string): Promise<ChunkView[]>
   batchThumbs(id: string, page: number): Promise<ThumbPage>
   batchOpenFolder(id: string): Promise<void>

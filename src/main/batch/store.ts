@@ -147,6 +147,8 @@ export function validJob(j: unknown): j is BatchJob {
     optional(j.key, (k) => isObj(k) && isStr(k.id) && isStr(k.fp) && isStr(k.name)) &&
     optional(j.written, (w) => isObj(w) && Object.values(w).every(isStr)) &&
     optional(j.setAside, isNum) &&
+    optional(j.trashed, (t) => isObj(t) && isNum(t.at) && isStr(t.item)) &&
+    optional(j.removed, (r) => isObj(r) && isNum(r.at)) &&
     optional(j.resolved, (r) => isObj(r) && Object.values(r).every(isNum))
   )
 }
@@ -156,6 +158,11 @@ const norm = (h: string): string =>
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_')
+
+/** In the Trash, or taken out of it for good (1.8.1): not on the Batch page. */
+export const hidden = (j: BatchJob): boolean => !!j.trashed || !!j.removed
+
+export const IN_TRASH = 'That job is in the Trash: restore it first.'
 
 export class BatchStore {
   private file: JsonStore<JobsFile>
@@ -232,9 +239,12 @@ export class BatchStore {
     for (const j of this.file.value.jobs) await this.log(j.id)
   }
 
-  /** A stopped or set-aside job (records are read at start): nothing is written to its folder. */
+  /**
+   * A stopped, set-aside, trashed or removed job (records are read at start):
+   * nothing is written to its folder.
+   */
   inactive(job: BatchJob): boolean {
-    return !!job.setAside || !!this.logs.get(job.id)?.stopped
+    return !!job.setAside || hidden(job) || !!this.logs.get(job.id)?.stopped
   }
 
   /** Why jobs.json can't be used (unreadable or damaged), or null. */
@@ -260,21 +270,100 @@ export class BatchStore {
     await this.save()
   }
 
+  /** Every job, those in the Trash or taken out of it included (for following, holds and Billing). */
   list(): BatchJob[] {
     return [...this.file.value.jobs].sort((a, b) => b.createdAt - a.createdAt)
   }
 
+  /** The jobs on the Batch page: none in the Trash or taken out of it. */
+  shown(): BatchJob[] {
+    return this.list().filter((j) => !hidden(j))
+  }
+
+  /** A job on the Batch page (one in the Trash is refused: restore it first). */
   get(id: string): BatchJob {
-    const j = this.file.value.jobs.find((x) => x.id === id)
-    if (!j) throw new BatchError('That job isn’t there any more.')
+    const j = this.find(id)
+    if (!j || j.removed) throw new BatchError('That job isn’t there any more.')
+    if (j.trashed) throw new BatchError(IN_TRASH)
     return j
+  }
+
+  /** Any job, in the Trash or not. */
+  find(id: string): BatchJob | undefined {
+    return this.file.value.jobs.find((x) => x.id === id)
+  }
+
+  /**
+   * Into the Trash (1.8.1): only the mark in jobs.json (the caller checked
+   * it can go). Nothing in its folder or its records changes.
+   */
+  async markTrashed(id: string, item: string, at: number): Promise<void> {
+    const job = this.get(id)
+    job.trashed = { at, item }
+    try {
+      await this.save()
+    } catch (err) {
+      delete job.trashed
+      throw err
+    }
+  }
+
+  /** Back from the Trash, as it was: only when it's marked with that Trash item (else nothing happens). */
+  async unmarkTrashed(id: string, item: string): Promise<boolean> {
+    const job = this.find(id)
+    if (!job || job.removed || job.trashed?.item !== item) return false
+    const was = job.trashed
+    delete job.trashed
+    try {
+      await this.save()
+    } catch (err) {
+      job.trashed = was
+      throw err
+    }
+    return true
+  }
+
+  /**
+   * Emptied from the Trash: hidden for good, every record kept (only when
+   * it's marked with that Trash item; else nothing happens). Its name is free again.
+   */
+  async markRemoved(id: string, item: string, at: number): Promise<boolean> {
+    const job = this.find(id)
+    if (!job || job.removed || job.trashed?.item !== item) return false
+    const was = job.trashed
+    delete job.trashed
+    job.removed = { at }
+    try {
+      await this.save()
+    } catch (err) {
+      job.trashed = was
+      delete job.removed
+      throw err
+    }
+    return true
+  }
+
+  /**
+   * At start: a job marked as trashed whose Trash item isn't there (the app
+   * closed between the two writes, or a backup brought back an older Trash)
+   * is back on the Batch page.
+   */
+  async untrashOrphans(items: ReadonlySet<string>): Promise<number> {
+    if (this.broken) return 0
+    const back = this.file.value.jobs.filter((j) => j.trashed && !items.has(j.trashed.item))
+    if (!back.length) return 0
+    for (const j of back) delete j.trashed
+    await this.save()
+    return back.length
   }
 
   /** The job's log and sent lists (loaded once, at start). */
   async log(id: string): Promise<JobLog> {
     let l = this.logs.get(id)
     if (!l) {
-      const job = this.get(id)
+      // In the Trash or not: its records are read the same way (holds, Billing, a restore).
+      const job = this.find(id)
+      if (!job) throw new BatchError('That job isn’t there any more.')
       l = new JobLog(join(this.jobDir(id), 'log.ndjson'), () => [this.dataDir])
       const app = await readStrict(this.sentPath(), 'sent', (r): r is SentRow => validSent(r, true))
       const own: SentList['read'] = await assertJobPath(job, this.jobSentPath(job)).then(
@@ -351,8 +440,14 @@ export class BatchStore {
       throw new BatchError(
         'The main folder isn’t the folder it was when you chose it (moved, or now a link). Choose it again in Settings → Batch.'
       )
-    if (this.file.value.jobs.some((j) => j.name.toLowerCase() === name.toLowerCase()))
-      throw new BatchError(`There’s already a job named “${name}”.`)
+    // A job in the Trash keeps its name; one taken out of the Trash doesn't.
+    const same = this.file.value.jobs.find(
+      (j) => !j.removed && j.name.toLowerCase() === name.toLowerCase()
+    )
+    if (same)
+      throw new BatchError(
+        `There’s already a job named “${name}”${same.trashed ? ' (in the Trash)' : ''}.`
+      )
     const folder = join(main, name)
     try {
       // Not recursive: an existing folder of that name is refused (EEXIST).
@@ -650,8 +745,8 @@ export class BatchStore {
   stoppedJob(): { name: string; why: string } | null {
     if (this.broken) return { name: 'jobs.json', why: this.broken }
     for (const job of this.file.value.jobs) {
-      // A job you set aside no longer pauses the others.
-      if (job.setAside) continue
+      // A job you set aside, or one in (or taken out of) the Trash, never pauses the others.
+      if (job.setAside || hidden(job)) continue
       const why = this.logs.get(job.id)?.stopped
       if (why) return { name: job.name, why }
     }

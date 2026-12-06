@@ -594,12 +594,24 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     readFile: async (p) => new Uint8Array(await readFile(p)),
     onFileState: (id, s) => gallery.setFileState(id, s)
   })
+  // Batch jobs in the Trash (1.8.1): the batch service is made later. A
+  // Trash operation recovered before then waits for the next one (its journal stays).
+  const batchTrash: { service?: BatchService } = {}
+  const batchReady = (): BatchService => {
+    if (!batchTrash.service) throw new Error('Batch jobs aren’t ready yet.')
+    return batchTrash.service
+  }
   const trash = new TrashService({
     path: join(dataDir, 'trash.json'),
     roots,
     db,
     libraryDir,
     skills,
+    batchJobs: {
+      trash: (id, item) => batchReady().trash(id, item),
+      restore: (rec) => batchReady().untrash(rec),
+      remove: (rec) => batchReady().removeTrashed(rec)
+    },
     // After a permanent delete you confirmed: a deleted chat's messages file goes
     // too, and for images the app's own data (its copy of an upload or a waiting
     // image, and its thumbnails); a deleted collection leaves its images.
@@ -719,6 +731,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     results: (j, c) => batchResults.process(j, c),
     ...(layout ? { pollMs: 3_000 } : {})
   })
+  batchTrash.service = batch
+  // A job marked as in the Trash with no Trash item (the app closed between
+  // the two writes, or an older Trash came back from a backup) is back on the Batch page.
+  await batchStore
+    .untrashOrphans(new Set(trash.list().map((i) => i.id)))
+    .catch((err: unknown) => log.warn(`Batch jobs and the Trash: ${(err as Error).message}`))
   await batch.resume()
   // results.csv again from each job's log (it may have missed the last images).
   void batchResults
@@ -997,6 +1015,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   registerBatchIpc({
     store: batchStore,
     service: batch,
+    moveToTrash: (id) => trash.trash('batchJob', id),
     results: batchResults,
     lines: batchOps,
     presets: () => db.presets.list(),

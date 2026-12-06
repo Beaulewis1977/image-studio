@@ -9,6 +9,7 @@ import {
   Film,
   FolderKanban,
   Image,
+  Layers,
   Library,
   MessageSquare,
   Palette,
@@ -33,7 +34,8 @@ const KIND_ICON: Record<EntityKind, React.ReactNode> = {
   collection: <Library />,
   preset: <Palette />,
   recipePreset: <Film />,
-  skill: <BookOpen />
+  skill: <BookOpen />,
+  batchJob: <Layers />
 }
 
 function details(item: TrashItem): string {
@@ -293,6 +295,12 @@ export function TrashView() {
               {plural(preview.p.files, 'file')}
               {preview.p.bytes ? ` (${formatBytes(preview.p.bytes)})` : ''}
             </li>
+            {preview.p.batchJobs > 0 && (
+              <li data-delete-batch-jobs>
+                {plural(preview.p.batchJobs, 'batch job')}: only taken off this list. The app keeps
+                their small records, and never touches their folders (yours to delete by hand).
+              </li>
+            )}
           </ul>
         )}
       </ConfirmDialog>

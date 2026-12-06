@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Send,
   Square,
+  Trash2,
   TriangleAlert
 } from 'lucide-react'
 import {
@@ -25,6 +26,7 @@ import {
   ROW_PAGE,
   THUMB_PAGE,
   resendWarning,
+  trashJobText,
   type BatchColumn,
   type BatchJob,
   type BatchQuality,
@@ -48,6 +50,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input, Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
+import { Tooltip } from '@/components/ui/tooltip'
 import {
   Select,
   SelectContent,
@@ -706,6 +709,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
   const [cancelling, setCancelling] = useState<ChunkView | null>(null)
   const [resolving, setResolving] = useState<ChunkView | null>(null)
   const [settingAside, setSettingAside] = useState(false)
+  const [trashing, setTrashing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState<RowFilter>('all')
   const [rowPage, setRowPage] = useState(0)
@@ -824,6 +828,26 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
           >
             <ListChecks /> Run final check
           </Button>
+          {/* Move job to Trash (1.8.1): only with nothing open; otherwise disabled, saying why. */}
+          <Tooltip content={current.trashBlock ?? 'Hide this job; restore it from the Trash'}>
+            <span tabIndex={current.trashBlock ? 0 : -1} data-batch-trash-wrap>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!!current.trashBlock}
+                aria-describedby={current.trashBlock ? `trash-block-${jobId}` : undefined}
+                onClick={() => setTrashing(true)}
+                data-batch-trash
+              >
+                <Trash2 /> Move job to Trash
+              </Button>
+            </span>
+          </Tooltip>
+          {current.trashBlock && (
+            <span id={`trash-block-${jobId}`} className="sr-only" data-batch-trash-block>
+              {current.trashBlock}
+            </span>
+          )}
         </div>
         {current?.stopped && (
           <p
@@ -1173,6 +1197,26 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
           </ul>
         )}
       </ConfirmDialog>
+      <ConfirmDialog
+        open={trashing}
+        onOpenChange={(o) => !o && setTrashing(false)}
+        icon={<Trash2 className="size-4" />}
+        title={`Move “${job.name}” to the Trash?`}
+        description={trashJobText(job.name)}
+        confirmLabel="Move to Trash"
+        onConfirm={async () => {
+          try {
+            await api.batchTrash(jobId)
+            toast(`Moved “${job.name}” to the Trash`, {
+              description: 'Its folder is unchanged. Restore it from the Trash.'
+            })
+            reloadJobs()
+          } catch (e) {
+            toast.error('Not moved to the Trash', { description: errorMessage(e) })
+            reloadJobs()
+          }
+        }}
+      />
       <ConfirmDialog
         open={settingAside}
         onOpenChange={(o) => !o && setSettingAside(false)}

@@ -170,6 +170,12 @@ async function lookUp(path: string): Promise<Awaited<ReturnType<typeof lstat>> |
 /** One writer at a time per file. */
 const writing = new Map<string, Promise<unknown>>()
 
+/** Is results.csv or check-report.csv being written (or waiting to be) for this job right now? */
+export function writingIn(job: BatchJob): boolean {
+  const own: OwnFile[] = ['results.csv', 'check-report.csv']
+  return own.some((n) => writing.has(join(job.folder, n).toLowerCase()))
+}
+
 /**
  * Write results.csv or check-report.csv in the job's folder, one writer at a
  * time per file: `text` (everything it reads included) runs inside the queue,

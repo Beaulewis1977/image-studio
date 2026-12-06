@@ -22,7 +22,7 @@ import {
   type RowFilter,
   type ThumbPage
 } from '@shared/batch'
-import type { StylePreset } from '@shared/entities'
+import type { StylePreset, TrashItem } from '@shared/entities'
 import { handle, originOf } from './ipc-guard'
 import { runCheck, type CheckSummary } from './batch/check'
 import type { ChunkRecord } from './batch/log'
@@ -44,6 +44,8 @@ export interface BatchIpcDeps {
   setFolder(folder: string): Promise<void>
   /** The last final check of each job (this run). */
   checks: Map<string, CheckSummary>
+  /** Move a job to the app's Trash (1.8.1; through the Trash, which checks it can go). */
+  moveToTrash(id: string): Promise<TrashItem>
 }
 
 function str(v: unknown, what: string, max = 1000): string {
@@ -117,7 +119,8 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
       open: open ? chunkView(open, d.service.problems.get(open.id), job) : null,
       ...(csvProblem ? { csvProblem } : {}),
       ...(check ? { check } : {}),
-      ...(l.stopped ? { stopped: l.stopped } : {})
+      ...(l.stopped ? { stopped: l.stopped } : {}),
+      trashBlock: await d.service.trashBlock(job.id)
     }
   }
 
@@ -126,7 +129,8 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
     pc(async () => {
       // The job list itself can't be used: say so (sending is paused for every job).
       if (d.store.jobsProblem) throw new BatchError(d.store.jobsProblem)
-      return Promise.all(d.store.list().map(summary))
+      // Jobs in the Trash (or taken out of it) aren't on the Batch page.
+      return Promise.all(d.store.shown().map(summary))
     })
   )
   handle(
@@ -242,6 +246,11 @@ export function registerBatchIpc(d: BatchIpcDeps): void {
   handle(
     'batch:setAside',
     pc(async (id: unknown) => d.service.setAside(str(id, 'job')))
+  )
+  // Move job to Trash (1.8.1): only a job with nothing open; nothing of it is moved or deleted.
+  handle(
+    'batch:trash',
+    pc(async (id: unknown) => d.moveToTrash(str(id, 'job')))
   )
   handle(
     'batch:resolve',

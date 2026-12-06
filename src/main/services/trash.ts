@@ -45,6 +45,7 @@ import type {
   TrashItem,
   TrashedFile
 } from '@shared/entities'
+import type { BatchJobRecord } from '@shared/batch'
 import { plural } from '@shared/format'
 import { uniqueName } from '@shared/naming'
 import { JsonStore, writeFileAtomic } from '../core/json-store'
@@ -161,6 +162,17 @@ export interface TrashOptions {
     SkillStore,
     'record' | 'fileOf' | 'freeName' | 'forget' | 'dropEmptyFolder' | 'restore' | 'load'
   >
+  /**
+   * Batch jobs (1.8.1): nothing of a job is moved or deleted. The job is only
+   * marked in jobs.json (trash checks it can go first), unmarked on restore,
+   * and marked removed when the Trash is emptied (every record kept). Restore
+   * and remove act only on a job marked with that Trash item.
+   */
+  batchJobs?: {
+    trash(id: string, item: string): Promise<BatchJobRecord>
+    restore(rec: BatchJobRecord): Promise<void>
+    remove(rec: BatchJobRecord): Promise<void>
+  }
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -432,6 +444,8 @@ export class TrashService {
           db.recipePresets.put(e.record as RecipePreset)
         // A skill's file is where the recovery put it: read your skills again.
         else if (e.kind === 'skill') await this.o.skills?.load()
+        // A batch job back on the Batch page (only if it's marked with this item).
+        else if (e.kind === 'batchJob') await this.o.batchJobs?.restore(e.record as BatchJobRecord)
         else if (e.kind === 'image') {
           const a = e.record as Asset
           const current = db.assets.get(a.id)
@@ -725,6 +739,23 @@ export class TrashService {
       )
       await this.o.skills.dropEmptyFolder(r.name)
       return item
+    } else if (kind === 'batchJob') {
+      // A batch job (1.8.1): only marked in jobs.json (after its checks); its
+      // folder and records stay. If the Trash list can't be saved, the mark goes.
+      if (!this.o.batchJobs) throw new Error('Batch jobs can’t be moved to the Trash here.')
+      const rec = await this.o.batchJobs.trash(id, itemId)
+      try {
+        return await this.commitTrash(
+          itemId,
+          [{ kind, record: rec }],
+          [],
+          `Batch job “${rec.name}”`,
+          trashRoot
+        )
+      } catch (err) {
+        await this.o.batchJobs.restore(rec).catch(() => undefined)
+        throw err
+      }
     } else if (kind === 'collection') {
       // Its record only: the images in it aren't touched (they keep its id, and it's back on restore).
       const c = db.collections.get(id)
@@ -783,6 +814,8 @@ export class TrashService {
     else if (e.kind === 'recipePreset') db.recipePresets.remove(e.record.id)
     // A skill's file moved with it: it's no longer used.
     else if (e.kind === 'skill') this.o.skills?.forget(e.record.id)
+    // A batch job's mark is set (and taken off) through its own hook, never here.
+    else if (e.kind === 'batchJob') return
     else db.assets.remove(e.record.id)
   }
 
@@ -950,6 +983,9 @@ export class TrashService {
                 await removeIfEmpty(dirname(f.to))
               }
           }
+        } else if (e.kind === 'batchJob') {
+          // Back on the Batch page as it was (its name stayed taken while in the Trash).
+          if (this.o.batchJobs) await this.o.batchJobs.restore(e.record as BatchJobRecord)
         } else {
           const a = e.record as Asset
           db.assets.put({ ...a, path: newPaths.get(a.path) ?? a.path })
@@ -984,12 +1020,13 @@ export class TrashService {
         files++
         bytes += f.bytes
       }
+    const batchJobs = chosen.filter((i) => i.entries.some((e) => e.kind === 'batchJob')).length
     const token = randomBytes(16).toString('hex')
     const expiresAt = this.now() + DELETE_TOKEN_MS
     // Older tokens that expired are forgotten.
     for (const [t, p] of this.pending) if (p.expiresAt < this.now()) this.pending.delete(t)
     this.pending.set(token, { ids: chosen.map((i) => i.id), expiresAt })
-    return { token, items: chosen.length, files, bytes, expiresAt }
+    return { token, items: chosen.length, files, bytes, batchJobs, expiresAt }
   }
 
   /** Step two: delete for good, only with a token from prepareDelete. */
@@ -1098,6 +1135,9 @@ export class TrashService {
             })
           await removeIfEmpty(dirname(f.to))
         }
+        // A batch job (1.8.1): marked removed (hidden for good); nothing of it is deleted.
+        for (const e of item.entries)
+          if (e.kind === 'batchJob') await this.o.batchJobs?.remove(e.record as BatchJobRecord)
         done.add(item.id)
       } catch (err) {
         fail(item, err)

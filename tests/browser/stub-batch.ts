@@ -16,7 +16,7 @@ import {
 } from '../../src/shared/batch'
 import type { BatchBlock } from '../../src/shared/gate'
 import type { AppSettings } from '../../src/shared/types'
-import type { StylePreset } from '../../src/shared/entities'
+import type { StylePreset, TrashItem } from '../../src/shared/entities'
 
 export interface BatchStubState {
   jobs: BatchJob[]
@@ -163,6 +163,7 @@ type BatchApi = Pick<
   | 'batchCancel'
   | 'batchResolve'
   | 'batchSetAside'
+  | 'batchTrash'
   | 'batchChunks'
   | 'batchThumbs'
   | 'batchOpenFolder'
@@ -177,7 +178,9 @@ export function batchApi(
   log: (name: string, ...args: unknown[]) => void,
   settings: () => AppSettings,
   setSettings: (v: AppSettings) => void,
-  presets: () => StylePreset[]
+  presets: () => StylePreset[],
+  /** The app's Trash (the main stub's list): Move job to Trash adds an item there (1.8.1). */
+  trash: { list: () => TrashItem[]; set: (items: TrashItem[]) => void }
 ): BatchApi {
   const listeners = new Set<(e: { jobId: string }) => void>()
   const emit = (jobId: string): void => {
@@ -188,17 +191,31 @@ export function batchApi(
     if (!j) throw new Error('That job isn’t there any more.')
     return j
   }
+  // Why a job can't go to the Trash (the main process's rules, by what the stub knows).
+  const trashBlock = (j: BatchJob): string | null => {
+    if (s.stopped[j.id] || j.setAside) return 'A stopped or set-aside job stays on the Batch page.'
+    if (openOf(j)) return 'A chunk is still at OpenAI or being saved: wait until it’s done.'
+    return null
+  }
+  const openOf = (j: BatchJob): ChunkView | null =>
+    (s.chunks[j.id] ?? []).find((c) => c.state !== 'done' && c.state !== 'not-sent') ?? null
   const hold = async (h: (() => void)[] | null): Promise<void> => {
     if (h) await new Promise<void>((r) => h.push(r))
   }
   return {
     batchJobs: async () =>
-      s.jobs.map((j) => {
-        const open =
-          (s.chunks[j.id] ?? []).find((c) => c.state !== 'done' && c.state !== 'not-sent') ?? null
-        const stopped = s.stopped[j.id]
-        return { job: j, counts: counts(s.rows[j.id] ?? []), open, ...(stopped ? { stopped } : {}) }
-      }),
+      s.jobs
+        .filter((j) => !j.trashed && !j.removed)
+        .map((j) => {
+          const stopped = s.stopped[j.id]
+          return {
+            job: j,
+            counts: counts(s.rows[j.id] ?? []),
+            open: openOf(j),
+            ...(stopped ? { stopped } : {}),
+            trashBlock: trashBlock(j)
+          }
+        }),
     batchCreate: async (name) => {
       log('batchCreate', name)
       if (name === 'Taken')
@@ -340,6 +357,26 @@ export function batchApi(
       c.status = 'cancelling'
       emit(id)
       return c
+    },
+    batchTrash: async (id) => {
+      log('batchTrash', id)
+      const j = get(id)
+      const why = trashBlock(j)
+      if (why) throw new Error(why)
+      const item: TrashItem = {
+        id: `trash-batch-${j.id}`,
+        entries: [
+          { kind: 'batchJob', record: { id: j.id, name: j.name, folder: j.folder, item: '' } }
+        ],
+        files: [],
+        label: `Batch job “${j.name}”`,
+        trashedAt: Date.now()
+      }
+      ;(item.entries[0].record as { item: string }).item = item.id
+      j.trashed = { at: item.trashedAt, item: item.id }
+      trash.set([...trash.list(), item])
+      emit(id)
+      return item
     },
     batchSetAside: async (id) => {
       log('batchSetAside', id)
