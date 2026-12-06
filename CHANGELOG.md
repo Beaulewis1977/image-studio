@@ -33,16 +33,20 @@ Small fixes after 1.8.0. No new dependencies, hosts or settings.
   setting (style, prompt template, model, quality, WebP copies), the CSV,
   other recipes, the prompts, the most it can cost, the budgets, or the
   request file; or that the estimate isn't the latest one (a newer one, or
-  after a restart). What's compared, and "any change drops the OK", are as in
+  after a restart). A CSV import that was refused says so ("nothing in the
+  job changed"). What's compared, and "any change drops the OK", are as in
   1.8.0.
 - **A spending record that can't be read** (`db\spend.ndjson`, open in
   another program, say) now blocks every paid send, whatever the daily cap:
-  chats, images, video, tools and the phone. Before, only the daily cap
+  chats, images, video, tools, Retry and the phone. Before, only the daily cap
   stopped them, and the monthly and video budgets counted $0 spent. It's a
   hard stop with no "Send anyway". Batch sending was already paused.
 
 ### Known limits
 
+- While the spending record can't be read, requests priced at a known $0
+  (a custom endpoint whose prices you set to $0, say) are blocked too: the
+  rule is simply "nothing is sent until the record can be read".
 - If the app closes in the middle of restoring a batch job, the job may be
   back on the Batch page while its Trash entry stays; restoring or emptying
   that entry then does nothing.

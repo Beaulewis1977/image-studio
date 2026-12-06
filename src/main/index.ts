@@ -113,8 +113,7 @@ import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { registerBatchIpc } from './ipc-batch'
 import { BatchStore, mainFolderProblem } from './batch/store'
-import { BatchService, jobKey, type JobOps } from './batch/service'
-import { readJobFile } from './batch/folder'
+import { BatchService, batchTrashHooks, jobKey, type JobOps } from './batch/service'
 import type { BatchJob } from '@shared/batch'
 import { BatchResults } from './batch/results'
 import { runCheck, type CheckSummary } from './batch/check'
@@ -594,24 +593,33 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     readFile: async (p) => new Uint8Array(await readFile(p)),
     onFileState: (id, s) => gallery.setFileState(id, s)
   })
-  // Batch jobs in the Trash (1.8.1): the batch service is made later. A
-  // Trash operation recovered before then waits for the next one (its journal stays).
-  const batchTrash: { service?: BatchService } = {}
-  const batchReady = (): BatchService => {
-    if (!batchTrash.service) throw new Error('Batch jobs aren’t ready yet.')
-    return batchTrash.service
+  // Batch jobs (Phase 15): the job list is read before the Trash (1.8.1), so
+  // a Trash operation finished at start (an interrupted Empty Trash,
+  // automatic emptying) handles batch jobs too; the service comes later.
+  if (layout && !settings.value.batch.folder) {
+    await mkdir(join(layout.root, 'batch'), { recursive: true })
+    settings.update({
+      batch: {
+        folder: join(layout.root, 'batch'),
+        real: await realpath(join(layout.root, 'batch'))
+      }
+    })
   }
+  const batchStore = new BatchStore(
+    dataDir,
+    () => settings.value.batch.folder,
+    () => settings.value.batch.real ?? null,
+    () => [libraryDir()]
+  )
+  await batchStore.load()
+  const batchTrash: { service?: BatchService } = {}
   const trash = new TrashService({
     path: join(dataDir, 'trash.json'),
     roots,
     db,
     libraryDir,
     skills,
-    batchJobs: {
-      trash: (id, item) => batchReady().trash(id, item),
-      restore: (rec) => batchReady().untrash(rec),
-      remove: (rec) => batchReady().removeTrashed(rec)
-    },
+    batchJobs: batchTrashHooks(batchStore, () => batchTrash.service),
     // After a permanent delete you confirmed: a deleted chat's messages file goes
     // too, and for images the app's own data (its copy of an upload or a waiting
     // image, and its thumbnails); a deleted collection leaves its images.
@@ -663,22 +671,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   // Batch from spreadsheet (Phase 15): its own jobs, log and budget; never
   // the chat list, the gallery or the phone. Open chunks are held again
   // before anything can be sent.
-  if (layout && !settings.value.batch.folder) {
-    await mkdir(join(layout.root, 'batch'), { recursive: true })
-    settings.update({
-      batch: {
-        folder: join(layout.root, 'batch'),
-        real: await realpath(join(layout.root, 'batch'))
-      }
-    })
-  }
-  const batchStore = new BatchStore(
-    dataDir,
-    () => settings.value.batch.folder,
-    () => settings.value.batch.real ?? null,
-    () => [libraryDir()]
-  )
-  await batchStore.load()
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1')
     await seedBatchFixtures(
       batchStore,
@@ -744,15 +736,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     .catch((err: unknown) => log.warn(`Batch results.csv: ${(err as Error).message}`))
   // The Batch page's thumbnails: only masters a job recorded, through its
   // folder rule, and only with the bytes recorded.
-  handleBatchProtocol(async (jobId, recipeId) => {
-    const job = batchStore.list().find((j) => j.id === jobId)
-    if (!job) return null
-    const l = await batchStore.log(job.id)
-    const o = l.outcomeOf(recipeId)
-    if (o?.t !== 'img' || l.statusOf(recipeId) !== 'done') return null
-    if (!/^(masters|clashes)\\[^\\/]+$/.test(o.master)) return null
-    return readJobFile(job, join(job.folder, o.master), o.sha256)
-  })
+  // A job in the Trash or removed from it is treated as unknown (1.8.1).
+  handleBatchProtocol((jobId, recipeId) => batchStore.thumbFile(jobId, recipeId))
 
   const info = (): AppInfo => ({
     version: app.getVersion(),

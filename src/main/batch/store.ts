@@ -39,7 +39,7 @@ import {
   type RowStatus
 } from '../../shared/batch'
 import { CsvError, readCsv } from './csv'
-import { assertJobPath, folderProblem } from './folder'
+import { assertJobPath, folderProblem, readJobFile } from './folder'
 import {
   JobLog,
   headerOf,
@@ -286,6 +286,22 @@ export class BatchStore {
     if (!j || j.removed) throw new BatchError('That job isn’t there any more.')
     if (j.trashed) throw new BatchError(IN_TRASH)
     return j
+  }
+
+  /**
+   * A master for the Batch page's thumbnails (studio-batch://): only for a
+   * job on the Batch page (one in the Trash or removed is unknown, 1.8.1),
+   * only a recorded master that's done, through the folder rule, and only
+   * with the bytes recorded.
+   */
+  async thumbFile(jobId: string, recipeId: string): Promise<Buffer | null> {
+    const job = this.find(jobId)
+    if (!job || hidden(job)) return null
+    const l = await this.log(job.id)
+    const o = l.outcomeOf(recipeId)
+    if (o?.t !== 'img' || l.statusOf(recipeId) !== 'done') return null
+    if (!/^(masters|clashes)\\[^\\/]+$/.test(o.master)) return null
+    return readJobFile(job, join(job.folder, o.master), o.sha256)
   }
 
   /** Any job, in the Trash or not. */

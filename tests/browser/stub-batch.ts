@@ -26,6 +26,8 @@ export interface BatchStubState {
   planHold: (() => void)[] | null
   /** While set, batchSend waits here (after it's logged). */
   sendHold: (() => void)[] | null
+  /** While set, batchCheck (the final check's report write) waits here (after it's logged). */
+  checkHold: (() => void)[] | null
   /** The next import is refused with these problems. */
   importProblems: ImportProblem[] | null
   /** Budgets the next estimates say block a chunk. */
@@ -76,6 +78,7 @@ export function newBatchStub(seed: boolean): BatchStubState {
     chunks: {},
     planHold: null,
     sendHold: null,
+    checkHold: null,
     importProblems: null,
     blocks: [],
     stopped: {}
@@ -405,6 +408,7 @@ export function batchApi(
     batchOpenFolder: async (id) => log('batchOpenFolder', id),
     batchCheck: async (id) => {
       log('batchCheck', id)
+      await hold(s.checkHold)
       return {
         at: Date.now(),
         checked: (s.rows[id] ?? []).filter((r) => r.status === 'done').length,

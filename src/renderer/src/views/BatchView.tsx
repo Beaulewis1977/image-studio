@@ -710,6 +710,18 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
   const [resolving, setResolving] = useState<ChunkView | null>(null)
   const [settingAside, setSettingAside] = useState(false)
   const [trashing, setTrashing] = useState(false)
+  // A final check or a results.csv write started here and not finished: the
+  // main process refuses Move to Trash meanwhile, so the button says so too.
+  const [writing, setWriting] = useState(0)
+  const whileWriting = <T,>(p: Promise<T>): Promise<T> => {
+    setWriting((n) => n + 1)
+    return p.finally(() => setWriting((n) => n - 1))
+  }
+  const trashBlock =
+    current.trashBlock ??
+    (writing > 0
+      ? 'Its results.csv or check report is being written: try again in a moment.'
+      : null)
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState<RowFilter>('all')
   const [rowPage, setRowPage] = useState(0)
@@ -809,8 +821,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
             size="sm"
             variant="outline"
             onClick={() =>
-              void api
-                .batchCheck(job.id)
+              void whileWriting(api.batchCheck(job.id))
                 .then((c) =>
                   toast(
                     c.problems
@@ -829,13 +840,13 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
             <ListChecks /> Run final check
           </Button>
           {/* Move job to Trash (1.8.1): only with nothing open; otherwise disabled, saying why. */}
-          <Tooltip content={current.trashBlock ?? 'Hide this job; restore it from the Trash'}>
-            <span tabIndex={current.trashBlock ? 0 : -1} data-batch-trash-wrap>
+          <Tooltip content={trashBlock ?? 'Hide this job; restore it from the Trash'}>
+            <span tabIndex={trashBlock ? 0 : -1} data-batch-trash-wrap>
               <Button
                 size="sm"
                 variant="outline"
-                disabled={!!current.trashBlock}
-                aria-describedby={current.trashBlock ? `trash-block-${jobId}` : undefined}
+                disabled={!!trashBlock}
+                aria-describedby={trashBlock ? `trash-block-${jobId}` : undefined}
                 onClick={() => setTrashing(true)}
                 data-batch-trash
               >
@@ -843,9 +854,9 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
               </Button>
             </span>
           </Tooltip>
-          {current.trashBlock && (
+          {trashBlock && (
             <span id={`trash-block-${jobId}`} className="sr-only" data-batch-trash-block>
-              {current.trashBlock}
+              {trashBlock}
             </span>
           )}
         </div>
@@ -879,7 +890,7 @@ function JobPanel({ current, reloadJobs }: { current: JobSummary; reloadJobs: ()
             <Button
               size="xs"
               variant="ghost"
-              onClick={() => void api.batchWriteCsv(job.id).then(loadJobs)}
+              onClick={() => void whileWriting(api.batchWriteCsv(job.id)).then(loadJobs)}
             >
               Write results.csv
             </Button>

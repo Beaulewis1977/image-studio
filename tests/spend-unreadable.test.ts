@@ -88,6 +88,30 @@ describe('an unreadable spending record (1.8.1)', () => {
     expect(posts(h)).toBe(0)
   })
 
+  it('Retry shows the block, never an OK to ask for (even for a reply that may have been charged)', async () => {
+    h = await chatHarness('unreadable-retry', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    h.key.value = 'sk-fake-servererror-unreadretry01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    const a = (await h.idle(s.id)).filter((m) => m.role === 'assistant').at(-1)!
+    expect(a.status).toBe('failed')
+    // The record can't be read now (as after a start with it locked).
+    h.spend.unreadable = true
+    h.key.value = 'sk-fake-ok-unreadretryretry02'
+    const before = posts(h)
+    await h.chat.retry(s.id, a.id)
+    const after = (await h.messages(s.id)).find((m) => m.id === a.id)!
+    expect(after.confirm).toMatchObject({
+      reason: 'spend-unreadable',
+      blocked: true,
+      message: SPEND_UNREADABLE
+    })
+    await expect(h.chat.confirmRetry(s.id, a.id, true)).rejects.toThrow(SPEND_UNREADABLE)
+    expect(posts(h)).toBe(before)
+  })
+
   it('a readable record changes nothing (the same message goes)', async () => {
     h = await chatHarness('readable-chat', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }

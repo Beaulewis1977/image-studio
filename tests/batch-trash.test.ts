@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCheck } from '../src/main/batch/check'
 import type { ChunkRecord } from '../src/main/batch/log'
 import { BatchResults } from '../src/main/batch/results'
-import { BatchService, TRASH_STAYS } from '../src/main/batch/service'
+import { BatchService, batchTrashHooks, TRASH_STAYS } from '../src/main/batch/service'
 import { BatchStore, IN_TRASH } from '../src/main/batch/store'
 import { SpendLedger } from '../src/main/chat/spend'
 import { checkApiBase } from '../src/main/core/net-guard'
@@ -122,11 +122,11 @@ async function restart(): Promise<void> {
     db,
     libraryDir: () => library,
     now: () => now,
-    batchJobs: {
-      trash: (id, item) => s.trash(id, item),
-      restore: (rec) => s.untrash(rec),
-      remove: (rec) => s.removeTrashed(rec)
-    }
+    batchJobs: batchTrashHooks(
+      store,
+      () => s,
+      () => now
+    )
   })
   await trash.load()
   await store.untrashOrphans(new Set(trash.list().map((i) => i.id)))
@@ -429,6 +429,49 @@ describe('in the Trash: hidden, nothing touched, money unchanged', () => {
     await svc.removeTrashed(rec)
     expect(store.find(job.id)?.trashed?.item).toBe(item.id)
     expect(store.find(job.id)?.removed).toBeUndefined()
+  })
+
+  it('the Batch page’s thumbnails: none for a job in the Trash or removed (as for an unknown job)', async () => {
+    await done(1)
+    expect(await store.thumbFile(job.id, 'RS-000001')).toBeInstanceOf(Buffer)
+    const item = await moveToTrash()
+    expect(await store.thumbFile(job.id, 'RS-000001')).toBeNull()
+    await trash.restore([item.id])
+    expect(await store.thumbFile(job.id, 'RS-000001')).toBeInstanceOf(Buffer)
+    await moveToTrash()
+    await emptyTrash()
+    expect(await store.thumbFile(job.id, 'RS-000001')).toBeNull()
+    expect(await store.thumbFile('no-such-job', 'RS-000001')).toBeNull()
+  })
+
+  it('an Empty Trash the app closed in the middle of is finished at the next start, before the batch service exists', async () => {
+    await done(1)
+    const item = await moveToTrash()
+    // The app closed after the delete was recorded, before it was done.
+    await writeFile(
+      join(data, 'trash-journal.json'),
+      JSON.stringify({ op: 'delete', ids: [item.id], at: now })
+    )
+    // At start the Trash is loaded (and its journal finished) before the batch service is made.
+    const early = new TrashService({
+      path: join(data, 'trash.json'),
+      roots: () => [data, library],
+      db,
+      libraryDir: () => library,
+      now: () => now,
+      batchJobs: batchTrashHooks(
+        store,
+        () => undefined,
+        () => now
+      )
+    })
+    await early.load()
+    expect(early.list()).toHaveLength(0)
+    expect(store.find(job.id)?.removed).toEqual({ at: now })
+    expect(store.find(job.id)?.trashed).toBeUndefined()
+    // Nothing of it was deleted.
+    expect((await stat(join(store.jobDir(job.id), 'log.ndjson'))).isFile()).toBe(true)
+    expect((await stat(join(job.folder, 'masters', 'RS-000001.jpg'))).isFile()).toBe(true)
   })
 
   it('a refused move never touches a hold that’s still there', async () => {

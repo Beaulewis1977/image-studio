@@ -73,12 +73,20 @@ export const CHANGED = 'The chunk changed since its estimate. Look at the estima
  * compared, and the rule that any change drops the OK, are as in 1.8.0.
  */
 export function changedMessage(what: readonly string[] | null): string {
+  const refused = !!what?.includes(IMPORT_REFUSED)
+  what = what?.filter((w) => w !== IMPORT_REFUSED) ?? null
+  // Only a refused import dropped it: nothing in the job changed.
+  if (refused && !what?.length)
+    return 'Your estimate was dropped when a CSV import was refused (nothing in the job changed). Look at the estimate again.'
   if (!what?.length)
     return 'The chunk changed since its estimate: it isn’t the latest estimate any more (a newer one was made, or the app restarted). Look at the estimate again.'
   const list =
     what.length === 1 ? what[0] : `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}`
   return `The chunk changed since its estimate: ${list} changed. Look at the estimate again.`
 }
+
+/** A refused import dropped the OK (it changed nothing): said as such, never "the CSV changed". */
+export const IMPORT_REFUSED = '(a refused CSV import)'
 
 /** A job setting's name in that message. */
 const SETTING_NAMES: Partial<Record<keyof BatchJobSettings, string>> = {
@@ -112,6 +120,38 @@ export const NO_JOB_KEY =
  * recorded (an earlier build) is paused. `find(fp)`: a saved OpenAI key with
  * that fingerprint, or (no fp) the key in use; null when there's none.
  */
+/**
+ * The Trash's batch job hooks (1.8.1). Restore and Empty Trash work from the
+ * job store alone, so a Trash operation finished at start (an interrupted
+ * Empty Trash, automatic emptying) handles batch jobs before the batch
+ * service exists. Moving a job to the Trash needs the service (its checks).
+ */
+export function batchTrashHooks(
+  store: BatchStore,
+  service: () => BatchService | undefined,
+  now: () => number = Date.now
+): {
+  trash(id: string, item: string): Promise<BatchJobRecord>
+  restore(rec: BatchJobRecord): Promise<void>
+  remove(rec: BatchJobRecord): Promise<void>
+} {
+  return {
+    trash: (id, item) => {
+      const s = service()
+      if (!s) return Promise.reject(new BatchError('Batch jobs aren’t ready yet.'))
+      return s.trash(id, item)
+    },
+    restore: async (rec) => {
+      const s = service()
+      if (s) await s.untrash(rec)
+      else await store.unmarkTrashed(rec.id, rec.item)
+    },
+    remove: async (rec) => {
+      await store.markRemoved(rec.id, rec.item, now())
+    }
+  }
+}
+
 export function jobKey(
   job: BatchJob,
   find: (fp?: string) => BatchKey | null
@@ -283,8 +323,20 @@ export class BatchService {
       if (stopped) throw new BatchError(stopped)
       const frozen = this.d.frozen?.()
       if (frozen) throw new BatchError(frozen)
-      await this.forget(jobId, ['the CSV'])
-      return this.d.store.import(jobId, path, columns)
+      // The OK is dropped by any import (as in 1.8.0); what's named depends on
+      // how it went: "the CSV" when it was imported, "refused" when it wasn't.
+      const dropped = await this.forget(jobId)
+      const name = (why: string): void => {
+        if (dropped) this.dropped.set(jobId, [...(this.dropped.get(jobId) ?? []), why])
+      }
+      try {
+        const r = await this.d.store.import(jobId, path, columns)
+        name(r.ok ? 'the CSV' : IMPORT_REFUSED)
+        return r
+      } catch (err) {
+        name(IMPORT_REFUSED)
+        throw err
+      }
     })
   }
 
@@ -378,11 +430,12 @@ export class BatchService {
   }
 
   /** Drop a job's last OK and its request file (`why`: what changed, kept to name it). */
-  private async forget(jobId: string, why?: readonly string[]): Promise<void> {
+  private async forget(jobId: string, why?: readonly string[]): Promise<boolean> {
     const a = this.approvals.get(jobId)
     this.approvals.delete(jobId)
     if (why) this.dropped.set(jobId, [...new Set([...(this.dropped.get(jobId) ?? []), ...why])])
     if (a) await removeTemp(this.d.dataDir, a.file).catch(() => undefined)
+    return !!a
   }
 
   /**

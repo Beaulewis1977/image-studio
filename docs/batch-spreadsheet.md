@@ -273,7 +273,11 @@ spending); its folder is yours to delete by hand. A removed job's name is free
 again (a new job still needs a new folder). Restore and Empty act only on a
 job marked with that Trash item; a job marked with no Trash item (the app
 closed between the two writes, or a backup brought back an older Trash) is
-back on the Batch page at the next start. PC only.
+back on the Batch page at the next start. The job list is read before the
+Trash at start, so an Empty Trash the app closed in the middle of (or
+automatic emptying) is finished for batch jobs too. The Batch page's
+thumbnails (`studio-batch://`) treat a job in the Trash or removed as
+unknown. PC only.
 
 **"Changed since its estimate" says what changed.** Only the message
 changes: what's compared, and the rule that any change drops the OK, are as
@@ -281,7 +285,9 @@ in 1.8.0. A settings change names the setting (style, prompt template, model,
 quality, WebP copies, large WebP copies), an import "the CSV"; otherwise the
 cause from the OK's parts: other recipes, the prompts, the most it can cost,
 the budgets (a warning level or a block), or the request file. An estimate
-that isn't the latest (a newer one, or after a restart) says so.
+that isn't the latest (a newer one, or after a restart) says so. A refused
+CSV import that dropped an OK says it was refused (nothing in the job
+changed), never "the CSV changed".
 
 **Billing.** A "Batch jobs this month" card lists every job with batch spend
 this month (most first, never cut short), named, with "(in the Trash)" or

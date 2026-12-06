@@ -689,6 +689,32 @@ describe('“changed since its estimate” names what changed (1.8.1: the messag
     expect(fake.batches.files.size).toBe(0)
   })
 
+  it('a refused CSV import drops the OK (as in 1.8.0) and says it was refused, never “the CSV changed”', async () => {
+    const plan = await svc.plan(job.id, { kind: 'next', size: 3 })
+    const bad = join(dir, 'dup.csv')
+    await writeFile(
+      bad,
+      'recipe_id,title,visual_description,ingredient_names\nRS-000001,A,,\nrs-000001,B,,\n'
+    )
+    expect(await svc.import(job.id, bad, COLS)).toMatchObject({ ok: false })
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, plan.token)).rejects.toThrow(
+      'Your estimate was dropped when a CSV import was refused (nothing in the job changed). Look at the estimate again.'
+    )
+    expect(fake.batches.files.size).toBe(0)
+  })
+
+  it('a refused import with no estimate shown drops nothing, and names nothing', async () => {
+    const bad = join(dir, 'dup.csv')
+    await writeFile(
+      bad,
+      'recipe_id,title,visual_description,ingredient_names\nRS-000001,A,,\nrs-000001,B,,\n'
+    )
+    expect(await svc.import(job.id, bad, COLS)).toMatchObject({ ok: false })
+    await expect(svc.send(job.id, { kind: 'next', size: 3 }, 'not-an-ok')).rejects.toThrow(
+      'it isn’t the latest estimate any more'
+    )
+  })
+
   it('a new estimate after a change sends as usual (what dropped the old one is forgotten)', async () => {
     await svc.plan(job.id, { kind: 'next', size: 3 })
     await svc.update(job.id, { webp: true })

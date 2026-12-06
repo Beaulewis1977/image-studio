@@ -468,6 +468,45 @@ describe('Move job to Trash (1.8.1)', () => {
     }
   })
 
+  it('while a final check is writing its report, Move job to Trash is disabled and says why', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { batchJob: true })
+    try {
+      await openBatch(page)
+      const main = batchPage(page)
+      const button = main.locator('[data-batch-trash]')
+      await button.waitFor()
+      expect(await button.isDisabled()).toBe(false)
+      await page.evaluate(() => {
+        ;(
+          globalThis as unknown as { stub: { batch: { checkHold: unknown[] } } }
+        ).stub.batch.checkHold = []
+      })
+      await main.locator('[data-batch-check]').click()
+      await expect.poll(async () => (await calls(page, 'batchCheck')).length).toBe(1)
+      // Held: the report is being written.
+      await expect.poll(() => button.isDisabled()).toBe(true)
+      expect(await main.locator('[data-batch-trash-block]').textContent()).toBe(
+        'Its results.csv or check report is being written: try again in a moment.'
+      )
+      await page.evaluate(() => {
+        const s = (
+          globalThis as unknown as { stub: { batch: { checkHold: (() => void)[] | null } } }
+        ).stub.batch
+        const held = s.checkHold ?? []
+        s.checkHold = null
+        for (const r of held) r()
+      })
+      await expect.poll(() => button.isDisabled()).toBe(false)
+      expect(await main.locator('[data-batch-trash-block]').count()).toBe(0)
+      expect(await calls(page, 'batchTrash')).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('asks first (folder untouched, money counted, what Empty Trash does), then it’s in the Trash and Restore brings it back', async ({
     skip
   }) => {
