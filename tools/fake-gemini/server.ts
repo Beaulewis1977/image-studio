@@ -9,7 +9,8 @@
 // Scenarios: the key `sk-fake-gemini-<scenario>-…`, or setScenario():
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503)
-//   midstream (an error event after some text)
+//   midstream (an error event after some text) · nousage (an image comes back
+//   with no usage)
 // Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
 // refuses `store: true`, `background`, `task` and a missing duration), the
 // clip inline in the stream; nothing is kept, and there's nothing to GET by
@@ -261,18 +262,22 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
               ]
             }
           ],
-          usage: {
-            total_input_tokens: 20 + inputs.length * 1120,
-            input_tokens_by_modality: [
-              { modality: 'text', tokens: 20 },
-              ...(inputs.length ? [{ modality: 'image', tokens: inputs.length * 1120 }] : [])
-            ],
-            total_output_tokens: picture ? tokens : 12,
-            output_tokens_by_modality: picture
-              ? [{ modality: 'image', tokens }]
-              : [{ modality: 'text', tokens: 12 }],
-            total_thought_tokens: 90
-          }
+          ...(scenario === 'nousage'
+            ? {}
+            : {
+                usage: {
+                  total_input_tokens: 20 + inputs.length * 1120,
+                  input_tokens_by_modality: [
+                    { modality: 'text', tokens: 20 },
+                    ...(inputs.length ? [{ modality: 'image', tokens: inputs.length * 1120 }] : [])
+                  ],
+                  total_output_tokens: picture ? tokens : 12,
+                  output_tokens_by_modality: picture
+                    ? [{ modality: 'image', tokens }]
+                    : [{ modality: 'text', tokens: 12 }],
+                  total_thought_tokens: 90
+                }
+              })
         })
       }
 

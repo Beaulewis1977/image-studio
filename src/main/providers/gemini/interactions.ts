@@ -50,6 +50,7 @@ import {
 } from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
+import { boundImage } from './prices'
 
 export type Json = Record<string, unknown>
 
@@ -712,7 +713,19 @@ async function oneImage(
       else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
     }
   }
-  const lines = imageUsage(req.model, it?.usage as GeminiUsage | undefined, !!image)
+  const u = it?.usage as GeminiUsage | undefined
+  // A picture came back with no usage reported (or no output counted): it
+  // counts as the most it could have cost, never $0 (as video and batch do).
+  const lines =
+    (image &&
+      !num(u?.total_output_tokens) &&
+      boundImage(
+        req.model,
+        req.options,
+        Buffer.byteLength(req.prompt),
+        req.inputs.map(() => ({}))
+      )) ||
+    imageUsage(req.model, u, !!image)
   if (status === 'failed')
     throw new ProviderError(
       {

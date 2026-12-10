@@ -96,8 +96,8 @@ describe('Nano Banana 3 prices', () => {
 })
 
 /** One image request straight to the provider (fake server): what was sent, and what came back. */
-const run = async (model: string, options: Record<string, unknown>) => {
-  const server = await startFakeGemini()
+const run = async (model: string, options: Record<string, unknown>, scenario = 'ok') => {
+  const server = await startFakeGemini({ scenario })
   const c = new GeminiClient({
     base: server.base,
     fetcher: createFetcher(),
@@ -319,6 +319,40 @@ describe('the final spending check is the last step before the POST (Gemini imag
     await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
     expect(reply(await h.idle(s.id)).status).toBe('done')
     expect(nb3Posts()).toHaveLength(1)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+})
+
+describe('a picture with no usage reported counts as the most it could cost (never $0)', () => {
+  const o = { count: 1, partialImages: 0, extras: { image_size: '1K' } }
+
+  it('priced at its bound, for Nano Banana 3 and the other Gemini image models', async () => {
+    for (const model of [NB3.model, 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']) {
+      const { out } = await run(model, { format: 'png', ...o }, 'nousage')
+      expect(out.results).toHaveLength(1)
+      const cost = costOf(out.usage, prices, true)
+      const bound = costOf(
+        boundImage(model, o, Buffer.byteLength('a red apple'), [])!,
+        prices,
+        true
+      )
+      expect(cost.usd).toBeGreaterThan(0)
+      expect(cost.usd).toBeCloseTo(bound.usd, 9)
+    }
+    // Nano Banana 3 at 1K: about $0.53.
+    const nb3 = await run(NB3.model, { format: 'png', ...o }, 'nousage')
+    expect(costOf(nb3.out.usage, prices, true).usd).toBeGreaterThan(0.52)
+  })
+
+  it('Direct: the image is saved and charged at its bound; nothing is left held', async () => {
+    h = await chatHarness('nb3-no-usage')
+    h.gemini.setScenario('nousage')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(h.spend.today().spent).toBeGreaterThan(0.52)
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })

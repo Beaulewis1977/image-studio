@@ -53,6 +53,11 @@ pricing page and image generation guide (aistudio.google.com/docs).
   This covers Direct mode, Remove background and variations, and the chat's
   `create_image` / `edit_image` tools. (Before, the last check came before
   the request was written down and its images were loaded.)
+- **A Google image that comes back with no usage reported now counts as the
+  most it could have cost** (its bound: the image, the model's whole output
+  limit and the input), never $0, as Google video and batch already do. This
+  applies to every Nano Banana model; before, such an image was counted as
+  $0.
 
 ## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 
