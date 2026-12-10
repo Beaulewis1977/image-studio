@@ -461,27 +461,27 @@ describe('each section renders on its own: one that reads the same settings stil
   }, 90_000)
 })
 
-describe('leaving Settings while sections are still arriving', () => {
-  /** Count the page's short timers (the steps' own: 1 ms or less) still waiting to fire. */
-  async function watchStepTimers(page: Page): Promise<() => Promise<number>> {
-    // A string: this file is type-checked without the DOM library.
-    await page.evaluate(`(() => {
-      const w = window
-      const pending = new Set()
-      const set = w.setTimeout.bind(w)
-      const clear = w.clearTimeout.bind(w)
-      w.setTimeout = (fn, ms, ...args) => {
-        if ((ms ?? 0) > 1) return set(fn, ms, ...args)
-        const id = set((...a) => { pending.delete(id); fn(...a) }, ms, ...args)
-        pending.add(id)
-        return id
-      }
-      w.clearTimeout = (id) => { pending.delete(id); return clear(id) }
-      w.__stepTimers = pending
-    })()`)
-    return () => page.evaluate<number>('window.__stepTimers.size')
-  }
+/** Count the page's short timers (the steps' own: 1 ms or less) still waiting to fire. */
+async function watchStepTimers(page: Page): Promise<() => Promise<number>> {
+  // A string: this file is type-checked without the DOM library.
+  await page.evaluate(`(() => {
+    const w = window
+    const pending = new Set()
+    const set = w.setTimeout.bind(w)
+    const clear = w.clearTimeout.bind(w)
+    w.setTimeout = (fn, ms, ...args) => {
+      if ((ms ?? 0) > 1) return set(fn, ms, ...args)
+      const id = set((...a) => { pending.delete(id); fn(...a) }, ms, ...args)
+      pending.add(id)
+      return id
+    }
+    w.clearTimeout = (id) => { pending.delete(id); return clear(id) }
+    w.__stepTimers = pending
+  })()`)
+  return () => page.evaluate<number>('window.__stepTimers.size')
+}
 
+describe('leaving Settings while sections are still arriving', () => {
   it('no errors, no timer left running, and the next visit starts light again', async ({
     skip
   }) => {
@@ -514,44 +514,12 @@ describe('leaving Settings while sections are still arriving', () => {
 })
 
 describe('Back / Forward put Settings back where you were', () => {
-  /**
-   * Hold Settings' steps (its 1 ms timers) until released, while time and
-   * frames go on: a machine too slow to put the sections on in 1.5 s.
-   */
-  async function holdSteps(page: Page): Promise<() => Promise<void>> {
-    // A string: this file is type-checked without the DOM library.
-    await page.evaluate(`(() => {
-      const w = window
-      const set = w.setTimeout.bind(w)
-      const clear = w.clearTimeout.bind(w)
-      const held = new Map()
-      let next = 1e9
-      w.__holding = true
-      w.setTimeout = (fn, ms, ...args) => {
-        if (ms !== 1 || !w.__holding) return set(fn, ms, ...args)
-        const id = next++
-        held.set(id, () => fn(...args))
-        return id
-      }
-      w.clearTimeout = (id) => (held.delete(id) ? undefined : clear(id))
-      w.__releaseSteps = () => {
-        w.__holding = false
-        const fns = [...held.values()]
-        held.clear()
-        for (const f of fns) f()
-      }
-    })()`)
-    return () => page.evaluate<void>('window.__releaseSteps()')
-  }
   const scroller = "document.getElementById('settings-scroll')"
   const frames =
     '(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))))()'
   const scrollTop = (page: Page): Promise<number> => page.evaluate<number>(`${scroller}.scrollTop`)
 
-  /**
-   * Settings scrolled into Advanced (the last section, now the one it remembers
-   * and would jump to on its own), then left for Home.
-   */
+  /** Settings scrolled into Advanced (the last section), then left for Home. */
   async function scrolledThenLeft(page: Page): Promise<number> {
     await side(page).getByRole('button', { name: 'Settings' }).click()
     await settingsArrived(page)
@@ -562,114 +530,54 @@ describe('Back / Forward put Settings back where you were', () => {
     })()`)
     const saved = await scrollTop(page)
     expect(saved).toBeGreaterThan(1000)
-    // Recorded for Back (the page's scroll event, then a frame or two), and
-    // remembered by the page itself.
+    // Recorded for Back (the page's scroll event, then a frame or two).
     await page.evaluate(frames)
-    await expect
-      .poll(() =>
-        page.evaluate<string | null>("localStorage.getItem('studio.settings.lastSection')")
-      )
-      .toBe('"advanced"')
     await page.getByRole('button', { name: 'Back to the app' }).click()
     await page.getByRole('main', { name: 'Settings' }).waitFor({ state: 'detached' })
     return saved
   }
 
-  it('Back waits for every section, however long, then puts back the place you left', async ({
-    skip
-  }) => {
+  it('Back puts every section on at once and returns to the place you left', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
       const saved = await scrolledThenLeft(page)
+      // The clock held: no step can put a section on; Back puts them all on itself.
       await holdClock(page)
-      const release = await holdSteps(page)
       await page.keyboard.press('Alt+ArrowLeft')
       await page.clock.runFor(1)
-      await page.locator('[data-settings-section="general"]').waitFor()
-      // Well past 1.5 s with only two sections on the page.
-      await page.clock.runFor(2_000)
-      expect(await sections(page).count()).toBe(2)
-      // The sections arrive: the page goes back to the exact place.
-      await release()
-      await page.clock.resume()
       await settingsArrived(page)
+      expect(await sections(page).count()).toBe(SECTIONS.length)
+      // Frames go on: the saved place is put back.
+      await page.clock.resume()
       await expect.poll(async () => Math.abs((await scrollTop(page)) - saved)).toBeLessThan(2)
     } finally {
       await closePage(page)
     }
   }, 90_000)
 
-  it('you move down with the keyboard (Tab) while it waits (Codex): it leaves you there', async ({
+  it('leaving after Back leaves nothing behind: no step timer, and the next visit starts light', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.message))
     try {
       await scrolledThenLeft(page)
-      await holdClock(page)
-      const release = await holdSteps(page)
+      const waiting = await watchStepTimers(page)
       await page.keyboard.press('Alt+ArrowLeft')
-      await page.clock.runFor(1)
-      await page.locator('[data-settings-section="general"]').waitFor()
-      await page.clock.runFor(100)
-      // Keyboard: focus in Settings, then Tab down until the page follows the focus.
-      await page
-        .locator('[data-setting-id="general.restore"]')
-        .getByRole('switch', { name: 'Reopen where I left off' })
-        .focus()
-      for (let i = 0; i < 80 && (await scrollTop(page)) === 0; i++) await page.keyboard.press('Tab')
-      let last = -1
-      await expect
-        .poll(async () => {
-          const now = await scrollTop(page)
-          const settled = now === last && now > 0
-          last = now
-          return settled
-        })
-        .toBe(true)
-      const where = await scrollTop(page)
-      // Every section arrives: still where you went (no restore, no jump).
-      await release()
+      await settingsArrived(page)
+      await page.getByRole('button', { name: 'Back to the app' }).click()
+      await expect.poll(() => sections(page).count()).toBe(0)
+      await expect.poll(waiting).toBe(0)
+      // The next visit (not Back): two sections first, then the rest, as always.
+      await holdClock(page)
+      await openHeld(page)
+      expect(await sections(page).count()).toBe(2)
       await page.clock.resume()
       await settingsArrived(page)
-      await page.evaluate(frames)
-      expect(Math.abs((await scrollTop(page)) - where)).toBeLessThan(2)
-    } finally {
-      await closePage(page)
-    }
-  }, 90_000)
-
-  it('you scroll while it waits: it stops, and never moves you from there', async ({ skip }) => {
-    if (!h?.browser) return skip(unavailableReason)
-    const page = await openApp(h)
-    try {
-      await scrolledThenLeft(page)
-      await holdClock(page)
-      const release = await holdSteps(page)
-      await page.keyboard.press('Alt+ArrowLeft')
-      await page.clock.runFor(1)
-      await page.locator('[data-settings-section="general"]').waitFor()
-      await page.clock.runFor(100)
-      // You scroll the page yourself (down a little, within what's there), and it settles.
-      await page.mouse.move(640, 400)
-      await page.mouse.wheel(0, 300)
-      let last = -1
-      await expect
-        .poll(async () => {
-          const now = await scrollTop(page)
-          const settled = now === last && now > 0
-          last = now
-          return settled
-        })
-        .toBe(true)
-      const where = await scrollTop(page)
-      await release()
-      await page.clock.resume()
-      await settingsArrived(page)
-      // A few frames later, still where you went.
-      await page.evaluate(frames)
-      expect(Math.abs((await scrollTop(page)) - where)).toBeLessThan(2)
+      expect(errors).toEqual([])
     } finally {
       await closePage(page)
     }

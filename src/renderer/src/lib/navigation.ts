@@ -74,6 +74,9 @@ function queueFlush(): void {
 }
 
 function onStore(st: AppState, prev: AppState): void {
+  // Settings was left: the next visit starts light again (one place for it,
+  // not a component's unmount: React's StrictMode runs those once on mount).
+  if (prev.view === 'settings' && st.view !== 'settings') settingsUi.hideSections()
   if (st.view !== 'settings') lastSection = null
   else if (st.settingsSection && st.settingsSection !== prev.settingsSection)
     lastSection = st.settingsSection
@@ -116,6 +119,9 @@ export function navigate(dir: Direction): boolean {
   if (!entry) return false
   settingsUi.cancelLink()
   const s = entry.state
+  // Settings comes back whole (every section at once, as a search does), so
+  // its saved place is there to put back.
+  if (s.view === 'settings') settingsUi.revealAll()
   const patch: Partial<AppState> = { view: s.view }
   if (s.view === 'session') patch.sessionId = s.sessionId
   if (s.view === 'project') patch.projectId = s.projectId
@@ -136,43 +142,16 @@ function cancelRestore(): void {
   restoring.clear()
 }
 
-/** Back / Forward is still putting this pane back (Settings then skips its own jump). */
-export function restoringScroll(pane: string): boolean {
-  return restoring.has(pane)
-}
-
-/** Settings still putting its sections on the page: the saved place may not be there yet. */
-function settingsArriving(el: HTMLElement): boolean {
-  return (
-    el.closest('main[aria-label="Settings"]') !== null &&
-    el.closest('main[data-all-sections]') === null
-  )
-}
-
-/**
- * Put the panes back where they were (waits up to 1.5 s for a pane to be tall
- * enough). Settings waits until every section is on the page, however long
- * that takes, and puts its place back only if it hasn't moved since the page
- * appeared: if you scrolled meanwhile (any way), it leaves you there. A
- * change of screen stops it.
- */
+/** Put the panes back where they were (waits up to 1.5 s for a pane to be tall enough). */
 function restoreScroll(saved: Record<string, number>): void {
   cancelRestore()
   const token = restoreToken
-  const view = useApp.getState().view
   const targets = new Map<string, number>([['main', saved.main ?? 0]])
   for (const [pane, top] of Object.entries(saved)) if (pane !== 'main') targets.set(pane, top)
   for (const pane of targets.keys()) restoring.add(pane)
-  /** Where a Settings pane was when it appeared, before its sections had all arrived. */
-  const appeared = new Map<string, number>()
-  const done = (pane: string): void => {
-    targets.delete(pane)
-    restoring.delete(pane)
-  }
   const start = performance.now()
   let frames = 0
   const tick = (): void => {
-    if (token === restoreToken && useApp.getState().view !== view) cancelRestore()
     if (token !== restoreToken) return
     if (++frames > 2) {
       const late = performance.now() - start > 1500
@@ -182,20 +161,11 @@ function restoreScroll(saved: Record<string, number>): void {
           if (late) targets.delete(pane)
           continue
         }
-        if (settingsArriving(el)) {
-          if (!appeared.has(pane)) appeared.set(pane, el.scrollTop)
-          continue
-        }
-        const was = appeared.get(pane)
-        // It moved while the sections arrived (you scrolled): leave it there.
-        if (was !== undefined && Math.abs(el.scrollTop - was) > 1) {
-          done(pane)
-          continue
-        }
         if (el.scrollHeight - el.clientHeight >= top - 1 || late) {
           el.scrollTop = top
           history.setScroll(pane, el.scrollTop)
-          done(pane)
+          targets.delete(pane)
+          restoring.delete(pane)
         }
       }
     }

@@ -39,7 +39,6 @@ import { PrintSizesSettings } from '@/components/print/PrintSizesSettings'
 import { useApp } from '@/lib/store'
 import { testConnection } from '@/lib/account'
 import { useHotkeys } from '@/lib/hotkeys'
-import { restoringScroll } from '@/lib/navigation'
 import { cn, reducedMotion } from '@/lib/utils'
 import {
   readLastSection,
@@ -315,8 +314,7 @@ function SettingsPage() {
       set({ settingsSection: null })
       return
     }
-    // Back / Forward puts its own saved place back: no jump to the last section then.
-    if (first && !restoringScroll('main')) {
+    if (first) {
       const last = readLastSection()
       if (last) scrollToTarget(last, false)
     }
@@ -1434,8 +1432,6 @@ function RevealSections() {
     const t = window.setTimeout(() => settingsUi.revealNext(), 1)
     return () => window.clearTimeout(t)
   }, [revealed])
-  // Settings left: the next visit starts light again.
-  useEffect(() => () => settingsUi.hideSections(), [])
   return null
 }
 

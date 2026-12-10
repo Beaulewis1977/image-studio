@@ -34,8 +34,7 @@
     "src/renderer/src/lib/nav-history.ts",
     "src/renderer/src/lib/gallery-grid.ts",
     "src/renderer/src/lib/image-url.ts",
-    "src/renderer/src/lib/platform.ts",
-    "src/renderer/src/lib/keep-unchanged.ts"
+    "src/renderer/src/lib/platform.ts"
   ],
   "exclude": [
     "tests/browser/stub-api.ts",

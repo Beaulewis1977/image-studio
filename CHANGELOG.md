@@ -26,13 +26,12 @@ setting work as before.
   the page yet, so they are right from the first moment. (Reset section…
   sits in the section's own header, so it appears once the section is on the
   page; the menu or a link brings it there.)
-- **A change in Settings redraws only its own section** (and the menu's dots
-  and counts), not the whole page. Clicking a switch used to redraw all 14
-  sections (about 0.15 s at normal speed, 1 s and more at a 4× slower CPU).
-  Each section now reads only the settings it shows, and saved settings keep
-  the parts that didn't change as they were, so the other sections have
-  nothing to redraw. Saving, search, links, "Changed", Reset section with
-  Undo and the amber dots work as before.
+- **A click in Settings redraws only its own section** (and the menu's dots
+  and counts), not the whole page: each section reads only the settings it
+  shows. Clicking a switch used to redraw all 14 sections at once. When the
+  save comes back, the page redraws once, as before (its own task, after the
+  click). Saving, search, links, "Changed", Reset section with Undo and the
+  amber dots work as before.
 
 ### Fixed
 
@@ -52,18 +51,12 @@ setting work as before.
 - **End in Settings goes to the real end**, even while the sections are
   still arriving: it puts every section on the page first (as a search
   does).
-- **Back / Forward put Settings back where you were**, however long its
-  sections take to arrive (it waits for all of them, instead of giving up
-  after 1.5 s on a shorter page). If the page moved in the meantime (you
-  scrolled, with the mouse or the keyboard), it leaves you there; Settings'
-  own jump to the section you last saw doesn't run then either.
+- **Back / Forward into Settings put every section on the page at once** (as
+  a search does), so the place you left is there to put back, as before the
+  sections arrived in steps.
 - **Searching for a phone setting while the phone status is still being
   checked** shows its row ("Checking…") instead of a match in an empty
   section.
-- Keeping unchanged settings as they were (so other sections don't redraw)
-  compares them as JSON, the way they're saved: a part is kept only if its
-  JSON is the same; anything else (or anything JSON can't write) is taken as
-  new.
 
 ### Fixed (tests)
 
@@ -79,8 +72,8 @@ setting work as before.
   fake server's hold; a change in one section showing in another that reads
   the same settings (Remove location → Export defaults, Make GIF the default
   → File format, a Google key → the page's list of addresses), Billing and
-  Batch saving spending without putting back each other's values, and the
-  unchanged parts of saved settings kept as they were.
+  Batch saving spending without putting back each other's values, and Back
+  into Settings returning to the place you left.
 
 ## 1.8.1: Batch follow-ups (job Trash, clearer refusals, Billing per job)
 
