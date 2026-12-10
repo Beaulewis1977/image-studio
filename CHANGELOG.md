@@ -24,6 +24,12 @@ pricing page and image generation guide (aistudio.google.com/docs).
 - **PNG on Nano Banana 3 is asked for by name.** Without it Google returns a
   JPEG for a picture with no transparency; with Format → PNG you get a PNG.
   Other Gemini models are sent exactly as before.
+- **Background → Transparent on Nano Banana 3** (Google's native alpha
+  transparency): a PNG with a real transparent background, at no extra cost.
+  Like GPT-Image, it needs Format → PNG (Transparent with JPEG becomes Auto,
+  and the app says so), and the transparent-cutouts skill is added by itself.
+  **Remove background** on an image's menu works with it too. Other Gemini
+  image models still don't offer Transparent.
 
 ### Changed
 

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
+import { coerceImageOptions } from '../src/shared/options'
 import { modelInfo } from '../src/main/providers/gemini/capabilities'
 import { boundImage, estimateImage, geminiPrices } from '../src/main/providers/gemini/prices'
 import { runImages } from '../src/main/providers/gemini/interactions'
@@ -93,33 +94,33 @@ describe('Nano Banana 3 prices', () => {
   })
 })
 
-describe('what is sent for Nano Banana 3', () => {
-  const ctx = { signal: new AbortController().signal, onJob: async () => undefined }
-  const run = async (model: string, options: Record<string, unknown>) => {
-    const server = await startFakeGemini()
-    const c = new GeminiClient({
-      base: server.base,
-      fetcher: createFetcher(),
-      streamFetcher: createStreamFetcher(),
-      getKey: async () => FAKE_GEMINI_KEY
-    })
-    try {
-      const out = await runImages(
-        c,
-        {
-          model,
-          prompt: 'a red apple',
-          options: { count: 1, partialImages: 0, extras: {}, ...options },
-          inputs: []
-        },
-        ctx
-      )
-      return { body: server.bodies.at(-1)!, out }
-    } finally {
-      await server.close()
-    }
+/** One image request straight to the provider (fake server): what was sent, and what came back. */
+const run = async (model: string, options: Record<string, unknown>) => {
+  const server = await startFakeGemini()
+  const c = new GeminiClient({
+    base: server.base,
+    fetcher: createFetcher(),
+    streamFetcher: createStreamFetcher(),
+    getKey: async () => FAKE_GEMINI_KEY
+  })
+  try {
+    const out = await runImages(
+      c,
+      {
+        model,
+        prompt: 'a red apple',
+        options: { count: 1, partialImages: 0, extras: {}, ...options },
+        inputs: []
+      },
+      { signal: new AbortController().signal, onJob: async () => undefined }
+    )
+    return { body: server.bodies.at(-1)!, out }
+  } finally {
+    await server.close()
   }
+}
 
+describe('what is sent for Nano Banana 3', () => {
   it('PNG is asked for by name (else Google sends a JPEG); JPEG as before', async () => {
     const png = await run(NB3.model, {
       format: 'png',
@@ -193,5 +194,64 @@ describe('the gate with Nano Banana 3’s bound', () => {
     expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(0)
     expect(h.spend.today().spent).toBe(0)
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+})
+
+describe('Transparent background (Nano Banana 3 only)', () => {
+  const caps = (id: string) => modelInfo(id, () => undefined)!.image!
+
+  it('Nano Banana 3 offers Background → Transparent, PNG only; the others don’t', () => {
+    expect(caps(NB3.model)).toMatchObject({
+      backgrounds: ['auto', 'transparent'],
+      alphaFormats: ['png']
+    })
+    for (const id of ['gemini-nano-banana-2.1', 'gemini-3-pro-image'])
+      expect(caps(id).backgrounds).toEqual(['auto'])
+  })
+
+  it('Transparent sends `background` with PNG; Auto sends nothing', async () => {
+    const t = await run(NB3.model, { format: 'png', background: 'transparent' })
+    expect(t.body.response_format).toEqual({
+      type: 'image',
+      mime_type: 'image/png',
+      background: 'transparent'
+    })
+    const auto = await run(NB3.model, { format: 'png', background: 'auto' })
+    expect(auto.body.response_format).toEqual({ type: 'image', mime_type: 'image/png' })
+  })
+
+  it('never with JPEG (Google refuses it), and never to a model that doesn’t make it', async () => {
+    // The options turn Transparent with JPEG into Auto, and say so.
+    const { value, changes } = coerceImageOptions(
+      { ...DEFAULT_SETTINGS.generation, format: 'jpeg', background: 'transparent' },
+      caps(NB3.model),
+      'Nano Banana 3'
+    )
+    expect(value.background).toBe('auto')
+    expect(changes.join(' ')).toMatch(/Background/)
+    // And the request itself never pairs them, nor sends it to another model.
+    const jpeg = await run(NB3.model, { format: 'jpeg', background: 'transparent' })
+    expect(jpeg.body.response_format).toEqual({ type: 'image', mime_type: 'image/jpeg' })
+    const other = await run('gemini-nano-banana-2.1', { format: 'png', background: 'transparent' })
+    expect(other.body.response_format).toEqual({ type: 'image' })
+  })
+
+  it('Remove background works with Nano Banana 3: a transparent PNG edit', async () => {
+    h = await chatHarness('nb3-remove-background')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    const id = images(reply(await h.idle(s.id)))[0].assetId!
+    const base = { ...(await h.chat.defaults(s.id)), imageModel: NB3 }
+    await h.chat.runAction(s.id, base, { kind: 'background', sourceId: id })
+    const a = reply(await h.idle(s.id))
+    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+    const body = h.gemini.bodies.at(-1)!
+    expect(body.response_format).toMatchObject({
+      mime_type: 'image/png',
+      background: 'transparent'
+    })
+    // The image to edit went with it.
+    const input = body.input as { content: { type: string }[] }[]
+    expect(input[0].content.filter((c) => c.type === 'image')).toHaveLength(1)
   })
 })

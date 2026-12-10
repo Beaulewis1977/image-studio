@@ -1643,7 +1643,7 @@ export class ChatService {
       const info = this.d.registry.model(base.imageModel)
       if (!info?.image?.backgrounds.includes('transparent'))
         throw new Error(
-          `${info?.label ?? base.imageModel.model} can’t make transparent backgrounds. Pick a model that can (GPT-Image 2.5 or 2.6).`
+          `${info?.label ?? base.imageModel.model} can’t make transparent backgrounds. Pick a model that can (GPT-Image 2.5 or 2.6, or Nano Banana 3).`
         )
       draft.text = [
         'Remove the background: keep the subject exactly as it is, on a fully transparent background.',

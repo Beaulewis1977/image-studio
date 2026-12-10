@@ -230,11 +230,17 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         const f = b.response_format as Json
         const size = String(f.image_size ?? '1K')
         const nb3 = model === 'gemini-nano-banana-3'
+        // Only Nano Banana 3 takes `background`; transparent needs PNG (as Google documents).
+        if ('background' in f && !nb3)
+          return err(res, 400, 'invalid_argument', `background isn’t supported for ${model}.`)
+        if (f.background === 'transparent' && f.mime_type === 'image/jpeg')
+          return err(res, 400, 'invalid_argument', 'A transparent background needs image/png.')
         const tokens =
           size === '4K' ? (nb3 ? 3780 : 2520) : size === '2K' ? 1680 : size === '512' ? 747 : 1120
         // Nano Banana 3 returns a JPEG for an opaque picture unless PNG is asked for by name.
         const mime =
-          f.mime_type === 'image/jpeg' || (nb3 && f.mime_type !== 'image/png')
+          f.mime_type === 'image/jpeg' ||
+          (nb3 && f.mime_type !== 'image/png' && f.background !== 'transparent')
             ? 'image/jpeg'
             : 'image/png'
         const picture =

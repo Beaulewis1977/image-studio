@@ -41,6 +41,7 @@ import {
 import {
   chatRow,
   GEMINI_ID,
+  imageBackgroundToSend,
   imageMimeToSend,
   imageSizeToSend,
   imageThinkingToSend,
@@ -672,11 +673,15 @@ async function oneImage(
   const size = imageSizeToSend(req.model, req.options.extras.image_size)
   const level = imageThinkingToSend(req.model, req.options.extras.thinking_level)
   const mime = imageMimeToSend(req.model, req.options.format)
+  // Transparent goes only with PNG (the options never pair it with JPEG).
+  const background =
+    mime === 'image/jpeg' ? undefined : imageBackgroundToSend(req.model, req.options.background)
   const format: Json = {
     type: 'image',
     ...(ratio ? { aspect_ratio: ratio } : {}),
     ...(size ? { image_size: size } : {}),
-    ...(mime ? { mime_type: mime } : {})
+    ...(mime ? { mime_type: mime } : {}),
+    ...(background ? { background } : {})
   }
   const body: Json = {
     model: req.model,

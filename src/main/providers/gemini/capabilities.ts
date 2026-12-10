@@ -135,6 +135,11 @@ interface ImageRow {
    * returns a JPEG for an opaque picture (Nano Banana 3's output format docs).
    */
   pngMime?: boolean
+  /**
+   * Makes transparent backgrounds (`response_format.background:
+   * "transparent"`, PNG only: JPEG is refused with 400 INVALID_ARGUMENT).
+   */
+  transparent?: boolean
   shutdown?: string
   recommended?: boolean
 }
@@ -171,7 +176,8 @@ const IMAGE_ROWS: ImageRow[] = [
     maxInputs: 14,
     thinking: { levels: ['minimal', 'medium', 'high'], level: 'medium' },
     maxOutput: 65_536,
-    pngMime: true
+    pngMime: true,
+    transparent: true
   },
   {
     id: 'gemini-nano-banana-2.1',
@@ -388,8 +394,11 @@ function imageCaps(r: ImageRow): ImageCaps {
     // PNG: nothing is sent and the file keeps the type Google returns; JPEG is
     // the one output type the Interactions API's ResponseFormat lists.
     formats: ['png', 'jpeg'],
-    // "The model does not support generating a transparent background."
-    backgrounds: ['auto'],
+    // Nano Banana 3 makes transparent PNGs (native alpha transparency); the
+    // others don't ("The model does not support generating a transparent
+    // background"). Auto sends nothing.
+    backgrounds: r.transparent ? ['auto', 'transparent'] : ['auto'],
+    ...(r.transparent ? { alphaFormats: ['png'] } : {}),
     // One image per send ("the model won't always follow the exact number of
     // image outputs"): one request, so the gate's one confirmation is exact.
     maxCount: 1,
@@ -504,6 +513,11 @@ export function imageThinkingToSend(id: string, level: unknown): string | undefi
 export function imageMimeToSend(id: string, format: string | undefined): string | undefined {
   if (format === 'jpeg') return 'image/jpeg'
   return format === 'png' && imageRow(id)?.pngMime ? 'image/png' : undefined
+}
+
+/** `background` to send: "transparent" only when picked, on a model that makes it (else nothing). */
+export function imageBackgroundToSend(id: string, background: unknown): string | undefined {
+  return background === 'transparent' && imageRow(id)?.transparent ? 'transparent' : undefined
 }
 
 /** An aspect ratio the model lists ("auto" or anything else: nothing is sent). */
