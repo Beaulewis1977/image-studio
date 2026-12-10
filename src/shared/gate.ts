@@ -183,6 +183,40 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
   return i.origin === 'phone' ? out.map((n) => forPhone(n, i.phone)) : out
 }
 
+/**
+ * The daily cap stopped an image request at its bound (the most it can cost)
+ * right before it was sent (1.8.3): what it needed and what's left, with
+ * the numbers.
+ */
+export function capRoomMessage(label: string, needUsd: number, leftUsd: number): string {
+  const left = leftUsd > 0 ? usd(leftUsd) : '$0'
+  return `${label} needs up to ${usd(needUsd)} of room under your daily cap (${left} left today). Nothing was sent or charged. Raise the cap in Settings → Billing & budget.`
+}
+
+/**
+ * The limit settings an OK was given under (1.8.3): the daily cap (on/off
+ * and amount) and every budget's on/off, amount and hard stop (overall,
+ * video, batch, each provider). A paid image request compares it again
+ * right before it's sent: any difference stops it. Credits aren't in it
+ * (their balance can change on its own).
+ */
+export function limitSnapshot(s: SpendingSettings): string {
+  const b = (l: { enabled: boolean; usd: number; hardStop: boolean }) => [
+    l.enabled,
+    l.usd,
+    l.hardStop
+  ]
+  return JSON.stringify({
+    dailyCap: [s.dailyCap.enabled, s.dailyCap.usd],
+    overall: b(s.overall),
+    video: b(s.video),
+    batch: b(s.batch),
+    providers: Object.keys(s.providers)
+      .sort()
+      .map((id) => [id, b(s.providers[id].budget)])
+  })
+}
+
 /** A need asked from the phone: marked when only the PC can OK it. */
 export function forPhone(n: ConfirmNeed, p: PhonePolicy | undefined): ConfirmNeed {
   return n.blocked || phoneMayConfirm(n, p) ? n : { ...n, pcOnly: true }

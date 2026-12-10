@@ -50,7 +50,6 @@ import {
 } from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
-import { boundImage } from './prices'
 
 export type Json = Record<string, unknown>
 
@@ -674,7 +673,7 @@ async function oneImage(
   req: ImageRequest,
   inputs: Json[],
   ctx: ImageContext
-): Promise<{ results: ResultRef[]; usage: UsageLine[]; text: string }> {
+): Promise<{ results: ResultRef[]; usage: UsageLine[]; usageMissing: boolean; text: string }> {
   const ratio = ratioToSend(req.model, req.options.size)
   const size = imageSizeToSend(req.model, req.options.extras.image_size)
   const level = imageThinkingToSend(req.model, req.options.extras.thinking_level)
@@ -722,18 +721,10 @@ async function oneImage(
     }
   }
   const u = it?.usage as GeminiUsage | undefined
-  // A picture came back with no usage reported (or no output counted): it
-  // counts as the most it could have cost, never $0 (as video and batch do).
-  const lines =
-    (images.length > 0 &&
-      !num(u?.total_output_tokens) &&
-      boundImage(
-        req.model,
-        req.options,
-        Buffer.byteLength(req.prompt),
-        req.inputs.map(() => ({}))
-      )) ||
-    imageUsage(req.model, u, images.length > 0)
+  const lines = imageUsage(req.model, u, images.length > 0)
+  // Pictures came back with no usage reported (or no output counted): the app
+  // settles the request at exactly what it held for it, never $0.
+  const usageMissing = images.length > 0 && !num(u?.total_output_tokens)
   if (status === 'failed')
     throw new ProviderError(
       {
@@ -750,6 +741,7 @@ async function oneImage(
       image: { mime: image.mime, bytes: new Uint8Array(Buffer.from(image.data, 'base64')) }
     })),
     usage: lines,
+    usageMissing,
     text: text.join('\n').trim()
   }
 }
@@ -786,6 +778,7 @@ export async function runImages(
   return {
     results: one.results,
     usage: one.usage,
+    ...(one.usageMissing ? { usageMissing: true } : {}),
     ...(one.text ? { notices: [one.text.slice(0, 500)] } : {})
   }
 }

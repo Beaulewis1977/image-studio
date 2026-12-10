@@ -22,6 +22,8 @@ export interface Live {
   imageCalled?: boolean
   /** What your OK for its message covered (a Direct clip's gate runs again with it before it's sent). */
   okd?: string[]
+  /** The limit settings at that OK (limitSnapshot): a Direct image compares them right before it's sent (1.8.3). */
+  limits?: string
   provider?: Provider
   handle?: JobHandle
   /** Why it's being stopped. */

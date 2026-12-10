@@ -272,6 +272,11 @@ export interface ImageOutcome {
   results: ResultRef[]
   usage: UsageLine[]
   notices?: string[]
+  /**
+   * Images came back with no usage reported (1.8.3): the request settles at
+   * exactly what was held for it, once, split across its images.
+   */
+  usageMissing?: boolean
 }
 
 export interface VideoRequest {

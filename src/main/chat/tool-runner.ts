@@ -36,6 +36,7 @@ import { appError, toErrorInfo } from '@shared/errors'
 import {
   approvalCovers,
   gate,
+  limitSnapshot,
   needItems,
   uncovered,
   type GateInput,
@@ -59,7 +60,7 @@ import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { ClipRunner } from './clips'
 import type { JobJournal, JobRecord } from './jobs'
-import type { PaidWork } from './paid-work'
+import { heldAs, type PaidWork } from './paid-work'
 import type { Live, Runtime } from './runtime'
 import type { SpendLedger } from './spend'
 
@@ -338,6 +339,12 @@ export class ToolRunner {
         confirm: undefined
       }))
     } else h.addItem(sid, rt, asstId, tool)
+    // The limit settings this call was OK'd under (1.8.3): an image compares
+    // them right before it's sent.
+    const limitsAtOk = limitSnapshot(h.settings().spending)
+    // An image's daily-cap stop says what it needs and what's left (1.8.3).
+    const capLabel =
+      !priced.video && model ? (h.registry.model(model)?.label ?? model.model) : undefined
     const reserveKey = `${asstId}:${call.id}`
     let toolCost = estimate
     let toolJob: string | undefined
@@ -363,7 +370,7 @@ export class ToolRunner {
           }))
           return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
         }
-        const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video)
+        const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video, capLabel)
         if (capNow) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({
             ...(i as ReplyTool),
@@ -443,7 +450,10 @@ export class ToolRunner {
               'no'
             )
           const again = gateNow()
-          if (again && (again.blocked || uncovered(again, approved).length))
+          if (
+            (!priced.video && limitSnapshot(h.settings().spending) !== limitsAtOk) ||
+            (again && (again.blocked || uncovered(again, approved).length))
+          )
             throw new ProviderError(
               appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
               'no'
@@ -453,7 +463,7 @@ export class ToolRunner {
             return
           }
           // Held against the daily cap again (its bound while the cap is on).
-          const cap = h.paid.claim(reserveKey, toolCost)
+          const cap = h.paid.claim(reserveKey, toolCost, false, capLabel)
           if (cap)
             throw new ProviderError(appError('spend_limit', 'Daily cap reached', cap.message), 'no')
         },
@@ -481,6 +491,7 @@ export class ToolRunner {
             index,
             dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
           }),
+        held: heldAs(toolCost.usd, priced.video ? 'video' : 'image', spec.provider, spec.model),
         // Through this reply's own runtime (not looked up again by session).
         // Each image records the tool that made it (Phase 4: the gallery's origin).
         saveResults: (results, meta) =>
@@ -558,7 +569,10 @@ export class ToolRunner {
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
       const result = await ran.finish()
-      const cost = costOf(ran.usage, h.registry.prices())
+      // No usage reported: exactly what was held for it, once (1.8.3).
+      const cost = ran.usageMissing
+        ? heldAs(toolCost.usd, 'image', spec.provider, spec.model)
+        : costOf(ran.usage, h.registry.prices())
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',

@@ -237,6 +237,46 @@ export class ImageStore {
     return placed
   }
 
+  /**
+   * A paid image whose save failed (1.8.3): kept in pending/ with its record,
+   * like an image waiting for the library folder, and moved into the library
+   * later (every minute and at start). Only what keeping it needs: no PNG
+   * text, no sidecar, no move now. Never an SVG (kept only once it's cleaned).
+   */
+  async keepPending(img: NewImage): Promise<Asset> {
+    if (isSvgMime(img.mime)) throw new Error('An SVG is kept only once it’s cleaned.')
+    const id = randomUUID()
+    const ext = extFor(img.mime)
+    const pending = join(this.d.dataDir, PENDING_DIR, `${id}.${ext}`)
+    const size = imageSize(img.bytes)
+    const title = (img.prompt ?? 'image').split(/\s+/).slice(0, 8).join(' ')
+    const asset: Asset = {
+      id,
+      path: pending,
+      name: title.slice(0, 80) || 'image',
+      ...(size ? { width: size.width, height: size.height } : {}),
+      ...animFields(img.bytes),
+      bytes: img.bytes.byteLength,
+      sha256: createHash('sha256').update(img.bytes).digest('hex'),
+      format: ext,
+      mime: img.mime,
+      ...(img.prompt ? { prompt: img.prompt } : {}),
+      ...(img.imageRef ? { imageModel: img.imageRef.model, imageRef: img.imageRef } : {}),
+      ...(img.cost ? { cost: img.cost, costUsd: img.cost.usd } : {}),
+      sessionId: img.sessionId,
+      messageId: img.messageId,
+      parentId: img.parentId ?? null,
+      ...(img.tool ? { tool: img.tool } : {}),
+      pending: true,
+      createdAt: (this.d.now?.() ?? new Date()).getTime()
+    }
+    await writeFileAtomic(pending, img.bytes, [this.d.dataDir])
+    this.d.db.assets.put(asset)
+    await this.d.db.assets.flush()
+    this.scheduleRetry()
+    return asset
+  }
+
   /** Move a pending image into the library under the name pattern. */
   private async place(
     asset: Asset,

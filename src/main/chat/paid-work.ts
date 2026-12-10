@@ -9,7 +9,7 @@
 //   - locked: one settlement of a request at a time.
 
 import type { Session } from '@shared/entities'
-import { gate } from '@shared/gate'
+import { capRoomMessage, gate } from '@shared/gate'
 import { addCosts, byProvider, shareByProvider } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
@@ -184,10 +184,19 @@ export class PaidWork {
    * each request's own), and nothing awaits in between, so another chat can't
    * slip past the cap at the same moment. Returns the block when the cap stops it.
    */
-  claim(key: string, cost: Cost, video = false): ConfirmNeed | null {
+  claim(key: string, cost: Cost, video = false, label?: string): ConfirmNeed | null {
     this.d.spend.release(key)
     const block = this.capBlock(cost, video)
-    if (!block) this.d.spend.reserve(key, cost.usd, shareByProvider(cost, cost.usd), video)
+    if (!block) {
+      this.d.spend.reserve(key, cost.usd, shareByProvider(cost, cost.usd), video)
+      return null
+    }
+    // An image's stop says what it needs and what's left (1.8.3).
+    if (label && block.reason === 'daily-cap' && !cost.unknown) {
+      const t = this.d.spend.today()
+      const left = this.d.settings().spending.dailyCap.usd - t.spent - t.reserved
+      return { ...block, message: capRoomMessage(label, cost.usd, left) }
+    }
     return block
   }
 

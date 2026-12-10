@@ -60,6 +60,7 @@ import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from
 import { appError, toErrorInfo } from '@shared/errors'
 import {
   gate,
+  limitSnapshot,
   needItems,
   phoneMayConfirm,
   spendWarnings,
@@ -152,7 +153,7 @@ import {
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { heldAs, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
+import { heldAs, heldCost, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
@@ -2282,6 +2283,7 @@ export class ChatService {
       assistantId: asst.id,
       // What your OK covered (it was given, or nothing needed one, to get here).
       okd: est.confirm ? needItems(est.confirm) : [],
+      limits: limitSnapshot(this.d.settings().spending),
       ...(phone ? { phone: true } : {})
     }
     rt.live = live
@@ -3932,6 +3934,39 @@ export class ChatService {
           ...(asset.pending ? { waitingForLibrary: true } : {})
         }))
       } catch (err) {
+        // Paid for: kept in the app's pending folder (as when the library
+        // can't be reached), moved into the library later (1.8.3).
+        const kept =
+          r.kind === 'bytes'
+            ? await this.d.images
+                .keepPending({
+                  bytes: r.image.bytes,
+                  mime: r.image.mime,
+                  sessionId: sid,
+                  messageId: asstId,
+                  n: ++n,
+                  prompt: meta.prompt,
+                  imageRef: meta.ref,
+                  ...(meta.cost ? { cost: meta.cost } : {}),
+                  parentId: meta.parentId ?? null,
+                  ...(meta.tool ? { tool: meta.tool } : {})
+                })
+                .catch((again: unknown) => {
+                  log.warn(`A paid image couldn’t be kept: ${(again as Error).message}`)
+                  return null
+                })
+            : null
+        if (kept) {
+          log.warn(`Image ${kept.id} kept to save later: ${(err as Error).message}`)
+          ids.push(kept.id)
+          this.patchItem(sid, rt, asstId, key, (it) => ({
+            ...(it as ReplyImage),
+            status: 'done',
+            assetId: kept.id,
+            waitingForLibrary: true
+          }))
+          continue
+        }
         failed++
         this.patchItem(sid, rt, asstId, key, (it) => ({
           ...(it as ReplyImage),
@@ -4046,6 +4081,7 @@ export class ChatService {
       throw new ProviderError(appError('bad_request', 'That format isn’t available', refused), 'no')
     const opts = this.imageOptions(send, info, ri.inputs.length > 0)
     const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
+    const label = info?.label ?? send.imageModel.model
     let directCost: Cost
     let job: JobRecord
     // Held against the cap, then written down; checked again if the cap's
@@ -4055,7 +4091,7 @@ export class ChatService {
       directCost = this.capOn()
         ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
         : est
-      const block = this.paid.claim(asstId, directCost)
+      const block = this.paid.claim(asstId, directCost, false, label)
       if (block) throw this.capError(block)
       this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
       job = await this.d.jobs.begin({
@@ -4109,12 +4145,17 @@ export class ChatService {
                 appError('cancelled', 'Stopped', 'The image was stopped. Nothing was sent.'),
                 'no'
               )
-            if (this.limitsChanged(est, undefined, user.origin, live.okd, false))
+            // Any limit setting changed since your OK (the daily cap turned on or
+            // lowered, a budget or its hard stop): nothing is held or sent.
+            if (
+              (live.limits && live.limits !== limitSnapshot(this.d.settings().spending)) ||
+              this.limitsChanged(est, undefined, user.origin, live.okd, false)
+            )
               throw new ProviderError(
                 appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
                 'no'
               )
-            const block = this.paid.claim(asstId, directCost)
+            const block = this.paid.claim(asstId, directCost, false, label)
             if (block) throw this.capError(block)
           },
           onJob: async (h) => {
@@ -4162,7 +4203,9 @@ export class ChatService {
         notices: [...(m.notices ?? []), ...outcome.notices!]
       }))
     // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-    const cost = costOf(outcome.usage, this.d.registry.prices())
+    // No usage reported: exactly what was held for it, once, split across its images.
+    const cost =
+      (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
     this.assignDirectCosts(rt, asstId, cost)
     await this.paid.settle(sid, rt, asstId, job.id, cost, {
       final: true,

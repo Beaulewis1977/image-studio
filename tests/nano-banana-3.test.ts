@@ -3,6 +3,7 @@
 // only: no real API is ever called and nothing is charged.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { existsSync } from 'node:fs'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
@@ -376,36 +377,52 @@ describe('the final spending check is the last step before the POST (Gemini imag
   })
 })
 
-describe('a picture with no usage reported counts as the most it could cost (never $0)', () => {
-  const o = { count: 1, partialImages: 0, extras: { image_size: '1K' } }
-
-  it('priced at its bound, for Nano Banana 3 and the other Gemini image models', async () => {
-    for (const model of [NB3.model, 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']) {
-      const { out } = await run(model, { format: 'png', ...o }, 'nousage')
-      expect(out.results).toHaveLength(1)
-      const cost = costOf(out.usage, prices, true)
-      const bound = costOf(
-        boundImage(model, o, Buffer.byteLength('a red apple'), [])!,
-        prices,
-        true
-      )
-      expect(cost.usd).toBeGreaterThan(0)
-      expect(cost.usd).toBeCloseTo(bound.usd, 9)
-    }
-    // Nano Banana 3: about $1.97.
-    const nb3 = await run(NB3.model, { format: 'png', ...o }, 'nousage')
-    expect(costOf(nb3.out.usage, prices, true).usd).toBeGreaterThan(1.96)
+describe('no usage reported: the request settles at exactly what was held, once (never $0)', () => {
+  it('the request says the usage is missing; it isn’t priced per image', async () => {
+    const { out } = await run(NB3.model, { format: 'png' }, 'triplenousage')
+    expect(out.results).toHaveLength(3)
+    expect(out.usageMissing).toBe(true)
+    expect(costOf(out.usage, prices, true).usd).toBe(0)
   })
 
-  it('Direct: the image is saved and charged at its bound; nothing is left held', async () => {
-    h = await chatHarness('nb3-no-usage')
-    h.gemini.setScenario('nousage')
+  it('Direct, 3 images, cap on: exactly the bound held, split across the 3; nothing more', async () => {
+    h = await chatHarness('nb3-no-usage-direct', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    h.gemini.setScenario('triplenousage')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
-    expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
-    expect(h.spend.today().spent).toBeGreaterThan(1.96)
+    const done = images(a).filter((i) => i.status === 'done')
+    expect(done).toHaveLength(3)
+    const held = costOf(
+      boundImage(NB3.model, { count: 1, partialImages: 0, extras: {} }, 11, [])!,
+      prices,
+      true
+    ).usd
+    expect(h.spend.today().spent).toBeCloseTo(held, 9)
+    for (const i of done) expect(h.db.assets.get(i.assetId!)!.costUsd).toBeCloseTo(held / 3, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+
+  it('the chat’s create_image, 3 images, cap off: exactly its estimate (what was held), split', async () => {
+    h = await chatHarness('nb3-no-usage-tool', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    h.gemini.setScenario('triplenousage')
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    const a = reply(await h.idle(s.id))
+    const t = (a.items ?? []).find((i): i is ReplyTool => i.type === 'tool')!
+    const done = images(a).filter((i) => i.status === 'done')
+    expect(done).toHaveLength(3)
+    const costs = done.map((i) => h!.db.assets.get(i.assetId!)!.costUsd!)
+    for (const c of costs) expect(c).toBeCloseTo(t.estimate!.usd / 3, 9)
+    expect(t.estimate!.usd).toBeGreaterThan(0)
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })
@@ -463,5 +480,122 @@ describe('every image in a Google reply is saved (nothing paid is lost)', () => 
     const done = images(a).filter((i) => i.status === 'done')
     expect(done).toHaveLength(3)
     expect(new Set(done.map((i) => i.assetId)).size).toBe(3)
+  })
+})
+
+describe('the daily cap’s stop at Send says what it needs (1.8.3)', () => {
+  const message =
+    'Nano Banana 3 needs up to $1.97 of room under your daily cap ($0.96 left today). Nothing was sent or charged. Raise the cap in Settings → Billing & budget.'
+
+  it('Direct: the reply says it, with the numbers', async () => {
+    h = await chatHarness('nb3-room-direct', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+    })
+    h.spend.reserve('other', 0.04, { openai: 0.04 })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.error).toMatchObject({ kind: 'spend_limit', title: 'Daily cap reached', message })
+    expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(0)
+  })
+
+  it('the chat’s create_image: its card says it', async () => {
+    h = await chatHarness('nb3-room-tool', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+    })
+    h.spend.reserve('other', 0.04, { openai: 0.04 })
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    let t: ReplyTool | undefined
+    await vi.waitFor(
+      async () => {
+        t = (reply(await h!.messages(s.id))?.items ?? []).find(
+          (i): i is ReplyTool => i.type === 'tool'
+        )
+        if (!t || t.status === 'running') throw new Error('not yet')
+      },
+      { timeout: 10_000 }
+    )
+    expect(t!.status).toBe('refused')
+    expect(t!.note).toMatch(/^Nano Banana 3 needs up to \$1\.97 of room under your daily cap/)
+    expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(0)
+  })
+})
+
+describe('a paid image whose save fails is kept (nothing paid is lost)', () => {
+  it('3 images, the 2nd save fails: all 3 kept (2 saved, 1 waiting in the pending folder)', async () => {
+    h = await chatHarness('nb3-save-fails')
+    h.gemini.setScenario('triple')
+    const save = h.images.save.bind(h.images)
+    let calls = 0
+    vi.spyOn(h.images, 'save').mockImplementation(async (img) => {
+      if (++calls === 2) throw new Error('disk busy')
+      return save(img)
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const done = images(a).filter((i) => i.status === 'done')
+    expect(done).toHaveLength(3)
+    expect(images(a).filter((i) => i.status === 'failed')).toHaveLength(0)
+    const assets = done.map((i) => h!.db.assets.get(i.assetId!)!)
+    expect(assets.filter((x) => x.pending)).toHaveLength(1)
+    expect(done[1].waitingForLibrary).toBe(true)
+    expect(existsSync(assets[1].path)).toBe(true)
+  })
+})
+
+describe('a limit setting changed after the OK stops it right before the POST (1.8.3)', () => {
+  /** The daily cap turned on (high enough to pass every check) once the job is written. */
+  const capOnOnceWritten = (): void => {
+    const begin = h!.jobs.begin.bind(h!.jobs)
+    vi.spyOn(h!.jobs, 'begin').mockImplementation(async (j) => {
+      const rec = await begin(j)
+      if (j.op === 'image') h!.settings.spending.dailyCap = { enabled: true, usd: 100 }
+      return rec
+    })
+  }
+
+  it('Direct: the cap turned on mid-way: nothing held or sent, “Your limits changed”', async () => {
+    h = await chatHarness('nb3-snapshot-direct', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    capOnOnceWritten()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.error?.title).toBe(LIMITS_CHANGED)
+    expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(0)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+
+  it('the chat’s create_image: the same', async () => {
+    h = await chatHarness('nb3-snapshot-tool', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    capOnOnceWritten()
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    let t: ReplyTool | undefined
+    await vi.waitFor(
+      async () => {
+        t = (reply(await h!.messages(s.id))?.items ?? []).find(
+          (i): i is ReplyTool => i.type === 'tool'
+        )
+        if (!t || t.status === 'running') throw new Error('not yet')
+      },
+      { timeout: 10_000 }
+    )
+    expect(JSON.stringify(t)).toMatch(/Your limits changed/)
+    expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(0)
   })
 })

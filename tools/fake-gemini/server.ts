@@ -10,7 +10,8 @@
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503)
 //   midstream (an error event after some text) · nousage (an image comes back
-//   with no usage) · triple (three images in one reply, each billed)
+//   with no usage) · triple (three images in one reply, each billed) ·
+//   triplenousage (three images, no usage)
 // Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
 // refuses `store: true`, `background`, `task` and a missing duration), the
 // clip inline in the stream; nothing is kept, and there's nothing to GET by
@@ -248,7 +249,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         const pictures =
           scenario === 'noimage'
             ? []
-            : Array.from({ length: scenario === 'triple' ? 3 : 1 }, (_, i) =>
+            : Array.from({ length: scenario.startsWith('triple') ? 3 : 1 }, (_, i) =>
                 fakePng(
                   `${model}:${lastUserText(input)}:${n}:${i}`,
                   48,
@@ -274,7 +275,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
                 : [{ type: 'text', text: 'I can’t make that picture.' }]
             }
           ],
-          ...(scenario === 'nousage'
+          ...(scenario === 'nousage' || scenario === 'triplenousage'
             ? {}
             : {
                 usage: {
