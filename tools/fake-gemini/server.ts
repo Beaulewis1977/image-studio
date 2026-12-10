@@ -10,7 +10,7 @@
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503)
 //   midstream (an error event after some text) · nousage (an image comes back
-//   with no usage)
+//   with no usage) · triple (three images in one reply, each billed)
 // Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
 // refuses `store: true`, `background`, `task` and a missing duration), the
 // clip inline in the stream; nothing is kept, and there's nothing to GET by
@@ -245,10 +245,17 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
             ? 'image/jpeg'
             : 'image/png'
         // A transparent request gets real transparency (its left quarter clear).
-        const picture =
+        const pictures =
           scenario === 'noimage'
-            ? null
-            : fakePng(`${model}:${lastUserText(input)}:${n}`, 48, f.background === 'transparent')
+            ? []
+            : Array.from({ length: scenario === 'triple' ? 3 : 1 }, (_, i) =>
+                fakePng(
+                  `${model}:${lastUserText(input)}:${n}:${i}`,
+                  48,
+                  f.background === 'transparent'
+                )
+              )
+        const picture = pictures.length > 0
         return json(res, 200, {
           id,
           status: 'completed',
@@ -258,11 +265,13 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
             { type: 'thought', signature: SIGNATURE },
             {
               type: 'model_output',
-              content: [
-                ...(picture
-                  ? [{ type: 'image', mime_type: mime, data: picture.toString('base64') }]
-                  : [{ type: 'text', text: 'I can’t make that picture.' }])
-              ]
+              content: picture
+                ? pictures.map((p) => ({
+                    type: 'image',
+                    mime_type: mime,
+                    data: p.toString('base64')
+                  }))
+                : [{ type: 'text', text: 'I can’t make that picture.' }]
             }
           ],
           ...(scenario === 'nousage'
@@ -274,9 +283,9 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
                     { modality: 'text', tokens: 20 },
                     ...(inputs.length ? [{ modality: 'image', tokens: inputs.length * 1120 }] : [])
                   ],
-                  total_output_tokens: picture ? tokens : 12,
+                  total_output_tokens: picture ? tokens * pictures.length : 12,
                   output_tokens_by_modality: picture
-                    ? [{ modality: 'image', tokens }]
+                    ? [{ modality: 'image', tokens: tokens * pictures.length }]
                     : [{ modality: 'text', tokens: 12 }],
                   total_thought_tokens: 90
                 }

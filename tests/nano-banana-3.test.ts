@@ -366,3 +366,47 @@ describe('a picture with no usage reported counts as the most it could cost (nev
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })
+
+describe('every image in a Google reply is saved (nothing paid is lost)', () => {
+  it('the request returns all of them, in order, each billed', async () => {
+    const { out } = await run(NB3.model, { format: 'png' }, 'triple')
+    expect(out.results).toHaveLength(3)
+    const bytes = out.results.map((r) =>
+      r.kind === 'bytes' ? Buffer.from(r.image.bytes).toString('base64') : ''
+    )
+    expect(new Set(bytes).size).toBe(3)
+    expect(out.usage.find((l) => l.unit === 'image_output_token')?.quantity).toBe(3 * 1120)
+  })
+
+  it('Direct: all 3 saved, the cost split between them, nothing left held', async () => {
+    h = await chatHarness('nb3-triple-direct', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    h.gemini.setScenario('triple')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const done = images(a).filter((i) => i.status === 'done')
+    expect(done).toHaveLength(3)
+    const costs = done.map((i) => h!.db.assets.get(i.assetId!)!.costUsd!)
+    const total = h.spend.today().spent
+    expect(total).toBeGreaterThan(3 * 0.0336)
+    for (const c of costs) expect(c).toBeCloseTo(total / 3, 9)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+
+  it('the chat’s create_image: all 3 saved in the reply', async () => {
+    h = await chatHarness('nb3-triple-tool')
+    h.gemini.setScenario('triple')
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    const a = reply(await h.idle(s.id))
+    const done = images(a).filter((i) => i.status === 'done')
+    expect(done).toHaveLength(3)
+    expect(new Set(done.map((i) => i.assetId)).size).toBe(3)
+  })
+})

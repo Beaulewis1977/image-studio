@@ -42,6 +42,9 @@ pricing page and image generation guide (aistudio.google.com/docs).
   (65,536 tokens of thinking and text, about $0.49) on top of the image, so
   with the daily cap on, each one needs about $0.53 of room under the cap at
   1K. A cap with less room left stops it before anything is sent.
+- A Google reply over the app's 96 MB limit for one reply (very large or
+  very many images) fails after Google may have charged it: nothing is saved,
+  and what was held for it stays counted for the day.
 - As in 1.8.2: pressing End within a moment of opening Settings can stop
   short while some sections are still loading their content (press End
   again), and Back into Settings can come back lower than where you left it
@@ -62,6 +65,13 @@ pricing page and image generation guide (aistudio.google.com/docs).
   limit and the input), never $0, as Google video and batch already do. This
   applies to every Nano Banana model; before, such an image was counted as
   $0.
+- **Every image in a Google reply is saved.** Google doesn't promise how
+  many images one request makes (Nano Banana 3's layers and cutouts come as
+  several, and Nano Banana Pro can mix text and pictures). The app kept only
+  the last image of a reply while you were charged for all of them; now each
+  one is saved, in order (`_1`, `_2`…), with the request's cost split between
+  them, in Direct mode and through the chat's image tools. This applies to
+  every Nano Banana model (the loss was in 1.8.2 too).
 
 ## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 

@@ -663,13 +663,18 @@ export async function runChat(
 
 // ─── Images ─────────────────────────────────────────────────────────────
 
-/** One picture: a request of its own (Google doesn't promise a number of images per request). */
+/**
+ * One request (one send). Google doesn't promise a number of images per
+ * reply ("won't always follow the exact number"; layers and cutouts come as
+ * several): every image in it is returned, in order, so none that was paid
+ * for is lost.
+ */
 async function oneImage(
   client: GeminiClient,
   req: ImageRequest,
   inputs: Json[],
   ctx: ImageContext
-): Promise<{ result: ResultRef | null; usage: UsageLine[]; text: string }> {
+): Promise<{ results: ResultRef[]; usage: UsageLine[]; text: string }> {
   const ratio = ratioToSend(req.model, req.options.size)
   const size = imageSizeToSend(req.model, req.options.extras.image_size)
   const level = imageThinkingToSend(req.model, req.options.extras.thinking_level)
@@ -702,13 +707,16 @@ async function oneImage(
   })
   const status = String(it?.status ?? '')
   const steps = Array.isArray(it?.steps) ? (it.steps as Json[]) : []
-  let image: { mime: string; data: string } | null = null
+  const images: { mime: string; data: string }[] = []
   const text: string[] = []
   for (const s of steps) {
     if (s.type !== 'model_output' || !Array.isArray(s.content)) continue
     for (const c of s.content as Json[]) {
       if (c.type === 'image' && typeof c.data === 'string')
-        image = { mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png', data: c.data }
+        images.push({
+          mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png',
+          data: c.data
+        })
       // A result URI is never downloaded in 9a (the allow-list has no Google storage host).
       else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
     }
@@ -717,7 +725,7 @@ async function oneImage(
   // A picture came back with no usage reported (or no output counted): it
   // counts as the most it could have cost, never $0 (as video and batch do).
   const lines =
-    (image &&
+    (images.length > 0 &&
       !num(u?.total_output_tokens) &&
       boundImage(
         req.model,
@@ -725,7 +733,7 @@ async function oneImage(
         Buffer.byteLength(req.prompt),
         req.inputs.map(() => ({}))
       )) ||
-    imageUsage(req.model, u, !!image)
+    imageUsage(req.model, u, images.length > 0)
   if (status === 'failed')
     throw new ProviderError(
       {
@@ -737,12 +745,10 @@ async function oneImage(
       'maybe'
     )
   return {
-    result: image
-      ? {
-          kind: 'bytes',
-          image: { mime: image.mime, bytes: new Uint8Array(Buffer.from(image.data, 'base64')) }
-        }
-      : null,
+    results: images.map((image) => ({
+      kind: 'bytes',
+      image: { mime: image.mime, bytes: new Uint8Array(Buffer.from(image.data, 'base64')) }
+    })),
     usage: lines,
     text: text.join('\n').trim()
   }
@@ -753,7 +759,8 @@ export async function runImages(
   req: ImageRequest,
   ctx: ImageContext
 ): Promise<ImageOutcome> {
-  // One image per send (the capability map's maxCount is 1): one request.
+  // One request per send (the capability map's maxCount is 1); every image
+  // that comes back in it is kept.
   // The input images go inline; the whole request (prompt, images, options)
   // must fit in Google's 20 MB, measured before anything is sent.
   const inputs: Json[] = []
@@ -766,7 +773,7 @@ export async function runImages(
     )
   const one = await oneImage(client, req, inputs, ctx)
   // No picture: the hold stays (maybe charged), and the error says what Google said.
-  if (!one.result)
+  if (!one.results.length)
     throw new ProviderError(
       {
         ...geminiError('no_image', undefined),
@@ -777,7 +784,7 @@ export async function runImages(
       'maybe'
     )
   return {
-    results: [one.result],
+    results: one.results,
     usage: one.usage,
     ...(one.text ? { notices: [one.text.slice(0, 500)] } : {})
   }
