@@ -116,7 +116,7 @@ const CAPPED =
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
 const LIMITS_CHANGED =
-  'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
+  'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 

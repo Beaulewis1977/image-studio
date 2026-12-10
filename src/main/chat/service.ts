@@ -308,7 +308,7 @@ function hardStopText(need: ConfirmNeed): string {
 
 export const LIMITS_CHANGED = 'Your limits changed'
 const LIMITS_CHANGED_MORE =
-  'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
+  'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
 
 /** One clip at a time, in every chat (Phase 9b). */
 /** Keep outside the mask (Phase 14c): its kept version is in the Trash. */
