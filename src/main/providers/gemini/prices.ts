@@ -256,9 +256,12 @@ export function estimateImage(
 }
 
 /**
- * The most an image request can cost (the daily cap's hard stop): its image
- * tokens, and the model's whole output limit as thinking and text (Google
- * doesn't document capping thinking for image models, so nothing caps it).
+ * The most an image request can cost (the daily cap's hard stop): the
+ * model's whole output limit at its image price (the higher of its two
+ * output prices), plus its input. Google doesn't promise a number of images
+ * per reply (layers and cutouts come as several, each billed) and nothing
+ * caps thinking, so every output token could be an image token. This
+ * assumes the output limit covers image tokens, which Google doesn't state.
  */
 export function boundImage(
   model: string,
@@ -266,16 +269,13 @@ export function boundImage(
   promptBytes: number,
   inputs: ImageDims[]
 ): UsageLine[] | null {
-  const sizes = imageRow(model)?.sizes
-  if (!sizes) return null
-  const per = imageOutputTokens(model, o.extras.image_size as string | undefined) ?? 0
+  if (!imageRow(model)) return null
   const count = Math.max(1, o.count)
   return usage(
     'image',
     { provider: GEMINI_ID, model },
     {
-      image_output_token: per * count,
-      output_token: imageMaxOutput(model) * count,
+      image_output_token: imageMaxOutput(model) * count,
       image_text_input_token: (promptBytes + ITEM_TOKENS) * count,
       image_input_token: inputs.reduce((s, d) => s + inputImageTokens(model, d, true), 0) * count
     }

@@ -88,12 +88,36 @@ describe('Nano Banana 3 prices', () => {
     expect(one.usd).toBeCloseTo(0.0336 + 0.0075 + 0.00168, 6)
   })
 
-  it('the most it can cost counts the whole 65,536-token output limit (about $0.53 at 1K)', () => {
-    const bound = boundImage(NB3.model, o('1K'), 40, [])!
-    expect(bound.find((l) => l.unit === 'output_token')?.quantity).toBe(65_536)
-    const usd = costOf(bound, prices, true).usd
-    expect(usd).toBeGreaterThan(0.52)
-    expect(usd).toBeLessThan(0.53)
+  it('the most it can cost: the whole 65,536-token output limit at the image price (about $1.97, any size)', () => {
+    for (const size of ['1K', '4K']) {
+      const bound = boundImage(NB3.model, o(size), 40, [])!
+      expect(bound.find((l) => l.unit === 'image_output_token')?.quantity).toBe(65_536)
+      expect(costOf(bound, prices, true).usd).toBeCloseTo(1.96608 + (40 + 16) * 1.5e-6, 9)
+    }
+  })
+
+  it('the same rule for every Gemini image model (its output limit at its image price)', () => {
+    const bounds: Record<string, number> = {
+      'gemini-nano-banana-3': 1.96608,
+      'gemini-nano-banana-2.1': 0.98304,
+      'gemini-3.1-flash-lite-image': 0.12288,
+      'gemini-3.1-flash-image': 1.96608,
+      'gemini-3-pro-image': 3.93216,
+      'gemini-2.5-flash-image': 0.98304
+    }
+    for (const [model, usd] of Object.entries(bounds)) {
+      const lines = boundImage(model, o('1K'), 0, [])!
+      const out = costOf(
+        lines.filter((l) => l.unit === 'image_output_token'),
+        prices,
+        true
+      )
+      expect(out.usd).toBeCloseTo(usd, 9)
+      // The image price is the higher output price, so text and thinking are covered too.
+      const rate = (unit: string) =>
+        prices.google.entries.find((e) => e.model === model && e.unit === unit)?.usd ?? NaN
+      expect(rate('image_output_token')).toBeGreaterThanOrEqual(rate('output_token'))
+    }
   })
 })
 
@@ -168,28 +192,47 @@ describe('the gate with Nano Banana 3’s bound', () => {
     return { s, m }
   }
 
-  it('a $1 daily cap lets one request at a time through, each settled before the next', async () => {
+  it('a $5 daily cap lets one request at a time through, each held at its bound until it settles', async () => {
     h = await chatHarness('nb3-cap', {
-      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
+    const bound = (prompt: string) =>
+      costOf(
+        boundImage(
+          NB3.model,
+          { count: 1, partialImages: 0, extras: {} },
+          Buffer.byteLength(prompt),
+          []
+        )!,
+        prices,
+        true
+      ).usd
     for (const prompt of ['a red apple', 'a green pear']) {
+      // Held while it runs: the whole bound (~$1.97), not the estimate.
+      h.gemini.hold()
       const { s } = await send(prompt)
+      await vi.waitFor(() => {
+        if (h!.spend.today().reserved < 1) throw new Error('not held yet')
+      })
+      expect(h.spend.today().reserved).toBeCloseTo(bound(prompt), 9)
+      h.gemini.release()
       const a = reply(await h.idle(s.id))
       expect(a.status).toBe('done')
       expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
-      // The ~$0.53 hold is replaced by what the fake reported; nothing stays held.
+      // The hold is replaced by what the fake reported; nothing stays held.
       expect(h.spend.today().reserved).toBeCloseTo(0, 9)
     }
     expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(2)
     expect(h.spend.today().spent).toBeLessThan(0.1)
   })
 
-  it('a cap below the bound is a hard stop, though the estimate is far under it', async () => {
+  it('a $1 cap is below the bound: a hard stop, though the estimate is far under it', async () => {
     h = await chatHarness('nb3-cap-low', {
-      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
     })
-    // The estimate (~$0.04) passes; the bound (~$0.53) is checked right before
-    // the request and stops it: nothing is sent, nothing is charged or held.
+    // The estimate (~$0.04) passes without asking; the bound (~$1.97) is
+    // checked right before the request and stops it: nothing is sent,
+    // nothing is charged or held.
     const { s } = await send('a red apple')
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('failed')
@@ -323,7 +366,7 @@ describe('the final spending check is the last step before the POST (Gemini imag
 
   it('unchanged limits: it goes, held at its bound under the cap until it settles', async () => {
     h = await chatHarness('nb3-limits-same', {
-      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
@@ -349,9 +392,9 @@ describe('a picture with no usage reported counts as the most it could cost (nev
       expect(cost.usd).toBeGreaterThan(0)
       expect(cost.usd).toBeCloseTo(bound.usd, 9)
     }
-    // Nano Banana 3 at 1K: about $0.53.
+    // Nano Banana 3: about $1.97.
     const nb3 = await run(NB3.model, { format: 'png', ...o }, 'nousage')
-    expect(costOf(nb3.out.usage, prices, true).usd).toBeGreaterThan(0.52)
+    expect(costOf(nb3.out.usage, prices, true).usd).toBeGreaterThan(1.96)
   })
 
   it('Direct: the image is saved and charged at its bound; nothing is left held', async () => {
@@ -362,7 +405,7 @@ describe('a picture with no usage reported counts as the most it could cost (nev
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
     expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
-    expect(h.spend.today().spent).toBeGreaterThan(0.52)
+    expect(h.spend.today().spent).toBeGreaterThan(1.96)
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })
@@ -378,13 +421,25 @@ describe('every image in a Google reply is saved (nothing paid is lost)', () => 
     expect(out.usage.find((l) => l.unit === 'image_output_token')?.quantity).toBe(3 * 1120)
   })
 
-  it('Direct: all 3 saved, the cost split between them, nothing left held', async () => {
+  it('Direct: the bound held while it runs, then all 3 saved, the cost split, nothing left held', async () => {
     h = await chatHarness('nb3-triple-direct', {
-      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
     h.gemini.setScenario('triple')
+    h.gemini.hold()
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    // Held at Google: what's held is the whole bound (~$1.97), which covers three images.
+    await vi.waitFor(() => {
+      if (h!.spend.today().reserved < 1) throw new Error('not held yet')
+    })
+    const bound = costOf(
+      boundImage(NB3.model, { count: 1, partialImages: 0, extras: {} }, 11, [])!,
+      prices,
+      true
+    ).usd
+    expect(h.spend.today().reserved).toBeCloseTo(bound, 9)
+    h.gemini.release()
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
     const done = images(a).filter((i) => i.status === 'done')

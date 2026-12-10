@@ -31,6 +31,20 @@ pricing page and image generation guide (aistudio.google.com/docs).
   **Remove background** on an image's menu works with it too. Other Gemini
   image models still don't offer Transparent.
 
+### Changed
+
+- **The most a Google image request can cost** (what the daily cap holds for
+  it while it runs) is now the model's whole output limit at its image price,
+  plus its input, for every Nano Banana model: about $1.97 for Nano Banana 3,
+  $0.98 for 2.1, $0.12 for 2 Lite, $1.97 for 2, $3.93 for Pro and $0.98 for
+  2.5, at any size. Before, it counted one image plus the output limit as
+  text and thinking, which a reply with several images could pass. The
+  estimate shown before you send, and when you're asked for your OK, are
+  unchanged (one image). With the cap on, the bound is what's held while the
+  request runs, so requests sent at the same time see it in their cap and
+  budget checks. With the cap off, only an image that comes back with no
+  usage is affected (it counts this bound).
+
 ### Known limits
 
 - Nano Banana 3's other new features (8K, layers, cutouts of several objects
@@ -38,10 +52,14 @@ pricing page and image generation guide (aistudio.google.com/docs).
   yet: see `docs/nano-banana-3-findings.md` for what each would take.
 - **8K** isn't offered yet: an 8K image (about 67 megapixels, $0.34) comes
   back inside the reply and may be too big for the app's limit on one reply.
-- The most a Nano Banana 3 request can cost counts its whole output limit
-  (65,536 tokens of thinking and text, about $0.49) on top of the image, so
-  with the daily cap on, each one needs about $0.53 of room under the cap at
-  1K. A cap with less room left stops it before anything is sent.
+- **With the daily cap on, a Google image request needs its whole bound of
+  room under the cap** (above), or it stops right before it's sent ("Daily
+  cap reached"; nothing sent or charged), even though its estimate is much
+  lower. With a $1 cap, Nano Banana 3, Nano Banana 2 and Pro can't be sent
+  at all, and 2.1 and 2.5 only while almost nothing has been spent that day.
+- The bound assumes Google's output limit covers image tokens (images are
+  billed and reported as output tokens, but Google doesn't say the limit
+  includes them). If it doesn't, nothing documented bounds a reply.
 - A Google reply over the app's 96 MB limit for one reply (very large or
   very many images) fails after Google may have charged it: nothing is saved,
   and what was held for it stays counted for the day.
@@ -61,8 +79,7 @@ pricing page and image generation guide (aistudio.google.com/docs).
   `create_image` / `edit_image` tools. (Before, the last check came before
   the request was written down and its images were loaded.)
 - **A Google image that comes back with no usage reported now counts as the
-  most it could have cost** (its bound: the image, the model's whole output
-  limit and the input), never $0, as Google video and batch already do. This
+  most it could have cost** (its bound, below), never $0, as Google video and batch already do. This
   applies to every Nano Banana model; before, such an image was counted as
   $0.
 - **Every image in a Google reply is saved.** Google doesn't promise how
