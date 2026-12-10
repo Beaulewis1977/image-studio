@@ -220,6 +220,8 @@ export function SettingsView() {
 function SettingsPage() {
   const set = useApp((s) => s.set)
   const query = useSettingsUi((s) => s.query)
+  // Every section is on the page (they arrive in steps): data-all-sections says so.
+  const allSections = useSettingsUi((s) => s.revealed >= SECTIONS.length)
   const [showTop, setShowTop] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
@@ -350,7 +352,11 @@ function SettingsPage() {
   const searching = query.trim() !== ''
 
   return (
-    <main aria-label="Settings" className="relative h-full bg-background">
+    <main
+      aria-label="Settings"
+      className="relative h-full bg-background"
+      data-all-sections={allSections || undefined}
+    >
       <div
         ref={scrollRef}
         className="h-full overflow-y-auto"

@@ -6,7 +6,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 import type { StubOptions } from './browser/types'
 
 let h: Harness | undefined
@@ -227,6 +234,7 @@ describe('Gallery', () => {
     const page = await openApp(h)
     try {
       await page.keyboard.press('Control+,')
+      await settingsArrived(page)
       await page.getByRole('switch', { name: 'Show uploaded images in All' }).click()
       await page.locator('[data-settings-sidebar]').waitFor()
       await page.keyboard.press('Alt+ArrowLeft')

@@ -5,7 +5,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -230,6 +237,7 @@ describe('starter presets', () => {
     const page = await openApp(h)
     try {
       await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
+      await settingsArrived(page)
       const list = page.locator('[data-preset-list="global"]')
       await list.waitFor()
       const before = await list.locator('[data-preset]').count()

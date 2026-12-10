@@ -46,6 +46,10 @@ setting work as before.
 - The phone-app test "while a reply works: Queue it, or Stop and send now"
   no longer races a fixed 3-second reply: the fake OpenAI server can hold a
   slow reply until the test releases it (`holdSlow` / `releaseSlow`).
+- Settings says when every section is on the page (`data-all-sections`), and
+  the browser tests that use a later section (15 files) wait for that signal
+  instead of a 5-second default. No timeout raised, no retries: the only limit
+  is each test's own.
 - New tests: the Settings page's steps (with the browser's clock held), the
   registry-based menu, dots and reset, the links, leaving mid-way, and the
   fake server's hold; a change in one section showing in another that reads

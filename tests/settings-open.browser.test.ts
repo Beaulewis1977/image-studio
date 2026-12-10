@@ -8,15 +8,23 @@
 // Reset section come from the settings (not from what's on the page yet); every
 // link still lands on its setting, including the last sections; leaving
 // Settings while sections are still arriving leaves nothing behind; saving is
-// unchanged. Each section renders on its own (1.8.2): a change in one still
-// shows in another that reads the same settings, and neither saves back the
-// other's old values.
+// unchanged. The page says when every section is on it (data-all-sections):
+// the signal tests that use a later section wait for (settingsArrived). Each
+// section renders on its own (1.8.2): a change in one still shows in another
+// that reads the same settings, and neither saves back the other's old values.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { SECTIONS } from '../src/shared/settings-registry'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -110,11 +118,11 @@ describe('opening Settings in steps', () => {
       // One step of time: one more section (not all of them).
       await stepUntil(page, async () => (await sections(page).count()) >= 3)
       expect(await sections(page).count()).toBe(3)
-      // Time moves again: the rest arrive, the last one last.
+      // Not all there yet: the page doesn't say it is (tests wait for that signal).
+      expect(await page.locator('main[data-all-sections]').count()).toBe(0)
+      // Time moves again: the rest arrive, the last one last, and the page says so.
       await page.clock.resume()
-      await page
-        .locator('[data-setting-id="advanced.about"]')
-        .waitFor({ state: 'attached', ...ARRIVES })
+      await settingsArrived(page)
       expect(await sections(page).count()).toBe(SECTIONS.length)
       // The menu's own scrolling (it keeps the section in view) never nudges the sidebar sideways.
       expect(
@@ -155,9 +163,7 @@ describe('what is shown comes from the settings, not from what is on the page', 
     try {
       // All sections arrive: change the daily cap (saved as always).
       await side(page).getByRole('button', { name: 'Settings' }).click()
-      await page
-        .locator('[data-setting-id="advanced.about"]')
-        .waitFor({ state: 'attached', ...ARRIVES })
+      await settingsArrived(page)
       await setDailyCap(page)
       await expect
         .poll(() => page.locator('[data-changed-count="billing"]').textContent())
@@ -209,9 +215,7 @@ describe('what is shown comes from the settings, not from what is on the page', 
     try {
       await side(page).getByRole('button', { name: 'Settings' }).click()
       // All of the page has arrived before we save.
-      await page
-        .locator('[data-setting-id="advanced.about"]')
-        .waitFor({ state: 'attached', ...ARRIVES })
+      await settingsArrived(page)
       const budgets = page.locator('[data-budget-settings]')
       await budgets.getByRole('switch', { name: 'OpenAI budget' }).click()
       await expect
@@ -233,9 +237,7 @@ describe('each section renders on its own: one that reads the same settings stil
   /** Settings open, every section on the page. */
   async function openAll(page: Page): Promise<void> {
     await side(page).getByRole('button', { name: 'Settings' }).click()
-    await page
-      .locator('[data-setting-id="advanced.about"]')
-      .waitFor({ state: 'attached', ...ARRIVES })
+    await settingsArrived(page)
   }
 
   it('Generation → Library (Remove location); Video → Generation (GIF); Account → the page (a key)', async ({
@@ -380,9 +382,7 @@ describe('leaving Settings while sections are still arriving', () => {
       expect(await sections(page).count()).toBe(2)
       // And it still completes.
       await page.clock.resume()
-      await page
-        .locator('[data-setting-id="advanced.about"]')
-        .waitFor({ state: 'attached', ...ARRIVES })
+      await settingsArrived(page)
       expect(errors).toEqual([])
     } finally {
       await closePage(page)
@@ -415,9 +415,7 @@ describe('links into Settings still land on their setting', () => {
       await page.getByRole('button', { name: 'Back to the app' }).click()
       await page.keyboard.press('Control+,')
       await page.getByRole('main', { name: 'Settings' }).waitFor()
-      await page
-        .locator('[data-setting-id="advanced.about"]')
-        .waitFor({ state: 'attached', ...ARRIVES })
+      await settingsArrived(page)
       // The menu: the last section's own link.
       await page.locator('[data-menu-item="data"]').click()
       await expect
@@ -435,9 +433,7 @@ describe('links into Settings still land on their setting', () => {
     const page = await patient(h)
     try {
       await side(page).getByRole('button', { name: 'Settings' }).click()
-      await page
-        .locator('[data-setting-id="advanced.about"]')
-        .waitFor({ state: 'attached', ...ARRIVES })
+      await settingsArrived(page)
       await setDailyCap(page)
       await page.getByRole('button', { name: 'Back to the app' }).click()
 

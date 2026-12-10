@@ -7,7 +7,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -102,6 +109,7 @@ describe('print sizes', () => {
     const page = await openApp(h)
     try {
       await page.keyboard.press('Control+,')
+      await settingsArrived(page)
       const list = page.locator('[data-print-sizes]')
       await list.waitFor()
       await list.getByRole('button', { name: 'Add starter print sizes' }).click()
@@ -223,6 +231,7 @@ describe('Save for print: another shape', () => {
     const page = await openApp(h)
     try {
       await page.keyboard.press('Control+,')
+      await settingsArrived(page)
       const list = page.locator('[data-print-sizes]')
       await list.getByRole('button', { name: 'Add starter print sizes' }).click()
       await expect.poll(() => list.locator('[data-print-size]').count()).toBe(6)

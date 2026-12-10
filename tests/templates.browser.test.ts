@@ -6,7 +6,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -140,6 +147,7 @@ describe('editing a template preset', () => {
     const page = await openApp(h, { presetTemplate: true })
     try {
       await page.keyboard.press('Control+,')
+      await settingsArrived(page)
       const row = page.locator('[data-setting-id="presets.list"]')
       await row.waitFor()
       const edit = async (): Promise<ReturnType<Page['locator']>> => {

@@ -5,7 +5,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -31,6 +38,7 @@ describe('ffmpeg in Settings', () => {
     const page = await openApp(h)
     try {
       await page.keyboard.press('Control+,')
+      await settingsArrived(page)
       const row = page.locator('[data-setting-id="video.ffmpeg"]')
       await row.scrollIntoViewIfNeeded()
       await expect.poll(() => row.locator('[data-ffmpeg]').getAttribute('data-ffmpeg')).toBe('none')
@@ -74,6 +82,7 @@ describe('ffmpeg in Settings', () => {
     const page = await openApp(h)
     try {
       await page.keyboard.press('Control+,')
+      await settingsArrived(page)
       const row = page.locator('[data-setting-id="video.ffmpeg"]')
       await row.scrollIntoViewIfNeeded()
       await row.getByRole('button', { name: 'Use my own ffmpeg.exe…' }).click()

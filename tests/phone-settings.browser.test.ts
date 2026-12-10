@@ -8,7 +8,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 
@@ -21,6 +28,7 @@ afterAll(async () => {
 
 async function openPhone(page: Page): Promise<void> {
   await page.keyboard.press('Control+,')
+  await settingsArrived(page)
   await page.locator('[data-setting-id="phone.access"]').scrollIntoViewIfNeeded()
 }
 
