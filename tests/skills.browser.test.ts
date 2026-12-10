@@ -6,7 +6,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -37,6 +44,7 @@ describe('Settings → Skills', () => {
     const page = await openApp(h)
     try {
       await side(page).getByRole('button', { name: 'Settings' }).click()
+      await settingsArrived(page)
       const list = page.locator('[data-skills-settings]')
       await list.waitFor()
       await expect.poll(() => list.locator('[data-skill]').count()).toBe(12)
@@ -85,6 +93,7 @@ describe('Settings → Skills', () => {
     const page = await openApp(h)
     try {
       await side(page).getByRole('button', { name: 'Settings' }).click()
+      await settingsArrived(page)
       const box = page.locator('[data-preview-instructions]')
       await box.getByRole('button', { name: 'Preview instructions' }).click()
       await expect

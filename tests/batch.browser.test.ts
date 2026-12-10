@@ -5,7 +5,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -49,6 +56,7 @@ describe('the Batch page', () => {
     try {
       await openBatch(page)
       await batchPage(page).locator('[data-batch-to-settings]').click()
+      await settingsArrived(page)
       const row = page.locator('[data-setting-id="batch.folder"]')
       await row.waitFor()
       expect(await row.locator('[data-batch-folder]').textContent()).toBe('Not chosen yet')

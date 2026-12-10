@@ -5,7 +5,14 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -77,6 +84,7 @@ describe('GIF options', () => {
     const page = await openApp(h)
     try {
       await page.keyboard.press('Control+,')
+      await settingsArrived(page)
       const gif = page.locator('[data-setting-id="video.gif"]')
       await gif.scrollIntoViewIfNeeded()
       expect(await gif.getByRole('slider', { name: 'Frames' }).count()).toBe(1)

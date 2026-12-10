@@ -53,6 +53,15 @@ export async function openApp(h: Harness, opts: StubOptions = {}): Promise<Page>
   return page
 }
 
+/**
+ * Settings has every section on the page. It arrives in steps (two sections,
+ * then one per task), so a test that uses a later section waits for this
+ * first. No limit of its own: only the test's.
+ */
+export async function settingsArrived(page: Page): Promise<void> {
+  await page.locator('main[data-all-sections]').waitFor({ timeout: 0 })
+}
+
 export async function closePage(page: Page | undefined): Promise<void> {
   await page?.context().close()
 }

@@ -3,6 +3,78 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
+
+A small fix release: some browser tests failed at random on CI's Windows
+runner. No new features, settings, hosts or dependencies; saving and every
+setting work as before.
+
+### Changed
+
+- **Settings opens in steps.** It used to put all 14 sections on the page in
+  one long pass (about 1.1 s in one block at a 4× slower CPU, 12 to 19 s at
+  20×), so on a slow or busy PC the click on Settings could stall or time
+  out. Now the page goes up empty at once, then the first two sections, then
+  one more section per step (a few milliseconds each at normal speed). A
+  search puts every section on at once; a link into Settings (Ctrl+,, the
+  command palette, "Add a provider", the Billing page, an amber dot, the
+  menu) waits for its section and lands on its setting as before; leaving
+  Settings while sections are still arriving cancels the rest, and the next
+  visit starts light again.
+- **The menu's sections, amber dots, "N changed" and Reset section come from
+  the saved settings and the settings list**, not from which sections are on
+  the page yet, so they are right from the first moment. (Reset section…
+  sits in the section's own header, so it appears once the section is on the
+  page; the menu or a link brings it there.)
+- **A click in Settings redraws only its own section** (and the menu's dots
+  and counts), not the whole page: each section reads only the settings it
+  shows. Clicking a switch used to redraw all 14 sections at once. When the
+  save comes back, the page redraws once, as before (its own task, after the
+  click). Saving, search, links, "Changed", Reset section with Undo and the
+  amber dots work as before.
+
+### Fixed
+
+- **The sidebar could shift 1 px sideways** when the Settings menu scrolled
+  its current section into view (the menu's items, now there from the start,
+  made it happen as Settings opened). The sidebar's slot now clips instead of
+  scrolling, so nothing can nudge it.
+- **A custom endpoint's budget now shows "Changed"** in Billing → Monthly
+  budgets, counts in "N changed", and goes back to its default with Reset
+  section (with Undo), like the OpenAI and Google budgets (one per custom
+  endpoint you saved). Before, a changed custom budget was missed by all
+  three (also in 1.8.1).
+- **Undo after a reset puts back only what the reset left as it was**: a
+  setting you changed again after the reset keeps your change, and nothing is
+  written for a custom endpoint you removed in the meantime. (Reset section
+  and a single setting's reset alike.)
+- **End in Settings goes to the real end**, even while the sections are
+  still arriving: it puts every section on the page first (as a search
+  does).
+- **Back / Forward into Settings put every section on the page at once** (as
+  a search does), so the place you left is there to put back, as before the
+  sections arrived in steps.
+- **Searching for a phone setting while the phone status is still being
+  checked** shows its row ("Checking…") instead of a match in an empty
+  section.
+
+### Fixed (tests)
+
+- The phone-app test "while a reply works: Queue it, or Stop and send now"
+  no longer races a fixed 3-second reply: the fake OpenAI server can hold a
+  slow reply until the test releases it (`holdSlow` / `releaseSlow`).
+- Settings says when every section is on the page (`data-all-sections`), and
+  the browser tests that use a later section (15 files) wait for that signal
+  instead of a 5-second default. No timeout raised, no retries: the only limit
+  is each test's own.
+- New tests: the Settings page's steps (with the browser's clock held), the
+  registry-based menu, dots and reset, the links, leaving mid-way, and the
+  fake server's hold; a change in one section showing in another that reads
+  the same settings (Remove location → Export defaults, Make GIF the default
+  → File format, a Google key → the page's list of addresses), Billing and
+  Batch saving spending without putting back each other's values, and Back
+  into Settings returning to the place you left.
+
 ## 1.8.1: Batch follow-ups (job Trash, clearer refusals, Billing per job)
 
 Small fixes after 1.8.0. No new dependencies, hosts or settings.

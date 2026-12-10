@@ -74,6 +74,9 @@ function queueFlush(): void {
 }
 
 function onStore(st: AppState, prev: AppState): void {
+  // Settings was left: the next visit starts light again (one place for it,
+  // not a component's unmount: React's StrictMode runs those once on mount).
+  if (prev.view === 'settings' && st.view !== 'settings') settingsUi.hideSections()
   if (st.view !== 'settings') lastSection = null
   else if (st.settingsSection && st.settingsSection !== prev.settingsSection)
     lastSection = st.settingsSection
@@ -116,6 +119,9 @@ export function navigate(dir: Direction): boolean {
   if (!entry) return false
   settingsUi.cancelLink()
   const s = entry.state
+  // Settings comes back whole (every section at once, as a search does), so
+  // its saved place is there to put back.
+  if (s.view === 'settings') settingsUi.revealAll()
   const patch: Partial<AppState> = { view: s.view }
   if (s.view === 'session') patch.sessionId = s.sessionId
   if (s.view === 'project') patch.projectId = s.projectId

@@ -34,6 +34,7 @@
     "tests/browser/stub-phone.ts",
     "tests/phone-web-api.test.ts",
     "tests/renderer-lib.test.ts",
+    "tests/settings-ui.test.ts",
     "src/main/gallery/query.ts",
     "src/main/edits/lineage.ts",
     "src/main/skills/builtin.ts",

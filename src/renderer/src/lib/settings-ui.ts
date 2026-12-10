@@ -2,44 +2,55 @@
 //
 // The Settings page's own state, shared by the page and the sidebar's Settings
 // menu: the search, which sections are folded, the section in view
-// (scroll-spy), the setting a link points at, and what each setting on the
-// page reports (changed, and how to reset it).
+// (scroll-spy), the setting a link points at, and how many sections are on
+// the page yet.
+//
+// What the menu, the section headers and the reset dialog say (which settings
+// match a search, which differ from their defaults, which can be reset) comes
+// from the settings registry and the settings store, never from which
+// sections are on the page: sections arrive one at a time (revealed).
 //
 // Folded sections and the last section are per-viewer conveniences kept in
 // localStorage (like the list width); everything else lives in memory.
 
+import { useMemo } from 'react'
 import { create } from 'zustand'
 import {
+  canReset,
+  isChanged,
   matchSetting,
   resolveTarget,
   SECTIONS,
+  SETTINGS,
   settingDef,
   type SectionId,
-  type SettingDef
+  type SettingDef,
+  type SettingsScope
 } from '@shared/settings-registry'
+import type { Catalog } from '@shared/providers/types'
 
 export const COLLAPSED_KEY = 'studio.settings.collapsed'
 export const LAST_SECTION_KEY = 'studio.settings.lastSection'
-
-/** What a setting on the page reports about itself. */
-export interface MountedSetting {
-  changed: boolean
-  /** Puts it back to its default; resolves to an Undo (absent: no reset). */
-  reset?: () => Promise<() => Promise<void>>
-}
 
 export interface SettingsUiState {
   query: string
   collapsed: Partial<Record<SectionId, boolean>>
   /** Scroll-spy: the section and sub-heading in view. */
   active: { section: SectionId; sub: string | null }
-  /** Settings on the page now (rendered, maybe hidden by search or folding). */
-  mounted: Record<string, MountedSetting>
   /** The setting (or heading) a link just went to, briefly highlighted. */
   highlight: { id: string; token: number } | null
   /** Bumped to move focus to the search field (Ctrl+F, Ctrl+, while open). */
   focusSearch: number
+  /**
+   * How many sections (in page order) are on the page. Opening Settings puts
+   * the first few on at once and the rest one per task, so the page never
+   * blocks for long; searching puts them all on (see setQuery).
+   */
+  revealed: number
 }
+
+/** Sections on the page the moment Settings opens (what's in view). */
+export const FIRST_SECTIONS = 2
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -79,9 +90,9 @@ export const useSettingsUi = create<SettingsUiState>(() => ({
   query: '',
   collapsed: readCollapsed(),
   active: { section: SECTIONS[0].id, sub: null },
-  mounted: {},
   highlight: null,
-  focusSearch: 0
+  focusSearch: 0,
+  revealed: FIRST_SECTIONS
 }))
 
 let highlightToken = 0
@@ -90,7 +101,8 @@ let linkEpoch = 0
 
 export const settingsUi = {
   setQuery(query: string): void {
-    useSettingsUi.setState({ query })
+    // A search looks through every setting: they're all on the page by now.
+    useSettingsUi.setState(query.trim() ? { query, revealed: SECTIONS.length } : { query })
   },
   toggleCollapsed(id: SectionId, collapsed?: boolean): void {
     const cur = useSettingsUi.getState().collapsed
@@ -105,18 +117,24 @@ export const settingsUi = {
     if (a.section === section && a.sub === sub) return
     useSettingsUi.setState({ active: { section, sub } })
   },
-  mount(id: string, m: MountedSetting): void {
-    const cur = useSettingsUi.getState().mounted[id]
-    if (cur && cur.changed === m.changed && cur.reset === m.reset) return
-    useSettingsUi.setState((s) => ({ mounted: { ...s.mounted, [id]: m } }))
+  /** Every section on the page at once (End needs the real end, as a search needs them all). */
+  revealAll(): void {
+    useSettingsUi.setState({ revealed: SECTIONS.length })
   },
-  unmount(id: string): void {
-    if (!(id in useSettingsUi.getState().mounted)) return
-    useSettingsUi.setState((s) => {
-      const next = { ...s.mounted }
-      delete next[id]
-      return { mounted: next }
-    })
+  /** One more section on the page; false once they all are. */
+  revealNext(): boolean {
+    const n = useSettingsUi.getState().revealed
+    if (n >= SECTIONS.length) return false
+    useSettingsUi.setState({ revealed: n + 1 })
+    return n + 1 < SECTIONS.length
+  },
+  /**
+   * Settings was left: the next visit starts light again (unless a search is
+   * still in the box: it looks through every section).
+   */
+  hideSections(): void {
+    const searching = useSettingsUi.getState().query.trim() !== ''
+    useSettingsUi.setState({ revealed: searching ? SECTIONS.length : FIRST_SECTIONS })
   },
   highlight(id: string): void {
     useSettingsUi.setState({ highlight: { id, token: ++highlightToken } })
@@ -149,22 +167,17 @@ export const settingsUi = {
       query: '',
       collapsed: {},
       active: { section: SECTIONS[0].id, sub: null },
-      mounted: {},
       highlight: null,
-      focusSearch: 0
+      focusSearch: 0,
+      revealed: FIRST_SECTIONS
     })
   }
 }
 
-/** The settings on the page that match the search (all of them without one). */
-export function visibleSettingIds(
-  mounted: Record<string, MountedSetting>,
-  query: string
-): string[] {
-  return Object.keys(mounted).filter((id) => {
-    const d = settingDef(id)
-    return !!d && matchSetting(d, query).match
-  })
+/** The settings that match the search (all of them without one). */
+export function visibleSettingIds(query: string): string[] {
+  if (!query.trim()) return SETTINGS.map((d) => d.id)
+  return SETTINGS.filter((d) => matchSetting(d, query).match).map((d) => d.id)
 }
 
 export function settingsIn(
@@ -182,29 +195,45 @@ export function settingsIn(
   return out
 }
 
-/** How many settings on the page match, per section and sub-heading (no search: all). */
+/** How many settings match the search, per section and sub-heading (no search: all). */
 export function useMatchCounts(): {
   total: number
   bySection: Partial<Record<SectionId, number>>
   bySub: Record<string, number>
 } {
-  const mounted = useSettingsUi((s) => s.mounted)
   const query = useSettingsUi((s) => s.query)
-  // Only the ids matter (not each setting's changed state): computed from a key string.
-  const ids = visibleSettingIds(mounted, query)
-  const bySection: Partial<Record<SectionId, number>> = {}
-  const bySub: Record<string, number> = {}
-  for (const id of ids) {
-    const d = settingDef(id)!
-    bySection[d.section] = (bySection[d.section] ?? 0) + 1
-    if (d.sub) bySub[d.sub] = (bySub[d.sub] ?? 0) + 1
-  }
-  return { total: ids.length, bySection, bySub }
+  return useMemo(() => {
+    const ids = visibleSettingIds(query)
+    const bySection: Partial<Record<SectionId, number>> = {}
+    const bySub: Record<string, number> = {}
+    for (const id of ids) {
+      const d = settingDef(id)!
+      bySection[d.section] = (bySection[d.section] ?? 0) + 1
+      if (d.sub) bySub[d.sub] = (bySub[d.sub] ?? 0) + 1
+    }
+    return { total: ids.length, bySection, bySub }
+  }, [query])
 }
 
-/** Settings on the page in a section that differ from their defaults. */
-export function changedIn(mounted: Record<string, MountedSetting>, section: SectionId): string[] {
-  return Object.entries(mounted)
-    .filter(([id, m]) => m.changed && settingDef(id)?.section === section)
-    .map(([id]) => id)
+/** The custom endpoints you saved (not removed), from the models list: their own budgets count too. */
+export function scopeOf(catalog: Catalog | null): SettingsScope {
+  return {
+    endpoints: (catalog?.providers ?? [])
+      .filter((p) => p.kind === 'custom' && !p.removed)
+      .map((p) => p.id)
+  }
+}
+
+/** The settings in a section that differ from their defaults (on the page yet or not). */
+export function changedIn(
+  values: unknown,
+  section: SectionId,
+  scope?: SettingsScope
+): SettingDef[] {
+  return SETTINGS.filter((d) => d.section === section && isChanged(d, values, scope))
+}
+
+/** Of those, the ones a reset puts back (the rest have their own controls). */
+export function resettable(defs: SettingDef[]): { reset: SettingDef[]; kept: SettingDef[] } {
+  return { reset: defs.filter(canReset), kept: defs.filter((d) => !canReset(d)) }
 }

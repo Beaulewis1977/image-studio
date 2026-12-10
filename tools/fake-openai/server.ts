@@ -87,6 +87,14 @@ export interface FakeOpenAI {
   /** The Files and Batch API's state (Phase 15): tests move batches along. */
   batches: FakeBatchState
   setScenario(s: Scenario): void
+  /**
+   * The `slow` scenario's replies wait (instead of the timer) until
+   * releaseSlow(): a test holds a reply for as long as it needs and lets it
+   * go, with no race against a clock.
+   */
+  holdSlow(): void
+  /** Let every held `slow` reply go (and later ones use the timer again). */
+  releaseSlow(): void
   close(): Promise<void>
 }
 
@@ -260,6 +268,9 @@ function scenarioOf(
 
 export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenAI> {
   let current: Scenario = opts.scenario ?? 'ok'
+  // While set, `slow` replies wait for it (holdSlow / releaseSlow).
+  let slowGate: Promise<void> | null = null
+  let openSlowGate: (() => void) | null = null
   const calls: RecordedCall[] = []
   const models = opts.models ?? FAKE_MODELS
   const responses = newResponsesState()
@@ -356,8 +367,10 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
         else res.end()
       })
     }
-    if (scenario === 'slow') setTimeout(run, opts.slowMs ?? 3000)
-    else run()
+    if (scenario === 'slow') {
+      if (slowGate) void slowGate.then(run)
+      else setTimeout(run, opts.slowMs ?? 3000)
+    } else run()
   })
 
   await new Promise<void>((resolve, reject) => {
@@ -373,6 +386,17 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
     batches,
     setScenario: (s) => {
       current = s
+    },
+    holdSlow: () => {
+      if (slowGate) return
+      slowGate = new Promise<void>((resolve) => {
+        openSlowGate = resolve
+      })
+    },
+    releaseSlow: () => {
+      openSlowGate?.()
+      slowGate = null
+      openSlowGate = null
     },
     close: () =>
       new Promise<void>((resolve) => {

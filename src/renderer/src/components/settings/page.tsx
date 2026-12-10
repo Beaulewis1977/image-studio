@@ -42,6 +42,7 @@ import {
   canReset,
   isChanged,
   matchSetting,
+  SECTIONS,
   sectionDef,
   settingDef,
   subsectionTitle,
@@ -57,7 +58,14 @@ import {
   SUB_HEADER_PX
 } from '@/lib/settings-actions'
 import { cn } from '@/lib/utils'
-import { changedIn, settingsUi, useMatchCounts, useSettingsUi } from '@/lib/settings-ui'
+import {
+  changedIn,
+  resettable as splitResettable,
+  scopeOf,
+  settingsUi,
+  useMatchCounts,
+  useSettingsUi
+} from '@/lib/settings-ui'
 import { Button } from '../ui/button'
 import { Tooltip } from '../ui/tooltip'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
@@ -169,15 +177,10 @@ export function SettingItem({
   if (!def) throw new Error(`Unknown setting: ${id}`)
   const query = useSettingsUi((s) => s.query)
   const match = useMemo(() => matchSetting(def, query), [def, query])
-  const changed = useApp((s) => isChanged(def, s.settings))
+  const changed = useApp((s) => isChanged(def, s.settings, scopeOf(s.models.catalog)))
   const resettable = canReset(def)
 
   const reset = useCallback((): Promise<() => Promise<void>> => resetAppSettings([def]), [def])
-
-  useLayoutEffect(() => {
-    settingsUi.mount(id, { changed, reset: resettable ? reset : undefined })
-  }, [id, changed, resettable, reset])
-  useEffect(() => () => settingsUi.unmount(id), [id])
 
   const onResetClick = useCallback(() => {
     void reset().then(
@@ -305,16 +308,17 @@ function ResetSectionDialog({
   open: boolean
   onOpenChange: (o: boolean) => void
 }) {
-  const mounted = useSettingsUi((s) => s.mounted)
-  const ids = changedIn(mounted, section)
-  const resettable = ids.filter((id) => mounted[id]?.reset)
-  const kept = ids.filter((id) => !mounted[id]?.reset)
+  const settings = useApp((s) => s.settings)
+  const catalog = useApp((s) => s.models.catalog)
+  const { reset: resettable, kept } = splitResettable(
+    changedIn(settings, section, scopeOf(catalog))
+  )
   const title = sectionDef(section)?.title ?? section
   const [busy, setBusy] = useState(false)
 
   const run = async (): Promise<void> => {
     setBusy(true)
-    const defs = resettable.map((id) => settingDef(id)!).filter(Boolean)
+    const defs = resettable
     try {
       const undo = await resetAppSettings(defs)
       onOpenChange(false)
@@ -338,8 +342,8 @@ function ResetSectionDialog({
         <div className="max-h-[50vh] space-y-3 overflow-y-auto px-5 py-3 text-[13px]">
           {resettable.length > 0 ? (
             <ul className="list-disc space-y-0.5 pl-5" aria-label="Settings to reset">
-              {resettable.map((id) => (
-                <li key={id}>{settingDef(id)?.label}</li>
+              {resettable.map((d) => (
+                <li key={d.id}>{d.label}</li>
               ))}
             </ul>
           ) : (
@@ -349,9 +353,9 @@ function ResetSectionDialog({
             <div className="text-xs text-muted-foreground">
               <div className="font-medium text-foreground/80">Not reset</div>
               <ul className="mt-0.5 space-y-0.5">
-                {kept.map((id) => (
-                  <li key={id}>
-                    {settingDef(id)?.label}: {settingDef(id)?.never ?? 'it has its own controls'}
+                {kept.map((d) => (
+                  <li key={d.id}>
+                    {d.label}: {d.never ?? 'it has its own controls'}
                   </li>
                 ))}
               </ul>
@@ -376,12 +380,19 @@ function ResetSectionDialog({
   )
 }
 
+/** A section, once the page has reached it (settingsUi.revealNext). */
 export function SettingsSection({ id, children }: { id: SectionId; children: ReactNode }) {
+  const here = SECTIONS.findIndex((s) => s.id === id)
+  const reached = useSettingsUi((s) => s.revealed > here)
+  return reached ? <SectionBody id={id}>{children}</SectionBody> : null
+}
+
+function SectionBody({ id, children }: { id: SectionId; children: ReactNode }) {
   const def = sectionDef(id)!
   const query = useSettingsUi((s) => s.query)
   const folded = useSettingsUi((s) => s.collapsed[id] === true)
   const { bySection } = useMatchCounts()
-  const changedCount = useSettingsUi((s) => changedIn(s.mounted, id).length)
+  const changedCount = useApp((s) => changedIn(s.settings, id, scopeOf(s.models.catalog)).length)
   const [confirm, setConfirm] = useState(false)
   const searching = query.trim() !== ''
   const matches = bySection[id] ?? 0

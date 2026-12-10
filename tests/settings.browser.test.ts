@@ -6,7 +6,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
 import { SETTINGS } from '../src/shared/settings-registry'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 
@@ -19,7 +26,7 @@ afterAll(async () => {
 
 async function openSettings(page: Page): Promise<void> {
   await page.keyboard.press('Control+,')
-  await page.locator('[data-setting-id="advanced.about"]').waitFor({ state: 'attached' })
+  await settingsArrived(page)
 }
 
 const saved = (page: Page) =>

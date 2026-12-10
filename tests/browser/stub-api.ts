@@ -108,7 +108,7 @@ const FAKECO: ModelInfo[] = [
   }
 ]
 
-function stubCatalog(hasKey: boolean, fake: boolean): Catalog {
+function stubCatalog(hasKey: boolean, fake: boolean, custom = false): Catalog {
   const fetchedAt = Date.now()
   const openai = catalogInfo(
     buildCatalog(FAKE_MODELS, new Date(), fetchedAt),
@@ -130,6 +130,9 @@ function stubCatalog(hasKey: boolean, fake: boolean): Catalog {
               fetchedAt
             }
           ]
+        : []),
+      ...(custom
+        ? [{ id: 'custom-1', label: 'My server', kind: 'custom' as const, hasKey: true, fetchedAt }]
         : [])
     ],
     models: [...openai, ...(fake ? FAKECO : [])]
@@ -161,6 +164,8 @@ export interface StubState {
    * the test ends it here (no timer, so a check that it's under way can't race it).
    */
   endModelsRefresh: () => void
+  /** With customProvider: you removed "My server" (its key goes; the models list says so). */
+  removeCustomProvider: () => void
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
   /** Saved conversions (Phase 7b). */
@@ -196,6 +201,8 @@ export interface StubState {
   printShowFails?: string
   /** While set, printPlan waits here (after it's logged) until the test lets it through. */
   planHold?: (() => void)[] | null
+  /** While set, phoneStatus waits here until the test lets it through (Settings → Phone "Checking…"). */
+  phoneStatusHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -444,6 +451,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     estimateHold: null,
     attachHold: null,
     endModelsRefresh: () => undefined,
+    removeCustomProvider: () => undefined,
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
       ...(opts.renameBusy ? { renameBusy: true } : {}),
@@ -611,7 +619,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   let connection: ConnectionResult | null = opts.noKey
     ? null
     : { ok: true, at: NOW - 60_000, modelCount: FAKE_MODELS.length }
-  let catalog: Catalog | null = opts.noKey ? null : stubCatalog(true, !!opts.fakeProviders)
+  let catalog: Catalog | null = opts.noKey
+    ? null
+    : stubCatalog(true, !!opts.fakeProviders, !!opts.customProvider)
   let pending: { token: string; ids: string[] } | null = null
   let refreshing = !!opts.startRefreshing || !!opts.raceRefresh
   const models = (): ModelsState => ({ catalog, refreshing })
@@ -627,6 +637,16 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   // for the test (stub.endModelsRefresh).
   if (opts.raceRefresh) setTimeout(endRefresh, 100)
   state.endModelsRefresh = endRefresh
+  state.removeCustomProvider = () => {
+    if (!catalog) return
+    catalog = {
+      ...catalog,
+      providers: catalog.providers.map((p) =>
+        p.id === 'custom-1' ? { ...p, hasKey: false, removed: { labels: {} } } : p
+      )
+    }
+    for (const l of modelListeners) l({ models: models(), connection })
+  }
   let firstModelsCall = true
   const log = (name: string, ...args: unknown[]): void => {
     state.calls.push({ name, args })
@@ -913,6 +933,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       connection = null
     }
   }
+  const phoneApi = stubPhoneApi(log, { tailscale: opts.tailscale })
   const galleryApi = stubGalleryApi(
     state.gallery,
     () => projects,
@@ -993,7 +1014,12 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       if (state.printShowFails) throw new Error(state.printShowFails)
     },
     ...galleryApi,
-    ...stubPhoneApi(log, { tailscale: opts.tailscale }),
+    ...phoneApi,
+    phoneStatus: async () => {
+      const hold = state.phoneStatusHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
+      return phoneApi.phoneStatus()
+    },
     getInfo: async () => ({
       version: '0.1.0',
       fixtures: true,
@@ -1064,7 +1090,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     testConnection: async () => {
       log('testConnection')
-      catalog = stubCatalog(true, !!opts.fakeProviders)
+      catalog = stubCatalog(true, !!opts.fakeProviders, !!opts.customProvider)
       connection = { ok: true, at: Date.now(), modelCount: FAKE_MODELS.length }
       return connection
     },

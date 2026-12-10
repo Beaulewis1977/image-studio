@@ -40,6 +40,7 @@
     "tests/browser/stub-api.ts",
     "tests/phone-web-api.test.ts",
     "tests/renderer-lib.test.ts",
+    "tests/settings-ui.test.ts",
     "src/preload/thumbs.ts",
     "src/preload/svg-render.ts"
   ]
