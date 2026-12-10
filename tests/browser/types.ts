@@ -30,6 +30,8 @@ export interface StubOptions {
   deleteFails?: boolean
   /** The fake second provider (Fakeco) is there too, as with `--fixtures --fake-providers`. */
   fakeProviders?: boolean
+  /** A custom endpoint you saved, with a key ("My server", id custom-1), in the models list. */
+  customProvider?: boolean
   /** Replies stream slowly (so messages can be queued behind them). */
   slowReplies?: boolean
   /** Extra generated images in the gallery (on top of the samples). */

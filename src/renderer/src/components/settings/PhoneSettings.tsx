@@ -33,6 +33,7 @@ import {
   type PhoneStatus
 } from '@shared/phone'
 import { formatRelative } from '@shared/format'
+import { SETTINGS } from '@shared/settings-registry'
 import { api, errorMessage } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -145,11 +146,17 @@ export function PhoneSettingsSection() {
   const update = (patch: Partial<PhoneSettingsT>): Promise<void> =>
     run(() => api.phoneUpdate(patch))
 
+  // Still checking: every setting of the section is here already (as "Checking…"),
+  // so a search that finds one (it counts from the settings list) shows its row.
   if (!status)
     return (
-      <SettingItem id="phone.access">
-        <Row label="Phone access" hint="Checking…" />
-      </SettingItem>
+      <>
+        {SETTINGS.filter((d) => d.section === 'phone').map((d) => (
+          <SettingItem key={d.id} id={d.id}>
+            <Row label={d.label} hint="Checking…" />
+          </SettingItem>
+        ))}
+      </>
     )
   const s = status.settings
   return (

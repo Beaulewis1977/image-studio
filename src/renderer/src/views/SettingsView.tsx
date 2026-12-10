@@ -343,8 +343,16 @@ function SettingsPage() {
     {
       combo: 'end',
       handler: () => {
-        const c = scrollRef.current
-        if (c) c.scrollTo({ top: c.scrollHeight, behavior: reducedMotion() ? 'auto' : 'smooth' })
+        // The real end: every section on the page first (as a search does), then go there.
+        settingsUi.cancelLink()
+        settingsUi.revealAll()
+        const go = (): void => {
+          const c = scrollRef.current
+          if (!c) return
+          if (!c.closest('main[data-all-sections]')) return void requestAnimationFrame(go)
+          c.scrollTo({ top: c.scrollHeight, behavior: reducedMotion() ? 'auto' : 'smooth' })
+        }
+        requestAnimationFrame(go)
       }
     }
   ])

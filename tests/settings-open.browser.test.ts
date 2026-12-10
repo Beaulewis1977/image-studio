@@ -136,6 +136,28 @@ describe('opening Settings in steps', () => {
       await closePage(page)
     }
   }, 90_000)
+
+  it('End goes to the real end, even with only two sections on the page yet', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await holdClock(page)
+      await openHeld(page)
+      expect(await sections(page).count()).toBe(2)
+      await page.keyboard.press('End')
+      // A few frames: every section is on the page, and the page is at its very end.
+      await page.clock.runFor(50)
+      await settingsArrived(page)
+      expect(await sections(page).count()).toBe(SECTIONS.length)
+      const atEnd = await page.evaluate<boolean>(
+        "(() => { const c = document.getElementById('settings-scroll'); return c.scrollTop + c.clientHeight >= c.scrollHeight - 2 })()"
+      )
+      expect(atEnd).toBe(true)
+      expect(await page.locator('[data-setting-id="advanced.about"]').isVisible()).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  }, 90_000)
 })
 
 describe('what is shown comes from the settings, not from what is on the page', () => {
@@ -186,6 +208,39 @@ describe('what is shown comes from the settings, not from what is on the page', 
       await expect
         .poll(async () => (await saved(page)).spending.dailyCap)
         .toEqual({ enabled: true, usd: 0.25 })
+    } finally {
+      await closePage(page)
+    }
+  }, 90_000)
+
+  it('a custom endpoint’s budget: “Changed”, Reset section and Undo, like the built-in ones', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { customProvider: true })
+    const budget = async (): Promise<unknown> =>
+      (
+        (await saved(page)).spending as {
+          providers: Record<string, { budget?: unknown } | undefined>
+        }
+      ).providers['custom-1']?.budget
+    try {
+      await side(page).getByRole('button', { name: 'Settings' }).click()
+      await settingsArrived(page)
+      const budgets = page.locator('[data-setting-id="billing.budgets"]')
+      expect(await budgets.locator('[data-changed-marker]').count()).toBe(0)
+      // Only the custom endpoint's budget changes: Billing says so.
+      await budgets.getByRole('switch', { name: 'My server budget' }).click()
+      await expect.poll(budget).toEqual({ enabled: true, usd: 100, hardStop: false })
+      await expect.poll(() => budgets.locator('[data-changed-marker]').count()).toBe(1)
+      expect(await page.locator('[data-changed-count="billing"]').textContent()).toBe('1 changed')
+      // Reset section puts it back to the default; Undo puts it back on.
+      await page.locator('[data-reset-section="billing"]').click()
+      await page.getByRole('button', { name: 'Reset 1 setting' }).click()
+      await expect.poll(budget).toEqual({ enabled: false, usd: 100, hardStop: false })
+      await expect.poll(() => budgets.locator('[data-changed-marker]').count()).toBe(0)
+      await page.getByRole('button', { name: 'Undo' }).click()
+      await expect.poll(budget).toEqual({ enabled: true, usd: 100, hardStop: false })
     } finally {
       await closePage(page)
     }
@@ -368,6 +423,118 @@ describe('leaving Settings while sections are still arriving', () => {
       await page.clock.resume()
       await settingsArrived(page)
       expect(errors).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  }, 90_000)
+})
+
+describe('Back / Forward put Settings back where you were', () => {
+  /**
+   * Hold Settings' steps (its 1 ms timers) until released, while time and
+   * frames go on: a machine too slow to put the sections on in 1.5 s.
+   */
+  async function holdSteps(page: Page): Promise<() => Promise<void>> {
+    // A string: this file is type-checked without the DOM library.
+    await page.evaluate(`(() => {
+      const w = window
+      const set = w.setTimeout.bind(w)
+      const clear = w.clearTimeout.bind(w)
+      const held = new Map()
+      let next = 1e9
+      w.__holding = true
+      w.setTimeout = (fn, ms, ...args) => {
+        if (ms !== 1 || !w.__holding) return set(fn, ms, ...args)
+        const id = next++
+        held.set(id, () => fn(...args))
+        return id
+      }
+      w.clearTimeout = (id) => (held.delete(id) ? undefined : clear(id))
+      w.__releaseSteps = () => {
+        w.__holding = false
+        const fns = [...held.values()]
+        held.clear()
+        for (const f of fns) f()
+      }
+    })()`)
+    return () => page.evaluate<void>('window.__releaseSteps()')
+  }
+  const scroller = "document.getElementById('settings-scroll')"
+  const frames =
+    '(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))))()'
+  const scrollTop = (page: Page): Promise<number> => page.evaluate<number>(`${scroller}.scrollTop`)
+
+  /** Settings scrolled near its end (into the last sections), then left for Home. */
+  async function scrolledThenLeft(page: Page): Promise<number> {
+    await side(page).getByRole('button', { name: 'Settings' }).click()
+    await settingsArrived(page)
+    await page.evaluate(
+      `(() => { const c = ${scroller}; c.scrollTop = c.scrollHeight - c.clientHeight - 120 })()`
+    )
+    const saved = await scrollTop(page)
+    expect(saved).toBeGreaterThan(1000)
+    // Recorded for Back (the page's scroll event, then a frame or two).
+    await page.evaluate(frames)
+    await page.getByRole('button', { name: 'Back to the app' }).click()
+    await page.getByRole('main', { name: 'Settings' }).waitFor({ state: 'detached' })
+    return saved
+  }
+
+  it('Back waits for every section, however long, then puts back the place you left', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      const saved = await scrolledThenLeft(page)
+      await holdClock(page)
+      const release = await holdSteps(page)
+      await page.keyboard.press('Alt+ArrowLeft')
+      await page.clock.runFor(1)
+      await page.locator('[data-settings-section="general"]').waitFor()
+      // Well past 1.5 s with only two sections on the page.
+      await page.clock.runFor(2_000)
+      expect(await sections(page).count()).toBe(2)
+      // The sections arrive: the page goes back to the exact place.
+      await release()
+      await page.clock.resume()
+      await settingsArrived(page)
+      await expect.poll(async () => Math.abs((await scrollTop(page)) - saved)).toBeLessThan(2)
+    } finally {
+      await closePage(page)
+    }
+  }, 90_000)
+
+  it('you scroll while it waits: it stops, and never moves you from there', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await scrolledThenLeft(page)
+      await holdClock(page)
+      const release = await holdSteps(page)
+      await page.keyboard.press('Alt+ArrowLeft')
+      await page.clock.runFor(1)
+      await page.locator('[data-settings-section="general"]').waitFor()
+      await page.clock.runFor(100)
+      // You scroll the page yourself (down a little, within what's there), and it settles.
+      await page.mouse.move(640, 400)
+      await page.mouse.wheel(0, 300)
+      let last = -1
+      await expect
+        .poll(async () => {
+          const now = await scrollTop(page)
+          const settled = now === last && now > 0
+          last = now
+          return settled
+        })
+        .toBe(true)
+      const where = await scrollTop(page)
+      await release()
+      await page.clock.resume()
+      await settingsArrived(page)
+      // A few frames later, still where you went.
+      await page.evaluate(frames)
+      expect(Math.abs((await scrollTop(page)) - where)).toBeLessThan(2)
     } finally {
       await closePage(page)
     }

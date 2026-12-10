@@ -136,17 +136,45 @@ function cancelRestore(): void {
   restoring.clear()
 }
 
-/** Put the panes back where they were (waits up to 1.5 s for a pane to be tall enough). */
+/** Keys that scroll a page: you moving it yourself. */
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+
+/** Settings still putting its sections on the page: the saved place may not be there yet. */
+function settingsArriving(el: HTMLElement): boolean {
+  return (
+    el.closest('main[aria-label="Settings"]') !== null &&
+    el.closest('main[data-all-sections]') === null
+  )
+}
+
+/**
+ * Put the panes back where they were (waits up to 1.5 s for a pane to be tall
+ * enough). Settings waits until every section is on the page, however long
+ * that takes. You scrolling yourself in the meantime (wheel, a click or touch,
+ * a scroll key), or the screen changing, stops it: it never moves you from
+ * where you went.
+ */
 function restoreScroll(saved: Record<string, number>): void {
   cancelRestore()
   const token = restoreToken
+  const view = useApp.getState().view
   const targets = new Map<string, number>([['main', saved.main ?? 0]])
   for (const [pane, top] of Object.entries(saved)) if (pane !== 'main') targets.set(pane, top)
   for (const pane of targets.keys()) restoring.add(pane)
+  const yours = (e: Event): void => {
+    if (e instanceof KeyboardEvent && !SCROLL_KEYS.has(e.key)) return
+    cancelRestore()
+  }
+  const events = ['wheel', 'pointerdown', 'touchstart', 'keydown']
+  for (const t of events) window.addEventListener(t, yours, { capture: true, passive: true })
+  const stop = (): void => {
+    for (const t of events) window.removeEventListener(t, yours, { capture: true })
+  }
   const start = performance.now()
   let frames = 0
   const tick = (): void => {
-    if (token !== restoreToken) return
+    if (token === restoreToken && useApp.getState().view !== view) cancelRestore()
+    if (token !== restoreToken) return stop()
     if (++frames > 2) {
       const late = performance.now() - start > 1500
       for (const [pane, top] of targets) {
@@ -155,7 +183,10 @@ function restoreScroll(saved: Record<string, number>): void {
           if (late) targets.delete(pane)
           continue
         }
+        if (settingsArriving(el)) continue
         if (el.scrollHeight - el.clientHeight >= top - 1 || late) {
+          // The saved place wins over Settings' own jump to its last section.
+          if (el.closest('main[aria-label="Settings"]')) settingsUi.cancelLink()
           el.scrollTop = top
           history.setScroll(pane, el.scrollTop)
           targets.delete(pane)
@@ -164,7 +195,10 @@ function restoreScroll(saved: Record<string, number>): void {
       }
     }
     if (targets.size) requestAnimationFrame(tick)
-    else restoring.clear()
+    else {
+      restoring.clear()
+      stop()
+    }
   }
   requestAnimationFrame(tick)
 }

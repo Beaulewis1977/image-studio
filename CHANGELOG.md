@@ -40,6 +40,25 @@ setting work as before.
   its current section into view (the menu's items, now there from the start,
   made it happen as Settings opened). The sidebar's slot now clips instead of
   scrolling, so nothing can nudge it.
+- **A custom endpoint's budget now shows "Changed"** in Billing → Monthly
+  budgets, counts in "N changed", and goes back to its default with Reset
+  section (with Undo), like the OpenAI and Google budgets (one per custom
+  endpoint you saved). Before, a changed custom budget was missed by all
+  three (also in 1.8.1).
+- **End in Settings goes to the real end**, even while the sections are
+  still arriving: it puts every section on the page first (as a search
+  does).
+- **Back / Forward put Settings back where you were**, however long its
+  sections take to arrive (it waits for all of them, instead of giving up
+  after 1.5 s on a shorter page). If you scroll yourself in the meantime, it
+  stops and leaves you there.
+- **Searching for a phone setting while the phone status is still being
+  checked** shows its row ("Checking…") instead of a match in an empty
+  section.
+- Keeping unchanged settings as they were (so other sections don't redraw)
+  now compares everything strictly: a value that differs in any way (−0,
+  undefined vs missing, a removed array item, anything that isn't plain data)
+  always counts as changed.
 
 ### Fixed (tests)
 

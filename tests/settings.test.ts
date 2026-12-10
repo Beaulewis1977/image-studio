@@ -33,7 +33,7 @@ const known = (): Catalog => ({
     () => false
   )
 })
-import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
+import { DEFAULT_PROVIDER_SPENDING, DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
 
 const base = (): AppSettings => structuredClone(DEFAULT_SETTINGS)
 
@@ -158,6 +158,57 @@ describe('settings registry', () => {
       afterReset as unknown as Record<string, unknown>
     )
     expect(applySettingsPatch(afterReset, undo).generation.quality).toBe('max')
+  })
+  it('a top-level setting resets too (no parent to skip on)', () => {
+    const def = settingDef('general.theme')!
+    const other = DEFAULT_SETTINGS.theme === 'dark' ? 'light' : 'dark'
+    const changed = applySettingsPatch(base(), { theme: other })
+    const reset = resetPatch([def], changed as unknown as Record<string, unknown>)
+    expect(reset).toEqual({ theme: DEFAULT_SETTINGS.theme })
+  })
+  it('a custom endpoint’s budget: Changed, reset with Monthly budgets, and Undo (one per saved endpoint)', () => {
+    const budgets = settingDef('billing.budgets')!
+    const scope = { endpoints: ['custom-1', 'custom-2'] }
+    // A saved spending entry at the provider defaults is not a change.
+    const atDefault = applySettingsPatch(base(), {
+      spending: {
+        ...base().spending,
+        providers: {
+          ...base().spending.providers,
+          'custom-1': structuredClone(DEFAULT_PROVIDER_SPENDING)
+        }
+      }
+    })
+    expect(isChanged(budgets, atDefault, scope)).toBe(false)
+    // A $10 hard stop on custom-1, and nothing else changed.
+    const stop = { enabled: true, usd: 10, hardStop: true }
+    const changed = applySettingsPatch(base(), {
+      spending: {
+        ...base().spending,
+        providers: {
+          ...base().spending.providers,
+          'custom-1': { ...structuredClone(DEFAULT_PROVIDER_SPENDING), budget: stop }
+        }
+      }
+    })
+    expect(isChanged(budgets, changed, scope)).toBe(true)
+    // Only the saved endpoints count: a removed one's leftover budget doesn't.
+    expect(isChanged(budgets, changed, { endpoints: ['custom-2'] })).toBe(false)
+    const reset = resetPatch([budgets], changed as unknown as Record<string, unknown>, scope)
+    const afterReset = applySettingsPatch(changed, reset)
+    expect(afterReset.spending.providers['custom-1']!.budget).toEqual(
+      DEFAULT_PROVIDER_SPENDING.budget
+    )
+    expect(isChanged(budgets, afterReset, scope)).toBe(false)
+    const undo = undoPatch(
+      [budgets],
+      changed as unknown as Record<string, unknown>,
+      afterReset as unknown as Record<string, unknown>,
+      scope
+    )
+    expect(applySettingsPatch(afterReset, undo).spending.providers['custom-1']!.budget).toEqual(
+      stop
+    )
   })
 })
 

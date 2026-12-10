@@ -6,6 +6,7 @@
 import { resetPatch, undoPatch, type SettingDef } from '@shared/settings-registry'
 import type { AppSettings } from '@shared/types'
 import { api } from './api'
+import { scopeOf } from './settings-ui'
 import { useApp } from './store'
 
 /** Height of a section's sticky header (sub-headings stick right under it). */
@@ -43,9 +44,11 @@ export async function applySettingsPatch(patch: Partial<AppSettings>): Promise<A
 /** Reset these settings to their defaults; resolves to their Undo. */
 export async function resetAppSettings(defs: SettingDef[]): Promise<() => Promise<void>> {
   const before = useApp.getState().settings as unknown as Record<string, unknown>
-  await applySettingsPatch(resetPatch(defs, before) as Partial<AppSettings>)
+  // Your custom endpoints' own budgets go with Monthly budgets (the ones saved now).
+  const scope = scopeOf(useApp.getState().models.catalog)
+  await applySettingsPatch(resetPatch(defs, before, scope) as Partial<AppSettings>)
   return async () => {
     const now = useApp.getState().settings as unknown as Record<string, unknown>
-    await applySettingsPatch(undoPatch(defs, before, now) as Partial<AppSettings>)
+    await applySettingsPatch(undoPatch(defs, before, now, scope) as Partial<AppSettings>)
   }
 }

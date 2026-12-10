@@ -61,6 +61,7 @@ import { cn } from '@/lib/utils'
 import {
   changedIn,
   resettable as splitResettable,
+  scopeOf,
   settingsUi,
   useMatchCounts,
   useSettingsUi
@@ -176,7 +177,7 @@ export function SettingItem({
   if (!def) throw new Error(`Unknown setting: ${id}`)
   const query = useSettingsUi((s) => s.query)
   const match = useMemo(() => matchSetting(def, query), [def, query])
-  const changed = useApp((s) => isChanged(def, s.settings))
+  const changed = useApp((s) => isChanged(def, s.settings, scopeOf(s.models.catalog)))
   const resettable = canReset(def)
 
   const reset = useCallback((): Promise<() => Promise<void>> => resetAppSettings([def]), [def])
@@ -308,7 +309,10 @@ function ResetSectionDialog({
   onOpenChange: (o: boolean) => void
 }) {
   const settings = useApp((s) => s.settings)
-  const { reset: resettable, kept } = splitResettable(changedIn(settings, section))
+  const catalog = useApp((s) => s.models.catalog)
+  const { reset: resettable, kept } = splitResettable(
+    changedIn(settings, section, scopeOf(catalog))
+  )
   const title = sectionDef(section)?.title ?? section
   const [busy, setBusy] = useState(false)
 
@@ -388,7 +392,7 @@ function SectionBody({ id, children }: { id: SectionId; children: ReactNode }) {
   const query = useSettingsUi((s) => s.query)
   const folded = useSettingsUi((s) => s.collapsed[id] === true)
   const { bySection } = useMatchCounts()
-  const changedCount = useApp((s) => changedIn(s.settings, id).length)
+  const changedCount = useApp((s) => changedIn(s.settings, id, scopeOf(s.models.catalog)).length)
   const [confirm, setConfirm] = useState(false)
   const searching = query.trim() !== ''
   const matches = bySection[id] ?? 0

@@ -38,7 +38,43 @@ const calls = (page: Page) =>
       (globalThis as unknown as { stub: { calls: { name: string; args: unknown[] }[] } }).stub.calls
   )
 
+type HoldStub = { stub: { phoneStatusHold: (() => void)[] | null } }
+
 describe('Settings → Phone & remote', () => {
+  it('a search finds a phone setting while the phone status is still being checked', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      // The status waits until we let it through.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as HoldStub).stub.phoneStatusHold = []
+      })
+      await page.keyboard.press('Control+,')
+      await page.getByRole('searchbox', { name: 'Search settings' }).fill('Paired phones')
+      await settingsArrived(page)
+      // The search counts it from the settings list: its row is on the page ("Checking…").
+      const row = page.locator('[data-setting-id="phone.devices"]')
+      await row.waitFor()
+      expect(await row.textContent()).toContain('Checking…')
+      expect(await page.locator('[data-settings-section="phone"]').textContent()).toContain(
+        '1 match'
+      )
+      // The status arrives: the same row, now the real one.
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as HoldStub).stub
+        const held = stub.phoneStatusHold ?? []
+        stub.phoneStatusHold = null
+        for (const release of held) release()
+      })
+      await expect.poll(() => row.textContent()).not.toContain('Checking…')
+      expect(await row.isVisible()).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  }, 30_000)
+
   it('off by default; the steps say what’s done; on, pair by QR code; off again', async ({
     skip
   }) => {

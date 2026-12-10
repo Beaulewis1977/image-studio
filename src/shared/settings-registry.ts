@@ -10,7 +10,7 @@
 //
 // Pure data and functions: no React, no DOM, no Node.
 
-import { DEFAULT_SETTINGS, type AppSettings } from './types'
+import { DEFAULT_PROVIDER_SPENDING, DEFAULT_SETTINGS, type AppSettings } from './types'
 
 export type SectionId =
   | 'general'
@@ -187,8 +187,25 @@ export interface SettingDef {
    * action or information (no "Changed", no reset).
    */
   keys?: string[]
+  /**
+   * One more key per custom endpoint you saved: this path with `{id}` as the
+   * endpoint's id (`spending.providers.{id}.budget`). See keysOf.
+   */
+  perEndpoint?: string
   /** Never reset, with why (shown in its tooltip): keys, and your own data. */
   never?: string
+}
+
+/** What some settings depend on besides the settings: the custom endpoints you saved (their ids). */
+export interface SettingsScope {
+  endpoints: string[]
+}
+
+/** A setting's keys, with one per saved custom endpoint where it has them (perEndpoint). */
+export function keysOf(def: SettingDef, scope?: SettingsScope): string[] {
+  const keys = def.keys ?? []
+  if (!def.perEndpoint || !scope?.endpoints.length) return keys
+  return [...keys, ...scope.endpoints.map((id) => def.perEndpoint!.replace('{id}', id))]
 }
 
 const KEYS = 'Keys are never reset: remove or replace them here'
@@ -591,7 +608,9 @@ export const SETTINGS: SettingDef[] = [
       'spending.providers.openai.budget',
       'spending.providers.google.budget',
       'spending.video'
-    ]
+    ],
+    // Each custom endpoint's budget too (it's in Monthly budgets on the page).
+    perEndpoint: 'spending.providers.{id}.budget'
   },
   {
     id: 'billing.warn-at',
@@ -1133,15 +1152,27 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return true
 }
 
+/**
+ * A key's default. A custom endpoint's own spending (`spending.providers.<id>.…`,
+ * not in the defaults by name) starts from the defaults every provider has.
+ */
+function defaultOf(path: string): unknown {
+  const v = getPath(APP_DEFAULTS, path)
+  if (v !== undefined) return v
+  const own = /^spending\.providers\.[^.]+\.(.+)$/.exec(path)
+  return own ? getPath(DEFAULT_PROVIDER_SPENDING, own[1]) : undefined
+}
+
 function valueOf(path: string, values: unknown): unknown {
   const v = getPath(values, path)
-  return v === undefined ? getPath(APP_DEFAULTS, path) : v
+  return v === undefined ? defaultOf(path) : v
 }
 
 /** The setting differs from its default (false for actions, information and unknown values). */
-export function isChanged(def: SettingDef, values: unknown): boolean {
-  if (!def.keys?.length || values == null) return false
-  return def.keys.some((k) => !sameValue(valueOf(k, values), getPath(APP_DEFAULTS, k)))
+export function isChanged(def: SettingDef, values: unknown, scope?: SettingsScope): boolean {
+  const keys = keysOf(def, scope)
+  if (!keys.length || values == null) return false
+  return keys.some((k) => !sameValue(valueOf(k, values), defaultOf(k)))
 }
 
 export function canReset(def: SettingDef): boolean {
@@ -1160,6 +1191,16 @@ export function patchFrom(
 ): Record<string, unknown> {
   let next: Record<string, unknown> = {}
   for (const path of keys) {
+    const v = valueOf(path, from)
+    // A custom endpoint with no spending of its own is at its defaults already:
+    // nothing to write (and part of an entry wouldn't be a valid one).
+    const dot = path.lastIndexOf('.')
+    if (
+      dot > 0 &&
+      getPath(current, path.slice(0, dot)) === undefined &&
+      sameValue(v, defaultOf(path))
+    )
+      continue
     const top = path.split('.')[0]
     if (!(top in next)) {
       const cur = current[top]
@@ -1168,7 +1209,6 @@ export function patchFrom(
           ? { ...(getPath(APP_DEFAULTS, top) as object), ...(cur as object) }
           : cur
     }
-    const v = valueOf(path, from)
     next = setPath(next, path, v === undefined ? v : (JSON.parse(JSON.stringify(v)) as unknown))
   }
   return next
@@ -1177,9 +1217,10 @@ export function patchFrom(
 /** The patch that puts these settings back to their defaults. */
 export function resetPatch(
   defs: SettingDef[],
-  current: Record<string, unknown>
+  current: Record<string, unknown>,
+  scope?: SettingsScope
 ): Record<string, unknown> {
-  const keys = defs.filter(canReset).flatMap((d) => d.keys ?? [])
+  const keys = defs.filter(canReset).flatMap((d) => keysOf(d, scope))
   return patchFrom(keys, APP_DEFAULTS, current)
 }
 
@@ -1187,8 +1228,9 @@ export function resetPatch(
 export function undoPatch(
   defs: SettingDef[],
   before: Record<string, unknown>,
-  current: Record<string, unknown>
+  current: Record<string, unknown>,
+  scope?: SettingsScope
 ): Record<string, unknown> {
-  const keys = [...new Set(defs.filter(canReset).flatMap((d) => d.keys ?? []))]
+  const keys = [...new Set(defs.filter(canReset).flatMap((d) => keysOf(d, scope)))]
   return patchFrom(keys, before, current)
 }

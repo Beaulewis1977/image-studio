@@ -24,8 +24,10 @@ import {
   SETTINGS,
   settingDef,
   type SectionId,
-  type SettingDef
+  type SettingDef,
+  type SettingsScope
 } from '@shared/settings-registry'
+import type { Catalog } from '@shared/providers/types'
 
 export const COLLAPSED_KEY = 'studio.settings.collapsed'
 export const LAST_SECTION_KEY = 'studio.settings.lastSection'
@@ -114,6 +116,10 @@ export const settingsUi = {
     const a = useSettingsUi.getState().active
     if (a.section === section && a.sub === sub) return
     useSettingsUi.setState({ active: { section, sub } })
+  },
+  /** Every section on the page at once (End needs the real end, as a search needs them all). */
+  revealAll(): void {
+    useSettingsUi.setState({ revealed: SECTIONS.length })
   },
   /** One more section on the page; false once they all are. */
   revealNext(): boolean {
@@ -209,9 +215,22 @@ export function useMatchCounts(): {
   }, [query])
 }
 
+/** The custom endpoints you saved (not removed), from the models list: their own budgets count too. */
+export function scopeOf(catalog: Catalog | null): SettingsScope {
+  return {
+    endpoints: (catalog?.providers ?? [])
+      .filter((p) => p.kind === 'custom' && !p.removed)
+      .map((p) => p.id)
+  }
+}
+
 /** The settings in a section that differ from their defaults (on the page yet or not). */
-export function changedIn(values: unknown, section: SectionId): SettingDef[] {
-  return SETTINGS.filter((d) => d.section === section && isChanged(d, values))
+export function changedIn(
+  values: unknown,
+  section: SectionId,
+  scope?: SettingsScope
+): SettingDef[] {
+  return SETTINGS.filter((d) => d.section === section && isChanged(d, values, scope))
 }
 
 /** Of those, the ones a reset puts back (the rest have their own controls). */
