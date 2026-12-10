@@ -66,8 +66,8 @@ describe('Nano Banana 3 in the capability map', () => {
     expect(DEFAULT_SETTINGS.generation.imageModel).toEqual(DEFAULT_IMAGE_MODEL)
   })
 
-  it('Gemini 4 Argon carries its routing date (to Carbon on 2026-12-15)', () => {
-    expect(modelInfo('gemini-4-argon', () => undefined)?.shutdownDate).toBe('2026-12-15')
+  it('Gemini 4 Argon stays offered (its requests route to Carbon; it isn’t shut down)', () => {
+    expect(modelInfo('gemini-4-argon', () => undefined)?.shutdownDate).toBeUndefined()
   })
 })
 

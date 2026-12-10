@@ -31,12 +31,6 @@ pricing page and image generation guide (aistudio.google.com/docs).
   **Remove background** on an image's menu works with it too. Other Gemini
   image models still don't offer Transparent.
 
-### Changed
-
-- **Gemini 4 Argon** shows as retiring on December 15, 2026: from then Google
-  sends every request for it to Gemini 4 Carbon, at Carbon's rates (the same
-  as Argon's since December 1).
-
 ### Known limits
 
 - Nano Banana 3's other new features (8K, layers, cutouts of several objects

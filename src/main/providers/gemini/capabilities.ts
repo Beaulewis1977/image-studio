@@ -1,6 +1,6 @@
 // What each Google Gemini model can do, checked against Google's docs on
-// 2026-11-24 (Phase 9a; video on 2026-11-28, Phase 9b; Nano Banana 3 and the
-// Gemini 4 Argon routing date on 2026-12-10, release 1.8.3). Only stable models
+// 2026-11-24 (Phase 9a; video on 2026-11-28, Phase 9b; Nano Banana 3 on
+// 2026-12-10, release 1.8.3). Only stable models
 // are mapped; previews and models that aren't chat, image or video models
 // (TTS, Live, embeddings…) aren't offered.
 // The Gemini models list (GET /v1beta/models) says which of these the key can
@@ -11,7 +11,7 @@
 //   https://aistudio.google.com/docs/models.md and each model's page
 //   https://aistudio.google.com/docs/image-generation.md (Nano Banana)
 //   https://aistudio.google.com/docs/models/gemini-nano-banana-3.md
-//   https://aistudio.google.com/docs/changelog.md (December 1 and 8, 2026)
+//   https://aistudio.google.com/docs/changelog.md (December 8, 2026)
 //   https://aistudio.google.com/docs/thinking.md (thinking levels per model)
 //   https://aistudio.google.com/docs/deprecations.md (shutdown dates)
 //   https://aistudio.google.com/api-reference/interactions-api.md (ResponseFormat)
@@ -61,10 +61,7 @@ const CHAT_ROWS: ChatRow[] = [
     label: 'Gemini 4 Argon',
     blurb: 'Efficient Gemini 4 reasoning, quicker than Carbon',
     levels: ['low', 'medium', 'high'],
-    level: 'medium',
-    // From 2026-12-15 Google routes every request for it to Gemini 4 Carbon,
-    // at Carbon's rates (changelog, December 1, 2026).
-    shutdown: '2026-12-15'
+    level: 'medium'
   },
   {
     id: 'gemini-4-neon',
