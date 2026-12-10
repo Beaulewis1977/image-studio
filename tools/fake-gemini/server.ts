@@ -244,8 +244,11 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
           (nb3 && f.mime_type !== 'image/png' && f.background !== 'transparent')
             ? 'image/jpeg'
             : 'image/png'
+        // A transparent request gets real transparency (its left quarter clear).
         const picture =
-          scenario === 'noimage' ? null : fakePng(`${model}:${lastUserText(input)}:${n}`, 48)
+          scenario === 'noimage'
+            ? null
+            : fakePng(`${model}:${lastUserText(input)}:${n}`, 48, f.background === 'transparent')
         return json(res, 200, {
           id,
           status: 'completed',

@@ -7,6 +7,8 @@ import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
 import { coerceImageOptions } from '../src/shared/options'
+import { pngAlpha, transparentShare } from '../src/main/edits/png'
+import type { ImageOutcome } from '../src/main/providers/types'
 import { modelInfo } from '../src/main/providers/gemini/capabilities'
 import { boundImage, estimateImage, geminiPrices } from '../src/main/providers/gemini/prices'
 import { runImages } from '../src/main/providers/gemini/interactions'
@@ -219,6 +221,14 @@ describe('Transparent background (Nano Banana 3 only)', () => {
     })
     const auto = await run(NB3.model, { format: 'png', background: 'auto' })
     expect(auto.body.response_format).toEqual({ type: 'image', mime_type: 'image/png' })
+    // What comes back is checked by its pixels: some are clear only when asked for.
+    const clear = async (o: ImageOutcome) => {
+      const r = o.results[0]
+      if (r.kind !== 'bytes') throw new Error('no bytes')
+      return transparentShare((await pngAlpha(r.image.bytes)).alpha)
+    }
+    expect(await clear(t.out)).toBeGreaterThan(0)
+    expect(await clear(auto.out)).toBe(0)
   })
 
   it('never with JPEG (Google refuses it), and never to a model that doesn’t make it', async () => {
