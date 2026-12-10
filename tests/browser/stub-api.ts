@@ -155,6 +155,8 @@ export interface StubState {
   nextAttach: string[]
   /** While set, estimateImageAction waits here until the test lets it through. */
   estimateHold: (() => void)[] | null
+  /** While set, Send's estimate says the image's bound doesn't fit under the daily cap (1.8.3). */
+  capRoom: string | null
   /** Tests: take a note off a reply, as the app does when it no longer applies (1.7.2). */
   takeOffNotice?: (sid: string, id: string, text: string) => void
   /** Picks wait (unanswered) until the test releases them. */
@@ -449,6 +451,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     calls: [],
     nextAttach: [],
     estimateHold: null,
+    capRoom: null,
     attachHold: null,
     endModelsRefresh: () => undefined,
     removeCustomProvider: () => undefined,
@@ -1548,15 +1551,26 @@ export function installStubApi(opts: StubOptions = {}): StubState {
             }
           }
         : {}),
-      ...(state.settings.spending.askAboveUsd < 0.05
+      ...(state.capRoom && !draft.helper
         ? {
             confirm: {
-              reason: 'over-limit' as const,
-              estimateUsd: 0.05,
-              message: 'About $0.05, over your limit.'
+              reason: 'daily-cap' as const,
+              estimateUsd: 0.04,
+              limitUsd: 1,
+              blocked: true,
+              capRoom: true,
+              message: state.capRoom
             }
           }
-        : {})
+        : state.settings.spending.askAboveUsd < 0.05
+          ? {
+              confirm: {
+                reason: 'over-limit' as const,
+                estimateUsd: 0.05,
+                message: 'About $0.05, over your limit.'
+              }
+            }
+          : {})
     }),
     send: async (sid, draft: Draft) => {
       log('send', sid, draft.text, {

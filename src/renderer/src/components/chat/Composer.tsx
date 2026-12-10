@@ -637,6 +637,8 @@ export function Composer({
     // Taken at once, before anything is awaited: a second Send (or Ctrl+Enter)
     // while this one works never sends the draft twice.
     if (!text.trim() || sendingRef.current) return
+    // The image's bound doesn't fit under today's daily cap: Ctrl+Enter waits too.
+    if (!helper && capRoom) return
     sendingRef.current = true
     setSending(true)
     try {
@@ -727,7 +729,9 @@ export function Composer({
   const canHelp = direct && !opts.directVideo && !!text.trim() && !sending && !blocks(helperEst)
   const confirm = estimate?.confirm
   const inputBlocked = blocks(estimate)
-  const canSend = !!text.trim() && !sending && !inputBlocked
+  // The image's bound doesn't fit under today's daily cap (1.8.3): Send waits.
+  const capRoom = confirm?.capRoom ? confirm.message : null
+  const canSend = !!text.trim() && !sending && !inputBlocked && !capRoom
   const trayActions: TrayActions = {
     remove: (id) => setItems((cur) => cur.filter((x) => x.assetId !== id)),
     makeEdit: (id) => setItems((cur) => setEditTarget(cur, id)),
@@ -994,6 +998,11 @@ ${notesBlock}`
         actions={trayActions}
         {...(trayNotes ? { notes: trayNotes } : {})}
       />
+      {capRoom && (
+        <p className="mt-1.5 px-1 text-2xs text-warning" role="status" data-cap-room>
+          {capRoom}
+        </p>
+      )}
       {painting && (
         <MaskEditor
           open

@@ -465,3 +465,45 @@ describe('every image in a Google reply is saved (nothing paid is lost)', () => 
     expect(new Set(done.map((i) => i.assetId)).size).toBe(3)
   })
 })
+
+describe('the daily cap’s room is checked when the estimate is shown (on the PC)', () => {
+  const capped = (usd: number) =>
+    chatHarness(`nb3-room-${String(usd).replace('.', '_')}`, {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd } }
+    })
+  const direct = () => h!.draft('a red apple', { mode: 'direct', imageModel: NB3 })
+
+  it('Direct: the bound doesn’t fit, so the estimate says so with the numbers (a hard stop)', async () => {
+    h = await capped(2.5)
+    // Something else holds $1.54 right now: $0.96 is left today.
+    h.spend.reserve('other', 1.54, { openai: 1.54 })
+    const est = await h.chat.estimate(null, direct())
+    expect(est.confirm).toMatchObject({ reason: 'daily-cap', blocked: true, capRoom: true })
+    expect(est.confirm?.message).toBe(
+      'Nano Banana 3 needs up to $1.97 of room under your daily cap ($0.96 left today). Raise the cap in Settings → Billing & budget, or wait until tomorrow.'
+    )
+    // The estimate itself is still the realistic one.
+    expect(est.cost.usd).toBeLessThan(0.1)
+  })
+
+  it('with room under the cap: nothing is said', async () => {
+    h = await capped(5)
+    expect((await h.chat.estimate(null, direct())).confirm).toBeUndefined()
+  })
+
+  it('Chat mode: the app’s create_image is checked the same way', async () => {
+    h = await capped(1)
+    const est = await h.chat.estimate(
+      null,
+      h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    expect(est.confirm).toMatchObject({ capRoom: true, blocked: true })
+    expect(est.confirm?.message).toMatch(/^Nano Banana 3 needs up to \$1\.97 of room/)
+  })
+
+  it('from the phone: as before (no new stop in its estimate)', async () => {
+    h = await capped(1)
+    const est = await h.chat.estimate(null, direct(), 'phone')
+    expect(est.confirm?.capRoom).toBeUndefined()
+  })
+})

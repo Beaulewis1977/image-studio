@@ -59,6 +59,7 @@ import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
 import {
+  capRoomNeed,
   gate,
   needItems,
   phoneMayConfirm,
@@ -1410,6 +1411,10 @@ export class ChatService {
     let includesImage = false
     let animateProblem: string | undefined
     let video: { bound: Cost; label: string; problem: string | null } | undefined
+    // An image request the daily cap holds at its bound (Direct mode, or the
+    // app's image tools in Chat mode): checked against what's left below.
+    let imageCheck:
+      { opts: ImageOptions; bytes: number; dims: ImageDims[]; estimate: Cost } | undefined
     if (send.mode === 'direct' && send.directVideo && send.videoModel) {
       // Direct video (Phase 9b): your exact prompt to the video model, its images as inputs.
       const vinfo = this.d.registry.model(send.videoModel)
@@ -1429,9 +1434,10 @@ export class ChatService {
           ? videoInputProblem(label, vinfo.video, attachments.length, vopts.duration ?? 0)
           : `${label} can’t make videos.`
       }
-    } else if (send.mode === 'direct')
+    } else if (send.mode === 'direct') {
       cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
-    else {
+      imageCheck = { opts, bytes: Buffer.byteLength(draft.text), dims, estimate: cost }
+    } else {
       const layeredDraft = attachments.some((a) => a.maskId || a.markupId) || !!draft.helperLayer
       const sk = this.skillsFor(
         this.turnFor(send, layeredDraft, undefined, !!draft.animate, origin === 'phone'),
@@ -1483,15 +1489,16 @@ export class ChatService {
         // that model's own figure (only ever higher). Each edit_image call is
         // still priced from the images it really sends, and gated.
         const mayEdit = native || (!!imageInfo.image.edit && imageInfo.image.maxInputImages > 0)
-        cost = addCosts(
-          cost,
-          this.imageEstimate(
-            send.imageModel,
-            { ...opts, count: native ? 1 : opts.count },
-            400,
-            mayEdit ? nativeInputs(dims, hasEarlierImage(log, this.loader)) : dims
-          )
+        const inputs = mayEdit ? nativeInputs(dims, hasEarlierImage(log, this.loader)) : dims
+        const image = this.imageEstimate(
+          send.imageModel,
+          { ...opts, count: native ? 1 : opts.count },
+          400,
+          inputs
         )
+        cost = addCosts(cost, image)
+        // The app's create_image / edit_image (always, with the cap on).
+        if (!native) imageCheck = { opts, bytes: 400, dims: inputs, estimate: image }
       }
     }
     const settings = this.d.settings()
@@ -1499,13 +1506,33 @@ export class ChatService {
     const checked = video?.bound ?? cost
     const snap = this.d.spend.snapshot(checked)
     const today = snap.today
-    const need = gate({
+    const gated = gate({
       estimate: cost,
       spending: settings.spending,
       ...snap,
       ...(video ? { video: true, bound: video.bound } : {}),
       ...this.from(origin, draft.helper)
     })
+    // The image's bound doesn't fit under the daily cap (1.8.3): said now, on
+    // the PC, and Send waits. (The phone shows what it showed before; the
+    // check right before sending stays as it is everywhere.)
+    const room =
+      imageCheck && origin !== 'phone' && !gated?.blocked && !draft.helper
+        ? capRoomNeed(
+            imageInfo?.label ?? send.imageModel.model,
+            this.imageBound(
+              send.imageModel,
+              imageCheck.opts,
+              imageCheck.bytes,
+              imageCheck.dims,
+              imageCheck.estimate
+            ),
+            cost.usd,
+            settings.spending,
+            today
+          )
+        : null
+    const need = room ?? gated
     const warnings = spendWarnings(checked, snap.budgets, snap.card, settings.spending.warnAt)
     return {
       cost,

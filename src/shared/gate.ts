@@ -183,6 +183,34 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
   return i.origin === 'phone' ? out.map((n) => forPhone(n, i.phone)) : out
 }
 
+/**
+ * The daily cap holds an image request's bound (the most it can cost), not
+ * its estimate (1.8.3): when the bound doesn't fit in what's left today, the
+ * stop is said with the estimate, with the numbers, before Send. The same
+ * rule as the cap's check right before sending (it stays as it is).
+ */
+export function capRoomNeed(
+  label: string,
+  bound: Cost,
+  estimateUsd: number,
+  spending: SpendingSettings,
+  today: { spent: number; reserved: number }
+): ConfirmNeed | null {
+  const cap = spending.dailyCap
+  // An unknown price is the gate's own stop; video isn't held by the cap.
+  if (!cap.enabled || bound.unknown) return null
+  const left = cap.usd - today.spent - today.reserved
+  if (bound.usd <= left) return null
+  return {
+    reason: 'daily-cap',
+    estimateUsd,
+    limitUsd: cap.usd,
+    blocked: true,
+    capRoom: true,
+    message: `${label} needs up to ${usd(bound.usd)} of room under your daily cap (${usd(Math.max(0, left))} left today). Raise the cap in Settings → Billing & budget, or wait until tomorrow.`
+  }
+}
+
 /** A need asked from the phone: marked when only the PC can OK it. */
 export function forPhone(n: ConfirmNeed, p: PhonePolicy | undefined): ConfirmNeed {
   return n.blocked || phoneMayConfirm(n, p) ? n : { ...n, pcOnly: true }

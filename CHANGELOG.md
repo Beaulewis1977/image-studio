@@ -44,6 +44,15 @@ pricing page and image generation guide (aistudio.google.com/docs).
   request runs, so requests sent at the same time see it in their cap and
   budget checks. With the cap off, only an image that comes back with no
   usage is affected (it counts this bound).
+- **With the daily cap on, an image whose bound doesn't fit in what's left
+  today is stopped before you press Send.** The composer says why, with the
+  numbers ("Nano Banana 3 needs up to $1.97 of room under your daily cap
+  ($0.96 left today). Raise the cap in Settings → Billing & budget, or wait
+  until tomorrow."), and Send and Ctrl+Enter wait until it fits. The same
+  for Chat mode's `create_image` / `edit_image` (the chat's estimate shows
+  it) and the image actions (Remove background, variations, Regenerate),
+  for every image model that has a bound. The check right before sending is
+  unchanged; the phone shows what it did before.
 
 ### Known limits
 
@@ -53,9 +62,10 @@ pricing page and image generation guide (aistudio.google.com/docs).
 - **8K** isn't offered yet: an 8K image (about 67 megapixels, $0.34) comes
   back inside the reply and may be too big for the app's limit on one reply.
 - **With the daily cap on, a Google image request needs its whole bound of
-  room under the cap** (above), or it stops right before it's sent ("Daily
-  cap reached"; nothing sent or charged), even though its estimate is much
-  lower. With a $1 cap, Nano Banana 3, Nano Banana 2 and Pro can't be sent
+  room under the cap** (above), even though its estimate is much lower. On
+  the PC this shows before Send; from the phone, a queued message, or a
+  chat that makes more than one image, it stops right before it's sent
+  ("Daily cap reached"; nothing sent or charged). With a $1 cap, Nano Banana 3, Nano Banana 2 and Pro can't be sent
   at all, and 2.1 and 2.5 only while almost nothing has been spent that day.
 - The bound assumes Google's output limit covers image tokens (images are
   billed and reported as output tokens, but Google doesn't say the limit

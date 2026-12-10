@@ -161,6 +161,12 @@ export interface ConfirmNeed {
   blocked?: boolean
   /** Asked from the phone: only the PC can OK it (the phone may still Skip). */
   pcOnly?: boolean
+  /**
+   * The most the request can cost (its bound) doesn't fit in what's left
+   * under the daily cap (1.8.3): said with the estimate on the PC, and Send
+   * waits until it fits.
+   */
+  capRoom?: boolean
 }
 
 /** An image in a reply (from the provider's image tool, the app's tools, or Direct mode). */
