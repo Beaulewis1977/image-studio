@@ -8,7 +8,9 @@
 // Reset section come from the settings (not from what's on the page yet); every
 // link still lands on its setting, including the last sections; leaving
 // Settings while sections are still arriving leaves nothing behind; saving is
-// unchanged.
+// unchanged. Each section renders on its own (1.8.2): a change in one still
+// shows in another that reads the same settings, and neither saves back the
+// other's old values.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
@@ -206,7 +208,7 @@ describe('what is shown comes from the settings, not from what is on the page', 
     const page = await patient(h)
     try {
       await side(page).getByRole('button', { name: 'Settings' }).click()
-      // All of the page has arrived before we save (a save re-draws the page: not while sections are still going on).
+      // All of the page has arrived before we save.
       await page
         .locator('[data-setting-id="advanced.about"]')
         .waitFor({ state: 'attached', ...ARRIVES })
@@ -221,6 +223,113 @@ describe('what is shown comes from the settings, not from what is on the page', 
         })
         .toBe(true)
       await setDailyCap(page)
+    } finally {
+      await closePage(page)
+    }
+  }, 90_000)
+})
+
+describe('each section renders on its own: one that reads the same settings still follows', () => {
+  /** Settings open, every section on the page. */
+  async function openAll(page: Page): Promise<void> {
+    await side(page).getByRole('button', { name: 'Settings' }).click()
+    await page
+      .locator('[data-setting-id="advanced.about"]')
+      .waitFor({ state: 'attached', ...ARRIVES })
+  }
+
+  it('Generation → Library (Remove location); Video → Generation (GIF); Account → the page (a key)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await patient(h)
+    try {
+      await openAll(page)
+      // Generation → Edits & references → Remove location: Library's export defaults say so.
+      const exportDefaults = page.locator('[data-setting-id="library.export"]')
+      expect(await exportDefaults.textContent()).toContain('Location data is removed')
+      await page
+        .locator('[data-setting-id="edits.location"]')
+        .getByRole('switch', { name: 'Remove location before sending' })
+        .click()
+      await expect.poll(() => exportDefaults.textContent()).toContain('Location data is kept')
+      expect((await saved(page)).edits.removeLocation).toBe(false)
+
+      // Video → Make GIF the default: Generation's File format and its hint follow.
+      const gif = page
+        .locator('[data-setting-id="generation.format"]')
+        .getByRole('radiogroup', { name: 'File format' })
+        .getByRole('radio', { name: 'GIF' })
+      expect(await gif.getAttribute('aria-checked')).toBe('false')
+      await page
+        .locator('[data-gif-default-format]')
+        .getByRole('button', { name: 'Make GIF the default' })
+        .click()
+      await expect.poll(() => gif.getAttribute('aria-checked')).toBe('true')
+      expect(await page.locator('[data-setting-id="generation.format"]').textContent()).toContain(
+        'Animated GIF (2–16 frames).'
+      )
+      expect(await page.locator('[data-gif-default-format]').textContent()).toContain(
+        'New images are made as GIFs by default.'
+      )
+      expect((await saved(page)).generation.format).toBe('gif')
+
+      // Account → a Google key: the page's own line lists Google's address.
+      const intro = page.getByText('Everything stays on this PC.')
+      expect(await intro.textContent()).not.toContain('generativelanguage.googleapis.com')
+      const list = page.locator('[data-key-list="google"]')
+      await list.getByLabel('Name for the new Google key').fill('Personal')
+      await list
+        .getByLabel('New Google key', { exact: true })
+        .fill('AIzaSyFAKE-personal-0000000001')
+      await list.getByRole('button', { name: /^(Save key|Add key)$/ }).click()
+      await expect
+        .poll(() => intro.textContent())
+        .toContain('generativelanguage.googleapis.com/v1beta')
+    } finally {
+      await closePage(page)
+    }
+  }, 90_000)
+
+  it('Billing and Batch both save spending: neither puts back what the other saved', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await patient(h)
+    const spending = async (): Promise<{
+      batch: { usd: number }
+      warnAt: number[]
+      dailyCap: { enabled: boolean; usd: number }
+    }> => (await saved(page)).spending as never
+    try {
+      await openAll(page)
+      // Batch → the batch budget.
+      const batch = page.locator('[data-batch-budget]')
+      const amount = batch.getByRole('textbox', { name: 'Batch budget amount' })
+      await amount.fill('40')
+      await amount.press('Enter')
+      await expect.poll(async () => (await spending()).batch.usd).toBe(40)
+
+      // Billing → Warn at: the Batch section's hint follows.
+      const warn = page
+        .locator('[data-setting-id="billing.warn-at"]')
+        .getByRole('textbox', { name: 'Warn at' })
+      await warn.fill('50, 90')
+      await warn.press('Tab')
+      await expect.poll(() => batch.textContent()).toContain('Warns at 50% and 90%.')
+      // Billing → the daily cap: the batch budget stays $40 (saved and on the page).
+      await setDailyCap(page)
+      expect((await spending()).batch.usd).toBe(40)
+      expect((await spending()).warnAt).toEqual([50, 90])
+      expect(await amount.inputValue()).toBe('40')
+
+      // Batch again: Billing's values stay.
+      await amount.fill('45')
+      await amount.press('Enter')
+      await expect.poll(async () => (await spending()).batch.usd).toBe(45)
+      expect((await spending()).dailyCap).toEqual({ enabled: true, usd: 0.25 })
+      expect((await spending()).warnAt).toEqual([50, 90])
+      expect(await warn.inputValue()).toBe('50, 90')
     } finally {
       await closePage(page)
     }

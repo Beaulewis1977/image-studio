@@ -5,7 +5,7 @@
 // Page mechanics adapted from Claude Session Dashboard (MIT, Copyright (c)
 // 2026 Beau Lewis).
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ArrowUp, ExternalLink, FolderOpen, Monitor, Moon, Sun, Trash2 } from 'lucide-react'
 import type { ProviderDates, ProviderNote } from '@shared/api'
@@ -19,7 +19,7 @@ import {
   coerceImageOptions,
   optionLabel
 } from '@shared/options'
-import { refKey, type ModelKind, type ModelRef } from '@shared/providers/types'
+import { refKey, type Catalog, type ModelKind, type ModelRef } from '@shared/providers/types'
 import { matchSetting, resolveTarget, SECTIONS, settingDef } from '@shared/settings-registry'
 import { formatBytes, plural } from '@shared/format'
 import { REFERENCE_EDGE_OPTION } from '@shared/edits'
@@ -133,18 +133,67 @@ function targetTop(container: HTMLElement, target: string): number | null {
   return el.getBoundingClientRect().top - cTop - under
 }
 
-function useSave(): (patch: Partial<AppSettings>, what?: string) => Promise<boolean> {
-  return useCallback(async (patch, what) => {
-    try {
-      await applySettingsPatch(patch)
-      return true
-    } catch (e) {
-      toast.error(what ? `Couldn’t save ${what}` : 'Couldn’t save the setting', {
-        description: errorMessage(e)
-      })
-      return false
-    }
-  }, [])
+// ─── Saving ──────────────────────────────────────────────────────────────
+
+async function saveSettings(patch: Partial<AppSettings>, what?: string): Promise<boolean> {
+  try {
+    await applySettingsPatch(patch)
+    return true
+  } catch (e) {
+    toast.error(what ? `Couldn’t save ${what}` : 'Couldn’t save the setting', {
+      description: errorMessage(e)
+    })
+    return false
+  }
+}
+
+/** The settings as they are now (not as of a section's last render). */
+const current = (): AppSettings => useApp.getState().settings
+
+function updateGen(patch: Partial<GenerationDefaults>): void {
+  void saveSettings({ generation: { ...current().generation, ...patch } })
+}
+
+function updateChat(patch: Partial<ChatModelSettings>): void {
+  void saveSettings({ chat: { ...current().chat, ...patch } })
+}
+
+function updateSpending(patch: Partial<SpendingSettings>): void {
+  void saveSettings({ spending: { ...current().spending, ...patch } })
+}
+
+function updateEdits(patch: Partial<AppSettings['edits']>): void {
+  void saveSettings({ edits: { ...current().edits, ...patch } })
+}
+
+function pickCreateModel(kind: ModelKind, ref: ModelRef): void {
+  if (kind === 'video') {
+    updateGen({ videoModel: ref })
+    return
+  }
+  const catalog = useApp.getState().models.catalog
+  const generation = current().generation
+  const info = modelInfo(catalog, ref)
+  const { value, changes } = coerceImageOptions(generation, imageCapsOf(catalog, ref), info?.label)
+  void saveSettings({ generation: { ...generation, ...value, imageModel: ref } }).then((ok) => {
+    if (ok && changes.length)
+      toast(`Adjusted for ${info?.label ?? ref.model}`, { description: changes.join(' · ') })
+  })
+}
+
+function pickChatModel(_kind: ModelKind, ref: ModelRef): void {
+  const chat = current().chat
+  const info = modelInfo(useApp.getState().models.catalog, ref)
+  const { value, changes } = coerceEffort(chat.reasoningEffort, info?.chat)
+  void saveSettings({ chat: { ...chat, model: ref, reasoningEffort: value } }).then((ok) => {
+    if (ok && changes.length)
+      toast(`Adjusted for ${info?.label ?? ref.model}`, { description: changes.join(' · ') })
+  })
+}
+
+/** Your custom endpoints (Phase 10a) that you can use (a key, or a server on this PC). */
+function customProvidersOf(catalog: Catalog | null) {
+  return (catalog?.providers ?? []).filter((p) => p.kind === 'custom' && p.hasKey)
 }
 
 // ─── The page ────────────────────────────────────────────────────────────
@@ -164,24 +213,18 @@ export function SettingsView() {
   return <SettingsPage />
 }
 
+/**
+ * The page itself: scrolling, links and search. It reads no settings: each
+ * section reads its own (see The sections).
+ */
 function SettingsPage() {
-  const settings = useApp((s) => s.settings)
-  const projects = useApp((s) => s.projects)
-  const info = useApp((s) => s.info)
   const set = useApp((s) => s.set)
-  const sidebarOpen = useApp((s) => s.sidebarOpen)
-  const catalog = useApp((s) => s.models.catalog)
-  const keys = useApp((s) => s.keys)
-  // Your custom endpoints (Phase 10a) that you can use (a key, or a server on this PC).
-  const customProviders = (catalog?.providers ?? []).filter((p) => p.kind === 'custom' && p.hasKey)
-  const trashCount = useApp((s) => s.trashCount)
   const query = useSettingsUi((s) => s.query)
   const [showTop, setShowTop] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
   const spyLockUntil = useRef(0)
   const saveTimer = useRef<number | undefined>(undefined)
-  const save = useSave()
 
   const spy = useCallback((): void => {
     const c = scrollRef.current
@@ -305,53 +348,6 @@ function SettingsPage() {
   ])
 
   const searching = query.trim() !== ''
-  const gen = settings.generation
-  const now = new Date()
-  const imageInfo = modelInfo(catalog, gen.imageModel)
-  const imageCaps = imageCapsOf(catalog, gen.imageModel)
-  const imageLabel = imageInfo?.label ?? gen.imageModel.model
-  const videoInfo = modelInfo(catalog, gen.videoModel)
-  const chatInfo = modelInfo(catalog, settings.chat.model)
-  const efforts = chatInfo?.chat?.efforts
-  const imageProvider = catalog?.providers.find((p) => p.id === gen.imageModel.provider)
-  const chatProvider = catalog?.providers.find((p) => p.id === settings.chat.model.provider)
-
-  const updateGen = (patch: Partial<GenerationDefaults>): void => {
-    void save({ generation: { ...settings.generation, ...patch } })
-  }
-  const pickCreateModel = (kind: ModelKind, ref: ModelRef): void => {
-    if (kind === 'video') {
-      updateGen({ videoModel: ref })
-      return
-    }
-    const info = modelInfo(catalog, ref)
-    const { value, changes } = coerceImageOptions(
-      settings.generation,
-      imageCapsOf(catalog, ref),
-      info?.label
-    )
-    void save({ generation: { ...settings.generation, ...value, imageModel: ref } }).then((ok) => {
-      if (ok && changes.length)
-        toast(`Adjusted for ${info?.label ?? ref.model}`, { description: changes.join(' · ') })
-    })
-  }
-  const updateChat = (patch: Partial<ChatModelSettings>): void => {
-    void save({ chat: { ...settings.chat, ...patch } })
-  }
-  const pickChatModel = (_kind: ModelKind, ref: ModelRef): void => {
-    const info = modelInfo(catalog, ref)
-    const { value, changes } = coerceEffort(settings.chat.reasoningEffort, info?.chat)
-    void save({ chat: { ...settings.chat, model: ref, reasoningEffort: value } }).then((ok) => {
-      if (ok && changes.length)
-        toast(`Adjusted for ${info?.label ?? ref.model}`, { description: changes.join(' · ') })
-    })
-  }
-  const updateSpending = (patch: Partial<SpendingSettings>): void => {
-    void save({ spending: { ...settings.spending, ...patch } })
-  }
-  const updateEdits = (patch: Partial<AppSettings['edits']>): void => {
-    void save({ edits: { ...settings.edits, ...patch } })
-  }
 
   return (
     <main aria-label="Settings" className="relative h-full bg-background">
@@ -366,919 +362,25 @@ function SettingsPage() {
       >
         <div ref={pageRef} className="mx-auto max-w-[780px] px-10 pt-8 pb-[40vh]">
           <h1 className="text-[20px] font-semibold tracking-[-0.015em]">Settings</h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">
-            Everything stays on this PC. The app only talks to the providers you add (now:{' '}
-            {[
-              'api.openai.com',
-              ...(keys?.providers.google?.active
-                ? ['generativelanguage.googleapis.com/v1beta']
-                : [])
-            ].join(', ')}
-            {customProviders.length
-              ? `, and the custom endpoints you added: ${customProviders.map((p) => p.label).join(', ')}`
-              : ''}
-            ), each with its own key.
-          </p>
-          {!sidebarOpen && (
-            <div className="mt-4 max-w-sm">
-              <SettingsSearchField />
-            </div>
-          )}
+          <SettingsIntro />
+          <PageSearchField />
           {searching && <NoResults />}
 
           <RevealSections />
-          <SettingsSection id="general">
-            <SettingItem id="general.theme">
-              <Row label="Theme">
-                <Segmented
-                  ariaLabel="Theme"
-                  value={settings.theme}
-                  onChange={(theme) => void save({ theme })}
-                  options={[
-                    { value: 'light', label: 'Light', icon: <Sun /> },
-                    { value: 'dark', label: 'Dark', icon: <Moon /> },
-                    { value: 'system', label: 'System', icon: <Monitor /> }
-                  ]}
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="general.restore">
-              <Row
-                label="Reopen where I left off"
-                hint="Start on the screen that was open when the app closed."
-              >
-                <Switch
-                  checked={settings.restoreLastView}
-                  onCheckedChange={(v) => void save({ restoreLastView: v })}
-                  aria-label="Reopen where I left off"
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="general.login">
-              <Row
-                label="Open when I sign in to Windows"
-                hint="Off by default. Windows starts the app for you when you sign in (the installed or portable app)."
-              >
-                <Switch
-                  checked={settings.openAtLogin}
-                  onCheckedChange={(v) => void save({ openAtLogin: v })}
-                  aria-label="Open when I sign in to Windows"
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="general.language">
-              <Row label="Language" hint="More languages may come later.">
-                <span className="text-[13px] text-muted-foreground">English</span>
-              </Row>
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="account">
-            <SettingsSub id="account-keys">
-              <SettingItem id="account.api-key">
-                <Row
-                  stack
-                  label="API keys"
-                  hint="The key in use is used for every request. Save several (e.g. one per OpenAI project) and switch between them. Saved encrypted with Windows; shown masked, never logged, and only ever sent to api.openai.com."
-                >
-                  <ProviderKeyList
-                    provider="openai"
-                    label="OpenAI"
-                    placeholder="sk-proj-…"
-                    keysPage={OPENAI_KEYS_PAGE}
-                    keysPageLabel="Create a key on platform.openai.com"
-                    onKeyInUseChanged={async (has) => {
-                      if (has) await testConnection()
-                      else useApp.getState().set({ connection: null, models: await api.models() })
-                    }}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="account.admin-key">
-                <Row
-                  stack
-                  label="Admin key (optional)"
-                  hint="Lets Billing read your organization’s actual spend from OpenAI’s Costs API. It’s a powerful key (OpenAI’s Admin keys can manage your whole organization), so the app only ever sends it to that one read-only request, never to generate images. Create it with an expiry date. Not needed: Billing → Match my balance works without it."
-                >
-                  <KeyField kind="admin" />
-                </Row>
-              </SettingItem>
-              <SettingItem id="account.test">
-                <Row
-                  stack
-                  label="Test connection"
-                  hint="Lists the models your key can use. Free: no image is generated."
-                >
-                  <ConnectionTest />
-                </Row>
-              </SettingItem>
-            </SettingsSub>
-            <SettingsSub id="account-models">
-              <SettingItem id="account.models">
-                <Row
-                  stack
-                  label="Models available"
-                  hint="Read from OpenAI and matched to what the app knows about each model."
-                >
-                  <ModelsAvailable />
-                </Row>
-              </SettingItem>
-              <SettingItem id="account.notes">
-                <ProviderNotes />
-              </SettingItem>
-            </SettingsSub>
-            <SettingsSub id="account-google">
-              <SettingItem id="account.google-keys">
-                <Row
-                  stack
-                  label="Google Gemini API keys"
-                  hint="Use a key from a Google Cloud project with billing (the paid tier): on the free tier Google uses your prompts and images to improve its products. Saved encrypted with Windows; shown masked, never logged, and only ever sent to generativelanguage.googleapis.com. The app never uses your Google sign-in or subscription."
-                >
-                  <ProviderKeyList
-                    provider="google"
-                    label="Google"
-                    placeholder="AIza…"
-                    keysPage="https://aistudio.google.com/api-keys"
-                    keysPageLabel="Create a key in Google AI Studio"
-                    onKeyInUseChanged={async () => {
-                      set({ models: await api.models() })
-                    }}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="account.google-models">
-                <Row
-                  stack
-                  label="Google models available"
-                  hint="Test the connection (free), and the Gemini chat and Nano Banana image models the app knows that your key can use. Google’s terms: aistudio.google.com/docs/terms."
-                >
-                  <div className="space-y-3">
-                    <ProviderConnectionTest provider="google" label="Google" />
-                    <ModelsAvailable provider="google" label="Google" />
-                  </div>
-                </Row>
-              </SettingItem>
-            </SettingsSub>
-            <SettingsSub id="account-custom">
-              <SettingItem id="account.custom-endpoints">
-                <Row
-                  stack
-                  label="Custom endpoints"
-                  hint="OpenAI-compatible servers you add yourself: an aggregator (OpenRouter, Groq, Together…) or a model server on this PC (LM Studio, Ollama…). Chat and new images, one image per send. Your prompts and images go to that server, under its own terms. Prices can’t be read from it: enter them (blank is unknown, and the daily cap stops an unknown price)."
-                >
-                  <CustomEndpoints />
-                </Row>
-              </SettingItem>
-            </SettingsSub>
-          </SettingsSection>
-
-          <SettingsSection id="generation">
-            <SettingsSub id="generation-model">
-              <SettingItem id="generation.image-model">
-                <Row
-                  label="Image and video model"
-                  hint={
-                    <>
-                      {imageInfo?.blurb ?? 'Not in the models list yet'}
-                      {imageProvider ? ` · ${imageProvider.label}` : ''}.
-                      {retirementNote(imageInfo?.shutdownDate, now) && (
-                        <span className="ml-1 text-warning">
-                          {retirementNote(imageInfo?.shutdownDate, now)}.
-                        </span>
-                      )}
-                      {imageProvider?.fetchedAt && !imageInfo && (
-                        <span className="ml-1 text-destructive">
-                          Your key can’t use this model.
-                        </span>
-                      )}
-                      {videoInfo && <span className="ml-1">Video: {videoInfo.label}.</span>}
-                    </>
-                  }
-                >
-                  <ModelPicker
-                    kinds={['image', 'video']}
-                    ariaLabel="Image model"
-                    value={{ image: gen.imageModel, video: gen.videoModel }}
-                    onPick={pickCreateModel}
-                    align="end"
-                    className="w-[280px]"
-                  />
-                </Row>
-              </SettingItem>
-            </SettingsSub>
-            <SettingsSub id="generation-output">
-              <SettingItem id="generation.size">
-                <Row
-                  label="Size"
-                  hint={
-                    imageCaps.sizes.custom
-                      ? 'Auto, a standard size, or a custom size up to 4K.'
-                      : 'The sizes this model takes.'
-                  }
-                >
-                  <SizeControl
-                    key={refKey(gen.imageModel)}
-                    value={gen.size}
-                    caps={imageCaps}
-                    label={imageLabel}
-                    onChange={(size) => updateGen({ size })}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="generation.quality">
-                <Row
-                  label="Quality"
-                  hint="Higher quality takes longer and costs more. Auto lets the model choose."
-                >
-                  <QualityControl
-                    value={gen.quality}
-                    caps={imageCaps}
-                    label={imageLabel}
-                    onChange={(quality) => updateGen({ quality })}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="generation.count">
-                <Row
-                  label="Images per message"
-                  hint={
-                    imageCaps.singleImageFormats?.includes(gen.format)
-                      ? `${optionLabel(gen.format)} output is one image per request.`
-                      : imageCaps.maxCount === 1
-                        ? 'This model makes one image per message.'
-                        : `Each image is billed separately (up to ${imageCaps.maxCount}).`
-                  }
-                >
-                  <CountControl
-                    value={gen.count}
-                    max={
-                      imageCaps.singleImageFormats?.includes(gen.format) ? 1 : imageCaps.maxCount
-                    }
-                    onChange={(count) => updateGen({ count })}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="generation.format">
-                <Row
-                  label="File format"
-                  hint={
-                    gen.format === 'gif'
-                      ? 'Animated GIF (2–16 frames). May need preview access on your OpenAI account.'
-                      : gen.format === 'svg'
-                        ? 'Editable vector graphics, one per request. May need preview access on your account.'
-                        : 'PNG keeps every detail; JPEG and WebP are smaller.'
-                  }
-                >
-                  <FormatControl
-                    value={gen.format}
-                    caps={imageCaps}
-                    label={imageLabel}
-                    onChange={(format) => {
-                      const patch: Partial<GenerationDefaults> = { format }
-                      if (imageCaps.singleImageFormats?.includes(format)) patch.count = 1
-                      if (
-                        gen.background === 'transparent' &&
-                        !alphaFormats(imageCaps).includes(format)
-                      ) {
-                        patch.background = 'auto'
-                        toast('Background set to Auto', {
-                          description: `${optionLabel(format)} has no transparency.`
-                        })
-                      }
-                      updateGen(patch)
-                    }}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="generation.background">
-                <Row label="Background" hint="Transparent needs PNG or WebP.">
-                  <BackgroundControl
-                    value={gen.background}
-                    format={gen.format}
-                    caps={imageCaps}
-                    label={imageLabel}
-                    onChange={(background) => updateGen({ background })}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="generation.extras">
-                <Row
-                  stack
-                  label={`${imageLabel} options`}
-                  hint={
-                    imageCaps.extras.length
-                      ? 'Options only this model has (from its provider’s docs).'
-                      : 'This model has no extra options.'
-                  }
-                >
-                  <div className="space-y-2">
-                    <ExtrasControls
-                      values={gen}
-                      caps={imageCaps}
-                      onChange={(id, v) => updateGen({ extras: { ...gen.extras, [id]: v } })}
-                      row={(spec, control) => (
-                        <div
-                          key={spec.id}
-                          className="flex items-center justify-between gap-4"
-                          data-extra={spec.id}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[13px]">{spec.label}</div>
-                            {spec.help && (
-                              <div className="text-2xs text-muted-foreground">{spec.help}</div>
-                            )}
-                          </div>
-                          {control}
-                        </div>
-                      )}
-                    />
-                  </div>
-                </Row>
-              </SettingItem>
-            </SettingsSub>
-            <SettingsSub id="generation-mode">
-              <SettingItem id="generation.mode">
-                <Row
-                  label="Mode for new chats"
-                  hint={
-                    gen.mode === 'chat'
-                      ? 'The chat model improves your prompt and keeps the conversation’s context, so follow-ups edit the right image.'
-                      : gen.mode === 'general'
-                        ? 'A text chat with the chat model: no images or videos are made unless you switch modes.'
-                        : 'Your exact prompt goes to the image model, with no rewriting.'
-                  }
-                >
-                  <Segmented
-                    ariaLabel="Mode"
-                    value={gen.mode}
-                    onChange={(mode) => updateGen({ mode })}
-                    options={[
-                      { value: 'chat', label: 'Chat' },
-                      { value: 'direct', label: 'Direct' },
-                      { value: 'general', label: 'General' }
-                    ]}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="generation.streaming">
-                <Row
-                  label="Show previews while generating"
-                  hint={
-                    canPreview(gen.format, imageCaps)
-                      ? 'Partial images while it renders. Each preview adds a little to the cost.'
-                      : imageCaps.maxPartialImages === 0
-                        ? `${imageLabel} doesn’t send previews.`
-                        : `${optionLabel(gen.format)} output doesn’t stream previews.`
-                  }
-                >
-                  <div className="flex items-center gap-3">
-                    <PartialsControl
-                      value={gen.stream ? gen.partialImages : 0}
-                      caps={imageCaps}
-                      format={gen.format}
-                      onChange={(n) => updateGen({ partialImages: n, stream: n > 0 })}
-                    />
-                  </div>
-                </Row>
-              </SettingItem>
-            </SettingsSub>
-            <SettingsSub id="generation-edits">
-              <SettingItem id="edits.location">
-                <Row
-                  label="Remove location before sending"
-                  hint="When an image you attach has GPS or place data, the app sends a copy without it. Your file is never changed; other metadata is listed in the tray’s Details."
-                >
-                  <Switch
-                    checked={settings.edits.removeLocation}
-                    onCheckedChange={(v) => updateEdits({ removeLocation: v })}
-                    aria-label="Remove location before sending"
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="edits.reference-size">
-                <Row
-                  label={`Send references at most ${REFERENCE_EDGE_OPTION} px`}
-                  hint="Offers a smaller copy of larger references (you OK it when you send), to save on input tokens. Off: images are only made smaller when they’re over the model’s limits."
-                >
-                  <Switch
-                    checked={settings.edits.maxReferenceEdge !== null}
-                    onCheckedChange={(v) =>
-                      updateEdits({ maxReferenceEdge: v ? REFERENCE_EDGE_OPTION : null })
-                    }
-                    aria-label={`Send references at most ${REFERENCE_EDGE_OPTION} px`}
-                  />
-                </Row>
-              </SettingItem>
-              <SettingItem id="edits.variations">
-                <Row
-                  label="Variations"
-                  hint="How many “Variations…” makes by default. Each one is billed; the estimate shows first."
-                >
-                  <Select
-                    value={String(settings.edits.variationCount)}
-                    onValueChange={(v) => updateEdits({ variationCount: Number(v) })}
-                  >
-                    <SelectTrigger aria-label="Variations" className="w-[120px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
-                        <SelectItem key={n} value={String(n)}>
-                          {n}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Row>
-              </SettingItem>
-            </SettingsSub>
-          </SettingsSection>
-
-          <SettingsSection id="chat">
-            <SettingItem id="chat.model">
-              <Row
-                label="Chat model"
-                hint={
-                  <>
-                    {chatInfo?.blurb ?? 'Not in the models list yet'}
-                    {chatProvider ? ` · ${chatProvider.label}` : ''}.
-                    {retirementNote(chatInfo?.shutdownDate, now) && (
-                      <span className="ml-1 text-warning">
-                        {retirementNote(chatInfo?.shutdownDate, now)}.
-                      </span>
-                    )}
-                    {chatProvider?.fetchedAt && !chatInfo && (
-                      <span className="ml-1 text-destructive">Your key can’t use this model.</span>
-                    )}
-                  </>
-                }
-              >
-                <ModelPicker
-                  kinds={['chat']}
-                  ariaLabel="Chat model"
-                  value={{ chat: settings.chat.model }}
-                  onPick={pickChatModel}
-                  align="end"
-                  className="w-[280px]"
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="chat.effort">
-              <Row
-                label="Reasoning effort"
-                hint={
-                  efforts
-                    ? `The default for new chats (each chat can change it in its Chat picker). Values ${chatInfo?.label ?? 'this model'} accepts${efforts.unconfirmed ? ' (not all listed in OpenAI’s docs)' : ''}${efforts.defaultUnconfirmed ? '' : `; its default is ${effortLabel(efforts.default)}`}.`
-                    : 'This model has no effort setting.'
-                }
-              >
-                <Select
-                  value={settings.chat.reasoningEffort}
-                  onValueChange={(v) => updateChat({ reasoningEffort: v })}
-                  disabled={!efforts}
-                >
-                  <SelectTrigger aria-label="Reasoning effort" className="w-[200px]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="default">
-                      {efforts ? defaultEffortLabel(efforts) : 'Default'}
-                    </SelectItem>
-                    {(efforts?.values ?? []).map((e) => (
-                      <SelectItem key={e} value={e}>
-                        {effortLabel(e)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Row>
-            </SettingItem>
-            <SettingItem id="chat.instructions">
-              <InstructionsField
-                key={settings.chat.systemInstructions}
-                value={settings.chat.systemInstructions}
-                onSave={(systemInstructions) => updateChat({ systemInstructions })}
-              />
-            </SettingItem>
-            <SettingItem id="chat.preview">
-              <PreviewInstructions projects={projects.filter((p) => !p.archived)} />
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="presets">
-            <SettingItem id="presets.list">
-              <PresetList projectId={null} />
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="skills">
-            <SettingItem id="skills.list">
-              <SkillsSettings />
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="billing">
-            <SettingItem id="billing.ask-above">
-              <UsdField
-                key={settings.spending.askAboveUsd}
-                label="Ask before sending above"
-                hint="Every message and tool call shows its estimated cost. The app asks first only above this amount, when the price isn’t known, or for video."
-                value={settings.spending.askAboveUsd}
-                min={0}
-                onSave={(askAboveUsd) => updateSpending({ askAboveUsd })}
-              />
-            </SettingItem>
-            <SettingItem id="billing.daily-cap">
-              <DailyCapField
-                key={settings.spending.dailyCap.usd}
-                value={settings.spending.dailyCap}
-                onSave={(dailyCap) => updateSpending({ dailyCap })}
-              />
-            </SettingItem>
-            <SettingItem id="billing.credit">
-              <CreditFields spending={settings.spending} save={updateSpending} />
-            </SettingItem>
-            <SettingItem id="billing.google-credit">
-              <CreditFields
-                spending={settings.spending}
-                save={updateSpending}
-                provider="google"
-                label="Google"
-              />
-            </SettingItem>
-            <SettingItem id="billing.budgets">
-              <BudgetFields
-                spending={settings.spending}
-                save={updateSpending}
-                providers={[
-                  { id: 'openai', label: 'OpenAI' },
-                  { id: 'google', label: 'Google Gemini' },
-                  ...customProviders.map((p) => ({ id: p.id, label: p.label }))
-                ]}
-              />
-            </SettingItem>
-            <SettingItem id="billing.warn-at">
-              <WarnAtField
-                key={settings.spending.warnAt.join()}
-                spending={settings.spending}
-                save={updateSpending}
-              />
-            </SettingItem>
-            <SettingItem id="billing.time-zone">
-              <TimeZoneField
-                key={settings.spending.timeZone ?? ''}
-                spending={settings.spending}
-                save={updateSpending}
-              />
-            </SettingItem>
-            <SettingItem id="billing.prices">
-              <PriceTableField spending={settings.spending} save={updateSpending} />
-            </SettingItem>
-            <SettingItem id="billing.costs-project">
-              <CostsProjectField
-                key={settings.spending.providers.openai?.costsProjectId ?? ''}
-                spending={settings.spending}
-                save={updateSpending}
-              />
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="library">
-            <SettingItem id="library.folder">
-              <LibraryFolder />
-            </SettingItem>
-            <SettingItem id="library.pattern">
-              <PatternField
-                key={settings.library.namePattern}
-                value={settings.library.namePattern}
-                onSave={(namePattern) =>
-                  save({ library: { ...settings.library, namePattern } }, 'the pattern')
-                }
-              />
-            </SettingItem>
-            <SettingItem id="library.autosave">
-              <Row
-                label="Save images automatically"
-                hint="Save every generated image to the library folder as it arrives."
-              >
-                <Switch
-                  checked={settings.library.autoSave}
-                  onCheckedChange={(v) =>
-                    void save({ library: { ...settings.library, autoSave: v } })
-                  }
-                  aria-label="Save images automatically"
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="library.export">
-              <ExportDefaults
-                value={settings.library.export}
-                removeLocation={settings.edits.removeLocation}
-                onChange={(exp) => void save({ library: { ...settings.library, export: exp } })}
-              />
-            </SettingItem>
-            <SettingItem id="library.print">
-              <PrintSizesSettings />
-            </SettingItem>
-            <SettingItem id="library.import">
-              <ImportRow />
-            </SettingItem>
-            <SettingItem id="library.missing">
-              <MissingRow />
-            </SettingItem>
-            <SettingItem id="library.metadata">
-              <Row
-                label="Metadata with saved images"
-                hint="Prompt, model and options saved with each image. Inside the PNG: other formats get a sidecar .json."
-              >
-                <Segmented
-                  ariaLabel="Metadata with exports"
-                  value={settings.library.metadata}
-                  onChange={(metadata) => void save({ library: { ...settings.library, metadata } })}
-                  options={[
-                    { value: 'none', label: 'None' },
-                    { value: 'sidecar', label: 'Sidecar .json' },
-                    { value: 'png-text', label: 'In the PNG' }
-                  ]}
-                />
-              </Row>
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="gallery">
-            <SettingItem id="gallery.view">
-              <Row label="Default view" hint="Square tiles, whole images, or a list with details.">
-                <Segmented
-                  ariaLabel="Default view"
-                  value={settings.gallery.view}
-                  onChange={(view) => void save({ gallery: { ...settings.gallery, view } })}
-                  options={[
-                    { value: 'square', label: 'Square' },
-                    { value: 'fit', label: 'Whole image' },
-                    { value: 'list', label: 'List' }
-                  ]}
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="gallery.size">
-              <GallerySize
-                key={settings.gallery.size}
-                value={settings.gallery.size}
-                onSave={(size) => void save({ gallery: { ...settings.gallery, size } })}
-              />
-            </SettingItem>
-            <SettingItem id="gallery.sort">
-              <Row label="Sort by">
-                <Segmented
-                  ariaLabel="Sort by"
-                  value={settings.gallery.sort}
-                  onChange={(sort) => void save({ gallery: { ...settings.gallery, sort } })}
-                  options={[
-                    { value: 'newest', label: 'Newest' },
-                    { value: 'oldest', label: 'Oldest' },
-                    { value: 'name', label: 'Name' },
-                    { value: 'cost', label: 'Cost' },
-                    { value: 'rating', label: 'Rating' }
-                  ]}
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="gallery.uploads">
-              <Row
-                label="Show uploaded images in All"
-                hint="Images you attached (copies in the app’s data folder). Off: they show under the Uploaded filter only."
-              >
-                <Switch
-                  checked={settings.gallery.includeUploads}
-                  onCheckedChange={(v) =>
-                    void save({ gallery: { ...settings.gallery, includeUploads: v } })
-                  }
-                  aria-label="Show uploaded images in All"
-                />
-              </Row>
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="phone">
-            <PhoneSettingsSection />
-          </SettingsSection>
-
-          <SettingsSection id="batch">
-            <SettingItem id="batch.folder">
-              <BatchFolder />
-            </SettingItem>
-            <SettingItem id="batch.budget">
-              <BatchBudgetField spending={settings.spending} save={updateSpending} />
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="video">
-            <SettingItem id="video.status">
-              <Row
-                stack
-                label="Google video (Gemini Omni)"
-                hint="Videos with Gemini Omni 1.2 Flash and your Gemini key: what the composer starts with (each chat and project can change it)."
-              >
-                <div className="space-y-3" data-google-video>
-                  <VideoOptionsFields
-                    value={gen.video}
-                    model={videoInfo?.video ? videoInfo : undefined}
-                    offer={catalog?.models.find((m) => m.video && m.priceHint)}
-                    onChange={(video) => updateGen({ video })}
-                  />
-                  <GoogleVideoNotes />
-                </div>
-              </Row>
-            </SettingItem>
-            <FfmpegRow />
-            <SettingItem id="video.convert">
-              <Row
-                stack
-                label="Conversion defaults (Convert… only)"
-                hint="What Convert… and Make animation… start with: converting images you already have, on this PC with ffmpeg, free. This isn’t the format new images are made in (that’s the composer’s Options, or Generation defaults)."
-              >
-                <div className="space-y-1" data-convert-defaults>
-                  <ConvertControls
-                    value={settings.animation}
-                    onChange={(p) => void save({ animation: { ...settings.animation, ...p } })}
-                    frames
-                    row={(label, control, hint) => (
-                      <div key={label} className="flex items-center justify-between gap-4 py-0.5">
-                        <div className="min-w-0">
-                          <div className="text-[13px]">{label}</div>
-                          {hint && <div className="text-2xs text-muted-foreground">{hint}</div>}
-                        </div>
-                        {control}
-                      </div>
-                    )}
-                  />
-                </div>
-              </Row>
-            </SettingItem>
-            <SettingItem id="video.gif">
-              <Row
-                stack
-                label="Animated GIF defaults"
-                hint="GPT-Image 2.6 Sunburst and Flare make animated GIFs (Images API; it may need preview access on your OpenAI account). Pick GIF as the file format in the composer or under Generation defaults."
-              >
-                {imageCaps.extras.some((x) => x.id === 'frameCount') ? (
-                  <div className="space-y-2" data-gif-defaults>
-                    {imageCaps.extras
-                      .filter((x) => x.id === 'frameCount' || x.id === 'frameDuration')
-                      .map((spec) => (
-                        <div
-                          key={spec.id}
-                          className="flex items-center justify-between gap-4"
-                          data-extra={spec.id}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[13px]">{spec.label}</div>
-                            {spec.help && (
-                              <div className="text-2xs text-muted-foreground">{spec.help}</div>
-                            )}
-                          </div>
-                          {spec.unavailable ? (
-                            <span className="text-2xs text-muted-foreground">
-                              Unavailable: {spec.unavailable}
-                            </span>
-                          ) : (
-                            <ExtraControl
-                              spec={spec}
-                              value={gen.extras[spec.id]}
-                              onChange={(v) =>
-                                updateGen({ extras: { ...gen.extras, [spec.id]: v } })
-                              }
-                            />
-                          )}
-                        </div>
-                      ))}
-                    <GifNote values={{ ...gen, format: 'gif' }} caps={imageCaps} />
-                    <div
-                      className="flex items-center justify-between gap-3 rounded-md bg-secondary px-2.5 py-1.5 text-2xs"
-                      data-gif-default-format
-                    >
-                      {gen.format === 'gif' ? (
-                        <span>New images are made as GIFs by default.</span>
-                      ) : (
-                        <>
-                          <span>
-                            New images are made as {optionLabel(gen.format)} by default: these apply
-                            only when Format is GIF (in the composer’s Options, or here).
-                          </span>
-                          {imageCaps.formats.includes('gif') && (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => updateGen({ format: 'gif' })}
-                            >
-                              Make GIF the default
-                            </Button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                    {imageCaps.refusedFormats?.gif && (
-                      <p className="text-2xs text-warning" data-gif-refused>
-                        {imageCaps.refusedFormats.gif}.
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-2xs text-muted-foreground" data-gif-defaults-none>
-                    {imageLabel} doesn’t make animated GIFs. Choose GPT-Image 2.6 Sunburst or Flare
-                    as the default image model to set GIF defaults here.
-                  </p>
-                )}
-              </Row>
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="data">
-            <SettingItem id="data.storage">
-              <StorageRow />
-            </SettingItem>
-            <SettingItem id="data.thumbs">
-              <ThumbsRow />
-            </SettingItem>
-            <SettingItem id="data.retention">
-              <RetentionSetting />
-            </SettingItem>
-            <SettingItem id="data.trash">
-              <Row
-                label="Trash"
-                hint="Deleted projects, chats and images, until you restore them or empty the Trash."
-              >
-                <Button size="sm" variant="outline" onClick={() => set({ view: 'trash' })}>
-                  <Trash2 /> Open Trash{trashCount ? ` (${trashCount})` : ''}
-                </Button>
-              </Row>
-            </SettingItem>
-            <SettingItem id="data.backup">
-              <BackupFields />
-            </SettingItem>
-          </SettingsSection>
-
-          <SettingsSection id="advanced">
-            <SettingItem id="advanced.folders">
-              <Row
-                label="App folders"
-                hint="The app’s data and its log (keys are never written to the log)."
-              >
-                <div className="flex gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void api.openFolder('data').catch(() => undefined)}
-                  >
-                    <FolderOpen /> Data
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void api.openFolder('logs').catch(() => undefined)}
-                  >
-                    <FolderOpen /> Logs
-                  </Button>
-                </div>
-              </Row>
-            </SettingItem>
-            <SettingItem id="advanced.resumable">
-              <Row
-                stack
-                label="Keep replies resumable at the provider"
-                hint="On: chat replies run as background responses the provider keeps (OpenAI keeps them at least 30 days), so a reply survives the app closing or crashing and is never paid for twice, and follow-ups don’t resend the whole chat. Off: nothing is kept at the provider, but a reply cut off by a crash is lost (and may still have been charged), and every message sends the whole conversation again (more input tokens)."
-              >
-                <Switch
-                  checked={settings.advanced.resumableChats}
-                  onCheckedChange={(v) =>
-                    void save({ advanced: { ...settings.advanced, resumableChats: v } })
-                  }
-                  aria-label="Keep replies resumable at the provider"
-                />
-              </Row>
-            </SettingItem>
-            <SettingItem id="advanced.capabilities">
-              <ModelInformation />
-            </SettingItem>
-            <SettingItem id="advanced.about">
-              <Row label="About" hint={<span className="font-mono">{info?.apiBase}</span>}>
-                <div className="text-right text-[13px]">
-                  Image Studio {info?.version}
-                  {info?.fixtures && (
-                    <Badge variant="accent" className="ml-2">
-                      Fixtures mode
-                    </Badge>
-                  )}
-                </div>
-              </Row>
-              <p className="mt-2 text-2xs leading-relaxed text-muted-foreground" data-about-ffmpeg>
-                Conversions use FFmpeg, a separate program under the GNU LGPL v3 that the app
-                doesn’t include: it’s downloaded only if you choose “Get ffmpeg…” (or you use your
-                own). Image Studio and its author don’t own FFmpeg. See THIRD_PARTY_NOTICES next to
-                the app.
-              </p>
-            </SettingItem>
-          </SettingsSection>
+          <GeneralSection />
+          <AccountSection />
+          <GenerationSection />
+          <ChatSection />
+          <PresetsSection />
+          <SkillsSection />
+          <BillingSection />
+          <LibrarySection />
+          <GallerySection />
+          <PhoneSection />
+          <BatchSection />
+          <VideoSection />
+          <DataSection />
+          <AdvancedSection />
           <SeeAlsoFooter />
         </div>
       </div>
@@ -1299,6 +401,1007 @@ function SettingsPage() {
         <ArrowUp className="size-3.5" /> Top
       </button>
     </main>
+  )
+}
+
+// ─── The sections ────────────────────────────────────────────────────────
+// One component each, memoized and without props: each reads only the settings
+// it shows, so a change in one section renders that section again, not the
+// whole page. Saves read the settings as they are now (current()), never as of
+// a section's last render.
+
+const GeneralSection = memo(function GeneralSection() {
+  const theme = useApp((s) => s.settings.theme)
+  const restoreLastView = useApp((s) => s.settings.restoreLastView)
+  const openAtLogin = useApp((s) => s.settings.openAtLogin)
+  return (
+    <SettingsSection id="general">
+      <SettingItem id="general.theme">
+        <Row label="Theme">
+          <Segmented
+            ariaLabel="Theme"
+            value={theme}
+            onChange={(t) => void saveSettings({ theme: t })}
+            options={[
+              { value: 'light', label: 'Light', icon: <Sun /> },
+              { value: 'dark', label: 'Dark', icon: <Moon /> },
+              { value: 'system', label: 'System', icon: <Monitor /> }
+            ]}
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="general.restore">
+        <Row
+          label="Reopen where I left off"
+          hint="Start on the screen that was open when the app closed."
+        >
+          <Switch
+            checked={restoreLastView}
+            onCheckedChange={(v) => void saveSettings({ restoreLastView: v })}
+            aria-label="Reopen where I left off"
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="general.login">
+        <Row
+          label="Open when I sign in to Windows"
+          hint="Off by default. Windows starts the app for you when you sign in (the installed or portable app)."
+        >
+          <Switch
+            checked={openAtLogin}
+            onCheckedChange={(v) => void saveSettings({ openAtLogin: v })}
+            aria-label="Open when I sign in to Windows"
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="general.language">
+        <Row label="Language" hint="More languages may come later.">
+          <span className="text-[13px] text-muted-foreground">English</span>
+        </Row>
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const AccountSection = memo(function AccountSection() {
+  const set = useApp((s) => s.set)
+  return (
+    <SettingsSection id="account">
+      <SettingsSub id="account-keys">
+        <SettingItem id="account.api-key">
+          <Row
+            stack
+            label="API keys"
+            hint="The key in use is used for every request. Save several (e.g. one per OpenAI project) and switch between them. Saved encrypted with Windows; shown masked, never logged, and only ever sent to api.openai.com."
+          >
+            <ProviderKeyList
+              provider="openai"
+              label="OpenAI"
+              placeholder="sk-proj-…"
+              keysPage={OPENAI_KEYS_PAGE}
+              keysPageLabel="Create a key on platform.openai.com"
+              onKeyInUseChanged={async (has) => {
+                if (has) await testConnection()
+                else useApp.getState().set({ connection: null, models: await api.models() })
+              }}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="account.admin-key">
+          <Row
+            stack
+            label="Admin key (optional)"
+            hint="Lets Billing read your organization’s actual spend from OpenAI’s Costs API. It’s a powerful key (OpenAI’s Admin keys can manage your whole organization), so the app only ever sends it to that one read-only request, never to generate images. Create it with an expiry date. Not needed: Billing → Match my balance works without it."
+          >
+            <KeyField kind="admin" />
+          </Row>
+        </SettingItem>
+        <SettingItem id="account.test">
+          <Row
+            stack
+            label="Test connection"
+            hint="Lists the models your key can use. Free: no image is generated."
+          >
+            <ConnectionTest />
+          </Row>
+        </SettingItem>
+      </SettingsSub>
+      <SettingsSub id="account-models">
+        <SettingItem id="account.models">
+          <Row
+            stack
+            label="Models available"
+            hint="Read from OpenAI and matched to what the app knows about each model."
+          >
+            <ModelsAvailable />
+          </Row>
+        </SettingItem>
+        <SettingItem id="account.notes">
+          <ProviderNotes />
+        </SettingItem>
+      </SettingsSub>
+      <SettingsSub id="account-google">
+        <SettingItem id="account.google-keys">
+          <Row
+            stack
+            label="Google Gemini API keys"
+            hint="Use a key from a Google Cloud project with billing (the paid tier): on the free tier Google uses your prompts and images to improve its products. Saved encrypted with Windows; shown masked, never logged, and only ever sent to generativelanguage.googleapis.com. The app never uses your Google sign-in or subscription."
+          >
+            <ProviderKeyList
+              provider="google"
+              label="Google"
+              placeholder="AIza…"
+              keysPage="https://aistudio.google.com/api-keys"
+              keysPageLabel="Create a key in Google AI Studio"
+              onKeyInUseChanged={async () => {
+                set({ models: await api.models() })
+              }}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="account.google-models">
+          <Row
+            stack
+            label="Google models available"
+            hint="Test the connection (free), and the Gemini chat and Nano Banana image models the app knows that your key can use. Google’s terms: aistudio.google.com/docs/terms."
+          >
+            <div className="space-y-3">
+              <ProviderConnectionTest provider="google" label="Google" />
+              <ModelsAvailable provider="google" label="Google" />
+            </div>
+          </Row>
+        </SettingItem>
+      </SettingsSub>
+      <SettingsSub id="account-custom">
+        <SettingItem id="account.custom-endpoints">
+          <Row
+            stack
+            label="Custom endpoints"
+            hint="OpenAI-compatible servers you add yourself: an aggregator (OpenRouter, Groq, Together…) or a model server on this PC (LM Studio, Ollama…). Chat and new images, one image per send. Your prompts and images go to that server, under its own terms. Prices can’t be read from it: enter them (blank is unknown, and the daily cap stops an unknown price)."
+          >
+            <CustomEndpoints />
+          </Row>
+        </SettingItem>
+      </SettingsSub>
+    </SettingsSection>
+  )
+})
+
+const GenerationSection = memo(function GenerationSection() {
+  const gen = useApp((s) => s.settings.generation)
+  const edits = useApp((s) => s.settings.edits)
+  const catalog = useApp((s) => s.models.catalog)
+  const now = new Date()
+  const imageInfo = modelInfo(catalog, gen.imageModel)
+  const imageCaps = imageCapsOf(catalog, gen.imageModel)
+  const imageLabel = imageInfo?.label ?? gen.imageModel.model
+  const videoInfo = modelInfo(catalog, gen.videoModel)
+  const imageProvider = catalog?.providers.find((p) => p.id === gen.imageModel.provider)
+  return (
+    <SettingsSection id="generation">
+      <SettingsSub id="generation-model">
+        <SettingItem id="generation.image-model">
+          <Row
+            label="Image and video model"
+            hint={
+              <>
+                {imageInfo?.blurb ?? 'Not in the models list yet'}
+                {imageProvider ? ` · ${imageProvider.label}` : ''}.
+                {retirementNote(imageInfo?.shutdownDate, now) && (
+                  <span className="ml-1 text-warning">
+                    {retirementNote(imageInfo?.shutdownDate, now)}.
+                  </span>
+                )}
+                {imageProvider?.fetchedAt && !imageInfo && (
+                  <span className="ml-1 text-destructive">Your key can’t use this model.</span>
+                )}
+                {videoInfo && <span className="ml-1">Video: {videoInfo.label}.</span>}
+              </>
+            }
+          >
+            <ModelPicker
+              kinds={['image', 'video']}
+              ariaLabel="Image model"
+              value={{ image: gen.imageModel, video: gen.videoModel }}
+              onPick={pickCreateModel}
+              align="end"
+              className="w-[280px]"
+            />
+          </Row>
+        </SettingItem>
+      </SettingsSub>
+      <SettingsSub id="generation-output">
+        <SettingItem id="generation.size">
+          <Row
+            label="Size"
+            hint={
+              imageCaps.sizes.custom
+                ? 'Auto, a standard size, or a custom size up to 4K.'
+                : 'The sizes this model takes.'
+            }
+          >
+            <SizeControl
+              key={refKey(gen.imageModel)}
+              value={gen.size}
+              caps={imageCaps}
+              label={imageLabel}
+              onChange={(size) => updateGen({ size })}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="generation.quality">
+          <Row
+            label="Quality"
+            hint="Higher quality takes longer and costs more. Auto lets the model choose."
+          >
+            <QualityControl
+              value={gen.quality}
+              caps={imageCaps}
+              label={imageLabel}
+              onChange={(quality) => updateGen({ quality })}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="generation.count">
+          <Row
+            label="Images per message"
+            hint={
+              imageCaps.singleImageFormats?.includes(gen.format)
+                ? `${optionLabel(gen.format)} output is one image per request.`
+                : imageCaps.maxCount === 1
+                  ? 'This model makes one image per message.'
+                  : `Each image is billed separately (up to ${imageCaps.maxCount}).`
+            }
+          >
+            <CountControl
+              value={gen.count}
+              max={imageCaps.singleImageFormats?.includes(gen.format) ? 1 : imageCaps.maxCount}
+              onChange={(count) => updateGen({ count })}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="generation.format">
+          <Row
+            label="File format"
+            hint={
+              gen.format === 'gif'
+                ? 'Animated GIF (2–16 frames). May need preview access on your OpenAI account.'
+                : gen.format === 'svg'
+                  ? 'Editable vector graphics, one per request. May need preview access on your account.'
+                  : 'PNG keeps every detail; JPEG and WebP are smaller.'
+            }
+          >
+            <FormatControl
+              value={gen.format}
+              caps={imageCaps}
+              label={imageLabel}
+              onChange={(format) => {
+                const patch: Partial<GenerationDefaults> = { format }
+                if (imageCaps.singleImageFormats?.includes(format)) patch.count = 1
+                if (gen.background === 'transparent' && !alphaFormats(imageCaps).includes(format)) {
+                  patch.background = 'auto'
+                  toast('Background set to Auto', {
+                    description: `${optionLabel(format)} has no transparency.`
+                  })
+                }
+                updateGen(patch)
+              }}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="generation.background">
+          <Row label="Background" hint="Transparent needs PNG or WebP.">
+            <BackgroundControl
+              value={gen.background}
+              format={gen.format}
+              caps={imageCaps}
+              label={imageLabel}
+              onChange={(background) => updateGen({ background })}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="generation.extras">
+          <Row
+            stack
+            label={`${imageLabel} options`}
+            hint={
+              imageCaps.extras.length
+                ? 'Options only this model has (from its provider’s docs).'
+                : 'This model has no extra options.'
+            }
+          >
+            <div className="space-y-2">
+              <ExtrasControls
+                values={gen}
+                caps={imageCaps}
+                onChange={(id, v) => updateGen({ extras: { ...gen.extras, [id]: v } })}
+                row={(spec, control) => (
+                  <div
+                    key={spec.id}
+                    className="flex items-center justify-between gap-4"
+                    data-extra={spec.id}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13px]">{spec.label}</div>
+                      {spec.help && (
+                        <div className="text-2xs text-muted-foreground">{spec.help}</div>
+                      )}
+                    </div>
+                    {control}
+                  </div>
+                )}
+              />
+            </div>
+          </Row>
+        </SettingItem>
+      </SettingsSub>
+      <SettingsSub id="generation-mode">
+        <SettingItem id="generation.mode">
+          <Row
+            label="Mode for new chats"
+            hint={
+              gen.mode === 'chat'
+                ? 'The chat model improves your prompt and keeps the conversation’s context, so follow-ups edit the right image.'
+                : gen.mode === 'general'
+                  ? 'A text chat with the chat model: no images or videos are made unless you switch modes.'
+                  : 'Your exact prompt goes to the image model, with no rewriting.'
+            }
+          >
+            <Segmented
+              ariaLabel="Mode"
+              value={gen.mode}
+              onChange={(mode) => updateGen({ mode })}
+              options={[
+                { value: 'chat', label: 'Chat' },
+                { value: 'direct', label: 'Direct' },
+                { value: 'general', label: 'General' }
+              ]}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="generation.streaming">
+          <Row
+            label="Show previews while generating"
+            hint={
+              canPreview(gen.format, imageCaps)
+                ? 'Partial images while it renders. Each preview adds a little to the cost.'
+                : imageCaps.maxPartialImages === 0
+                  ? `${imageLabel} doesn’t send previews.`
+                  : `${optionLabel(gen.format)} output doesn’t stream previews.`
+            }
+          >
+            <div className="flex items-center gap-3">
+              <PartialsControl
+                value={gen.stream ? gen.partialImages : 0}
+                caps={imageCaps}
+                format={gen.format}
+                onChange={(n) => updateGen({ partialImages: n, stream: n > 0 })}
+              />
+            </div>
+          </Row>
+        </SettingItem>
+      </SettingsSub>
+      <SettingsSub id="generation-edits">
+        <SettingItem id="edits.location">
+          <Row
+            label="Remove location before sending"
+            hint="When an image you attach has GPS or place data, the app sends a copy without it. Your file is never changed; other metadata is listed in the tray’s Details."
+          >
+            <Switch
+              checked={edits.removeLocation}
+              onCheckedChange={(v) => updateEdits({ removeLocation: v })}
+              aria-label="Remove location before sending"
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="edits.reference-size">
+          <Row
+            label={`Send references at most ${REFERENCE_EDGE_OPTION} px`}
+            hint="Offers a smaller copy of larger references (you OK it when you send), to save on input tokens. Off: images are only made smaller when they’re over the model’s limits."
+          >
+            <Switch
+              checked={edits.maxReferenceEdge !== null}
+              onCheckedChange={(v) =>
+                updateEdits({ maxReferenceEdge: v ? REFERENCE_EDGE_OPTION : null })
+              }
+              aria-label={`Send references at most ${REFERENCE_EDGE_OPTION} px`}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="edits.variations">
+          <Row
+            label="Variations"
+            hint="How many “Variations…” makes by default. Each one is billed; the estimate shows first."
+          >
+            <Select
+              value={String(edits.variationCount)}
+              onValueChange={(v) => updateEdits({ variationCount: Number(v) })}
+            >
+              <SelectTrigger aria-label="Variations" className="w-[120px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Row>
+        </SettingItem>
+      </SettingsSub>
+    </SettingsSection>
+  )
+})
+
+const ChatSection = memo(function ChatSection() {
+  const chat = useApp((s) => s.settings.chat)
+  const catalog = useApp((s) => s.models.catalog)
+  const projects = useApp((s) => s.projects)
+  const now = new Date()
+  const chatInfo = modelInfo(catalog, chat.model)
+  const efforts = chatInfo?.chat?.efforts
+  const chatProvider = catalog?.providers.find((p) => p.id === chat.model.provider)
+  return (
+    <SettingsSection id="chat">
+      <SettingItem id="chat.model">
+        <Row
+          label="Chat model"
+          hint={
+            <>
+              {chatInfo?.blurb ?? 'Not in the models list yet'}
+              {chatProvider ? ` · ${chatProvider.label}` : ''}.
+              {retirementNote(chatInfo?.shutdownDate, now) && (
+                <span className="ml-1 text-warning">
+                  {retirementNote(chatInfo?.shutdownDate, now)}.
+                </span>
+              )}
+              {chatProvider?.fetchedAt && !chatInfo && (
+                <span className="ml-1 text-destructive">Your key can’t use this model.</span>
+              )}
+            </>
+          }
+        >
+          <ModelPicker
+            kinds={['chat']}
+            ariaLabel="Chat model"
+            value={{ chat: chat.model }}
+            onPick={pickChatModel}
+            align="end"
+            className="w-[280px]"
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="chat.effort">
+        <Row
+          label="Reasoning effort"
+          hint={
+            efforts
+              ? `The default for new chats (each chat can change it in its Chat picker). Values ${chatInfo?.label ?? 'this model'} accepts${efforts.unconfirmed ? ' (not all listed in OpenAI’s docs)' : ''}${efforts.defaultUnconfirmed ? '' : `; its default is ${effortLabel(efforts.default)}`}.`
+              : 'This model has no effort setting.'
+          }
+        >
+          <Select
+            value={chat.reasoningEffort}
+            onValueChange={(v) => updateChat({ reasoningEffort: v })}
+            disabled={!efforts}
+          >
+            <SelectTrigger aria-label="Reasoning effort" className="w-[200px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="default">
+                {efforts ? defaultEffortLabel(efforts) : 'Default'}
+              </SelectItem>
+              {(efforts?.values ?? []).map((e) => (
+                <SelectItem key={e} value={e}>
+                  {effortLabel(e)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Row>
+      </SettingItem>
+      <SettingItem id="chat.instructions">
+        <InstructionsField
+          key={chat.systemInstructions}
+          value={chat.systemInstructions}
+          onSave={(systemInstructions) => updateChat({ systemInstructions })}
+        />
+      </SettingItem>
+      <SettingItem id="chat.preview">
+        <PreviewInstructions projects={projects.filter((p) => !p.archived)} />
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const PresetsSection = memo(function PresetsSection() {
+  return (
+    <SettingsSection id="presets">
+      <SettingItem id="presets.list">
+        <PresetList projectId={null} />
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const SkillsSection = memo(function SkillsSection() {
+  return (
+    <SettingsSection id="skills">
+      <SettingItem id="skills.list">
+        <SkillsSettings />
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const BillingSection = memo(function BillingSection() {
+  const spending = useApp((s) => s.settings.spending)
+  const catalog = useApp((s) => s.models.catalog)
+  const customProviders = customProvidersOf(catalog)
+  return (
+    <SettingsSection id="billing">
+      <SettingItem id="billing.ask-above">
+        <UsdField
+          key={spending.askAboveUsd}
+          label="Ask before sending above"
+          hint="Every message and tool call shows its estimated cost. The app asks first only above this amount, when the price isn’t known, or for video."
+          value={spending.askAboveUsd}
+          min={0}
+          onSave={(askAboveUsd) => updateSpending({ askAboveUsd })}
+        />
+      </SettingItem>
+      <SettingItem id="billing.daily-cap">
+        <DailyCapField
+          key={spending.dailyCap.usd}
+          value={spending.dailyCap}
+          onSave={(dailyCap) => updateSpending({ dailyCap })}
+        />
+      </SettingItem>
+      <SettingItem id="billing.credit">
+        <CreditFields spending={spending} save={updateSpending} />
+      </SettingItem>
+      <SettingItem id="billing.google-credit">
+        <CreditFields spending={spending} save={updateSpending} provider="google" label="Google" />
+      </SettingItem>
+      <SettingItem id="billing.budgets">
+        <BudgetFields
+          spending={spending}
+          save={updateSpending}
+          providers={[
+            { id: 'openai', label: 'OpenAI' },
+            { id: 'google', label: 'Google Gemini' },
+            ...customProviders.map((p) => ({ id: p.id, label: p.label }))
+          ]}
+        />
+      </SettingItem>
+      <SettingItem id="billing.warn-at">
+        <WarnAtField key={spending.warnAt.join()} spending={spending} save={updateSpending} />
+      </SettingItem>
+      <SettingItem id="billing.time-zone">
+        <TimeZoneField key={spending.timeZone ?? ''} spending={spending} save={updateSpending} />
+      </SettingItem>
+      <SettingItem id="billing.prices">
+        <PriceTableField spending={spending} save={updateSpending} />
+      </SettingItem>
+      <SettingItem id="billing.costs-project">
+        <CostsProjectField
+          key={spending.providers.openai?.costsProjectId ?? ''}
+          spending={spending}
+          save={updateSpending}
+        />
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const LibrarySection = memo(function LibrarySection() {
+  const library = useApp((s) => s.settings.library)
+  const removeLocation = useApp((s) => s.settings.edits.removeLocation)
+  return (
+    <SettingsSection id="library">
+      <SettingItem id="library.folder">
+        <LibraryFolder />
+      </SettingItem>
+      <SettingItem id="library.pattern">
+        <PatternField
+          key={library.namePattern}
+          value={library.namePattern}
+          onSave={(namePattern) =>
+            saveSettings({ library: { ...current().library, namePattern } }, 'the pattern')
+          }
+        />
+      </SettingItem>
+      <SettingItem id="library.autosave">
+        <Row
+          label="Save images automatically"
+          hint="Save every generated image to the library folder as it arrives."
+        >
+          <Switch
+            checked={library.autoSave}
+            onCheckedChange={(v) =>
+              void saveSettings({ library: { ...current().library, autoSave: v } })
+            }
+            aria-label="Save images automatically"
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="library.export">
+        <ExportDefaults
+          value={library.export}
+          removeLocation={removeLocation}
+          onChange={(exp) => void saveSettings({ library: { ...current().library, export: exp } })}
+        />
+      </SettingItem>
+      <SettingItem id="library.print">
+        <PrintSizesSettings />
+      </SettingItem>
+      <SettingItem id="library.import">
+        <ImportRow />
+      </SettingItem>
+      <SettingItem id="library.missing">
+        <MissingRow />
+      </SettingItem>
+      <SettingItem id="library.metadata">
+        <Row
+          label="Metadata with saved images"
+          hint="Prompt, model and options saved with each image. Inside the PNG: other formats get a sidecar .json."
+        >
+          <Segmented
+            ariaLabel="Metadata with exports"
+            value={library.metadata}
+            onChange={(metadata) =>
+              void saveSettings({ library: { ...current().library, metadata } })
+            }
+            options={[
+              { value: 'none', label: 'None' },
+              { value: 'sidecar', label: 'Sidecar .json' },
+              { value: 'png-text', label: 'In the PNG' }
+            ]}
+          />
+        </Row>
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const GallerySection = memo(function GallerySection() {
+  const gallery = useApp((s) => s.settings.gallery)
+  return (
+    <SettingsSection id="gallery">
+      <SettingItem id="gallery.view">
+        <Row label="Default view" hint="Square tiles, whole images, or a list with details.">
+          <Segmented
+            ariaLabel="Default view"
+            value={gallery.view}
+            onChange={(view) => void saveSettings({ gallery: { ...current().gallery, view } })}
+            options={[
+              { value: 'square', label: 'Square' },
+              { value: 'fit', label: 'Whole image' },
+              { value: 'list', label: 'List' }
+            ]}
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="gallery.size">
+        <GallerySize
+          key={gallery.size}
+          value={gallery.size}
+          onSave={(size) => void saveSettings({ gallery: { ...current().gallery, size } })}
+        />
+      </SettingItem>
+      <SettingItem id="gallery.sort">
+        <Row label="Sort by">
+          <Segmented
+            ariaLabel="Sort by"
+            value={gallery.sort}
+            onChange={(sort) => void saveSettings({ gallery: { ...current().gallery, sort } })}
+            options={[
+              { value: 'newest', label: 'Newest' },
+              { value: 'oldest', label: 'Oldest' },
+              { value: 'name', label: 'Name' },
+              { value: 'cost', label: 'Cost' },
+              { value: 'rating', label: 'Rating' }
+            ]}
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="gallery.uploads">
+        <Row
+          label="Show uploaded images in All"
+          hint="Images you attached (copies in the app’s data folder). Off: they show under the Uploaded filter only."
+        >
+          <Switch
+            checked={gallery.includeUploads}
+            onCheckedChange={(v) =>
+              void saveSettings({ gallery: { ...current().gallery, includeUploads: v } })
+            }
+            aria-label="Show uploaded images in All"
+          />
+        </Row>
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const PhoneSection = memo(function PhoneSection() {
+  return (
+    <SettingsSection id="phone">
+      <PhoneSettingsSection />
+    </SettingsSection>
+  )
+})
+
+const BatchSection = memo(function BatchSection() {
+  const spending = useApp((s) => s.settings.spending)
+  return (
+    <SettingsSection id="batch">
+      <SettingItem id="batch.folder">
+        <BatchFolder />
+      </SettingItem>
+      <SettingItem id="batch.budget">
+        <BatchBudgetField spending={spending} save={updateSpending} />
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const VideoSection = memo(function VideoSection() {
+  const gen = useApp((s) => s.settings.generation)
+  const animation = useApp((s) => s.settings.animation)
+  const catalog = useApp((s) => s.models.catalog)
+  const imageCaps = imageCapsOf(catalog, gen.imageModel)
+  const imageLabel = modelInfo(catalog, gen.imageModel)?.label ?? gen.imageModel.model
+  const videoInfo = modelInfo(catalog, gen.videoModel)
+  return (
+    <SettingsSection id="video">
+      <SettingItem id="video.status">
+        <Row
+          stack
+          label="Google video (Gemini Omni)"
+          hint="Videos with Gemini Omni 1.2 Flash and your Gemini key: what the composer starts with (each chat and project can change it)."
+        >
+          <div className="space-y-3" data-google-video>
+            <VideoOptionsFields
+              value={gen.video}
+              model={videoInfo?.video ? videoInfo : undefined}
+              offer={catalog?.models.find((m) => m.video && m.priceHint)}
+              onChange={(video) => updateGen({ video })}
+            />
+            <GoogleVideoNotes />
+          </div>
+        </Row>
+      </SettingItem>
+      <FfmpegRow />
+      <SettingItem id="video.convert">
+        <Row
+          stack
+          label="Conversion defaults (Convert… only)"
+          hint="What Convert… and Make animation… start with: converting images you already have, on this PC with ffmpeg, free. This isn’t the format new images are made in (that’s the composer’s Options, or Generation defaults)."
+        >
+          <div className="space-y-1" data-convert-defaults>
+            <ConvertControls
+              value={animation}
+              onChange={(p) => void saveSettings({ animation: { ...current().animation, ...p } })}
+              frames
+              row={(label, control, hint) => (
+                <div key={label} className="flex items-center justify-between gap-4 py-0.5">
+                  <div className="min-w-0">
+                    <div className="text-[13px]">{label}</div>
+                    {hint && <div className="text-2xs text-muted-foreground">{hint}</div>}
+                  </div>
+                  {control}
+                </div>
+              )}
+            />
+          </div>
+        </Row>
+      </SettingItem>
+      <SettingItem id="video.gif">
+        <Row
+          stack
+          label="Animated GIF defaults"
+          hint="GPT-Image 2.6 Sunburst and Flare make animated GIFs (Images API; it may need preview access on your OpenAI account). Pick GIF as the file format in the composer or under Generation defaults."
+        >
+          {imageCaps.extras.some((x) => x.id === 'frameCount') ? (
+            <div className="space-y-2" data-gif-defaults>
+              {imageCaps.extras
+                .filter((x) => x.id === 'frameCount' || x.id === 'frameDuration')
+                .map((spec) => (
+                  <div
+                    key={spec.id}
+                    className="flex items-center justify-between gap-4"
+                    data-extra={spec.id}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13px]">{spec.label}</div>
+                      {spec.help && (
+                        <div className="text-2xs text-muted-foreground">{spec.help}</div>
+                      )}
+                    </div>
+                    {spec.unavailable ? (
+                      <span className="text-2xs text-muted-foreground">
+                        Unavailable: {spec.unavailable}
+                      </span>
+                    ) : (
+                      <ExtraControl
+                        spec={spec}
+                        value={gen.extras[spec.id]}
+                        onChange={(v) => updateGen({ extras: { ...gen.extras, [spec.id]: v } })}
+                      />
+                    )}
+                  </div>
+                ))}
+              <GifNote values={{ ...gen, format: 'gif' }} caps={imageCaps} />
+              <div
+                className="flex items-center justify-between gap-3 rounded-md bg-secondary px-2.5 py-1.5 text-2xs"
+                data-gif-default-format
+              >
+                {gen.format === 'gif' ? (
+                  <span>New images are made as GIFs by default.</span>
+                ) : (
+                  <>
+                    <span>
+                      New images are made as {optionLabel(gen.format)} by default: these apply only
+                      when Format is GIF (in the composer’s Options, or here).
+                    </span>
+                    {imageCaps.formats.includes('gif') && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => updateGen({ format: 'gif' })}
+                      >
+                        Make GIF the default
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+              {imageCaps.refusedFormats?.gif && (
+                <p className="text-2xs text-warning" data-gif-refused>
+                  {imageCaps.refusedFormats.gif}.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-2xs text-muted-foreground" data-gif-defaults-none>
+              {imageLabel} doesn’t make animated GIFs. Choose GPT-Image 2.6 Sunburst or Flare as the
+              default image model to set GIF defaults here.
+            </p>
+          )}
+        </Row>
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const DataSection = memo(function DataSection() {
+  const set = useApp((s) => s.set)
+  const trashCount = useApp((s) => s.trashCount)
+  return (
+    <SettingsSection id="data">
+      <SettingItem id="data.storage">
+        <StorageRow />
+      </SettingItem>
+      <SettingItem id="data.thumbs">
+        <ThumbsRow />
+      </SettingItem>
+      <SettingItem id="data.retention">
+        <RetentionSetting />
+      </SettingItem>
+      <SettingItem id="data.trash">
+        <Row
+          label="Trash"
+          hint="Deleted projects, chats and images, until you restore them or empty the Trash."
+        >
+          <Button size="sm" variant="outline" onClick={() => set({ view: 'trash' })}>
+            <Trash2 /> Open Trash{trashCount ? ` (${trashCount})` : ''}
+          </Button>
+        </Row>
+      </SettingItem>
+      <SettingItem id="data.backup">
+        <BackupFields />
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const AdvancedSection = memo(function AdvancedSection() {
+  const advanced = useApp((s) => s.settings.advanced)
+  const info = useApp((s) => s.info)
+  return (
+    <SettingsSection id="advanced">
+      <SettingItem id="advanced.folders">
+        <Row
+          label="App folders"
+          hint="The app’s data and its log (keys are never written to the log)."
+        >
+          <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void api.openFolder('data').catch(() => undefined)}
+            >
+              <FolderOpen /> Data
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void api.openFolder('logs').catch(() => undefined)}
+            >
+              <FolderOpen /> Logs
+            </Button>
+          </div>
+        </Row>
+      </SettingItem>
+      <SettingItem id="advanced.resumable">
+        <Row
+          stack
+          label="Keep replies resumable at the provider"
+          hint="On: chat replies run as background responses the provider keeps (OpenAI keeps them at least 30 days), so a reply survives the app closing or crashing and is never paid for twice, and follow-ups don’t resend the whole chat. Off: nothing is kept at the provider, but a reply cut off by a crash is lost (and may still have been charged), and every message sends the whole conversation again (more input tokens)."
+        >
+          <Switch
+            checked={advanced.resumableChats}
+            onCheckedChange={(v) =>
+              void saveSettings({ advanced: { ...current().advanced, resumableChats: v } })
+            }
+            aria-label="Keep replies resumable at the provider"
+          />
+        </Row>
+      </SettingItem>
+      <SettingItem id="advanced.capabilities">
+        <ModelInformation />
+      </SettingItem>
+      <SettingItem id="advanced.about">
+        <Row label="About" hint={<span className="font-mono">{info?.apiBase}</span>}>
+          <div className="text-right text-[13px]">
+            Image Studio {info?.version}
+            {info?.fixtures && (
+              <Badge variant="accent" className="ml-2">
+                Fixtures mode
+              </Badge>
+            )}
+          </div>
+        </Row>
+        <p className="mt-2 text-2xs leading-relaxed text-muted-foreground" data-about-ffmpeg>
+          Conversions use FFmpeg, a separate program under the GNU LGPL v3 that the app doesn’t
+          include: it’s downloaded only if you choose “Get ffmpeg…” (or you use your own). Image
+          Studio and its author don’t own FFmpeg. See THIRD_PARTY_NOTICES next to the app.
+        </p>
+      </SettingItem>
+    </SettingsSection>
+  )
+})
+
+/** What the app talks to (under the page's title). */
+function SettingsIntro() {
+  const google = useApp((s) => !!s.keys?.providers.google?.active)
+  const catalog = useApp((s) => s.models.catalog)
+  const customProviders = customProvidersOf(catalog)
+  return (
+    <p className="mt-1 text-[13px] text-muted-foreground">
+      Everything stays on this PC. The app only talks to the providers you add (now:{' '}
+      {['api.openai.com', ...(google ? ['generativelanguage.googleapis.com/v1beta'] : [])].join(
+        ', '
+      )}
+      {customProviders.length
+        ? `, and the custom endpoints you added: ${customProviders.map((p) => p.label).join(', ')}`
+        : ''}
+      ), each with its own key.
+    </p>
+  )
+}
+
+/** The search on the page itself, while the sidebar (and its menu's search) is hidden. */
+function PageSearchField() {
+  const sidebarOpen = useApp((s) => s.sidebarOpen)
+  if (sidebarOpen) return null
+  return (
+    <div className="mt-4 max-w-sm">
+      <SettingsSearchField />
+    </div>
   )
 }
 
@@ -1499,7 +1602,7 @@ function PatternField({
 
 function LibraryFolder() {
   const info = useApp((s) => s.info)
-  const settings = useApp((s) => s.settings)
+  const chosen = useApp((s) => s.settings.library.folder)
   const set = useApp((s) => s.set)
   const choose = async (): Promise<void> => {
     try {
@@ -1513,9 +1616,7 @@ function LibraryFolder() {
     <Row
       stack
       label="Library folder"
-      hint={
-        settings.library.folder ? 'A folder you chose.' : 'The default: Pictures\\Image Studio.'
-      }
+      hint={chosen ? 'A folder you chose.' : 'The default: Pictures\\Image Studio.'}
     >
       <div className="flex max-w-[620px] items-center gap-2">
         <span
@@ -1650,10 +1751,9 @@ function StorageRow() {
 const RETENTION = [0, 30, 60, 90, 180, 365]
 
 function RetentionSetting() {
-  const settings = useApp((s) => s.settings)
+  const days = useApp((s) => s.settings.data.trashRetentionDays)
   const [pending, setPending] = useState<number | null>(null)
-  const save = useSave()
-  const days = settings.data.trashRetentionDays
+  const save = saveSettings
   return (
     <Row
       label="Empty the Trash automatically"

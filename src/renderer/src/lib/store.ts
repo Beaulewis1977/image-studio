@@ -15,6 +15,7 @@ import {
   type KeyStatus
 } from '@shared/types'
 import { api } from './api'
+import { keepUnchanged } from './keep-unchanged'
 
 export type View =
   | 'home'
@@ -82,7 +83,12 @@ export const useApp = create<State>((set) => ({
   sidebarOpen: true,
   paletteOpen: false,
   shortcutsOpen: false,
-  set: (patch) => set(patch)
+  // New settings keep the old objects wherever nothing changed: a screen that
+  // reads one part of them (a Settings section) renders again only for its part.
+  set: (patch) =>
+    set((s) =>
+      patch.settings ? { ...patch, settings: keepUnchanged(s.settings, patch.settings) } : patch
+    )
 }))
 
 const LAST_VIEW_KEY = 'studio.lastView'
