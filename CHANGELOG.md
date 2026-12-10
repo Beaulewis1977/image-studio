@@ -3,7 +3,7 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
-## 1.8.2: CI stability (Settings opens in steps)
+## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 
 A small fix release: some browser tests failed at random on CI's Windows
 runner. No new features, settings, hosts or dependencies; saving and every
@@ -26,6 +26,13 @@ setting work as before.
   the page yet, so they are right from the first moment. (Reset section…
   sits in the section's own header, so it appears once the section is on the
   page; the menu or a link brings it there.)
+- **A change in Settings redraws only its own section** (and the menu's dots
+  and counts), not the whole page. Clicking a switch used to redraw all 14
+  sections (about 0.15 s at normal speed, 1 s and more at a 4× slower CPU).
+  Each section now reads only the settings it shows, and saved settings keep
+  the parts that didn't change as they were, so the other sections have
+  nothing to redraw. Saving, search, links, "Changed", Reset section with
+  Undo and the amber dots work as before.
 
 ### Fixed
 
@@ -41,7 +48,11 @@ setting work as before.
   slow reply until the test releases it (`holdSlow` / `releaseSlow`).
 - New tests: the Settings page's steps (with the browser's clock held), the
   registry-based menu, dots and reset, the links, leaving mid-way, and the
-  fake server's hold.
+  fake server's hold; a change in one section showing in another that reads
+  the same settings (Remove location → Export defaults, Make GIF the default
+  → File format, a Google key → the page's list of addresses), Billing and
+  Batch saving spending without putting back each other's values, and the
+  unchanged parts of saved settings kept as they were.
 
 ## 1.8.1: Batch follow-ups (job Trash, clearer refusals, Billing per job)
 
