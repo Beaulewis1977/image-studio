@@ -43,6 +43,17 @@ pricing page and image generation guide (aistudio.google.com/docs).
   with the daily cap on, each one needs about $0.53 of room under the cap at
   1K. A cap with less room left stops it before anything is sent.
 
+### Fixed
+
+- **Google images (every Nano Banana model) check your limits once more as
+  the very last step before they're sent**, after the input images are
+  loaded and the request is written down, as Google video already did. If a
+  limit changed since your OK (a budget lowered, a hard stop reached, the
+  daily cap), nothing is held or sent: "Your limits changed; ask again."
+  This covers Direct mode, Remove background and variations, and the chat's
+  `create_image` / `edit_image` tools. (Before, the last check came before
+  the request was written down and its images were loaded.)
+
 ## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 
 A small fix release: some browser tests failed at random on CI's Windows

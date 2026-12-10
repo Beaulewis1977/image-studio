@@ -694,7 +694,10 @@ async function oneImage(
     body,
     signal: ctx.signal,
     timeoutMs: 300_000,
-    maxBytes: 96 * 1024 * 1024
+    maxBytes: 96 * 1024 * 1024,
+    // The final spending check: after the input images are loaded and every
+    // journal write, as the last step before the POST (it throws to send nothing).
+    ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
   })
   const status = String(it?.status ?? '')
   const steps = Array.isArray(it?.steps) ? (it.steps as Json[]) : []

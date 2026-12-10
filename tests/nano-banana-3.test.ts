@@ -2,8 +2,8 @@
 // what the app sends for it, and the gate with its bound. Fake Gemini server
 // only: no real API is ever called and nothing is charged.
 
-import { afterEach, describe, expect, it } from 'vitest'
-import type { Message, ReplyImage } from '../src/shared/chat'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
 import { coerceImageOptions } from '../src/shared/options'
@@ -13,7 +13,8 @@ import { runImages } from '../src/main/providers/gemini/interactions'
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { startFakeGemini, FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
-import { chatHarness, type ChatHarness } from './chat-harness'
+import { LIMITS_CHANGED } from '../src/main/chat/service'
+import { chatHarness, OPENAI_CHAT, type ChatHarness } from './chat-harness'
 
 const NB3 = { provider: 'google', model: 'gemini-nano-banana-3' }
 
@@ -253,5 +254,71 @@ describe('Transparent background (Nano Banana 3 only)', () => {
     // The image to edit went with it.
     const input = body.input as { content: { type: string }[] }[]
     expect(input[0].content.filter((c) => c.type === 'image')).toHaveLength(1)
+  })
+})
+
+describe('the final spending check is the last step before the POST (Gemini images)', () => {
+  /** A hard-stop overall budget far below this request, set once its job is written down (after your OK). */
+  const lowerOnceWritten = (): void => {
+    const begin = h!.jobs.begin.bind(h!.jobs)
+    vi.spyOn(h!.jobs, 'begin').mockImplementation(async (j) => {
+      const rec = await begin(j)
+      if (j.op === 'image')
+        h!.settings.spending.overall = { enabled: true, usd: 0.001, hardStop: true }
+      return rec
+    })
+  }
+  const nb3Posts = () => h!.gemini.bodies.filter((b) => b.model === NB3.model)
+
+  it('Direct: a budget lowered after the job is written: nothing held or sent, “Your limits changed”', async () => {
+    h = await chatHarness('nb3-limits-direct')
+    lowerOnceWritten()
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.error?.title).toBe(LIMITS_CHANGED)
+    expect(a.charged).toBe('no')
+    expect(nb3Posts()).toHaveLength(0)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+    expect(h.spend.today().spent).toBe(0)
+  })
+
+  it('the chat’s create_image tool: the same check, nothing held or sent', async () => {
+    h = await chatHarness('nb3-limits-tool')
+    lowerOnceWritten()
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    // The tool is refused; the chat's next round then meets the lowered
+    // budget and waits for your OK (so the reply isn't idle).
+    let t: ReplyTool | undefined
+    await vi.waitFor(
+      async () => {
+        const a = reply(await h!.messages(s.id))
+        t = (a?.items ?? []).find((i): i is ReplyTool => i.type === 'tool')
+        if (!t || t.status === 'running' || t.status === 'waiting') throw new Error('not yet')
+      },
+      { timeout: 10_000 }
+    )
+    t = t!
+    expect(t.name).toBe('create_image')
+    expect(t.status).not.toBe('done')
+    expect(JSON.stringify(t)).toMatch(/Your limits changed/)
+    expect(nb3Posts()).toHaveLength(0)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+
+  it('unchanged limits: it goes, held at its bound under the cap until it settles', async () => {
+    h = await chatHarness('nb3-limits-same', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    expect(nb3Posts()).toHaveLength(1)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })

@@ -172,6 +172,12 @@ export interface RunCtx extends ToolCallCtx {
   onProgress(fraction: number | null): void
   onPartial(index: number, image: ImageData): void
   /**
+   * The final spending check, called by a provider that sends in one step as
+   * the last step before its request (Gemini's images and clips): it throws
+   * to send nothing.
+   */
+  beforeSend?(): void
+  /**
    * Save results into this reply and the library (bytes, or downloads from
    * the URLs the provider returned, never with a key), through the reply's
    * own runtime (it works even if the chat was closed meanwhile).

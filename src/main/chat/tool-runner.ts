@@ -426,29 +426,37 @@ export class ToolRunner {
       const runCtx: RunCtx = {
         ...ctx,
         ...(own ? { signal: own.signal } : {}),
-        // A clip: the whole gate again at its bound, as the last step before
-        // its POST (after every journal write). One that now needs an OK you
-        // didn't give isn't held or sent.
-        ...(priced.video
-          ? {
-              beforeSend: () => {
-                h.spend.release(reserveKey)
-                // Stopped while it was written down: nothing is held or sent (not charged).
-                if (live.abort.signal.aborted)
-                  throw new ProviderError(
-                    appError('cancelled', 'Stopped', 'The video was stopped. Nothing was sent.'),
-                    'no'
-                  )
-                const again = gateNow()
-                if (again && (again.blocked || uncovered(again, approved).length))
-                  throw new ProviderError(
-                    appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
-                    'no'
-                  )
-                h.spend.reserve(reserveKey, toolCost.usd, { [spec.provider]: toolCost.usd }, true)
-              }
-            }
-          : {}),
+        // The whole gate again (a clip at its bound), as the last step before
+        // the POST (after every journal write; a provider that sends in one
+        // step calls it: Gemini's images and clips). One that now needs an OK
+        // you didn't give isn't held or sent.
+        beforeSend: () => {
+          h.spend.release(reserveKey)
+          // Stopped while it was written down: nothing is held or sent (not charged).
+          if (live.abort.signal.aborted)
+            throw new ProviderError(
+              appError(
+                'cancelled',
+                'Stopped',
+                `${priced.video ? 'The video' : 'It'} was stopped. Nothing was sent.`
+              ),
+              'no'
+            )
+          const again = gateNow()
+          if (again && (again.blocked || uncovered(again, approved).length))
+            throw new ProviderError(
+              appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
+              'no'
+            )
+          if (priced.video) {
+            h.spend.reserve(reserveKey, toolCost.usd, { [spec.provider]: toolCost.usd }, true)
+            return
+          }
+          // Held against the daily cap again (its bound while the cap is on).
+          const cap = h.paid.claim(reserveKey, toolCost)
+          if (cap)
+            throw new ProviderError(appError('spend_limit', 'Daily cap reached', cap.message), 'no')
+        },
         onJob: async (handle: JobHandle) => {
           try {
             await h.jobs.attach(job.id, handle)

@@ -4098,6 +4098,25 @@ export class ChatService {
         },
         {
           signal: live.abort.signal,
+          // The gate again, as the last step before the POST (after the input
+          // images are loaded and every journal write; Gemini calls it): one
+          // that now needs an OK you didn't give isn't held or sent.
+          beforeSend: () => {
+            this.d.spend.release(asstId)
+            // Stopped while it was written down or loaded: nothing is held or sent.
+            if (live.abort.signal.aborted)
+              throw new ProviderError(
+                appError('cancelled', 'Stopped', 'The image was stopped. Nothing was sent.'),
+                'no'
+              )
+            if (this.limitsChanged(est, undefined, user.origin, live.okd, false))
+              throw new ProviderError(
+                appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
+                'no'
+              )
+            const block = this.paid.claim(asstId, directCost)
+            if (block) throw this.capError(block)
+          },
           onJob: async (h) => {
             live.handle = h
             await this.d.jobs.attach(job.id, h)
@@ -4337,22 +4356,24 @@ export class ChatService {
   }
 
   /**
-   * The whole gate again for a clip at its bound, right before its money is
-   * held (Phase 9b): true when it now needs an OK you didn't give (a budget
-   * lowered, a hard stop reached, the cap) — then nothing is held or sent.
+   * The whole gate again right before a request's money is held (a clip at
+   * its bound, Phase 9b; an image at its estimate, 1.8.3): true when it now
+   * needs an OK you didn't give (a budget lowered, a hard stop reached, the
+   * cap) — then nothing is held or sent.
    */
   private limitsChanged(
     estimate: Cost,
-    bound: Cost,
+    bound: Cost | undefined,
     origin: RequestOrigin | undefined,
-    okd: readonly string[] | undefined
+    okd: readonly string[] | undefined,
+    video = true
   ): boolean {
     const need = gate({
       estimate,
-      bound,
-      video: true,
+      ...(bound ? { bound } : {}),
+      video,
       spending: this.d.settings().spending,
-      ...this.d.spend.snapshot(bound),
+      ...this.d.spend.snapshot(bound ?? estimate),
       ...this.from(origin)
     })
     return !!need && (!!need.blocked || uncovered(need, new Set(okd ?? [])).length > 0)

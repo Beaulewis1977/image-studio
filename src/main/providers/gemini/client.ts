@@ -44,9 +44,9 @@ export interface GeminiRequestOptions {
   timeoutMs?: number
   maxBytes?: number
   /**
-   * Called synchronously as the very last step before a streamed request is
-   * sent, once its key is read (a video's final spending check, Phase 9b):
-   * it throws to send nothing.
+   * Called synchronously as the very last step before the request is sent,
+   * once its key is read (the final spending check of a video, Phase 9b, and
+   * of an image, 1.8.3): it throws to send nothing.
    */
   beforeSend?: () => void
 }
@@ -114,6 +114,12 @@ export class GeminiClient {
     o: GeminiRequestOptions = {}
   ): Promise<T> {
     const { url, headers } = await this.prepare(path, o, 'application/json')
+    if (o.beforeSend) {
+      // Stopped while its key was read: nothing has left the PC (not charged).
+      if (o.signal?.aborted) throw new ProviderError(geminiTransport('cancelled'), 'no')
+      // Nothing is awaited from here to the request.
+      o.beforeSend()
+    }
     const timeout = new AbortController()
     const timer = setTimeout(() => timeout.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 30_000)
     const signal = o.signal ? AbortSignal.any([o.signal, timeout.signal]) : timeout.signal
