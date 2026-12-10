@@ -246,7 +246,7 @@ const IMAGE_ROWS: ImageRow[] = [
  * Video models (Phase 9b, checked 2026-11-28). No Veo: every Veo model in
  * the Gemini API was shut down (the 3.1 previews on 2026-10-22, 3.0 and 2.0
  * on 2026-06-30; deprecations.md). Gemini Omni 1.1 Flash isn't offered: it
- * routes to 1.2 on 2026-12-03 and costs more until then.
+ * routes to 1.2 from 2026-12-10 (Google's release notes, checked that day).
  */
 interface VideoRow {
   id: string

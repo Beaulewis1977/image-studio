@@ -39,6 +39,9 @@ pricing page and image generation guide (aistudio.google.com/docs).
 
 ### Known limits
 
+- Nano Banana 3's other new features (8K, layers, cutouts of several objects
+  in one reply, layered SVG, upscaling, painted-mask edits) aren't in the app
+  yet: see `docs/nano-banana-3-findings.md` for what each would take.
 - **8K** isn't offered yet: an 8K image (about 67 megapixels, $0.34) comes
   back inside the reply and may be too big for the app's limit on one reply.
 - The most a Nano Banana 3 request can cost counts its whole output limit
@@ -100,6 +103,13 @@ setting work as before.
 - **Searching for a phone setting while the phone status is still being
   checked** shows its row ("Checking…") instead of a match in an empty
   section.
+
+### Known limits
+
+- Pressing End within a moment of opening Settings can stop short while some
+  sections are still loading their content; press End again.
+- Back into Settings can come back lower than where you left it while a
+  section above (such as Phone) is still loading its content.
 
 ### Fixed (tests)
 
