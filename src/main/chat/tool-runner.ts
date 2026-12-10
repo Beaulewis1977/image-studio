@@ -491,7 +491,8 @@ export class ToolRunner {
             index,
             dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
           }),
-        held: heldAs(toolCost.usd, priced.video ? 'video' : 'image', spec.provider, spec.model),
+        // No usage reported: the call's full bound (never its estimate), 1.8.3.
+        ...(priced.bound ? { noUsageCost: priced.bound } : {}),
         // Through this reply's own runtime (not looked up again by session).
         // Each image records the tool that made it (Phase 4: the gallery's origin).
         saveResults: (results, meta) =>
@@ -569,9 +570,10 @@ export class ToolRunner {
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
       const result = await ran.finish()
-      // No usage reported: exactly what was held for it, once (1.8.3).
+      // No usage reported: its full bound, cap on or off, once (1.8.3); with
+      // no bound, what was held.
       const cost = ran.usageMissing
-        ? heldAs(toolCost.usd, 'image', spec.provider, spec.model)
+        ? (priced.bound ?? heldAs(toolCost.usd, 'image', spec.provider, spec.model))
         : costOf(ran.usage, h.registry.prices())
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),

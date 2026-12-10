@@ -86,11 +86,12 @@ pricing page and image generation guide (aistudio.google.com/docs).
   and in 1.8.2, the last check came before the request was written down
   and its images were loaded, so a limit changed in the meantime wasn't
   seen.)
-- **A Google reply that comes back with no usage reported now counts
-  exactly what was held for it** (its bound with the daily cap on, its
-  estimate with the cap off), once, split across its images: never $0 and
-  never more. This applies to every Nano Banana model; before, such an image
-  was counted as $0.
+- **A Google reply that comes back with no usage reported now counts its
+  full bound** (the model's whole output limit at its image price, plus its
+  input: about $1.97 for Nano Banana 3), with the daily cap on or off, once,
+  split across its images: never $0, never the estimate. It may count more
+  than Google charged (the safe side). This applies to every Nano Banana
+  model; before, such an image was counted as $0.
 - **Every image in a Google reply is saved.** Google doesn't promise how
   many images one request makes (Nano Banana 3's layers and cutouts come as
   several, and Nano Banana Pro can mix text and pictures). The app kept only

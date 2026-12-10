@@ -377,7 +377,7 @@ describe('the final spending check is the last step before the POST (Gemini imag
   })
 })
 
-describe('no usage reported: the request settles at exactly what was held, once (never $0)', () => {
+describe('no usage reported: the request settles at its full bound, once (never $0, never the estimate)', () => {
   it('the request says the usage is missing; it isn’t priced per image', async () => {
     const { out } = await run(NB3.model, { format: 'png' }, 'triplenousage')
     expect(out.results).toHaveLength(3)
@@ -385,9 +385,9 @@ describe('no usage reported: the request settles at exactly what was held, once 
     expect(costOf(out.usage, prices, true).usd).toBe(0)
   })
 
-  it('Direct, 3 images, cap on: exactly the bound held, split across the 3; nothing more', async () => {
+  it('Direct, 3 images, cap off: the full bound (not the estimate), split across the 3', async () => {
     h = await chatHarness('nb3-no-usage-direct', {
-      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
     })
     h.gemini.setScenario('triplenousage')
     const s = h.chat.createSession()
@@ -396,17 +396,17 @@ describe('no usage reported: the request settles at exactly what was held, once 
     expect(a.status).toBe('done')
     const done = images(a).filter((i) => i.status === 'done')
     expect(done).toHaveLength(3)
-    const held = costOf(
+    const bound = costOf(
       boundImage(NB3.model, { count: 1, partialImages: 0, extras: {} }, 11, [])!,
       prices,
       true
     ).usd
-    expect(h.spend.today().spent).toBeCloseTo(held, 9)
-    for (const i of done) expect(h.db.assets.get(i.assetId!)!.costUsd).toBeCloseTo(held / 3, 9)
+    expect(h.spend.today().spent).toBeCloseTo(bound, 9)
+    for (const i of done) expect(h.db.assets.get(i.assetId!)!.costUsd).toBeCloseTo(bound / 3, 9)
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 
-  it('the chat’s create_image, 3 images, cap off: exactly its estimate (what was held), split', async () => {
+  it('the chat’s create_image, 3 images, cap off: the full bound (not the estimate), split', async () => {
     h = await chatHarness('nb3-no-usage-tool', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
     })
@@ -421,8 +421,12 @@ describe('no usage reported: the request settles at exactly what was held, once 
     const done = images(a).filter((i) => i.status === 'done')
     expect(done).toHaveLength(3)
     const costs = done.map((i) => h!.db.assets.get(i.assetId!)!.costUsd!)
-    for (const c of costs) expect(c).toBeCloseTo(t.estimate!.usd / 3, 9)
-    expect(t.estimate!.usd).toBeGreaterThan(0)
+    const total = costs.reduce((a, b) => a + b, 0)
+    // The whole 65,536-token output at $30/M ($1.96608), plus the prompt's input.
+    expect(total).toBeGreaterThan(1.96608)
+    expect(total).toBeLessThan(1.968)
+    for (const c of costs) expect(c).toBeCloseTo(total / 3, 9)
+    expect(t.estimate!.usd).toBeLessThan(0.1)
     expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })

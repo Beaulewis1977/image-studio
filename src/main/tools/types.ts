@@ -177,8 +177,8 @@ export interface RunCtx extends ToolCallCtx {
    * to send nothing.
    */
   beforeSend?(): void
-  /** What's held for this call (its claim): a result with no usage reported counts exactly this (1.8.3). */
-  held?: Cost
+  /** What a result with no usage reported counts: the call's full bound (1.8.3). */
+  noUsageCost?: Cost
   /**
    * Save results into this reply and the library (bytes, or downloads from
    * the URLs the provider returned, never with a key), through the reply's
@@ -215,7 +215,7 @@ export interface ToolResult {
  */
 export interface ToolRun {
   usage: UsageLine[]
-  /** No usage reported: the call settles at exactly what was held for it (1.8.3). */
+  /** No usage reported: the call settles at its full bound (1.8.3). */
   usageMissing?: boolean
   /** A video's results (Phase 9b): a clip that finishes in the background is saved by the clip runner. */
   results?: ResultRef[]

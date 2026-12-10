@@ -486,10 +486,10 @@ function imagePlugin(
               ? {}
               : {
                   estimate: d.imageEstimate(a.ref, a.opts!, a.prompt.length, a.inDims),
-                  // No usage reported: what was held for the call, split (1.8.3).
+                  // No usage reported: the call's full bound, split (1.8.3).
                   cost: shareOf(
-                    usageMissing && ctx.held
-                      ? ctx.held
+                    usageMissing && ctx.noUsageCost
+                      ? ctx.noUsageCost
                       : costOf(outcome.usage, d.registry.prices()),
                     Math.max(1, outcome.results.length)
                   )
