@@ -246,6 +246,90 @@ describe('what is shown comes from the settings, not from what is on the page', 
     }
   }, 90_000)
 
+  describe('Undo of a reset puts back only what the reset left as it was', () => {
+    type Budget = { enabled: boolean; usd: number; hardStop: boolean }
+    const OFF: Budget = { enabled: false, usd: 100, hardStop: false }
+    const custom = async (page: Page): Promise<unknown> =>
+      (
+        (await saved(page)).spending as {
+          providers: Record<string, { budget?: unknown } | undefined>
+        }
+      ).providers['custom-1']?.budget
+    const writes = async (page: Page): Promise<number> =>
+      (
+        await page.evaluate(
+          () => (globalThis as unknown as { stub: { calls: { name: string }[] } }).stub.calls
+        )
+      ).filter((c) => c.name === 'updateSettings').length
+
+    /**
+     * "My server" budget on, then Billing's Reset section; then the clock is
+     * held, so the Undo toast stays up while the test changes things.
+     */
+    async function turnOnThenReset(page: Page): Promise<void> {
+      await side(page).getByRole('button', { name: 'Settings' }).click()
+      await settingsArrived(page)
+      const budgets = page.locator('[data-setting-id="billing.budgets"]')
+      await budgets.getByRole('switch', { name: 'My server budget' }).click()
+      await expect.poll(() => custom(page)).toEqual({ ...OFF, enabled: true })
+      await page.locator('[data-reset-section="billing"]').click()
+      await page.getByRole('button', { name: 'Reset 1 setting' }).click()
+      await expect.poll(() => custom(page)).toEqual(OFF)
+      await holdClock(page)
+      await page.getByRole('button', { name: 'Undo' }).waitFor()
+    }
+
+    it('you change it after the reset: Undo leaves your change', async ({ skip }) => {
+      if (!h?.browser) return skip(unavailableReason)
+      const page = await openApp(h, { customProvider: true })
+      try {
+        await turnOnThenReset(page)
+        const budgets = page.locator('[data-setting-id="billing.budgets"]')
+        await budgets.getByRole('switch', { name: 'My server budget' }).click()
+        const amount = budgets.getByRole('textbox', { name: 'My server budget amount' })
+        await amount.fill('50')
+        await amount.press('Enter')
+        await expect.poll(() => custom(page)).toEqual({ ...OFF, enabled: true, usd: 50 })
+        const before = await writes(page)
+        await page.getByRole('button', { name: 'Undo' }).click()
+        // Time moves again (a new toast goes up on a timer): Undo has finished.
+        await page.clock.resume()
+        await page.getByText('Put back').waitFor()
+        expect(await custom(page)).toEqual({ ...OFF, enabled: true, usd: 50 })
+        expect(await writes(page)).toBe(before)
+      } finally {
+        await closePage(page)
+      }
+    }, 90_000)
+
+    it('the endpoint is removed after the reset: Undo writes nothing for it', async ({ skip }) => {
+      if (!h?.browser) return skip(unavailableReason)
+      const page = await openApp(h, { customProvider: true })
+      try {
+        await turnOnThenReset(page)
+        await page.evaluate(() =>
+          (
+            globalThis as unknown as { stub: { removeCustomProvider: () => void } }
+          ).stub.removeCustomProvider()
+        )
+        // The page knows: its budget row is gone.
+        await page
+          .locator('[data-setting-id="billing.budgets"]')
+          .getByRole('switch', { name: 'My server budget' })
+          .waitFor({ state: 'detached' })
+        const before = await writes(page)
+        await page.getByRole('button', { name: 'Undo' }).click()
+        // Time moves again (a new toast goes up on a timer): Undo has finished.
+        await page.clock.resume()
+        await page.getByText('Put back').waitFor()
+        expect(await custom(page)).toEqual(OFF)
+        expect(await writes(page)).toBe(before)
+      } finally {
+        await closePage(page)
+      }
+    }, 90_000)
+  })
+
   it('late settings save as before: budget hard stop and the daily cap (what the stub saved)', async ({
     skip
   }) => {
@@ -464,17 +548,28 @@ describe('Back / Forward put Settings back where you were', () => {
     '(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))))()'
   const scrollTop = (page: Page): Promise<number> => page.evaluate<number>(`${scroller}.scrollTop`)
 
-  /** Settings scrolled near its end (into the last sections), then left for Home. */
+  /**
+   * Settings scrolled into Advanced (the last section, now the one it remembers
+   * and would jump to on its own), then left for Home.
+   */
   async function scrolledThenLeft(page: Page): Promise<number> {
     await side(page).getByRole('button', { name: 'Settings' }).click()
     await settingsArrived(page)
-    await page.evaluate(
-      `(() => { const c = ${scroller}; c.scrollTop = c.scrollHeight - c.clientHeight - 120 })()`
-    )
+    await page.evaluate(`(() => {
+      const c = ${scroller}
+      const s = document.querySelector('[data-settings-section="advanced"]')
+      c.scrollTop += s.getBoundingClientRect().top - c.getBoundingClientRect().top + 50
+    })()`)
     const saved = await scrollTop(page)
     expect(saved).toBeGreaterThan(1000)
-    // Recorded for Back (the page's scroll event, then a frame or two).
+    // Recorded for Back (the page's scroll event, then a frame or two), and
+    // remembered by the page itself.
     await page.evaluate(frames)
+    await expect
+      .poll(() =>
+        page.evaluate<string | null>("localStorage.getItem('studio.settings.lastSection')")
+      )
+      .toBe('"advanced"')
     await page.getByRole('button', { name: 'Back to the app' }).click()
     await page.getByRole('main', { name: 'Settings' }).waitFor({ state: 'detached' })
     return saved
@@ -500,6 +595,46 @@ describe('Back / Forward put Settings back where you were', () => {
       await page.clock.resume()
       await settingsArrived(page)
       await expect.poll(async () => Math.abs((await scrollTop(page)) - saved)).toBeLessThan(2)
+    } finally {
+      await closePage(page)
+    }
+  }, 90_000)
+
+  it('you move down with the keyboard (Tab) while it waits (Codex): it leaves you there', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await scrolledThenLeft(page)
+      await holdClock(page)
+      const release = await holdSteps(page)
+      await page.keyboard.press('Alt+ArrowLeft')
+      await page.clock.runFor(1)
+      await page.locator('[data-settings-section="general"]').waitFor()
+      await page.clock.runFor(100)
+      // Keyboard: focus in Settings, then Tab down until the page follows the focus.
+      await page
+        .locator('[data-setting-id="general.restore"]')
+        .getByRole('switch', { name: 'Reopen where I left off' })
+        .focus()
+      for (let i = 0; i < 80 && (await scrollTop(page)) === 0; i++) await page.keyboard.press('Tab')
+      let last = -1
+      await expect
+        .poll(async () => {
+          const now = await scrollTop(page)
+          const settled = now === last && now > 0
+          last = now
+          return settled
+        })
+        .toBe(true)
+      const where = await scrollTop(page)
+      // Every section arrives: still where you went (no restore, no jump).
+      await release()
+      await page.clock.resume()
+      await settingsArrived(page)
+      await page.evaluate(frames)
+      expect(Math.abs((await scrollTop(page)) - where)).toBeLessThan(2)
     } finally {
       await closePage(page)
     }

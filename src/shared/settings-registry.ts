@@ -1224,13 +1224,28 @@ export function resetPatch(
   return patchFrom(keys, APP_DEFAULTS, current)
 }
 
-/** The patch that puts these settings back to what they were (`before`): an Undo. */
+/**
+ * The patch that undoes a reset (an Undo): a key goes back to what it was
+ * (`before`) only if the reset changed it and it is still exactly what the
+ * reset set (`reset`), so a change you made since stays. A custom endpoint's
+ * key only for an endpoint there at the reset (`scope`) and still there now
+ * (`scopeNow`): nothing is written for one removed since.
+ */
 export function undoPatch(
   defs: SettingDef[],
   before: Record<string, unknown>,
+  reset: Record<string, unknown>,
   current: Record<string, unknown>,
-  scope?: SettingsScope
+  scope?: SettingsScope,
+  scopeNow?: SettingsScope
 ): Record<string, unknown> {
-  const keys = [...new Set(defs.filter(canReset).flatMap((d) => keysOf(d, scope)))]
+  const still = scope && {
+    endpoints: scope.endpoints.filter((id) => scopeNow?.endpoints.includes(id))
+  }
+  const keys = [...new Set(defs.filter(canReset).flatMap((d) => keysOf(d, still)))].filter(
+    (k) =>
+      !sameValue(valueOf(k, before), valueOf(k, reset)) &&
+      sameValue(valueOf(k, current), valueOf(k, reset))
+  )
   return patchFrom(keys, before, current)
 }

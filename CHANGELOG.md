@@ -45,20 +45,25 @@ setting work as before.
   section (with Undo), like the OpenAI and Google budgets (one per custom
   endpoint you saved). Before, a changed custom budget was missed by all
   three (also in 1.8.1).
+- **Undo after a reset puts back only what the reset left as it was**: a
+  setting you changed again after the reset keeps your change, and nothing is
+  written for a custom endpoint you removed in the meantime. (Reset section
+  and a single setting's reset alike.)
 - **End in Settings goes to the real end**, even while the sections are
   still arriving: it puts every section on the page first (as a search
   does).
 - **Back / Forward put Settings back where you were**, however long its
   sections take to arrive (it waits for all of them, instead of giving up
-  after 1.5 s on a shorter page). If you scroll yourself in the meantime, it
-  stops and leaves you there.
+  after 1.5 s on a shorter page). If the page moved in the meantime (you
+  scrolled, with the mouse or the keyboard), it leaves you there; Settings'
+  own jump to the section you last saw doesn't run then either.
 - **Searching for a phone setting while the phone status is still being
   checked** shows its row ("Checking…") instead of a match in an empty
   section.
 - Keeping unchanged settings as they were (so other sections don't redraw)
-  now compares everything strictly: a value that differs in any way (−0,
-  undefined vs missing, a removed array item, anything that isn't plain data)
-  always counts as changed.
+  compares them as JSON, the way they're saved: a part is kept only if its
+  JSON is the same; anything else (or anything JSON can't write) is taken as
+  new.
 
 ### Fixed (tests)
 

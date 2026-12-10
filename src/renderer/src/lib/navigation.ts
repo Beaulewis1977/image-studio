@@ -136,8 +136,10 @@ function cancelRestore(): void {
   restoring.clear()
 }
 
-/** Keys that scroll a page: you moving it yourself. */
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+/** Back / Forward is still putting this pane back (Settings then skips its own jump). */
+export function restoringScroll(pane: string): boolean {
+  return restoring.has(pane)
+}
 
 /** Settings still putting its sections on the page: the saved place may not be there yet. */
 function settingsArriving(el: HTMLElement): boolean {
@@ -150,9 +152,9 @@ function settingsArriving(el: HTMLElement): boolean {
 /**
  * Put the panes back where they were (waits up to 1.5 s for a pane to be tall
  * enough). Settings waits until every section is on the page, however long
- * that takes. You scrolling yourself in the meantime (wheel, a click or touch,
- * a scroll key), or the screen changing, stops it: it never moves you from
- * where you went.
+ * that takes, and puts its place back only if it hasn't moved since the page
+ * appeared: if you scrolled meanwhile (any way), it leaves you there. A
+ * change of screen stops it.
  */
 function restoreScroll(saved: Record<string, number>): void {
   cancelRestore()
@@ -161,20 +163,17 @@ function restoreScroll(saved: Record<string, number>): void {
   const targets = new Map<string, number>([['main', saved.main ?? 0]])
   for (const [pane, top] of Object.entries(saved)) if (pane !== 'main') targets.set(pane, top)
   for (const pane of targets.keys()) restoring.add(pane)
-  const yours = (e: Event): void => {
-    if (e instanceof KeyboardEvent && !SCROLL_KEYS.has(e.key)) return
-    cancelRestore()
-  }
-  const events = ['wheel', 'pointerdown', 'touchstart', 'keydown']
-  for (const t of events) window.addEventListener(t, yours, { capture: true, passive: true })
-  const stop = (): void => {
-    for (const t of events) window.removeEventListener(t, yours, { capture: true })
+  /** Where a Settings pane was when it appeared, before its sections had all arrived. */
+  const appeared = new Map<string, number>()
+  const done = (pane: string): void => {
+    targets.delete(pane)
+    restoring.delete(pane)
   }
   const start = performance.now()
   let frames = 0
   const tick = (): void => {
     if (token === restoreToken && useApp.getState().view !== view) cancelRestore()
-    if (token !== restoreToken) return stop()
+    if (token !== restoreToken) return
     if (++frames > 2) {
       const late = performance.now() - start > 1500
       for (const [pane, top] of targets) {
@@ -183,22 +182,25 @@ function restoreScroll(saved: Record<string, number>): void {
           if (late) targets.delete(pane)
           continue
         }
-        if (settingsArriving(el)) continue
+        if (settingsArriving(el)) {
+          if (!appeared.has(pane)) appeared.set(pane, el.scrollTop)
+          continue
+        }
+        const was = appeared.get(pane)
+        // It moved while the sections arrived (you scrolled): leave it there.
+        if (was !== undefined && Math.abs(el.scrollTop - was) > 1) {
+          done(pane)
+          continue
+        }
         if (el.scrollHeight - el.clientHeight >= top - 1 || late) {
-          // The saved place wins over Settings' own jump to its last section.
-          if (el.closest('main[aria-label="Settings"]')) settingsUi.cancelLink()
           el.scrollTop = top
           history.setScroll(pane, el.scrollTop)
-          targets.delete(pane)
-          restoring.delete(pane)
+          done(pane)
         }
       }
     }
     if (targets.size) requestAnimationFrame(tick)
-    else {
-      restoring.clear()
-      stop()
-    }
+    else restoring.clear()
   }
   requestAnimationFrame(tick)
 }

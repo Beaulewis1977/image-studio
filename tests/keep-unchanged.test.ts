@@ -1,7 +1,8 @@
 // Unit test: keepUnchanged (renderer/lib/keep-unchanged.ts). Saved settings
 // come back as new objects; the parts that didn't change keep their old
 // objects, so a Settings section that reads only its own part doesn't render
-// again when another section saves.
+// again when another section saves. "The same" is the same JSON (settings are
+// JSON on disk); anything else is new.
 
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
@@ -47,10 +48,11 @@ describe('keepUnchanged', () => {
     })
     expect(keepUnchanged({ a: 1, b: 2 } as Record<string, number>, { a: 1 })).toEqual({ a: 1 })
     const items = [{ id: 'x' }, { id: 'y' }]
-    const longer = keepUnchanged(items, [{ id: 'x' }, { id: 'y' }, { id: 'z' }])
-    expect(longer).toEqual([{ id: 'x' }, { id: 'y' }, { id: 'z' }])
-    expect(longer[0]).toBe(items[0])
+    const longer = [{ id: 'x' }, { id: 'y' }, { id: 'z' }]
+    // An array that changed is the new one, whole.
+    expect(keepUnchanged(items, longer)).toBe(longer)
     expect(keepUnchanged(items, [{ id: 'x' }])).toEqual([{ id: 'x' }])
+    expect(keepUnchanged(items, [{ id: 'x' }, { id: 'y' }])).toBe(items)
   })
 
   it('null and a value, either way round; array and object never mixed', () => {
@@ -61,96 +63,58 @@ describe('keepUnchanged', () => {
   })
 })
 
-// Never the old object when anything differs (Codex review of 6598aa6, and the
-// rule: compare everything; anything that isn't plain data counts as changed).
-describe('keepUnchanged never keeps an old object when anything differs', () => {
-  /** The result is new, and holds exactly what `next` holds. */
-  const changed = <T>(prev: T, next: T): T => {
-    const out = keepUnchanged(prev, next)
-    expect(out).not.toBe(prev)
-    return out
-  }
-
-  it('0 and -0, nested (Codex) and in an array', () => {
-    const prev = copy(DEFAULT_SETTINGS)
-    const next = copy(prev)
-    prev.animation = { ...prev.animation, fps: 0 }
-    next.animation = { ...prev.animation, fps: -0 }
-    const out = changed(prev, next)
-    expect(Object.is(out.animation.fps, -0)).toBe(true)
-    expect(out.generation).toBe(prev.generation)
-    expect(Object.is(changed([0, 1], [-0, 1])[0], -0)).toBe(true)
-    expect(Object.is(changed([-0], [0])[0], 0)).toBe(true)
+describe('the rule: the same JSON is kept, anything else is new', () => {
+  it('a sparse array with an extra key (Codex): its JSON differs, so it is the new array', () => {
+    const next: number[] = [1, 2]
+    delete next[1]
+    Object.assign(next, { extra: 1 })
+    expect(keepUnchanged([1, 2], next)).toBe(next)
   })
 
-  it('a sparse array: an index removed (Codex), a hole where there was a value, or the other way', () => {
-    const removed = [1, 2, 3]
-    delete removed[2]
-    const out = changed([1, 2, 3], removed)
-    expect(2 in out).toBe(false)
-    const hole = [1, 2]
-    delete hole[1]
-    expect(1 in changed(hole, [1, 2])).toBe(true)
-    expect(1 in changed([1, undefined], hole)).toBe(false)
-    expect(1 in changed(hole, [1, undefined])).toBe(true)
-  })
-
-  it('every key, both directions; undefined is not the same as missing', () => {
-    const r = (v: Record<string, unknown>) => v
-    expect('b' in changed(r({ a: 1, b: undefined }), r({ a: 1 }))).toBe(false)
-    expect('b' in changed(r({ a: 1 }), r({ a: 1, b: undefined }))).toBe(true)
-    const swapped = changed(r({ a: 1, b: undefined }), r({ a: 1, c: undefined }))
-    expect(Object.keys(swapped).sort()).toEqual(['a', 'c'])
-    const inner = { x: { y: 1, z: undefined } as Record<string, unknown> }
-    expect('z' in (changed(inner, { x: { y: 1 } }).x as object)).toBe(false)
-  })
-
-  it('arrays by length and every index, nested objects at any depth', () => {
-    expect(changed([1, 2, 3], [1, 2])).toEqual([1, 2])
-    expect(changed([1, 2], [1, 2, 3])).toEqual([1, 2, 3])
-    expect(changed([1, 2, 3], [1, 2, 4])).toEqual([1, 2, 4])
+  it('a change deep inside: new objects along the way, every other part kept', () => {
     const prev = copy(DEFAULT_SETTINGS)
     const next = copy(prev)
     next.spending.providers.openai = {
       ...next.spending.providers.openai,
       budget: { ...next.spending.providers.openai.budget, usd: 12.34 }
     }
-    const out = changed(prev, next)
+    const out = keepUnchanged(prev, next)
+    expect(out).not.toBe(prev)
     expect(out.spending.providers.openai.budget.usd).toBe(12.34)
     expect(out.spending.providers.google).toBe(prev.spending.providers.google)
     expect(out.spending.dailyCap).toBe(prev.spending.dailyCap)
+    expect(out.generation).toBe(prev.generation)
   })
 
-  it('not plain data: a Date, a Map, a class instance, a function, symbol keys, extra array keys', () => {
-    expect(changed({ d: new Date(0) }, { d: new Date(1) }).d.getTime()).toBe(1)
-    // Even with the same time: not plain data, so not treated as the same.
-    const sameTime = { d: new Date(5) }
-    expect(changed({ d: new Date(5) }, sameTime).d).toBe(sameTime.d)
-    expect(changed({ m: new Map([[1, 1]]) }, { m: new Map([[1, 2]]) }).m.get(1)).toBe(2)
-    class Box {
-      constructor(public v: number) {}
-    }
-    expect(changed({ b: new Box(1) }, { b: new Box(2) }).b.v).toBe(2)
-    expect(changed({ f: () => 1 }, { f: () => 2 }).f()).toBe(2)
-    const s = Symbol('s')
-    expect(changed({ [s]: 1 }, { [s]: 2 })[s]).toBe(2)
-    const a = Object.assign([1], { extra: 1 })
-    const b = Object.assign([1], { extra: 2 })
-    expect(changed(a, b).extra).toBe(2)
+  it('key order alone: a new outer object, its parts kept', () => {
+    const a = { x: 1 }
+    const b = { y: 2 }
+    const out = keepUnchanged<Record<string, unknown>>({ a, b }, { b: { y: 2 }, a: { x: 1 } })
+    expect(Object.keys(out)).toEqual(['b', 'a'])
+    expect(out.a).toBe(a)
+    expect(out.b).toBe(b)
   })
 
-  it('an own __proto__ key is never copied onto a kept or new object', () => {
-    const prev = JSON.parse('{"a":1,"__proto__":{"x":1}}') as Record<string, unknown>
+  it('what JSON can’t tell apart counts as the same: undefined vs missing, -0 vs 0', () => {
+    const prev = { a: 1, b: undefined }
+    expect(keepUnchanged<Record<string, unknown>>(prev, { a: 1 })).toBe(prev)
+    const zero = { fps: 0 }
+    expect(keepUnchanged(zero, { fps: -0 })).toBe(zero)
+  })
+
+  it('a value JSON can’t write (a cycle, a BigInt): changed, the new value taken whole', () => {
+    const cycle: Record<string, unknown> = {}
+    cycle.self = cycle
+    const next = { c: cycle }
+    expect(keepUnchanged<Record<string, unknown>>({ c: {} }, next)).toBe(next)
+    const big = { n: BigInt(1) }
+    expect(keepUnchanged<Record<string, unknown>>({ n: 1 }, big)).toBe(big)
+  })
+
+  it('an own __proto__ key in the new data is a key, never the prototype', () => {
     const next = JSON.parse('{"a":1,"__proto__":{"x":2}}') as Record<string, unknown>
-    const out = changed(prev, next)
-    expect(out).toBe(next)
+    const out = keepUnchanged<Record<string, unknown>>({ a: 1 }, next)
     expect(Object.getPrototypeOf(out)).toBe(Object.prototype)
-  })
-
-  it('the very same value is kept (nothing to compare), NaN included', () => {
-    const d = new Date(1)
-    expect(keepUnchanged({ d }, { d }).d).toBe(d)
-    const prev = { n: NaN, a: [1] }
-    expect(keepUnchanged(prev, { n: NaN, a: [1] })).toBe(prev)
+    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(true)
   })
 })

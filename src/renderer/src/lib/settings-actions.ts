@@ -41,14 +41,29 @@ export async function applySettingsPatch(patch: Partial<AppSettings>): Promise<A
   }
 }
 
-/** Reset these settings to their defaults; resolves to their Undo. */
+/**
+ * Reset these settings to their defaults; resolves to their Undo. Undo puts
+ * back only what the reset changed and is still as the reset left it, and
+ * only for the custom endpoints still saved (see undoPatch).
+ */
 export async function resetAppSettings(defs: SettingDef[]): Promise<() => Promise<void>> {
-  const before = useApp.getState().settings as unknown as Record<string, unknown>
+  const st = useApp.getState()
+  const before = st.settings as unknown as Record<string, unknown>
   // Your custom endpoints' own budgets go with Monthly budgets (the ones saved now).
-  const scope = scopeOf(useApp.getState().models.catalog)
-  await applySettingsPatch(resetPatch(defs, before, scope) as Partial<AppSettings>)
+  const scope = scopeOf(st.models.catalog)
+  const reset = (await applySettingsPatch(
+    resetPatch(defs, before, scope) as Partial<AppSettings>
+  )) as unknown as Record<string, unknown>
   return async () => {
-    const now = useApp.getState().settings as unknown as Record<string, unknown>
-    await applySettingsPatch(undoPatch(defs, before, now, scope) as Partial<AppSettings>)
+    const now = useApp.getState()
+    const patch = undoPatch(
+      defs,
+      before,
+      reset,
+      now.settings as unknown as Record<string, unknown>,
+      scope,
+      scopeOf(now.models.catalog)
+    )
+    if (Object.keys(patch).length) await applySettingsPatch(patch as Partial<AppSettings>)
   }
 }

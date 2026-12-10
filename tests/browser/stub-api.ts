@@ -164,6 +164,8 @@ export interface StubState {
    * the test ends it here (no timer, so a check that it's under way can't race it).
    */
   endModelsRefresh: () => void
+  /** With customProvider: you removed "My server" (its key goes; the models list says so). */
+  removeCustomProvider: () => void
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
   /** Saved conversions (Phase 7b). */
@@ -449,6 +451,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     estimateHold: null,
     attachHold: null,
     endModelsRefresh: () => undefined,
+    removeCustomProvider: () => undefined,
     gallery: {
       ...sampleGallery(sessions, NOW, opts.galleryImages ?? 0),
       ...(opts.renameBusy ? { renameBusy: true } : {}),
@@ -634,6 +637,16 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   // for the test (stub.endModelsRefresh).
   if (opts.raceRefresh) setTimeout(endRefresh, 100)
   state.endModelsRefresh = endRefresh
+  state.removeCustomProvider = () => {
+    if (!catalog) return
+    catalog = {
+      ...catalog,
+      providers: catalog.providers.map((p) =>
+        p.id === 'custom-1' ? { ...p, hasKey: false, removed: { labels: {} } } : p
+      )
+    }
+    for (const l of modelListeners) l({ models: models(), connection })
+  }
   let firstModelsCall = true
   const log = (name: string, ...args: unknown[]): void => {
     state.calls.push({ name, args })
