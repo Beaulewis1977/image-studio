@@ -34,22 +34,6 @@ afterAll(async () => {
   await stopApp(h)
 })
 
-/**
- * Settings still arriving (a slow or busy machine): wait for that event, with a
- * bound, instead of the 5 s every other action gets.
- */
-const ARRIVES = { timeout: 30_000 }
-
-/**
- * A page whose actions wait up to 30 s, not 5: these tests start while the page
- * is still being drawn (a slow or busy machine), and wait for it to arrive.
- */
-async function patient(h: Harness): Promise<Page> {
-  const page = await openApp(h)
-  page.setDefaultTimeout(30_000)
-  return page
-}
-
 const side = (page: Page) => page.locator('[data-main-sidebar]')
 const sections = (page: Page) => page.locator('[data-settings-section]')
 const saved = (page: Page) =>
@@ -107,7 +91,7 @@ describe('opening Settings in steps', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     try {
       await holdClock(page)
       await openHeld(page)
@@ -135,13 +119,13 @@ describe('opening Settings in steps', () => {
 
   it('a search puts every section on at once', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     try {
       await holdClock(page)
       await openHeld(page)
       expect(await sections(page).count()).toBe(2)
       await page.getByRole('searchbox', { name: 'Search settings' }).fill('daily cap')
-      await page.locator('[data-setting-id="billing.daily-cap"]').waitFor(ARRIVES)
+      await settingsArrived(page)
       expect(await sections(page).count()).toBe(SECTIONS.length)
       expect(await page.locator('[data-setting-id="billing.daily-cap"]').isVisible()).toBe(true)
       // No "No settings match" for a real match; and a made-up word says so.
@@ -159,7 +143,7 @@ describe('what is shown comes from the settings, not from what is on the page', 
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     try {
       // All sections arrive: change the daily cap (saved as always).
       await side(page).getByRole('button', { name: 'Settings' }).click()
@@ -188,8 +172,8 @@ describe('what is shown comes from the settings, not from what is on the page', 
       )
       await page.clock.resume()
       expect(await page.locator('[data-changed-count="billing"]').textContent()).toBe('1 changed')
+      await settingsArrived(page)
       const item = page.locator('[data-setting-id="billing.daily-cap"]')
-      await item.waitFor(ARRIVES)
       expect(await item.locator('[data-changed-marker]').count()).toBe(1)
 
       // Reset the section: the cap goes back to its default (and Undo puts it back).
@@ -211,7 +195,7 @@ describe('what is shown comes from the settings, not from what is on the page', 
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     try {
       await side(page).getByRole('button', { name: 'Settings' }).click()
       // All of the page has arrived before we save.
@@ -244,7 +228,7 @@ describe('each section renders on its own: one that reads the same settings stil
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     try {
       await openAll(page)
       // Generation → Edits & references → Remove location: Library's export defaults say so.
@@ -297,7 +281,7 @@ describe('each section renders on its own: one that reads the same settings stil
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     const spending = async (): Promise<{
       batch: { usd: number }
       warnAt: number[]
@@ -363,7 +347,7 @@ describe('leaving Settings while sections are still arriving', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     const errors: string[] = []
     page.on('pageerror', (e) => errors.push(e.message))
     try {
@@ -391,26 +375,39 @@ describe('leaving Settings while sections are still arriving', () => {
 })
 
 describe('links into Settings still land on their setting', () => {
-  // A string: this file is type-checked without the DOM library.
-  const inView = (page: Page, id: string): Promise<boolean> =>
-    page.evaluate<boolean>(
+  /**
+   * The link's end state: the setting is on the page and in view. Waited for
+   * with no limit of its own (only the test's). Its highlight lasts about 2 s,
+   * so it's never waited for: any highlight still on must be this setting's.
+   */
+  async function landsOn(page: Page, id: string): Promise<void> {
+    // Strings: this file is type-checked without the DOM library.
+    await page.waitForFunction(
       `(() => {
-        const r = document.querySelector('[data-setting-id="${id}"]').getBoundingClientRect()
-        return r.top >= 0 && r.bottom <= window.innerHeight
-      })()`
+        const el = document.querySelector('[data-setting-id="${id}"]')
+        if (!el) return false
+        const r = el.getBoundingClientRect()
+        return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight
+      })()`,
+      undefined,
+      { timeout: 0 }
     )
+    const lit = await page.evaluate<(string | null)[]>(
+      `[...document.querySelectorAll('[data-setting-id][data-highlighted]')].map((e) => e.getAttribute('data-setting-id'))`
+    )
+    for (const other of lit) expect(other).toBe(id)
+  }
 
   it('the palette → the last section; Ctrl+, ; the menu → the last section', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     try {
       // The palette: a setting in the last section (About).
       await page.keyboard.press('Control+k')
       await page.getByRole('option', { name: /Open a setting/ }).click()
       await page.keyboard.type('About')
       await page.keyboard.press('Enter')
-      await page.locator('[data-setting-id="advanced.about"][data-highlighted]').waitFor(ARRIVES)
-      expect(await inView(page, 'advanced.about')).toBe(true)
+      await landsOn(page, 'advanced.about')
       // Back out and in again with Ctrl+,: it opens, starting at the top or where it was.
       await page.getByRole('button', { name: 'Back to the app' }).click()
       await page.keyboard.press('Control+,')
@@ -430,7 +427,7 @@ describe('links into Settings still land on their setting', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await patient(h)
+    const page = await openApp(h)
     try {
       await side(page).getByRole('button', { name: 'Settings' }).click()
       await settingsArrived(page)
@@ -440,8 +437,7 @@ describe('links into Settings still land on their setting', () => {
       // The dot in the menu, clicked as the page is still going up.
       await side(page).getByRole('button', { name: 'Settings' }).click()
       await page.locator('[data-attention="billing"]').click()
-      await page.locator('[data-setting-id="billing.daily-cap"][data-highlighted]').waitFor(ARRIVES)
-      expect(await inView(page, 'billing.daily-cap')).toBe(true)
+      await landsOn(page, 'billing.daily-cap')
 
       // The Billing page's own link.
       await page.getByRole('button', { name: 'Back to the app' }).click()
@@ -449,8 +445,7 @@ describe('links into Settings still land on their setting', () => {
         .getByRole('button', { name: /^Billing/ })
         .click()
       await page.getByRole('button', { name: 'Billing settings' }).click()
-      await page.locator('[data-setting-id="billing.credit"][data-highlighted]').waitFor(ARRIVES)
-      expect(await inView(page, 'billing.credit')).toBe(true)
+      await landsOn(page, 'billing.credit')
 
       // "Add a provider" in the model picker.
       await page.getByRole('button', { name: 'Back to the app' }).click()
