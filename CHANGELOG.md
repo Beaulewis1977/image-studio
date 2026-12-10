@@ -42,6 +42,10 @@ pricing page and image generation guide (aistudio.google.com/docs).
   (65,536 tokens of thinking and text, about $0.49) on top of the image, so
   with the daily cap on, each one needs about $0.53 of room under the cap at
   1K. A cap with less room left stops it before anything is sent.
+- As in 1.8.2: pressing End within a moment of opening Settings can stop
+  short while some sections are still loading their content (press End
+  again), and Back into Settings can come back lower than where you left it
+  while a section above (such as Phone) is still loading its content.
 
 ### Fixed
 
@@ -49,8 +53,8 @@ pricing page and image generation guide (aistudio.google.com/docs).
   the very last step before they're sent**, after the input images are
   loaded and the request is written down, as Google video already did. If a
   limit changed since your OK (a budget lowered, a hard stop reached, the
-  daily cap), nothing is held or sent: "Your limits changed; ask again."
-  This covers Direct mode, Remove background and variations, and the chat's
+  daily cap), nothing is held or sent: "Your limits changed … Ask again."
+  (The message no longer says "clip": it's the same for video.) This covers Direct mode, Remove background and variations, and the chat's
   `create_image` / `edit_image` tools. (Before, the last check came before
   the request was written down and its images were loaded.)
 - **A Google image that comes back with no usage reported now counts as the
