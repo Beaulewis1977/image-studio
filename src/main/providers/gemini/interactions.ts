@@ -41,6 +41,7 @@ import {
 import {
   chatRow,
   GEMINI_ID,
+  imageMimeToSend,
   imageSizeToSend,
   imageThinkingToSend,
   ratioToSend,
@@ -670,11 +671,12 @@ async function oneImage(
   const ratio = ratioToSend(req.model, req.options.size)
   const size = imageSizeToSend(req.model, req.options.extras.image_size)
   const level = imageThinkingToSend(req.model, req.options.extras.thinking_level)
+  const mime = imageMimeToSend(req.model, req.options.format)
   const format: Json = {
     type: 'image',
     ...(ratio ? { aspect_ratio: ratio } : {}),
     ...(size ? { image_size: size } : {}),
-    ...(req.options.format === 'jpeg' ? { mime_type: 'image/jpeg' } : {})
+    ...(mime ? { mime_type: mime } : {})
   }
   const body: Json = {
     model: req.model,

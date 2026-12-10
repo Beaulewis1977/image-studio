@@ -3,6 +3,43 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.8.3: Nano Banana 3
+
+Google's new image model, released on December 8, 2026. No new
+dependencies or hosts: it goes to the same Gemini API address as the other
+Nano Banana models. Checked on 2026-12-10 against Google's model page,
+pricing page and image generation guide (aistudio.google.com/docs).
+
+### Added
+
+- **Nano Banana 3** (`gemini-nano-banana-3`) in the Create picker, with a
+  Google key whose models list has it: new images and edits (by describing
+  the change), up to 14 reference images, one image per send like the other
+  Nano Banana models. Resolution 1K (default), 2K or 4K, billed as 1,120,
+  1,680 or 3,780 image tokens at $30 per million (about $0.034, $0.050 and
+  $0.113 an image); the 14 aspect ratios; thinking Minimal, Medium (default)
+  or High. Input is $1.50 and text and thinking $7.50 per million tokens.
+  The app's default image model (GPT Image 2.6 Sunburst) and Google's
+  "Default" badge (Nano Banana 2.1) don't change.
+- **PNG on Nano Banana 3 is asked for by name.** Without it Google returns a
+  JPEG for a picture with no transparency; with Format → PNG you get a PNG.
+  Other Gemini models are sent exactly as before.
+
+### Changed
+
+- **Gemini 4 Argon** shows as retiring on December 15, 2026: from then Google
+  sends every request for it to Gemini 4 Carbon, at Carbon's rates (the same
+  as Argon's since December 1).
+
+### Known limits
+
+- **8K** isn't offered yet: an 8K image (about 67 megapixels, $0.34) comes
+  back inside the reply and may be too big for the app's limit on one reply.
+- The most a Nano Banana 3 request can cost counts its whole output limit
+  (65,536 tokens of thinking and text, about $0.49) on top of the image, so
+  with the daily cap on, each one needs about $0.53 of room under the cap at
+  1K. A cap with less room left stops it before anything is sent.
+
 ## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 
 A small fix release: some browser tests failed at random on CI's Windows

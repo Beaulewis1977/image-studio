@@ -1,5 +1,6 @@
 // What each Google Gemini model can do, checked against Google's docs on
-// 2026-11-24 (Phase 9a; video on 2026-11-28, Phase 9b). Only stable models
+// 2026-11-24 (Phase 9a; video on 2026-11-28, Phase 9b; Nano Banana 3 and the
+// Gemini 4 Argon routing date on 2026-12-10, release 1.8.3). Only stable models
 // are mapped; previews and models that aren't chat, image or video models
 // (TTS, Live, embeddings…) aren't offered.
 // The Gemini models list (GET /v1beta/models) says which of these the key can
@@ -9,6 +10,8 @@
 // page's Markdown):
 //   https://aistudio.google.com/docs/models.md and each model's page
 //   https://aistudio.google.com/docs/image-generation.md (Nano Banana)
+//   https://aistudio.google.com/docs/models/gemini-nano-banana-3.md
+//   https://aistudio.google.com/docs/changelog.md (December 1 and 8, 2026)
 //   https://aistudio.google.com/docs/thinking.md (thinking levels per model)
 //   https://aistudio.google.com/docs/deprecations.md (shutdown dates)
 //   https://aistudio.google.com/api-reference/interactions-api.md (ResponseFormat)
@@ -17,10 +20,11 @@
 import type { ImageCaps, ModelInfo, OptionSpec, VideoCaps } from '@shared/providers/types'
 
 export const GEMINI_ID = 'google'
-export const CAPABILITIES_CHECKED = '2026-11-24'
+export const CAPABILITIES_CHECKED = '2026-12-10'
 export const CAPABILITIES_SOURCES = [
   'https://aistudio.google.com/docs/models.md',
   'https://aistudio.google.com/docs/image-generation.md',
+  'https://aistudio.google.com/docs/models/gemini-nano-banana-3.md',
   'https://aistudio.google.com/docs/thinking.md',
   'https://aistudio.google.com/docs/deprecations.md'
 ]
@@ -57,7 +61,10 @@ const CHAT_ROWS: ChatRow[] = [
     label: 'Gemini 4 Argon',
     blurb: 'Efficient Gemini 4 reasoning, quicker than Carbon',
     levels: ['low', 'medium', 'high'],
-    level: 'medium'
+    level: 'medium',
+    // From 2026-12-15 Google routes every request for it to Gemini 4 Carbon,
+    // at Carbon's rates (changelog, December 1, 2026).
+    shutdown: '2026-12-15'
   },
   {
     id: 'gemini-4-neon',
@@ -123,6 +130,11 @@ interface ImageRow {
   thinking?: { levels: string[]; level: string }
   /** The model's output token limit (thinking and text count against it). */
   maxOutput: number
+  /**
+   * PNG is asked for by name (`mime_type: "image/png"`): without it the model
+   * returns a JPEG for an opaque picture (Nano Banana 3's output format docs).
+   */
+  pngMime?: boolean
   shutdown?: string
   recommended?: boolean
 }
@@ -146,6 +158,21 @@ const RATIOS_14 = [
 const RATIOS_10 = RATIOS_14.slice(0, 10)
 
 const IMAGE_ROWS: ImageRow[] = [
+  {
+    id: 'gemini-nano-banana-3',
+    label: 'Nano Banana 3',
+    blurb: 'Google’s newest image model, up to 4K (released December 2026)',
+    // Each size is billed as these image tokens at every ratio (the guide's
+    // table and the pricing page agree). 8K (11,340) isn't offered in 1.8.3.
+    sizes: { '1K': 1120, '2K': 1680, '4K': 3780 },
+    defaultSize: '1K',
+    ratios: RATIOS_14,
+    // 14 references: up to 10 objects and 4 characters.
+    maxInputs: 14,
+    thinking: { levels: ['minimal', 'medium', 'high'], level: 'medium' },
+    maxOutput: 65_536,
+    pngMime: true
+  },
   {
     id: 'gemini-nano-banana-2.1',
     label: 'Nano Banana 2.1',
@@ -367,9 +394,13 @@ function imageCaps(r: ImageRow): ImageCaps {
     // image outputs"): one request, so the gate's one confirmation is exact.
     maxCount: 1,
     extras,
-    unconfirmed: [
-      'Without JPEG, the docs don’t say which file type comes back; the file keeps the type Google returns.'
-    ]
+    ...(r.pngMime
+      ? {}
+      : {
+          unconfirmed: [
+            'Without JPEG, the docs don’t say which file type comes back; the file keeps the type Google returns.'
+          ]
+        })
   }
 }
 
@@ -381,6 +412,7 @@ function priceHint(r: ImageRow): string {
 
 /** USD per 1M image output tokens (pricing.md, checked 2026-11-24): only for the picker's hint. */
 const IMAGE_RATE: Record<string, number> = {
+  'gemini-nano-banana-3': 30,
   'gemini-nano-banana-2.1': 30,
   'gemini-3.1-flash-lite-image': 30,
   'gemini-3.1-flash-image': 60,
@@ -462,6 +494,16 @@ export function imageSizeToSend(id: string, size: unknown): string | undefined {
 export function imageThinkingToSend(id: string, level: unknown): string | undefined {
   const t = imageRow(id)?.thinking
   return t && typeof level === 'string' && t.levels.includes(level) ? level : undefined
+}
+
+/**
+ * The `mime_type` to ask for: JPEG when picked; PNG by name only on a model
+ * that would otherwise return a JPEG (pngMime); else nothing (the file keeps
+ * the type Google returns).
+ */
+export function imageMimeToSend(id: string, format: string | undefined): string | undefined {
+  if (format === 'jpeg') return 'image/jpeg'
+  return format === 'png' && imageRow(id)?.pngMime ? 'image/png' : undefined
 }
 
 /** An aspect ratio the model lists ("auto" or anything else: nothing is sent). */

@@ -38,6 +38,7 @@ export const FAKE_GEMINI_MODELS = [
   'gemini-4-neon',
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
+  'gemini-nano-banana-3',
   'gemini-nano-banana-2.1',
   'gemini-3.1-flash-lite-image',
   'gemini-3-pro-image',
@@ -228,8 +229,14 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         )
         const f = b.response_format as Json
         const size = String(f.image_size ?? '1K')
-        const tokens = size === '4K' ? 2520 : size === '2K' ? 1680 : size === '512' ? 747 : 1120
-        const mime = f.mime_type === 'image/jpeg' ? 'image/jpeg' : 'image/png'
+        const nb3 = model === 'gemini-nano-banana-3'
+        const tokens =
+          size === '4K' ? (nb3 ? 3780 : 2520) : size === '2K' ? 1680 : size === '512' ? 747 : 1120
+        // Nano Banana 3 returns a JPEG for an opaque picture unless PNG is asked for by name.
+        const mime =
+          f.mime_type === 'image/jpeg' || (nb3 && f.mime_type !== 'image/png')
+            ? 'image/jpeg'
+            : 'image/png'
         const picture =
           scenario === 'noimage' ? null : fakePng(`${model}:${lastUserText(input)}:${n}`, 48)
         return json(res, 200, {

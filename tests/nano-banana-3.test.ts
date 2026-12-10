@@ -1,0 +1,197 @@
+// Nano Banana 3 (release 1.8.3): its row in the capability map, its prices,
+// what the app sends for it, and the gate with its bound. Fake Gemini server
+// only: no real API is ever called and nothing is charged.
+
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Message, ReplyImage } from '../src/shared/chat'
+import { costOf } from '../src/shared/pricing'
+import { DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
+import { modelInfo } from '../src/main/providers/gemini/capabilities'
+import { boundImage, estimateImage, geminiPrices } from '../src/main/providers/gemini/prices'
+import { runImages } from '../src/main/providers/gemini/interactions'
+import { GeminiClient } from '../src/main/providers/gemini/client'
+import { createFetcher, createStreamFetcher } from '../src/main/net/http'
+import { startFakeGemini, FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
+import { chatHarness, type ChatHarness } from './chat-harness'
+
+const NB3 = { provider: 'google', model: 'gemini-nano-banana-3' }
+
+let h: ChatHarness | undefined
+afterEach(async () => {
+  await h?.close()
+  h = undefined
+})
+
+const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
+const images = (m: Message): ReplyImage[] =>
+  (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
+const prices = { google: geminiPrices(new Date('2026-12-10T12:00:00')) }
+
+describe('Nano Banana 3 in the capability map', () => {
+  it('is offered when the key’s models list has it, with the options Google documents', async () => {
+    h = await chatHarness('nb3-models')
+    const m = h.registry
+      .get('google')!
+      .models()
+      .find((x) => x.ref.model === NB3.model)!
+    expect(m.label).toBe('Nano Banana 3')
+    expect(m.image).toMatchObject({
+      generate: true,
+      edit: true,
+      mask: false,
+      maxInputImages: 14,
+      maxCount: 1,
+      formats: ['png', 'jpeg']
+    })
+    expect(m.image!.sizes.presets).toHaveLength(15) // auto + 14 ratios
+    const extra = (id: string) => {
+      const x = m.image!.extras.find((e) => e.id === id)!
+      if (x.kind !== 'choice') throw new Error(`${id} isn’t a choice`)
+      return { values: x.choices.map((c) => c.value), default: x.default }
+    }
+    // 1K, 2K and 4K only (no 512 on this model; 8K not offered in 1.8.3).
+    expect(extra('image_size').values).toEqual(['1K', '2K', '4K'])
+    expect(extra('image_size').default).toBe('1K')
+    expect(extra('thinking_level').values).toEqual(['minimal', 'medium', 'high'])
+    expect(extra('thinking_level').default).toBe('medium')
+    // PNG is asked for by name, so the file type is known.
+    expect(m.image!.unconfirmed).toBeUndefined()
+    expect(m.priceHint).toBe('≈ $0.034 / image · 1K')
+    // It doesn't take over: 2.1 keeps Google's "Default" badge, and the
+    // app's default image model is still GPT Image 2.6 Sunburst.
+    expect(m.recommended).toBeUndefined()
+    expect(modelInfo('gemini-nano-banana-2.1', () => undefined)?.recommended).toBe(true)
+    expect(DEFAULT_IMAGE_MODEL.model).toBe('gpt-image-2.6-sunburst')
+    expect(DEFAULT_SETTINGS.generation.imageModel).toEqual(DEFAULT_IMAGE_MODEL)
+  })
+
+  it('Gemini 4 Argon carries its routing date (to Carbon on 2026-12-15)', () => {
+    expect(modelInfo('gemini-4-argon', () => undefined)?.shutdownDate).toBe('2026-12-15')
+  })
+})
+
+describe('Nano Banana 3 prices', () => {
+  const o = (size: string) => ({ count: 1, partialImages: 0, extras: { image_size: size } })
+
+  it('each size is billed as Google’s image tokens at $30/M; input $1.50, text and thinking $7.50', () => {
+    const at = (size: string) =>
+      estimateImage(NB3.model, o(size), 0, 0)!.find((l) => l.unit === 'image_output_token')
+        ?.quantity
+    expect([at('1K'), at('2K'), at('4K')]).toEqual([1120, 1680, 3780])
+    const one = costOf(estimateImage(NB3.model, o('1K'), 0, 1)!, prices, true)
+    // 1,120 image tokens ($0.0336) + 1,000 thinking ($0.0075) + one input image ($0.00168).
+    expect(one.unknown).toBe(false)
+    expect(one.usd).toBeCloseTo(0.0336 + 0.0075 + 0.00168, 6)
+  })
+
+  it('the most it can cost counts the whole 65,536-token output limit (about $0.53 at 1K)', () => {
+    const bound = boundImage(NB3.model, o('1K'), 40, [])!
+    expect(bound.find((l) => l.unit === 'output_token')?.quantity).toBe(65_536)
+    const usd = costOf(bound, prices, true).usd
+    expect(usd).toBeGreaterThan(0.52)
+    expect(usd).toBeLessThan(0.53)
+  })
+})
+
+describe('what is sent for Nano Banana 3', () => {
+  const ctx = { signal: new AbortController().signal, onJob: async () => undefined }
+  const run = async (model: string, options: Record<string, unknown>) => {
+    const server = await startFakeGemini()
+    const c = new GeminiClient({
+      base: server.base,
+      fetcher: createFetcher(),
+      streamFetcher: createStreamFetcher(),
+      getKey: async () => FAKE_GEMINI_KEY
+    })
+    try {
+      const out = await runImages(
+        c,
+        {
+          model,
+          prompt: 'a red apple',
+          options: { count: 1, partialImages: 0, extras: {}, ...options },
+          inputs: []
+        },
+        ctx
+      )
+      return { body: server.bodies.at(-1)!, out }
+    } finally {
+      await server.close()
+    }
+  }
+
+  it('PNG is asked for by name (else Google sends a JPEG); JPEG as before', async () => {
+    const png = await run(NB3.model, {
+      format: 'png',
+      size: '3:2',
+      extras: { image_size: '2K', thinking_level: 'high' }
+    })
+    expect(png.body).toMatchObject({ model: NB3.model, store: false })
+    expect(png.body.response_format).toEqual({
+      type: 'image',
+      aspect_ratio: '3:2',
+      image_size: '2K',
+      mime_type: 'image/png'
+    })
+    expect(png.body.generation_config).toEqual({ thinking_level: 'high' })
+    const first = png.out.results[0]
+    expect(first.kind === 'bytes' && first.image.mime).toBe('image/png')
+    const jpeg = await run(NB3.model, { format: 'jpeg' })
+    expect(jpeg.body.response_format).toEqual({ type: 'image', mime_type: 'image/jpeg' })
+  })
+
+  it('other Gemini image models are sent exactly as before (no PNG by name)', async () => {
+    const { body } = await run('gemini-nano-banana-2.1', {
+      format: 'png',
+      size: '1:1',
+      extras: { image_size: '1K' }
+    })
+    expect(body.response_format).toEqual({ type: 'image', aspect_ratio: '1:1', image_size: '1K' })
+  })
+})
+
+describe('the gate with Nano Banana 3’s bound', () => {
+  const send = async (prompt: string) => {
+    const s = h!.chat.createSession()
+    const m = await h!.chat.send(
+      s.id,
+      h!.draft(prompt, {
+        mode: 'direct',
+        imageModel: NB3,
+        image: { ...h!.draft('').image, size: '1:1', quality: '', format: 'png', count: 1 }
+      })
+    )
+    return { s, m }
+  }
+
+  it('a $1 daily cap lets one request at a time through, each settled before the next', async () => {
+    h = await chatHarness('nb3-cap', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+    })
+    for (const prompt of ['a red apple', 'a green pear']) {
+      const { s } = await send(prompt)
+      const a = reply(await h.idle(s.id))
+      expect(a.status).toBe('done')
+      expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)
+      // The ~$0.53 hold is replaced by what the fake reported; nothing stays held.
+      expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+    }
+    expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(2)
+    expect(h.spend.today().spent).toBeLessThan(0.1)
+  })
+
+  it('a cap below the bound is a hard stop, though the estimate is far under it', async () => {
+    h = await chatHarness('nb3-cap-low', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
+    })
+    // The estimate (~$0.04) passes; the bound (~$0.53) is checked right before
+    // the request and stops it: nothing is sent, nothing is charged or held.
+    const { s } = await send('a red apple')
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.error).toMatchObject({ kind: 'spend_limit', title: 'Daily cap reached' })
+    expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(0)
+    expect(h.spend.today().spent).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+  })
+})
