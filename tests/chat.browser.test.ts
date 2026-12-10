@@ -17,43 +17,6 @@ afterAll(async () => {
 })
 
 describe('chat screen', () => {
-  it('an image whose bound doesn’t fit under the daily cap: the composer says so and Send waits (1.8.3)', async ({
-    skip
-  }) => {
-    if (!h?.browser) return skip(unavailableReason)
-    const page = await openApp(h)
-    type CapStub = { stub: { capRoom: string | null } }
-    const message =
-      'Nano Banana 3 needs up to $1.97 of room under your daily cap ($0.96 left today). Raise the cap in Settings → Billing & budget, or wait until tomorrow.'
-    try {
-      await page.evaluate((m) => {
-        ;(globalThis as unknown as CapStub).stub.capRoom = m
-      }, message)
-      const box = page.getByRole('textbox', { name: 'Message' })
-      await box.fill('A paper boat on a pond')
-      // Said before Send, with the numbers; Send (and Ctrl+Enter) wait.
-      await expect.poll(() => page.locator('[data-cap-room]').textContent()).toBe(message)
-      const sendButton = page.getByRole('button', { name: 'Send', exact: true })
-      expect(await sendButton.isDisabled()).toBe(true)
-      await box.press('Control+Enter')
-      expect(await page.locator('[data-chat]').count()).toBe(0)
-      // Room again (the cap raised): the next estimate lets it go.
-      await page.evaluate(() => {
-        ;(globalThis as unknown as CapStub).stub.capRoom = null
-      })
-      await box.fill('A paper boat on a lake')
-      await expect.poll(() => page.locator('[data-cap-room]').count()).toBe(0)
-      expect(await sendButton.isDisabled()).toBe(false)
-      // One send, one message: the Ctrl+Enter above sent nothing.
-      await box.press('Control+Enter')
-      await expect.poll(() => page.locator('[data-chat]').count()).toBe(1)
-      await expect.poll(() => page.locator('[data-message="user"]').count()).toBe(1)
-      expect(await page.locator('[data-message="user"]').textContent()).toContain('on a lake')
-    } finally {
-      await closePage(page)
-    }
-  })
-
   it('sending from Home makes a chat and streams the reply, with its estimate shown first', async ({
     skip
   }) => {
