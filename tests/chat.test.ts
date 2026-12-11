@@ -20,6 +20,7 @@ import {
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
+import { untilChat } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -28,6 +29,8 @@ afterEach(async () => {
 })
 
 const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
+/** A reply in one of these is over (it won't ask for anything any more). */
+const ENDED: Message['status'][] = ['done', 'failed', 'stopped', 'interrupted']
 const images = (m: Message): ReplyImage[] =>
   (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
 const tools = (m: Message): ReplyTool[] =>
@@ -333,11 +336,15 @@ describe('mix and match (the app’s own tools)', () => {
         videoModel: FAKECO_VIDEO
       })
     )
+    // Waits for the ask-for-OK (the call shown "waiting"), or the reply ending
+    // without one: the chat's own changes, never the clock (1.8.3).
     let waiting: ReplyTool | undefined
-    await vi.waitFor(async () => {
-      waiting = tools(reply(await h!.messages(s.id))).find((t) => t.status === 'waiting')
-      if (!waiting) throw new Error('not yet')
+    await untilChat(h.chat, s.id, async () => {
+      const last = (await h!.messages(s.id)).filter((m) => m.role === 'assistant').at(-1)
+      waiting = last ? tools(last).find((t) => t.status === 'waiting') : undefined
+      return !!waiting || (!!last && ENDED.includes(last.status))
     })
+    expect(waiting, 'the video call asks for an OK').toBeDefined()
     expect(waiting!.confirm).toMatchObject({ reason: 'video' })
     expect(h.chat.activities()[s.id]).toBe('waiting')
     await h.chat.confirm(s.id, reply(await h.messages(s.id)).id, waiting!.key, false)
