@@ -73,6 +73,11 @@ pricing page and image generation guide (aistudio.google.com/docs).
 - If the connection drops after Google has taken an image request from the
   chat's `create_image` or `edit_image`, the chat model can ask for the same
   image again in that reply, and both may be charged (as in 1.8.2).
+- With a Gemini chat model, a reply that ends because it reached the app's
+  limit on tool steps, or because you pressed "Send now" while it was using
+  a tool, can leave the next message in that chat refused by Google, which
+  needs every earlier tool call it's sent back to come with its result (as
+  in 1.8.2). Starting a new chat avoids it.
 - If writing a finished image's cost to disk fails (for example, the file is
   locked for a moment) and the app is then closed, the next start counts
   that request only as held for its day ("may have been charged"), not as
@@ -104,6 +109,9 @@ pricing page and image generation guide (aistudio.google.com/docs).
   limits without a new OK), and no other tool call in it runs. The reply
   says so; send a new message to ask again. This covers a change to your
   limits and the daily cap's room being taken by another chat meanwhile.
+  Each refused call keeps its refusal as its result in the chat, so the next
+  message in the same chat goes through normally (a Gemini chat model needs
+  every earlier call it's sent back to come with its result).
 - **A Google reply that comes back with no usage reported counts exactly
   what was held for it**, as written down before it was sent (the estimate
   with the daily cap off, the bound with it on), once, split across its
