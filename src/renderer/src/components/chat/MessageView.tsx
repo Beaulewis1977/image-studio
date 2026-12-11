@@ -256,7 +256,13 @@ function Reply({ m }: { m: Message }) {
         ) : b.kind === 'images' ? (
           <div key={i} className="my-2 flex flex-wrap gap-2">
             {b.items.map((it) => (
-              <ImageCard key={it.key} item={it} messageId={m.id} sessionId={m.sessionId} />
+              <ImageCard
+                key={it.key}
+                item={it}
+                messageId={m.id}
+                sessionId={m.sessionId}
+                replyWorking={streaming}
+              />
             ))}
           </div>
         ) : (

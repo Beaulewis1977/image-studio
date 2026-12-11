@@ -166,6 +166,11 @@ export interface StubState {
   endModelsRefresh: () => void
   /** With customProvider: you removed "My server" (its key goes; the models list says so). */
   removeCustomProvider: () => void
+  /**
+   * With layersReply: what the app does once the reply has every image: each
+   * image's cost is written, then the reply is done (1.8.3).
+   */
+  finishLayers?: () => void
   /** The gallery's images, collections and file states (see stub-gallery.ts). */
   gallery: GalleryStubState
   /** Saved conversions (Phase 7b). */
@@ -790,6 +795,63 @@ export function installStubApi(opts: StubOptions = {}): StubState {
 
   // ─── Attachments (Phase 3) ─────────────────────────────────────────
   const stubAssets = new Map<string, Asset>()
+
+  // A reply still saving its images (1.8.3: a Google reply with several):
+  // both are saved, but their costs are written only once it has every one.
+  if (opts.layersReply) {
+    const layer = (i: number): Asset => ({
+      id: `layer-${i}`,
+      path: `C:\\Users\\alex\\Pictures\\Image Studio\\Split into layers_${i}.png`,
+      name: 'Split into layers',
+      width: 1024,
+      height: 1024,
+      bytes: 900_000 + i,
+      format: 'png',
+      mime: 'image/png',
+      prompt: 'Split this image into separate layers as PNGs',
+      imageModel: 'gemini-nano-banana-3',
+      imageRef: { provider: 'google', model: 'gemini-nano-banana-3' },
+      options: { size: '1:1', count: 1, format: 'png', background: 'auto' },
+      sessionId: 's-3',
+      messageId: 'm-a6',
+      createdAt: NOW - H + 6,
+      source: 'generated',
+      sent: {
+        mode: 'direct',
+        promptFrom: 'direct',
+        estimate: { lines: [], usd: 0.043, unknown: false, estimated: true }
+      }
+    })
+    for (const i of [1, 2]) stubAssets.set(`layer-${i}`, layer(i))
+    msgs('s-3').push({
+      id: 'm-a6',
+      sessionId: 's-3',
+      role: 'assistant',
+      createdAt: NOW - H + 6,
+      updatedAt: NOW - H + 6,
+      status: 'streaming',
+      text: '',
+      replyTo: 'm-u1',
+      items: [1, 2].map((i) => ({
+        type: 'image' as const,
+        key: `layers#${i}`,
+        at: 0,
+        status: 'done' as const,
+        assetId: `layer-${i}`
+      }))
+    })
+    busy.set('s-3', { assistantId: 'm-a6', timer: undefined })
+    state.finishLayers = () => {
+      for (const i of [1, 2]) {
+        const a = stubAssets.get(`layer-${i}`)!
+        const share = { lines: [], usd: 0.037186875, unknown: false }
+        stubAssets.set(a.id, { ...a, cost: share, costUsd: share.usd })
+      }
+      busy.delete('s-3')
+      const cur = msgs('s-3').find((m) => m.id === 'm-a6')!
+      put('s-3', { ...cur, status: 'done', updatedAt: Date.now() })
+    }
+  }
   /** A file name → an attach result: "heic" refused; "gps" has location; "big" needs a smaller copy; "gif" a PNG copy. */
   /** A text file or PDF attached to discuss (Phase 11). */
   const stubDoc = (name: string): AttachResult => {
