@@ -42,8 +42,8 @@ export interface StubOptions {
   renameEffect?: RenameEffect
   /** Checking what a rename does fails with this message. */
   renameEffectError?: string
-  /** A rename takes this long (ms). */
-  renameDelay?: number
+  /** A rename is held until the test releases it (releaseRename in the rename tests). */
+  renameHold?: boolean
   /** Settings → Phone & remote: how far Tailscale is (default: installed and signed in). */
   tailscale?: 'missing' | 'signed-out' | 'ready'
   /** Settings → Video & animation: ffmpeg set up already (default: not). */

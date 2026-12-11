@@ -40,6 +40,21 @@ const opacity = (l: Locator): Promise<string> =>
 const toast = (page: Page) => page.locator('[data-sonner-toast]').first().textContent()
 const side = (page: Page) => page.locator('[data-main-sidebar]')
 const row = (page: Page, key: string) => side(page).locator(`[data-sidebar-row="${key}"]`)
+type HeldRenames = { stub: { gallery: { renameHold: (() => void)[] | null } } }
+/** Let the held rename go once the stub holds it (renameHold); later renames aren't held. */
+const releaseRename = async (page: Page): Promise<void> => {
+  await page.waitForFunction(
+    () => ((globalThis as unknown as HeldRenames).stub.gallery.renameHold?.length ?? 0) > 0,
+    undefined,
+    { timeout: 0 }
+  )
+  await page.evaluate(() => {
+    const g = (globalThis as unknown as HeldRenames).stub.gallery
+    const held = g.renameHold ?? []
+    g.renameHold = null
+    for (const r of held) r()
+  })
+}
 
 describe('renaming a chat', () => {
   it('from the sidebar’s ⋯ menu: inline, Enter saves, the focus goes back to the row', async ({
@@ -319,7 +334,7 @@ describe('renaming an image', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await chatWithImage({ renameDelay: 1200 })
+    const page = await chatWithImage({ renameHold: true })
     try {
       await openRename(page)
       const dialog = page.locator('[data-rename-image-dialog]')
@@ -337,6 +352,7 @@ describe('renaming an image', () => {
       expect(await dialog.getByRole('button', { name: 'Cancel' }).isDisabled()).toBe(true)
       expect(await dialog.getByRole('button', { name: 'Close' }).count()).toBe(0)
       expect(await dialog.locator('[data-rename-save]').textContent()).toContain('Renaming…')
+      await releaseRename(page)
       // Done: one rename, then the dialog closes.
       await expect.poll(() => dialog.count(), { timeout: 4000 }).toBe(0)
       expect(await calls(page, 'renameImage')).toEqual([['img-8', 'Starry night']])
@@ -410,7 +426,7 @@ describe('renaming an image', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await openApp(h, { renameDelay: 1500 })
+    const page = await openApp(h, { renameHold: true })
     try {
       await side(page)
         .getByRole('button', { name: /^Gallery/ })
@@ -439,6 +455,7 @@ describe('renaming an image', () => {
       await page.keyboard.press('F2')
       const other = page.locator('[data-detail-panel="img-1"] [data-rename-input]')
       await other.fill('Fox, later')
+      await releaseRename(page)
       await expect
         .poll(() => calls(page, 'renameImage'), { timeout: 4000 })
         .toEqual([['img-8', 'Starry night']])
@@ -462,7 +479,7 @@ describe('renaming an image', () => {
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
-    const page = await openApp(h, { renameDelay: 1200 })
+    const page = await openApp(h, { renameHold: true })
     try {
       await side(page)
         .getByRole('button', { name: /^Gallery/ })
@@ -480,6 +497,7 @@ describe('renaming an image', () => {
       await page.keyboard.press('Escape')
       expect(await input.inputValue()).toBe('Starry night')
       expect(await input.count()).toBe(1)
+      await releaseRename(page)
       await expect
         .poll(() => page.locator('[data-detail-panel="img-8"] [data-detail-name]').textContent(), {
           timeout: 4000
