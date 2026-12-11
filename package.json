@@ -1,7 +1,7 @@
 {
   "name": "image-studio",
   "productName": "Image Studio",
-  "version": "1.8.3",
+  "version": "1.8.4",
   "description": "Generate and edit images with the OpenAI API, organized into projects and chat sessions.",
   "author": "Beau Lewis",
   "private": true,

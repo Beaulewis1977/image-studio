@@ -3,6 +3,56 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.8.4: Test stability
+
+Tests only, apart from one description: the app works exactly as in 1.8.3.
+No new dependencies, hosts or settings.
+
+### Changed
+
+- **Nano Banana 2.1's description** in the Create picker no longer says it's
+  "Google's newest image model" (Nano Banana 3 is): "Quality, text and edits
+  at Flash cost, up to 4K".
+
+### Fixed (tests)
+
+- **The node tests wait for what they're waiting for, not for the clock.**
+  The 107 `vi.waitFor` and 17 `expect.poll` waits that gave up after 1 s, and
+  32 fixed sleeps, now wait for the change itself: a chat, a job, the ledger,
+  an image record, the video clip lock, a request at a fake server, a phone
+  socket's message, or a hold the test lets go (`until()` in
+  `tests/until.ts`; it only watches, it never changes what the app does). A
+  busy machine makes a test slower, never makes it fail. A broken behaviour
+  still fails, at the test's own limit, and says what it was still waiting
+  for. Every test keeps its own checks.
+- **"Nothing happened" checks wait for the end of the work that could have
+  done it** (22 of them): after a restart, until everything it started in
+  the background has ended; when quitting, until the reply's run has ended;
+  a stopped clip, until its stream has ended; the phone, until the PC
+  acknowledges; push alerts, until every alert begun has been sent. Before,
+  they slept 50–200 ms and looked, which a slow machine could fail (as on
+  1.8.3's CI) or a late send could slip past.
+- Three waits were too early once they stopped polling and now wait for the
+  right moment (a paid result that's gone: the run's end, after the journal;
+  a stopped conversion: the tool's subscription, after its start; the quit
+  question: its answer taken, not just asked).
+- **Browser stubs hold their work until the test lets it go**, instead of
+  for a fixed time: a rename (1.2–1.5 s before), the models refresh race
+  (100 ms and 400 ms), and ffmpeg's install (150 ms).
+- **New clock waits can't come back unnoticed:** `npm run lint` refuses
+  `vi.waitFor`, `expect.poll` and sleeps in the node tests. The ones kept on
+  purpose say why on the line (the clock is what's tested or measured, or an
+  explicit limit kept for now). `tools/clock-audit.mjs` lists every clock
+  wait in the tests.
+
+### Not changed
+
+- The 42 node waits with an explicit limit (10–20 s, and the chat harness's
+  `idle()`, 15 s) and the browser tests' 546 `expect.poll` (10 s), 11 with
+  their own limit, and 8 `page.waitForTimeout` sleeps: none has failed on
+  CI. Under heavy CPU load (3 busy processes per core) one test once
+  outlasted `idle()`'s 15 s.
+
 ## 1.8.3: Nano Banana 3
 
 Google's new image model, released on December 8, 2026. No new
@@ -125,6 +175,17 @@ pricing page and image generation guide (aistudio.google.com/docs).
   request's cost split between them, in Direct mode and through the chat's
   image tools. This applies to every Nano Banana model (the loss was in
   1.8.2 too).
+- **An image card shows its cost as soon as its reply finishes.** While a
+  reply with several images (such as Nano Banana 3's layers) was still
+  saving, the cards already shown kept their image's record from before the
+  costs were written, so "What was sent" said Cost "—" until the chat was
+  opened again. Each card now reads its image again when its reply finishes.
+- **A message typed while the last one is still on its way is no longer
+  wiped.** The message box was cleared only when the send came back, but the
+  chat could already show the reply working by then, so the next message
+  typed meanwhile (to queue it, "Send now" or "Stop and send now") was wiped
+  and Send stayed off. Now only what was sent is cleared, on the PC, Home and
+  the phone.
 
 ## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 
