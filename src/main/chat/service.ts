@@ -3934,39 +3934,6 @@ export class ChatService {
           ...(asset.pending ? { waitingForLibrary: true } : {})
         }))
       } catch (err) {
-        // Paid for: kept in the app's pending folder (as when the library
-        // can't be reached), moved into the library later (1.8.3).
-        const kept =
-          r.kind === 'bytes'
-            ? await this.d.images
-                .keepPending({
-                  bytes: r.image.bytes,
-                  mime: r.image.mime,
-                  sessionId: sid,
-                  messageId: asstId,
-                  n: ++n,
-                  prompt: meta.prompt,
-                  imageRef: meta.ref,
-                  ...(meta.cost ? { cost: meta.cost } : {}),
-                  parentId: meta.parentId ?? null,
-                  ...(meta.tool ? { tool: meta.tool } : {})
-                })
-                .catch((again: unknown) => {
-                  log.warn(`A paid image couldn’t be kept: ${(again as Error).message}`)
-                  return null
-                })
-            : null
-        if (kept) {
-          log.warn(`Image ${kept.id} kept to save later: ${(err as Error).message}`)
-          ids.push(kept.id)
-          this.patchItem(sid, rt, asstId, key, (it) => ({
-            ...(it as ReplyImage),
-            status: 'done',
-            assetId: kept.id,
-            waitingForLibrary: true
-          }))
-          continue
-        }
         failed++
         this.patchItem(sid, rt, asstId, key, (it) => ({
           ...(it as ReplyImage),

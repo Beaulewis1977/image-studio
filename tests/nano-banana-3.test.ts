@@ -3,7 +3,6 @@
 // only: no real API is ever called and nothing is charged.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { existsSync } from 'node:fs'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
@@ -530,8 +529,8 @@ describe('the daily cap’s stop at Send says what it needs (1.8.3)', () => {
   })
 })
 
-describe('a paid image whose save fails is kept (nothing paid is lost)', () => {
-  it('3 images, the 2nd save fails: all 3 kept (2 saved, 1 waiting in the pending folder)', async () => {
+describe('a paid image whose save fails (1.8.3: as for any image)', () => {
+  it('a save that fails is marked failed, as for any image (no other fallback); the others are saved', async () => {
     h = await chatHarness('nb3-save-fails')
     h.gemini.setScenario('triple')
     const save = h.images.save.bind(h.images)
@@ -543,14 +542,12 @@ describe('a paid image whose save fails is kept (nothing paid is lost)', () => {
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
     const a = reply(await h.idle(s.id))
-    expect(a.status).toBe('done')
-    const done = images(a).filter((i) => i.status === 'done')
-    expect(done).toHaveLength(3)
-    expect(images(a).filter((i) => i.status === 'failed')).toHaveLength(0)
-    const assets = done.map((i) => h!.db.assets.get(i.assetId!)!)
-    expect(assets.filter((x) => x.pending)).toHaveLength(1)
-    expect(done[1].waitingForLibrary).toBe(true)
-    expect(existsSync(assets[1].path)).toBe(true)
+    expect(images(a).map((i) => i.status)).toEqual(['done', 'failed', 'done'])
+    expect(images(a)[1].assetId).toBeUndefined()
+    // Nothing else kept it: only the two saved images are in the library's records.
+    const mine = h.db.assets.list().filter((x) => x.messageId === a.id)
+    expect(mine).toHaveLength(2)
+    expect(mine.filter((x) => x.pending)).toHaveLength(0)
   })
 })
 
