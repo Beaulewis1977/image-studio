@@ -33,16 +33,12 @@ pricing page and image generation guide (aistudio.google.com/docs).
 
 ### Changed
 
-- **The most a Google image request can cost** (what the daily cap holds for
-  it while it runs) is now the model's whole output limit at its image price,
-  plus its input, for every Nano Banana model: about $1.97 for Nano Banana 3,
-  $0.98 for 2.1, $0.12 for 2 Lite, $1.97 for 2, $3.93 for Pro and $0.98 for
-  2.5, at any size. Before, it counted one image plus the output limit as
-  text and thinking, which a reply with several images could pass. The
-  estimate shown before you send, and when you're asked for your OK, are
-  unchanged (one image). With the cap on, the bound is what's held while the
-  request runs, so requests sent at the same time see it in their cap and
-  budget checks. With the cap off, nothing changes.
+- **When the daily cap stops an image at Send, the message says what it
+  needed and what was left**, for example: "Nano Banana 3 needs up to $0.53
+  of room under your daily cap ($0.46 left today). Nothing was sent or
+  charged. Raise the cap in Settings → Billing & budget." The same for every
+  image model, in Direct mode and through the chat's `create_image` /
+  `edit_image` tools.
 
 ### Known limits
 
@@ -51,17 +47,22 @@ pricing page and image generation guide (aistudio.google.com/docs).
   yet: see `docs/nano-banana-3-findings.md` for what each would take.
 - **8K** isn't offered yet: an 8K image (about 67 megapixels, $0.34) comes
   back inside the reply and may be too big for the app's limit on one reply.
-- **With the daily cap on, a Google image request needs its whole bound of
-  room under the cap** (above), even though its estimate is much lower. This
-  shows only at Send: the request stops right before it's sent and says what
-  it needs ("Nano Banana 3 needs up to $1.97 of room under your daily cap
-  ($0.96 left today). Nothing was sent or charged. Raise the cap in Settings
-  → Billing & budget."); the estimate doesn't warn first. With a $1 cap,
-  Nano Banana 3, Nano Banana 2 and Pro can't be sent at all, and 2.1 and 2.5
-  only while almost nothing has been spent that day.
-- The bound assumes Google's output limit covers image tokens (images are
-  billed and reported as output tokens, but Google doesn't say the limit
-  includes them). If it doesn't, nothing documented bounds a reply.
+- **A Google reply with several images** (for example, when you ask Nano
+  Banana 3 to split a picture into layers) can cost more than the app held
+  for it, which counts one image (about $0.53 for Nano Banana 3 at 1K with
+  the daily cap on), so it can go a little over the daily cap or a budget.
+  The app records the real usage Google reports once the reply is back. If
+  Google reports no usage, the reply counts exactly what was held for it
+  (with the daily cap off, its estimate), which can be less than Google
+  charged.
+- **With the daily cap on, a Google image request needs room for its bound**
+  (one image plus the model's whole output limit as thinking and text: about
+  $0.53 for Nano Banana 3 at 1K), not just its estimate. This shows only at
+  Send: the request stops right before it's sent and says what it needs
+  (above); the estimate doesn't warn first.
+- An image that can't be written to the library folder or to the app's
+  pending folder (where it waits when the library can't be reached) can
+  still be lost, as in 1.8.2: Google keeps nothing to fetch again.
 - A Google reply over the app's 96 MB limit for one reply (very large or
   very many images) fails after Google may have charged it: nothing is saved,
   and what was held for it stays counted for the day.
@@ -76,34 +77,29 @@ pricing page and image generation guide (aistudio.google.com/docs).
   the very last step before they're sent**, after the input images are
   loaded and the request is written down, as Google video already did. If a
   limit changed since your OK, nothing is held or sent: "Your limits
-  changed … Ask again." The limit settings are noted at your OK (the daily
-  cap on or off and its amount, every budget's amount and hard stop,
-  overall, video, batch and each provider's) and compared right before the
-  request: any change stops it (for example, the daily cap turned on while
-  a large image was loading). (The message no longer says "clip": it's the
-  same for video.) This covers Direct mode, Remove background and
-  variations, and the chat's `create_image` / `edit_image` tools. (Before,
-  and in 1.8.2, the last check came before the request was written down
-  and its images were loaded, so a limit changed in the meantime wasn't
-  seen.)
-- **A Google reply that comes back with no usage reported now counts its
-  full bound** (the model's whole output limit at its image price, plus its
-  input: about $1.97 for Nano Banana 3), with the daily cap on or off, once,
-  split across its images: never $0, never the estimate. It may count more
-  than Google charged (the safe side). This applies to every Nano Banana
-  model; before, such an image was counted as $0.
+  changed … Ask again." The limit settings are noted at your OK (the
+  per-request "ask above" amount, the daily cap on or off and its amount,
+  and every budget's amount and hard stop: overall, video, batch and each
+  provider's) and compared right before the request: any change stops it
+  (for example, the daily cap turned on while a large image was loading).
+  (The message no longer says "clip": it's the same for video.) This covers
+  Direct mode, Remove background and variations, and the chat's
+  `create_image` / `edit_image` tools. (Before, and in 1.8.2, the last
+  check came before the request was written down and its images were
+  loaded, so a limit changed in the meantime wasn't seen.)
+- **A Google reply that comes back with no usage reported counts exactly
+  what was held for it**, as written down before it was sent (the estimate
+  with the daily cap off, the bound with it on), once, split across its
+  images: never $0, and never worked out again afterwards. This applies to
+  every Nano Banana model; before, such an image was counted as $0.
 - **Every image in a Google reply is saved.** Google doesn't promise how
   many images one request makes (Nano Banana 3's layers and cutouts come as
   several, and Nano Banana Pro can mix text and pictures). The app kept only
   the last image of a reply while you were charged for all of them; now each
-  one is saved, in order (`_1`, `_2`…), with the request's cost split between
-  them, in Direct mode and through the chat's image tools. This applies to
-  every Nano Banana model (the loss was in 1.8.2 too).
-- **A paid image whose save fails is kept.** If saving one image of a reply
-  fails, it's kept in the app's pending folder, as when the library folder
-  can't be reached, and moved into the library later; the reply's other
-  images are saved as usual. Before, such an image was lost (Google keeps
-  nothing to fetch again).
+  one is saved in order, the same way as any other image, with the
+  request's cost split between them, in Direct mode and through the chat's
+  image tools. This applies to every Nano Banana model (the loss was in
+  1.8.2 too).
 
 ## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 
