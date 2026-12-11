@@ -3,6 +3,129 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.8.3: Nano Banana 3
+
+Google's new image model, released on December 8, 2026. No new
+dependencies or hosts: it goes to the same Gemini API address as the other
+Nano Banana models. Checked on 2026-12-10 against Google's model page,
+pricing page and image generation guide (aistudio.google.com/docs).
+
+### Added
+
+- **Nano Banana 3** (`gemini-nano-banana-3`) in the Create picker, with a
+  Google key whose models list has it: new images and edits (by describing
+  the change), up to 14 reference images, one image per send like the other
+  Nano Banana models. Resolution 1K (default), 2K or 4K, billed as 1,120,
+  1,680 or 3,780 image tokens at $30 per million (about $0.034, $0.050 and
+  $0.113 an image); the 14 aspect ratios; thinking Minimal, Medium (default)
+  or High. Input is $1.50 and text and thinking $7.50 per million tokens.
+  The app's default image model (GPT Image 2.6 Sunburst) and Google's
+  "Default" badge (Nano Banana 2.1) don't change.
+- **PNG on Nano Banana 3 is asked for by name.** Without it Google returns a
+  JPEG for a picture with no transparency; with Format → PNG you get a PNG.
+  Other Gemini models are sent exactly as before.
+- **Background → Transparent on Nano Banana 3** (Google's native alpha
+  transparency): a PNG with a real transparent background, at no extra cost.
+  Like GPT-Image, it needs Format → PNG (Transparent with JPEG becomes Auto,
+  and the app says so), and the transparent-cutouts skill is added by itself.
+  **Remove background** on an image's menu works with it too. Other Gemini
+  image models still don't offer Transparent.
+
+### Changed
+
+- **When the daily cap stops an image at Send, the message says what it
+  needed and what was left**, for example: "Nano Banana 3 needs up to $0.53
+  of room under your daily cap ($0.46 left today). Nothing was sent or
+  charged. Raise the cap in Settings → Billing & budget." The same for every
+  image model, in Direct mode and through the chat's `create_image` /
+  `edit_image` tools.
+
+### Known limits
+
+- Nano Banana 3's other new features (8K, layers, cutouts of several objects
+  in one reply, layered SVG, upscaling, painted-mask edits) aren't in the app
+  yet: see `docs/nano-banana-3-findings.md` for what each would take.
+- **8K** isn't offered yet: an 8K image (about 67 megapixels, $0.34) comes
+  back inside the reply and may be too big for the app's limit on one reply.
+- **A Google reply with several images** (for example, when you ask Nano
+  Banana 3 to split a picture into layers) can cost more than the app held
+  for it, which counts one image (about $0.53 for Nano Banana 3 at 1K with
+  the daily cap on), so it can go a little over the daily cap or a budget.
+  The app records the real usage Google reports once the reply is back. If
+  Google reports no usage, the reply counts exactly what was held for it
+  (with the daily cap off, its estimate), which can be less than Google
+  charged.
+- **With the daily cap on, a Google image request needs room for its bound**
+  (one image plus the model's whole output limit as thinking and text: about
+  $0.53 for Nano Banana 3 at 1K), not just its estimate. This shows only at
+  Send: the request stops right before it's sent and says what it needs
+  (above); the estimate doesn't warn first.
+- An image that can't be written to the library folder or to the app's
+  pending folder (where it waits when the library can't be reached) can
+  still be lost, as in 1.8.2: Google keeps nothing to fetch again.
+- A Google reply over the app's 96 MB limit for one reply (for example,
+  several 4K layers) fails before any of its images is saved, though Google
+  may have charged it; what was held for it stays counted for the day (as
+  in 1.8.2).
+- Quitting the app while a Direct-mode reply is still saving its images can
+  lose the ones not yet written to disk, and Google keeps nothing to fetch
+  again (as in 1.8.2).
+- If the connection drops after Google has taken an image request from the
+  chat's `create_image` or `edit_image`, the chat model can ask for the same
+  image again in that reply, and both may be charged (as in 1.8.2).
+- If writing a finished image's cost to disk fails (for example, the file is
+  locked for a moment) and the app is then closed, the next start counts
+  that request only as held for its day ("may have been charged"), not as
+  spending, so the month's totals can miss it (as in 1.8.2).
+- As in 1.8.2: pressing End within a moment of opening Settings can stop
+  short while some sections are still loading their content (press End
+  again), and Back into Settings can come back lower than where you left it
+  while a section above (such as Phone) is still loading its content.
+
+### Fixed
+
+- **Google images (every Nano Banana model) check your limits once more as
+  the very last step before they're sent**, after the input images are
+  loaded and the request is written down, as Google video already did. If a
+  limit changed since your OK, nothing is held or sent: "Your limits
+  changed … Ask again." The limit settings are noted at your OK (the
+  per-request "ask above" amount, the daily cap on or off and its amount,
+  and every budget's amount and hard stop: overall, video, batch and each
+  provider's) and compared right before the request: any change stops it
+  (for example, the daily cap turned on while a large image was loading).
+  (The message no longer says "clip": it's the same for video.) This covers
+  Direct mode, Remove background and variations, and the chat's
+  `create_image` / `edit_image` tools. (Before, and in 1.8.2, the last
+  check came before the request was written down and its images were
+  loaded, so a limit changed in the meantime wasn't seen.)
+- **When that last check stops an image or video the chat asked for, the
+  reply ends there.** The chat model can't ask for it again in the same
+  reply (before, it could try again and get through under the changed
+  limits without a new OK), and no other tool call in it runs. The reply
+  says so; send a new message to ask again. This covers a change to your
+  limits and the daily cap's room being taken by another chat meanwhile.
+  Each refused call keeps its refusal as its result in the chat, so the next
+  message in the same chat goes through normally (a Gemini chat model needs
+  every earlier call it's sent back to come with its result).
+- **A Gemini chat goes on normally after a reply cut short right after a
+  tool**, when the reply reached the app's limit on tool steps or you pressed
+  "Send now" while it was using a tool. Each tool call goes back with its
+  result, so the next message in that chat isn't refused by Google. Before,
+  and in 1.8.2, it could be.
+- **A Google reply that comes back with no usage reported counts exactly
+  what was held for it**, as written down before it was sent (the estimate
+  with the daily cap off, the bound with it on), once, split across its
+  images: never $0, and never worked out again afterwards. This applies to
+  every Nano Banana model; before, such an image was counted as $0.
+- **Every image in a Google reply is saved.** Google doesn't promise how
+  many images one request makes (Nano Banana 3's layers and cutouts come as
+  several, and Nano Banana Pro can mix text and pictures). The app kept only
+  the last image of a reply while you were charged for all of them; now each
+  one is saved in order, the same way as any other image, with the
+  request's cost split between them, in Direct mode and through the chat's
+  image tools. This applies to every Nano Banana model (the loss was in
+  1.8.2 too).
+
 ## 1.8.2: CI stability (Settings opens in steps; sections render on their own)
 
 A small fix release: some browser tests failed at random on CI's Windows
@@ -57,6 +180,13 @@ setting work as before.
 - **Searching for a phone setting while the phone status is still being
   checked** shows its row ("Checking…") instead of a match in an empty
   section.
+
+### Known limits
+
+- Pressing End within a moment of opening Settings can stop short while some
+  sections are still loading their content; press End again.
+- Back into Settings can come back lower than where you left it while a
+  section above (such as Phone) is still loading its content.
 
 ### Fixed (tests)
 

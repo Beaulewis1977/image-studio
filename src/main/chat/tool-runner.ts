@@ -36,6 +36,7 @@ import { appError, toErrorInfo } from '@shared/errors'
 import {
   approvalCovers,
   gate,
+  limitSnapshot,
   needItems,
   uncovered,
   type GateInput,
@@ -59,7 +60,7 @@ import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { ClipRunner } from './clips'
 import type { JobJournal, JobRecord } from './jobs'
-import type { PaidWork } from './paid-work'
+import { heldCost, type PaidWork } from './paid-work'
 import type { Live, Runtime } from './runtime'
 import type { SpendLedger } from './spend'
 
@@ -116,7 +117,11 @@ const CAPPED =
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
 const LIMITS_CHANGED =
-  'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
+  'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
+const LIMITS_STOP_NOTE =
+  'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.'
+const LIMITS_STOP_TELL =
+  'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 
@@ -174,6 +179,12 @@ export class ToolRunner {
       ...(plugin?.card.icon ? { icon: plugin.card.icon } : {}),
       status: 'running',
       ...(model ? { model } : {})
+    }
+    // The final limits check refused a send in this reply (1.8.3): nothing
+    // else in it runs, and the reply ends after this step.
+    if (live.limitsRefused) {
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: LIMITS_STOP_NOTE })
+      return { item: answer(LIMITS_STOP_TELL), cost: ZERO_COST }
     }
     // Read the skill first (Phase 14a): an image call in the same step as
     // load_skill is refused (free; nothing is sent), and made in the next step.
@@ -338,6 +349,12 @@ export class ToolRunner {
         confirm: undefined
       }))
     } else h.addItem(sid, rt, asstId, tool)
+    // The limit settings this call was OK'd under (1.8.3): an image compares
+    // them right before it's sent.
+    const limitsAtOk = limitSnapshot(h.settings().spending)
+    // An image's daily-cap stop says what it needs and what's left (1.8.3).
+    const capLabel =
+      !priced.video && model ? (h.registry.model(model)?.label ?? model.model) : undefined
     const reserveKey = `${asstId}:${call.id}`
     let toolCost = estimate
     let toolJob: string | undefined
@@ -363,7 +380,7 @@ export class ToolRunner {
           }))
           return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
         }
-        const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video)
+        const capNow = h.paid.claim(reserveKey, toolCost, !!priced.video, capLabel)
         if (capNow) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({
             ...(i as ReplyTool),
@@ -414,6 +431,9 @@ export class ToolRunner {
         live.quitting = true
         throw new Error('The app is quitting: nothing was run.')
       }
+      // What's held for it, as written in its job before it's sent (1.8.3):
+      // what a result with no usage reported counts.
+      const held = heldCost(job)
       // A long job's own stop (its card's): the reply's Stop reaches it only
       // until it's handed over to the clip runner.
       const own = plugin.detach ? new AbortController() : undefined
@@ -426,29 +446,45 @@ export class ToolRunner {
       const runCtx: RunCtx = {
         ...ctx,
         ...(own ? { signal: own.signal } : {}),
-        // A clip: the whole gate again at its bound, as the last step before
-        // its POST (after every journal write). One that now needs an OK you
-        // didn't give isn't held or sent.
-        ...(priced.video
-          ? {
-              beforeSend: () => {
-                h.spend.release(reserveKey)
-                // Stopped while it was written down: nothing is held or sent (not charged).
-                if (live.abort.signal.aborted)
-                  throw new ProviderError(
-                    appError('cancelled', 'Stopped', 'The video was stopped. Nothing was sent.'),
-                    'no'
-                  )
-                const again = gateNow()
-                if (again && (again.blocked || uncovered(again, approved).length))
-                  throw new ProviderError(
-                    appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
-                    'no'
-                  )
-                h.spend.reserve(reserveKey, toolCost.usd, { [spec.provider]: toolCost.usd }, true)
-              }
-            }
-          : {}),
+        // The whole gate again (a clip at its bound), as the last step before
+        // the POST (after every journal write; a provider that sends in one
+        // step calls it: Gemini's images and clips). One that now needs an OK
+        // you didn't give isn't held or sent.
+        beforeSend: () => {
+          h.spend.release(reserveKey)
+          // Stopped while it was written down: nothing is held or sent (not charged).
+          if (live.abort.signal.aborted)
+            throw new ProviderError(
+              appError(
+                'cancelled',
+                'Stopped',
+                `${priced.video ? 'The video' : 'It'} was stopped. Nothing was sent.`
+              ),
+              'no'
+            )
+          const again = gateNow()
+          if (
+            (!priced.video && limitSnapshot(h.settings().spending) !== limitsAtOk) ||
+            (again && (again.blocked || uncovered(again, approved).length))
+          ) {
+            // The reply ends after this step (1.8.3): the chat model can't ask again in it.
+            live.limitsRefused = true
+            throw new ProviderError(
+              appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
+              'no'
+            )
+          }
+          if (priced.video) {
+            h.spend.reserve(reserveKey, toolCost.usd, { [spec.provider]: toolCost.usd }, true)
+            return
+          }
+          // Held against the daily cap again (its bound while the cap is on).
+          const cap = h.paid.claim(reserveKey, toolCost, false, capLabel)
+          if (cap) {
+            live.limitsRefused = true
+            throw new ProviderError(appError('spend_limit', 'Daily cap reached', cap.message), 'no')
+          }
+        },
         onJob: async (handle: JobHandle) => {
           try {
             await h.jobs.attach(job.id, handle)
@@ -473,6 +509,9 @@ export class ToolRunner {
             index,
             dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
           }),
+        // No usage reported: exactly what was held for this call, as written
+        // in its job before it was sent (1.8.3).
+        ...(held ? { held } : {}),
         // Through this reply's own runtime (not looked up again by session).
         // Each image records the tool that made it (Phase 4: the gallery's origin).
         saveResults: (results, meta) =>
@@ -550,7 +589,8 @@ export class ToolRunner {
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
       const result = await ran.finish()
-      const cost = costOf(ran.usage, h.registry.prices())
+      // No usage reported: exactly what was held for it, once (1.8.3).
+      const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',

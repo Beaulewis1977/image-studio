@@ -60,6 +60,7 @@ import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from
 import { appError, toErrorInfo } from '@shared/errors'
 import {
   gate,
+  limitSnapshot,
   needItems,
   phoneMayConfirm,
   spendWarnings,
@@ -152,7 +153,7 @@ import {
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { heldAs, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
+import { heldAs, heldCost, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
@@ -307,8 +308,11 @@ function hardStopText(need: ConfirmNeed): string {
 }
 
 export const LIMITS_CHANGED = 'Your limits changed'
+/** A reply stopped because the final limits check refused a tool's send (1.8.3). */
+export const LIMITS_STOPPED =
+  'Your spending limits stopped a request right before it was sent (nothing was charged), so this reply stopped here. Send a new message to ask again.'
 const LIMITS_CHANGED_MORE =
-  'Your spending limits changed since you OK’d this clip, so it wasn’t sent (nothing was charged). Ask again.'
+  'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
 
 /** One clip at a time, in every chat (Phase 9b). */
 /** Keep outside the mask (Phase 14c): its kept version is in the Trash. */
@@ -1643,7 +1647,7 @@ export class ChatService {
       const info = this.d.registry.model(base.imageModel)
       if (!info?.image?.backgrounds.includes('transparent'))
         throw new Error(
-          `${info?.label ?? base.imageModel.model} can’t make transparent backgrounds. Pick a model that can (GPT-Image 2.5 or 2.6).`
+          `${info?.label ?? base.imageModel.model} can’t make transparent backgrounds. Pick a model that can (GPT-Image 2.5 or 2.6, or Nano Banana 3).`
         )
       draft.text = [
         'Remove the background: keep the subject exactly as it is, on a fully transparent background.',
@@ -2282,6 +2286,7 @@ export class ChatService {
       assistantId: asst.id,
       // What your OK covered (it was given, or nothing needed one, to get here).
       okd: est.confirm ? needItems(est.confirm) : [],
+      limits: limitSnapshot(this.d.settings().spending),
       ...(phone ? { phone: true } : {})
     }
     rt.live = live
@@ -3233,6 +3238,14 @@ export class ChatService {
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
+    // A reply that ends right after its tools ran, with no further round (a
+    // refused send, "Send now", the tool-step limit): the provider's note is
+    // rebuilt from the context that holds their results, so every call it
+    // sends back next turn has its result (Gemini keeps its steps; 1.8.3).
+    const closeAfterTools = (): void => {
+      const closing = provider.chat?.noteAfterTools?.(req)
+      if (closing && lastOutcome) lastOutcome = { ...lastOutcome, state: closing }
+    }
     // A reply picked up after a restart goes on from the step it was in.
     const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
     for (let round = 0; round < maxRounds; round++) {
@@ -3241,6 +3254,18 @@ export class ChatService {
       const step = stepBase + round
       this.replyStep.set(asstId, step)
       if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
+      // The final limits check refused a tool's send (1.8.3): the reply ends
+      // here, between steps (what it already did is kept); a new message needs
+      // a new OK.
+      if (round > 0 && live.limitsRefused) {
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []), LIMITS_STOPPED]
+        }))
+        // Each refused call's refusal is its result in the provider's note too.
+        closeAfterTools()
+        break
+      }
       // "Send now" while this reply works: it ends here, between steps (what it
       // already did is kept), and the new message goes next with the whole chat,
       // so the model reads it before it goes on.
@@ -3249,6 +3274,7 @@ export class ChatService {
           ...m,
           notices: [...(m.notices ?? []), STEERED]
         }))
+        closeAfterTools()
         break
       }
       // The daily cap was turned on while this reply worked: the built-in image
@@ -3560,7 +3586,7 @@ export class ChatService {
         ],
         ...(outcome.state && !unchained ? { state: outcome.state } : {})
       }
-      if (round === maxRounds - 1)
+      if (round === maxRounds - 1) {
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
           notices: [
@@ -3568,6 +3594,8 @@ export class ChatService {
             `The chat model kept calling tools, so the app stopped it after ${maxRounds} round${maxRounds === 1 ? '' : 's'}.`
           ]
         }))
+        closeAfterTools()
+      }
     }
     // The provider's note for next turn: it now covers this reply too. A turn
     // with the app's tools starts fresh next time (the copy is rebuilt),
@@ -4046,6 +4074,7 @@ export class ChatService {
       throw new ProviderError(appError('bad_request', 'That format isn’t available', refused), 'no')
     const opts = this.imageOptions(send, info, ri.inputs.length > 0)
     const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
+    const label = info?.label ?? send.imageModel.model
     let directCost: Cost
     let job: JobRecord
     // Held against the cap, then written down; checked again if the cap's
@@ -4055,7 +4084,7 @@ export class ChatService {
       directCost = this.capOn()
         ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
         : est
-      const block = this.paid.claim(asstId, directCost)
+      const block = this.paid.claim(asstId, directCost, false, label)
       if (block) throw this.capError(block)
       this.patch(sid, rt, asstId, (m) => ({ ...m, status: 'streaming' }))
       job = await this.d.jobs.begin({
@@ -4098,6 +4127,30 @@ export class ChatService {
         },
         {
           signal: live.abort.signal,
+          // The gate again, as the last step before the POST (after the input
+          // images are loaded and every journal write; Gemini calls it): one
+          // that now needs an OK you didn't give isn't held or sent.
+          beforeSend: () => {
+            this.d.spend.release(asstId)
+            // Stopped while it was written down or loaded: nothing is held or sent.
+            if (live.abort.signal.aborted)
+              throw new ProviderError(
+                appError('cancelled', 'Stopped', 'The image was stopped. Nothing was sent.'),
+                'no'
+              )
+            // Any limit setting changed since your OK (the daily cap turned on or
+            // lowered, a budget or its hard stop): nothing is held or sent.
+            if (
+              (live.limits && live.limits !== limitSnapshot(this.d.settings().spending)) ||
+              this.limitsChanged(est, undefined, user.origin, live.okd, false)
+            )
+              throw new ProviderError(
+                appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
+                'no'
+              )
+            const block = this.paid.claim(asstId, directCost, false, label)
+            if (block) throw this.capError(block)
+          },
           onJob: async (h) => {
             live.handle = h
             await this.d.jobs.attach(job.id, h)
@@ -4143,7 +4196,11 @@ export class ChatService {
         notices: [...(m.notices ?? []), ...outcome.notices!]
       }))
     // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-    const cost = costOf(outcome.usage, this.d.registry.prices())
+    // No usage reported (1.8.3): exactly what was held for it, as written in
+    // its job before it was sent (never worked out again), once, split across
+    // its images.
+    const cost =
+      (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
     this.assignDirectCosts(rt, asstId, cost)
     await this.paid.settle(sid, rt, asstId, job.id, cost, {
       final: true,
@@ -4337,22 +4394,24 @@ export class ChatService {
   }
 
   /**
-   * The whole gate again for a clip at its bound, right before its money is
-   * held (Phase 9b): true when it now needs an OK you didn't give (a budget
-   * lowered, a hard stop reached, the cap) — then nothing is held or sent.
+   * The whole gate again right before a request's money is held (a clip at
+   * its bound, Phase 9b; an image at its estimate, 1.8.3): true when it now
+   * needs an OK you didn't give (a budget lowered, a hard stop reached, the
+   * cap) — then nothing is held or sent.
    */
   private limitsChanged(
     estimate: Cost,
-    bound: Cost,
+    bound: Cost | undefined,
     origin: RequestOrigin | undefined,
-    okd: readonly string[] | undefined
+    okd: readonly string[] | undefined,
+    video = true
   ): boolean {
     const need = gate({
       estimate,
-      bound,
-      video: true,
+      ...(bound ? { bound } : {}),
+      video,
       spending: this.d.settings().spending,
-      ...this.d.spend.snapshot(bound),
+      ...this.d.spend.snapshot(bound ?? estimate),
       ...this.from(origin)
     })
     return !!need && (!!need.blocked || uncovered(need, new Set(okd ?? [])).length > 0)

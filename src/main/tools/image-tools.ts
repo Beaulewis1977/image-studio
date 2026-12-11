@@ -456,8 +456,10 @@ function imagePlugin(
             },
             ctx
           )
+      const usageMissing = !a.video && !!(outcome as ImageOutcome).usageMissing
       return {
         usage: outcome.usage,
+        ...(usageMissing ? { usageMissing: true } : {}),
         ...(a.video ? { results: outcome.results } : {}),
         // Paid: from here a failure leaves its journal entry open (picked up after a restart).
         finish: async () => {
@@ -484,8 +486,11 @@ function imagePlugin(
               ? {}
               : {
                   estimate: d.imageEstimate(a.ref, a.opts!, a.prompt.length, a.inDims),
+                  // No usage reported: what was held for the call, split (1.8.3).
                   cost: shareOf(
-                    costOf(outcome.usage, d.registry.prices()),
+                    usageMissing && ctx.held
+                      ? ctx.held
+                      : costOf(outcome.usage, d.registry.prices()),
                     Math.max(1, outcome.results.length)
                   )
                 })

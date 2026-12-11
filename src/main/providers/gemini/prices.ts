@@ -1,6 +1,6 @@
 // Google Gemini prices (paid tier, standard), checked 2026-11-24 against
 // https://aistudio.google.com/docs/pricing.md and each model's page (video:
-// 2026-11-28). USD per 1M tokens. Google bills the models' thinking as output
+// 2026-11-28; Nano Banana 3: 2026-12-10). USD per 1M tokens. Google bills the models' thinking as output
 // tokens, image models' pictures as image output tokens (a set number per
 // size), and video as video output tokens (a set number per second at each
 // resolution: Gemini Omni 1.2 Flash, 1,931 at 360p and 5,792 at 720p).
@@ -24,10 +24,11 @@ import {
   videoTokensPerSecond
 } from './capabilities'
 
-export const PRICES_CHECKED = '2026-11-28'
+export const PRICES_CHECKED = '2026-12-10'
 export const PRICE_SOURCES = [
   'https://aistudio.google.com/docs/pricing.md',
   'https://aistudio.google.com/docs/image-generation.md',
+  'https://aistudio.google.com/docs/models/gemini-nano-banana-3.md',
   'https://aistudio.google.com/docs/models/gemini-omni-flash.md'
 ]
 
@@ -86,6 +87,8 @@ interface ImagePrices {
 }
 
 const IMAGE: Record<string, ImagePrices> = {
+  // $0.0336 a 1K image, $0.0504 at 2K, $0.113 at 4K (Nano Banana 3's page).
+  'gemini-nano-banana-3': { input: 1.5, output: 7.5, image: 30 },
   'gemini-nano-banana-2.1': { input: 1.5, output: 7.5, image: 30 },
   'gemini-3.1-flash-lite-image': { input: 0.25, output: 1.5, image: 30 },
   'gemini-3.1-flash-image': { input: 0.5, output: 3, image: 60 },

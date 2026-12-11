@@ -41,6 +41,8 @@ import {
 import {
   chatRow,
   GEMINI_ID,
+  imageBackgroundToSend,
+  imageMimeToSend,
   imageSizeToSend,
   imageThinkingToSend,
   ratioToSend,
@@ -180,6 +182,16 @@ function nextNote(
     // Keyed by the app's own items, so it still applies after the app's tools ran.
     keepAfterTools: true
   }
+}
+
+/**
+ * The note for a reply that ends right after the app's tools ran (1.8.3):
+ * its whole transcript, each function_call with the function_result the app
+ * gave it (a refusal too), with no new turn. Google needs every call it's
+ * sent back paired with its result (stateless mode).
+ */
+export function noteAfterTools(req: ChatRequest): ChatState {
+  return nextNote(req.model, req.context, knownSteps(req.state, req.context), [])
 }
 
 // ─── The app's copy of the conversation → Interactions input steps ──────
@@ -660,21 +672,31 @@ export async function runChat(
 
 // ─── Images ─────────────────────────────────────────────────────────────
 
-/** One picture: a request of its own (Google doesn't promise a number of images per request). */
+/**
+ * One request (one send). Google doesn't promise a number of images per
+ * reply ("won't always follow the exact number"; layers and cutouts come as
+ * several): every image in it is returned, in order, so none that was paid
+ * for is lost.
+ */
 async function oneImage(
   client: GeminiClient,
   req: ImageRequest,
   inputs: Json[],
   ctx: ImageContext
-): Promise<{ result: ResultRef | null; usage: UsageLine[]; text: string }> {
+): Promise<{ results: ResultRef[]; usage: UsageLine[]; usageMissing: boolean; text: string }> {
   const ratio = ratioToSend(req.model, req.options.size)
   const size = imageSizeToSend(req.model, req.options.extras.image_size)
   const level = imageThinkingToSend(req.model, req.options.extras.thinking_level)
+  const mime = imageMimeToSend(req.model, req.options.format)
+  // Transparent goes only with PNG (the options never pair it with JPEG).
+  const background =
+    mime === 'image/jpeg' ? undefined : imageBackgroundToSend(req.model, req.options.background)
   const format: Json = {
     type: 'image',
     ...(ratio ? { aspect_ratio: ratio } : {}),
     ...(size ? { image_size: size } : {}),
-    ...(req.options.format === 'jpeg' ? { mime_type: 'image/jpeg' } : {})
+    ...(mime ? { mime_type: mime } : {}),
+    ...(background ? { background } : {})
   }
   const body: Json = {
     model: req.model,
@@ -687,22 +709,32 @@ async function oneImage(
     body,
     signal: ctx.signal,
     timeoutMs: 300_000,
-    maxBytes: 96 * 1024 * 1024
+    maxBytes: 96 * 1024 * 1024,
+    // The final spending check: after the input images are loaded and every
+    // journal write, as the last step before the POST (it throws to send nothing).
+    ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
   })
   const status = String(it?.status ?? '')
   const steps = Array.isArray(it?.steps) ? (it.steps as Json[]) : []
-  let image: { mime: string; data: string } | null = null
+  const images: { mime: string; data: string }[] = []
   const text: string[] = []
   for (const s of steps) {
     if (s.type !== 'model_output' || !Array.isArray(s.content)) continue
     for (const c of s.content as Json[]) {
       if (c.type === 'image' && typeof c.data === 'string')
-        image = { mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png', data: c.data }
+        images.push({
+          mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png',
+          data: c.data
+        })
       // A result URI is never downloaded in 9a (the allow-list has no Google storage host).
       else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
     }
   }
-  const lines = imageUsage(req.model, it?.usage as GeminiUsage | undefined, !!image)
+  const u = it?.usage as GeminiUsage | undefined
+  const lines = imageUsage(req.model, u, images.length > 0)
+  // Pictures came back with no usage reported (or no output counted): the app
+  // settles the request at exactly what it held for it, never $0.
+  const usageMissing = images.length > 0 && !num(u?.total_output_tokens)
   if (status === 'failed')
     throw new ProviderError(
       {
@@ -714,13 +746,12 @@ async function oneImage(
       'maybe'
     )
   return {
-    result: image
-      ? {
-          kind: 'bytes',
-          image: { mime: image.mime, bytes: new Uint8Array(Buffer.from(image.data, 'base64')) }
-        }
-      : null,
+    results: images.map((image) => ({
+      kind: 'bytes',
+      image: { mime: image.mime, bytes: new Uint8Array(Buffer.from(image.data, 'base64')) }
+    })),
     usage: lines,
+    usageMissing,
     text: text.join('\n').trim()
   }
 }
@@ -730,7 +761,8 @@ export async function runImages(
   req: ImageRequest,
   ctx: ImageContext
 ): Promise<ImageOutcome> {
-  // One image per send (the capability map's maxCount is 1): one request.
+  // One request per send (the capability map's maxCount is 1); every image
+  // that comes back in it is kept.
   // The input images go inline; the whole request (prompt, images, options)
   // must fit in Google's 20 MB, measured before anything is sent.
   const inputs: Json[] = []
@@ -743,7 +775,7 @@ export async function runImages(
     )
   const one = await oneImage(client, req, inputs, ctx)
   // No picture: the hold stays (maybe charged), and the error says what Google said.
-  if (!one.result)
+  if (!one.results.length)
     throw new ProviderError(
       {
         ...geminiError('no_image', undefined),
@@ -754,8 +786,9 @@ export async function runImages(
       'maybe'
     )
   return {
-    results: [one.result],
+    results: one.results,
     usage: one.usage,
+    ...(one.usageMissing ? { usageMissing: true } : {}),
     ...(one.text ? { notices: [one.text.slice(0, 500)] } : {})
   }
 }

@@ -123,12 +123,19 @@ const run = (p: Promise<unknown>, ok?: string): void => {
 export function ImageCard({
   item,
   messageId,
-  sessionId
+  sessionId,
+  replyWorking
 }: {
   item: ReplyImage
   messageId: string
   /** The chat it's in (its composer gets "Edit", "Use as reference"…). */
   sessionId?: string
+  /**
+   * Its reply is still under way. When it finishes, the card reads its image
+   * again: a reply with several images writes their costs only once every
+   * one of them is saved (1.8.3).
+   */
+  replyWorking?: boolean
 }) {
   // Keep outside the mask (Phase 14c; a button on a masked edit's result, PC
   // only): the kept version is found in the gallery (its lineage), shown
@@ -180,7 +187,12 @@ export function ImageCard({
   const shown = keptId && !showModel ? { ...item, assetId: keptId } : item
   // Its conversions (Convert…) show under it, each with this same card.
   const card = (
-    <ImageCardInner item={shown} messageId={messageId} {...(sessionId ? { sessionId } : {})} />
+    <ImageCardInner
+      item={shown}
+      messageId={messageId}
+      {...(sessionId ? { sessionId } : {})}
+      replyWorking={!!replyWorking}
+    />
   )
   if (item.status !== 'done' || !item.assetId) return card
   return (
@@ -244,11 +256,13 @@ function convertedLabel(a: Asset): string {
 function ImageCardInner({
   item,
   messageId,
-  sessionId: chatId
+  sessionId: chatId,
+  replyWorking = false
 }: {
   item: ReplyImage
   messageId: string
   sessionId?: string
+  replyWorking?: boolean
 }) {
   const catalog = useCatalog()
   const phone = onPhone()
@@ -281,6 +295,7 @@ function ImageCardInner({
     document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')?.focus()
   }
 
+  // Read again when the reply finishes (replyWorking turns false): its costs are there by then.
   useEffect(() => {
     if (item.status !== 'done' || !item.assetId) return
     let live = true
@@ -292,7 +307,7 @@ function ImageCardInner({
     return () => {
       live = false
     }
-  }, [item.status, item.assetId, item.waitingForLibrary, reload])
+  }, [item.status, item.assetId, item.waitingForLibrary, reload, replyWorking])
 
   if (item.status === 'failed')
     return (

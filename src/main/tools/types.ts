@@ -172,6 +172,17 @@ export interface RunCtx extends ToolCallCtx {
   onProgress(fraction: number | null): void
   onPartial(index: number, image: ImageData): void
   /**
+   * The final spending check, called by a provider that sends in one step as
+   * the last step before its request (Gemini's images and clips): it throws
+   * to send nothing.
+   */
+  beforeSend?(): void
+  /**
+   * What's held for this call, as written in its job before it was sent: a
+   * result with no usage reported counts exactly this (1.8.3).
+   */
+  held?: Cost
+  /**
    * Save results into this reply and the library (bytes, or downloads from
    * the URLs the provider returned, never with a key), through the reply's
    * own runtime (it works even if the chat was closed meanwhile).
@@ -207,6 +218,8 @@ export interface ToolResult {
  */
 export interface ToolRun {
   usage: UsageLine[]
+  /** No usage reported: the call settles at exactly what was held for it (1.8.3). */
+  usageMissing?: boolean
   /** A video's results (Phase 9b): a clip that finishes in the background is saved by the clip runner. */
   results?: ResultRef[]
   finish(): Promise<ToolResult>

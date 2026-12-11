@@ -9,7 +9,9 @@
 // Scenarios: the key `sk-fake-gemini-<scenario>-…`, or setScenario():
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503)
-//   midstream (an error event after some text)
+//   midstream (an error event after some text) · nousage (an image comes back
+//   with no usage) · triple (three images in one reply, each billed) ·
+//   triplenousage (three images, no usage)
 // Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
 // refuses `store: true`, `background`, `task` and a missing duration), the
 // clip inline in the stream; nothing is kept, and there's nothing to GET by
@@ -38,6 +40,7 @@ export const FAKE_GEMINI_MODELS = [
   'gemini-4-neon',
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
+  'gemini-nano-banana-3',
   'gemini-nano-banana-2.1',
   'gemini-3.1-flash-lite-image',
   'gemini-3-pro-image',
@@ -228,10 +231,32 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         )
         const f = b.response_format as Json
         const size = String(f.image_size ?? '1K')
-        const tokens = size === '4K' ? 2520 : size === '2K' ? 1680 : size === '512' ? 747 : 1120
-        const mime = f.mime_type === 'image/jpeg' ? 'image/jpeg' : 'image/png'
-        const picture =
-          scenario === 'noimage' ? null : fakePng(`${model}:${lastUserText(input)}:${n}`, 48)
+        const nb3 = model === 'gemini-nano-banana-3'
+        // Only Nano Banana 3 takes `background`; transparent needs PNG (as Google documents).
+        if ('background' in f && !nb3)
+          return err(res, 400, 'invalid_argument', `background isn’t supported for ${model}.`)
+        if (f.background === 'transparent' && f.mime_type === 'image/jpeg')
+          return err(res, 400, 'invalid_argument', 'A transparent background needs image/png.')
+        const tokens =
+          size === '4K' ? (nb3 ? 3780 : 2520) : size === '2K' ? 1680 : size === '512' ? 747 : 1120
+        // Nano Banana 3 returns a JPEG for an opaque picture unless PNG is asked for by name.
+        const mime =
+          f.mime_type === 'image/jpeg' ||
+          (nb3 && f.mime_type !== 'image/png' && f.background !== 'transparent')
+            ? 'image/jpeg'
+            : 'image/png'
+        // A transparent request gets real transparency (its left quarter clear).
+        const pictures =
+          scenario === 'noimage'
+            ? []
+            : Array.from({ length: scenario.startsWith('triple') ? 3 : 1 }, (_, i) =>
+                fakePng(
+                  `${model}:${lastUserText(input)}:${n}:${i}`,
+                  48,
+                  f.background === 'transparent'
+                )
+              )
+        const picture = pictures.length > 0
         return json(res, 200, {
           id,
           status: 'completed',
@@ -241,25 +266,31 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
             { type: 'thought', signature: SIGNATURE },
             {
               type: 'model_output',
-              content: [
-                ...(picture
-                  ? [{ type: 'image', mime_type: mime, data: picture.toString('base64') }]
-                  : [{ type: 'text', text: 'I can’t make that picture.' }])
-              ]
+              content: picture
+                ? pictures.map((p) => ({
+                    type: 'image',
+                    mime_type: mime,
+                    data: p.toString('base64')
+                  }))
+                : [{ type: 'text', text: 'I can’t make that picture.' }]
             }
           ],
-          usage: {
-            total_input_tokens: 20 + inputs.length * 1120,
-            input_tokens_by_modality: [
-              { modality: 'text', tokens: 20 },
-              ...(inputs.length ? [{ modality: 'image', tokens: inputs.length * 1120 }] : [])
-            ],
-            total_output_tokens: picture ? tokens : 12,
-            output_tokens_by_modality: picture
-              ? [{ modality: 'image', tokens }]
-              : [{ modality: 'text', tokens: 12 }],
-            total_thought_tokens: 90
-          }
+          ...(scenario === 'nousage' || scenario === 'triplenousage'
+            ? {}
+            : {
+                usage: {
+                  total_input_tokens: 20 + inputs.length * 1120,
+                  input_tokens_by_modality: [
+                    { modality: 'text', tokens: 20 },
+                    ...(inputs.length ? [{ modality: 'image', tokens: inputs.length * 1120 }] : [])
+                  ],
+                  total_output_tokens: picture ? tokens * pictures.length : 12,
+                  output_tokens_by_modality: picture
+                    ? [{ modality: 'image', tokens: tokens * pictures.length }]
+                    : [{ modality: 'text', tokens: 12 }],
+                  total_thought_tokens: 90
+                }
+              })
         })
       }
 
@@ -277,6 +308,22 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
             'Function call is missing a thought_signature.'
           )
       }
+      // Stateless mode: the history sent back must include each function_call
+      // and "the function_result step containing the output" (Google's function
+      // calling guide, "Stateless function calling", checked 2026-12-10). What
+      // Google answers when a result is missing isn't documented: this 400 and
+      // its message are the fake's own.
+      const resultIds = new Set(
+        input.filter((s) => s.type === 'function_result').map((s) => String(s.call_id))
+      )
+      const unpaired = input.find((s) => s.type === 'function_call' && !resultIds.has(String(s.id)))
+      if (unpaired)
+        return err(
+          res,
+          400,
+          'invalid_argument',
+          `The function_call ${String(unpaired.id)} has no function_result.`
+        )
       const tools = Array.isArray(b.tools) ? (b.tools as Json[]).map((t) => String(t.name)) : []
       const forced = ((b.tool_choice as Json | undefined)?.allowed_tools as Json | undefined)
         ?.tools as string[] | undefined
@@ -344,25 +391,30 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
               : tool === 'edit_image'
                 ? { prompt: `Edit: ${prompt}`, image_ids: ['img_1'] }
                 : { prompt: `Gemini picture: ${prompt}` }
-          const callId = `fc${n}`
-          send({
-            event_type: 'step.start',
-            index,
-            step: { type: 'function_call', id: callId, name: tool, arguments: {} }
-          })
-          const text = JSON.stringify(args)
-          const cut = Math.floor(text.length / 2)
-          send({
-            event_type: 'step.delta',
-            index,
-            delta: { type: 'arguments_delta', arguments: text.slice(0, cut) }
-          })
-          send({
-            event_type: 'step.delta',
-            index,
-            delta: { type: 'arguments_delta', arguments: text.slice(cut) }
-          })
-          send({ event_type: 'step.stop', index })
+          // Tests only (1.8.3): "pair" makes two calls in one step.
+          const calls = /\bpair\b/.test(prompt) && !afterTool ? 2 : 1
+          for (let k = 0; k < calls; k++) {
+            const callId = k ? `fc${n}b` : `fc${n}`
+            send({
+              event_type: 'step.start',
+              index,
+              step: { type: 'function_call', id: callId, name: tool, arguments: {} }
+            })
+            const text = JSON.stringify(args)
+            const cut = Math.floor(text.length / 2)
+            send({
+              event_type: 'step.delta',
+              index,
+              delta: { type: 'arguments_delta', arguments: text.slice(0, cut) }
+            })
+            send({
+              event_type: 'step.delta',
+              index,
+              delta: { type: 'arguments_delta', arguments: text.slice(cut) }
+            })
+            send({ event_type: 'step.stop', index })
+            index++
+          }
           status = 'requires_action'
         }
       }

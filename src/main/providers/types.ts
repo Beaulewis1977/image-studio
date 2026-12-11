@@ -272,6 +272,11 @@ export interface ImageOutcome {
   results: ResultRef[]
   usage: UsageLine[]
   notices?: string[]
+  /**
+   * Images came back with no usage reported (1.8.3): the request settles at
+   * exactly what was held for it, once, split across its images.
+   */
+  usageMissing?: boolean
 }
 
 export interface VideoRequest {
@@ -396,6 +401,14 @@ export interface Estimator {
 
 export interface ChatOps {
   run(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
+  /**
+   * The provider's note for a reply that ends right after the app's tools ran,
+   * with no further round (1.8.3: a send the final limits check refused,
+   * "Send now", the tool-step limit): from `req`, whose context ends with that
+   * step's tool results, so each call kept in the note has its result.
+   * Absent: the last round's note is kept.
+   */
+  noteAfterTools?(req: ChatRequest): ChatState | undefined
   /** Pick up a turn after a restart (absent: the provider can't). `req`: the turn, rebuilt from the app's copy. */
   resume?(handle: JobHandle, req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
   /** Stop it at the provider too, where the provider allows it. */

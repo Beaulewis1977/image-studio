@@ -56,4 +56,10 @@ export interface StubOptions {
   oneImageReply?: boolean
   /** “Cozy reading nook” ends with a finished reply with this text (1.7.2). */
   replyText?: string
+  /**
+   * “Cozy reading nook” ends with a reply still under way whose two images
+   * (layer-1, layer-2) are saved but have no cost yet, as while the app saves
+   * a Google reply with several images (1.8.3); stub.finishLayers ends it.
+   */
+  layersReply?: boolean
 }
