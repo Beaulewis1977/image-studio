@@ -194,11 +194,12 @@ export function capRoomMessage(label: string, needUsd: number, leftUsd: number):
 }
 
 /**
- * The limit settings an OK was given under (1.8.3): the daily cap (on/off
- * and amount) and every budget's on/off, amount and hard stop (overall,
- * video, batch, each provider). A paid image request compares it again
- * right before it's sent: any difference stops it. Credits aren't in it
- * (their balance can change on its own).
+ * The limit settings an OK was given under (1.8.3): the per-request "ask
+ * above" threshold, the daily cap (on/off and amount) and every budget's
+ * on/off, amount and hard stop (overall, video, batch, each provider). A
+ * paid Gemini image request compares it again right before it's sent: any
+ * difference stops it. Credits aren't in it (their balance can change on
+ * its own).
  */
 export function limitSnapshot(s: SpendingSettings): string {
   const b = (l: { enabled: boolean; usd: number; hardStop: boolean }) => [
@@ -207,6 +208,7 @@ export function limitSnapshot(s: SpendingSettings): string {
     l.hardStop
   ]
   return JSON.stringify({
+    askAbove: s.askAboveUsd,
     dailyCap: [s.dailyCap.enabled, s.dailyCap.usd],
     overall: b(s.overall),
     video: b(s.video),

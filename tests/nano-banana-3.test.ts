@@ -619,6 +619,10 @@ describe('a limit setting changed after the OK stops it right before the POST (1
   const capOn = (): void => {
     h!.settings.spending.dailyCap = { enabled: true, usd: 100 }
   }
+  /** The per-request "ask above" threshold lowered, still far above the estimate (so the gate alone wouldn't ask). */
+  const askAbove = (): void => {
+    h!.settings.spending.askAboveUsd = 50
+  }
   const toolCard = async (sid: string): Promise<ReplyTool> => {
     let t: ReplyTool | undefined
     await vi.waitFor(
@@ -633,7 +637,10 @@ describe('a limit setting changed after the OK stops it right before the POST (1
     return t!
   }
 
-  for (const [what, change] of [['the cap turned on', capOn]] as const) {
+  for (const [what, change] of [
+    ['the cap turned on', capOn],
+    ['the ask-above threshold changed', askAbove]
+  ] as const) {
     it(`Direct: ${what} mid-way: nothing held or sent, “Your limits changed”`, async () => {
       h = await chatHarness('nb3-snapshot-direct', {
         spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
