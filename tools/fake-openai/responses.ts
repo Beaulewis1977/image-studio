@@ -170,8 +170,12 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   const sameStep = /\bsamestep\b/.test(prompt)
   const fileName = /\bname:(\S+)/.exec(prompt)?.[1]
   const readSkill = !!skillName && fnNames.includes('load_skill') && !afterTool
+  // Tests only (1.8.3): with "retry", a refusal because the limits changed
+  // is answered by calling the image tool again (the case the app stops).
+  const afterRefusal = afterTool && /\bretry\b/.test(prompt) && /limits changed/i.test(lastOutput)
   // After the skill was read (or the image call waited for it), the image is made.
-  const imageNow = (wantsImage && !afterTool && (!readSkill || sameStep)) || afterSkill
+  const imageNow =
+    (wantsImage && !afterTool && (!readSkill || sameStep)) || afterSkill || afterRefusal
   const events: Json[] = []
   let seq = 0
   const ev = (type: string, rest: Json = {}): void => {
@@ -307,49 +311,54 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
           : null
       : null
   if (fn && !imageTool) {
-    const callId = `call_fake${seq}${Math.random().toString(36).slice(2, 6)}`
-    const fcId = `fc_fake${seq}`
-    const args = JSON.stringify(
-      fn === 'edit_image'
-        ? { prompt: `Edit: ${prompt.trim()}`, image_ids: [target] }
-        : {
-            prompt: `A detailed image of ${prompt.trim()}`,
-            count: null,
-            // Phase 14a (tests only): a file name when the message gives one ("name:<x>").
-            ...(fileName ? { name: fileName } : {})
-          }
-    )
-    ev('response.output_item.added', {
-      output_index: outIndex,
-      item: {
+    // Tests only (1.8.3): "pair" makes two calls in one step.
+    const calls = /\bpair\b/.test(prompt) && !afterTool ? 2 : 1
+    for (let k = 0; k < calls; k++) {
+      const callId = `call_fake${seq}${Math.random().toString(36).slice(2, 6)}`
+      const fcId = `fc_fake${seq}`
+      const args = JSON.stringify(
+        fn === 'edit_image'
+          ? { prompt: `Edit: ${prompt.trim()}`, image_ids: [target] }
+          : {
+              prompt: `A detailed image of ${prompt.trim()}`,
+              count: null,
+              // Phase 14a (tests only): a file name when the message gives one ("name:<x>").
+              ...(fileName ? { name: fileName } : {})
+            }
+      )
+      ev('response.output_item.added', {
+        output_index: outIndex,
+        item: {
+          type: 'function_call',
+          id: fcId,
+          call_id: callId,
+          name: fn,
+          arguments: '',
+          status: 'in_progress'
+        }
+      })
+      ev('response.function_call_arguments.delta', {
+        item_id: fcId,
+        output_index: outIndex,
+        delta: args
+      })
+      ev('response.function_call_arguments.done', {
+        item_id: fcId,
+        output_index: outIndex,
+        arguments: args
+      })
+      const item = {
         type: 'function_call',
         id: fcId,
         call_id: callId,
         name: fn,
-        arguments: '',
-        status: 'in_progress'
+        arguments: args,
+        status: 'completed'
       }
-    })
-    ev('response.function_call_arguments.delta', {
-      item_id: fcId,
-      output_index: outIndex,
-      delta: args
-    })
-    ev('response.function_call_arguments.done', {
-      item_id: fcId,
-      output_index: outIndex,
-      arguments: args
-    })
-    const item = {
-      type: 'function_call',
-      id: fcId,
-      call_id: callId,
-      name: fn,
-      arguments: args,
-      status: 'completed'
+      ev('response.output_item.done', { output_index: outIndex, item })
+      output.push(item)
+      if (k + 1 < calls) outIndex++
     }
-    ev('response.output_item.done', { output_index: outIndex, item })
-    output.push(item)
   }
   if (readSkill) {
     const item = {

@@ -24,6 +24,12 @@ export interface Live {
   okd?: string[]
   /** The limit settings at that OK (limitSnapshot): a Direct image compares them right before it's sent (1.8.3). */
   limits?: string
+  /**
+   * The final limits check refused a tool's send in this reply (1.8.3): no
+   * other tool call in it runs, and it ends after this step (a new message
+   * needs a new OK).
+   */
+  limitsRefused?: boolean
   provider?: Provider
   handle?: JobHandle
   /** Why it's being stopped. */

@@ -118,6 +118,10 @@ const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
 const LIMITS_CHANGED =
   'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
+const LIMITS_STOP_NOTE =
+  'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.'
+const LIMITS_STOP_TELL =
+  'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 
@@ -175,6 +179,12 @@ export class ToolRunner {
       ...(plugin?.card.icon ? { icon: plugin.card.icon } : {}),
       status: 'running',
       ...(model ? { model } : {})
+    }
+    // The final limits check refused a send in this reply (1.8.3): nothing
+    // else in it runs, and the reply ends after this step.
+    if (live.limitsRefused) {
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: LIMITS_STOP_NOTE })
+      return { item: answer(LIMITS_STOP_TELL), cost: ZERO_COST }
     }
     // Read the skill first (Phase 14a): an image call in the same step as
     // load_skill is refused (free; nothing is sent), and made in the next step.
@@ -456,19 +466,24 @@ export class ToolRunner {
           if (
             (!priced.video && limitSnapshot(h.settings().spending) !== limitsAtOk) ||
             (again && (again.blocked || uncovered(again, approved).length))
-          )
+          ) {
+            // The reply ends after this step (1.8.3): the chat model can't ask again in it.
+            live.limitsRefused = true
             throw new ProviderError(
               appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
               'no'
             )
+          }
           if (priced.video) {
             h.spend.reserve(reserveKey, toolCost.usd, { [spec.provider]: toolCost.usd }, true)
             return
           }
           // Held against the daily cap again (its bound while the cap is on).
           const cap = h.paid.claim(reserveKey, toolCost, false, capLabel)
-          if (cap)
+          if (cap) {
+            live.limitsRefused = true
             throw new ProviderError(appError('spend_limit', 'Daily cap reached', cap.message), 'no')
+          }
         },
         onJob: async (handle: JobHandle) => {
           try {

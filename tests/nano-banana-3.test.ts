@@ -16,9 +16,15 @@ import { runImages } from '../src/main/providers/gemini/interactions'
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { startFakeGemini, FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
-import { LIMITS_CHANGED } from '../src/main/chat/service'
+import { LIMITS_CHANGED, LIMITS_STOPPED } from '../src/main/chat/service'
 import type { JobRecord } from '../src/main/chat/jobs'
-import { chatHarness, OPENAI_CHAT, type ChatHarness } from './chat-harness'
+import {
+  chatHarness,
+  GEMINI_CHAT,
+  GEMINI_VIDEO,
+  OPENAI_CHAT,
+  type ChatHarness
+} from './chat-harness'
 
 const NB3 = { provider: 'google', model: 'gemini-nano-banana-3' }
 
@@ -342,8 +348,7 @@ describe('the final spending check is the last step before the POST (Gemini imag
       s.id,
       h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
     )
-    // The tool is refused; the chat's next round then meets the lowered
-    // budget and waits for your OK (so the reply isn't idle).
+    // The tool is refused, and the reply ends there (1.8.3: no further step).
     let t: ReplyTool | undefined
     await vi.waitFor(
       async () => {
@@ -672,4 +677,133 @@ describe('a limit setting changed after the OK stops it right before the POST (1
       expect(h.gemini.bodies.filter((b) => b.model === NB3.model)).toHaveLength(0)
     })
   }
+})
+
+describe('once the final check refuses a tool’s send, the reply ends (1.8.3)', () => {
+  /** A limit setting changed once a job of this kind is written (after the OK, before the POST). */
+  const onceWritten = (op: string, change: () => void): void => {
+    const begin = h!.jobs.begin.bind(h!.jobs)
+    vi.spyOn(h!.jobs, 'begin').mockImplementation(async (j) => {
+      const rec = await begin(j)
+      if (j.op === op) change()
+      return rec
+    })
+  }
+  const toolCards = (m: Message): ReplyTool[] =>
+    (m.items ?? []).filter((i): i is ReplyTool => i.type === 'tool')
+  const chatRounds = () =>
+    h!.fake.calls.filter((c) => c.method === 'POST' && c.path === '/v1/responses').length
+  const nb3Posts = () => h!.gemini.bodies.filter((b) => b.model === NB3.model)
+  /** "Ask before sending above" raised from $100 to $500: the new settings wouldn't ask. */
+  const raiseAskAbove = (): void => {
+    h!.settings.spending.askAboveUsd = 500
+  }
+
+  it('the chat model asking again in a later step: no further step, nothing sent; a new message goes through the gate', async () => {
+    h = await chatHarness('nb3-refused-retry', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    onceWritten('image', raiseAskAbove)
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple, retry', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.notices).toContain(LIMITS_STOPPED)
+    const cards = toolCards(a)
+    expect(cards).toHaveLength(1)
+    expect(cards[0].error?.title).toBe(LIMITS_CHANGED)
+    // The model never got the step in which it would have asked again.
+    expect(chatRounds()).toBe(1)
+    expect(nb3Posts()).toHaveLength(0)
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+    // A new message is a new request: its own gate and OK, then it's sent.
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a green pear', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    const b = reply(await h.idle(s.id))
+    expect(images(b).filter((i) => i.status === 'done')).toHaveLength(1)
+    expect(nb3Posts()).toHaveLength(1)
+  })
+
+  it('a second image call in the same step isn’t run', async () => {
+    h = await chatHarness('nb3-refused-pair', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    onceWritten('image', raiseAskAbove)
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple, pair', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    const a = reply(await h.idle(s.id))
+    const cards = toolCards(a)
+    expect(cards.map((c) => c.name)).toEqual(['create_image', 'create_image'])
+    expect(cards[0].error?.title).toBe(LIMITS_CHANGED)
+    expect(cards[1].status).toBe('refused')
+    expect(cards[1].note).toMatch(/^Not run: your spending limits stopped a request in this reply/)
+    expect(a.notices).toContain(LIMITS_STOPPED)
+    expect(chatRounds()).toBe(1)
+    expect(nb3Posts()).toHaveLength(0)
+  })
+
+  it('the daily cap’s room taken by another chat meanwhile: the reply ends the same way', async () => {
+    h = await chatHarness('nb3-refused-cap', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1 } }
+    })
+    // Another chat holds $0.90 once this image is written down: the ~$0.53
+    // bound no longer fits when it's claimed again right before the POST.
+    onceWritten('image', () => h!.spend.reserve('other', 0.9, { openai: 0.9 }))
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
+    )
+    const a = reply(await h.idle(s.id))
+    const cards = toolCards(a)
+    expect(cards).toHaveLength(1)
+    expect(cards[0].error?.title).toBe('Daily cap reached')
+    expect(a.notices).toContain(LIMITS_STOPPED)
+    expect(chatRounds()).toBe(1)
+    expect(nb3Posts()).toHaveLength(0)
+  })
+
+  it('create_video: a chat model that asks for the clip again gets no further step', async () => {
+    h = await chatHarness('nb3-refused-video')
+    // A Gemini chat model that asks for the video again after each answer.
+    h.gemini.setScenario('again')
+    onceWritten('video', () => {
+      h!.settings.spending.overall = { enabled: true, usd: 0.05, hardStop: true }
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('make a video of the sea', {
+        chatModel: GEMINI_CHAT,
+        videoModel: GEMINI_VIDEO,
+        video: { duration: 4, resolution: '360p', aspectRatio: '16:9' }
+      })
+    )
+    // Every clip asks first: OK it.
+    let a: Message | undefined
+    await vi.waitFor(
+      async () => {
+        a = reply(await h!.messages(s.id))
+        const c = a && toolCards(a)[0]
+        if (c?.status !== 'waiting') throw new Error('not waiting yet')
+      },
+      { timeout: 10_000, interval: 20 }
+    )
+    await h.chat.confirm(s.id, a!.id, toolCards(a!)[0].key, true)
+    const done = reply(await h.idle(s.id))
+    expect(done.status).toBe('done')
+    expect(done.notices).toContain(LIMITS_STOPPED)
+    const cards = toolCards(done)
+    expect(cards).toHaveLength(1)
+    expect(cards[0].error?.title).toBe(LIMITS_CHANGED)
+    expect(h.gemini.bodies.filter((b) => String(b.model).startsWith('gemini-omni'))).toHaveLength(0)
+  })
 })

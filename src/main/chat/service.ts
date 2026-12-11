@@ -308,6 +308,9 @@ function hardStopText(need: ConfirmNeed): string {
 }
 
 export const LIMITS_CHANGED = 'Your limits changed'
+/** A reply stopped because the final limits check refused a tool's send (1.8.3). */
+export const LIMITS_STOPPED =
+  'Your spending limits stopped a request right before it was sent (nothing was charged), so this reply stopped here. Send a new message to ask again.'
 const LIMITS_CHANGED_MORE =
   'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
 
@@ -3243,6 +3246,16 @@ export class ChatService {
       const step = stepBase + round
       this.replyStep.set(asstId, step)
       if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
+      // The final limits check refused a tool's send (1.8.3): the reply ends
+      // here, between steps (what it already did is kept); a new message needs
+      // a new OK.
+      if (round > 0 && live.limitsRefused) {
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []), LIMITS_STOPPED]
+        }))
+        break
+      }
       // "Send now" while this reply works: it ends here, between steps (what it
       // already did is kept), and the new message goes next with the whole chat,
       // so the model reads it before it goes on.
