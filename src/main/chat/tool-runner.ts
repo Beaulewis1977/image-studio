@@ -60,7 +60,7 @@ import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { ClipRunner } from './clips'
 import type { JobJournal, JobRecord } from './jobs'
-import { heldAs, type PaidWork } from './paid-work'
+import { heldCost, type PaidWork } from './paid-work'
 import type { Live, Runtime } from './runtime'
 import type { SpendLedger } from './spend'
 
@@ -421,6 +421,9 @@ export class ToolRunner {
         live.quitting = true
         throw new Error('The app is quitting: nothing was run.')
       }
+      // What's held for it, as written in its job before it's sent (1.8.3):
+      // what a result with no usage reported counts.
+      const held = heldCost(job)
       // A long job's own stop (its card's): the reply's Stop reaches it only
       // until it's handed over to the clip runner.
       const own = plugin.detach ? new AbortController() : undefined
@@ -491,8 +494,9 @@ export class ToolRunner {
             index,
             dataUrl: `data:${img.mime};base64,${Buffer.from(img.bytes).toString('base64')}`
           }),
-        // No usage reported: the call's full bound (never its estimate), 1.8.3.
-        ...(priced.bound ? { noUsageCost: priced.bound } : {}),
+        // No usage reported: exactly what was held for this call, as written
+        // in its job before it was sent (1.8.3).
+        ...(held ? { held } : {}),
         // Through this reply's own runtime (not looked up again by session).
         // Each image records the tool that made it (Phase 4: the gallery's origin).
         saveResults: (results, meta) =>
@@ -570,11 +574,8 @@ export class ToolRunner {
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
       const result = await ran.finish()
-      // No usage reported: its full bound, cap on or off, once (1.8.3); with
-      // no bound, what was held.
-      const cost = ran.usageMissing
-        ? (priced.bound ?? heldAs(toolCost.usd, 'image', spec.provider, spec.model))
-        : costOf(ran.usage, h.registry.prices())
+      // No usage reported: exactly what was held for it, once (1.8.3).
+      const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',

@@ -153,7 +153,7 @@ import {
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { heldAs, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
+import { heldAs, heldCost, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
@@ -4170,11 +4170,11 @@ export class ChatService {
         notices: [...(m.notices ?? []), ...outcome.notices!]
       }))
     // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-    // No usage reported: its full bound (the most it could cost), cap on or
-    // off, once, split across its images: never the estimate (1.8.3).
-    const cost = outcome.usageMissing
-      ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
-      : costOf(outcome.usage, this.d.registry.prices())
+    // No usage reported (1.8.3): exactly what was held for it, as written in
+    // its job before it was sent (never worked out again), once, split across
+    // its images.
+    const cost =
+      (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
     this.assignDirectCosts(rt, asstId, cost)
     await this.paid.settle(sid, rt, asstId, job.id, cost, {
       final: true,
