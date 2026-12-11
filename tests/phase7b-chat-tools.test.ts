@@ -17,6 +17,7 @@ import type { ToolCallCtx, TurnInfo } from '../src/main/tools/types'
 import type { FfmpegTool } from '../src/main/media/ffmpeg-tool'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { convertHarness, type ConvertHarness } from './convert-harness'
+import { called, until } from './until'
 
 let h: ChatHarness | undefined
 let c: ConvertHarness | undefined
@@ -192,7 +193,11 @@ describe('convert_media', () => {
       ...ctx,
       onProgress: () => undefined
     } as never)
-    await vi.waitFor(() => expect(convert.start).toHaveBeenCalled())
+    await until(
+      'expect(convert.start).toHaveBeenCalled()',
+      () => expect(convert.start).toHaveBeenCalled(),
+      called(convert, 'onChange')
+    )
     emit({ id: 'job-1', state: 'cancelled', progress: 0 })
     await expect(run).rejects.toMatchObject({
       name: 'ProviderError',

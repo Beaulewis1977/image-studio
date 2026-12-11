@@ -2,7 +2,7 @@
 // it with OpenAI through the real chat service. Fake servers only: no real
 // API is ever called and nothing is charged.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { ProviderError, type ContextImage, type ContextItem } from '../src/main/providers/types'
@@ -28,6 +28,7 @@ import {
   type ChatHarness
 } from './chat-harness'
 import { photo } from './edit-fixtures'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -629,10 +630,14 @@ describe('one image per send (Gemini’s count is 1)', () => {
         image: { ...h.draft('').image, size: '1:1', quality: '', format: 'png', count: 2 }
       })
     )
-    await vi.waitFor(async () => {
-      const v = await h!.chat.view(s.id)
-      if (v.messages.find((x) => x.id === m.id)?.status !== 'waiting') throw new Error('not yet')
-    })
+    await until(
+      "const v = await h!.chat.view(s.id) v.messages.find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        const v = await h!.chat.view(s.id)
+        if (v.messages.find((x) => x.id === m.id)?.status !== 'waiting') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const v = await h.chat.view(s.id)
     expect(v.messages.find((x) => x.id === m.id)?.confirm).toMatchObject({ reason: 'over-limit' })
     expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(0)

@@ -39,6 +39,7 @@ import {
   type FakecoServer
 } from '../tools/fake-provider-b'
 import { makeTemp, removeTemp } from './helpers'
+import { harnessChanged, until } from './until'
 import type { AnyTool } from '../src/main/tools/registry'
 import type { ApprovalOverrides } from '../src/main/tools/types'
 import type { PhonePolicy } from '../src/shared/gate'
@@ -355,15 +356,28 @@ export async function chatHarness(
     // look) instead of being left running.
     const rts = (h.chat as unknown as { rts: Map<string, { live?: unknown }> }).rts
     const live = (): string[] => [...rts].filter(([, rt]) => rt.live).map(([sid]) => sid)
-    const until = Date.now() + 20_000
     let stuck: string[] = []
-    while (live().length) {
-      if (Date.now() > until) {
+    if (live().length) {
+      // Each reply still running is stopped (again, if one starts meanwhile),
+      // checked after every change the harness sees, not on a timer.
+      let over = false
+      const ended = until(
+        'every reply to end after its stop',
+        async () => {
+          for (const sid of live()) await h.chat.stop(sid).catch(() => undefined)
+          return over || live().length === 0
+        },
+        harnessChanged(h)
+      )
+      // The one deliberate limit: a reply still running 20 s after its stop is
+      // reported (its folder kept for a look) rather than left running.
+      let timer: NodeJS.Timeout | undefined
+      const limit = new Promise<'stuck'>((r) => (timer = setTimeout(() => r('stuck'), 20_000)))
+      if ((await Promise.race([ended, limit])) === 'stuck') {
         stuck = live()
-        break
+        over = true
       }
-      for (const sid of live()) await h.chat.stop(sid).catch(() => undefined)
-      await new Promise((r) => setTimeout(r, 50))
+      clearTimeout(timer)
     }
     await h.chat.close().catch(() => undefined)
     h.images.stop()

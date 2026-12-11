@@ -19,6 +19,7 @@ import {
 } from '../src/shared/types'
 import { chatHarness, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
+import { harnessChanged, until } from './until'
 
 const CHI = 'America/Chicago'
 const NOW = Date.parse('2026-11-20T18:00:00Z')
@@ -245,9 +246,12 @@ describe('the guard in a chat (fake server)', () => {
     })
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Draw a red fox'))
-    await expect
-      .poll(async () => (await h!.messages(s.id)).find((m) => m.role === 'user')?.status)
-      .toBe('waiting')
+    await until(
+      "(await h!.messages(s.id)).find((m) => m.role === 'user')?.status.toBe('waiting')",
+      async () =>
+        expect((await h!.messages(s.id)).find((m) => m.role === 'user')?.status).toBe('waiting'),
+      harnessChanged(h!)
+    )
     const user = (await h.messages(s.id)).find((m) => m.role === 'user')!
     expect(user.confirm).toMatchObject({ reason: 'budget' })
     expect(user.confirm?.blocked).toBeUndefined()

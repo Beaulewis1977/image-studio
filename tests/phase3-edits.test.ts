@@ -17,6 +17,7 @@ import type { MessageAttachment } from '../src/shared/edits'
 import { GPT_IMAGE_INPUT_TOKENS } from '../src/main/providers/openai/prices'
 import { chatHarness, FAKECO_CHAT, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
 import { jpegHeader, markupPng, maskPng, photo, sha12 } from './edit-fixtures'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -412,8 +413,16 @@ describe('image card actions', () => {
     expect(est.confirm?.reason).toBe('over-limit')
     const m = await h.chat.runAction(s.id, base, { kind: 'background', sourceId: id })
     await h.chat.flush()
-    // It waits for your OK (over the per-request limit): nothing sent yet.
-    await new Promise((r) => setTimeout(r, 100))
+    // It waits for your OK (over the per-request limit): nothing sent yet. The
+    // gate's answer is the end of what runs before your OK.
+    await until(
+      'the action to wait for an OK, with nothing running',
+      async () => {
+        const v = await h!.chat.view(s.id)
+        return !v.busy && v.messages.find((x) => x.id === m.id)?.status === 'waiting'
+      },
+      harnessChanged(h)
+    )
     expect((await h.messages(s.id)).find((x) => x.id === m.id)?.status).toBe('waiting')
     expect(edits(h)).toHaveLength(0)
     await h.chat.confirm(s.id, m.id, null, true)
@@ -454,7 +463,8 @@ describe('nothing gets lost', () => {
     const q = v.messages.find((m) => m.text === 'the edit')!
     expect(q.status).toBe('queued')
     expect(q.attachments).toEqual([{ assetId: up.id, role: 'edit', maskId: mask.id }])
-    await new Promise((r) => setTimeout(r, 200))
+    // The restart is over (the chat loaded): nothing started by itself, so nothing can be sent.
+    expect(v.busy).toBe(false)
     expect(edits(h)).toHaveLength(0)
     await h.chat.resumeQueue(s.id)
     await h.idle(s.id, 30_000)

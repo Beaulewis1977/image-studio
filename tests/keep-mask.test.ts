@@ -15,6 +15,7 @@ import { KEEP_IN_TRASH } from '../src/main/chat/service'
 import type { Asset } from '../src/shared/entities'
 import { chatHarness, type ChatHarness, type HarnessExtras } from './chat-harness'
 import { jpegHeader, maskPng, photo } from './edit-fixtures'
+import { called, pushed, until } from './until'
 
 // zlib's synchronous inflate, counted (it works as usual): Keep never inflates text chunks.
 vi.mock('node:zlib', async (importOriginal) => {
@@ -140,6 +141,10 @@ const imageItems = (m: Message): ReplyImage[] =>
   (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
 const keeps = () => h!.db.assets.list().filter((a) => a.lineage?.kind === 'keep')
 
+/** Every keep started so far has ended (the app runs them one after another on this chain). */
+const keepsEnded = (): Promise<unknown> =>
+  (h!.chat as unknown as { keepChain: Promise<unknown> }).keepChain
+
 /** A masked edit of a 64 × 48 photo (the fake answers 64 × 64). */
 async function maskedEdit(
   name: string,
@@ -164,7 +169,9 @@ async function maskedEdit(
 describe('in a chat', () => {
   it('never runs by itself: the card’s button keeps it (lineage keep), checked against the file sent', async () => {
     const { up, bytes, mask, it, press } = await maskedEdit('keep-direct')
-    await new Promise((r) => setTimeout(r, 100))
+    // The reply is over (maskedEdit waits for it) and every keep started has
+    // ended: nothing ran by itself.
+    await keepsEnded()
     expect(keeps()).toEqual([])
     expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true })
     const r = await press()
@@ -226,14 +233,17 @@ describe('in a chat', () => {
   })
 
   it('Chat mode: a masked edit always uses the app’s edit tool, so the button works there too', async () => {
-    const { press } = await maskedEdit('keep-chat', { mode: 'chat' })
+    const { press, it: item } = await maskedEdit('keep-chat', { mode: 'chat' })
     const rs = h!.fake.responses.bodies.filter((b) => b.path === '/v1/responses')
     const forced = rs.find((b) => (b.body as { tool_choice?: unknown }).tool_choice)!
     expect((forced.body as { tool_choice: unknown }).tool_choice).toEqual({
       type: 'function',
       name: 'edit_image'
     })
-    await new Promise((r) => setTimeout(r, 100))
+    // The reply is over (maskedEdit waits for it) and every keep started has
+    // ended: nothing ran by itself.
+    await keepsEnded()
+    expect(h!.chat.keepInfo(item.assetId!)).toEqual({ masked: true })
     expect(keeps()).toEqual([])
     expect(await press()).toMatchObject({ checked: 32 * 48 })
     expect(keeps()).toHaveLength(1)
@@ -287,8 +297,11 @@ describe('in a chat', () => {
     })
     await h.chat.send(s.id, { ...d, image: { ...d.image, format: 'png' } })
     // The request is at the provider (held there): the file changes on disk meanwhile.
-    for (let i = 0; i < 200 && !h.fake.calls.some((c) => c.path.endsWith('/images/edits')); i++)
-      await new Promise((r) => setTimeout(r, 10))
+    await until(
+      'the edit request at OpenAI',
+      () => h!.fake.calls.some((c) => c.path.endsWith('/images/edits')),
+      pushed(h.fake.calls)
+    )
     await writeFile(h.db.assets.get(up.id)!.path, photo(64, 48, { seed: 9 }))
     const ms = await h.idle(s.id, 15_000)
     const it = imageItems(reply(ms))[0]
@@ -424,24 +437,35 @@ describe('in a chat', () => {
     let runs = 0
     let started!: () => void
     const running = new Promise<void>((r) => (started = r))
+    // The keep is held until the app has started closing (not for a time).
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
     const { s, it, press } = await maskedEdit('keep-close', {
       extras: {
         keepOutside: async (a, b, c) => {
           runs++
           started()
-          await new Promise((r) => setTimeout(r, 200))
+          await held
           return keepOutsideMask(a, b, c)
         }
       }
     })
     const pressed = press()
     await running
+    const old = h!.chat
+    const closing = until(
+      'the app to start closing',
+      () => (old as unknown as { closing: boolean }).closing,
+      called(old, 'close')
+    ).then(release)
     await h!.restart()
+    await closing
     expect(await pressed).toBeNull()
     expect(reply(await h!.messages(s.id)).status).toBe('done')
     // Nothing landed (it was closing before the save); the card shows the button again.
     expect(h!.chat.keepInfo(it.assetId!)).toEqual({ masked: true })
-    await new Promise((r) => setTimeout(r, 200))
+    // The restart is over and every keep the new app started has ended: none ran again.
+    await keepsEnded()
     expect(runs).toBe(1)
   })
 })

@@ -36,6 +36,7 @@ import {
   type ChatHarness
 } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
+import { chatChanged, pushed, until, untilChat, untilJob } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -103,9 +104,7 @@ describe('restart: paid work is never repeated or counted twice', () => {
     )
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     await h.idle(s.id)
     // The older round wasn't picked up (its tool call didn't run again), and the
     // image job was checked and downloaded, not submitted again.
@@ -134,9 +133,7 @@ describe('restart: paid work is never repeated or counted twice', () => {
     const spent = h.spend.today().spent
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     expect(h.fakeco.calls.length).toBe(checks)
     expect(h.spend.today().spent).toBeCloseTo(spent, 9)
     expect(reply(await h.messages(s.id)).cost?.usd).toBeCloseTo(a.cost!.usd, 9)
@@ -189,9 +186,7 @@ describe('a reply that can’t be saved keeps its paid request open', () => {
     flushes!.mockRestore()
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     expect(fakecoJobs(h)).toBe(submitted)
     expect(h.spend.today().spent).toBeCloseTo(spent, 9)
   })
@@ -385,9 +380,7 @@ describe('a finished reply stays finished across a crash', () => {
     // The app starts again from what's on disk (still unable to save, so nothing after the crash gets in).
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      if (reply(await h!.messages(s.id)).status === 'streaming') throw new Error('not yet')
-    })
+    await untilChat(h.chat, s.id, async () => reply(await h!.messages(s.id)).status !== 'streaming')
     const back = reply(await h.messages(s.id))
     expect(back.status).toBe('done')
     expect(back.charged).toBeUndefined()
@@ -415,9 +408,7 @@ describe('a finished reply stays finished across a crash', () => {
     const submitted = fakecoJobs(h)
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     expect(reply(await h.messages(s.id))).toMatchObject({ status: 'interrupted', charged: 'maybe' })
     expect(fakecoJobs(h)).toBe(submitted)
   })
@@ -448,9 +439,7 @@ describe('a charge that can’t be written keeps its request open', () => {
     // Not on disk yet: only the first round counts until the tool call is settled again.
     expect(h.spend.today().spent).toBeLessThan(spent)
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     expect(h.spend.today().spent).toBeCloseTo(spent, 9)
     expect(fakecoJobs(h)).toBe(submitted)
   })
@@ -472,9 +461,7 @@ describe('an image that couldn’t be saved is fetched again, never made again',
     const spent = h.spend.today().spent
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     const back = reply(await h.messages(s.id))
     expect(back.status).toBe('done')
     expect(images(back)).toHaveLength(1)
@@ -592,9 +579,7 @@ describe('a journal that can’t close never turns a finished reply into a paid 
     const posts = responsePosts(h)
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, job.id, (j) => j?.state === 'done')
     expect(reply(await h.messages(s.id))).toMatchObject({ status: 'done' })
     expect(responsePosts(h)).toBe(posts)
   })
@@ -622,9 +607,7 @@ describe('a Direct charge that couldn’t be written is restored from the journa
     await h!.restart()
     expect(h!.spend.today().spent).toBe(0)
     await h!.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, job.id, (j) => j?.state === 'done')
     expect(h!.spend.today().spent).toBeGreaterThan(0)
     const back = reply(await h!.messages(sid))
     expect(back.status).toBe('done')
@@ -659,9 +642,7 @@ describe('an image from the built-in image tool that couldn’t be saved', () =>
     const spent = h.spend.today().spent
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, job.id, (j) => j?.state === 'done')
     const back = reply(await h.messages(s.id))
     expect(back.status).toBe('done')
     expect(images(back)).toHaveLength(1)
@@ -687,17 +668,17 @@ describe('a passing failure while fetching a paid image again', () => {
       new ProviderError({ kind: 'network', title: 'No connection', message: 'offline' }, 'maybe')
     )
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      if (!reply(await h!.messages(s.id)).notices?.some((n) => /couldn’t be fetched/.test(n)))
-        throw new Error('not yet')
-    })
+    await untilChat(
+      h.chat,
+      s.id,
+      async () =>
+        !!reply(await h!.messages(s.id)).notices?.some((n) => /couldn’t be fetched/.test(n))
+    )
     expect(h.jobs.get(tool.id)?.state).toBe('running')
     vi.restoreAllMocks()
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     expect(images(reply(await h.messages(s.id)))[0]).toMatchObject({ status: 'done' })
   })
 })
@@ -833,9 +814,11 @@ describe('the daily cap works from upper bounds, and blocks what it can’t pric
     h.key.value = 'sk-fake-slow_stream-heldheldheld01'
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Write a haiku'))
-    await vi.waitFor(() => {
-      if (!responsePosts(h!)) throw new Error('not yet')
-    })
+    await until(
+      'the reply request at OpenAI',
+      () => responsePosts(h!) > 0,
+      pushed(h.fake.responses.bodies)
+    )
     const held = h.spend.today().reserved
     const est = (await h.chat.estimate(s.id, h.draft('Write a haiku'))).cost.usd
     expect(held).toBeGreaterThan(est)
@@ -867,9 +850,7 @@ describe('the result-recovery flag goes with the settlement', () => {
     const submitted = fakecoJobs(h)
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     expect(images(reply(await h.messages(s.id)))[0]).toMatchObject({ status: 'done' })
     expect(h.spend.today().spent).toBeCloseTo(spent, 9)
     expect(fakecoJobs(h)).toBe(submitted)
@@ -958,9 +939,13 @@ describe('a paid result that’s gone at the provider', () => {
       )
     )
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'failed') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'failed')
+    // The run that ended it is over: the journal is written first, the reply's notices after.
+    await until(
+      'the fetch-again run to end',
+      async () => !(await h!.chat.view(s.id)).busy,
+      chatChanged(h.chat, s.id)
+    )
     const notes = reply(await h.messages(s.id)).notices?.join(' ') ?? ''
     expect(notes).toMatch(/no longer available from the provider/)
     expect(notes).not.toMatch(/fetches them again|tries again/)
@@ -1065,10 +1050,12 @@ describe('a key problem while fetching a paid image again', () => {
       )
     )
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      if (!reply(await h!.messages(s.id)).notices?.some((n) => /couldn’t be fetched/.test(n)))
-        throw new Error('not yet')
-    })
+    await untilChat(
+      h.chat,
+      s.id,
+      async () =>
+        !!reply(await h!.messages(s.id)).notices?.some((n) => /couldn’t be fetched/.test(n))
+    )
     expect(h.jobs.get(tool.id)?.state).toBe('running')
     const notes = reply(await h.messages(s.id)).notices!.join(' ')
     expect(notes).toMatch(/tries again the next time it starts \(check the key in Settings first\)/)
@@ -1076,9 +1063,7 @@ describe('a key problem while fetching a paid image again', () => {
     vi.restoreAllMocks()
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tool.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tool.id, (j) => j?.state === 'done')
     expect(images(reply(await h.messages(s.id)))[0]).toMatchObject({ status: 'done' })
   })
 })
@@ -1106,9 +1091,7 @@ describe('a charge put right after midnight', () => {
     )
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, job.id, (j) => j?.state === 'done')
     // Today's cap isn't touched; the row is yesterday's.
     expect(h.spend.today().spent).toBe(0)
     const [row] = (await readFile(path, 'utf8'))
@@ -1156,10 +1139,11 @@ describe('what’s held for a request that may still be running', () => {
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
     const second = h.chat.createSession()
     const m = await h.chat.send(second.id, h.draft('Write a haiku', { chatModel: PRO }))
-    await vi.waitFor(async () => {
-      if ((await h!.messages(second.id)).find((x) => x.id === m.id)?.status !== 'waiting')
-        throw new Error('not yet')
-    })
+    await untilChat(
+      h.chat,
+      second.id,
+      async () => (await h!.messages(second.id)).find((x) => x.id === m.id)?.status === 'waiting'
+    )
     expect((await h.chat.waiting(second.id))[0].confirm).toMatchObject({ reason: 'daily-cap' })
     expect(responsePosts(h)).toBe(1)
     // After a restart it's held again (the checks still fail).
@@ -1170,9 +1154,7 @@ describe('what’s held for a request that may still be running', () => {
     vi.restoreAllMocks()
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(job.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, job.id, (j) => j?.state === 'done')
     expect(h.spend.today().reserved).toBe(0)
     expect(h.spend.today().spent).toBeGreaterThan(0)
     expect(responsePosts(h)).toBe(1)
@@ -1194,9 +1176,7 @@ describe('a resumed request is handled the way it was sent', () => {
     h.settings.spending.dailyCap = { enabled: false, usd: 5 }
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
-    })
+    await untilChat(h.chat, s.id, async () => reply(await h!.messages(s.id)).status === 'done')
     const back = reply(await h.messages(s.id))
     expect(tools(back)[0]).toMatchObject({ name: 'create_image', status: 'done' })
     expect(images(back)[0]).toMatchObject({ status: 'done' })
@@ -1349,10 +1329,7 @@ describe('fourth review of PR #24: a job whose chat or message isn’t in the re
     await h.chat.recover()
     // Closed (never open again), but not forgotten: asked about at its provider.
     expect(h.jobs.open()).toEqual([])
-    await vi.waitFor(() => {
-      const j = h!.jobs.get('j-stopped-gone')
-      if (j?.cancelPending || !j?.settle) throw new Error('not yet')
-    })
+    await untilJob(h.jobs, 'j-stopped-gone', (j) => !j?.cancelPending && !!j?.settle)
     // It had ended there: what it really cost is in the record (not just a hold for the day).
     expect(h.jobs.get('j-stopped-gone')).toMatchObject({ state: 'cancelled' })
     expect(h.spend.today().spent).toBeGreaterThan(spent)

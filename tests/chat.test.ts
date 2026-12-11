@@ -20,7 +20,7 @@ import {
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
-import { untilChat } from './until'
+import { harnessChanged, recoverWork, until, untilChat } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -382,10 +382,14 @@ describe('the message queue', () => {
     })
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Draw a kite'))
-    await vi.waitFor(async () => {
-      const v = await h!.chat.view(s.id)
-      if (v.messages.find((x) => x.id === m.id)?.status !== 'waiting') throw new Error('not yet')
-    })
+    await until(
+      "const v = await h!.chat.view(s.id) v.messages.find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        const v = await h!.chat.view(s.id)
+        if (v.messages.find((x) => x.id === m.id)?.status !== 'waiting') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const v = await h.chat.view(s.id)
     expect(v.messages.find((x) => x.id === m.id)?.confirm).toMatchObject({ reason: 'over-limit' })
     expect(responseBodies(h)).toHaveLength(0)
@@ -412,10 +416,14 @@ describe('the message queue', () => {
     })
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Draw a kite'))
-    await vi.waitFor(async () => {
-      if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
-        throw new Error('not yet')
-    })
+    await until(
+      "(await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
+          throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const w = (await h.chat.waiting(s.id))[0]
     expect(w.confirm).toMatchObject({ reason: 'daily-cap', blocked: true })
     await expect(h.chat.confirm(s.id, m.id, null, true)).rejects.toThrow(/hard stop/)
@@ -435,7 +443,8 @@ describe('the message queue', () => {
     const v = await h.chat.view(s.id)
     expect(v.queuePaused).toBe(true)
     expect(v.messages.find((m) => m.text === 'waiting one')?.status).toBe('queued')
-    await new Promise((r) => setTimeout(r, 200))
+    // The restart is over (the chat loaded): nothing started by itself, so nothing can be sent.
+    expect(v.busy).toBe(false)
     expect(responseBodies(h)).toHaveLength(before)
     await h.chat.resumeQueue(s.id)
     const ms = await h.idle(s.id, 30_000)
@@ -584,9 +593,13 @@ describe('nothing gets lost', () => {
     // It isn't marked interrupted: its job resumes.
     expect(reply(await h.messages(s.id)).status).toBe('streaming')
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
-    })
+    await until(
+      "reply(await h!.messages(s.id)).status !== 'done' → false",
+      async () => {
+        if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const a = reply(await h.messages(s.id))
     // The whole reply replaced what was saved while it streamed (nothing doubled), and its image was saved.
     expect(a.text).toMatch(/^Sure, here’s “Draw a bridge”\.$/)
@@ -647,8 +660,11 @@ describe('nothing gets lost', () => {
       }) + '\n'
     )
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await new Promise((r) => setTimeout(r, 200))
+    // Everything the start began has ended, and no reply is running: nothing was sent.
+    await work.ended('every check the restart started')
+    expect((await h.chat.view(s.id)).busy).toBe(false)
     expect(responseBodies(h)).toHaveLength(0)
     expect(reply(await h.messages(s.id))).toMatchObject({ status: 'interrupted', charged: 'maybe' })
     const journal = await readFile(join(h.dataDir, 'db', 'jobs.ndjson'), 'utf8')

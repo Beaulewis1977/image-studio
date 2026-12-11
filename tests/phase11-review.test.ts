@@ -20,6 +20,7 @@ import type { ContextItem } from '../src/main/providers/types'
 import { chatHarness, GEMINI_CHAT, GEMINI_IMAGE, type ChatHarness } from './chat-harness'
 import { pdf, utf8 } from './doc-fixtures'
 import { makeTemp, removeTemp } from './helpers'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 let dir: string | undefined
@@ -86,7 +87,11 @@ describe('P1-3: queued files and later steps are counted', () => {
     const s = h.chat.createSession()
     const id = await attach(h, utf8('a'.repeat(1000 * 1000)), 'big.txt')
     await h.chat.send(s.id, h.draft('summarize', { mode: 'general', files: [id] }))
-    await expect.poll(async () => (await h!.messages(s.id))[0]?.status).toBe('waiting')
+    await until(
+      "(await h!.messages(s.id))[0]?.status.toBe('waiting')",
+      async () => expect((await h!.messages(s.id))[0]?.status).toBe('waiting'),
+      harnessChanged(h!)
+    )
     expect((await h.messages(s.id))[0].confirm?.reason).toBe('over-limit')
     expect(posts(h)).toHaveLength(0)
   })

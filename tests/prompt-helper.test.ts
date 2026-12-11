@@ -30,6 +30,7 @@ import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpo
 import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
 import { chatHarness, GEMINI_CHAT, GEMINI_IMAGE, type ChatHarness } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
+import { harnessChanged, until } from './until'
 
 type Json = Record<string, unknown>
 
@@ -159,9 +160,12 @@ describe('Write the prompt', () => {
     h = await chatHarness('helper-gate', { spending: { askAboveUsd: 0 } })
     const s = h.chat.createSession()
     await h.chat.send(s.id, helper(h, 'a frog'), 'phone')
-    await expect
-      .poll(async () => (await h!.messages(s.id)).find((m) => m.status === 'waiting'))
-      .toBeTruthy()
+    await until(
+      "(await h!.messages(s.id)).find((m) => m.status === 'waiting').toBeTruthy()",
+      async () =>
+        expect((await h!.messages(s.id)).find((m) => m.status === 'waiting')).toBeTruthy(),
+      harnessChanged(h!)
+    )
     const waiting = (await h.messages(s.id)).find((m) => m.status === 'waiting')!
     expect(waiting.confirm?.pcOnly).toBe(true)
     expect(posts(h)).toEqual([])
