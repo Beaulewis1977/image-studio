@@ -680,6 +680,18 @@ export function Composer({
         await onSend(helperDraft(tray))
         return
       }
+      // What this message takes from the composer. Once it's sent, only what
+      // is still exactly this is cleared: what you type, attach or pick while
+      // the send is on its way stays for your next message (1.8.3).
+      const sent = {
+        text,
+        trayIds: new Set(tray.map((x) => x.assetId)),
+        fileIds: new Set(filesRef.current.map((f) => f.assetId)),
+        animate,
+        fileName,
+        promptBy,
+        presetTurn: presetTurn.current
+      }
       const draft = {
         ...opts,
         reasoningEffort: effort,
@@ -698,13 +710,15 @@ export function Composer({
         const m = await api.send(sessionId, draft)
         await api.stopAndSendNow(sessionId, m.id)
       } else await onSend(draft)
-      setText('')
-      setItems(() => [])
-      setFiles(() => [])
-      setAnimate(null)
-      setFileName('')
-      setPromptBy(null)
-      dropPreset()
+      // The box's text right now: setText keeps this chat's draft in step.
+      if ((drafts.get(draftKey) ?? '') === sent.text) setText('')
+      setItems((cur) => cur.filter((x) => !sent.trayIds.has(x.assetId)))
+      setFiles((cur) => cur.filter((f) => !sent.fileIds.has(f.assetId)))
+      setAnimate((cur) => (cur === sent.animate ? null : cur))
+      setFileName((cur) => (cur === sent.fileName ? '' : cur))
+      setPromptBy((cur) => (cur === sent.promptBy ? null : cur))
+      // A preset picked or let go meanwhile is for the next message.
+      if (presetTurn.current === sent.presetTurn) dropPreset()
       // The next message gets the project's "always" images again.
       for (const k of [...prefilled]) if (k.startsWith(`${draftKey}|`)) prefilled.delete(k)
       setSentCount((n) => n + 1)
