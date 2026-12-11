@@ -63,9 +63,20 @@ pricing page and image generation guide (aistudio.google.com/docs).
 - An image that can't be written to the library folder or to the app's
   pending folder (where it waits when the library can't be reached) can
   still be lost, as in 1.8.2: Google keeps nothing to fetch again.
-- A Google reply over the app's 96 MB limit for one reply (very large or
-  very many images) fails after Google may have charged it: nothing is saved,
-  and what was held for it stays counted for the day.
+- A Google reply over the app's 96 MB limit for one reply (for example,
+  several 4K layers) fails before any of its images is saved, though Google
+  may have charged it; what was held for it stays counted for the day (as
+  in 1.8.2).
+- Quitting the app while a Direct-mode reply is still saving its images can
+  lose the ones not yet written to disk, and Google keeps nothing to fetch
+  again (as in 1.8.2).
+- If the connection drops after Google has taken an image request from the
+  chat's `create_image` or `edit_image`, the chat model can ask for the same
+  image again in that reply, and both may be charged (as in 1.8.2).
+- If writing a finished image's cost to disk fails (for example, the file is
+  locked for a moment) and the app is then closed, the next start counts
+  that request only as held for its day ("may have been charged"), not as
+  spending, so the month's totals can miss it (as in 1.8.2).
 - As in 1.8.2: pressing End within a moment of opening Settings can stop
   short while some sections are still loading their content (press End
   again), and Back into Settings can come back lower than where you left it
@@ -87,6 +98,12 @@ pricing page and image generation guide (aistudio.google.com/docs).
   `create_image` / `edit_image` tools. (Before, and in 1.8.2, the last
   check came before the request was written down and its images were
   loaded, so a limit changed in the meantime wasn't seen.)
+- **When that last check stops an image or video the chat asked for, the
+  reply ends there.** The chat model can't ask for it again in the same
+  reply (before, it could try again and get through under the changed
+  limits without a new OK), and no other tool call in it runs. The reply
+  says so; send a new message to ask again. This covers a change to your
+  limits and the daily cap's room being taken by another chat meanwhile.
 - **A Google reply that comes back with no usage reported counts exactly
   what was held for it**, as written down before it was sent (the estimate
   with the daily cap off, the bound with it on), once, split across its
