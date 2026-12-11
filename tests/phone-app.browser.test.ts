@@ -380,7 +380,10 @@ describe('the phone app', () => {
       await box.fill('second')
       await page.getByRole('button', { name: 'More ways to send' }).click()
       await page.getByRole('menuitem', { name: /^Queue: send when the reply finishes/ }).click()
-      await expect.poll(() => page.locator('[data-queue] [data-queued]').count()).toBe(1)
+      // The queued message shows under the composer (its own change; no clock).
+      const queued = page.locator('[data-queue] [data-queued]')
+      await queued.first().waitFor({ timeout: 0 })
+      expect(await queued.count()).toBe(1)
       await box.fill('third')
       await page.getByRole('button', { name: 'More ways to send' }).click()
       await page.getByRole('menuitem', { name: 'Stop the reply and send now' }).click()
@@ -397,7 +400,9 @@ describe('the phone app', () => {
           timeout: 30_000
         })
         .toBe(2)
-      await expect.poll(() => page.locator('[data-queue] [data-queued]').count()).toBe(0)
+      // The queue empties once its message is sent.
+      await queued.first().waitFor({ state: 'detached', timeout: 0 })
+      expect(await queued.count()).toBe(0)
     } finally {
       h.fake.releaseSlow()
       h.key.value = key
