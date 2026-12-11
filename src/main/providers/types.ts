@@ -403,9 +403,10 @@ export interface ChatOps {
   run(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
   /**
    * The provider's note for a reply that ends right after the app's tools ran,
-   * with no further round (1.8.3: a send the final limits check refused):
-   * from `req`, whose context ends with that step's tool results, so each call
-   * kept in the note has its result. Absent: the last round's note is kept.
+   * with no further round (1.8.3: a send the final limits check refused,
+   * "Send now", the tool-step limit): from `req`, whose context ends with that
+   * step's tool results, so each call kept in the note has its result.
+   * Absent: the last round's note is kept.
    */
   noteAfterTools?(req: ChatRequest): ChatState | undefined
   /** Pick up a turn after a restart (absent: the provider can't). `req`: the turn, rebuilt from the app's copy. */

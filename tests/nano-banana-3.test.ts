@@ -32,6 +32,7 @@ import type { JobRecord } from '../src/main/chat/jobs'
 import {
   chatHarness,
   GEMINI_CHAT,
+  GEMINI_IMAGE,
   GEMINI_VIDEO,
   OPENAI_CHAT,
   type ChatHarness
@@ -944,5 +945,69 @@ describe('after a refused send, the next message in the same chat goes through (
       h = undefined
       await fc.close()
     }
+  })
+})
+
+describe('a Gemini reply cut short after its tools: the next message goes through (1.8.3)', () => {
+  type Step = Record<string, unknown>
+  const draft = (text: string) =>
+    h!.draft(text, { chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE })
+  /** The last Gemini chat request's input: every function_call needs its function_result (the fake refuses one that hasn't). */
+  const lastInput = (): Step[] =>
+    h!.gemini.bodies.filter((b) => b.model === GEMINI_CHAT.model).at(-1)!.input as Step[]
+  const unpaired = (input: Step[]): string[] => {
+    const done = new Set(input.filter((x) => x.type === 'function_result').map((x) => x.call_id))
+    return input
+      .filter((x) => x.type === 'function_call' && !done.has(x.id))
+      .map((x) => String(x.id))
+  }
+
+  it('the tool-step limit: the call goes back with its result', async () => {
+    h = await chatHarness('gemini-next-max-rounds', {}, { maxToolRounds: 1 })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, draft('make a picture of a red apple'))
+    const first = reply(await h.idle(s.id))
+    expect(first.notices?.join(' ')).toMatch(
+      /kept calling tools, so the app stopped it after 1 round/
+    )
+    // Its text keeps it in the history, with the model's own steps.
+    expect(first.text).toMatch(/On it/)
+    expect(images(first).filter((i) => i.status === 'done')).toHaveLength(1)
+    await h.chat.send(s.id, draft('thanks, that is all'))
+    const next = reply(await h.idle(s.id))
+    expect(next.id).not.toBe(first.id)
+    expect(next.status).toBe('done')
+    const input = lastInput()
+    expect(input.some((x) => x.type === 'function_call')).toBe(true)
+    expect(unpaired(input)).toEqual([])
+  })
+
+  it('“Send now” during a tool step: the call goes back with its result', async () => {
+    h = await chatHarness('gemini-next-steer')
+    // The image waits until the message to send now is in.
+    const ops = h.registry.get('google')!.image!
+    const run = ops.run.bind(ops)
+    let release!: () => void
+    let started!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const begun = new Promise<void>((r) => (started = r))
+    vi.spyOn(ops, 'run').mockImplementation(async (req, ctx) => {
+      started()
+      await gate
+      return run(req, ctx)
+    })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, draft('make a picture of a red apple'))
+    await begun
+    await h.chat.send(s.id, { ...draft('thanks, that is all'), steer: true })
+    release()
+    const ms = await h.idle(s.id, 30_000)
+    const [first, next] = ms.filter((m) => m.role === 'assistant')
+    expect(first.notices?.join(' ')).toMatch(/between steps, to read your new message/)
+    expect(first.text).toMatch(/On it/)
+    expect(next.status).toBe('done')
+    const input = lastInput()
+    expect(input.some((x) => x.type === 'function_call')).toBe(true)
+    expect(unpaired(input)).toEqual([])
   })
 })

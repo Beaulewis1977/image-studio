@@ -3238,6 +3238,14 @@ export class ChatService {
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
+    // A reply that ends right after its tools ran, with no further round (a
+    // refused send, "Send now", the tool-step limit): the provider's note is
+    // rebuilt from the context that holds their results, so every call it
+    // sends back next turn has its result (Gemini keeps its steps; 1.8.3).
+    const closeAfterTools = (): void => {
+      const closing = provider.chat?.noteAfterTools?.(req)
+      if (closing && lastOutcome) lastOutcome = { ...lastOutcome, state: closing }
+    }
     // A reply picked up after a restart goes on from the step it was in.
     const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
     for (let round = 0; round < maxRounds; round++) {
@@ -3254,11 +3262,8 @@ export class ChatService {
           ...m,
           notices: [...(m.notices ?? []), LIMITS_STOPPED]
         }))
-        // Each refused call's refusal is its result in the provider's note
-        // too (Gemini keeps its steps for the next turn): every call it sends
-        // back is paired with its result.
-        const closing = provider.chat.noteAfterTools?.(req)
-        if (closing && lastOutcome) lastOutcome = { ...lastOutcome, state: closing }
+        // Each refused call's refusal is its result in the provider's note too.
+        closeAfterTools()
         break
       }
       // "Send now" while this reply works: it ends here, between steps (what it
@@ -3269,6 +3274,7 @@ export class ChatService {
           ...m,
           notices: [...(m.notices ?? []), STEERED]
         }))
+        closeAfterTools()
         break
       }
       // The daily cap was turned on while this reply worked: the built-in image
@@ -3580,7 +3586,7 @@ export class ChatService {
         ],
         ...(outcome.state && !unchained ? { state: outcome.state } : {})
       }
-      if (round === maxRounds - 1)
+      if (round === maxRounds - 1) {
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
           notices: [
@@ -3588,6 +3594,8 @@ export class ChatService {
             `The chat model kept calling tools, so the app stopped it after ${maxRounds} round${maxRounds === 1 ? '' : 's'}.`
           ]
         }))
+        closeAfterTools()
+      }
     }
     // The provider's note for next turn: it now covers this reply too. A turn
     // with the app's tools starts fresh next time (the copy is rebuilt),
