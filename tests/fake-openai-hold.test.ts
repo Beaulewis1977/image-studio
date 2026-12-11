@@ -19,6 +19,7 @@ const models = (): Promise<Response> =>
     headers: { Authorization: 'Bearer sk-fake-slow-testtesttesttest' }
   })
 const settled = (p: Promise<unknown>, ms: number): Promise<boolean> =>
+  // eslint-disable-next-line no-restricted-syntax -- the clock is what's tested: a held reply doesn't come by the fake's timer
   Promise.race([p.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))])
 
 describe('holdSlow / releaseSlow', () => {

@@ -367,6 +367,7 @@ describe('the final spending check is the last step before the POST (Gemini imag
     )
     // The tool is refused, and the reply ends there (1.8.3: no further step).
     let t: ReplyTool | undefined
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = reply(await h!.messages(s.id))
@@ -616,6 +617,7 @@ describe('the daily cap’s stop at Send says what it needs (1.8.3)', () => {
       h.draft('Create an image of a red apple', { chatModel: OPENAI_CHAT, imageModel: NB3 })
     )
     let t: ReplyTool | undefined
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         t = (reply(await h!.messages(s.id))?.items ?? []).find(
@@ -651,6 +653,7 @@ describe('a limit setting changed after the OK stops it right before the POST (1
   }
   const toolCard = async (sid: string): Promise<ReplyTool> => {
     let t: ReplyTool | undefined
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         t = (reply(await h!.messages(sid))?.items ?? []).find(
@@ -810,6 +813,7 @@ describe('once the final check refuses a tool’s send, the reply ends (1.8.3)',
     )
     // Every clip asks first: OK it.
     let a: Message | undefined
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         a = reply(await h!.messages(s.id))

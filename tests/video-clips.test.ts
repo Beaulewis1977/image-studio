@@ -44,6 +44,7 @@ const geminiDraft = (text: string) =>
 /** Wait for a reply's create_video card to wait for your OK, then OK it. */
 async function okClip(sid: string): Promise<Message> {
   let a: Message | undefined
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       a = replies(await h!.messages(sid)).at(-1)
@@ -57,6 +58,7 @@ async function okClip(sid: string): Promise<Message> {
 
 /** Wait until something about the chat is true. */
 async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_000) {
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       if (!ok(await h!.messages(sid))) throw new Error('not yet')
@@ -80,6 +82,7 @@ describe('create_video from a chat', () => {
     const s = h.chat.createSession()
     await h.chat.send(s.id, geminiDraft('make a short video of a paper boat'))
     let a: Message | undefined
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         a = replies(await h!.messages(s.id)).at(-1)
@@ -141,6 +144,7 @@ describe('create_video from a chat', () => {
     const s = h.chat.createSession()
     await h.chat.send(s.id, geminiDraft('make a video of the sea'))
     let a: Message | undefined
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         a = replies(await h!.messages(s.id)).at(-1)

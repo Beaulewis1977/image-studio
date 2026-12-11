@@ -22,6 +22,7 @@ const inputText = (b: Record<string, unknown>): string => JSON.stringify(b.input
 
 async function streaming(x: ChatHarness, sid: string, withText = false): Promise<Message> {
   let a: Message | undefined
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       a = assistants(await x.messages(sid)).at(-1)

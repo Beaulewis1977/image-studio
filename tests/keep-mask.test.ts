@@ -263,6 +263,7 @@ describe('in a chat', () => {
       extras: {
         keepOutside: async (a, b, c) => {
           most = Math.max(most, ++active)
+          // eslint-disable-next-line no-restricted-syntax -- a slow keep (50 ms) makes an overlap visible; one at a time passes however slow
           await new Promise((r) => setTimeout(r, 50))
           active--
           return keepOutsideMask(a, b, c)
@@ -417,6 +418,7 @@ describe('in a chat', () => {
       extras: {
         // Longer than the chat log's delayed save (250 ms).
         keepOutside: async (a, b, c) => {
+          // eslint-disable-next-line no-restricted-syntax -- the clock is what's tested: a Keep slower than the chat log's 250 ms text-save timer
           await new Promise((r) => setTimeout(r, 400))
           return keepOutsideMask(a, b, c)
         }

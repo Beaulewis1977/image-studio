@@ -469,6 +469,7 @@ describe('"Animate SVG" picked up after a restart (review 2 of PR #20)', () => {
       animate: { sourceId: real.id }
     })
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
@@ -484,6 +485,7 @@ describe('"Animate SVG" picked up after a restart (review 2 of PR #20)', () => {
     // Its source is gone before the next start.
     h.db.assets.remove(real.id)
     await h.chat.recover()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const m = (await h!.messages(s.id)).find((x) => x.id === asstId)

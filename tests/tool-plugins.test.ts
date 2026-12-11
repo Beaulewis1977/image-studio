@@ -62,6 +62,7 @@ async function start(
 /** Wait until the reply has a card in this state, and return it. */
 async function cardIn(sid: string, status: ReplyTool['status'], name = FAKE_TOOL) {
   let found: { a: Message; t: ReplyTool } | undefined
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = reply(await h!.messages(sid))
@@ -952,6 +953,7 @@ describe('independent review (PR #6)', () => {
     await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
     // The reply's own runtime goes on writing (the screen would read it from
     // disk afterwards): the paid image is saved and its request closed.
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       () => {
         if (!h!.db.assets.list().some((x) => x.sessionId === sid)) throw new Error('not yet')

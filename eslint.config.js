@@ -35,6 +35,36 @@ export default tseslint.config(
     languageOptions: { globals: { ...globals.node } }
   },
   {
+    // Tests wait for events, not the clock (1.8.4). A node test waits with
+    // until() from tests/until.ts, on the change it's waiting for; never with
+    // vi.waitFor or expect.poll (they give up after 1 s, or another set time,
+    // so a busy machine fails them) and never with a sleep. Where the clock is
+    // what's being tested, or a limit is kept on purpose, the line says so:
+    // `// eslint-disable-next-line no-restricted-syntax -- <the reason>`.
+    files: ['tests/**/*.ts'],
+    ignores: ['tests/**/*.browser.test.ts', 'tests/browser/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.object.name='vi'][callee.property.name='waitFor']",
+          message:
+            'Wait for the event with until() (tests/until.ts), not vi.waitFor (it gives up after a set time).'
+        },
+        {
+          selector: "CallExpression[callee.object.name='expect'][callee.property.name='poll']",
+          message:
+            'Wait for the event with until() (tests/until.ts), not expect.poll (it gives up after a set time).'
+        },
+        {
+          selector: "NewExpression[callee.name='Promise'] CallExpression[callee.name='setTimeout']",
+          message:
+            'Wait for what the sleep was for (until(), a hold the test lets go, or the end of the work), not for a time.'
+        }
+      ]
+    }
+  },
+  {
     // The phone companion's service worker (plain JS, served as is).
     files: ['src/renderer/public/sw.js'],
     languageOptions: { globals: { ...globals.serviceworker } }

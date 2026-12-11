@@ -125,6 +125,7 @@ describe('pngPixels', () => {
       // files running at the same time can't make it look longer.
       const worst = await longestBlock(async () => {
         await decode()
+        // eslint-disable-next-line no-restricted-syntax -- measured, not a wait: one turn after the decode, so its longest block is timed
         await new Promise((r) => setTimeout(r, 5))
       })
       expect(worst).toBeLessThan(100)
@@ -140,6 +141,7 @@ describe('pngPixels', () => {
     let png: Buffer = Buffer.alloc(0)
     const worst = await longestBlock(async () => {
       png = await writeRgbaPng({ width: w, height: hgt, data })
+      // eslint-disable-next-line no-restricted-syntax -- measured, not a wait: one turn after the write, so its longest block is timed
       await new Promise((r) => setTimeout(r, 5))
     })
     expect(pngChunks(png).find((c) => c.type === 'IDAT')!.data.length).toBeGreaterThan(30_000_000)

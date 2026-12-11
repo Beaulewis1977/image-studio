@@ -59,6 +59,7 @@ describe('review of 0f342e5', () => {
     // What the composer does: queue it, then stop the reply and send it now.
     const m = await h.chat.send(s.id, h.draft('urgent'))
     await h.chat.stopAndSendNow(s.id, m.id)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const urgent = (await h!.messages(s.id)).find((x) => x.id === m.id)

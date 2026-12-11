@@ -178,6 +178,7 @@ async function describePage(page: Page): Promise<string> {
         })`
       )
       .catch((e: unknown) => `evaluate failed: ${String(e).split('\n')[0]}`),
+    // eslint-disable-next-line no-restricted-syntax -- a failure report's own 2 s limit on reading the page (not a wait in a test)
     new Promise<string>((r) => setTimeout(() => r('evaluate timed out'), 2000))
   ])
   const now = Date.now()
@@ -221,6 +222,7 @@ export async function withCacheLock<T>(fn: () => Promise<T>): Promise<T> {
         continue
       }
       if (Date.now() > deadline) throw new Error(`Timed out waiting for ${LOCK}`, { cause: err })
+      // eslint-disable-next-line no-restricted-syntax -- the cache lock's retry between test runs on this PC (not a wait in a test)
       await new Promise((r) => setTimeout(r, 250))
     }
   }

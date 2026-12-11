@@ -106,6 +106,7 @@ async function sendAndStop(
   const s = x.chat.createSession()
   const user = await x.chat.send(s.id, x.draft(text))
   let asstId = ''
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = (await x.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -138,6 +139,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       h.draft('hello there', { chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE })
     )
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -259,6 +261,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     const s = h.chat.createSession()
     const user = await h.chat.send(s.id, h.draft('hello there, tell me about kites please'))
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -304,6 +307,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       })
     )
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -383,6 +387,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       h.draft('hello there', { chatModel: { provider: 'openai', model: 'gpt-5.5-pro' } })
     )
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)

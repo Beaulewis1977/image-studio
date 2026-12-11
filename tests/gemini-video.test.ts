@@ -363,6 +363,7 @@ describe('PR #28 review (Codex, 9658d90): the stream', () => {
       fetcher: createFetcher(),
       streamFetcher: createStreamFetcher(),
       getKey: async () => {
+        // eslint-disable-next-line no-restricted-syntax -- a slow key (20 ms) makes a wrong order visible; it can't fail the right one
         await new Promise((r) => setTimeout(r, 20))
         order.push('key')
         return FAKE_GEMINI_KEY

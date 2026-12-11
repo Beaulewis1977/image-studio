@@ -60,6 +60,7 @@ const videoPosts = () =>
 const videoJob = () => h!.jobs.all().find((j) => j.op === 'video')
 
 async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_000) {
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       if (!ok(await h!.messages(sid))) throw new Error('not yet')

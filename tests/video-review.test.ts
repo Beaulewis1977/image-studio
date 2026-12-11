@@ -54,6 +54,7 @@ const videoPosts = () =>
   )
 
 async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_000) {
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       if (!ok(await h!.messages(sid))) throw new Error('not yet')
@@ -178,6 +179,7 @@ describe('a clip whose chat is gone, or that isn’t a real MP4 (round 1 P1 #4, 
     await h.chat.stopAll(s.id)
     h.db.sessions.remove(s.id)
     h.gemini.releaseVideo()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'), { timeout: 10_000 })
     const clip = h.db.assets.list().find((x) => x.media === 'video')!
     // In the library with no chat or project, its prompt, options and price.

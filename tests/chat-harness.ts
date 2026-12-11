@@ -316,6 +316,7 @@ export async function chatHarness(
   }
   h.messages = async (sid) => (await h.chat.view(sid)).messages
   h.idle = async (sid, timeout = 15_000) => {
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: idle()'s explicit limit (15 s, or the caller's), not the 1 s default
     await vi.waitFor(
       async () => {
         const v = await h.chat.view(sid)
@@ -372,6 +373,7 @@ export async function chatHarness(
       // The one deliberate limit: a reply still running 20 s after its stop is
       // reported (its folder kept for a look) rather than left running.
       let timer: NodeJS.Timeout | undefined
+      // eslint-disable-next-line no-restricted-syntax -- the stuck-reply report's own 20 s limit (a failure report, not a wait)
       const limit = new Promise<'stuck'>((r) => (timer = setTimeout(() => r('stuck'), 20_000)))
       if ((await Promise.race([ended, limit])) === 'stuck') {
         stuck = live()

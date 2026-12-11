@@ -268,6 +268,7 @@ describe('a resumed reply OpenAI keeps queued (fake server)', () => {
     const s = h.chat.createSession()
     const user = await h.chat.send(s.id, h.draft('hello there, tell me about kites please'))
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -280,6 +281,7 @@ describe('a resumed reply OpenAI keeps queued (fake server)', () => {
     await h.restart({ kill: true })
     await h.chat.recover()
     const note = async () => (await h!.messages(s.id)).find((m) => m.id === asstId)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         if (!(await note())?.notices?.includes(QUEUED_NOTE)) throw new Error('no note yet')
@@ -348,6 +350,7 @@ describe('a resumed reply OpenAI keeps queued (fake server)', () => {
   it('released: it finishes once, counted once, and the note goes', async () => {
     const { sid, asstId } = await queuedAfterRestart('q172-release')
     h!.fake.responses.queueHold = false
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const m = (await h!.messages(sid)).find((x) => x.id === asstId)

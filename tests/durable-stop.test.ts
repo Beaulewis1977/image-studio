@@ -59,6 +59,7 @@ async function sendAndWaitPost(
   const s = x.chat.createSession()
   const user = await x.chat.send(s.id, x.draft(text))
   let asstId = ''
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = (await x.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -71,6 +72,7 @@ async function sendAndWaitPost(
 }
 
 async function waitText(x: ChatHarness, sid: string, asstId: string): Promise<void> {
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = (await x.messages(sid)).find((m) => m.id === asstId)
@@ -92,6 +94,7 @@ describe('M1: quitting while a background reply’s id is on its way', () => {
     expect(job.state).toBe('running')
     expect(job.handle?.id).toMatch(/^resp_/)
     await h.chat.recover()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const m = (await h!.messages(sid)).find((x) => x.id === asstId)
@@ -402,6 +405,7 @@ describe('stop marks and ids on disk, not just in memory', () => {
       }
     })
     await h.chat.recover()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'), { timeout: 10_000 })
     const a = (await h.idle(sid)).find((m) => m.id === asstId)!
     // The image is saved (read back by its id)...
@@ -989,11 +993,13 @@ describe('M4: nothing is sent while the app is quitting', () => {
     quitAfterBegin(h, (j) => j.op === 'chat')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('hello there'))
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true), {
       timeout: 10_000
     })
     await runEnded(h, s.id)
     expect(calls(h, POSTS)).toBe(0)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 
@@ -1002,11 +1008,13 @@ describe('M4: nothing is sent while the app is quitting', () => {
     quitAfterBegin(h, (j) => j.op === 'image')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('A boat', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true), {
       timeout: 10_000
     })
     await runEnded(h, s.id)
     expect(calls(h, /^\/v1\/images\//)).toBe(0)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 
@@ -1018,6 +1026,7 @@ describe('M4: nothing is sent while the app is quitting', () => {
       s.id,
       h.draft('Create an image of a sailboat', { chatModel: FAKECO_CHAT, imageModel: OPENAI_IMAGE })
     )
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       () =>
         expect(h!.jobs.all().some((j) => j.op === 'image' && j.state === 'cancelled')).toBe(true),
@@ -1026,6 +1035,7 @@ describe('M4: nothing is sent while the app is quitting', () => {
     await runEnded(h, s.id)
     expect(calls(h, /^\/v1\/images\//)).toBe(0)
     expect(h.fakeco.chats).toHaveLength(1)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 })
@@ -1071,6 +1081,7 @@ describe('M5: quitting has a time limit and never cuts a file write in half', ()
     })
     const order: string[] = []
     const quit = quitApp(steps({ run: () => new Promise(() => undefined), order }), 20, 5_000)
+    // eslint-disable-next-line no-restricted-syntax -- the clock is what's tested: 60 ms is past the 20 ms quit limit (timers fire in order)
     await new Promise((r) => setTimeout(r, 60))
     // Past the limit, but the write under way holds the exit.
     expect(order).toContain('hide')

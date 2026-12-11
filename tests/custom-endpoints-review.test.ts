@@ -330,6 +330,7 @@ describe('5: money', () => {
     await h!.chat.confirm(s.id, m.id, null, true)
     // …and the image request asks again on its own, before anything is sent.
     let call!: ReplyTool
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).filter((x) => x.role === 'assistant').at(-1)
