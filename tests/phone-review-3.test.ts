@@ -25,6 +25,7 @@ import type { PushPost } from '../src/main/phone/webpush'
 import { PcOnlyError } from '../src/main/chat/service'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp, testKeyBox } from './helpers'
+import { harnessChanged, until } from './until'
 
 describe('secrets in a reply that streams in', () => {
   it('Bearer, key=, sk- and labelled values are masked from their first character', () => {
@@ -234,7 +235,11 @@ describe('Confirm on PC comes from Settings → Phone & remote', () => {
       (await h!.messages(sid)).find((m) => m.role === 'user')!
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Draw a red fox'), 'phone')
-    await expect.poll(async () => (await user(s.id))?.status).toBe('waiting')
+    await until(
+      "(await user(s.id))?.status.toBe('waiting')",
+      async () => expect((await user(s.id))?.status).toBe('waiting'),
+      harnessChanged(h)
+    )
     await expect(
       h.chat.confirm(s.id, (await user(s.id)).id, null, true, 'phone')
     ).rejects.toBeInstanceOf(PcOnlyError)

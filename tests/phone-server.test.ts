@@ -41,6 +41,7 @@ import type { WebAssets } from '../src/main/phone/web-assets'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { photo } from './edit-fixtures'
 import { testKeyBox } from './helpers'
+import { harnessChanged, pushed, until } from './until'
 
 let h: ChatHarness
 let phone: PhoneService
@@ -589,7 +590,11 @@ describe('read-only mode and what only the PC can OK', () => {
     const token = await pair()
     const s = h.chat.createSession()
     await rpc(token, 'send', s.id, h.draft('Draw a red fox'))
-    await expect.poll(async () => (await h.messages(s.id))[0]?.status).toBe('waiting')
+    await until(
+      "(await h.messages(s.id))[0]?.status.toBe('waiting')",
+      async () => expect((await h.messages(s.id))[0]?.status).toBe('waiting'),
+      harnessChanged(h)
+    )
     const m = (await h.messages(s.id))[0]
     const view = (await rpc(token, 'openChat', s.id)).json() as { messages: Message[] }
     expect(view.messages[0].confirm).toMatchObject({ reason: 'budget', pcOnly: true })
@@ -619,14 +624,27 @@ describe('live updates over the WebSocket', () => {
     ws.on('message', (d) => events.push(JSON.parse(String(d))))
     await new Promise((r) => ws.once('open', r))
     ws.send(JSON.stringify({ type: 'auth', ticket: await ticket(token) }))
-    await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
+    await until(
+      "expect(events.some((e) => e.type === 'ready')).toBe(true)",
+      () => expect(events.some((e) => e.type === 'ready')).toBe(true),
+      pushed(events)
+    )
     const s = h.chat.createSession()
     ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
-    await new Promise((r) => setTimeout(r, 50))
+    // The watch is in place once the PC says so.
+    await until(
+      'the watch to be acknowledged',
+      () => expect(events).toContainEqual({ type: 'watching', sessionId: s.id }),
+      pushed(events)
+    )
     // Sent on the PC: the phone sees it as it happens.
     await h.chat.send(s.id, h.draft('Draw a red fox'))
     await h.idle(s.id)
-    await vi.waitFor(() => expect(events.some((e) => e.type === 'chat')).toBe(true))
+    await until(
+      "expect(events.some((e) => e.type === 'chat')).toBe(true)",
+      () => expect(events.some((e) => e.type === 'chat')).toBe(true),
+      pushed(events)
+    )
     const text = JSON.stringify(events)
     expect(text).not.toContain(h.dir)
     expect(text).not.toContain(JSON.stringify(h.dir).slice(1, -1))
@@ -833,10 +851,16 @@ describe('the PC’s phone settings reach a connected phone', () => {
     ws.on('message', (d) => events.push(JSON.parse(String(d))))
     await new Promise((r) => ws.once('open', r))
     ws.send(JSON.stringify({ type: 'auth', ticket: t }))
-    await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
+    await until(
+      "expect(events.some((e) => e.type === 'ready')).toBe(true)",
+      () => expect(events.some((e) => e.type === 'ready')).toBe(true),
+      pushed(events)
+    )
     await phone.update({ push: true })
-    await vi.waitFor(() =>
-      expect(events.some((e) => e.type === 'event' && e.channel === 'policy')).toBe(true)
+    await until(
+      "expect(events.some((e) => e.type === 'event' && e.channel === 'policy')).toBe(true)",
+      () => expect(events.some((e) => e.type === 'event' && e.channel === 'policy')).toBe(true),
+      pushed(events)
     )
     ws.close()
   })
@@ -857,7 +881,11 @@ describe('review round 2', () => {
     // A watch sent before signing in is ignored (not a failed sign-in).
     ws.send(JSON.stringify({ type: 'watch', sessionId: null, n: 8 }))
     ws.send(JSON.stringify({ type: 'auth', ticket: await ticketOf(token) }))
-    await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
+    await until(
+      "expect(events.some((e) => e.type === 'ready')).toBe(true)",
+      () => expect(events.some((e) => e.type === 'ready')).toBe(true),
+      pushed(events)
+    )
     return { ws, events }
   }
 
@@ -904,12 +932,27 @@ describe('review round 2', () => {
     const b = await socket(token)
     a.ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
     b.ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
-    await vi.waitFor(() => expect(phone.isWatching(device, s.id)).toBe(true))
+    await until(
+      'expect(phone.isWatching(device, s.id)).toBe(true)',
+      () => expect(phone.isWatching(device, s.id)).toBe(true),
+      pushed(a.events),
+      pushed(b.events)
+    )
     a.ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
-    await new Promise((r) => setTimeout(r, 100))
+    // The PC has taken tab a's "stopped watching" (its answer), and still watches for b.
+    await until(
+      'tab a’s stop to be acknowledged',
+      () => expect(a.events).toContainEqual({ type: 'watching', sessionId: null }),
+      pushed(a.events)
+    )
     expect(phone.isWatching(device, s.id)).toBe(true)
     b.ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
-    await vi.waitFor(() => expect(phone.isWatching(device, s.id)).toBe(false))
+    await until(
+      'expect(phone.isWatching(device, s.id)).toBe(false)',
+      () => expect(phone.isWatching(device, s.id)).toBe(false),
+      pushed(a.events),
+      pushed(b.events)
+    )
     a.ws.close()
     b.ws.close()
   })
@@ -943,14 +986,22 @@ describe('review round 3', () => {
     })
     await new Promise((r) => ws.once('open', r))
     ws.send(JSON.stringify({ type: 'auth', ticket }))
-    await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true))
+    await until(
+      "expect(events.some((e) => e.type === 'ready')).toBe(true)",
+      () => expect(events.some((e) => e.type === 'ready')).toBe(true),
+      pushed(events)
+    )
     ws.send(JSON.stringify({ type: 'watch', sessionId: s.id, n: 7 }))
-    await vi.waitFor(() =>
-      expect(events).toContainEqual({ type: 'watching', sessionId: s.id, n: 7 })
+    await until(
+      "expect(events).toContainEqual({ type: 'watching', sessionId: s.id, n: 7 })",
+      () => expect(events).toContainEqual({ type: 'watching', sessionId: s.id, n: 7 }),
+      pushed(events)
     )
     ws.send(JSON.stringify({ type: 'watch', sessionId: null, n: 8 }))
-    await vi.waitFor(() =>
-      expect(events).toContainEqual({ type: 'watching', sessionId: null, n: 8 })
+    await until(
+      "expect(events).toContainEqual({ type: 'watching', sessionId: null, n: 8 })",
+      () => expect(events).toContainEqual({ type: 'watching', sessionId: null, n: 8 }),
+      pushed(events)
     )
     ws.close()
   })

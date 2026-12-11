@@ -27,6 +27,7 @@ import {
 import { PcOnlyError } from '../src/main/chat/service'
 import { chatHarness, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
 import { FAKE_TOOL, fakeTool } from './fake-tool'
+import { harnessChanged, until } from './until'
 
 const NOW = Date.parse('2026-11-20T18:00:00Z')
 
@@ -214,7 +215,11 @@ const userOf = async (sid: string): Promise<Message> =>
   (await h!.messages(sid)).find((m) => m.role === 'user')!
 
 async function waitingUser(sid: string): Promise<Message> {
-  await expect.poll(async () => (await userOf(sid))?.status).toBe('waiting')
+  await until(
+    "(await userOf(sid))?.status.toBe('waiting')",
+    async () => expect((await userOf(sid))?.status).toBe('waiting'),
+    harnessChanged(h!)
+  )
   return userOf(sid)
 }
 
