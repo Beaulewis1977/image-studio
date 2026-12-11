@@ -2,12 +2,13 @@
 // own ffmpeg (real-data check of PR #20: videos had no size, so plans took
 // them as 1024 × 1024 and a contact sheet of a 512 px clip came out 4096 px).
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { checkRecipe } from '../src/shared/recipe'
 import { planInputOf, planOf } from '../src/shared/recipe-plan'
 import { parseVideoInfo, videoInfoArgs } from '../src/main/media/video-info'
 import { CONVERT_MEDIA, mediaTools } from '../src/main/tools/media-tools'
 import { convertHarness, type ConvertHarness } from './convert-harness'
+import { called, until } from './until'
 
 let c: ConvertHarness | undefined
 afterEach(async () => {
@@ -145,14 +146,15 @@ describe('videos the app makes or converts keep their facts', () => {
 describe('reading an older video: quitting and Stop end it', () => {
   const reading = (x: ConvertHarness, id: string): Promise<void> | undefined =>
     (x.convert as unknown as { reading: Map<string, Promise<void>> }).reading.get(id)
-  const settles = (p: Promise<unknown>, ms = 1500): Promise<'ended' | 'still running'> =>
-    Promise.race([
-      p.then(
-        () => 'ended' as const,
-        () => 'ended' as const
-      ),
-      new Promise<'still running'>((r) => setTimeout(() => r('still running'), ms))
-    ])
+  /** 'ended' once it has settled, however it ended (the test's own limit is the only one). */
+  const settles = (p: Promise<unknown>): Promise<'ended' | 'still running'> =>
+    p.then(
+      () => 'ended' as const,
+      () => 'ended' as const
+    )
+  /** A video's read began: the conversion service noted it. */
+  const readBegan = (x: ConvertHarness) =>
+    called((x.convert as unknown as { reading: Map<string, Promise<void>> }).reading, 'set')
   const gifOf = (id: string) => ({ inputs: [id], steps: [], output: { format: 'gif', plays: 0 } })
 
   it('quitting ends a read under way (its ffmpeg is stopped), and starts no other', async () => {
@@ -160,7 +162,11 @@ describe('reading an older video: quitting and Stop end it', () => {
     const a = await c.save(MP4, 'video/mp4', 'an older clip')
     const b = await c.save(MP4, 'video/mp4', 'another older clip')
     const started = c.convert.start({ ...gifOf(a.id), kind: 'join', inputs: [a.id, b.id] })
-    await vi.waitFor(() => expect(reading(c!, a.id)).toBeDefined())
+    await until(
+      'the video’s read to begin',
+      () => expect(reading(c!, a.id)).toBeDefined(),
+      readBegan(c)
+    )
     const read = reading(c, a.id)!
     await c.convert.close()
     expect(await settles(read)).toBe('ended')
@@ -176,7 +182,11 @@ describe('reading an older video: quitting and Stop end it', () => {
     const count = c.h.db.assets.list().length
     const stop = new AbortController()
     const started = c.convert.start(gifOf(a.id), { signal: stop.signal })
-    await vi.waitFor(() => expect(reading(c!, a.id)).toBeDefined())
+    await until(
+      'the video’s read to begin',
+      () => expect(reading(c!, a.id)).toBeDefined(),
+      readBegan(c)
+    )
     stop.abort()
     expect(await settles(started)).toBe('ended')
     await expect(started).rejects.toThrow(/Stopped/)
@@ -202,7 +212,11 @@ describe('reading an older video: quitting and Stop end it', () => {
       signal: stop.signal,
       onProgress: () => undefined
     } as never)
-    await vi.waitFor(() => expect(reading(c!, a.id)).toBeDefined())
+    await until(
+      'the video’s read to begin',
+      () => expect(reading(c!, a.id)).toBeDefined(),
+      readBegan(c)
+    )
     stop.abort()
     await expect(run).rejects.toMatchObject({ info: { kind: 'cancelled', title: 'Stopped' } })
     expect(c.convert.list()).toEqual([])

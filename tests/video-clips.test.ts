@@ -17,6 +17,7 @@ import {
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
+import { harnessChanged, recoverWork, until as untilEvent } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -118,7 +119,11 @@ describe('create_video from a chat', () => {
     expect(asset.media).toBe('video')
     expect(asset.imageRef).toEqual(GEMINI_VIDEO)
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    await untilEvent(
+      "expect(h!.jobs.get(job.id)?.state).toBe('done')",
+      () => expect(h!.jobs.get(job.id)?.state).toBe('done'),
+      harnessChanged(h!)
+    )
     expect(h.spend.hasCounted(job.id)).toBe(true)
     // Nothing is ever deleted at Google (its Logs retention does that).
     expect(h.gemini.calls.some((c) => c.method === 'DELETE')).toBe(false)
@@ -238,7 +243,12 @@ describe('Stop, and a restart mid-clip', () => {
     ms = await until(s.id, (m) => tool(replies(m)[0])?.status === 'cancelled')
     expect(tool(replies(ms)[0])!.note).toMatch(/may still be charged/)
     h.gemini.releaseVideo()
-    await new Promise((r) => setTimeout(r, 100))
+    // The stopped clip's stream has ended (its lock is free): nothing came of it.
+    await untilEvent(
+      'the stopped clip’s stream to end',
+      () => !h!.chat.videoBusy(),
+      harnessChanged(h)
+    )
     expect(clipOf(replies(await h.messages(s.id))[0])).toBeUndefined()
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
     expect(h.jobs.get(job.id)).toMatchObject({ state: 'cancelled', maybeCharged: true })
@@ -262,16 +272,20 @@ describe('Stop, and a restart mid-clip', () => {
     await h.restart()
     h.gemini.releaseVideo()
     await h.chat.recover()
-    await vi.waitFor(() =>
-      expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true })
+    await untilEvent(
+      "expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true })",
+      () => expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true }),
+      harnessChanged(h!)
     )
     const card = tool(replies(await h.messages(s.id))[0])!
     expect(card).toMatchObject({ status: 'failed', note: LOST_AT_CLOSE })
     expect(h.spend.todayVideo().reserved).toBeGreaterThan(0.3)
     // One POST in all: nothing is checked (no GET by id) or sent again, now or at the next start.
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await new Promise((r) => setTimeout(r, 100))
+    // Everything the start began has ended (a clip is never checked or sent again).
+    await work.ended('every check the restart started')
     expect(videoPosts()).toHaveLength(1)
     expect(posts()).toHaveLength(posts().filter((c) => c.method === 'POST').length)
     expect(h.gemini.calls.filter((c) => c.path.startsWith('/v1beta/interactions/'))).toHaveLength(0)
@@ -313,10 +327,14 @@ describe('Direct video', () => {
     expect(est.confirm?.reason).toBe('video')
     expect(est.video?.boundUsd).toBeGreaterThan(est.cost.usd)
     const user = await h.chat.send(s.id, draft)
-    await vi.waitFor(async () => {
-      const m = (await h!.messages(s.id)).find((x) => x.id === user.id)!
-      if (m.status !== 'waiting') throw new Error('not waiting')
-    })
+    await untilEvent(
+      "const m = (await h!.messages(s.id)).find((x) => x.id === user.id)! m.status !== 'waiting' → false",
+      async () => {
+        const m = (await h!.messages(s.id)).find((x) => x.id === user.id)!
+        if (m.status !== 'waiting') throw new Error('not waiting')
+      },
+      harnessChanged(h!)
+    )
     await h.chat.confirm(s.id, user.id, null, true)
     const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
     const a = replies(ms)[0]

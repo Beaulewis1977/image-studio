@@ -20,6 +20,7 @@ import {
   type ChatHarness
 } from './chat-harness'
 import { photo } from './edit-fixtures'
+import { harnessChanged, until as untilEvent } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -109,8 +110,10 @@ describe('one clip at a time (P1 #2)', () => {
     // The first finishes; then a new one can go.
     h.gemini.releaseVideo()
     await until(a.id, (m) => !!clipOf(replies(m)[0]))
-    await vi.waitFor(() =>
-      expect(h!.jobs.all().every((j) => j.op !== 'video' || j.state === 'done')).toBe(true)
+    await untilEvent(
+      "expect(h!.jobs.all().every((j) => j.op !== 'video' || j.state === 'done')).toBe(true)",
+      () => expect(h!.jobs.all().every((j) => j.op !== 'video' || j.state === 'done')).toBe(true),
+      harnessChanged(h!)
     )
     const d = h.chat.createSession()
     await sendDirect(d.id, 'a green kite')
@@ -200,7 +203,11 @@ describe('a clip whose chat is gone, or that isn’t a real MP4 (round 1 P1 #4, 
     expect(clipOf(a)).toBeUndefined()
     expect(h.db.assets.list().some((x) => x.media === 'video')).toBe(false)
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    await untilEvent(
+      "expect(h!.jobs.get(job.id)?.state).toBe('done')",
+      () => expect(h!.jobs.get(job.id)?.state).toBe('done'),
+      harnessChanged(h!)
+    )
     expect(h.spend.hasCounted(job.id)).toBe(true)
   })
 })
@@ -215,7 +222,11 @@ describe('the saved clip’s gallery record (P2)', () => {
     const asset = h.db.assets.get(clipOf(a)!.assetId!)!
     expect(asset.options).toEqual(video)
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'video')!
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    await untilEvent(
+      "expect(h!.jobs.get(job.id)?.state).toBe('done')",
+      () => expect(h!.jobs.get(job.id)?.state).toBe('done'),
+      harnessChanged(h!)
+    )
     expect(asset.cost?.usd).toBeCloseTo(h.jobs.get(job.id)!.settle!.cost.usd, 8)
     expect(asset.costUsd).toBeGreaterThan(0)
   })

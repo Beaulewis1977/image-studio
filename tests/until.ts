@@ -170,7 +170,7 @@ function after(obj: object, name: string): Signal {
 export function inFlight(
   obj: object,
   ...names: string[]
-): { readonly started: number; ended(what: string): Promise<void> } {
+): { readonly started: number; ended(what: string, atLeast?: number): Promise<void> } {
   let started = 0
   let settled = 0
   const done: (() => void)[] = []
@@ -203,10 +203,11 @@ export function inFlight(
     get started() {
       return started
     },
-    ended: (what) =>
+    // Once at least `atLeast` calls have started and every one has settled.
+    ended: (what, atLeast = 0) =>
       until(
         what,
-        () => settled === started,
+        () => started >= atLeast && settled === started,
         (again) => {
           done.push(again)
           return () => {
@@ -240,12 +241,14 @@ interface HarnessLike {
 
 /**
  * Anything a chat harness can see changed: a chat, a job, the ledger, an
- * image record, or a request at one of its fake servers. Taken from the
+ * image record, the video clip lock, or a request at one of its fake servers. Taken from the
  * harness as it is now (after a restart, call it again).
  */
 export function harnessChanged(h: HarnessLike): Signal {
   return all([
     chatChanged(h.chat),
+    // The one-clip lock let go (a clip's stream ended): videoBusy() changed.
+    called((h.chat as unknown as { clips: { unlock(key: string): void } }).clips, 'unlock'),
     journalChanged(h.jobs),
     ledgerChanged(h.spend),
     (again) => h.db.assets.onChange(again),

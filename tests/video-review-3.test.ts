@@ -26,6 +26,7 @@ import {
   GEMINI_VIDEO,
   type ChatHarness
 } from './chat-harness'
+import { harnessChanged, until as untilEvent } from './until'
 
 let h: ChatHarness | undefined
 let server: FakeGemini | undefined
@@ -85,8 +86,22 @@ function stopWhileWritten(sid: string): void {
 }
 
 async function expectNothingSent(): Promise<void> {
-  await vi.waitFor(() => expect(['cancelled', 'failed']).toContain(videoJob()?.state ?? 'missing'))
-  await new Promise((r) => setTimeout(r, 100))
+  await untilEvent(
+    "expect(['cancelled', 'failed']).toContain(videoJob()?.state ?? 'missing')",
+    () => expect(['cancelled', 'failed']).toContain(videoJob()?.state ?? 'missing'),
+    harnessChanged(h!)
+  )
+  // The clip's run is over: its lock is free and no reply is running, so
+  // nothing more can be sent (not "a moment later").
+  await untilEvent(
+    'the clip’s run to end',
+    () =>
+      !h!.chat.videoBusy() &&
+      ![...(h!.chat as unknown as { rts: Map<string, { live?: unknown }> }).rts.values()].some(
+        (rt) => rt.live
+      ),
+    harnessChanged(h!)
+  )
   expect(videoPosts()).toHaveLength(0)
   expect(videoJob()?.maybeCharged).toBeUndefined()
   expect(h!.spend.todayVideo().reserved).toBe(0)
@@ -130,7 +145,11 @@ describe('PR #28 review (Codex, 9870edc)', () => {
     const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
     expect(h.db.assets.get(clipOf(replies(ms)[0])!.assetId!)?.media).toBe('video')
     expect(failOnce).toBe(false)
-    await vi.waitFor(() => expect(videoJob()?.state).toBe('done'))
+    await untilEvent(
+      "expect(videoJob()?.state).toBe('done')",
+      () => expect(videoJob()?.state).toBe('done'),
+      harnessChanged(h!)
+    )
     expect(h.spend.budgets().find((b) => b.scope === 'video')!.spentUsd).toBeGreaterThan(0)
   })
 
