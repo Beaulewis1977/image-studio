@@ -26,7 +26,7 @@ import type {
 } from '../types'
 import { GEMINI_ID, mappedIds, modelInfo } from './capabilities'
 import type { GeminiClient } from './client'
-import { runChat, runImages } from './interactions'
+import { noteAfterTools, runChat, runImages } from './interactions'
 import type { GeminiModels } from './models'
 import {
   boundChat,
@@ -128,7 +128,8 @@ export class GeminiProvider implements Provider {
 
   readonly chat = {
     run: (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> =>
-      runChat(this.d.client(), req, ctx)
+      runChat(this.d.client(), req, ctx),
+    noteAfterTools
   }
 
   readonly image = {

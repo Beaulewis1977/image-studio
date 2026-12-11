@@ -3254,6 +3254,11 @@ export class ChatService {
           ...m,
           notices: [...(m.notices ?? []), LIMITS_STOPPED]
         }))
+        // Each refused call's refusal is its result in the provider's note
+        // too (Gemini keeps its steps for the next turn): every call it sends
+        // back is paired with its result.
+        const closing = provider.chat.noteAfterTools?.(req)
+        if (closing && lastOutcome) lastOutcome = { ...lastOutcome, state: closing }
         break
       }
       // "Send now" while this reply works: it ends here, between steps (what it

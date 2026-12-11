@@ -184,6 +184,16 @@ function nextNote(
   }
 }
 
+/**
+ * The note for a reply that ends right after the app's tools ran (1.8.3):
+ * its whole transcript, each function_call with the function_result the app
+ * gave it (a refusal too), with no new turn. Google needs every call it's
+ * sent back paired with its result (stateless mode).
+ */
+export function noteAfterTools(req: ChatRequest): ChatState {
+  return nextNote(req.model, req.context, knownSteps(req.state, req.context), [])
+}
+
 // ─── The app's copy of the conversation → Interactions input steps ──────
 
 export const textPart = (text: string): Json => ({ type: 'text', text })

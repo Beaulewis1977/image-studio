@@ -4,9 +4,14 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
-import { DEFAULT_IMAGE_MODEL, DEFAULT_SETTINGS } from '../src/shared/types'
+import {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_PROVIDER_SPENDING,
+  DEFAULT_SETTINGS
+} from '../src/shared/types'
 import { coerceImageOptions } from '../src/shared/options'
 import { pngAlpha, transparentShare } from '../src/main/edits/png'
 import type { ImageOutcome } from '../src/main/providers/types'
@@ -16,6 +21,12 @@ import { runImages } from '../src/main/providers/gemini/interactions'
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { startFakeGemini, FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
+import { guardFetch } from '../src/main/core/net-guard'
+import { CompatClient } from '../src/main/providers/compat/client'
+import { CompatProvider } from '../src/main/providers/compat/provider'
+import { EndpointStore } from '../src/main/services/endpoints'
+import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpoint'
+import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
 import { LIMITS_CHANGED, LIMITS_STOPPED } from '../src/main/chat/service'
 import type { JobRecord } from '../src/main/chat/jobs'
 import {
@@ -805,5 +816,133 @@ describe('once the final check refuses a tool’s send, the reply ends (1.8.3)',
     expect(cards).toHaveLength(1)
     expect(cards[0].error?.title).toBe(LIMITS_CHANGED)
     expect(h.gemini.bodies.filter((b) => String(b.model).startsWith('gemini-omni'))).toHaveLength(0)
+  })
+})
+
+describe('after a refused send, the next message in the same chat goes through (1.8.3)', () => {
+  type Step = Record<string, unknown>
+  /** "Ask before sending above" raised once the image is written down: the final check refuses it. */
+  const refuseOnceWritten = (): void => {
+    const begin = h!.jobs.begin.bind(h!.jobs)
+    vi.spyOn(h!.jobs, 'begin').mockImplementation(async (j) => {
+      const rec = await begin(j)
+      if (j.op === 'image') h!.settings.spending.askAboveUsd = 500
+      return rec
+    })
+  }
+  const toolCards = (m: Message): ReplyTool[] =>
+    (m.items ?? []).filter((i): i is ReplyTool => i.type === 'tool')
+  const nb3Posts = () => h!.gemini.bodies.filter((b) => b.model === NB3.model)
+  /** Every call in a Gemini input has its function_result (the fake refuses one that hasn't). */
+  const unpairedGemini = (input: Step[]): string[] => {
+    const done = new Set(input.filter((x) => x.type === 'function_result').map((x) => x.call_id))
+    return input
+      .filter((x) => x.type === 'function_call' && !done.has(x.id))
+      .map((x) => String(x.id))
+  }
+  /** A refusal, then a plain message in the same chat: returns both replies. */
+  const refuseThenNext = async (
+    chatModel: { provider: string; model: string },
+    ask: string
+  ): Promise<{ first: Message; next: Message }> => {
+    refuseOnceWritten()
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft(ask, { chatModel, imageModel: NB3 }))
+    const first = reply(await h!.idle(s.id))
+    expect(first.notices).toContain(LIMITS_STOPPED)
+    await h!.chat.send(s.id, h!.draft('thanks, that is all', { chatModel, imageModel: NB3 }))
+    const next = reply(await h!.idle(s.id))
+    expect(next.id).not.toBe(first.id)
+    expect(next.status).toBe('done')
+    expect(nb3Posts()).toHaveLength(0)
+    return { first, next }
+  }
+  const geminiChats = () => h!.gemini.bodies.filter((b) => b.model === GEMINI_CHAT.model)
+
+  it('Gemini: the refused call goes back with its refusal as its result', async () => {
+    h = await chatHarness('nb3-next-gemini')
+    const { first } = await refuseThenNext(GEMINI_CHAT, 'make a picture of a red apple')
+    // The reply's text keeps it in the history, with the model's own steps.
+    expect(first.text).toMatch(/On it/)
+    const [card] = toolCards(first)
+    expect(card.error?.title).toBe(LIMITS_CHANGED)
+    const input = geminiChats().at(-1)!.input as Step[]
+    expect(input.some((x) => x.type === 'function_call' && x.id === card.key)).toBe(true)
+    expect(unpairedGemini(input)).toEqual([])
+    const result = input.find((x) => x.type === 'function_result' && x.call_id === card.key)
+    expect(JSON.stringify(result)).toMatch(/Your limits changed/)
+  })
+
+  it('Gemini, two calls in one step: both go back with their refusals', async () => {
+    h = await chatHarness('nb3-next-gemini-pair')
+    const { first } = await refuseThenNext(GEMINI_CHAT, 'make a picture of a red apple, pair')
+    const cards = toolCards(first)
+    expect(cards).toHaveLength(2)
+    expect(cards[1].status).toBe('refused')
+    const input = geminiChats().at(-1)!.input as Step[]
+    expect(unpairedGemini(input)).toEqual([])
+    const second = input.find((x) => x.type === 'function_result' && x.call_id === cards[1].key)
+    expect(JSON.stringify(second)).toMatch(/spending limits stopped a request in this reply/)
+  })
+
+  it('OpenAI: the next request has no call without its output', async () => {
+    h = await chatHarness('nb3-next-openai')
+    await refuseThenNext(OPENAI_CHAT, 'Create an image of a red apple')
+    const input = h.fake.responses.bodies.filter((b) => b.path === '/v1/responses').at(-1)!.body
+      .input as Step[]
+    const outputs = new Set(
+      input.filter((x) => x.type === 'function_call_output').map((x) => x.call_id)
+    )
+    expect(input.filter((x) => x.type === 'function_call' && !outputs.has(x.call_id))).toEqual([])
+  })
+
+  it('a custom endpoint: the next request has no tool call without its result', async () => {
+    h = await chatHarness('nb3-next-custom', {
+      spending: {
+        askAboveUsd: 100,
+        providers: {
+          [FIXTURE_ENDPOINT_ID]: {
+            ...DEFAULT_PROVIDER_SPENDING,
+            credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
+          }
+        }
+      }
+    })
+    const fc: FakeCompat = await startFakeCompat()
+    try {
+      const store = new EndpointStore(join(h.dataDir, 'endpoints.json'), [h.dataDir], true)
+      await store.load()
+      await store.seedFixture(fixtureEndpoint(fc.base))
+      const guarded = guardFetch(fetch, () => h!.policy)
+      h.policy.userBases = () => store.bases()
+      h.registry.add(
+        new CompatProvider({
+          endpoint: () => store.get(FIXTURE_ENDPOINT_ID)!,
+          client: new CompatClient({
+            base: store.get(FIXTURE_ENDPOINT_ID)!.base,
+            name: () => store.get(FIXTURE_ENDPOINT_ID)!.name,
+            fetcher: createFetcher(guarded),
+            streamFetcher: createStreamFetcher(guarded),
+            getKey: async () => 'fake-compat-ok-0123456789',
+            keyOptional: true
+          }),
+          keySaved: () => true,
+          live: () => store.live(FIXTURE_ENDPOINT_ID),
+          grants: h.grants
+        })
+      )
+      const custom = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-chat-mini' }
+      const { first } = await refuseThenNext(custom, 'Draw a red apple')
+      expect(toolCards(first)[0].error?.title).toBe(LIMITS_CHANGED)
+      const messages = fc.calls.filter((c) => c.path === '/v1/chat/completions').at(-1)!.body!
+        .messages as { role: string; tool_calls?: { id: string }[]; tool_call_id?: string }[]
+      const answered = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id))
+      const calls = messages.flatMap((m) => m.tool_calls ?? []).map((c) => c.id)
+      expect(calls.filter((id) => !answered.has(id))).toEqual([])
+    } finally {
+      await h.close()
+      h = undefined
+      await fc.close()
+    }
   })
 })

@@ -308,6 +308,22 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
             'Function call is missing a thought_signature.'
           )
       }
+      // Stateless mode: the history sent back must include each function_call
+      // and "the function_result step containing the output" (Google's function
+      // calling guide, "Stateless function calling", checked 2026-12-10). What
+      // Google answers when a result is missing isn't documented: this 400 and
+      // its message are the fake's own.
+      const resultIds = new Set(
+        input.filter((s) => s.type === 'function_result').map((s) => String(s.call_id))
+      )
+      const unpaired = input.find((s) => s.type === 'function_call' && !resultIds.has(String(s.id)))
+      if (unpaired)
+        return err(
+          res,
+          400,
+          'invalid_argument',
+          `The function_call ${String(unpaired.id)} has no function_result.`
+        )
       const tools = Array.isArray(b.tools) ? (b.tools as Json[]).map((t) => String(t.name)) : []
       const forced = ((b.tool_choice as Json | undefined)?.allowed_tools as Json | undefined)
         ?.tools as string[] | undefined
@@ -375,25 +391,30 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
               : tool === 'edit_image'
                 ? { prompt: `Edit: ${prompt}`, image_ids: ['img_1'] }
                 : { prompt: `Gemini picture: ${prompt}` }
-          const callId = `fc${n}`
-          send({
-            event_type: 'step.start',
-            index,
-            step: { type: 'function_call', id: callId, name: tool, arguments: {} }
-          })
-          const text = JSON.stringify(args)
-          const cut = Math.floor(text.length / 2)
-          send({
-            event_type: 'step.delta',
-            index,
-            delta: { type: 'arguments_delta', arguments: text.slice(0, cut) }
-          })
-          send({
-            event_type: 'step.delta',
-            index,
-            delta: { type: 'arguments_delta', arguments: text.slice(cut) }
-          })
-          send({ event_type: 'step.stop', index })
+          // Tests only (1.8.3): "pair" makes two calls in one step.
+          const calls = /\bpair\b/.test(prompt) && !afterTool ? 2 : 1
+          for (let k = 0; k < calls; k++) {
+            const callId = k ? `fc${n}b` : `fc${n}`
+            send({
+              event_type: 'step.start',
+              index,
+              step: { type: 'function_call', id: callId, name: tool, arguments: {} }
+            })
+            const text = JSON.stringify(args)
+            const cut = Math.floor(text.length / 2)
+            send({
+              event_type: 'step.delta',
+              index,
+              delta: { type: 'arguments_delta', arguments: text.slice(0, cut) }
+            })
+            send({
+              event_type: 'step.delta',
+              index,
+              delta: { type: 'arguments_delta', arguments: text.slice(cut) }
+            })
+            send({ event_type: 'step.stop', index })
+            index++
+          }
           status = 'requires_action'
         }
       }
