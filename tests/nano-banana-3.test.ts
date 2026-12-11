@@ -37,6 +37,7 @@ import {
   OPENAI_CHAT,
   type ChatHarness
 } from './chat-harness'
+import { harnessChanged, until } from './until'
 
 const NB3 = { provider: 'google', model: 'gemini-nano-banana-3' }
 
@@ -225,9 +226,13 @@ describe('the gate with Nano Banana 3’s bound', () => {
       // Held while it runs: the bound (~$0.53), not the estimate (~$0.04).
       h.gemini.hold()
       const { s } = await send(prompt)
-      await vi.waitFor(() => {
-        if (h!.spend.today().reserved < 0.5) throw new Error('not held yet')
-      })
+      await until(
+        'h!.spend.today().reserved < 0.5 → false',
+        () => {
+          if (h!.spend.today().reserved < 0.5) throw new Error('not held yet')
+        },
+        harnessChanged(h!)
+      )
       expect(h.spend.today().reserved).toBeCloseTo(bound(prompt), 9)
       expect(bound(prompt)).toBeLessThan(0.53)
       h.gemini.release()
@@ -520,9 +525,13 @@ describe('every image in a Google reply is saved (nothing paid is lost)', () => 
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('a red apple', { mode: 'direct', imageModel: NB3 }))
     // Held at Google: the bound (~$0.53).
-    await vi.waitFor(() => {
-      if (h!.spend.today().reserved < 0.5) throw new Error('not held yet')
-    })
+    await until(
+      'h!.spend.today().reserved < 0.5 → false',
+      () => {
+        if (h!.spend.today().reserved < 0.5) throw new Error('not held yet')
+      },
+      harnessChanged(h!)
+    )
     h.gemini.release()
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')

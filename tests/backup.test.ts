@@ -707,8 +707,16 @@ describe('importing a backup (on a copy of a data folder)', () => {
 
 describe('eighth review of PR #24', () => {
   it('a record that changes while the backup is being made: no backup is kept', async () => {
-    // A big enough upload that the change lands while it's being read.
+    // The change lands while the upload is being read: its read is held there.
     await writeFile(join(data, 'uploads', 'big.png'), Buffer.alloc(8 * 1024 * 1024, 1))
+    let release = (): void => undefined
+    const reached = new Promise<void>((reached) => {
+      reads.hold = {
+        name: join('uploads', 'big.png'),
+        reached,
+        release: new Promise<void>((r) => (release = r))
+      }
+    })
     const target = join(dir, 'moving.zip')
     const made = createBackup({
       dataDir: data,
@@ -717,9 +725,19 @@ describe('eighth review of PR #24', () => {
       target,
       appVersion: '1.0.0'
     })
-    // As an image imported meanwhile would: its record is written.
-    await new Promise((r) => setTimeout(r, 5))
-    await writeFile(join(data, 'db', 'assets.json'), '{"schemaVersion":1,"items":[]}')
+    const ended = made.then(
+      () => undefined,
+      () => undefined
+    )
+    try {
+      // A backup that fails before it gets there says so (not a wait to the timeout).
+      await Promise.race([reached, made])
+      // As an image imported meanwhile would: its record is written.
+      await writeFile(join(data, 'db', 'assets.json'), '{"schemaVersion":1,"items":[]}')
+    } finally {
+      release()
+      await ended
+    }
     await expect(made).rejects.toThrow(/changed while the backup/)
     expect((await readdir(dir)).filter((n) => n.startsWith('moving'))).toEqual([])
   })

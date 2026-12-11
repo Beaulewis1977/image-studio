@@ -15,6 +15,7 @@ import { endedChat } from '../src/main/providers/openai/responses'
 import type { OpenAIClient } from '../src/main/providers/openai/client'
 import { chatHarness, GEMINI_CHAT, GEMINI_IMAGE, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
+import { harnessChanged, pushed, recoverWork, until } from './until'
 
 let h: ChatHarness | undefined
 let dir: string | undefined
@@ -196,10 +197,14 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     // Asked again at the next start: still no usage, so the hold stays.
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path))
-      if (gets.length < 2) throw new Error('not asked yet')
-    })
+    await until(
+      "const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path)) gets.length < 2 → false",
+      () => {
+        const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path))
+        if (gets.length < 2) throw new Error('not asked yet')
+      },
+      harnessChanged(h!)
+    )
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
@@ -265,16 +270,24 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     await h.restart()
     expect(roundOf(h, asstId)?.progress).toBeDefined()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      const j = roundOf(h!, asstId)
-      if (!j || j.state === 'running' || j.state === 'unknown') throw new Error('still open')
-    })
+    await until(
+      "const j = roundOf(h!, asstId) !j || j.state === 'running' || j.state === 'unknown' → false",
+      () => {
+        const j = roundOf(h!, asstId)
+        if (!j || j.state === 'running' || j.state === 'unknown') throw new Error('still open')
+      },
+      harnessChanged(h!)
+    )
     const job = roundOf(h, asstId)!
     expect(job.maybeCharged).toBe(true)
     expect(job.hold!).toBeLessThan(fullOf(job) / 10)
-    await vi.waitFor(() => {
-      if (Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9) throw new Error('not yet')
-    })
+    await until(
+      'Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9 → false',
+      () => {
+        if (Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
   })
 
   it('a request that doesn’t stream holds its image (it can’t be seen starting)', async () => {
@@ -299,7 +312,12 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       },
       { timeout: 10_000, interval: 10 }
     )
-    await new Promise((r) => setTimeout(r, 300))
+    // The request is at OpenAI (a slow reply that doesn't stream) when it's stopped.
+    await until(
+      'the reply request at OpenAI',
+      () => h!.fake.calls.some((c) => c.method === 'POST' && c.path === '/v1/responses'),
+      pushed(h.fake.calls)
+    )
     await h.chat.stop(s.id)
     await h.idle(s.id)
     const job = roundOf(h, asstId)!
@@ -335,12 +353,18 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(job.imageStarted).toBe(true)
     expect(job.hold!).toBeCloseTo(fullOf(job), 9)
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)))
-        throw new Error('not asked yet')
-    })
-    await new Promise((r) => setTimeout(r, 200))
+    await until(
+      "!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)) → false",
+      () => {
+        if (!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)))
+          throw new Error('not asked yet')
+      },
+      harnessChanged(h!)
+    )
+    // The read-back has been dealt with (counted, or not).
+    await work.ended('every check the restart started')
     // Usage without the image that started isn't the whole cost: the hold stays.
     expect(roundOf(h, asstId)!.maybeCharged).toBe(true)
     expect(h.spend.today().spent).toBe(0)

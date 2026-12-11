@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { JobRecord } from '../src/main/chat/jobs'
 import { chatHarness, type ChatHarness, type HarnessSettings } from './chat-harness'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -65,12 +66,16 @@ describe('a stopped step and its read-back', () => {
       ]
     })
     const { job } = await stopped(h)
-    await vi.waitFor(() => {
-      const j = h!.jobs.get(job.id)!
-      expect(j.maybeCharged).toBeUndefined()
-      expect(j.settle?.cost.usd).toBe(0)
-      expect(h!.spend.today().reserved).toBe(0)
-    })
+    await until(
+      'const j = h!.jobs.get(job.id)! expect(j.maybeCharged).toBeUndefined() expect(j.settle?.cost.usd).toBe(0) expe…',
+      () => {
+        const j = h!.jobs.get(job.id)!
+        expect(j.maybeCharged).toBeUndefined()
+        expect(j.settle?.cost.usd).toBe(0)
+        expect(h!.spend.today().reserved).toBe(0)
+      },
+      harnessChanged(h!)
+    )
     expect(h.spend.today().spent).toBe(0)
   })
 })
