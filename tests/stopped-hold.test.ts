@@ -97,12 +97,21 @@ describe('what a stopped round can have cost', () => {
 const roundOf = (x: ChatHarness, asstId: string): JobRecord | undefined =>
   x.jobs.forMessage(asstId).find((j) => j.op === 'chat')
 
-/** Send, wait until text streams, then press Stop. */
+/**
+ * Send, wait until text streams (or, `at` 'image', until `until` says so),
+ * then press Stop. The fake OpenAI server sends nothing more from that point
+ * until the Stop has gone through (cancelled, or its connection closed): on a
+ * busy machine the reply could otherwise finish before the Stop lands (it
+ * writes its mark to disk first), and then nothing is stopped (review of
+ * PR #44: stopped-hold.test.ts:341).
+ */
 async function sendAndStop(
   x: ChatHarness,
   text: string,
-  until: (m: { text: string; items?: { type: string }[] }) => boolean = (m) => m.text.length > 0
+  until: (m: { text: string; items?: { type: string }[] }) => boolean = (m) => m.text.length > 0,
+  at: 'text' | 'image' = 'text'
 ): Promise<{ sid: string; asstId: string }> {
+  x.fake.responses.holdAt = at
   const s = x.chat.createSession()
   const user = await x.chat.send(s.id, x.draft(text))
   let asstId = ''
@@ -117,6 +126,7 @@ async function sendAndStop(
   )
   await x.chat.stop(s.id)
   await x.idle(s.id)
+  x.fake.responses.holdAt = null
   return { sid: s.id, asstId }
 }
 
@@ -266,8 +276,11 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(early.progress!.image).toBe(false)
     expect(early.hold!).toBeLessThanOrEqual(fullOf(early) - early.holdParts!.image + 1e-12)
     // Stopped once the image call started: its image stays held.
-    const after = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
-      (m.items ?? []).some((i) => i.type === 'image')
+    const after = await sendAndStop(
+      h,
+      'Draw a kite over the sea at sunset with gulls',
+      (m) => (m.items ?? []).some((i) => i.type === 'image'),
+      'image'
     )
     const late = roundOf(h, after.asstId)!
     expect(late.progress!.image).toBe(true)
@@ -357,8 +370,11 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
   it('usage that leaves out an image the stream showed starting isn’t taken as the cost', async () => {
     h = await chatHarness('stop-drop-image')
     h.key.value = 'sk-fake-slow_drop_image-chattestchat2'
-    const { asstId } = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
-      (m.items ?? []).some((i) => i.type === 'image')
+    const { asstId } = await sendAndStop(
+      h,
+      'Draw a kite over the sea at sunset with gulls',
+      (m) => (m.items ?? []).some((i) => i.type === 'image'),
+      'image'
     )
     const job = roundOf(h, asstId)!
     // OpenAI's read-back had the chat's usage only: the hold (with its image) stays.
@@ -373,8 +389,11 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     h = await chatHarness('stop-lost-image')
     // Cancelling fails; reading it back later gives the chat's usage only.
     h.key.value = 'sk-fake-slow_lost_image-chattestchat2'
-    const { asstId } = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
-      (m.items ?? []).some((i) => i.type === 'image')
+    const { asstId } = await sendAndStop(
+      h,
+      'Draw a kite over the sea at sunset with gulls',
+      (m) => (m.items ?? []).some((i) => i.type === 'image'),
+      'image'
     )
     const job = roundOf(h, asstId)!
     expect(job.maybeCharged).toBe(true)
