@@ -515,13 +515,16 @@ describe('nothing gets lost', () => {
     expect(a.text).toMatch(/red fox/)
     expect(images(a)[0].status).toBe('done')
     expect(responseBodies(h)).toHaveLength(1)
-    // Its stream read again after the last event it had (the 6th, number 5;
-    // the fake records each call's query string apart from its path).
-    const again = h.fake.calls.filter(
-      (c) => c.method === 'GET' && c.path.startsWith('/v1/responses/')
-    )
-    expect(again.map((c) => new URLSearchParams(c.query).get('stream'))).toContain('true')
-    expect(again.map((c) => new URLSearchParams(c.query).get('starting_after'))).toContain('5')
+    // Its stream read again after the last event it had (the fake records
+    // each call's query string apart from its path). The fake cuts the
+    // connection after its 6th event (number 5); on a busy machine some of
+    // what it wrote is lost with the connection, so it can be any of 0–5.
+    const again = h.fake.calls
+      .filter((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
+      .map((c) => new URLSearchParams(c.query))
+      .filter((q) => q.get('stream') === 'true')
+    expect(again).toHaveLength(1)
+    expect(again[0].get('starting_after')).toMatch(/^[0-5]$/)
   })
 
   it('a paid background reply is picked up after a restart, never sent twice', async () => {

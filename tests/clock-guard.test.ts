@@ -11,16 +11,20 @@ import config from '../vitest.config'
 
 const root = join(import.meta.dirname, '..')
 const eslint = new ESLint({ cwd: root })
+// ESLint loads its config, parser and plugins on its first run: done once,
+// here, while the file loads (a busy machine once took 53 s for it inside a
+// test), so the tests below time only what they check.
+await eslint.lintText('', { filePath: join(root, 'tests/probe.test.ts') })
 /** The guard's own messages (the network rule in src/main shares the rule name). */
 const GUARD = /^Wait for (the event|what the sleep was for)/
 
-/** The guard's messages for `code` as if it were the file `file` (repo-relative). */
-async function guarded(code: string, file: string): Promise<string[]> {
+/** The lines the guard speaks up on in `code`, as if it were the file `file` (repo-relative). */
+async function guardedLines(code: string, file: string): Promise<number[]> {
   const [r] = await eslint.lintText(code, { filePath: join(root, file) })
   expect(r.messages.filter((m) => m.fatal)).toEqual([])
   return r.messages
     .filter((m) => m.ruleId === 'no-restricted-syntax' && GUARD.test(m.message))
-    .map((m) => m.message)
+    .map((m) => m.line)
 }
 
 /** Vitest's node project, as vitest.config.ts has it. */
@@ -41,31 +45,33 @@ const testsFiles = (readdirSync(join(root, 'tests'), { recursive: true }) as str
   .map((f) => relative(root, join(root, 'tests', f)).replaceAll('\\', '/'))
   .filter((f) => f.endsWith('.ts'))
 
+/** Each form on one line (after the imports line), so one lint run per file sees them all. */
 const FORMS: Record<string, string> = {
-  'vi.waitFor': "import { vi } from 'vitest'\nexport const a = vi.waitFor(() => 1)",
-  "vi['waitFor']": "import { vi } from 'vitest'\nexport const a = vi['waitFor'](() => 1)",
-  'vi.waitUntil': "import { vi } from 'vitest'\nexport const a = vi.waitUntil(() => true)",
-  'expect.poll': "import { expect } from 'vitest'\nexport const a = expect.poll(() => 1).toBe(1)",
-  "expect['poll']":
-    "import { expect } from 'vitest'\nexport const a = expect['poll'](() => 1).toBe(1)",
-  'a sleep on setTimeout': 'export const a = new Promise((r) => setTimeout(r, 50))',
+  'vi.waitFor': 'export const a1 = vi.waitFor(() => 1)',
+  "vi['waitFor']": "export const a2 = vi['waitFor'](() => 1)",
+  'vi.waitUntil': 'export const a3 = vi.waitUntil(() => true)',
+  'expect.poll': 'export const a4 = expect.poll(() => 1).toBe(1)',
+  "expect['poll']": "export const a5 = expect['poll'](() => 1).toBe(1)",
+  'a sleep on setTimeout': 'export const a6 = new Promise((r) => setTimeout(r, 50))',
   'a sleep on globalThis.setTimeout':
-    'export const a = new Promise((r) => globalThis.setTimeout(r, 50))',
+    'export const a7 = new Promise((r) => globalThis.setTimeout(r, 50))',
   "setTimeout as sleep from 'node:timers/promises'":
-    "import { setTimeout as sleep } from 'node:timers/promises'\nexport const a = sleep(50)",
+    "import { setTimeout as sleep } from 'node:timers/promises'; export const a8 = sleep(50)",
   "'timers/promises' as a namespace":
-    "import * as timers from 'timers/promises'\nexport const a = timers.setTimeout(50)",
-  "'node:timers/promises' imported later": "export const a = import('node:timers/promises')",
-  "'node:timers/promises' required": "export const a = require('node:timers/promises')"
+    "import * as timers from 'timers/promises'; export const a9 = timers.setTimeout(50)",
+  "'node:timers/promises' imported later": "export const a10 = import('node:timers/promises')",
+  "'node:timers/promises' required": "export const a11 = require('node:timers/promises')"
 }
+const SOURCE = ["import { expect, vi } from 'vitest'", ...Object.values(FORMS)].join('\n')
 
-/** How many times the guard speaks up for each form, in each of these files. */
+/** How many times the guard speaks up for each form, in each of these files (one lint run each). */
 async function table(files: string[]): Promise<Record<string, Record<string, number>>> {
   const out: Record<string, Record<string, number>> = {}
   for (const file of files) {
-    out[file] = {}
-    for (const [form, code] of Object.entries(FORMS))
-      out[file][form] = (await guarded(code, file)).length
+    const lines = await guardedLines(SOURCE, file)
+    out[file] = Object.fromEntries(
+      Object.keys(FORMS).map((form, i) => [form, lines.filter((l) => l === i + 2).length])
+    )
   }
   return out
 }
