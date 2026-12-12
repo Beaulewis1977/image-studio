@@ -26,7 +26,15 @@ import {
   type HarnessSettings
 } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
-import { afterCall, harnessChanged, inFlight, recoverWork, until, untilClosed } from './until'
+import {
+  afterCall,
+  harnessChanged,
+  inFlight,
+  recoverWork,
+  until,
+  untilClosed,
+  watch
+} from './until'
 
 let h: ChatHarness | undefined
 let dir: string | undefined
@@ -61,14 +69,18 @@ const resumes = (x: ChatHarness): number =>
   ).length
 
 /**
- * The reply was picked up again: the app's own note on it. After a restart a
- * reply is picked up by reading its response (GET with no query, as a
- * read-back is), so only the reply shows it.
+ * Calls of the OpenAI provider's resume() for this response (the reply picked
+ * up again), counted from now until the test ends. A restart makes a fresh
+ * provider: call it after the restart.
  */
-const pickedUp = async (x: ChatHarness, sid: string, asstId: string): Promise<boolean> =>
-  ((await x.messages(sid)).find((m) => m.id === asstId)?.notices ?? []).some((n) =>
-    /picked up again/.test(n)
-  )
+function resumeCalls(x: ChatHarness, respId: string): () => number {
+  let n = 0
+  const chat = (x.registry.get('openai') as unknown as { chat: object }).chat
+  watch(chat, 'resume', ([handle]) => {
+    if ((handle as { id?: string } | undefined)?.id === respId) n++
+  })
+  return () => n
+}
 
 /** Send; wait for the reply's first request to reach the fake server. */
 async function sendAndWaitPost(
@@ -221,7 +233,14 @@ describe('M2 and Stop before the id: a reply you stop is never picked up again',
       }
     })
     expect(roundOf(h, asstId)!.state).toBe('running')
+    const resumed = resumeCalls(h, roundOf(h, asstId)!.handle!.id)
+    const work = recoverWork(h.chat)
     await h.chat.recover()
+    // Everything the start began has finished: it was never picked up again
+    // (no resume() for it, no stream read again).
+    await work.ended('every check the restart started')
+    expect(resumed()).toBe(0)
+    expect(resumes(h)).toBe(0)
     // Counted, then its hold let go (in that order).
     await until(
       'expect(roundOf(h!, asstId)!.settle?.cost.usd).toBeGreaterThan(0) expect(h!.spend.today().reserved).toBe(0)',
@@ -233,9 +252,7 @@ describe('M2 and Stop before the id: a reply you stop is never picked up again',
     )
     const a = (await h.messages(sid)).find((m) => m.id === asstId)!
     expect(a.status).toBe('stopped')
-    // Never resumed (no stream read again, not picked up), never sent again.
-    expect(resumes(h)).toBe(0)
-    expect(await pickedUp(h, sid, asstId)).toBe(false)
+    // Never sent again.
     expect(calls(h, POSTS)).toBe(1)
     // The read-back counted its real cost once, and nothing stays held.
     expect(h.spend.today().spent).toBeCloseTo(roundOf(h, asstId)!.settle!.cost.usd, 9)
@@ -293,12 +310,13 @@ describe('stop marks and ids on disk, not just in memory', () => {
     const onDisk = await readFile(jobsPath, 'utf8')
     expect(onDisk).toContain('"stopRequested"')
     expect(h.jobs.get(job.id)?.stopRequested).toBeGreaterThan(0)
+    const resumed = resumeCalls(h, h.jobs.get(job.id)!.handle!.id)
     const work = recoverWork(h.chat)
     await h.chat.recover()
     // Everything the start began (its cancel and read-back) has ended: nothing resumed.
     await work.ended('every check the restart started')
+    expect(resumed()).toBe(0)
     expect(resumes(h)).toBe(0)
-    expect(await pickedUp(h, sid, asstId)).toBe(false)
   })
 
   it('a stop mark whose write is still under way doesn’t count as on disk', async () => {
@@ -893,11 +911,13 @@ describe('M3: a Stop whose cancel fails', () => {
       job.holdParts!.fixed + job.holdParts!.perToken * job.holdParts!.tokens + job.holdParts!.image
     expect(job.hold).toBeCloseTo(full, 9)
     expect(h.spend.today().reserved).toBeCloseTo(full, 9)
-    // Retry never picks the stopped one up again (a new request, after your OK).
+    // Retry never picks the stopped one up again (a new request, after your
+    // OK): once the chat is idle, no resume() for it and no stream read again.
+    const resumed = resumeCalls(h, job.handle!.id)
     await h.chat.retry(sid, asstId).catch(() => undefined)
-    expect(resumes(h)).toBe(0)
-    expect(await pickedUp(h, sid, asstId)).toBe(false)
     await h.idle(sid)
+    expect(resumed()).toBe(0)
+    expect(resumes(h)).toBe(0)
     // The next start: still running there, so it's cancelled (the 4th try
     // works) and its real cost read back and counted once.
     const posts = calls(h, POSTS)
