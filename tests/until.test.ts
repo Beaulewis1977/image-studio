@@ -3,11 +3,11 @@
 // same return value), and they stop once it's over.
 
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFailed } from 'vitest'
 import { JobJournal } from '../src/main/chat/jobs'
 import { SpendLedger } from '../src/main/chat/spend'
 import { makeTemp, removeTemp } from './helpers'
-import { called, journalChanged, ledgerChanged, pushed, until } from './until'
+import { afterCall, called, inFlight, journalChanged, ledgerChanged, pushed, until } from './until'
 
 let dir: string | undefined
 afterEach(async () => {
@@ -114,7 +114,33 @@ describe('signals only observe', () => {
     const again = until('n is 6', () => obj.n === 6, called(obj, 'add'))
     expect(await obj.add(1)).toBe(6)
     await again
-    expect(obj.add).not.toBe(original)
+    // Both waits are over: the method is back exactly as it was (its own
+    // property, enumerable as before), not a wrapper left behind.
+    expect(obj.add).toBe(original)
+    expect(Object.getOwnPropertyDescriptor(obj, 'add')).toEqual({
+      value: original,
+      writable: true,
+      enumerable: true,
+      configurable: true
+    })
+  })
+
+  it('a watched array or map gets its own methods back (the prototype’s, nothing of its own)', async () => {
+    const list: number[] = []
+    const map = new Map<string, number>()
+    const waiting = until(
+      'a push and a set',
+      () => list.length === 1 && map.size === 1,
+      pushed(list),
+      called(map, 'set')
+    )
+    list.push(1)
+    map.set('a', 1)
+    await waiting
+    expect(Object.getOwnPropertyNames(list)).toEqual(['0', 'length'])
+    expect(Object.getOwnPropertyNames(map)).toEqual([])
+    expect(list.push).toBe(Array.prototype.push)
+    expect(map.set).toBe(Map.prototype.set)
   })
 
   it('a rejected promise still rejects for its caller', async () => {
@@ -165,5 +191,196 @@ describe('signals only observe', () => {
     spend.release('k')
     await gone
     expect(spend.today()).toEqual({ spent: 0, reserved: 0 })
+  })
+})
+
+// Review round 1 of PR #44: a wait is let go when its test ends, pass or fail
+// (no more checks, every method it watched put back), and stop() ends one early.
+describe('a wait the test leaves behind', () => {
+  // Shared by the two tests below: the first leaves its waits behind and
+  // fails, the second looks at what's left of them.
+  const left = {
+    obj: {
+      calls: 0,
+      ping(): number {
+        return ++this.calls
+      }
+    },
+    list: [] as number[],
+    checks: 0,
+    report: [] as string[]
+  }
+  const ping = left.obj.ping
+
+  it.fails('is let go when its test fails', async () => {
+    // Registered first, so it runs last (failure hooks run in reverse): it sees the wait's own report.
+    onTestFailed(({ task }) => {
+      left.report = (task.result?.errors ?? []).map((e) => String(e.message))
+    })
+    void until(
+      'a ping that never comes',
+      () => {
+        left.checks++
+        return false
+      },
+      called(left.obj, 'ping'),
+      pushed(left.list)
+    )
+    void inFlight(left.obj, 'ping')
+    void afterCall(left.obj, 'ping', () => false)
+    left.obj.ping()
+    await new Promise<void>((r) => setImmediate(r))
+    throw new Error('this test fails on purpose')
+  })
+
+  it('…and the next test finds nothing of it: no more checks, every method back as it was', async () => {
+    expect(left.report).toContain('Still waiting for: a ping that never comes')
+    expect(left.checks).toBe(2)
+    expect(Object.getOwnPropertyDescriptor(left.obj, 'ping')).toEqual({
+      value: ping,
+      writable: true,
+      enumerable: true,
+      configurable: true
+    })
+    expect(left.list.push).toBe(Array.prototype.push)
+    expect(Object.getOwnPropertyNames(left.list)).toEqual(['length'])
+    left.obj.ping()
+    left.list.push(1)
+    await new Promise<void>((r) => setImmediate(r))
+    expect(left.checks).toBe(2)
+  })
+
+  it('stop() ends a wait at once: no more checks, its signals let go, and it never resolves', async () => {
+    const obj = { ping: (): void => undefined }
+    const original = obj.ping
+    let checks = 0
+    let resolved = false
+    const waiting = until(
+      'never',
+      () => {
+        checks++
+        return false
+      },
+      called(obj, 'ping')
+    )
+    void waiting.then(() => (resolved = true))
+    obj.ping()
+    await new Promise<void>((r) => setImmediate(r))
+    expect(checks).toBe(2)
+    waiting.stop()
+    expect(obj.ping).toBe(original)
+    obj.ping()
+    await new Promise<void>((r) => setImmediate(r))
+    expect(checks).toBe(2)
+    expect(resolved).toBe(false)
+  })
+})
+
+// Review round 1 of PR #44: recover() runs a chat's replies one after another
+// (each awaited, its failure caught, before the next starts) and nobody waits
+// for that run. Between two of them every call started has settled for a
+// moment; ended() must not take that moment for the end.
+describe('inFlight: a run of calls, one after another', () => {
+  it('ended() waits for the whole run, not the moment between two of its calls', async () => {
+    const log: string[] = []
+    let release!: () => void
+    const svc = {
+      async step(n: number): Promise<void> {
+        log.push(`start ${n}`)
+        if (n === 2) await new Promise<void>((r) => (release = r))
+        log.push(`end ${n}`)
+      },
+      run(): void {
+        // As in ChatService.recover(): `for (const job of jobs) await (…).catch(…)`.
+        void (async () => {
+          for (const n of [1, 2]) await this.step(n).catch(() => undefined)
+        })()
+      }
+    }
+    const work = inFlight(svc, 'step')
+    svc.run()
+    let over = false
+    const ended = work.ended('both steps').then(() => (over = true))
+    await until('the second step to start', () => log.includes('start 2'), pushed(log))
+    // Every promise callback queued so far has run: a wait that took the
+    // moment between the steps for the end has resolved by now.
+    await new Promise<void>((r) => setImmediate(r))
+    expect(over).toBe(false)
+    release()
+    await ended
+    expect(log).toEqual(['start 1', 'end 1', 'start 2', 'end 2'])
+  })
+
+  it('a call whose promise has settled already when it returns counts as over', async () => {
+    const earlier = Promise.resolve(1)
+    await earlier
+    const svc = {
+      quick: async (): Promise<number> => 1,
+      cached: (): Promise<number> => earlier
+    }
+    const work = inFlight(svc, 'quick', 'cached')
+    await svc.quick()
+    await svc.cached()
+    await work.ended('both calls', 2)
+  })
+})
+
+// Review round 1 of PR #44: watching a method's promise never handles its
+// rejection, so a background failure nobody handles still fails the test.
+describe('a rejection is seen, never handled', () => {
+  /** The process's unhandled rejections while `fn` runs (Vitest's own listeners are put back after). */
+  async function unhandledDuring(fn: () => Promise<void>): Promise<unknown[]> {
+    const seen: unknown[] = []
+    const theirs = process.listeners('unhandledRejection')
+    process.removeAllListeners('unhandledRejection')
+    const mine = (reason: unknown): void => void seen.push(reason)
+    process.on('unhandledRejection', mine)
+    try {
+      await fn()
+      // Unhandled rejections are reported once the promise callbacks have run.
+      await new Promise<void>((r) => setImmediate(r))
+    } finally {
+      process.off('unhandledRejection', mine)
+      for (const l of theirs) process.on('unhandledRejection', l as (...a: unknown[]) => void)
+    }
+    return seen
+  }
+  const failing = (err: Error) => ({
+    calls: 0,
+    async send(): Promise<void> {
+      this.calls++
+      await Promise.resolve()
+      throw err
+    }
+  })
+
+  it('one nobody handles is still reported (a signal, a count or afterCall watching it)', async () => {
+    const boom = new Error('a background send failed')
+    const svc = failing(boom)
+    const seen = await unhandledDuring(async () => {
+      const sends = inFlight(svc, 'send')
+      const sent = afterCall(svc, 'send')
+      let settledSeen = 0
+      const waiting = until('the send and its end', () => ++settledSeen >= 3, called(svc, 'send'))
+      void svc.send()
+      await waiting
+      await sent
+      await sends.ended('the send to be over')
+    })
+    expect(seen).toEqual([boom])
+  })
+
+  it('one the app handles stays handled (watching it makes no rejection of its own)', async () => {
+    const svc = failing(new Error('the app handles this one'))
+    const seen = await unhandledDuring(async () => {
+      const sends = inFlight(svc, 'send')
+      const sent = afterCall(svc, 'send')
+      const waiting = until('the send', () => svc.calls > 0, called(svc, 'send'))
+      await svc.send().catch(() => undefined)
+      await waiting
+      await sent
+      await sends.ended('the send to be over')
+    })
+    expect(seen).toEqual([])
   })
 })

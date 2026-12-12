@@ -361,12 +361,11 @@ export async function chatHarness(
     if (live().length) {
       // Each reply still running is stopped (again, if one starts meanwhile),
       // checked after every change the harness sees, not on a timer.
-      let over = false
       const ended = until(
         'every reply to end after its stop',
         async () => {
           for (const sid of live()) await h.chat.stop(sid).catch(() => undefined)
-          return over || live().length === 0
+          return live().length === 0
         },
         harnessChanged(h)
       )
@@ -377,7 +376,8 @@ export async function chatHarness(
       const limit = new Promise<'stuck'>((r) => (timer = setTimeout(() => r('stuck'), 20_000)))
       if ((await Promise.race([ended, limit])) === 'stuck') {
         stuck = live()
-        over = true
+        // The wait is over: no more checks (or stops), and its signals let go.
+        ended.stop()
       }
       clearTimeout(timer)
     }
