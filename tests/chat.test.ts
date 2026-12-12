@@ -508,23 +508,49 @@ describe('nothing gets lost', () => {
   it('a dropped stream picks up where it was (no second request)', async () => {
     h = await chatHarness('chat-drop')
     h.key.value = 'sk-fake-drop_mid-chattestchat01'
+    // In the order they happen: each event number the app records as its
+    // resume point (the journal's cursor), and the stream being read again
+    // (when the fake receives it; the fake records each call's query string
+    // apart from its path).
+    const order: (number | 'again')[] = []
+    const cursor = h.jobs.cursor
+    h.jobs.cursor = function (this: unknown, id: string, c: string): void {
+      order.push(Number(c))
+      return cursor.call(this, id, c)
+    }
+    const calls = h.fake.calls
+    Object.defineProperty(calls, 'push', {
+      configurable: true,
+      enumerable: false,
+      value: (...items: typeof calls): number => {
+        for (const c of items)
+          if (c.method === 'GET' && new URLSearchParams(c.query).get('stream') === 'true')
+            order.push('again')
+        return Array.prototype.push.apply(calls, items)
+      }
+    })
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Draw a red fox'))
     const a = reply(await h.idle(s.id))
+    delete (calls as { push?: unknown }).push
+    h.jobs.cursor = cursor
     expect(a.status).toBe('done')
     expect(a.text).toMatch(/red fox/)
     expect(images(a)[0].status).toBe('done')
     expect(responseBodies(h)).toHaveLength(1)
-    // Its stream read again after the last event it had (the fake records
-    // each call's query string apart from its path). The fake cuts the
-    // connection after its 6th event (number 5); on a busy machine some of
-    // what it wrote is lost with the connection, so it can be any of 0–5.
+    // Read again once, from exactly the last event the app had recorded
+    // (which one depends on how much arrived before the cut), then on from
+    // the next one: nothing skipped, nothing twice.
     const again = h.fake.calls
       .filter((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
       .map((c) => new URLSearchParams(c.query))
       .filter((q) => q.get('stream') === 'true')
     expect(again).toHaveLength(1)
-    expect(again[0].get('starting_after')).toMatch(/^[0-5]$/)
+    const at = order.indexOf('again')
+    const last = order[at - 1]
+    expect(typeof last).toBe('number')
+    expect(again[0].get('starting_after')).toBe(String(last))
+    expect(order[at + 1]).toBe((last as number) + 1)
   })
 
   it('a paid background reply is picked up after a restart, never sent twice', async () => {
