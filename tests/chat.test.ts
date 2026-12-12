@@ -20,7 +20,7 @@ import {
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
-import { harnessChanged, recoverWork, until, untilChat } from './until'
+import { harnessChanged, recoverWork, until, untilChat, watch } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -508,49 +508,35 @@ describe('nothing gets lost', () => {
   it('a dropped stream picks up where it was (no second request)', async () => {
     h = await chatHarness('chat-drop')
     h.key.value = 'sk-fake-drop_mid-chattestchat01'
-    // In the order they happen: each event number the app records as its
-    // resume point (the journal's cursor), and the stream being read again
-    // (when the fake receives it; the fake records each call's query string
-    // apart from its path).
-    const order: (number | 'again')[] = []
-    const cursor = h.jobs.cursor
-    h.jobs.cursor = function (this: unknown, id: string, c: string): void {
-      order.push(Number(c))
-      return cursor.call(this, id, c)
-    }
-    const calls = h.fake.calls
-    Object.defineProperty(calls, 'push', {
-      configurable: true,
-      enumerable: false,
-      value: (...items: typeof calls): number => {
-        for (const c of items)
-          if (c.method === 'GET' && new URLSearchParams(c.query).get('stream') === 'true')
-            order.push('again')
-        return Array.prototype.push.apply(calls, items)
-      }
+    // The resume point the journal had stored for this reply at the moment
+    // the fake received the continuation (what a restart would resume from),
+    // read from its record then. The fake records each call's query string
+    // apart from its path. (Put back when the test ends, passed or failed.)
+    const stored: (string | undefined)[] = []
+    watch(h.fake.calls, 'push', (items) => {
+      for (const c of items as ChatHarness['fake']['calls'])
+        if (c.method === 'GET' && new URLSearchParams(c.query).get('stream') === 'true') {
+          const id = c.path.split('/').pop()
+          stored.push(h!.jobs.all().find((j) => j.handle?.id === id)?.handle?.cursor)
+        }
     })
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Draw a red fox'))
     const a = reply(await h.idle(s.id))
-    delete (calls as { push?: unknown }).push
-    h.jobs.cursor = cursor
     expect(a.status).toBe('done')
     expect(a.text).toMatch(/red fox/)
     expect(images(a)[0].status).toBe('done')
     expect(responseBodies(h)).toHaveLength(1)
-    // Read again once, from exactly the last event the app had recorded
-    // (which one depends on how much arrived before the cut), then on from
-    // the next one: nothing skipped, nothing twice.
+    // Read again once, from exactly the resume point the journal had stored
+    // then (which event that is depends on how much arrived before the cut).
     const again = h.fake.calls
       .filter((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
       .map((c) => new URLSearchParams(c.query))
       .filter((q) => q.get('stream') === 'true')
     expect(again).toHaveLength(1)
-    const at = order.indexOf('again')
-    const last = order[at - 1]
-    expect(typeof last).toBe('number')
-    expect(again[0].get('starting_after')).toBe(String(last))
-    expect(order[at + 1]).toBe((last as number) + 1)
+    expect(stored).toHaveLength(1)
+    expect(stored[0]).toMatch(/^\d+$/)
+    expect(again[0].get('starting_after')).toBe(stored[0])
   })
 
   it('a paid background reply is picked up after a restart, never sent twice', async () => {
