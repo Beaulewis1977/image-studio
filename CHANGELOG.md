@@ -36,14 +36,30 @@ No new dependencies, hosts or settings.
   right moment (a paid result that's gone: the run's end, after the journal;
   a stopped conversion: the tool's subscription, after its start; the quit
   question: its answer taken, not just asked).
+- **A wait ends with its test** (review of PR #44): one a test leaves behind
+  stops checking and puts every method it watched back exactly as it was;
+  watching a promise never handles its rejection, so a background failure
+  nobody handles still fails the test; and waiting for what a restart began
+  waits for the whole run (one reply after another), not the moment between
+  two of them.
+- **Checks that couldn't fail now can:** the fake OpenAI server records each
+  call's query string (the "no resumed stream" checks looked for
+  `stream=true` in a path, which never has it; on main too), and a reply
+  picked up after a restart is also looked for by its "picked up again"
+  note; Stop during a video's read is checked against a read the test holds;
+  a stopped reply's hold is checked exactly against the times the app wrote
+  down (a busy machine makes it hold more, correctly, which a fixed fraction
+  failed).
 - **Browser stubs hold their work until the test lets it go**, instead of
   for a fixed time: a rename (1.2–1.5 s before), the models refresh race
   (100 ms and 400 ms), and ffmpeg's install (150 ms).
 - **New clock waits can't come back unnoticed:** `npm run lint` refuses
-  `vi.waitFor`, `expect.poll` and sleeps in the node tests. The ones kept on
-  purpose say why on the line (the clock is what's tested or measured, or an
-  explicit limit kept for now). `tools/clock-audit.mjs` lists every clock
-  wait in the tests.
+  the usual forms of `vi.waitFor`, `vi.waitUntil`, `expect.poll` and sleeps
+  (`setTimeout` in a promise, `node:timers/promises`) in every file Vitest
+  runs as a node test, and in their helpers (`tests/clock-guard.test.ts`
+  checks both). The ones kept on purpose say why on the line (the clock is
+  what's tested or measured, or an explicit limit kept for now).
+  `tools/clock-audit.mjs` lists every clock wait in the tests.
 
 ### Not changed
 
