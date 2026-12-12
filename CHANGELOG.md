@@ -51,8 +51,9 @@ No new dependencies, hosts or settings.
   down (a busy machine makes it hold more, correctly, which a fixed fraction
   failed).
 - **Browser stubs hold their work until the test lets it go**, instead of
-  for a fixed time: a rename (1.2–1.5 s before), the models refresh race
-  (100 ms and 400 ms), and ffmpeg's install (150 ms).
+  for a fixed time: a rename (1.2–1.5 s before) and the models refresh race
+  (100 ms and 400 ms). ffmpeg's install (150 ms) now finishes at once: no
+  test looks at its "installing" state.
 - **New clock waits can't come back unnoticed:** `npm run lint` refuses
   the usual forms of `vi.waitFor`, `vi.waitUntil`, `expect.poll` and sleeps
   (`setTimeout` in a promise, `node:timers/promises`) in every file Vitest

@@ -932,12 +932,17 @@ describe('review round 2', () => {
     const b = await socket(token)
     a.ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
     b.ws.send(JSON.stringify({ type: 'watch', sessionId: s.id }))
+    // Both tabs' watches are in place (each acknowledged) before one stops.
     await until(
-      'expect(phone.isWatching(device, s.id)).toBe(true)',
-      () => expect(phone.isWatching(device, s.id)).toBe(true),
+      'both tabs’ watches to be acknowledged',
+      () => {
+        expect(a.events).toContainEqual({ type: 'watching', sessionId: s.id })
+        expect(b.events).toContainEqual({ type: 'watching', sessionId: s.id })
+      },
       pushed(a.events),
       pushed(b.events)
     )
+    expect(phone.isWatching(device, s.id)).toBe(true)
     a.ws.send(JSON.stringify({ type: 'watch', sessionId: null }))
     // The PC has taken tab a's "stopped watching" (its answer), and still watches for b.
     await until(

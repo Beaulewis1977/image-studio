@@ -178,7 +178,7 @@ describe('convert_media', () => {
   })
 
   it('a conversion stopped from its card ends the tool as stopped (a cancelled error), not failed', async () => {
-    let emit!: (j: object) => void
+    let emit: ((j: object) => void) | undefined
     const convert = {
       start: vi.fn(async () => ({ id: 'job-1', state: 'running', progress: 0 })),
       cancel: vi.fn(),
@@ -193,12 +193,16 @@ describe('convert_media', () => {
       ...ctx,
       onProgress: () => undefined
     } as never)
+    // Started, and listening for the conversion's changes (it subscribes after the start).
     await until(
-      'expect(convert.start).toHaveBeenCalled()',
-      () => expect(convert.start).toHaveBeenCalled(),
+      'the tool to start the conversion and listen for its changes',
+      () => {
+        expect(convert.start).toHaveBeenCalled()
+        expect(emit).toBeDefined()
+      },
       called(convert, 'onChange')
     )
-    emit({ id: 'job-1', state: 'cancelled', progress: 0 })
+    emit!({ id: 'job-1', state: 'cancelled', progress: 0 })
     await expect(run).rejects.toMatchObject({
       name: 'ProviderError',
       charged: 'no',

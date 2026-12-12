@@ -210,8 +210,6 @@ export interface StubState {
   phoneStatusHold?: (() => void)[] | null
   /** raceRefresh: the first models() answer, held until the test lets it go (after the refresh's event). */
   firstModelsHeld?: (() => void) | null
-  /** While set, ffmpegInstall waits here (installing) until the test lets it through. */
-  ffmpegInstallHold?: (() => void)[] | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -2051,8 +2049,6 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         progress: { step: 'download', received: 0, total: PIN.bytes }
       }
       ffmpeg.emit()
-      const hold = state.ffmpegInstallHold
-      if (hold) await new Promise<void>((r) => hold.push(r))
       ffmpeg.status = ffmpegReady('download')
       ffmpeg.emit()
       return ffmpeg.status
