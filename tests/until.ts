@@ -4,17 +4,21 @@
 // slower, never makes it fail. The only limit left is the test's own timeout.
 //
 // 1.8.4: one `until(what, ok, ...signals)` for every kind of wait. Signals only
-// observe: a watched method is still the same method, called with the same
-// arguments at the same moment, and returns exactly what it returned; the
-// check it triggers runs later (on a promise turn), never inside the app's code.
+// observe; the check a signal triggers runs later (on a promise turn), never
+// inside the app's code.
 //
-// Review round 1 of PR #44: when its test ends (passed or failed) a wait stops
-// checking and lets go of its signals, and every method it watched is put back
-// exactly as it was. A returned promise is watched through V8's promise hook,
-// never with then(), so a rejection nobody handles still fails the test.
+// Review round 2 of PR #44, one rule for watching a method: its wrapper calls
+// the original with the same arguments and `this`, and when that returned a
+// promise it returns `promise.finally(…)` instead. The caller gets the same
+// result or the same rejection (one nobody handles still fails the test), and
+// the helper learns when the call settled, from the call itself: no promise
+// state is read, and nothing is shared between waits but the pass-through.
+// Every wait (until, inFlight, afterCall, untilClosed) owns its subscriptions;
+// when its test ends, passed or failed, every pending wait ends and every
+// wrapper goes (the method back exactly as it was). leftovers() says what's
+// left, which between tests is nothing.
 
-import { promiseHooks } from 'node:v8'
-import { inspect, types } from 'node:util'
+import { types } from 'node:util'
 import { onTestFailed, onTestFinished } from 'vitest'
 import type { JobJournal, JobRecord } from '../src/main/chat/jobs'
 import type { ChatService } from '../src/main/chat/service'
@@ -45,8 +49,10 @@ export function until(what: string, ok: () => unknown, ...signals: Signal[]): Wa
   const end = (): void => {
     if (over) return
     over = true
+    pending.delete(end)
     for (const off of offs.splice(0)) off()
   }
+  pending.add(end)
   const waiting = new Promise<void>((resolve) => {
     function check(): void {
       if (over) return
@@ -79,6 +85,18 @@ export function until(what: string, ok: () => unknown, ...signals: Signal[]): Wa
       end()
     }
   })
+}
+
+/** Waits not over yet (each one's end). */
+const pending = new Set<() => void>()
+
+/**
+ * What's left now: methods still wrapped, and waits still pending. Between
+ * tests (and after the last) both are 0: every wait and wrapper ends with its
+ * test, passed or failed.
+ */
+export function leftovers(): { wrapped: number; waits: number } {
+  return { wrapped: wrappedNow, waits: pending.size }
 }
 
 /**
@@ -169,29 +187,33 @@ function all(signals: Signal[]): Signal {
   }
 }
 
-/** A method's call: what it returned, and the arguments it had. */
-type CallListener = (out: unknown, args: unknown[]) => void
+/**
+ * A watcher of a method: told of each call (its arguments, and what it
+ * returned) as it returns, and may give back what to do once that call has
+ * settled.
+ */
+type OnCall = (args: unknown[], out: unknown) => (() => void) | void
 
 interface Wrapped {
-  listeners: Set<{ fn: CallListener }>
+  watchers: Set<{ on: OnCall }>
   restore(): void
 }
 
-// One pass-through wrapper per watched method, shared by every signal, count
-// and afterCall on it. The last one to stop watching puts the method back
-// exactly as it was (its own property descriptor, or none: the prototype's).
+// One pass-through per watched method, shared by everything watching it; the
+// last watcher to go puts the method back exactly as it was (its own property
+// descriptor, or none: the prototype's).
 const wrapped = new WeakMap<object, Map<string, Wrapped>>()
-// How many methods are wrapped now: the settle hook below is on only while any is.
 let wrappedNow = 0
 
 /**
- * Calls `fn` right after each call of `obj[name]` returns, with what it
- * returned and its arguments (a call that throws is passed on as it is).
- * Observe only: the same method, called with the same arguments and `this`
- * at the same moment, returning exactly what it returned. Returns a function
- * that stops watching (once is enough; a second call does nothing).
+ * Watches every call of `obj[name]` until the returned function is called.
+ * The wrapper calls the original with the same arguments and `this`. When a
+ * watcher wants to know when a call settles and the call returned a promise,
+ * it returns `promise.finally(…)` (the same result, or the same rejection); a
+ * call that returns anything else has settled at once (a thenable that isn't
+ * a promise is taken as settled too). A call that throws is passed on as it is.
  */
-function watchCalls(obj: object, name: string, fn: CallListener): () => void {
+function watchCalls(obj: object, name: string, on: OnCall): () => void {
   let byName = wrapped.get(obj)
   if (!byName) wrapped.set(obj, (byName = new Map()))
   let w = byName.get(name)
@@ -199,10 +221,19 @@ function watchCalls(obj: object, name: string, fn: CallListener): () => void {
     const target = obj as Record<string, unknown>
     const own = Object.getOwnPropertyDescriptor(target, name)
     const original = target[name] as (...a: unknown[]) => unknown
-    const listeners = new Set<{ fn: CallListener }>()
+    const watchers = new Set<{ on: OnCall }>()
     const wrapper = function (this: unknown, ...args: unknown[]): unknown {
       const out = original.apply(this, args)
-      for (const l of [...listeners]) l.fn(out, args)
+      const settled: (() => void)[] = []
+      for (const x of [...watchers]) {
+        const then = x.on(args, out)
+        if (then) settled.push(then)
+      }
+      if (!settled.length) return out
+      // Never inside the app's code, and never able to change the result.
+      const done = (): void => settled.forEach((f) => queueMicrotask(f))
+      if (types.isPromise(out)) return out.finally(done)
+      done()
       return out
     }
     // Not enumerable: a watched array or map still compares equal to the same
@@ -216,7 +247,7 @@ function watchCalls(obj: object, name: string, fn: CallListener): () => void {
     wrappedNow++
     const map = byName
     w = {
-      listeners,
+      watchers,
       restore: () => {
         map.delete(name)
         wrappedNow--
@@ -226,81 +257,48 @@ function watchCalls(obj: object, name: string, fn: CallListener): () => void {
           if (own) Object.defineProperty(target, name, own)
           else delete target[name]
         }
-        if (!wrappedNow) stopSettleHook()
       }
     }
     byName.set(name, w)
   }
   const watch = w
-  const entry = { fn }
-  watch.listeners.add(entry)
-  let on = true
+  const entry = { on }
+  watch.watchers.add(entry)
+  let watching = true
   return () => {
-    if (!on) return
-    on = false
-    watch.listeners.delete(entry)
-    if (!watch.listeners.size) watch.restore()
+    if (!watching) return
+    watching = false
+    watch.watchers.delete(entry)
+    if (!watch.watchers.size) watch.restore()
   }
 }
 
-// ─── Seeing a promise settle without handling it ──────────────────────────
-// A watched method's promise is seen when it settles through V8's promise
-// hook, never with .then(): a handler would mark a rejection as handled, so a
-// failure nobody handles (a background send that rejects) would no longer
-// fail the test. The hook is on only while a method is wrapped.
-
-const settleWatch = new WeakMap<object, (() => void)[]>()
-let stopHook: (() => void) | undefined
-
-function stopSettleHook(): void {
-  stopHook?.()
-  stopHook = undefined
-}
-
-/** Calls `fn` (on a promise turn) once `out` has settled; at once if it isn't a promise or has already settled. */
-function whenSettled(out: unknown, fn: () => void): void {
-  if (!types.isPromise(out)) {
-    // Another kind of thenable (no hook sees it): followed with then().
-    if (out && typeof (out as PromiseLike<unknown>).then === 'function')
-      (out as PromiseLike<unknown>).then(fn, fn)
-    else queueMicrotask(fn)
-    return
-  }
-  // Settled already (returned settled, or an earlier promise): the hook won't
-  // fire again. A promise's state can only be read through inspect.
-  if (!/^[^{]*\{ <pending>(?: \}|,)/.test(inspect(out, { depth: 0, customInspect: false }))) {
-    queueMicrotask(fn)
-    return
-  }
-  const list = settleWatch.get(out)
-  if (list) list.push(fn)
-  else settleWatch.set(out, [fn])
-  // (Node's types give its stop function as a plain Function.)
-  stopHook ??= promiseHooks.onSettled((p) => {
-    const fns = settleWatch.get(p)
-    if (!fns) return
-    settleWatch.delete(p)
-    // Never inside the app's code: on the next promise turn.
-    for (const f of fns) queueMicrotask(f)
-  }) as () => void
-}
-
+/** After every call of `obj[name]`: when it returns, and again once the promise it returned (if any) has settled. */
 function after(obj: object, name: string): Signal {
   return (again) =>
-    watchCalls(obj, name, (out) => {
+    watchCalls(obj, name, (_args, out) => {
       again()
-      // Seen again when it settles; the caller still gets this very promise.
-      if (out && typeof (out as PromiseLike<unknown>).then === 'function') whenSettled(out, again)
+      return types.isPromise(out) ? again : undefined
     })
+}
+
+/**
+ * Watches every call of `obj[name]` until the test ends (or the returned
+ * function is called): `on` hears each call's arguments as it returns. For a
+ * test's own record of what happened when.
+ */
+export function watch(obj: object, name: string, on: (args: unknown[]) => void): () => void {
+  const off = watchCalls(obj, name, (args) => void on(args))
+  atTestEnd(off)
+  return off
 }
 
 /**
  * Work an app method starts without the caller waiting for it (`recover()`'s
  * checks, a `void this.pump()`): counts the calls of these methods from now on,
  * and `ended()` resolves once every call started has settled and no other has
- * started by the next turn of the event loop. Observe only, as the signals:
- * same method, same arguments, same moment, same return value (a rejection is
- * seen, never handled). The methods are put back when the test ends.
+ * started by the next turn of the event loop. The methods are put back when
+ * the test ends.
  */
 export function inFlight(
   obj: object,
@@ -311,12 +309,12 @@ export function inFlight(
   const done = new Set<() => void>()
   const notify = (): void => done.forEach((l) => l())
   const offs = names.map((name) =>
-    watchCalls(obj, name, (out) => {
+    watchCalls(obj, name, () => {
       started++
-      whenSettled(out, () => {
+      return () => {
         settled++
         notify()
-      })
+      }
     })
   )
   atTestEnd(() => offs.forEach((off) => off()))
@@ -405,45 +403,48 @@ export function untilChat(
 
 /**
  * Resolves when the journal closes (ends or settles) the job: its record is
- * then as it ended. Its subscription goes when it resolves or the test ends.
+ * then as it ended. At once if it isn't running.
  */
-export function untilClosed(jobs: JobJournal, jobId: string): Promise<void> {
-  return new Promise<void>((resolve) => {
-    if (jobs.get(jobId)?.state !== 'running' && jobs.get(jobId)?.state !== 'submitting') {
-      resolve()
-      return
-    }
-    let on = true
-    const stop = (): void => {
-      if (!on) return
-      on = false
-      off()
-    }
-    const off = jobs.onClose((id) => {
-      if (id !== jobId) return
-      stop()
-      resolve()
-    })
-    atTestEnd(stop)
-  })
+export function untilClosed(jobs: JobJournal, jobId: string): Waiting {
+  const open = (): boolean =>
+    jobs.get(jobId)?.state === 'running' || jobs.get(jobId)?.state === 'submitting'
+  let closed = !open()
+  return until(
+    `job ${jobId} to close`,
+    () => closed,
+    (again) =>
+      jobs.onClose((id) => {
+        if (id !== jobId) return
+        closed = true
+        again()
+      })
+  )
 }
 
 /**
- * Resolves after the next call of `obj[name]` whose arguments match has
- * finished (its promise settled: seen, never handled), and puts the method
- * back as it was then, or when the test ends.
+ * Resolves once the next call of `obj[name]` whose arguments match has
+ * finished (its promise settled), and puts the method back. A wait like any
+ * other: it ends with its test, and says what it was waiting for if the test
+ * fails first.
  */
 export function afterCall<T extends object>(
   obj: T,
   name: keyof T & string,
   match: (...args: unknown[]) => boolean = () => true
-): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const off = watchCalls(obj, name, (out, args) => {
-      if (!match(...args)) return
-      off()
-      whenSettled(out, resolve)
-    })
-    atTestEnd(off)
-  })
+): Waiting {
+  let seen = false
+  let done = false
+  return until(
+    `a call of ${name} to finish`,
+    () => done,
+    (again) =>
+      watchCalls(obj, name, (args) => {
+        if (seen || !match(...args)) return
+        seen = true
+        return () => {
+          done = true
+          again()
+        }
+      })
+  )
 }

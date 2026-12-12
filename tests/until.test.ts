@@ -2,18 +2,39 @@
 // clock), its signals only observe (same method, same arguments, same moment,
 // same return value), and they stop once it's over.
 
+import { createHook } from 'node:async_hooks'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, onTestFailed } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFailed } from 'vitest'
 import { JobJournal } from '../src/main/chat/jobs'
 import { SpendLedger } from '../src/main/chat/spend'
 import { makeTemp, removeTemp } from './helpers'
-import { afterCall, called, inFlight, journalChanged, ledgerChanged, pushed, until } from './until'
+import {
+  afterCall,
+  called,
+  inFlight,
+  journalChanged,
+  leftovers,
+  ledgerChanged,
+  pushed,
+  until
+} from './until'
 
 let dir: string | undefined
 afterEach(async () => {
   if (dir) await removeTemp(dir)
   dir = undefined
 })
+
+// Whatever ran before (in any order, passed or failed): no wait and no
+// wrapped method is left. And none after the last test.
+beforeEach(() => {
+  expect(leftovers()).toEqual({ wrapped: 0, waits: 0 })
+})
+afterAll(() => {
+  expect(leftovers()).toEqual({ wrapped: 0, waits: 0 })
+})
+
+const turn = (): Promise<void> => new Promise<void>((r) => setImmediate(r))
 
 describe('until', () => {
   it('true already: resolves at once, with no signal', async () => {
@@ -97,7 +118,7 @@ describe('signals only observe', () => {
     expect(list).toEqual([7, 8, 9])
   })
 
-  it('a watched method gets the same arguments and this, and returns its very promise', async () => {
+  it('a watched method gets the same arguments and this, and gives the same result', async () => {
     const obj = {
       n: 0,
       async add(by: number): Promise<number> {
@@ -194,12 +215,15 @@ describe('signals only observe', () => {
   })
 })
 
-// Review round 1 of PR #44: a wait is let go when its test ends, pass or fail
-// (no more checks, every method it watched put back), and stop() ends one early.
+// Review rounds 1 and 2 of PR #44: a wait is let go when its test ends, pass
+// or fail (no more checks, every method it watched put back, a pending
+// afterCall too), and stop() ends one early. Checked without depending on
+// which tests run or in what order: before every test and after the last,
+// nothing is left (leftovers()); what the failing test below leaves is looked
+// at after this group's tests, if it ran.
 describe('a wait the test leaves behind', () => {
-  // Shared by the two tests below: the first leaves its waits behind and
-  // fails, the second looks at what's left of them.
   const left = {
+    ran: false,
     obj: {
       calls: 0,
       ping(): number {
@@ -208,12 +232,15 @@ describe('a wait the test leaves behind', () => {
     },
     list: [] as number[],
     checks: 0,
-    report: [] as string[]
+    report: [] as string[],
+    saved: false,
+    release: undefined as (() => void) | undefined
   }
   const ping = left.obj.ping
 
   it.fails('is let go when its test fails', async () => {
-    // Registered first, so it runs last (failure hooks run in reverse): it sees the wait's own report.
+    left.ran = true
+    // Registered first, so it runs last (failure hooks run in reverse): it sees the waits' own reports.
     onTestFailed(({ task }) => {
       left.report = (task.result?.errors ?? []).map((e) => String(e.message))
     })
@@ -227,27 +254,37 @@ describe('a wait the test leaves behind', () => {
       pushed(left.list)
     )
     void inFlight(left.obj, 'ping')
-    void afterCall(left.obj, 'ping', () => false)
+    // An afterCall whose call is still going when the test ends.
+    const svc = { save: (): Promise<void> => new Promise<void>((r) => (left.release = r)) }
+    void afterCall(svc, 'save').then(() => (left.saved = true))
+    void svc.save()
     left.obj.ping()
     await new Promise<void>((r) => setImmediate(r))
     throw new Error('this test fails on purpose')
   })
 
-  it('…and the next test finds nothing of it: no more checks, every method back as it was', async () => {
+  afterAll(async () => {
+    if (!left.ran) return
+    // The failure said what each was waiting for.
     expect(left.report).toContain('Still waiting for: a ping that never comes')
+    expect(left.report).toContain('Still waiting for: a call of save to finish')
     expect(left.checks).toBe(2)
+    // Every method back as it was, and nothing checks any more.
     expect(Object.getOwnPropertyDescriptor(left.obj, 'ping')).toEqual({
       value: ping,
       writable: true,
       enumerable: true,
       configurable: true
     })
-    expect(left.list.push).toBe(Array.prototype.push)
     expect(Object.getOwnPropertyNames(left.list)).toEqual(['length'])
     left.obj.ping()
     left.list.push(1)
+    // The afterCall's call finishing now, after its test, doesn't resolve it.
+    left.release!()
+    await new Promise<void>((r) => setImmediate(r))
     await new Promise<void>((r) => setImmediate(r))
     expect(left.checks).toBe(2)
+    expect(left.saved).toBe(false)
   })
 
   it('stop() ends a wait at once: no more checks, its signals let go, and it never resolves', async () => {
@@ -311,6 +348,26 @@ describe('inFlight: a run of calls, one after another', () => {
     expect(log).toEqual(['start 1', 'end 1', 'start 2', 'end 2'])
   })
 
+  it('with async tracking on (as with Vitest --detectAsyncLeaks), ended() still waits for a call that is held', async () => {
+    const tracking = createHook({ init() {} }).enable()
+    let release!: () => void
+    let over = false
+    try {
+      const svc = { read: (): Promise<void> => new Promise<void>((r) => (release = r)) }
+      const work = inFlight(svc, 'read')
+      const reading = svc.read()
+      const ended = work.ended('the read').then(() => (over = true))
+      await turn()
+      await turn()
+      expect(over).toBe(false)
+      release()
+      await reading
+      await ended
+    } finally {
+      tracking.disable()
+    }
+  })
+
   it('a call whose promise has settled already when it returns counts as over', async () => {
     const earlier = Promise.resolve(1)
     await earlier
@@ -322,6 +379,30 @@ describe('inFlight: a run of calls, one after another', () => {
     await svc.quick()
     await svc.cached()
     await work.ended('both calls', 2)
+  })
+})
+
+// Review round 2 of PR #44: an afterCall is its own wait, whatever other waits do.
+describe('afterCall', () => {
+  it('another until() finishing while an afterCall is pending: it still resolves once its call settles', async () => {
+    let release!: () => void
+    const svc = { save: (): Promise<void> => new Promise<void>((r) => (release = r)) }
+    let saved = false
+    const after = afterCall(svc, 'save').then(() => (saved = true))
+    const saving = svc.save()
+    const log: number[] = []
+    const other = until('a push', () => log.length > 0, pushed(log))
+    log.push(1)
+    await other
+    expect(saved).toBe(false)
+    release()
+    await saving
+    await turn()
+    await turn()
+    expect(saved).toBe(true)
+    await after
+    expect(svc.save).toBeTypeOf('function')
+    expect(Object.getOwnPropertyDescriptor(svc, 'save')?.enumerable).toBe(true)
   })
 })
 
