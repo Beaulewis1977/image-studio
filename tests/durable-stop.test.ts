@@ -51,6 +51,25 @@ const calls = (x: ChatHarness, re: RegExp, method = 'POST'): number =>
 const POSTS = /^\/v1\/responses$/
 const CANCELS = /^\/v1\/responses\/resp_\w+\/cancel$/
 
+/**
+ * A reply's stream read again (continued from where it was): GET with
+ * `?stream=true` in its query string (a call's path has no query).
+ */
+const resumes = (x: ChatHarness): number =>
+  x.fake.calls.filter(
+    (c) => c.method === 'GET' && new URLSearchParams(c.query).get('stream') === 'true'
+  ).length
+
+/**
+ * The reply was picked up again: the app's own note on it. After a restart a
+ * reply is picked up by reading its response (GET with no query, as a
+ * read-back is), so only the reply shows it.
+ */
+const pickedUp = async (x: ChatHarness, sid: string, asstId: string): Promise<boolean> =>
+  ((await x.messages(sid)).find((m) => m.id === asstId)?.notices ?? []).some((n) =>
+    /picked up again/.test(n)
+  )
+
 /** Send; wait for the reply's first request to reach the fake server. */
 async function sendAndWaitPost(
   x: ChatHarness,
@@ -214,10 +233,9 @@ describe('M2 and Stop before the id: a reply you stop is never picked up again',
     )
     const a = (await h.messages(sid)).find((m) => m.id === asstId)!
     expect(a.status).toBe('stopped')
-    // Never resumed (no stream read again), never sent again.
-    expect(
-      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
-    ).toHaveLength(0)
+    // Never resumed (no stream read again, not picked up), never sent again.
+    expect(resumes(h)).toBe(0)
+    expect(await pickedUp(h, sid, asstId)).toBe(false)
     expect(calls(h, POSTS)).toBe(1)
     // The read-back counted its real cost once, and nothing stays held.
     expect(h.spend.today().spent).toBeCloseTo(roundOf(h, asstId)!.settle!.cost.usd, 9)
@@ -279,9 +297,8 @@ describe('stop marks and ids on disk, not just in memory', () => {
     await h.chat.recover()
     // Everything the start began (its cancel and read-back) has ended: nothing resumed.
     await work.ended('every check the restart started')
-    expect(
-      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
-    ).toHaveLength(0)
+    expect(resumes(h)).toBe(0)
+    expect(await pickedUp(h, sid, asstId)).toBe(false)
   })
 
   it('a stop mark whose write is still under way doesn’t count as on disk', async () => {
@@ -871,9 +888,8 @@ describe('M3: a Stop whose cancel fails', () => {
     expect(h.spend.today().reserved).toBeCloseTo(full, 9)
     // Retry never picks the stopped one up again (a new request, after your OK).
     await h.chat.retry(sid, asstId).catch(() => undefined)
-    expect(
-      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
-    ).toHaveLength(0)
+    expect(resumes(h)).toBe(0)
+    expect(await pickedUp(h, sid, asstId)).toBe(false)
     await h.idle(sid)
     // The next start: still running there, so it's cancelled (the 4th try
     // works) and its real cost read back and counted once.

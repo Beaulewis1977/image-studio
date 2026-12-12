@@ -515,9 +515,13 @@ describe('nothing gets lost', () => {
     expect(a.text).toMatch(/red fox/)
     expect(images(a)[0].status).toBe('done')
     expect(responseBodies(h)).toHaveLength(1)
-    expect(
-      h.fake.calls.some((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
-    ).toBe(true)
+    // Its stream read again after the last event it had (the 6th, number 5;
+    // the fake records each call's query string apart from its path).
+    const again = h.fake.calls.filter(
+      (c) => c.method === 'GET' && c.path.startsWith('/v1/responses/')
+    )
+    expect(again.map((c) => new URLSearchParams(c.query).get('stream'))).toContain('true')
+    expect(again.map((c) => new URLSearchParams(c.query).get('starting_after'))).toContain('5')
   })
 
   it('a paid background reply is picked up after a restart, never sent twice', async () => {

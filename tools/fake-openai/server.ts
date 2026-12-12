@@ -69,7 +69,10 @@ export type Scenario = (typeof SCENARIOS)[number]
 
 export interface RecordedCall {
   method: string
+  /** The path alone (no query string). */
   path: string
+  /** The query string as sent, e.g. `?stream=true&starting_after=5` ('' when there's none). */
+  query: string
   scenario: Scenario
   /** The request had a Bearer key (the key itself is never recorded). */
   authorized: boolean
@@ -283,6 +286,7 @@ export async function startFakeOpenAI(opts: FakeOptions = {}): Promise<FakeOpenA
     calls.push({
       method: req.method ?? 'GET',
       path: url.pathname,
+      query: url.search,
       scenario,
       authorized,
       at: Date.now()
