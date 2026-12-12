@@ -751,6 +751,7 @@ describe('a job still being checked: held only on its day, and "Mark as resolved
       before: async () =>
         writeFile(jobsPath, row('old-1', 'resp_old1', 9, 0.42) + row('new-1', 'resp_new1', 2, 0.3))
     })
+    const first = recoverWork(h.chat)
     await h.chat.recover()
     // Asked at this start (not found there: it can't say, so still pending).
     await until(
@@ -759,6 +760,9 @@ describe('a job still being checked: held only on its day, and "Mark as resolved
         expect(h!.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBeGreaterThan(0),
       harnessChanged(h!)
     )
+    // Everything this start began has finished (both checks dealt with) before
+    // anything is looked at, resolved or restarted.
+    await first.ended('every check the first start began')
     // Held only on the day each was sent: nothing today, in the month's budget, or against the credit.
     expect(h.spend.today().reserved).toBe(0)
     expect(h.spend.heldNow('openai')).toBe(0)
@@ -784,6 +788,7 @@ describe('a job still being checked: held only on its day, and "Mark as resolved
     const before = h.fake.calls.filter((c) => c.path.includes('resp_old1')).length
     const beforeNew = h.fake.calls.filter((c) => c.path.includes('resp_new1')).length
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
     await until(
       "expect(h!.fake.calls.filter((c) => c.path.includes('resp_new1')).length).toBeGreaterThan( beforeNew )",
@@ -793,6 +798,8 @@ describe('a job still being checked: held only on its day, and "Mark as resolved
         ),
       harnessChanged(h!)
     )
+    // Every check this start began has finished: none of them asked about the resolved one.
+    await work.ended('every check the restart started')
     expect(h.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBe(before)
     expect(h.jobs.get('old-1')?.resolvedAt).toBeGreaterThan(0)
     // A second "resolve" finds nothing to do.

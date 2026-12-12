@@ -125,6 +125,20 @@ const fullOf = (j: JobRecord): number => {
   return p.fixed + p.perToken * p.tokens + p.image
 }
 
+/**
+ * What a stopped round holds, from what the app wrote down: its input, and
+ * the output it can have made between being sent (`createdAt`) and stopping
+ * (`progress.endedAt`) at MAX_TOKENS_PER_SECOND, or the text that came if
+ * that's more (never more than its bound), and its image only if one started.
+ */
+const stoppedAmount = (j: JobRecord): number => {
+  const p = j.holdParts!
+  const g = j.progress!
+  const seconds = (g.endedAt - j.createdAt) / 1000
+  const made = Math.max(Math.ceil(g.outBytes), Math.ceil(seconds * MAX_TOKENS_PER_SECOND))
+  return p.fixed + p.perToken * Math.min(p.tokens, made) + (g.image ? p.image : 0)
+}
+
 describe('a stopped reply lets go of what it can’t have cost', () => {
   it('Gemini (Phase 9a review): a stopped stream keeps its whole hold (nothing to cancel or read back)', async () => {
     h = await chatHarness('stop-gemini', {
@@ -172,7 +186,10 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(job.progress).toMatchObject({ image: false })
     expect(job.progress!.outBytes).toBeGreaterThan(0)
     const full = fullOf(job)
-    expect(job.hold!).toBeLessThan(full / 10)
+    // What it can have made by the time it stopped (the times the app wrote
+    // down; a busy machine makes it run longer, and hold more), not its bound.
+    expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
+    expect(job.hold!).toBeLessThan(full)
     // What stays held today is the stopped amount (and nothing else).
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
     expect(h.spend.today().reserved).toBeGreaterThan(0)
@@ -193,11 +210,13 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(paths).toContain('POST /v1/responses/ID/cancel')
     expect(paths).toContain('GET /v1/responses/ID')
     expect(job.maybeCharged).toBe(true)
-    expect(job.hold!).toBeLessThan(fullOf(job) / 10)
+    expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
+    expect(job.hold!).toBeLessThan(fullOf(job))
     expect(h.spend.today()).toMatchObject({ spent: 0 })
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
     // Asked again at the next start: still no usage, so the hold stays.
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
     await until(
       "const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path)) gets.length < 2 → false",
@@ -207,6 +226,10 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       },
       harnessChanged(h!)
     )
+    // Its answer has been dealt with (the fake records a request before it answers).
+    await work.ended('every check the restart started')
+    expect(roundOf(h, asstId)!.maybeCharged).toBe(true)
+    expect(h.spend.today().spent).toBe(0)
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
@@ -283,7 +306,8 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     )
     const job = roundOf(h, asstId)!
     expect(job.maybeCharged).toBe(true)
-    expect(job.hold!).toBeLessThan(fullOf(job) / 10)
+    expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
+    expect(job.hold!).toBeLessThan(fullOf(job))
     await until(
       'Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9 → false',
       () => {
