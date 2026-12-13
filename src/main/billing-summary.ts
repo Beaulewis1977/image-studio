@@ -35,6 +35,8 @@ export function billingSummary(o: {
   const perDay = new Map<string, number>()
   const perSession = new Map<string, number>()
   for (const r of rows) {
+    // A row with nothing priced (1.9.0: usage with no price set) adds nothing here.
+    if (!(r.usd > 0)) continue
     for (const [p, v] of Object.entries(r.byProvider ?? {}))
       byProvider[p] = (byProvider[p] ?? 0) + v
     if (r.byCategory) {
@@ -145,7 +147,8 @@ export function billingSummary(o: {
       today: ledger.today().spent,
       todayVideo: ledger.todayVideo(),
       byProvider,
-      byCategory
+      byCategory,
+      unpriced: ledger.unpricedIn(month)
     },
     days,
     months,

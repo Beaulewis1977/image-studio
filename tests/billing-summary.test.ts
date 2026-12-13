@@ -224,4 +224,82 @@ describe('the Billing summary', () => {
     expect(sum.projectReported).toBeCloseTo(3.2, 9)
     expect(sum.projectLocal).toBe(3)
   })
+
+  it('usage with no price set (1.9.0): shown on Billing, never in a total; old files load as they are', async () => {
+    dir = await makeTemp('bsum-unpriced')
+    const now = startOfDay(2026, 12, 13, CHI) + 12 * 3_600_000
+    const spending: SpendingSettings = { ...DEFAULT_SETTINGS.spending, timeZone: CHI }
+    const path = SpendLedger.pathIn(dir)
+    // A file as 1.8.4 wrote it (no unpriced field anywhere).
+    await mkdir(dirname(path), { recursive: true })
+    await appendFile(
+      path,
+      `${JSON.stringify({ at: now - 7_200_000, day: '2026-12-13', usd: 0.4, byProvider: { openai: 0.4 }, byCategory: { chat: 0.4, image: 0, video: 0 }, split: { openai: { chat: 0.4 } }, sessionId: 's1', messageId: 'm0', jobId: 'old' })}\n`
+    )
+    const ledger = new SpendLedger(
+      path,
+      () => [dir],
+      () => now,
+      () => spending
+    )
+    await ledger.load()
+    expect(ledger.unreadable).toBe(false)
+    expect(ledger.unpricedIn({ start: 0, end: now + 1 })).toEqual({})
+    // A reply to a new model with no price: its usage has no price.
+    const unknown: Cost = {
+      lines: [
+        {
+          category: 'chat',
+          model: { provider: 'openai', model: 'gpt-7-nova' },
+          unit: 'input_token',
+          quantity: 900,
+          usd: null
+        },
+        {
+          category: 'chat',
+          model: { provider: 'openai', model: 'gpt-7-nova' },
+          unit: 'output_token',
+          quantity: 40,
+          usd: null
+        }
+      ],
+      usd: 0,
+      unknown: true
+    }
+    expect(await ledger.add(unknown, { openai: 0 }, 's1', 'm1', 'j-unknown', now)).toBe(true)
+    // Counted once: the same request again adds nothing.
+    expect(await ledger.add(unknown, { openai: 0 }, 's1', 'm1', 'j-unknown', now)).toBe(false)
+    const sum = billingSummary({
+      ledger,
+      spending,
+      sessions: [
+        {
+          id: 's1',
+          title: 'New model',
+          projectId: null,
+          createdAt: 0,
+          updatedAt: 0,
+          messageCount: 2
+        }
+      ],
+      projects: [],
+      costs: null,
+      now
+    })
+    expect(sum.totals.unpriced).toEqual({ openai: 1 })
+    expect(sum.totals.month).toBeCloseTo(0.4, 9)
+    expect(sum.totals.byProvider).toEqual({ openai: 0.4 })
+    expect(ledger.today().spent).toBeCloseTo(0.4, 9)
+    // Read again from the file: the same.
+    const again = new SpendLedger(
+      path,
+      () => [dir],
+      () => now,
+      () => spending
+    )
+    await again.load()
+    expect(again.unreadable).toBe(false)
+    expect(again.unpricedIn({ start: 0, end: now + 1 })).toEqual({ openai: 1 })
+    expect(again.today().spent).toBeCloseTo(0.4, 9)
+  })
 })

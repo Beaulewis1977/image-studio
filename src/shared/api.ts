@@ -215,6 +215,11 @@ export interface BillingSummary {
     byProvider: Record<string, number>
     /** `unsplit`: rows from before 0.5.0 (no split by kind). */
     byCategory: { chat: number; image: number; video: number; unsplit: number }
+    /**
+     * Requests this month with usage that had no price set, per provider
+     * (1.9.0): not counted in any total or budget. Shown only.
+     */
+    unpriced?: Record<string, number>
   }
   /** This month, day by day (to today). */
   days: { day: string; usd: number }[]

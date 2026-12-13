@@ -27,7 +27,9 @@ export function billingFixture(settings: AppSettings): BillingSummary {
       today: 0.62,
       todayVideo: { spent: 0, reserved: 0 },
       byProvider: { openai: 12.4 },
-      byCategory: { chat: 1.1, image: 10.8, video: 0, unsplit: 0.5 }
+      byCategory: { chat: 1.1, image: 10.8, video: 0, unsplit: 0.5 },
+      // 1.9.0: requests with no price set (shown only).
+      unpriced: { openai: 2 }
     },
     days: Array.from({ length: 20 }, (_, i) => ({
       day: `2026-11-${String(i + 1).padStart(2, '0')}`,
