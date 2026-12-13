@@ -7,6 +7,9 @@
 //   - a job that never got an id is "unknown": it may or may not have reached
 //     the provider, so it's never sent again by itself (you decide: Retry asks
 //     first, and says it may charge again).
+//   - an id the provider doesn't keep (`stored: false`, OpenAI's store: false)
+//     isn't one: it can't be read back, so the journal drops it when it's read
+//     (1.8.4 wrote one for a streamed reply) and that job is one with no id.
 // Rows: {"t":"job","j":{…}} (the latest row for an id wins). Finished jobs
 // are dropped when the file is rewritten (after a week).
 
@@ -145,6 +148,15 @@ const KEEP_MAYBE_VIDEO_MS = 32 * 86_400_000
  * isn't confirmed, or whose finished images weren't saved yet. Looked at
  * again at every start, and never dropped from the journal as old.
  */
+/**
+ * A provider id that can be read back: not one its provider said it doesn't
+ * keep (`stored: false`: OpenAI's store: false, which 1.8.4 still wrote down
+ * for a streamed reply).
+ */
+function readBack(h: JobHandle): boolean {
+  return h.data?.stored !== false
+}
+
 export function stillOwed(j: JobRecord): boolean {
   if (j.resolvedAt) return false
   return !!j.cancelPending || !!j.imagesOwed
@@ -195,6 +207,16 @@ export class JobJournal {
     for (const r of rows)
       if (r?.t === 'job' && r.j && typeof r.j.id === 'string') this.jobs.set(r.j.id, r.j)
     const changed: JobRecord[] = []
+    // One rule (round 2 of the 1.9.0 review): a provider id that can't be read
+    // back is no id. Recovery, Retry and every later look see a job without
+    // one, from this journal or an older one.
+    for (const j of this.jobs.values())
+      if (j.handle && !readBack(j.handle)) {
+        const { handle: _gone, ...rest } = j
+        const u: JobRecord = rest
+        this.jobs.set(j.id, u)
+        changed.push(u)
+      }
     for (const j of this.jobs.values())
       if (j.state === 'submitting') {
         const u = { ...j, state: 'unknown' as const, updatedAt: this.now() }

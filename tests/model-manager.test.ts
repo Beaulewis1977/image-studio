@@ -2,6 +2,7 @@
 // price tables, bounds). The send path, hiding and fallback have their own
 // tests below in this file as they're built. Fake servers only.
 
+import { readFile, writeFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applySettingsPatch, loadSettings } from '../src/shared/settings-schema'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
@@ -11,6 +12,8 @@ import { boundChat as boundOpenAI } from '../src/main/providers/openai/prices'
 import { boundChat as boundGemini } from '../src/main/providers/gemini/prices'
 import type { ConfirmNeed, Message } from '../src/shared/chat'
 import { IMAGE_NOT_SENT } from '../src/main/providers/context-images'
+import type { JobRecord } from '../src/main/chat/jobs'
+import { messagesPath } from '../src/main/chat/session-log'
 import { chatHarness, GEMINI_VIDEO, type ChatHarness } from './chat-harness'
 import { photo } from './edit-fixtures'
 import { harnessChanged, until } from './until'
@@ -898,6 +901,63 @@ describe('round 2: one availability check, where money is held (fixes 1 and 2)',
       'model-unavailable'
     )
     expect(h.gemini.bodies).toHaveLength(0)
+  })
+
+  it('a 1.8.4 journal’s id for a store: false reply is never used: not after a restart, not by Retry (fix 7)', async () => {
+    h = await chatHarness('mm2-old-journal', { ...CAP_OFF, advanced: { resumableChats: false } })
+    // Its reply streams for a while: the app closes while it's under way.
+    h.key.value = 'sk-fake-slow_stream-chattestchat1'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Say hi', { chatModel: SOL, mode: 'general' }))
+    await until(
+      'it was sent',
+      async () => {
+        if (!posts().length) throw new Error('not yet')
+      },
+      harnessChanged(h)
+    )
+    const asst = reply(await h.messages(s.id))
+    const job = h.jobs.forMessage(asst.id).find((j) => j.op === 'chat')!
+    // 1.9.0 writes no id for a store: false reply; 1.8.4 wrote one, marked stored: false.
+    expect(job.handle).toBeUndefined()
+    const jobsPath = h.jobs.path
+    const msgPath = messagesPath(h.dataDir, s.id)
+    const jobsAt = await readFile(jobsPath, 'utf8')
+    const msgsAt = await readFile(msgPath, 'utf8')
+    const old: JobRecord = {
+      ...job,
+      state: 'running',
+      handle: {
+        provider: 'openai',
+        op: 'chat',
+        id: 'resp_from184',
+        cursor: '3',
+        data: { stored: false }
+      }
+    }
+    // The app closed mid-reply with that journal (as 1.8.4 left it).
+    await h.restart({
+      kill: true,
+      before: async () => {
+        await writeFile(jobsPath, jobsAt + JSON.stringify({ t: 'job', j: old }) + '\n')
+        await writeFile(msgPath, msgsAt)
+      }
+    })
+    await h.chat.recover()
+    await h.idle(s.id)
+    const reads = () =>
+      h!.fake.calls.filter((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
+    // Never read back by that id, and the journal no longer holds it.
+    expect(reads()).toHaveLength(0)
+    expect(h.jobs.get(job.id)?.handle).toBeUndefined()
+    expect(await readFile(jobsPath, 'utf8')).not.toContain('resp_from184')
+    const cut = reply(await h.messages(s.id))
+    expect(cut.status).not.toBe('done')
+    // Retry sends it again only with your OK (it may have been charged); nothing is read back.
+    await h.chat.retry(s.id, cut.id)
+    expect(reply(await h.messages(s.id)).confirm?.reason).toBe('may-charge-again')
+    expect(reads()).toHaveLength(0)
+    expect(posts()).toHaveLength(1)
   })
 })
 
