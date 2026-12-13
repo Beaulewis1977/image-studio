@@ -19,6 +19,9 @@ import {
 import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
 import type { ConnectionResult, KeyKind, KeyStatus } from '@shared/types'
+import { refKey, type ModelInfo } from '@shared/providers/types'
+import { newModelEntry, newModelMissing, type NewModel } from '@shared/new-models'
+import { applySettingsPatch } from '@/lib/settings-actions'
 import { api, errorMessage } from '@/lib/api'
 import { refreshModels, useApp } from '@/lib/store'
 import { keyChanged, testConnection } from '@/lib/account'
@@ -27,6 +30,8 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
+import { Checkbox } from '../ui/checkbox'
+import { LongestReplyInput, MissingPricesNote, PriceInput } from './ModelPriceFields'
 
 // The keys page the error-codes guide links to (developers.openai.com/api/docs/guides/error-codes).
 export const OPENAI_KEYS_PAGE = 'https://platform.openai.com/settings/organization/api-keys'
@@ -541,18 +546,21 @@ export function ModelsAvailable({
                   {list.map((m) => {
                     const note = retirementNote(m.shutdownDate, now)
                     return (
-                      <li
-                        key={m.ref.model}
-                        className="flex items-center gap-2 text-[12.5px]"
-                        title={m.ref.model}
-                      >
-                        <span className="min-w-0 flex-1 truncate">{m.label}</span>
-                        {!m.known && <Badge variant="muted">new</Badge>}
-                        {note && (
-                          <Badge variant="warning" title={note}>
-                            {formatDay(m.shutdownDate!)}
-                          </Badge>
-                        )}
+                      <li key={m.ref.model} className="text-[12.5px]" title={m.ref.model}>
+                        <div className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">{m.label}</span>
+                          {!m.known && (
+                            <Badge variant="muted" data-new-badge>
+                              New
+                            </Badge>
+                          )}
+                          {note && (
+                            <Badge variant="warning" title={note}>
+                              {formatDay(m.shutdownDate!)}
+                            </Badge>
+                          )}
+                        </div>
+                        {!m.known && m.chat && <NewModelFields model={m} />}
                       </li>
                     )
                   })}
@@ -565,6 +573,54 @@ export function ModelsAvailable({
           })}
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * A new chat model's prices and what it can do (1.9.0, the Model manager),
+ * with the custom endpoints' fields: until both prices are entered, every
+ * request asks first, and the daily cap stops it.
+ */
+function NewModelFields({ model }: { model: ModelInfo }) {
+  const added = useApp((s) => s.settings.models.added)
+  const capOn = useApp((s) => s.settings.spending.dailyCap.enabled)
+  const cur = newModelEntry(added, model.ref)
+  const save = (patch: Partial<NewModel>): void => {
+    const latest = useApp.getState().settings.models.added
+    const next = { ...newModelEntry(latest, model.ref), ...patch }
+    applySettingsPatch({ models: { added: { ...latest, [refKey(model.ref)]: next } } }).catch(
+      (e: unknown) => toast.error('Couldn’t save its prices', { description: errorMessage(e) })
+    )
+  }
+  return (
+    <div className="mt-1 space-y-1.5 rounded-md bg-muted/40 p-2" data-new-model={model.ref.model}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+        <PriceInput
+          label="Input / 1M"
+          value={cur.inputUsd}
+          positive
+          onSave={(inputUsd) => save({ inputUsd })}
+        />
+        <PriceInput
+          label="Output / 1M"
+          value={cur.outputUsd}
+          positive
+          onSave={(outputUsd) => save({ outputUsd })}
+        />
+        <LongestReplyInput value={cur.maxOutput} onSave={(maxOutput) => save({ maxOutput })} />
+        <label className="flex items-center gap-1.5">
+          <Checkbox checked={cur.vision} onCheckedChange={(v) => save({ vision: v === true })} />
+          Sees images
+        </label>
+      </div>
+      <MissingPricesNote missing={newModelMissing(cur)} capOn={capOn} />
+      <p className="text-2xs text-muted-foreground">
+        Not in the app’s model list yet: it gets no reasoning effort, PDFs or built-in image tool.
+        {model.ref.provider === 'openai'
+          ? ' Cached input counts at your input price, cache writes at 1.25× it.'
+          : ''}
+      </p>
     </div>
   )
 }

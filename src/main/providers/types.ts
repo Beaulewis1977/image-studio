@@ -24,7 +24,8 @@ import type {
   ThirdPartyInfo,
   UsageLine
 } from '@shared/providers/types'
-import type { PriceTable } from '@shared/pricing'
+import type { PriceEntry, PriceTable } from '@shared/pricing'
+import type { NewModel } from '@shared/new-models'
 import { redactSecrets } from '../core/secret-text'
 
 export interface ImageData {
@@ -363,7 +364,8 @@ export interface Estimator {
   /**
    * Upper bounds, for the daily cap's hard stop: never less than the request
    * can cost (output tokens: one, as the price per token; the app bounds how
-   * many). Absent: the cap works from the estimate.
+   * many). Absent: the cap works from the estimate. null: this request can't
+   * be bounded (with the daily cap on, it isn't sent).
    */
   chatBound?(model: string, input: RequestSize): UsageLine[] | null
   /** null: this model's cost can't be bounded (with the daily cap on, it isn't sent). */
@@ -520,6 +522,12 @@ export interface Provider {
   readonly info: ProviderInfo
   /** The dated price table (bundled; editable from Phase 5). */
   prices(): PriceTable
+  /**
+   * Your prices for one of its new chat models (1.9.0), as entries in the
+   * units it reports usage in (absent: it has no new models). They go after
+   * the bundled entries, so a model the map learns later keeps its own.
+   */
+  newModelPrices?(model: string, s: NewModel): PriceEntry[]
   hasKey(): boolean
   /** The models this key can use, with their capabilities (from the cache when offline). */
   models(): ModelInfo[]

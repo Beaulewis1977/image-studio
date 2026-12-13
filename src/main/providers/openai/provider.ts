@@ -22,9 +22,11 @@ import {
   boundImage,
   estimateChat,
   estimateImage,
+  newModelPrices,
   openaiPrices,
   PRICES_CHECKED
 } from './prices'
+import type { NewModel } from '@shared/new-models'
 import {
   cancelChat,
   endedChat,
@@ -46,6 +48,8 @@ export interface OpenAIProviderDeps {
   /** Image options the API refused per model (remembered for a week). */
   options: EffortMemory
   hasKey: () => boolean
+  /** What you entered for new chat models (1.9.0; absent: nothing). */
+  added?: () => Record<string, NewModel>
   now?: () => Date
   /** How long a resumed reply waits "queued" before its card says so (tests; default 2 min). */
   queuedNoteMs?: number
@@ -77,6 +81,10 @@ export class OpenAIProvider implements Provider {
     return openaiPrices()
   }
 
+  newModelPrices(model: string, s: NewModel) {
+    return newModelPrices(model, s)
+  }
+
   hasKey(): boolean {
     return this.d.hasKey()
   }
@@ -85,7 +93,9 @@ export class OpenAIProvider implements Provider {
     const cat = this.d.models.catalog()
     // Not read yet (no key, or offline): the known models, shut-down ones too
     // (with their dates, so a chosen one is flagged; the pickers never offer them).
-    const list = cat ? catalogInfo(cat, chatHint) : knownInfo(chatHint, () => false)
+    const list = cat
+      ? catalogInfo(cat, chatHint, this.d.added?.())
+      : knownInfo(chatHint, () => false)
     return list.map((m) => this.withRefusals(m))
   }
 

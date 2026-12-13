@@ -37,7 +37,8 @@ import {
   estimateChat,
   estimateImage,
   estimateVideo,
-  geminiPrices
+  geminiPrices,
+  newModelPrices
 } from './prices'
 import { runVideo, VIDEO_TIMING, type VideoTiming } from './video'
 
@@ -73,6 +74,10 @@ export class GeminiProvider implements Provider {
 
   prices(): PriceTable {
     return geminiPrices(this.now())
+  }
+
+  newModelPrices(model: string, s: NewModel) {
+    return newModelPrices(model, s)
   }
 
   hasKey(): boolean {

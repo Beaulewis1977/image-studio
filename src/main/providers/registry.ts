@@ -19,6 +19,7 @@ import {
   type PriceTable,
   type PriceTables
 } from '@shared/pricing'
+import type { NewModel } from '@shared/new-models'
 import type { NetPolicy, DownloadGrants } from '../core/net-guard'
 import type { Provider } from './types'
 
@@ -100,11 +101,37 @@ export class ProviderRegistry {
     this.overrides = fn
   }
 
-  /** The prices every cost uses: each provider's bundled table with your prices in it. */
+  /** What you entered for new chat models (1.9.0; by `provider:model`), read on each use. */
+  private added: () => Record<string, NewModel> = () => ({})
+
+  setNewModels(fn: () => Record<string, NewModel>): void {
+    this.added = fn
+  }
+
+  /** Your entries changed: the pickers and Settings hear it. */
+  changed(): void {
+    this.emit()
+  }
+
+  /**
+   * The prices every cost uses: each provider's bundled table, then your
+   * prices for its new chat models (1.9.0), with your own prices in it.
+   */
   prices(): PriceTables {
     const out: PriceTables = {}
-    for (const p of this.byId.values())
-      out[p.info.id] = applyOverrides(p.prices(), this.overrides(p.info.id))
+    const added = Object.entries(this.added())
+    for (const p of this.byId.values()) {
+      const table = p.prices()
+      const mine = p.newModelPrices
+        ? added
+            .filter(([k]) => k.startsWith(`${p.info.id}:`))
+            .flatMap(([k, s]) => p.newModelPrices!(k.slice(p.info.id.length + 1), s))
+        : []
+      out[p.info.id] = applyOverrides(
+        mine.length ? { ...table, entries: [...table.entries, ...mine] } : table,
+        this.overrides(p.info.id)
+      )
+    }
     return out
   }
 

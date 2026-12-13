@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { DEFAULT_SETTINGS, SETTINGS_VERSION, type AppSettings } from './types'
 import { EXPORT_FIELDS, GALLERY_SIZE, type ExportField } from './gallery'
 import { PRINT_LIMITS, printProblem } from './print'
+import { newModelSchema } from './new-models'
 
 const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/, 'Not a model id')
 const providerId = z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,63}$/, 'Not a provider id')
@@ -265,6 +266,18 @@ export const settingsSchema = z.object({
   animation: animationSchema,
   skills: z.object({ off: z.array(z.string().regex(/^[a-z0-9-]{1,64}$/)).max(500) }),
   print: printSettingsSchema,
+  // 1.9.0 (the Model manager): a settings file from before it has none.
+  models: z
+    .object({
+      added: z
+        .record(
+          z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/),
+          newModelSchema
+        )
+        .refine((r) => Object.keys(r).length <= 200, { message: 'Too many models' })
+    })
+    .strict()
+    .default({ added: {} }),
   // Phase 15: a settings file from before it has none (no main folder yet).
   batch: z
     .object({

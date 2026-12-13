@@ -287,9 +287,13 @@ export const SETTINGS: SettingDef[] = [
     section: 'account',
     sub: 'account-models',
     label: 'Models available',
-    description: 'The image and chat models your key can use, read from OpenAI.',
+    description:
+      'The image and chat models your key can use, read from OpenAI; prices for new chat models.',
     keywords: [
       'models list',
+      'new',
+      'price not set',
+      'prices',
       'gpt-image',
       'sunburst',
       'flare',
@@ -325,9 +329,11 @@ export const SETTINGS: SettingDef[] = [
     sub: 'account-google',
     label: 'Google models available',
     description:
-      'Test the connection, and the Gemini chat and Nano Banana image models your key can use.',
+      'Test the connection, and the Gemini chat and Nano Banana image models your key can use; prices for new chat models.',
     keywords: [
       'gemini',
+      'new',
+      'price not set',
       'nano banana',
       'hydrogen',
       'neon',

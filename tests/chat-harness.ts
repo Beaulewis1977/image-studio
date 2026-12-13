@@ -216,6 +216,7 @@ export async function chatHarness(
       efforts,
       options: optionMemory,
       hasKey: () => true,
+      added: () => settings.models.added,
       ...(extras.queuedNoteMs !== undefined ? { queuedNoteMs: extras.queuedNoteMs } : {})
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
@@ -230,9 +231,11 @@ export async function chatHarness(
       client: () => geminiClient,
       models: geminiModels,
       hasKey: () => !!geminiKey.value,
+      added: () => settings.models.added,
       videoTiming: extras.videoTiming ?? { idleMs: 10_000 }
     })
     const registry = new ProviderRegistry([openai, fc, google])
+    registry.setNewModels(() => settings.models.added)
     const db = new Database(dataDir, roots())
     await db.load()
     const images = new ImageStore({

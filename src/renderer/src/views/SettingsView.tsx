@@ -525,7 +525,7 @@ const AccountSection = memo(function AccountSection() {
           <Row
             stack
             label="Models available"
-            hint="Read from OpenAI and matched to what the app knows about each model."
+            hint="Read from OpenAI and matched to what the app knows about each model. A chat model it doesn’t know yet shows as New: until you enter its prices, every request asks first, and the daily cap stops it."
           >
             <ModelsAvailable />
           </Row>
@@ -557,7 +557,7 @@ const AccountSection = memo(function AccountSection() {
           <Row
             stack
             label="Google models available"
-            hint="Test the connection (free), and the Gemini chat and Nano Banana image models the app knows that your key can use. Google’s terms: aistudio.google.com/docs/terms."
+            hint="Test the connection (free), and the Gemini chat and Nano Banana image models the app knows that your key can use. A chat model it doesn’t know yet shows as New: until you enter its prices, every request asks first, and the daily cap stops it. Google’s terms: aistudio.google.com/docs/terms."
           >
             <div className="space-y-3">
               <ProviderConnectionTest provider="google" label="Google" />

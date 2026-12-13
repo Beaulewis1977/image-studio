@@ -2367,10 +2367,12 @@ export class ChatService {
    */
   private roundBound(send: SendOptions, req: ChatRequest): Cost | null {
     const size = this.requestBound(req)
-    const lines = this.d.registry
-      .get(send.chatModel.provider)
-      ?.estimate.chatBound?.(send.chatModel.model, size)
-    if (!lines) return null
+    const est = this.d.registry.get(send.chatModel.provider)?.estimate
+    if (!est?.chatBound) return null
+    const lines = est.chatBound(send.chatModel.model, size)
+    // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
+    // so the daily cap stops it.
+    if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
   }
 
