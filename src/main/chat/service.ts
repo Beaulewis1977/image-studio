@@ -69,7 +69,7 @@ import {
   type PhonePolicy,
   type RequestOrigin
 } from '@shared/gate'
-import { approve, approvedFor, forget } from './runtime'
+import { approve, approvedFor, forget, takeApproval } from './runtime'
 import {
   appliedExtras,
   coerceEffort,
@@ -2273,6 +2273,11 @@ export class ChatService {
 
   private async retryNow(sid: string, assistantId: string, origin?: RequestOrigin): Promise<void> {
     const rt = await this.open(sid)
+    // Your OK works once: it's taken as this attempt starts, so a Retry that
+    // doesn't send (blocked, refused, an error, or one that can't start now)
+    // leaves none behind, and the next Retry asks again (round 4 of the 1.9.0
+    // review).
+    const okd = takeApproval(rt, `retry:${assistantId}`)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
     if (!a || a.role !== 'assistant') throw new Error('That reply isn’t in this chat.')
@@ -2340,15 +2345,11 @@ export class ChatService {
               mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
               ...this.from(origin, user.helper)
             })
-    if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
-      // Stopped by a block, for any reason: your OK for it is forgotten, so
-      // once the block is lifted Retry asks again (round 3 of the 1.9.0 review).
-      if (need.blocked) forget(rt, `retry:${a.id}`)
+    if (need && (need.blocked || uncovered(need, okd).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }
-    forget(rt, `retry:${a.id}`)
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
     // A Retry from the phone runs as the phone's turn (whoever sent the message).
     const refused = await this.startTurn(
@@ -2377,8 +2378,8 @@ export class ChatService {
     const a = rt.log.get(assistantId)
     if (!a) return
     if (!ok) {
-      // Cancelled: any OK given for this Retry goes too, so the next one asks
-      // from the start (round 3 of the 1.9.0 review).
+      // Cancelled: an OK given for this Retry and not yet taken goes too, so
+      // the next one asks from the start (round 3 of the 1.9.0 review).
       forget(rt, `retry:${a.id}`)
       rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
       this.touch(sid, a.id)

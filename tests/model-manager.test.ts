@@ -1117,6 +1117,31 @@ describe('round 3: what the request really uses, and Retry asking again', () => 
     expect(posts()).toHaveLength(1)
   })
 
+  it('Retry OK’d while another reply is under way (so it doesn’t start): the next Retry asks again (round 4)', async () => {
+    const { sid, id } = await maybeCharged('mm4-retry-busy')
+    // Another reply is under way in this chat (it streams for a while).
+    h!.key.value = 'sk-fake-slow_stream-chattestchat1'
+    await h!.chat.send(sid, h!.draft('Tell me about kites', { chatModel: SOL, mode: 'general' }))
+    await until(
+      'the other reply is under way',
+      async () => {
+        if (posts().length < 2) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
+    // Your OK, but this Retry can't start now: it throws.
+    await expect(h!.chat.confirmRetry(sid, id, true)).rejects.toThrow(
+      /Wait for the reply under way/
+    )
+    await h!.idle(sid)
+    const sent = posts().length
+    // The OK was for that attempt only: the next Retry asks again.
+    await h!.chat.retry(sid, id)
+    const cut = (await h!.messages(sid)).find((m) => m.id === id)!
+    expect(cut.confirm?.reason).toBe('may-charge-again')
+    expect(posts()).toHaveLength(sent)
+  })
+
   it('Retry OK’d, then asked again for a new reason and cancelled: the next Retry asks from the start (P1)', async () => {
     const { sid, id } = await maybeCharged('mm3-retry-cancel')
     // Your OK covers "may charge again"; a new reason (over your per-request limit) asks again.

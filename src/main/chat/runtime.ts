@@ -110,3 +110,10 @@ export function approvedFor(rt: Pick<Runtime, 'confirmed'>, key: string): Set<st
 export function forget(rt: Pick<Runtime, 'confirmed'>, key: string): void {
   for (const k of [...rt.confirmed]) if (k.startsWith(`${key}#`)) rt.confirmed.delete(k)
 }
+
+/** What you OK'd for `key`, forgotten as it's taken: an OK used this way works once. */
+export function takeApproval(rt: Pick<Runtime, 'confirmed'>, key: string): Set<string> {
+  const out = approvedFor(rt, key)
+  forget(rt, key)
+  return out
+}
