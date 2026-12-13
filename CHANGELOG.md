@@ -30,7 +30,9 @@ and Google's models reference, Interactions guide and deprecations page.
 - **Your prices** beside the model ($ per 1M input and output tokens, more
   than $0; Longest reply; Sees images; Can use tools), like a custom
   endpoint's. OpenAI's cached input counts at your input price and cache
-  writes at 1.25x it (OpenAI's rate for GPT-5.6 and later).
+  writes at 1.25x it (OpenAI's rate for GPT-5.6 and later). A Longest reply
+  out of range (or one whose save failed) says so and goes back to the
+  saved number, for custom endpoints too.
 - **What a new model is sent:** only what every model of that API takes:
   no reasoning effort, PDFs or OpenAI's built-in image tool, and never
   picked up after a restart (an interrupted reply shows Retry). Images only
@@ -38,18 +40,26 @@ and Google's models reference, Interactions guide and deprecations page.
   app's tools only with Can use tools and both prices (on OpenAI without
   strict mode, like a custom endpoint).
 - **Hide** a model in the models list (never deleted; Unhide any time). A
-  model that's hidden, shut down, no longer offered or missing from a
-  models list that was read is never swapped for another: wherever it's
-  used (your default, a project, a preset, a chat, a queued message, the
-  phone, Retry, Edit & resend, the prompt helper) the estimate and Send say
-  "X is hidden or not available: pick another model", and nothing is sent.
+  model that's hidden, shut down, no longer offered, missing from a models
+  list that was read, or from a custom endpoint you removed is never
+  swapped for another. Every model a message uses is checked (the chat
+  model, the image model and its SVG author, and the video model, as the
+  message is routed when it's sent), at the moment what it may cost is
+  held: wherever it's used (your default, a project, a preset, a chat, a
+  queued message, the phone, Retry, Regenerate, Edit & resend, the prompt
+  helper, Direct) the estimate and Send say "X is hidden or not available:
+  pick another model", and nothing is sent. A queued message waits with
+  that reason; a Retry leaves the reply as it was, with it. Hidden is your
+  saved list, matched by id, so it holds before a models list is read.
   Where it's chosen, a line says "X is hidden: messages with it won't send
   until you pick another model". Regenerate keeps the model the image was
-  made with; when it isn't available, its dialog says so and nothing runs
-  until you pick another. Old messages keep their labels.
+  made with; when it isn't available, its dialog says so, offers a picker
+  and shows the model you pick, and nothing runs until you pick one. Old
+  messages keep their labels.
 - **One entry per new model:** a dated copy (`…-2026-12-08`) uses its
   family's prices and ticks, and a model counts as priced only with both
-  prices (one alone is no price).
+  prices (one alone is no price). Settings refuses an entry under a dated
+  id; a settings file with one loads without it.
 - **Billing:** how many requests this month had usage with no price set,
   per provider (shown only, never counted; custom endpoints too).
 
@@ -68,6 +78,13 @@ and Google's models reference, Interactions guide and deprecations page.
   (custom endpoints too).
 - A chat request that can't be bounded counts as unknown under the daily
   cap (it isn't sent), instead of falling back to its estimate.
+- A queued message or a Retry stops at any hard stop the estimate shows
+  (it waits, or the reply says why), and never asks a price question in
+  its place.
+- A request OpenAI doesn't keep (store: false) is never picked up by its
+  id: 1.8.4 wrote one down for a streamed reply, and the jobs journal now
+  drops it when it's read, so after the update such a reply is marked
+  interrupted and Retry asks first, as for any reply with no id.
 
 ### Known limits
 
