@@ -15,11 +15,12 @@ import type {
 } from '@shared/providers/types'
 import {
   applyOverrides,
+  familyOf,
   type PriceOverride,
   type PriceTable,
   type PriceTables
 } from '@shared/pricing'
-import type { NewModel } from '@shared/new-models'
+import { newModelMissing, type NewModel } from '@shared/new-models'
 import type { NetPolicy, DownloadGrants } from '../core/net-guard'
 import type { Provider } from './types'
 
@@ -134,10 +135,15 @@ export class ProviderRegistry {
     const added = Object.entries(this.added())
     for (const p of this.byId.values()) {
       const table = p.prices()
+      // One entry per new model, its family's (a dated copy's own is ignored),
+      // and only with both prices: otherwise it's fully unpriced (round 1 of
+      // review, P1 #2 and P2 #10: no partial price or hold).
       const mine = p.newModelPrices
         ? added
-            .filter(([k]) => k.startsWith(`${p.info.id}:`))
-            .flatMap(([k, s]) => p.newModelPrices!(k.slice(p.info.id.length + 1), s))
+            .filter(([k, s]) => k.startsWith(`${p.info.id}:`) && !newModelMissing(s).length)
+            .map(([k, s]) => [k.slice(p.info.id.length + 1), s] as const)
+            .filter(([model]) => familyOf(model) === model)
+            .flatMap(([model, s]) => p.newModelPrices!(model, s))
         : []
       out[p.info.id] = applyOverrides(
         mine.length ? { ...table, entries: [...table.entries, ...mine] } : table,

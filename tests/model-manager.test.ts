@@ -138,6 +138,40 @@ async function waitingOk(sid: string): Promise<{ id: string; confirm: ConfirmNee
 
 const CAP_OFF = { spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } } }
 
+describe('one saved entry per new model (round 1: P1 #2, P2 #10)', () => {
+  const SNAP = { provider: 'openai', model: 'gpt-7-nova-2026-12-08' }
+  const line = (model: typeof NOVA, unit: string) => ({
+    category: 'chat' as const,
+    model,
+    unit: unit as never,
+    quantity: 1_000_000
+  })
+
+  it('a dated copy uses its family’s entry: the picker and the gate agree', async () => {
+    h = await chatHarness('mm-entry-snapshot', CAP_OFF)
+    h.settings.models.added = {
+      'openai:gpt-7-nova': { ...NEW_MODEL_DEFAULTS, inputUsd: 8, outputUsd: 40 },
+      // An entry of its own (cleared prices): ignored.
+      'openai:gpt-7-nova-2026-12-08': { ...NEW_MODEL_DEFAULTS, tools: true }
+    }
+    const snap = h.registry.model(SNAP)!
+    const priced = !costOf([line(SNAP, 'output_token')], h.registry.prices()).unknown
+    expect(snap.priceHint).toBe('$8 in · $40 out / 1M tokens (your prices)')
+    expect(priced).toBe(true)
+    expect(snap.chat?.functionTools).toBe(false)
+  })
+
+  it('one price only: fully unpriced (no partial hold, no per-unit price)', async () => {
+    h = await chatHarness('mm-entry-partial', CAP_OFF)
+    h.settings.models.added = { 'openai:gpt-7-nova': { ...NEW_MODEL_DEFAULTS, inputUsd: 8 } }
+    const tables = h.registry.prices()
+    expect(costOf([line(NOVA, 'input_token')], tables)).toMatchObject({ usd: 0, unknown: true })
+    const s = h.chat.createSession()
+    const est = await h.chat.estimate(s.id, h.draft('Say hi', { chatModel: NOVA, mode: 'general' }))
+    expect(est.cost).toMatchObject({ usd: 0, unknown: true })
+  })
+})
+
 describe('a new chat model with no price set (the unknown-price send path)', () => {
   it('OpenAI: asks first, holds nothing, then sends only what every model takes', async () => {
     h = await chatHarness('mm-unknown-openai', CAP_OFF)

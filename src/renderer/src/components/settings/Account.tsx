@@ -22,7 +22,7 @@ import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
 import type { ConnectionResult, KeyKind, KeyStatus } from '@shared/types'
 import { refKey, type ModelInfo, type ModelRef } from '@shared/providers/types'
-import { newModelEntry, newModelMissing, type NewModel } from '@shared/new-models'
+import { newModelEntry, newModelKey, newModelMissing, type NewModel } from '@shared/new-models'
 import { applySettingsPatch } from '@/lib/settings-actions'
 import { api, errorMessage } from '@/lib/api'
 import { refreshModels, useApp } from '@/lib/store'
@@ -571,7 +571,12 @@ export function ModelsAvailable({
                             <EyeOff className="size-3.5" />
                           </button>
                         </div>
-                        {!m.known && m.chat && <NewModelFields model={m} />}
+                        {/* One set of fields per family: on its own row, or its first dated copy's. */}
+                        {!m.known &&
+                          m.chat &&
+                          list.find(
+                            (x) => !x.known && newModelKey(x.ref) === newModelKey(m.ref)
+                          ) === m && <NewModelFields model={m} />}
                       </li>
                     )
                   })}
@@ -638,8 +643,9 @@ function NewModelFields({ model }: { model: ModelInfo }) {
   const save = (patch: Partial<NewModel>): void => {
     const models = useApp.getState().settings.models
     const next = { ...newModelEntry(models.added, model.ref), ...patch }
+    // Its family's one entry (a dated copy has none of its own).
     applySettingsPatch({
-      models: { ...models, added: { ...models.added, [refKey(model.ref)]: next } }
+      models: { ...models, added: { ...models.added, [newModelKey(model.ref)]: next } }
     }).catch((e: unknown) =>
       toast.error('Couldn’t save its prices', { description: errorMessage(e) })
     )

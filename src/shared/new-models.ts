@@ -50,16 +50,20 @@ function familyId(id: string): string {
   return id.replace(/-\d{4}-\d{2}-\d{2}$/, '')
 }
 
-/** Your entry for a model (its own, else its family's), or the defaults. */
+/**
+ * The key of a new model's one saved entry (round 1 of review, P1 #2): its
+ * family's. A dated copy has no entry of its own.
+ */
+export function newModelKey(ref: ModelRef): string {
+  return refKey({ provider: ref.provider, model: familyId(ref.model) })
+}
+
+/** Your entry for a model (its family's), or the defaults: the picker and the gate both read it. */
 export function newModelEntry(
   added: Record<string, NewModel> | undefined,
   ref: ModelRef
 ): NewModel {
-  return (
-    added?.[refKey(ref)] ??
-    added?.[refKey({ provider: ref.provider, model: familyId(ref.model) })] ??
-    NEW_MODEL_DEFAULTS
-  )
+  return added?.[newModelKey(ref)] ?? NEW_MODEL_DEFAULTS
 }
 
 /**
