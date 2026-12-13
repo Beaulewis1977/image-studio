@@ -32,6 +32,7 @@ import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpo
 import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
 import { chatHarness, OPENAI_CHAT, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp, testKeyBox } from './helpers'
+import { called, harnessChanged, until } from './until'
 
 const CHAT = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-chat-mini' }
 const IMAGE = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-image-1' }
@@ -104,10 +105,14 @@ async function withEndpoint(
 }
 
 const waitStatus = async (sid: string, id: string, status: string): Promise<void> =>
-  vi.waitFor(async () => {
-    if ((await h!.messages(sid)).find((x) => x.id === id)?.status !== status)
-      throw new Error('not yet')
-  })
+  until(
+    '(await h!.messages(sid)).find((x) => x.id === id)?.status !== status → false',
+    async () => {
+      if ((await h!.messages(sid)).find((x) => x.id === id)?.status !== status)
+        throw new Error('not yet')
+    },
+    harnessChanged(h!)
+  )
 
 describe('1: the allow-list', () => {
   it('an endpoint’s host is allowed only once its save has succeeded', async () => {
@@ -121,7 +126,11 @@ describe('1: the allow-list', () => {
       .spyOn(inner, 'flush')
       .mockImplementationOnce(() => new Promise<void>((r) => (finish = () => void real().then(r))))
     const adding = store.add({ name: 'S', base: 'https://llm.example.com/v1' })
-    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    await until(
+      "expect(finish).toBeTypeOf('function')",
+      () => expect(finish).toBeTypeOf('function'),
+      called(inner, 'flush')
+    )
     // Being written: not reachable yet.
     expect(store.bases()).toEqual([])
     finish()
@@ -321,6 +330,7 @@ describe('5: money', () => {
     await h!.chat.confirm(s.id, m.id, null, true)
     // …and the image request asks again on its own, before anything is sent.
     let call!: ReplyTool
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).filter((x) => x.role === 'assistant').at(-1)
@@ -396,7 +406,11 @@ describe('round 2: saves and keys', () => {
     )
     const a = store.add({ name: 'A', base: 'https://a.example.com/v1' })
     const b = store.add({ name: 'B', base: 'https://b.example.com/v1' })
-    await vi.waitFor(() => expect(fail).toBeTypeOf('function'))
+    await until(
+      "expect(fail).toBeTypeOf('function')",
+      () => expect(fail).toBeTypeOf('function'),
+      called(inner, 'flush')
+    )
     fail()
     await expect(a).rejects.toThrow(/disk full/)
     await b

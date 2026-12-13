@@ -15,6 +15,7 @@ import { endedChat } from '../src/main/providers/openai/responses'
 import type { OpenAIClient } from '../src/main/providers/openai/client'
 import { chatHarness, GEMINI_CHAT, GEMINI_IMAGE, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
+import { harnessChanged, pushed, recoverWork, until } from './until'
 
 let h: ChatHarness | undefined
 let dir: string | undefined
@@ -96,15 +97,25 @@ describe('what a stopped round can have cost', () => {
 const roundOf = (x: ChatHarness, asstId: string): JobRecord | undefined =>
   x.jobs.forMessage(asstId).find((j) => j.op === 'chat')
 
-/** Send, wait until text streams, then press Stop. */
+/**
+ * Send, wait until text streams (or, `at` 'image', until `until` says so),
+ * then press Stop. The fake OpenAI server sends nothing more from that point
+ * until the Stop has gone through (cancelled, or its connection closed): on a
+ * busy machine the reply could otherwise finish before the Stop lands (it
+ * writes its mark to disk first), and then nothing is stopped (review of
+ * PR #44: stopped-hold.test.ts:341).
+ */
 async function sendAndStop(
   x: ChatHarness,
   text: string,
-  until: (m: { text: string; items?: { type: string }[] }) => boolean = (m) => m.text.length > 0
+  until: (m: { text: string; items?: { type: string }[] }) => boolean = (m) => m.text.length > 0,
+  at: 'text' | 'image' = 'text'
 ): Promise<{ sid: string; asstId: string }> {
+  x.fake.responses.holdAt = at
   const s = x.chat.createSession()
   const user = await x.chat.send(s.id, x.draft(text))
   let asstId = ''
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = (await x.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -115,12 +126,27 @@ async function sendAndStop(
   )
   await x.chat.stop(s.id)
   await x.idle(s.id)
+  x.fake.responses.holdAt = null
   return { sid: s.id, asstId }
 }
 
 const fullOf = (j: JobRecord): number => {
   const p = j.holdParts!
   return p.fixed + p.perToken * p.tokens + p.image
+}
+
+/**
+ * What a stopped round holds, from what the app wrote down: its input, and
+ * the output it can have made between being sent (`createdAt`) and stopping
+ * (`progress.endedAt`) at MAX_TOKENS_PER_SECOND, or the text that came if
+ * that's more (never more than its bound), and its image only if one started.
+ */
+const stoppedAmount = (j: JobRecord): number => {
+  const p = j.holdParts!
+  const g = j.progress!
+  const seconds = (g.endedAt - j.createdAt) / 1000
+  const made = Math.max(Math.ceil(g.outBytes), Math.ceil(seconds * MAX_TOKENS_PER_SECOND))
+  return p.fixed + p.perToken * Math.min(p.tokens, made) + (g.image ? p.image : 0)
 }
 
 describe('a stopped reply lets go of what it can’t have cost', () => {
@@ -137,6 +163,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       h.draft('hello there', { chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE })
     )
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -169,7 +196,10 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(job.progress).toMatchObject({ image: false })
     expect(job.progress!.outBytes).toBeGreaterThan(0)
     const full = fullOf(job)
-    expect(job.hold!).toBeLessThan(full / 10)
+    // What it can have made by the time it stopped (the times the app wrote
+    // down; a busy machine makes it run longer, and hold more), not its bound.
+    expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
+    expect(job.hold!).toBeLessThan(full)
     // What stays held today is the stopped amount (and nothing else).
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
     expect(h.spend.today().reserved).toBeGreaterThan(0)
@@ -190,16 +220,26 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(paths).toContain('POST /v1/responses/ID/cancel')
     expect(paths).toContain('GET /v1/responses/ID')
     expect(job.maybeCharged).toBe(true)
-    expect(job.hold!).toBeLessThan(fullOf(job) / 10)
+    expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
+    expect(job.hold!).toBeLessThan(fullOf(job))
     expect(h.spend.today()).toMatchObject({ spent: 0 })
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
     // Asked again at the next start: still no usage, so the hold stays.
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await vi.waitFor(() => {
-      const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path))
-      if (gets.length < 2) throw new Error('not asked yet')
-    })
+    await until(
+      "const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path)) gets.length < 2 → false",
+      () => {
+        const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path))
+        if (gets.length < 2) throw new Error('not asked yet')
+      },
+      harnessChanged(h!)
+    )
+    // Its answer has been dealt with (the fake records a request before it answers).
+    await work.ended('every check the restart started')
+    expect(roundOf(h, asstId)!.maybeCharged).toBe(true)
+    expect(h.spend.today().spent).toBe(0)
     expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
@@ -236,8 +276,11 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     expect(early.progress!.image).toBe(false)
     expect(early.hold!).toBeLessThanOrEqual(fullOf(early) - early.holdParts!.image + 1e-12)
     // Stopped once the image call started: its image stays held.
-    const after = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
-      (m.items ?? []).some((i) => i.type === 'image')
+    const after = await sendAndStop(
+      h,
+      'Draw a kite over the sea at sunset with gulls',
+      (m) => (m.items ?? []).some((i) => i.type === 'image'),
+      'image'
     )
     const late = roundOf(h, after.asstId)!
     expect(late.progress!.image).toBe(true)
@@ -254,6 +297,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     const s = h.chat.createSession()
     const user = await h.chat.send(s.id, h.draft('hello there, tell me about kites please'))
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -265,16 +309,25 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     await h.restart()
     expect(roundOf(h, asstId)?.progress).toBeDefined()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      const j = roundOf(h!, asstId)
-      if (!j || j.state === 'running' || j.state === 'unknown') throw new Error('still open')
-    })
+    await until(
+      "const j = roundOf(h!, asstId) !j || j.state === 'running' || j.state === 'unknown' → false",
+      () => {
+        const j = roundOf(h!, asstId)
+        if (!j || j.state === 'running' || j.state === 'unknown') throw new Error('still open')
+      },
+      harnessChanged(h!)
+    )
     const job = roundOf(h, asstId)!
     expect(job.maybeCharged).toBe(true)
-    expect(job.hold!).toBeLessThan(fullOf(job) / 10)
-    await vi.waitFor(() => {
-      if (Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9) throw new Error('not yet')
-    })
+    expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
+    expect(job.hold!).toBeLessThan(fullOf(job))
+    await until(
+      'Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9 → false',
+      () => {
+        if (Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
   })
 
   it('a request that doesn’t stream holds its image (it can’t be seen starting)', async () => {
@@ -291,6 +344,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       })
     )
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -299,7 +353,12 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       },
       { timeout: 10_000, interval: 10 }
     )
-    await new Promise((r) => setTimeout(r, 300))
+    // The request is at OpenAI (a slow reply that doesn't stream) when it's stopped.
+    await until(
+      'the reply request at OpenAI',
+      () => h!.fake.calls.some((c) => c.method === 'POST' && c.path === '/v1/responses'),
+      pushed(h.fake.calls)
+    )
     await h.chat.stop(s.id)
     await h.idle(s.id)
     const job = roundOf(h, asstId)!
@@ -311,8 +370,11 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
   it('usage that leaves out an image the stream showed starting isn’t taken as the cost', async () => {
     h = await chatHarness('stop-drop-image')
     h.key.value = 'sk-fake-slow_drop_image-chattestchat2'
-    const { asstId } = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
-      (m.items ?? []).some((i) => i.type === 'image')
+    const { asstId } = await sendAndStop(
+      h,
+      'Draw a kite over the sea at sunset with gulls',
+      (m) => (m.items ?? []).some((i) => i.type === 'image'),
+      'image'
     )
     const job = roundOf(h, asstId)!
     // OpenAI's read-back had the chat's usage only: the hold (with its image) stays.
@@ -327,20 +389,29 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     h = await chatHarness('stop-lost-image')
     // Cancelling fails; reading it back later gives the chat's usage only.
     h.key.value = 'sk-fake-slow_lost_image-chattestchat2'
-    const { asstId } = await sendAndStop(h, 'Draw a kite over the sea at sunset with gulls', (m) =>
-      (m.items ?? []).some((i) => i.type === 'image')
+    const { asstId } = await sendAndStop(
+      h,
+      'Draw a kite over the sea at sunset with gulls',
+      (m) => (m.items ?? []).some((i) => i.type === 'image'),
+      'image'
     )
     const job = roundOf(h, asstId)!
     expect(job.maybeCharged).toBe(true)
     expect(job.imageStarted).toBe(true)
     expect(job.hold!).toBeCloseTo(fullOf(job), 9)
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await vi.waitFor(() => {
-      if (!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)))
-        throw new Error('not asked yet')
-    })
-    await new Promise((r) => setTimeout(r, 200))
+    await until(
+      "!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)) → false",
+      () => {
+        if (!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)))
+          throw new Error('not asked yet')
+      },
+      harnessChanged(h!)
+    )
+    // The read-back has been dealt with (counted, or not).
+    await work.ended('every check the restart started')
     // Usage without the image that started isn't the whole cost: the hold stays.
     expect(roundOf(h, asstId)!.maybeCharged).toBe(true)
     expect(h.spend.today().spent).toBe(0)
@@ -359,6 +430,7 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       h.draft('hello there', { chatModel: { provider: 'openai', model: 'gpt-5.5-pro' } })
     )
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.replyTo === user.id)

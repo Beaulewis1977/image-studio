@@ -39,6 +39,7 @@ import {
   type FakecoServer
 } from '../tools/fake-provider-b'
 import { makeTemp, removeTemp } from './helpers'
+import { harnessChanged, until } from './until'
 import type { AnyTool } from '../src/main/tools/registry'
 import type { ApprovalOverrides } from '../src/main/tools/types'
 import type { PhonePolicy } from '../src/shared/gate'
@@ -315,6 +316,7 @@ export async function chatHarness(
   }
   h.messages = async (sid) => (await h.chat.view(sid)).messages
   h.idle = async (sid, timeout = 15_000) => {
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: idle()'s explicit limit (15 s, or the caller's), not the 1 s default
     await vi.waitFor(
       async () => {
         const v = await h.chat.view(sid)
@@ -355,15 +357,29 @@ export async function chatHarness(
     // look) instead of being left running.
     const rts = (h.chat as unknown as { rts: Map<string, { live?: unknown }> }).rts
     const live = (): string[] => [...rts].filter(([, rt]) => rt.live).map(([sid]) => sid)
-    const until = Date.now() + 20_000
     let stuck: string[] = []
-    while (live().length) {
-      if (Date.now() > until) {
+    if (live().length) {
+      // Each reply still running is stopped (again, if one starts meanwhile),
+      // checked after every change the harness sees, not on a timer.
+      const ended = until(
+        'every reply to end after its stop',
+        async () => {
+          for (const sid of live()) await h.chat.stop(sid).catch(() => undefined)
+          return live().length === 0
+        },
+        harnessChanged(h)
+      )
+      // The one deliberate limit: a reply still running 20 s after its stop is
+      // reported (its folder kept for a look) rather than left running.
+      let timer: NodeJS.Timeout | undefined
+      // eslint-disable-next-line no-restricted-syntax -- the stuck-reply report's own 20 s limit (a failure report, not a wait)
+      const limit = new Promise<'stuck'>((r) => (timer = setTimeout(() => r('stuck'), 20_000)))
+      if ((await Promise.race([ended, limit])) === 'stuck') {
         stuck = live()
-        break
+        // The wait is over: no more checks (or stops), and its signals let go.
+        ended.stop()
       }
-      for (const sid of live()) await h.chat.stop(sid).catch(() => undefined)
-      await new Promise((r) => setTimeout(r, 50))
+      clearTimeout(timer)
     }
     await h.chat.close().catch(() => undefined)
     h.images.stop()

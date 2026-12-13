@@ -4,7 +4,7 @@
 // streaming, partials, masks or compression; it may need preview access.
 // Fake servers only (never a real API).
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { appliedExtras, coerceImageOptions } from '../src/shared/options'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
@@ -25,6 +25,7 @@ import { encodePng } from '../src/main/fixtures/png'
 import { inspectImage } from '../src/main/edits/inspect'
 import type { ImageOptions } from '../src/main/providers/types'
 import { chatHarness, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -495,10 +496,14 @@ describe('making GIFs (fake OpenAI)', () => {
       s.id,
       h.draft('a kite', { mode: 'direct', imageModel: FLARE, image: gifImage(h, 16) })
     )
-    await vi.waitFor(async () => {
-      if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
-        throw new Error('not yet')
-    })
+    await until(
+      "(await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
+          throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const w = (await h.chat.waiting(s.id))[0]
     expect(w.confirm).toMatchObject({ reason: 'daily-cap', blocked: true })
     expect(imageBodies(h)).toHaveLength(0)

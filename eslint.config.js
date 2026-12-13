@@ -8,6 +8,53 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 /** Node modules that reach the network without fetch (an esquery regex; `.` stands for the `/`). */
 const NET_MODULES = '/^(node:)?(http|https|http2|net|tls|dgram|dns)(.promises)?$|^undici$/'
 
+/** Vitest's node project (vitest.config.ts): every test file under tests/ but the browser ones. */
+const NODE_TESTS = 'tests/**/*.test.ts'
+const BROWSER_TESTS = 'tests/**/*.browser.test.ts'
+
+/** Node's promise timers: sleeps, whatever they're called (an esquery regex; `.` stands for the `/`). */
+const SLEEP_MODULE = '/^(node:)?timers.promises$/'
+
+/**
+ * Tests wait for events, not the clock (1.8.4). A node test waits with
+ * until() from tests/until.ts, on the change it's waiting for; never with
+ * vi.waitFor, vi.waitUntil or expect.poll (they give up after 1 s, or another
+ * set time, so a busy machine fails them) and never with a sleep. These are
+ * the usual forms (dotted or with a string key; setTimeout bare or on
+ * globalThis; node:timers/promises imported in any way), not every alias.
+ * Where the clock is what's being tested, or a limit is kept on purpose, the
+ * line says so: `// eslint-disable-next-line no-restricted-syntax -- <the reason>`.
+ */
+const CLOCK_WAITS = [
+  {
+    selector:
+      "CallExpression[callee.object.name='vi']:matches([callee.property.name=/^(waitFor|waitUntil)$/], [callee.property.value=/^(waitFor|waitUntil)$/])",
+    message:
+      'Wait for the event with until() (tests/until.ts), not vi.waitFor or vi.waitUntil (they give up after a set time).'
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name='expect']:matches([callee.property.name='poll'], [callee.property.value='poll'])",
+    message:
+      'Wait for the event with until() (tests/until.ts), not expect.poll (it gives up after a set time).'
+  },
+  {
+    selector:
+      "NewExpression[callee.name='Promise'] CallExpression:matches([callee.name='setTimeout'], [callee.property.name='setTimeout'], [callee.property.value='setTimeout'])",
+    message:
+      'Wait for what the sleep was for (until(), a hold the test lets go, or the end of the work), not for a time.'
+  },
+  {
+    selector: [
+      `ImportDeclaration[source.value=${SLEEP_MODULE}]`,
+      `ImportExpression[source.value=${SLEEP_MODULE}]`,
+      `CallExpression[callee.name='require'][arguments.0.value=${SLEEP_MODULE}]`
+    ].join(', '),
+    message:
+      'Wait for what the sleep was for (until(), a hold the test lets go, or the end of the work), not a timer from node:timers/promises.'
+  }
+]
+
 export default tseslint.config(
   {
     ignores: ['out', 'dist', 'release', 'node_modules', 'fixtures', '.fixtures-data', 'docs']
@@ -33,6 +80,20 @@ export default tseslint.config(
       'tests/**/*.ts'
     ],
     languageOptions: { globals: { ...globals.node } }
+  },
+  {
+    // Node tests: exactly the files Vitest's node project runs (its include
+    // and exclude, vitest.config.ts). tests/clock-guard.test.ts checks that.
+    files: [NODE_TESTS],
+    ignores: [BROWSER_TESTS],
+    rules: { 'no-restricted-syntax': ['error', ...CLOCK_WAITS] }
+  },
+  {
+    // The helpers those tests load: every other .ts under tests/, but the
+    // browser tests' own (tests/browser/, run in or around the page).
+    files: ['tests/**/*.ts'],
+    ignores: [NODE_TESTS, 'tests/browser/**'],
+    rules: { 'no-restricted-syntax': ['error', ...CLOCK_WAITS] }
   },
   {
     // The phone companion's service worker (plain JS, served as is).

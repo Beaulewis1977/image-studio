@@ -208,6 +208,8 @@ export interface StubState {
   planHold?: (() => void)[] | null
   /** While set, phoneStatus waits here until the test lets it through (Settings → Phone "Checking…"). */
   phoneStatusHold?: (() => void)[] | null
+  /** raceRefresh: the first models() answer, held until the test lets it go (after the refresh's event). */
+  firstModelsHeld?: (() => void) | null
 }
 
 /** The real built-in skills, as the stub lists them (Phase 14a). */
@@ -462,7 +464,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       ...(opts.renameBusy ? { renameBusy: true } : {}),
       ...(opts.renameEffect ? { renameEffect: opts.renameEffect } : {}),
       ...(opts.renameEffectError ? { renameEffectError: opts.renameEffectError } : {}),
-      ...(opts.renameDelay ? { renameDelay: opts.renameDelay } : {})
+      ...(opts.renameHold ? { renameHold: [] } : {})
     },
     settings: {
       ...structuredClone(DEFAULT_SETTINGS),
@@ -638,9 +640,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     refreshing = false
     for (const l of modelListeners) l({ models: models(), connection })
   }
-  // The race test's refresh ends by itself, quickly; startRefreshing's waits
-  // for the test (stub.endModelsRefresh).
-  if (opts.raceRefresh) setTimeout(endRefresh, 100)
+  // Both wait for the test to end the refresh (stub.endModelsRefresh); the
+  // race test's first answer is also held until the test lets it go.
   state.endModelsRefresh = endRefresh
   state.removeCustomProvider = () => {
     if (!catalog) return
@@ -1199,10 +1200,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     models: async () => {
       const snapshot = models()
-      // The race: the first answer was taken before the refresh ended, and arrives after its event.
+      // The race: the first answer was taken before the refresh ended, and arrives
+      // after its event (held until the test lets it go: stub.firstModelsHeld).
       if (opts.raceRefresh && firstModelsCall) {
         firstModelsCall = false
-        await new Promise((r) => setTimeout(r, 400))
+        await new Promise<void>((r) => (state.firstModelsHeld = r))
       }
       return snapshot
     },
@@ -2047,7 +2049,6 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         progress: { step: 'download', received: 0, total: PIN.bytes }
       }
       ffmpeg.emit()
-      await new Promise((r) => setTimeout(r, 150))
       ffmpeg.status = ffmpegReady('download')
       ffmpeg.emit()
       return ffmpeg.status

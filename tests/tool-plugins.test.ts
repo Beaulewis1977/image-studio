@@ -19,6 +19,7 @@ import { ProviderError } from '../src/main/providers/types'
 import type { AppSettings } from '../src/shared/types'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { FAKE_TOOL, fakeTool, type FakeTool, type FakeToolOptions } from './fake-tool'
+import { harnessChanged, until, untilJob } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -61,6 +62,7 @@ async function start(
 /** Wait until the reply has a card in this state, and return it. */
 async function cardIn(sid: string, status: ReplyTool['status'], name = FAKE_TOOL) {
   let found: { a: Message; t: ReplyTool } | undefined
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = reply(await h!.messages(sid))
@@ -137,9 +139,13 @@ describe('a non-image tool next to the built-in image tool', () => {
     const s = h!.chat.createSession()
     await h!.chat.send(s.id, h!.draft('Make a picture of a fox and a note'))
     // The message itself is over the limit: you OK it first, as before.
-    await vi.waitFor(async () => {
-      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
-    })
+    await until(
+      '!(await h!.chat.waiting(s.id)).length → false',
+      async () => {
+        if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const [msg] = await h!.chat.waiting(s.id)
     await h!.chat.confirm(s.id, msg.id, null, true)
     // The tool ran; the next step (which may make another image) waits.
@@ -162,9 +168,13 @@ describe('a non-image tool next to the built-in image tool', () => {
     } as Partial<AppSettings>)
     const s = h!.chat.createSession()
     await h!.chat.send(s.id, h!.draft('Make a picture of a fox and a note'))
-    await vi.waitFor(async () => {
-      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
-    })
+    await until(
+      '!(await h!.chat.waiting(s.id)).length → false',
+      async () => {
+        if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
     const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
     await h!.chat.confirm(s.id, a.id, t.key, false)
@@ -322,9 +332,7 @@ describe('never twice', () => {
     // As if the app closed now (the run never finishes).
     await h!.restart()
     await h!.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tj.id)?.state !== 'failed') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tj.id, (j) => j?.state === 'failed')
     const a = reply(await h!.messages(s.id))
     expect(a.status).toBe('interrupted')
     expect(f.runs).toHaveLength(1)
@@ -369,9 +377,7 @@ describe('never twice', () => {
     await h!.restart()
     const sent = posts(h!).length
     await h!.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(round0.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, round0.id, (j) => j?.state === 'done')
     const done = reply(await h!.idle(s.id))
     expect(done.status).toBe('done')
     // The call came back with the picked-up request, and wasn't run again.
@@ -435,9 +441,13 @@ describe('review fixes (PR #6)', () => {
         imageModel: { provider: 'fakeco', model: 'fakeco-image-pro' }
       })
     )
-    await vi.waitFor(async () => {
-      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
-    })
+    await until(
+      '!(await h!.chat.waiting(s.id)).length → false',
+      async () => {
+        if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
     const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
     expect(f.runs).toHaveLength(1)
@@ -542,9 +552,13 @@ describe('review fixes, round 2 (PR #6)', () => {
     const s = h!.chat.createSession()
     await h!.chat.send(s.id, h!.draft(text, { imageModel: FAKECO_IMAGE }))
     // Sent at an unknown price: you OK the message first.
-    await vi.waitFor(async () => {
-      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
-    })
+    await until(
+      '!(await h!.chat.waiting(s.id)).length → false',
+      async () => {
+        if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const [w] = await h!.chat.waiting(s.id)
     expect(w.confirm.reason).toBe('unknown-price')
     await h!.chat.confirm(s.id, w.id, null, true)
@@ -614,9 +628,7 @@ describe('review fixes, round 2 (PR #6)', () => {
     h!.settings.advanced = { ...h!.settings.advanced, resumableChats: false }
     const sent = posts(h!).length
     await h!.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(round0.id)?.state !== 'done') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, round0.id, (j) => j?.state === 'done')
     const done = reply(await h!.idle(s.id))
     expect(done.status).toBe('done')
     expect(images(done).filter((i) => i.status === 'done')).toHaveLength(1)
@@ -668,9 +680,7 @@ describe('review fixes, round 3 (PR #6)', () => {
     expect(tj.hold).toBeCloseTo(0.4, 6)
     await h!.restart()
     await h!.chat.recover()
-    await vi.waitFor(() => {
-      if (h!.jobs.get(tj.id)?.state !== 'failed') throw new Error('not yet')
-    })
+    await untilJob(h!.jobs, tj.id, (j) => j?.state === 'failed')
     expect(h!.jobs.get(tj.id)?.maybeCharged).toBe(true)
     expect(h!.spend.today().reserved).toBeCloseTo(0.4, 6)
     // Still counted after another restart (from the journal), and never run again.
@@ -684,10 +694,14 @@ describe('review fixes, round 3 (PR #6)', () => {
     await start('tools-maybe-free', { hold: true })
     const s = h!.chat.createSession()
     await h!.chat.send(s.id, h!.draft('Please write a note about tea'))
-    await vi.waitFor(async () => {
-      const a = reply(await h!.messages(s.id))
-      if (!h!.jobs.forMessage(a.id).some((j) => j.op === 'tool')) throw new Error('not yet')
-    })
+    await until(
+      "const a = reply(await h!.messages(s.id)) !h!.jobs.forMessage(a.id).some((j) => j.op === 'tool') → false",
+      async () => {
+        const a = reply(await h!.messages(s.id))
+        if (!h!.jobs.forMessage(a.id).some((j) => j.op === 'tool')) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await h!.restart()
     await h!.chat.recover()
     expect(h!.spend.today().reserved).toBe(0)
@@ -701,9 +715,13 @@ describe('review fixes, round 4 (PR #6)', () => {
     } as Partial<AppSettings>)
     const s = h!.chat.createSession()
     await h!.chat.send(s.id, h!.draft('Make a picture of a fox and a note'))
-    await vi.waitFor(async () => {
-      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
-    })
+    await until(
+      '!(await h!.chat.waiting(s.id)).length → false',
+      async () => {
+        if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
     const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
     // While it waits, you turn the daily cap on; then you OK the step.
@@ -808,9 +826,13 @@ describe('independent review (PR #6)', () => {
     )
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Please write a note about tea', { imageModel: FAKECO_IMAGE }))
-    await vi.waitFor(async () => {
-      if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
-    })
+    await until(
+      '!(await h!.chat.waiting(s.id)).length → false',
+      async () => {
+        if (!(await h!.chat.waiting(s.id)).length) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await h.chat.confirm(s.id, (await h.chat.waiting(s.id))[0].id, null, true)
     const first = await cardIn(s.id, 'waiting', 'next_step')
     await h.chat.confirm(s.id, first.a.id, first.t.key, true)
@@ -891,10 +913,14 @@ describe('independent review (PR #6)', () => {
     await f.started
     const asst = reply(await h!.messages(s.id))
     let tj!: JobRecord
-    await vi.waitFor(() => {
-      tj = h!.jobs.forMessage(asst.id).find((j) => j.op === 'tool')!
-      if (tj?.state !== 'running') throw new Error('not yet')
-    })
+    await until(
+      "tj = h!.jobs.forMessage(asst.id).find((j) => j.op === 'tool')! tj?.state !== 'running' → false",
+      () => {
+        tj = h!.jobs.forMessage(asst.id).find((j) => j.op === 'tool')!
+        if (tj?.state !== 'running') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     expect(tj.handle?.id).toBe('remote-1')
     await h!.restart()
     await h!.chat.recover()
@@ -927,6 +953,7 @@ describe('independent review (PR #6)', () => {
     await h.chat.send(s.id, h.draft('Make a picture of a robot', { imageModel: FAKECO_IMAGE }))
     // The reply's own runtime goes on writing (the screen would read it from
     // disk afterwards): the paid image is saved and its request closed.
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       () => {
         if (!h!.db.assets.list().some((x) => x.sessionId === sid)) throw new Error('not yet')
@@ -936,15 +963,23 @@ describe('independent review (PR #6)', () => {
     const saved = h.db.assets.list().filter((x) => x.sessionId === sid)
     expect(saved).toHaveLength(1)
     const msgId = saved[0].messageId!
-    await vi.waitFor(() => {
-      const j = h!.jobs.forMessage(msgId).find((x) => x.op === 'image')
-      if (j?.state !== 'done') throw new Error('not yet')
-    })
+    await until(
+      "const j = h!.jobs.forMessage(msgId).find((x) => x.op === 'image') j?.state !== 'done' → false",
+      () => {
+        const j = h!.jobs.forMessage(msgId).find((x) => x.op === 'image')
+        if (j?.state !== 'done') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     // Let the reply's own runtime finish, then close its log (as closing the
     // chat would), so the test's folder can be removed.
-    await vi.waitFor(() => {
-      if (gone?.live) throw new Error('not yet')
-    })
+    await until(
+      'gone?.live → false',
+      () => {
+        if (gone?.live) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await gone?.log.close()
   })
 })

@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { JobRecord } from '../src/main/chat/jobs'
 import { chatHarness, type ChatHarness, type HarnessSettings } from './chat-harness'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -24,6 +25,7 @@ const POSTS = /^\/v1\/responses$/
 async function stopped(x: ChatHarness): Promise<{ sid: string; job: JobRecord }> {
   const s = x.chat.createSession()
   const user = await x.chat.send(s.id, x.draft('hello there, tell me about kites please'))
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = (await x.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -65,12 +67,16 @@ describe('a stopped step and its read-back', () => {
       ]
     })
     const { job } = await stopped(h)
-    await vi.waitFor(() => {
-      const j = h!.jobs.get(job.id)!
-      expect(j.maybeCharged).toBeUndefined()
-      expect(j.settle?.cost.usd).toBe(0)
-      expect(h!.spend.today().reserved).toBe(0)
-    })
+    await until(
+      'const j = h!.jobs.get(job.id)! expect(j.maybeCharged).toBeUndefined() expect(j.settle?.cost.usd).toBe(0) expe…',
+      () => {
+        const j = h!.jobs.get(job.id)!
+        expect(j.maybeCharged).toBeUndefined()
+        expect(j.settle?.cost.usd).toBe(0)
+        expect(h!.spend.today().reserved).toBe(0)
+      },
+      harnessChanged(h!)
+    )
     expect(h.spend.today().spent).toBe(0)
   })
 })

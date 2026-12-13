@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { chatHarness, type ChatHarness } from './chat-harness'
+import { until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -54,7 +55,11 @@ describe('renaming chats and projects', () => {
 
     expect(() => h!.chat.renameProject('nope', 'x')).toThrow(/no longer exists/)
     // The sidebar's event is coalesced: wait for it.
-    await expect.poll(() => told).toBeGreaterThan(0)
+    await until(
+      'told.toBeGreaterThan(0)',
+      () => expect(told).toBeGreaterThan(0),
+      (again) => h!.chat.onSessions(again)
+    )
     off()
 
     await h.db.flush()

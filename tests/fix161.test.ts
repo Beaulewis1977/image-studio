@@ -1,7 +1,7 @@
 // Fix release 1.6.1 (the follow-ups from PR #34). Fake servers only: no test
 // here calls a real API.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf, usage } from '../src/shared/pricing'
 import type { UsageLine } from '../src/shared/providers/types'
@@ -22,6 +22,7 @@ import {
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -212,17 +213,26 @@ describe('fix 1: an edit’s estimate and the cap’s bound are never below what
       })
     )
     // A clip always asks first.
-    await vi.waitFor(async () => {
-      const m = (await h!.messages(s.id)).find((x) => x.id === user.id)
-      if (m?.status !== 'waiting') throw new Error('not waiting')
-    })
+    await until(
+      "const m = (await h!.messages(s.id)).find((x) => x.id === user.id) m?.status !== 'waiting' → false",
+      async () => {
+        const m = (await h!.messages(s.id)).find((x) => x.id === user.id)
+        if (m?.status !== 'waiting') throw new Error('not waiting')
+      },
+      harnessChanged(h!)
+    )
     await h.chat.confirm(s.id, user.id, null, true)
-    const clip = await vi.waitFor(async () => {
-      const c = images(reply(await h!.messages(s.id))).find((i) => i.status === 'done')
-      if (!c?.assetId) throw new Error('no clip yet')
-      return c
-    })
-    expect(h.db.assets.get(clip.assetId!)?.mime).toMatch(/^video\//)
+    let clip: ReplyImage | undefined
+    await until(
+      'the clip saved',
+      async () => {
+        const c = images(reply(await h!.messages(s.id))).find((i) => i.status === 'done')
+        if (!c?.assetId) throw new Error('no clip yet')
+        clip = c
+      },
+      harnessChanged(h)
+    )
+    expect(h.db.assets.get(clip!.assetId!)?.mime).toMatch(/^video\//)
     const est = await h.chat.estimate(s.id, h.draft('now an illustration of it'))
     const line = est.cost.lines.find(
       (l) => l.unit === 'image_input_token' && l.model.model === OPENAI_IMAGE.model

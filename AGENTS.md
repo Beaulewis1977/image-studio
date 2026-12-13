@@ -16,6 +16,7 @@ and the hard rules (files, keys, network, spending, git) are in
 ## Tests
 
 - Browser tests are race-free: stubs hold async work until the test releases it.
+- Node tests wait for events, never the clock: `until()` from `tests/until.ts` on the change they wait for (never `vi.waitFor`, `expect.poll` or a sleep; `npm run lint` refuses the usual forms of them in every file Vitest runs as a node test and its helpers). A check that something did NOT happen waits for the end of the work that could have done it first. Where the clock itself is tested, the line says why (`eslint-disable-next-line no-restricted-syntax -- <reason>`).
 
 ## PR review and CI policy
 

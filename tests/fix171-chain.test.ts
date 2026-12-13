@@ -296,6 +296,7 @@ describe('a continued step never sends the step’s function calls again', () =>
     const before = posts(h).length
     await h.restart()
     await h.chat.recover()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')

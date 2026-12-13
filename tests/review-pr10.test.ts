@@ -29,7 +29,7 @@ import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
 import { chatHarness, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
 import { FAKE_TOOL, fakeTool } from './fake-tool'
 import { makeTemp, removeTemp } from './helpers'
-import { untilChat } from './until'
+import { harnessChanged, pushed, until, untilChat } from './until'
 
 const CHI = 'America/Chicago'
 const H = 3_600_000
@@ -138,12 +138,20 @@ describe('1. an OK covers only the reasons it was shown', () => {
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('A boat', { mode: 'direct', imageModel: FAKECO_IMAGE }))
     const user = async () => (await h!.messages(s.id)).find((m) => m.role === 'user')!
-    await expect.poll(async () => (await user()).status).toBe('waiting')
+    await until(
+      "(await user()).status.toBe('waiting')",
+      async () => expect((await user()).status).toBe('waiting'),
+      harnessChanged(h!)
+    )
     expect((await user()).confirm?.reason).toBe('billed-to-card')
     // Another chat used up the budget while it waited.
     h.settings.spending.providers.fakeco.budget.usd = 0.0001
     await h.chat.confirm(s.id, (await user()).id, null, true)
-    await expect.poll(async () => (await user()).confirm?.reason).toBe('budget')
+    await until(
+      "(await user()).confirm?.reason.toBe('budget')",
+      async () => expect((await user()).confirm?.reason).toBe('budget'),
+      harnessChanged(h!)
+    )
     expect((await user()).status).toBe('waiting')
     expect((await h.messages(s.id)).some((m) => m.role === 'assistant')).toBe(false)
     // Send anyway: now it goes.
@@ -214,7 +222,11 @@ describe('1c. a tool already over a hard stop: Allow isn’t enough', () => {
     await h.chat.send(s.id, h.draft('Please write a note about tea'))
     // The message itself is over the budget: Send anyway for it first.
     const user = async () => (await h!.messages(s.id)).find((m) => m.role === 'user')!
-    await expect.poll(async () => (await user()).confirm?.reason).toBe('budget')
+    await until(
+      "(await user()).confirm?.reason.toBe('budget')",
+      async () => expect((await user()).confirm?.reason).toBe('budget'),
+      harnessChanged(h!)
+    )
     await h.chat.confirm(s.id, (await user()).id, null, true)
     const card = async () => {
       const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
@@ -222,14 +234,27 @@ describe('1c. a tool already over a hard stop: Allow isn’t enough', () => {
         { key: string; status: string; confirm?: { reason: string } } | undefined
       return { a, t }
     }
-    await expect.poll(async () => (await card()).t?.confirm?.reason).toBe('approval')
+    await until(
+      "(await card()).t?.confirm?.reason.toBe('approval')",
+      async () => expect((await card()).t?.confirm?.reason).toBe('approval'),
+      harnessChanged(h!)
+    )
     let c = await card()
     await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
-    await expect.poll(async () => (await card()).t?.confirm?.reason).toBe('budget')
+    await until(
+      "(await card()).t?.confirm?.reason.toBe('budget')",
+      async () => expect((await card()).t?.confirm?.reason).toBe('budget'),
+      harnessChanged(h!)
+    )
     expect(f.runs).toHaveLength(0)
     c = await card()
     await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
-    await expect.poll(() => f.runs.length).toBe(1)
+    await until(
+      'f.runs.length.toBe(1)',
+      () => expect(f.runs.length).toBe(1),
+      harnessChanged(h!),
+      pushed(f.runs)
+    )
     await h.chat.stop(s.id)
   })
 })

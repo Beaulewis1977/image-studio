@@ -27,6 +27,7 @@ import {
 import { PcOnlyError } from '../src/main/chat/service'
 import { chatHarness, FAKECO_IMAGE, type ChatHarness } from './chat-harness'
 import { FAKE_TOOL, fakeTool } from './fake-tool'
+import { harnessChanged, until } from './until'
 
 const NOW = Date.parse('2026-11-20T18:00:00Z')
 
@@ -214,7 +215,11 @@ const userOf = async (sid: string): Promise<Message> =>
   (await h!.messages(sid)).find((m) => m.role === 'user')!
 
 async function waitingUser(sid: string): Promise<Message> {
-  await expect.poll(async () => (await userOf(sid))?.status).toBe('waiting')
+  await until(
+    "(await userOf(sid))?.status.toBe('waiting')",
+    async () => expect((await userOf(sid))?.status).toBe('waiting'),
+    harnessChanged(h!)
+  )
   return userOf(sid)
 }
 
@@ -340,6 +345,7 @@ describe('the chat service: what the phone may OK', () => {
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Make a picture of a cat and a note'), 'phone')
     let found: { a: Message; t: ReplyTool } | undefined
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')

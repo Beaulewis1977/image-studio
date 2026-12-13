@@ -13,6 +13,7 @@ import { parseFilters } from '../src/main/media/ffmpeg-run'
 import { ConvertService, CONVERT_TMP, MAX_RUNNING } from '../src/main/media/convert'
 import type { FfmpegTool } from '../src/main/media/ffmpeg-tool'
 import { convertHarness, type ConvertHarness } from './convert-harness'
+import { until } from './until'
 
 let c: ConvertHarness | undefined
 afterEach(async () => {
@@ -94,7 +95,12 @@ describe('the service (fake ffmpeg)', () => {
     c = await convertHarness('7b-quit', { FAKE_FFMPEG: 'hang' })
     const count = c.h.db.assets.list().length
     const j = await c.convert.start(gifTo(c.gif.id))
-    await new Promise((r) => setTimeout(r, 300))
+    // Its ffmpeg is running (it has reported progress), so quitting must stop it.
+    await until(
+      'the conversion’s ffmpeg to report progress',
+      () => (c!.convert.list().find((x) => x.id === j.id)?.progress ?? 0) > 0,
+      (again) => c!.convert.onChange(() => again())
+    )
     const t0 = Date.now()
     await c.convert.close()
     expect(Date.now() - t0).toBeLessThan(2_500)

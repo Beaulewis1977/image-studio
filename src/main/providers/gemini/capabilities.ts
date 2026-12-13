@@ -179,7 +179,7 @@ const IMAGE_ROWS: ImageRow[] = [
   {
     id: 'gemini-nano-banana-2.1',
     label: 'Nano Banana 2.1',
-    blurb: 'Google’s newest image model: quality, text and edits at Flash cost',
+    blurb: 'Quality, text and edits at Flash cost, up to 4K',
     // 4K: the pricing and model pages say 3,780 tokens ($0.113); the image
     // guide's table says 2,520. The higher one is used (never counts low).
     sizes: { '1K': 1120, '2K': 1680, '4K': 3780 },

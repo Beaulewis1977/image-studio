@@ -19,8 +19,8 @@ export interface GalleryStubState {
   renameEffect?: RenameEffect
   /** Checking what a rename does fails with this message (e.g. the drive isn't there). */
   renameEffectError?: string
-  /** A rename takes this long (ms), to see the dialog while it works. */
-  renameDelay?: number
+  /** A rename is held until the test releases it (stub.gallery.renameHold), to see the dialog while it works. */
+  renameHold?: (() => void)[] | null
 }
 
 const WORDS = [
@@ -250,7 +250,8 @@ export function stubGalleryApi(
     },
     renameImage: async (id, name) => {
       log('renameImage', id, name)
-      if (g.renameDelay) await new Promise((r) => setTimeout(r, g.renameDelay))
+      const hold = g.renameHold
+      if (hold) await new Promise<void>((r) => hold.push(r))
       if (g.renameBusy)
         throw new Error(
           '“fox.png” is open in another app. Close it there and try again. Nothing was renamed.'

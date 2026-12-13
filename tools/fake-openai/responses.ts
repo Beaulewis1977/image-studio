@@ -72,6 +72,8 @@ export interface StoredResponse {
   lagAfterCancel?: number
   /** It has finished at the server: a cancel gets 400 (cancel_done). */
   finishedAlready?: boolean
+  /** Lets a held stream go (holdAt): set while it waits. */
+  letGo?: () => void
 }
 
 export interface ResponsesState {
@@ -81,10 +83,42 @@ export interface ResponsesState {
   counter: number
   /** slow_queue: read back, a response says queued until the test sets this false. */
   queueHold: boolean
+  /**
+   * While set, a streamed response sends nothing more once it has sent its
+   * first text ('text') or started its image call ('image'), until it's
+   * cancelled or its connection closes (then it ends): a test's Stop can't
+   * land after the reply has finished.
+   */
+  holdAt: 'text' | 'image' | null
 }
 
 export function newResponsesState(): ResponsesState {
-  return { stored: new Map(), bodies: [], counter: 0, queueHold: false }
+  return { stored: new Map(), bodies: [], counter: 0, queueHold: false, holdAt: null }
+}
+
+/** The event a hold waits after: the first text, or the start of an image call (the app shows each). */
+function holdsAfter(e: Json, at: 'text' | 'image'): boolean {
+  if (at === 'text') return e.type === 'response.output_text.delta'
+  return (
+    e.type === 'response.output_item.added' &&
+    ((e.item ?? {}) as Json).type === 'image_generation_call'
+  )
+}
+
+/** holdAt: after that event, the stream waits until it's cancelled or its connection closes. */
+function heldAt(
+  at: 'text' | 'image',
+  r: StoredResponse,
+  res: ServerResponse
+): (e: Json) => Promise<void> | undefined {
+  return (e) => {
+    if (!holdsAfter(e, at)) return undefined
+    return new Promise<void>((resolve) => {
+      if (r.cancelled || res.destroyed || res.writableEnded) return resolve()
+      r.letGo = resolve
+      res.once('close', () => resolve())
+    })
+  }
 }
 
 const IMAGE_WORDS =
@@ -527,7 +561,9 @@ async function writeEvents(
   events: Json[],
   dropAfter?: number,
   delayMs = 2,
-  firstDelayMs = 0
+  firstDelayMs = 0,
+  /** After an event: a wait before the next (holdAt); once it's over the stream ends. */
+  hold?: (e: Json) => Promise<void> | undefined
 ): Promise<void> {
   // A keep-alive first (the app must skip it).
   res.write(`event: keepalive\ndata: {"type":"keepalive","sequence_number":-1}\n\n`)
@@ -540,6 +576,12 @@ async function writeEvents(
     }
     res.write(`event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`)
     n++
+    const held = hold?.(e)
+    if (held) {
+      await held
+      if (!res.destroyed && !res.writableEnded) res.end()
+      return
+    }
     await new Promise((r) => setTimeout(r, delayMs))
   }
   res.end()
@@ -668,7 +710,8 @@ export async function handleResponses(
         ].includes(scenario)
           ? 60
           : 2,
-        scenario === 'slow_id' ? 400 : scenario === 'stuck_id' ? 3_000 : 0
+        scenario === 'slow_id' ? 400 : scenario === 'stuck_id' ? 3_000 : 0,
+        st.holdAt ? heldAt(st.holdAt, r, res) : undefined
       )
     } else json(res, 200, r.final)
     return true
@@ -700,6 +743,7 @@ export async function handleResponses(
       return true
     }
     r.cancelled = true
+    r.letGo?.()
     json(res, 200, cancelledBody(r))
     return true
   }

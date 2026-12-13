@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Estimate } from '../src/shared/chat'
 import { DEFAULT_PROVIDER_SPENDING, type AppSettings } from '../src/shared/types'
 import { chatHarness, FAKECO_IMAGE, type ChatHarness, type HarnessSettings } from './chat-harness'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -43,16 +44,17 @@ async function run(name: string, patch: HarnessSettings, text: string, draftPatc
   await h.chat.send(s.id, draft)
   // Anything that waits for an OK gets the PC's OK (as "Send" / "Send anyway").
   let waiting: unknown = null
-  for (let i = 0; i < 50; i++) {
-    const w = await h.chat.waiting(s.id)
-    if (w.length) {
-      waiting = w.map((x) => x.confirm)
-      await h.chat.confirm(s.id, w[0].id, null, true)
-      break
-    }
-    const ms = await h.messages(s.id)
-    if (ms.some((m) => m.role === 'assistant')) break
-    await new Promise((r) => setTimeout(r, 20))
+  await until(
+    'an OK to give, or the reply',
+    async () =>
+      (await h!.chat.waiting(s.id)).length > 0 ||
+      (await h!.messages(s.id)).some((m) => m.role === 'assistant'),
+    harnessChanged(h)
+  )
+  const w = await h.chat.waiting(s.id)
+  if (w.length) {
+    waiting = w.map((x) => x.confirm)
+    await h.chat.confirm(s.id, w[0].id, null, true)
   }
   await h.idle(s.id)
   const rec: Record = {

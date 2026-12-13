@@ -30,6 +30,7 @@ import {
   type ChatHarness,
   type HarnessSettings
 } from './chat-harness'
+import { harnessChanged, inFlight, until as untilEvent } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -72,6 +73,7 @@ async function harness(name: string, patch: HarnessSettings = {}) {
 }
 
 async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_000) {
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       if (!ok(await h!.messages(sid))) throw new Error('not yet')
@@ -101,7 +103,8 @@ describe('rules 1 and 2: one streamed request, store: false', () => {
     expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true })
     expect(h!.spend.todayVideo().reserved).toBeGreaterThan(0.3)
     expect(videoPosts()[0]).toMatchObject({ store: false, stream: true })
-    await new Promise((r) => setTimeout(r, 100))
+    // The clip's stream is over (its lock is free): nothing is checked or sent after it.
+    await untilEvent('the clip’s stream to end', () => !h!.chat.videoBusy(), harnessChanged(h!))
     expect(byId()).toHaveLength(0)
     expect(videoPosts()).toHaveLength(1)
   })
@@ -130,8 +133,10 @@ describe('rule 3: at the next start, an unfinished clip is lost', () => {
     await h!.restart()
     h!.gemini.releaseVideo()
     await h!.chat.recover()
-    await vi.waitFor(() =>
-      expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true })
+    await untilEvent(
+      "expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true })",
+      () => expect(h!.jobs.get(job.id)).toMatchObject({ state: 'failed', maybeCharged: true }),
+      harnessChanged(h!)
     )
     expect(tool(replies(await h!.messages(s.id))[0])?.note).toBe(LOST_AT_CLOSE)
     expect(h!.spend.todayVideo().reserved).toBeGreaterThan(0.3)
@@ -212,19 +217,24 @@ describe('rule 6: quitting while a clip is being made asks first', () => {
     const asked: string[] = []
     let answer = false
     let quits = 0
+    const stubs = { ask: async (m: string) => (asked.push(m), answer) }
     const guard = new VideoQuitGuard(
       () => busy,
-      async (m) => (asked.push(m), answer),
+      (m) => stubs.ask(m),
       () => quits++
     )
+    // Each question counts as over once its answer has been taken (not a time).
+    const asks = inFlight(stubs, 'ask')
     expect(guard.allow()).toBe(false)
     // A second quit while it asks doesn't ask twice.
     expect(guard.allow()).toBe(false)
-    await vi.waitFor(() => expect(asked).toEqual([VIDEO_QUIT_MESSAGE]))
+    await asks.ended('the quit question to be answered (Keep)', 1)
+    expect(asked).toEqual([VIDEO_QUIT_MESSAGE])
     expect(quits).toBe(0)
     answer = true
     expect(guard.allow()).toBe(false)
-    await vi.waitFor(() => expect(quits).toBe(1))
+    await asks.ended('the second answer (Quit anyway)', 2)
+    expect(quits).toBe(1)
     // Once you said yes, the quit goes on.
     expect(guard.allow()).toBe(true)
     busy = false
@@ -250,7 +260,11 @@ describe('rule 6: quitting while a clip is being made asks first', () => {
     expect(h!.chat.videoBusy()).toBe(true)
     h!.gemini.releaseVideo()
     await until(s.id, (m) => !!clipOf(replies(m)[0]))
-    await vi.waitFor(() => expect(h!.chat.videoBusy()).toBe(false))
+    await untilEvent(
+      'expect(h!.chat.videoBusy()).toBe(false)',
+      () => expect(h!.chat.videoBusy()).toBe(false),
+      harnessChanged(h!)
+    )
   })
 })
 
@@ -290,7 +304,11 @@ describe('kept from round 2: no usage reported counts the bound', () => {
     await sendDirect(s.id, 'a paper boat')
     const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
     const job = videoJob(replies(ms)[0].id)
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    await untilEvent(
+      "expect(h!.jobs.get(job.id)?.state).toBe('done')",
+      () => expect(h!.jobs.get(job.id)?.state).toBe('done'),
+      harnessChanged(h!)
+    )
     const bound = job.hold!
     expect(bound).toBeGreaterThan(0.3)
     const spent = (scope: string) => h!.spend.budgets().find((b) => b.scope === scope)!.spentUsd
@@ -316,11 +334,19 @@ describe('PR #28 review (Codex, 9658d90): money and the only copy', () => {
     await sendDirect(s.id, 'a paper boat')
     const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
     const job = videoJob(replies(ms)[0].id)
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.settle).toBeTruthy())
+    await untilEvent(
+      'expect(h!.jobs.get(job.id)?.settle).toBeTruthy()',
+      () => expect(h!.jobs.get(job.id)?.settle).toBeTruthy(),
+      harnessChanged(h!)
+    )
     const cost = h!.jobs.get(job.id)!.settle!.cost.usd
     await h!.restart()
     await h!.chat.recover()
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'))
+    await untilEvent(
+      "expect(h!.jobs.get(job.id)?.state).toBe('done')",
+      () => expect(h!.jobs.get(job.id)?.state).toBe('done'),
+      harnessChanged(h!)
+    )
     const v = h!.spend.budgets().find((b) => b.scope === 'video')!
     expect(v.spentUsd).toBeCloseTo(cost, 6)
     expect(v.reservedUsd).toBe(0)
@@ -337,7 +363,11 @@ describe('PR #28 review (Codex, 9658d90): money and the only copy', () => {
     const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
     expect(h!.db.assets.get(clipOf(replies(ms)[0])!.assetId!)?.media).toBe('video')
     // The lock is let go just after the clip is saved.
-    await vi.waitFor(() => expect(h!.chat.videoBusy()).toBe(false))
+    await untilEvent(
+      'expect(h!.chat.videoBusy()).toBe(false)',
+      () => expect(h!.chat.videoBusy()).toBe(false),
+      harnessChanged(h!)
+    )
   })
 
   it('a chat put in the Trash while its clip is saved: the clip goes to the library alone (finding 5)', async () => {
@@ -353,11 +383,14 @@ describe('PR #28 review (Codex, 9658d90): money and the only copy', () => {
       id === s.id && ++looks > 1 ? undefined : real(id)
     )
     h!.gemini.releaseVideo()
-    await vi.waitFor(() =>
-      expect(h!.db.assets.list().find((x) => x.media === 'video')).toMatchObject({
-        sessionId: null,
-        mime: 'video/mp4'
-      })
+    await untilEvent(
+      "expect(h!.db.assets.list().find((x) => x.media === 'video')).toMatchObject({ sessionId: null, mime: 'video/mp…",
+      () =>
+        expect(h!.db.assets.list().find((x) => x.media === 'video')).toMatchObject({
+          sessionId: null,
+          mime: 'video/mp4'
+        }),
+      harnessChanged(h!)
     )
   })
 })

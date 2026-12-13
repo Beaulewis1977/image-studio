@@ -11,13 +11,14 @@
 // a reference) and its skills. (The attachment checks are 1.5.0's again.)
 // (What was sent's numbering of uses and notes: tests/renderer-lib.test.ts.)
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Draft, Message } from '../src/shared/chat'
 import type { StylePreset } from '../src/shared/entities'
 import { checkPresetInput, type PresetInput } from '../src/main/chat/validate'
 import { splitHelperReply } from '../src/shared/prompt-helper'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { maskPng, photo } from './edit-fixtures'
+import { harnessChanged, until } from './until'
 
 type Json = Record<string, unknown>
 
@@ -79,9 +80,11 @@ describe('the gate when a helper message is sent', () => {
     h.settings.spending.askAboveUsd = (shown + general) / 2
     const before = posts(h).length
     await h.chat.send(sid, helper(h, 'a frog sticker'))
-    await expect
-      .poll(async () => (await h!.messages(sid)).find((m) => m.status === 'waiting'))
-      .toBeTruthy()
+    await until(
+      "(await h!.messages(sid)).find((m) => m.status === 'waiting').toBeTruthy()",
+      async () => expect((await h!.messages(sid)).find((m) => m.status === 'waiting')).toBeTruthy(),
+      harnessChanged(h!)
+    )
     const waiting = (await h.messages(sid)).find((m) => m.status === 'waiting')!
     expect(waiting.confirm?.reason).toBe('over-limit')
     // Never lower than shown.
@@ -112,9 +115,12 @@ describe('a helper message’s OK', () => {
     h.key.value = OK_KEY
     const s = h.chat.createSession()
     const waitingIn = async (): Promise<Message> => {
-      await expect
-        .poll(async () => (await h!.messages(s.id)).find((m) => m.status === 'waiting'))
-        .toBeTruthy()
+      await until(
+        "(await h!.messages(s.id)).find((m) => m.status === 'waiting').toBeTruthy()",
+        async () =>
+          expect((await h!.messages(s.id)).find((m) => m.status === 'waiting')).toBeTruthy(),
+        harnessChanged(h!)
+      )
       return (await h!.messages(s.id)).find((m) => m.status === 'waiting')!
     }
     // A General message from the phone: the phone may OK it (the policy is off).
@@ -250,9 +256,12 @@ describe('a queued prompt from the helper', () => {
         promptBy: a.id
       })
     )
-    await expect
-      .poll(async () => (await h!.messages(s.id)).find((x) => x.id === m.id)?.status)
-      .toBe('waiting')
+    await until(
+      "(await h!.messages(s.id)).find((x) => x.id === m.id)?.status.toBe('waiting')",
+      async () =>
+        expect((await h!.messages(s.id)).find((x) => x.id === m.id)?.status).toBe('waiting'),
+      harnessChanged(h!)
+    )
     const by = async () => (await h!.messages(s.id)).find((x) => x.id === m.id)!.promptBy
     expect((await by())?.edited).toBe(false)
     await h.chat.editQueued(s.id, m.id, `${prompt} at night`)
@@ -278,9 +287,13 @@ describe('round 2: Try again after one was cut off', () => {
     h.key.value = 'sk-fake-stuck_id-againagain0123'
     const sent = posts(h).length
     await h.chat.send(s.id, helper(h, 'a frog sticker', { again: r.id }))
-    await vi.waitFor(() => {
-      if (posts(h!).length === sent) throw new Error('not yet')
-    })
+    await until(
+      'posts(h!).length === sent → false',
+      () => {
+        if (posts(h!).length === sent) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await h.restart({ kill: true })
     await h.chat.recover()
     h.key.value = OK_KEY
@@ -372,9 +385,12 @@ describe('the estimate counts uses and notes (final check)', () => {
     // Your limit between the two: the noted message asks first.
     h.settings.spending.askAboveUsd = (plain + noted) / 2
     await h.chat.send(s.id, draft('n'.repeat(200)))
-    await expect
-      .poll(async () => (await h!.messages(s.id)).find((m) => m.status === 'waiting'))
-      .toBeTruthy()
+    await until(
+      "(await h!.messages(s.id)).find((m) => m.status === 'waiting').toBeTruthy()",
+      async () =>
+        expect((await h!.messages(s.id)).find((m) => m.status === 'waiting')).toBeTruthy(),
+      harnessChanged(h!)
+    )
     const waiting = (await h.messages(s.id)).find((m) => m.status === 'waiting')!
     expect(waiting.confirm?.reason).toBe('over-limit')
     expect(waiting.estimate!.usd).toBeGreaterThanOrEqual(noted)

@@ -17,6 +17,7 @@ import type { ToolCallCtx, TurnInfo } from '../src/main/tools/types'
 import type { FfmpegTool } from '../src/main/media/ffmpeg-tool'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { convertHarness, type ConvertHarness } from './convert-harness'
+import { called, until } from './until'
 
 let h: ChatHarness | undefined
 let c: ConvertHarness | undefined
@@ -177,7 +178,7 @@ describe('convert_media', () => {
   })
 
   it('a conversion stopped from its card ends the tool as stopped (a cancelled error), not failed', async () => {
-    let emit!: (j: object) => void
+    let emit: ((j: object) => void) | undefined
     const convert = {
       start: vi.fn(async () => ({ id: 'job-1', state: 'running', progress: 0 })),
       cancel: vi.fn(),
@@ -192,8 +193,16 @@ describe('convert_media', () => {
       ...ctx,
       onProgress: () => undefined
     } as never)
-    await vi.waitFor(() => expect(convert.start).toHaveBeenCalled())
-    emit({ id: 'job-1', state: 'cancelled', progress: 0 })
+    // Started, and listening for the conversion's changes (it subscribes after the start).
+    await until(
+      'the tool to start the conversion and listen for its changes',
+      () => {
+        expect(convert.start).toHaveBeenCalled()
+        expect(emit).toBeDefined()
+      },
+      called(convert, 'onChange')
+    )
+    emit!({ id: 'job-1', state: 'cancelled', progress: 0 })
     await expect(run).rejects.toMatchObject({
       name: 'ProviderError',
       charged: 'no',
@@ -464,6 +473,7 @@ describe('"Animate SVG" picked up after a restart (review 2 of PR #20)', () => {
       animate: { sourceId: real.id }
     })
     let asstId = ''
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
@@ -479,6 +489,7 @@ describe('"Animate SVG" picked up after a restart (review 2 of PR #20)', () => {
     // Its source is gone before the next start.
     h.db.assets.remove(real.id)
     await h.chat.recover()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const m = (await h!.messages(s.id)).find((x) => x.id === asstId)

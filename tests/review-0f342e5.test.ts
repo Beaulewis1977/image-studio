@@ -10,6 +10,7 @@ import type { Message } from '../src/shared/chat'
 import { checkDraft } from '../src/main/chat/validate'
 import { SpendLedger } from '../src/main/chat/spend'
 import { chatHarness, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -47,13 +48,18 @@ describe('review of 0f342e5', () => {
     h.key.value = 'sk-fake-slow_stream-stopsendstop01'
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Tell me about kites'))
-    await vi.waitFor(async () => {
-      if (reply(await h!.messages(s.id))?.status !== 'streaming') throw new Error('not yet')
-    })
+    await until(
+      "reply(await h!.messages(s.id))?.status !== 'streaming' → false",
+      async () => {
+        if (reply(await h!.messages(s.id))?.status !== 'streaming') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     await h.chat.send(s.id, h.draft('later'))
     // What the composer does: queue it, then stop the reply and send it now.
     const m = await h.chat.send(s.id, h.draft('urgent'))
     await h.chat.stopAndSendNow(s.id, m.id)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const urgent = (await h!.messages(s.id)).find((x) => x.id === m.id)
@@ -75,10 +81,14 @@ describe('review of 0f342e5', () => {
     expect(h.spend.unreadable).toBe(true)
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Hello'))
-    await vi.waitFor(async () => {
-      if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
-        throw new Error('not yet')
-    })
+    await until(
+      "(await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
+          throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     expect((await h.chat.waiting(s.id))[0].confirm).toMatchObject({ blocked: true })
     expect(responseBodies(h)).toHaveLength(0)
   })

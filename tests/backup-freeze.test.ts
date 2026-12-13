@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { JobJournal } from '../src/main/chat/jobs'
 import { makeTemp, removeTemp } from './helpers'
+import { pushed, until } from './until'
 
 type Handler = (e: unknown, ...args: unknown[]) => Promise<unknown>
 const handlers = new Map<string, Handler>()
@@ -29,6 +30,8 @@ let dir = ''
 let data = ''
 let jobs: JobJournal
 let relaunched = 0
+/** What the backup asked of the app (freeze, relaunch), as it asks: what the waits below watch. */
+let asked: string[] = []
 const call = (name: string, ...args: unknown[]): Promise<unknown> =>
   handlers.get(name)!({}, ...args)
 
@@ -43,6 +46,7 @@ beforeEach(async () => {
   jobs = new JobJournal(JobJournal.pathIn(data), () => [data])
   await jobs.load()
   relaunched = 0
+  asked = []
   handlers.clear()
   registerBackupIpc({
     dataDir: data,
@@ -51,6 +55,7 @@ beforeEach(async () => {
     fixtures: true,
     // As in src/main/index.ts (checked below).
     freeze: (why) => {
+      asked.push('freeze')
       if (jobs.frozen || jobs.active().length) return false
       jobs.frozen = why
       return true
@@ -60,6 +65,7 @@ beforeEach(async () => {
     },
     relaunch: () => {
       relaunched++
+      asked.push('relaunch')
     }
   })
 })
@@ -68,9 +74,13 @@ afterEach(async () => {
 })
 
 const frozen = async (): Promise<void> => {
-  await vi.waitFor(() => {
-    if (!jobs.frozen) throw new Error('not frozen yet')
-  })
+  await until(
+    'the backup to freeze the app',
+    () => {
+      if (!jobs.frozen) throw new Error('not frozen yet')
+    },
+    pushed(asked)
+  )
 }
 
 describe('one backup or import at a time', () => {
@@ -109,9 +119,13 @@ describe('one backup or import at a time', () => {
     await expect(call('backup:import', choice.token)).resolves.toBeTruthy()
     expect(jobs.frozen).toMatch(/being imported/)
     await expect(call('backup:create', false)).rejects.toThrow(/is under way/)
-    await vi.waitFor(() => {
-      if (!relaunched) throw new Error('not restarted yet')
-    })
+    await until(
+      'the import to restart the app',
+      () => {
+        if (!relaunched) throw new Error('not restarted yet')
+      },
+      pushed(asked)
+    )
   })
 
   it('a paid request under way (one being submitted too) refuses both, and nothing is frozen', async () => {

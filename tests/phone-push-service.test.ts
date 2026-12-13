@@ -15,6 +15,7 @@ import { PhoneService } from '../src/main/phone/service'
 import { fakeTailscale } from '../src/main/phone/tailscale'
 import type { PushPost } from '../src/main/phone/webpush'
 import { makeTemp, removeTemp, testKeyBox } from './helpers'
+import { inFlight } from './until'
 
 let dir: string
 let settings: PhoneSettings
@@ -54,6 +55,8 @@ function decrypt(body: Buffer): unknown {
 }
 
 let stores: JsonStore<PhoneFile>[] = []
+/** The alerts each service here began sending (activityChanged doesn't wait for them). */
+let sending: ReturnType<typeof inFlight>[] = []
 
 function service(fixtures = false): { svc: PhoneService; store: JsonStore<PhoneFile> } {
   const store = new JsonStore<PhoneFile>(join(dir, 'phone.json'), [dir], emptyPhoneFile, {
@@ -64,7 +67,7 @@ function service(fixtures = false): { svc: PhoneService; store: JsonStore<PhoneF
     posts.push({ url, body })
     return { status }
   }
-  const svc = new PhoneService({
+  const svc: PhoneService = new PhoneService({
     store,
     settings: () => settings,
     saveSettings: async (n) => {
@@ -84,6 +87,7 @@ function service(fixtures = false): { svc: PhoneService; store: JsonStore<PhoneF
     scrub: () => ({ hide: [] }),
     pushPost: post
   })
+  sending.push(inFlight(svc, 'webPush'))
   // A paired phone with push on.
   const p = svc.registry.startPairing('https://pc')
   const r = svc.registry.pair(p.code, 'Phone')
@@ -104,13 +108,18 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   // Saved before the folder goes: a late save would make it again (CI's leftover-folder check).
-  await new Promise((r) => setTimeout(r, 60))
+  // Every alert begun has been sent (one may change the file), then the saves are flushed.
+  await settle()
   await Promise.all(stores.map((s) => s.flush().catch(() => undefined)))
   stores = []
+  sending = []
   await removeTemp(dir)
 })
 
-const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 50))
+/** Every alert begun so far has been sent or refused: nothing more can be posted from it. */
+const settle = async (): Promise<void> => {
+  for (const s of sending) await s.ended('every alert begun to be sent')
+}
 
 describe('push alerts', () => {
   it('a chat that finishes, fails or waits: one alert each, only {v, kind, ref}', async () => {

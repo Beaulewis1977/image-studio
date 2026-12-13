@@ -4,7 +4,7 @@
 // nothing is charged.
 
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { costOf } from '../src/shared/pricing'
 import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
@@ -25,6 +25,7 @@ import { ENDPOINT_REMOVED } from '../src/main/chat/service'
 import { chatHarness, OPENAI_CHAT, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
 import { photo } from './edit-fixtures'
 import { makeTemp, removeTemp } from './helpers'
+import { harnessChanged, until } from './until'
 
 const CHAT = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-chat-mini' }
 const IMAGE = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-image-1' }
@@ -383,10 +384,14 @@ describe('prices and the gate', () => {
     })
     const s = h!.chat.createSession()
     const m = await h!.chat.send(s.id, h!.draft('Hi', { chatModel: CHAT, imageModel: IMAGE }))
-    await vi.waitFor(async () => {
-      if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
-        throw new Error('not yet')
-    })
+    await until(
+      "(await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
+          throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const w = (await h!.chat.waiting(s.id))[0]
     expect(w.confirm).toMatchObject({ reason: 'daily-cap', blocked: true })
     expect(chatCalls()).toHaveLength(0)

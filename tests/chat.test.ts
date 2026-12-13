@@ -20,7 +20,7 @@ import {
   OPENAI_IMAGE,
   type ChatHarness
 } from './chat-harness'
-import { untilChat } from './until'
+import { harnessChanged, recoverWork, until, untilChat, watch } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
@@ -382,10 +382,14 @@ describe('the message queue', () => {
     })
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Draw a kite'))
-    await vi.waitFor(async () => {
-      const v = await h!.chat.view(s.id)
-      if (v.messages.find((x) => x.id === m.id)?.status !== 'waiting') throw new Error('not yet')
-    })
+    await until(
+      "const v = await h!.chat.view(s.id) v.messages.find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        const v = await h!.chat.view(s.id)
+        if (v.messages.find((x) => x.id === m.id)?.status !== 'waiting') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const v = await h.chat.view(s.id)
     expect(v.messages.find((x) => x.id === m.id)?.confirm).toMatchObject({ reason: 'over-limit' })
     expect(responseBodies(h)).toHaveLength(0)
@@ -412,10 +416,14 @@ describe('the message queue', () => {
     })
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Draw a kite'))
-    await vi.waitFor(async () => {
-      if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
-        throw new Error('not yet')
-    })
+    await until(
+      "(await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting' → false",
+      async () => {
+        if ((await h!.messages(s.id)).find((x) => x.id === m.id)?.status !== 'waiting')
+          throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const w = (await h.chat.waiting(s.id))[0]
     expect(w.confirm).toMatchObject({ reason: 'daily-cap', blocked: true })
     await expect(h.chat.confirm(s.id, m.id, null, true)).rejects.toThrow(/hard stop/)
@@ -435,7 +443,8 @@ describe('the message queue', () => {
     const v = await h.chat.view(s.id)
     expect(v.queuePaused).toBe(true)
     expect(v.messages.find((m) => m.text === 'waiting one')?.status).toBe('queued')
-    await new Promise((r) => setTimeout(r, 200))
+    // The restart is over (the chat loaded): nothing started by itself, so nothing can be sent.
+    expect(v.busy).toBe(false)
     expect(responseBodies(h)).toHaveLength(before)
     await h.chat.resumeQueue(s.id)
     const ms = await h.idle(s.id, 30_000)
@@ -499,6 +508,24 @@ describe('nothing gets lost', () => {
   it('a dropped stream picks up where it was (no second request)', async () => {
     h = await chatHarness('chat-drop')
     h.key.value = 'sk-fake-drop_mid-chattestchat01'
+    // The resume point the journal had stored for this reply at the moment
+    // the fake received the continuation (what a restart would resume from),
+    // read from its record then. The fake records each call's query string
+    // apart from its path. (Put back when the test ends, passed or failed.)
+    const stored: (string | undefined)[] = []
+    watch(h.fake.calls, 'push', (items) => {
+      for (const c of items as ChatHarness['fake']['calls'])
+        if (c.method === 'GET' && new URLSearchParams(c.query).get('stream') === 'true') {
+          const id = c.path.split('/').pop()
+          stored.push(h!.jobs.all().find((j) => j.handle?.id === id)?.handle?.cursor)
+        }
+    })
+    // Each event number the app records as its resume point once the
+    // continuation has been received, in order.
+    const recordedAfter: number[] = []
+    watch(h.jobs, 'cursor', (args) => {
+      if (stored.length) recordedAfter.push(Number(args[1]))
+    })
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Draw a red fox'))
     const a = reply(await h.idle(s.id))
@@ -506,9 +533,18 @@ describe('nothing gets lost', () => {
     expect(a.text).toMatch(/red fox/)
     expect(images(a)[0].status).toBe('done')
     expect(responseBodies(h)).toHaveLength(1)
-    expect(
-      h.fake.calls.some((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
-    ).toBe(true)
+    // Read again once, from exactly the resume point the journal had stored
+    // then (which event that is depends on how much arrived before the cut),
+    // then on from the next one: nothing skipped, nothing twice.
+    const again = h.fake.calls
+      .filter((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
+      .map((c) => new URLSearchParams(c.query))
+      .filter((q) => q.get('stream') === 'true')
+    expect(again).toHaveLength(1)
+    expect(stored).toHaveLength(1)
+    expect(stored[0]).toMatch(/^\d+$/)
+    expect(again[0].get('starting_after')).toBe(stored[0])
+    expect(recordedAfter[0]).toBe(Number(stored[0]) + 1)
   })
 
   it('a paid background reply is picked up after a restart, never sent twice', async () => {
@@ -584,9 +620,13 @@ describe('nothing gets lost', () => {
     // It isn't marked interrupted: its job resumes.
     expect(reply(await h.messages(s.id)).status).toBe('streaming')
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
-    })
+    await until(
+      "reply(await h!.messages(s.id)).status !== 'done' → false",
+      async () => {
+        if (reply(await h!.messages(s.id)).status !== 'done') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
     const a = reply(await h.messages(s.id))
     // The whole reply replaced what was saved while it streamed (nothing doubled), and its image was saved.
     expect(a.text).toMatch(/^Sure, here’s “Draw a bridge”\.$/)
@@ -647,8 +687,11 @@ describe('nothing gets lost', () => {
       }) + '\n'
     )
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await new Promise((r) => setTimeout(r, 200))
+    // Everything the start began has ended, and no reply is running: nothing was sent.
+    await work.ended('every check the restart started')
+    expect((await h.chat.view(s.id)).busy).toBe(false)
     expect(responseBodies(h)).toHaveLength(0)
     expect(reply(await h.messages(s.id))).toMatchObject({ status: 'interrupted', charged: 'maybe' })
     const journal = await readFile(join(h.dataDir, 'db', 'jobs.ndjson'), 'utf8')

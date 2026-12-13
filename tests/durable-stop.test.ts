@@ -26,7 +26,15 @@ import {
   type HarnessSettings
 } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
-import { afterCall, untilClosed } from './until'
+import {
+  afterCall,
+  harnessChanged,
+  inFlight,
+  recoverWork,
+  until,
+  untilClosed,
+  watch
+} from './until'
 
 let h: ChatHarness | undefined
 let dir: string | undefined
@@ -51,6 +59,29 @@ const calls = (x: ChatHarness, re: RegExp, method = 'POST'): number =>
 const POSTS = /^\/v1\/responses$/
 const CANCELS = /^\/v1\/responses\/resp_\w+\/cancel$/
 
+/**
+ * A reply's stream read again (continued from where it was): GET with
+ * `?stream=true` in its query string (a call's path has no query).
+ */
+const resumes = (x: ChatHarness): number =>
+  x.fake.calls.filter(
+    (c) => c.method === 'GET' && new URLSearchParams(c.query).get('stream') === 'true'
+  ).length
+
+/**
+ * Calls of the OpenAI provider's resume() for this response (the reply picked
+ * up again), counted from now until the test ends. A restart makes a fresh
+ * provider: call it after the restart.
+ */
+function resumeCalls(x: ChatHarness, respId: string): () => number {
+  let n = 0
+  const chat = (x.registry.get('openai') as unknown as { chat: object }).chat
+  watch(chat, 'resume', ([handle]) => {
+    if ((handle as { id?: string } | undefined)?.id === respId) n++
+  })
+  return () => n
+}
+
 /** Send; wait for the reply's first request to reach the fake server. */
 async function sendAndWaitPost(
   x: ChatHarness,
@@ -59,6 +90,7 @@ async function sendAndWaitPost(
   const s = x.chat.createSession()
   const user = await x.chat.send(s.id, x.draft(text))
   let asstId = ''
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = (await x.messages(s.id)).find((m) => m.replyTo === user.id)
@@ -71,6 +103,7 @@ async function sendAndWaitPost(
 }
 
 async function waitText(x: ChatHarness, sid: string, asstId: string): Promise<void> {
+  // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
   await vi.waitFor(
     async () => {
       const a = (await x.messages(sid)).find((m) => m.id === asstId)
@@ -92,6 +125,7 @@ describe('M1: quitting while a background reply’s id is on its way', () => {
     expect(job.state).toBe('running')
     expect(job.handle?.id).toMatch(/^resp_/)
     await h.chat.recover()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       async () => {
         const m = (await h!.messages(sid)).find((x) => x.id === asstId)
@@ -158,10 +192,14 @@ describe('M2 and Stop before the id: a reply you stop is never picked up again',
     h.key.value = 'sk-fake-slow_id-chattestchat2'
     const { sid, asstId } = await sendAndWaitPost(h, 'hello there, tell me about kites please')
     const stopping = h.chat.stop(sid)
-    await vi.waitFor(async () => {
-      const a = (await h!.messages(sid)).find((m) => m.id === asstId)!
-      expect(a.stopping).toBe(true)
-    })
+    await until(
+      'const a = (await h!.messages(sid)).find((m) => m.id === asstId)! expect(a.stopping).toBe(true)',
+      async () => {
+        const a = (await h!.messages(sid)).find((m) => m.id === asstId)!
+        expect(a.stopping).toBe(true)
+      },
+      harnessChanged(h!)
+    )
     await stopping
     const msgs = await h.idle(sid)
     const a = msgs.find((m) => m.id === asstId)!
@@ -195,18 +233,26 @@ describe('M2 and Stop before the id: a reply you stop is never picked up again',
       }
     })
     expect(roundOf(h, asstId)!.state).toBe('running')
+    const resumed = resumeCalls(h, roundOf(h, asstId)!.handle!.id)
+    const work = recoverWork(h.chat)
     await h.chat.recover()
+    // Everything the start began has finished: it was never picked up again
+    // (no resume() for it, no stream read again).
+    await work.ended('every check the restart started')
+    expect(resumed()).toBe(0)
+    expect(resumes(h)).toBe(0)
     // Counted, then its hold let go (in that order).
-    await vi.waitFor(() => {
-      expect(roundOf(h!, asstId)!.settle?.cost.usd).toBeGreaterThan(0)
-      expect(h!.spend.today().reserved).toBe(0)
-    })
+    await until(
+      'expect(roundOf(h!, asstId)!.settle?.cost.usd).toBeGreaterThan(0) expect(h!.spend.today().reserved).toBe(0)',
+      () => {
+        expect(roundOf(h!, asstId)!.settle?.cost.usd).toBeGreaterThan(0)
+        expect(h!.spend.today().reserved).toBe(0)
+      },
+      harnessChanged(h!)
+    )
     const a = (await h.messages(sid)).find((m) => m.id === asstId)!
     expect(a.status).toBe('stopped')
-    // Never resumed (no stream read again), never sent again.
-    expect(
-      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
-    ).toHaveLength(0)
+    // Never sent again.
     expect(calls(h, POSTS)).toBe(1)
     // The read-back counted its real cost once, and nothing stays held.
     expect(h.spend.today().spent).toBeCloseTo(roundOf(h, asstId)!.settle!.cost.usd, 9)
@@ -251,7 +297,11 @@ describe('stop marks and ids on disk, not just in memory', () => {
     let fails = 2
     h.jobs.markStop = (id) => (fails-- > 0 ? Promise.resolve(false) : mark(id))
     const stopping = h.chat.stop(sid)
-    await vi.waitFor(() => expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1))
+    await until(
+      'expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1)',
+      () => expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1),
+      harnessChanged(h!)
+    )
     expect(h.jobs.stopMarkOnDisk(job.id)).toBe(false)
     // Quit while it's still stopping (its cancel is being retried).
     const jobsPath = h.jobs.path
@@ -260,11 +310,13 @@ describe('stop marks and ids on disk, not just in memory', () => {
     const onDisk = await readFile(jobsPath, 'utf8')
     expect(onDisk).toContain('"stopRequested"')
     expect(h.jobs.get(job.id)?.stopRequested).toBeGreaterThan(0)
+    const resumed = resumeCalls(h, h.jobs.get(job.id)!.handle!.id)
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await new Promise((r) => setTimeout(r, 100))
-    expect(
-      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
-    ).toHaveLength(0)
+    // Everything the start began (its cancel and read-back) has ended: nothing resumed.
+    await work.ended('every check the restart started')
+    expect(resumed()).toBe(0)
+    expect(resumes(h)).toBe(0)
   })
 
   it('a stop mark whose write is still under way doesn’t count as on disk', async () => {
@@ -388,6 +440,7 @@ describe('stop marks and ids on disk, not just in memory', () => {
       }
     })
     await h.chat.recover()
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.jobs.get(job.id)?.state).toBe('done'), { timeout: 10_000 })
     const a = (await h.idle(sid)).find((m) => m.id === asstId)!
     // The image is saved (read back by its id)...
@@ -425,18 +478,28 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
       h!.fake.calls.filter((c) => c.method === 'GET' && c.path.includes(job.handle!.id)).length
     const before = readsOf()
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await vi.waitFor(() => expect(readsOf()).toBeGreaterThan(before))
-    await new Promise((r) => setTimeout(r, 50))
+    await until(
+      'expect(readsOf()).toBeGreaterThan(before)',
+      () => expect(readsOf()).toBeGreaterThan(before),
+      harnessChanged(h!)
+    )
+    // The read-back that said "not found" has been dealt with.
+    await work.ended('every check the restart started')
     expect(h.jobs.get(job.id)?.cancelPending).toBe(true)
     // Back, and ended: counted once, and no more tries.
     h.fake.responses.stored.set(job.handle!.id, stored)
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined()
-      expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
-    })
+    await until(
+      'expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined() expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBe…',
+      () => {
+        expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined()
+        expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
+      },
+      harnessChanged(h!)
+    )
     expect(h.spend.today().spent).toBeCloseTo(h.jobs.get(job.id)!.settle!.cost.usd, 9)
   })
 
@@ -495,11 +558,19 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
     expect(h.jobs.get(job.id)).toMatchObject({ imagesOwed: true, state: 'cancelled' })
     expect(await readFile(jobsPath, 'utf8')).toContain('"imagesOwed":true')
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
-      expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
-    })
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined())
+    await until(
+      'const m = (await h!.messages(sid)).find((x) => x.id === asstId)! expect((m.items ?? []).find((i) => i.type ==…',
+      async () => {
+        const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
+        expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
+      },
+      harnessChanged(h!)
+    )
+    await until(
+      'expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined()',
+      () => expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined(),
+      harnessChanged(h!)
+    )
     expect((await h.messages(sid)).find((x) => x.id === asstId)!.status).toBe('stopped')
     expect(calls(h, POSTS)).toBe(1)
   })
@@ -558,11 +629,19 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
     expect(job.stopRequested).toBeGreaterThan(0)
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(async () => {
-      const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
-      expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
-    })
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined())
+    await until(
+      'const m = (await h!.messages(sid)).find((x) => x.id === asstId)! expect((m.items ?? []).find((i) => i.type ==…',
+      async () => {
+        const m = (await h!.messages(sid)).find((x) => x.id === asstId)!
+        expect((m.items ?? []).find((i) => i.type === 'image')).toMatchObject({ status: 'done' })
+      },
+      harnessChanged(h!)
+    )
+    await until(
+      'expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined()',
+      () => expect(h!.jobs.get(job.id)?.imagesOwed).toBeUndefined(),
+      harnessChanged(h!)
+    )
     const m = (await h.messages(sid)).find((x) => x.id === asstId)!
     expect(m.status).toBe('stopped')
     expect(calls(h, POSTS)).toBe(1)
@@ -643,7 +722,11 @@ describe('review 2: an end is confirmed only by a read-back that says so', () =>
     h.jobs.handleOnDisk = (id) => (id === job.id ? false : onDisk(id))
     const persist = vi.spyOn(h.jobs, 'persistHandle')
     void h.chat.stop(sid)
-    await vi.waitFor(() => expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1))
+    await until(
+      'expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1)',
+      () => expect(calls(h!, CANCELS)).toBeGreaterThanOrEqual(1),
+      harnessChanged(h!)
+    )
     await h.restart({ kill: true })
     expect(persist).toHaveBeenCalledWith(job.id)
     expect(h.jobs.get(job.id)?.handle?.id).toBe(job.handle!.id)
@@ -686,11 +769,18 @@ describe('a job still being checked: held only on its day, and "Mark as resolved
       before: async () =>
         writeFile(jobsPath, row('old-1', 'resp_old1', 9, 0.42) + row('new-1', 'resp_new1', 2, 0.3))
     })
+    const first = recoverWork(h.chat)
     await h.chat.recover()
     // Asked at this start (not found there: it can't say, so still pending).
-    await vi.waitFor(() =>
-      expect(h!.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBeGreaterThan(0)
+    await until(
+      "expect(h!.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBeGreaterThan(0)",
+      () =>
+        expect(h!.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBeGreaterThan(0),
+      harnessChanged(h!)
     )
+    // Everything this start began has finished (both checks dealt with) before
+    // anything is looked at, resolved or restarted.
+    await first.ended('every check the first start began')
     // Held only on the day each was sent: nothing today, in the month's budget, or against the credit.
     expect(h.spend.today().reserved).toBe(0)
     expect(h.spend.heldNow('openai')).toBe(0)
@@ -716,12 +806,18 @@ describe('a job still being checked: held only on its day, and "Mark as resolved
     const before = h.fake.calls.filter((c) => c.path.includes('resp_old1')).length
     const beforeNew = h.fake.calls.filter((c) => c.path.includes('resp_new1')).length
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await vi.waitFor(() =>
-      expect(h!.fake.calls.filter((c) => c.path.includes('resp_new1')).length).toBeGreaterThan(
-        beforeNew
-      )
+    await until(
+      "expect(h!.fake.calls.filter((c) => c.path.includes('resp_new1')).length).toBeGreaterThan( beforeNew )",
+      () =>
+        expect(h!.fake.calls.filter((c) => c.path.includes('resp_new1')).length).toBeGreaterThan(
+          beforeNew
+        ),
+      harnessChanged(h!)
     )
+    // Every check this start began has finished: none of them asked about the resolved one.
+    await work.ended('every check the restart started')
     expect(h.fake.calls.filter((c) => c.path.includes('resp_old1')).length).toBe(before)
     expect(h.jobs.get('old-1')?.resolvedAt).toBeGreaterThan(0)
     // A second "resolve" finds nothing to do.
@@ -773,17 +869,22 @@ describe('M3: a Stop whose cancel fails', () => {
     const job = roundOf(h, asstId)!
     expect(job.cancelPending).toBeUndefined()
     // Its real cost from the read-back, counted once, and nothing left held.
-    await vi.waitFor(() => {
-      expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
-      expect(h!.spend.today().reserved).toBe(0)
-    })
+    await until(
+      'expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0) expect(h!.spend.today().reserved).toBe(0)',
+      () => {
+        expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
+        expect(h!.spend.today().reserved).toBe(0)
+      },
+      harnessChanged(h!)
+    )
     expect(h.spend.today().spent).toBeCloseTo(h.jobs.get(job.id)!.settle!.cost.usd, 9)
     expect(a.costJobs?.filter((x) => x === job.id)).toHaveLength(1)
     // Nothing more at the next start: not checked or cancelled again, nothing sent.
     const reads = calls(h, /^\/v1\/responses\/resp_\w+$/, 'GET')
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await new Promise((r) => setTimeout(r, 200))
+    await work.ended('every check the restart started')
     expect(calls(h, CANCELS)).toBe(1)
     expect(calls(h, /^\/v1\/responses\/resp_\w+$/, 'GET')).toBe(reads)
     expect(calls(h, POSTS)).toBe(1)
@@ -810,27 +911,37 @@ describe('M3: a Stop whose cancel fails', () => {
       job.holdParts!.fixed + job.holdParts!.perToken * job.holdParts!.tokens + job.holdParts!.image
     expect(job.hold).toBeCloseTo(full, 9)
     expect(h.spend.today().reserved).toBeCloseTo(full, 9)
-    // Retry never picks the stopped one up again (a new request, after your OK).
+    // Retry never picks the stopped one up again (a new request, after your
+    // OK): once the chat is idle, no resume() for it and no stream read again.
+    const resumed = resumeCalls(h, job.handle!.id)
     await h.chat.retry(sid, asstId).catch(() => undefined)
-    expect(
-      h.fake.calls.filter((c) => c.method === 'GET' && /stream=true/.test(c.path))
-    ).toHaveLength(0)
     await h.idle(sid)
+    expect(resumed()).toBe(0)
+    expect(resumes(h)).toBe(0)
     // The next start: still running there, so it's cancelled (the 4th try
     // works) and its real cost read back and counted once.
     const posts = calls(h, POSTS)
     await h.restart()
     await h.chat.recover()
-    await vi.waitFor(() => {
-      expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
-    })
+    await until(
+      'expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)',
+      () => {
+        expect(h!.jobs.get(job.id)?.settle?.cost.usd).toBeGreaterThan(0)
+      },
+      harnessChanged(h!)
+    )
     expect(calls(h, CANCELS)).toBe(4)
     expect(calls(h, POSTS)).toBe(posts)
     // Confirmed ended: no more tries at later starts.
-    await vi.waitFor(() => expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined())
+    await until(
+      'expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined()',
+      () => expect(h!.jobs.get(job.id)?.cancelPending).toBeUndefined(),
+      harnessChanged(h!)
+    )
     await h.restart()
+    const work = recoverWork(h.chat)
     await h.chat.recover()
-    await new Promise((r) => setTimeout(r, 100))
+    await work.ended('every check the restart started')
     expect(calls(h, CANCELS)).toBe(4)
   })
 
@@ -884,6 +995,14 @@ describe('M3: a Stop whose cancel fails', () => {
 })
 
 describe('M4: nothing is sent while the app is quitting', () => {
+  /** The reply's run (the one that wrote the request down) has ended: nothing more can be sent from it. */
+  const runEnded = (x: ChatHarness, sid: string): Promise<void> =>
+    until(
+      'the reply’s run to end',
+      () => !(x.chat as unknown as { rts: Map<string, { live?: unknown }> }).rts.get(sid)?.live,
+      harnessChanged(x)
+    )
+
   /** close() starts right after the next journal entry matching `which` is written. */
   function quitAfterBegin(
     x: ChatHarness,
@@ -901,8 +1020,13 @@ describe('M4: nothing is sent while the app is quitting', () => {
     h = await chatHarness('ds-begin-close', CAP)
     h.chat.beginClose()
     const s = h.chat.createSession()
+    const pumps = inFlight(h.chat, 'pump')
     await h.chat.send(s.id, h.draft('hello there'))
-    await new Promise((r) => setTimeout(r, 200))
+    // What sends the next message (the queue's pump) has run and ended, and so
+    // has any reply it started (the pump doesn't wait for that).
+    expect(pumps.started).toBeGreaterThan(0)
+    await pumps.ended('the queue to be looked at')
+    await runEnded(h, s.id)
     expect(calls(h, POSTS)).toBe(0)
     expect(h.jobs.all()).toHaveLength(0)
   })
@@ -912,11 +1036,13 @@ describe('M4: nothing is sent while the app is quitting', () => {
     quitAfterBegin(h, (j) => j.op === 'chat')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('hello there'))
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true), {
       timeout: 10_000
     })
-    await new Promise((r) => setTimeout(r, 100))
+    await runEnded(h, s.id)
     expect(calls(h, POSTS)).toBe(0)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 
@@ -925,11 +1051,13 @@ describe('M4: nothing is sent while the app is quitting', () => {
     quitAfterBegin(h, (j) => j.op === 'image')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('A boat', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.jobs.all().some((j) => j.state === 'cancelled')).toBe(true), {
       timeout: 10_000
     })
-    await new Promise((r) => setTimeout(r, 100))
+    await runEnded(h, s.id)
     expect(calls(h, /^\/v1\/images\//)).toBe(0)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 
@@ -941,14 +1069,16 @@ describe('M4: nothing is sent while the app is quitting', () => {
       s.id,
       h.draft('Create an image of a sailboat', { chatModel: FAKECO_CHAT, imageModel: OPENAI_IMAGE })
     )
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(
       () =>
         expect(h!.jobs.all().some((j) => j.op === 'image' && j.state === 'cancelled')).toBe(true),
       { timeout: 10_000 }
     )
-    await new Promise((r) => setTimeout(r, 100))
+    await runEnded(h, s.id)
     expect(calls(h, /^\/v1\/images\//)).toBe(0)
     expect(h.fakeco.chats).toHaveLength(1)
+    // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
     await vi.waitFor(() => expect(h!.spend.today().reserved).toBe(0), { timeout: 10_000 })
   })
 })
@@ -994,6 +1124,7 @@ describe('M5: quitting has a time limit and never cuts a file write in half', ()
     })
     const order: string[] = []
     const quit = quitApp(steps({ run: () => new Promise(() => undefined), order }), 20, 5_000)
+    // eslint-disable-next-line no-restricted-syntax -- the clock is what's tested: 60 ms is past the 20 ms quit limit (timers fire in order)
     await new Promise((r) => setTimeout(r, 60))
     // Past the limit, but the write under way holds the exit.
     expect(order).toContain('hide')
