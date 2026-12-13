@@ -646,14 +646,19 @@ function NewModelFields({ model }: { model: ModelInfo }) {
   const added = useApp((s) => s.settings.models.added)
   const capOn = useApp((s) => s.settings.spending.dailyCap.enabled)
   const cur = newModelEntry(added, model.ref)
-  const save = (patch: Partial<NewModel>): void => {
+  /** Saved (true), or not (false, with a toast saying why). */
+  const save = (patch: Partial<NewModel>): Promise<boolean> => {
     const models = useApp.getState().settings.models
     const next = { ...newModelEntry(models.added, model.ref), ...patch }
     // Its family's one entry (a dated copy has none of its own).
-    applySettingsPatch({
+    return applySettingsPatch({
       models: { ...models, added: { ...models.added, [newModelKey(model.ref)]: next } }
-    }).catch((e: unknown) =>
-      toast.error('Couldn’t save its prices', { description: errorMessage(e) })
+    }).then(
+      () => true,
+      (e: unknown) => {
+        toast.error('Couldn’t save its prices', { description: errorMessage(e) })
+        return false
+      }
     )
   }
   return (

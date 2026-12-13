@@ -153,7 +153,8 @@ function EndpointCard({
 
   // Saves (a price, a new model, any field) wait for the one before them.
   const queue = useRef<Promise<void>>(Promise.resolve())
-  const save = (patch: (cur: Endpoint) => EndpointPatch): Promise<void> => {
+  /** Resolves true once saved, false when it wasn't (a toast says why). */
+  const save = (patch: (cur: Endpoint) => EndpointPatch): Promise<boolean> => {
     const run = queue.current.then(async () => {
       setSaving(true)
       try {
@@ -161,16 +162,18 @@ function EndpointCard({
         latest.current = next
         onChanged(next)
         await refreshModels()
+        return true
       } catch (err) {
         toast.error('That wasn’t saved', { description: errorMessage(err) })
+        return false
       } finally {
         setSaving(false)
       }
     })
-    queue.current = run
+    queue.current = run.then(() => undefined)
     return run
   }
-  const setModels = (fn: (models: EndpointModel[]) => EndpointModel[]): Promise<void> =>
+  const setModels = (fn: (models: EndpointModel[]) => EndpointModel[]): Promise<boolean> =>
     save((cur) => ({ models: fn(cur.models) }))
   const addModel = (id: string, kind: EndpointModel['kind']): void => {
     const clean = id.trim()
@@ -364,7 +367,7 @@ function EndpointCard({
               model={m}
               capOn={!!capOn}
               onSave={(patch) =>
-                void setModels((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...patch } : x)))
+                setModels((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...patch } : x)))
               }
               onRemove={() => void setModels((ms) => ms.filter((x) => x.id !== m.id))}
             />
@@ -404,7 +407,8 @@ function ModelRow({
   model: EndpointModel
   capOn: boolean
   /** What changed (applied to the latest saved model). */
-  onSave: (patch: Partial<EndpointModel>) => void
+  /** Saves it: true once saved. */
+  onSave: (patch: Partial<EndpointModel>) => Promise<boolean>
   onRemove: () => void
 }) {
   const missing = missingPrices(m)

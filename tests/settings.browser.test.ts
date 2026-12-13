@@ -74,6 +74,42 @@ describe('Settings page', () => {
     }
   })
 
+  it('Longest reply never shows a number that wasn’t saved (1.9.0, round 2: P2 #7)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const list = page.locator('[data-setting-id="account.models"] [data-models-list]')
+      const nova = list.locator('[data-new-model="gpt-7-nova"]')
+      await nova.waitFor()
+      const field = nova.getByLabel('Longest reply (tokens)')
+      const entry = async () =>
+        ((await saved(page)).models?.added as Record<string, { maxOutput: number }> | undefined)?.[
+          'openai:gpt-7-nova'
+        ]
+      expect(await field.inputValue()).toBe('4096')
+      // Under the least it takes: an error, and back to what's saved (nothing saved).
+      await field.fill('10')
+      await field.blur()
+      await expect.poll(() => field.inputValue()).toBe('4096')
+      expect(await nova.locator('[data-longest-error]').textContent()).toBe(
+        'Enter 16 to 1,000,000 tokens: it stays at 4,096.'
+      )
+      expect(await field.getAttribute('aria-invalid')).toBe('true')
+      expect(await entry()).toBeUndefined()
+      // A good one is saved and stays, and the error goes.
+      await field.fill('2000')
+      await field.blur()
+      await expect.poll(async () => (await entry())?.maxOutput).toBe(2000)
+      expect(await field.inputValue()).toBe('2000')
+      expect(await nova.locator('[data-longest-error]').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('every setting in the registry is on the page exactly once', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

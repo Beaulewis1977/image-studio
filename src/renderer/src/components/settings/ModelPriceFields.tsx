@@ -3,7 +3,7 @@
 // list (1.9.0, the Model manager). A blank price is unknown: the daily cap
 // stops the model, and otherwise each request asks first.
 
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 
@@ -40,33 +40,85 @@ export function PriceInput({
   )
 }
 
-/** The most output tokens one reply may have (sent with every request). */
+/** The most a Longest reply can be. */
+const MAX_REPLY = 1_000_000
+
+const tokens = (n: number): string => n.toLocaleString('en-US')
+
+/**
+ * The most output tokens one reply may have (sent with every request). It
+ * never shows a number that wasn't saved (round 2 of the 1.9.0 review, P2
+ * #7): one out of range says so and goes back to the saved value, and so does
+ * one whose save failed.
+ */
 export function LongestReplyInput({
   value,
   onSave,
   min = 1
 }: {
   value: number
-  onSave: (n: number) => void
+  /** Saves it: a promise of false (or one that fails) means it wasn't saved. */
+  onSave: (n: number) => void | Promise<boolean>
   /** The least it takes (a new OpenAI or Google model: 16, max_output_tokens' minimum). */
   min?: number
 }) {
+  const [text, setText] = useState(String(value))
+  const [error, setError] = useState<string | null>(null)
+  // What's saved is what shows: a newly saved value (from here or anywhere) replaces the text.
+  const [shown, setShown] = useState(value)
+  if (shown !== value) {
+    setShown(value)
+    setText(String(value))
+  }
+  const errorId = useId()
+  const back = (why: string): void => {
+    setError(why)
+    setText(String(value))
+  }
+  const commit = (): void => {
+    const t = text.trim()
+    const n = Math.round(Number(t))
+    if (!t || !Number.isFinite(n) || n < min || n > MAX_REPLY) {
+      back(`Enter ${tokens(min)} to ${tokens(MAX_REPLY)} tokens: it stays at ${tokens(value)}.`)
+      return
+    }
+    setError(null)
+    setText(String(n))
+    if (n === value) return
+    const notSaved = `That wasn’t saved: it stays at ${tokens(value)}.`
+    void Promise.resolve(onSave(n)).then(
+      (ok) => {
+        if (ok === false) back(notSaved)
+      },
+      () => back(notSaved)
+    )
+  }
   return (
-    <label className="flex items-center gap-1">
-      Longest reply
-      <Input
-        defaultValue={String(value)}
-        onBlur={(ev) => {
-          const n = Math.round(Number(ev.target.value))
-          if (Number.isFinite(n) && n >= min && n <= 1_000_000 && n !== value) onSave(n)
-        }}
-        aria-label="Longest reply (tokens)"
-        title={min > 1 ? `At least ${min}` : undefined}
-        inputMode="numeric"
-        className="h-7 w-[80px] text-right tabular-nums"
-      />
-      tokens
-    </label>
+    <>
+      <label className="flex items-center gap-1">
+        Longest reply
+        <Input
+          value={text}
+          onChange={(ev) => {
+            setText(ev.target.value)
+            setError(null)
+          }}
+          onBlur={commit}
+          aria-label="Longest reply (tokens)"
+          aria-invalid={!!error}
+          aria-describedby={error ? errorId : undefined}
+          title={min > 1 ? `At least ${min}` : undefined}
+          inputMode="numeric"
+          className="h-7 w-[80px] text-right tabular-nums"
+        />
+        tokens
+      </label>
+      {error && (
+        <span id={errorId} role="alert" className="text-2xs text-destructive" data-longest-error>
+          {error}
+        </span>
+      )}
+    </>
   )
 }
 
