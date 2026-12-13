@@ -38,11 +38,18 @@ and Google's models reference, Interactions guide and deprecations page.
   app's tools only with Can use tools and both prices (on OpenAI without
   strict mode, like a custom endpoint).
 - **Hide** a model in the models list (never deleted; Unhide any time). A
-  hidden model, or one that isn't offered any more, used as your default,
-  a project default, a preset's model, a chat's model or a queued message
-  isn't used: the message goes with your default (or the app's), its reply
-  says so, and an OK given for the other model never covers it (it asks
-  again if it needs one). Old messages keep their labels.
+  model that's hidden, shut down, no longer offered or missing from a
+  models list that was read is never swapped for another: wherever it's
+  used (your default, a project, a preset, a chat, a queued message, the
+  phone, Retry, Edit & resend, the prompt helper) the estimate and Send say
+  "X is hidden or not available: pick another model", and nothing is sent.
+  Where it's chosen, a line says "X is hidden: messages with it won't send
+  until you pick another model". Regenerate keeps the model the image was
+  made with; when it isn't available, its dialog says so and nothing runs
+  until you pick another. Old messages keep their labels.
+- **One entry per new model:** a dated copy (`…-2026-12-08`) uses its
+  family's prices and ticks, and a model counts as priced only with both
+  prices (one alone is no price).
 - **Billing:** how many requests this month had usage with no price set,
   per provider (shown only, never counted; custom endpoints too).
 
@@ -53,8 +60,8 @@ and Google's models reference, Interactions guide and deprecations page.
   gpt-5.4 nano, all retiring, the `-healthcare` configurations and their
   snapshots; 1.8.4 sent them reasoning efforts, the built-in image tool and
   PDFs that aren't confirmed for them). GPT-6.3 Astra comes back as New. A
-  chat, default, project, preset or queued message that used one falls
-  back, with the note.
+  chat, default, project, preset or queued message that used one is
+  refused until you pick another model.
 - An image model the app's map doesn't know is never offered.
 - The SVG author list holds only models the app knows.
 - **An unknown price is OK'd on the PC only**, even with Confirm on PC off
@@ -76,8 +83,15 @@ and Google's models reference, Interactions guide and deprecations page.
   counts at your prices.
 - Longest reply (4,096 tokens by default, reasoning included) may stop a
   long-thinking reply early: raise it beside the model.
-- If every model of a kind is hidden or gone, there's nothing to fall back
-  to, and the message goes with the model it names.
+- A reply already under way keeps the models and settings it started with:
+  hiding a model or changing its prices or ticks applies from the next
+  message.
+- The daily cap is checked when a chat request is held, not again right
+  before it's sent: a cap turned on in that moment doesn't stop that one
+  request (as before 1.9.0; a later fix).
+- If you change a model's prices while a request is under way, it's counted
+  at the new prices when it finishes, not the ones it was estimated with
+  (as before 1.9.0; a later fix).
 - New image and video models still come in their own checked releases, and
   the Batch page's model choice ignores hiding.
 
