@@ -609,6 +609,13 @@ function NewModelFields({ model }: { model: ModelInfo }) {
           onSave={(outputUsd) => save({ outputUsd })}
         />
         <LongestReplyInput value={cur.maxOutput} onSave={(maxOutput) => save({ maxOutput })} />
+        <label
+          className="flex items-center gap-1.5"
+          title="The app's tools (make and edit images, video): only once both prices are entered"
+        >
+          <Checkbox checked={cur.tools} onCheckedChange={(v) => save({ tools: v === true })} />
+          Can use tools (make images)
+        </label>
         <label className="flex items-center gap-1.5">
           <Checkbox checked={cur.vision} onCheckedChange={(v) => save({ vision: v === true })} />
           Sees images

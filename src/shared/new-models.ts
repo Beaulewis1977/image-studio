@@ -5,9 +5,9 @@
 //
 // Such a model gets only what every model of its provider's API takes: no
 // reasoning effort, no PDFs, no built-in image tool, no resume after a
-// restart, no tools. It follows the custom endpoints' unknown-price rules,
-// reused as they are: until you enter both prices every request asks on the
-// PC, and with the daily cap on it's a hard stop. Your entry reuses the
+// restart. It follows the custom endpoints' unknown-price rules, reused as
+// they are: until you enter both prices every request asks on the PC (no
+// tools), and with the daily cap on it's a hard stop. Your entry reuses the
 // custom endpoint's model fields (src/shared/endpoints.ts), except that a
 // price must be more than $0 (a $0 would let an OpenAI or Google model past
 // the cap and the budgets). Pure: no Node, no DOM.
@@ -20,7 +20,7 @@ const price = z.number().finite().positive().max(1_000_000).nullable()
 
 /** What you entered for a new chat model (Settings → Providers & accounts). */
 export const newModelSchema = endpointModelSchema
-  .pick({ vision: true, maxOutput: true })
+  .pick({ tools: true, vision: true, maxOutput: true })
   .extend({
     /** USD per 1M input tokens. null: not set (unknown). */
     inputUsd: price,
@@ -31,10 +31,11 @@ export const newModelSchema = endpointModelSchema
 
 export type NewModel = z.infer<typeof newModelSchema>
 
-/** Nothing entered: no prices (unknown), no images, the custom endpoints' longest reply. */
+/** Nothing entered: no prices (unknown), no tools, no images, the custom endpoints' longest reply. */
 export const NEW_MODEL_DEFAULTS: NewModel = {
   inputUsd: null,
   outputUsd: null,
+  tools: false,
   vision: false,
   maxOutput: DEFAULT_MAX_OUTPUT
 }
@@ -61,12 +62,16 @@ export function newModelEntry(
   )
 }
 
-/** What the model can do: text, and images when you ticked "Sees images". */
+/**
+ * What the model can do: the app's tools only when you ticked them and both
+ * prices are entered (the custom endpoints' rule: one OK, one request until
+ * then), images when you ticked "Sees images".
+ */
 export function newChatCaps(s: NewModel): ChatCaps {
   return {
     streaming: true,
     maxOutputTokens: s.maxOutput,
-    functionTools: false,
+    functionTools: s.tools && !newModelMissing(s).length,
     imageInput: s.vision,
     pdfInput: false
   }

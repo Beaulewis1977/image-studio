@@ -287,3 +287,58 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
     expect(posts()[0].body.max_output_tokens).toBe(2000)
   })
 })
+
+describe('tools for new chat models (your tick, and both prices)', () => {
+  it('the tick does nothing until both prices are entered', () => {
+    const ticked = { ...NEW_MODEL_DEFAULTS, tools: true }
+    expect(newModelInfo(NOVA, ticked).chat?.functionTools).toBe(false)
+    expect(newModelInfo(NOVA, { ...ticked, inputUsd: 8 }).chat?.functionTools).toBe(false)
+    expect(newModelInfo(NOVA, { ...ticked, inputUsd: 8, outputUsd: 40 }).chat?.functionTools).toBe(
+      true
+    )
+    expect(
+      newModelInfo(NOVA, { ...NEW_MODEL_DEFAULTS, inputUsd: 8, outputUsd: 40 }).chat?.functionTools
+    ).toBe(false)
+  })
+
+  it("a priced new OpenAI model makes images through the app's tools, sent without strict", async () => {
+    h = await chatHarness('mm-tools', CAP_OFF)
+    h.settings.models.added = {
+      'openai:gpt-7-nova': { ...NEW_MODEL_DEFAULTS, inputUsd: 8, outputUsd: 40, tools: true }
+    }
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Draw a red fox', {
+        chatModel: NOVA,
+        mode: 'chat',
+        imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' }
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const first = posts()[0].body
+    const tools = first.tools as { name: string; type: string; strict?: boolean }[]
+    // The app's own tools (never OpenAI's built-in image tool), without strict.
+    expect(tools.map((t) => t.type)).not.toContain('image_generation')
+    expect(tools.map((t) => t.name)).toContain('create_image')
+    expect(tools.every((t) => t.strict === undefined)).toBe(true)
+    expect(first.reasoning).toBeUndefined()
+    // The image came from the Images API (the app's tool), at its own price.
+    expect(h.fake.calls.some((c) => c.path === '/v1/images/generations')).toBe(true)
+    expect(a.cost?.unknown).toBe(false)
+  })
+
+  it('ticked but unpriced: no tools are sent (one OK, one request)', async () => {
+    h = await chatHarness('mm-tools-unpriced', CAP_OFF)
+    h.settings.models.added = { 'openai:gpt-7-nova': { ...NEW_MODEL_DEFAULTS, tools: true } }
+    const s = h.chat.createSession()
+    const m = await h.chat.send(s.id, h.draft('Draw a red fox', { chatModel: NOVA, mode: 'chat' }))
+    await waitingOk(s.id)
+    await h.chat.confirm(s.id, m.id, null, true)
+    await h.idle(s.id)
+    expect(posts()).toHaveLength(1)
+    expect(posts()[0].body.tools).toBeUndefined()
+    expect(h.fake.calls.some((c) => c.path === '/v1/images/generations')).toBe(false)
+  })
+})

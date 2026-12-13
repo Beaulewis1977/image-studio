@@ -34,7 +34,7 @@
 //   The conversation-state guide's chained examples send only the new input
 //   (https://developers.openai.com/api/docs/guides/conversation-state).
 
-import { complexityConfirmed, fidelityConfirmed } from './capabilities'
+import { chatCapabilities, complexityConfirmed, fidelityConfirmed } from './capabilities'
 import { createHash } from 'node:crypto'
 import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
@@ -255,12 +255,15 @@ export async function buildBody(
   if (!chained && req.instructions.trim())
     input.push({ role: 'developer', content: req.instructions })
   input.push(...(await toInput(items, { chained, textOnly: req.textOnly })))
+  // A new chat model (1.9.0) gets the app's tools without strict mode (not
+  // confirmed for it), like a custom endpoint: each tool checks its own arguments.
+  const strict = !!chatCapabilities(req.model)
   const tools: Json[] = req.tools.map((t) => ({
     type: 'function',
     name: t.name,
     description: t.description,
     parameters: t.parameters,
-    strict: true
+    ...(strict ? { strict: true } : {})
   }))
   if (req.nativeImage) {
     const tool = imageToolConfig(req.nativeImage.model, req.nativeImage.options)
