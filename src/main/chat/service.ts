@@ -2202,13 +2202,15 @@ export class ChatService {
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
     const est = await this.estimate(sid, draftOf(next), next.origin)
-    // An OK covers the reasons it was shown: a new one (another chat filled a
-    // budget meanwhile, part of it would now be billed to card) asks again.
+    // A stop, for any reason (a model refused, a hard stop), is a stop: it
+    // waits with that reason and nothing is sent (round 2 of the 1.9.0
+    // review: nothing ignores a blocked result). An OK covers the reasons it
+    // was shown: a new one (another chat filled a budget meanwhile, part of it
+    // would now be billed to card) asks again.
     const need =
+      (est.confirm?.blocked ? est.confirm : undefined) ??
       this.paid.capBlock(est.cost, !!est.video) ??
-      (est.confirm &&
-      !est.confirm.blocked &&
-      uncovered(est.confirm, approvedFor(rt, next.id)).length
+      (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id)).length
         ? est.confirm
         : undefined)
     // It waits, and the queue stops behind it (nothing is sent).
@@ -2292,18 +2294,24 @@ export class ChatService {
     // A video asks as any new clip does (at its bound, on the PC). A spending
     // record that can't be read is a hard stop first (1.8.1): no OK asked for.
     const unreadable = this.d.spend.unreadable ? this.paid.capBlock(est.cost, !!est.video) : null
-    const need = unreadable
-      ? unreadable
-      : est.video
-        ? (est.confirm ?? null)
-        : gate({
-            estimate: est.cost,
-            spending: this.d.settings().spending,
-            ...this.d.spend.snapshot(est.cost),
-            // Sending again at a known $0 can't charge anything twice: no question.
-            mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
-            ...this.from(origin, user.helper)
-          })
+    // A stop the estimate shows, for any reason (a model refused, a hard
+    // stop), stays the answer: the gate worked out again below never replaces
+    // it with a question (round 2 of the 1.9.0 review).
+    const stop = est.confirm?.blocked ? est.confirm : null
+    const need = stop
+      ? stop
+      : unreadable
+        ? unreadable
+        : est.video
+          ? (est.confirm ?? null)
+          : gate({
+              estimate: est.cost,
+              spending: this.d.settings().spending,
+              ...this.d.spend.snapshot(est.cost),
+              // Sending again at a known $0 can't charge anything twice: no question.
+              mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
+              ...this.from(origin, user.helper)
+            })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)

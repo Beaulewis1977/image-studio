@@ -744,6 +744,26 @@ describe('round 2: one availability check, where money is held (fixes 1 and 2)',
     expect(posts()).toHaveLength(before)
   })
 
+  it('Retry that would ask "may charge again": the stop is the answer, never a price question (fix 2)', async () => {
+    h = await chatHarness('mm2-retry-stop', {
+      ...CAP_OFF,
+      advanced: { resumableChats: false }
+    })
+    // Cut mid-stream with store: false: it may have been charged, and can't be read back.
+    h.key.value = 'sk-fake-drop_mid-chattestchat01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Say hi', { chatModel: SOL, mode: 'general' }))
+    const a = reply(await h.idle(s.id))
+    expect(a.charged).toBe('maybe')
+    h.settings.models.hidden = ['openai:gpt-6.2-sol']
+    await h.chat.retry(s.id, a.id)
+    expect(reply(await h.messages(s.id)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true
+    })
+    expect(posts()).toHaveLength(1)
+  })
+
   it('hidden is by id: a key switch cleared the list, the hidden new model stays refused (P2 #2)', async () => {
     const { unusableWhy } = await import('../src/shared/model-choice')
     h = await chatHarness('mm2-hidden-unread', CAP_OFF)
