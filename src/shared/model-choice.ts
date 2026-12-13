@@ -1,8 +1,9 @@
 // Whether the models a request uses can be used (1.9.0, the Model manager;
 // round 1 of its review, approved 2026-12-13: a refusal, never a fallback;
 // round 2: one check, made where money is held). A model that's hidden in
-// Settings, shut down, no longer offered, or missing from a models list that
-// was read, is never swapped for another: the estimate and Send say so, and nothing is sent until
+// Settings, shut down, no longer offered, missing from a models list that was
+// read, or whose provider (a custom endpoint you removed) is gone, is never
+// swapped for another: the estimate and Send say so, and nothing is sent until
 // you pick another.
 //
 // "Hidden" is your saved list (Settings → models.hidden, by `provider:model`),
@@ -35,16 +36,26 @@ export function unusableWhy(
   if (!ref) return null
   if (hidden.includes(refKey(ref))) return 'hidden'
   if (!catalog) return null
+  // Its provider isn't here, or it's a custom endpoint you removed: gone, with
+  // or without a models list (round 2, P2 #5).
+  const p = catalog.providers.find((x) => x.id === ref.provider)
+  if (!p || p.removed) return 'gone'
   const m = findModel(catalog, ref)
   if (m) return isShutDown(m.shutdownDate, now) || !m[kind] ? 'gone' : null
-  // Not in the catalog: unavailable only when its provider's list was read (a
-  // list not read yet, or no key, changes nothing).
-  const p = catalog.providers.find((x) => x.id === ref.provider)
-  return p?.hasKey && p.fetchedAt ? 'gone' : null
+  // Not in the catalog: unavailable when its provider's list is known: a
+  // custom endpoint's (the models you set up), or one read with a key. A list
+  // not read yet changes nothing.
+  return p.kind === 'custom' || (p.hasKey && p.fetchedAt) ? 'gone' : null
 }
 
+/** Its label: from the catalog, else a removed endpoint's saved one, else its id. */
 function label(catalog: Catalog | null, ref: ModelRef): string {
-  return findModel(catalog, ref)?.label ?? ref.model
+  const saved = catalog?.providers.find((p) => p.id === ref.provider)?.removed?.labels
+  return (
+    findModel(catalog, ref)?.label ??
+    (saved && Object.hasOwn(saved, ref.model) ? saved[ref.model] : undefined) ??
+    ref.model
+  )
 }
 
 /** Where it's chosen (a default, a project, a preset, the composer): why it won't send. */

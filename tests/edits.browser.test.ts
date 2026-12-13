@@ -380,6 +380,43 @@ describe('image card actions', () => {
     }
   })
 
+  it('Regenerate of an image from an endpoint you removed says so, offers a picker, and shows the model you pick (1.9.0, round 2: P2 #5)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { customProvider: true })
+    try {
+      await withImage(page)
+      await page.evaluate(() => {
+        const stub = (
+          globalThis as unknown as {
+            stub: { genImageRef: unknown; removeCustomProvider: () => void }
+          }
+        ).stub
+        stub.genImageRef = { provider: 'custom-1', model: 'my-image' }
+        stub.removeCustomProvider()
+      })
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      const card = page.locator('[data-image-card="done"]')
+      await expect.poll(() => card.count()).toBe(1)
+      await card.hover()
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.getByRole('menuitem', { name: /Regenerate/ }).click()
+      const dialog = page.locator('[data-image-action="regenerate"]')
+      const choose = dialog.locator('[data-regenerate-model]')
+      await expect.poll(() => choose.textContent()).toMatch(/my-image isn’t available/)
+      // It runs with the model it was made with: that's the one shown.
+      expect(await dialog.locator('[data-action-model]').textContent()).toBe('Direct with my-image')
+      await choose.locator('[data-model-picker]').click()
+      await page.locator('[data-model-option="openai:gpt-image-2.6-sunburst"]').click()
+      await expect
+        .poll(() => dialog.locator('[data-action-model]').textContent())
+        .toMatch(/^Direct with GPT.Image 2\.6 Sunburst \(it was made with my-image\)$/i)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Versions shows the lineage as a tree you can use from the keyboard', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

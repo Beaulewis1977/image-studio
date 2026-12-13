@@ -22,7 +22,7 @@ import type {
 } from '../../src/shared/entities'
 import type { ImageFacts } from '../../src/shared/edits'
 import { pushRecent } from '../../src/shared/picker'
-import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers/types'
+import { refKey, type Catalog, type ModelInfo, type ModelRef } from '../../src/shared/providers/types'
 import { buildCatalog } from '../../src/main/providers/openai/catalog'
 import { catalogInfo } from '../../src/main/providers/openai/model-info'
 import { applySettingsPatch } from '../../src/shared/settings-schema'
@@ -155,6 +155,8 @@ export interface StubState {
   nextAttach: string[]
   /** While set, estimateImageAction waits here until the test lets it through. */
   estimateHold: (() => void)[] | null
+  /** The model the tests' generated images (gen-N) say they were made with (none by default). */
+  genImageRef: ModelRef | null
   /** Tests: take a note off a reply, as the app does when it no longer applies (1.7.2). */
   takeOffNotice?: (sid: string, id: string, text: string) => void
   /** Picks wait (unanswered) until the test releases them. */
@@ -456,6 +458,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     calls: [],
     nextAttach: [],
     estimateHold: null,
+    genImageRef: null,
     attachHold: null,
     endModelsRefresh: () => undefined,
     removeCustomProvider: () => undefined,
@@ -1882,6 +1885,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         height: 1024,
         prompt: id === 'gen-1' ? 'a red fox' : 'make it night',
         createdAt: Date.now() - (id === 'gen-1' ? 2000 : 1000),
+        ...(state.genImageRef ? { imageRef: state.genImageRef } : {}),
         ...(id === 'gen-2'
           ? {
               parentId: 'gen-1',
