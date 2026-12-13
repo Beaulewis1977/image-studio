@@ -31,8 +31,9 @@ and Google's models reference, Interactions guide and deprecations page.
   than $0; Longest reply; Sees images; Can use tools), like a custom
   endpoint's. OpenAI's cached input counts at your input price and cache
   writes at 1.25x it (OpenAI's rate for GPT-5.6 and later). A Longest reply
-  out of range (or one whose save failed) says so and goes back to the
-  saved number, for custom endpoints too.
+  out of range says so and goes back to the saved number; after a save
+  that failed it shows the number saved now (another save may have landed
+  meanwhile) and names it, for custom endpoints too.
 - **What a new model is sent:** only what every model of that API takes:
   no reasoning effort, PDFs or OpenAI's built-in image tool, and never
   picked up after a restart (an interrupted reply shows Retry). Images only
@@ -43,9 +44,11 @@ and Google's models reference, Interactions guide and deprecations page.
   model that's hidden, shut down, no longer offered, missing from a models
   list that was read, or from a custom endpoint you removed is never
   swapped for another. Every model a message uses is checked (the chat
-  model, the image model and its SVG author, and the video model, as the
-  message is routed when it's sent), at the moment what it may cost is
-  held: wherever it's used (your default, a project, a preset, a chat, a
+  model, the image model and its SVG author as you saved it, the image
+  model OpenAI's image tool will really use when it remembers that 2.6 was
+  refused there, and the video model, as the message is routed when it's
+  sent), at the moment what it may cost is held. A saved SVG author that's
+  no longer offered is refused too, never turned into Default: wherever it's used (your default, a project, a preset, a chat, a
   queued message, the phone, Retry, Regenerate, Edit & resend, the prompt
   helper, Direct) the estimate and Send say "X is hidden or not available:
   pick another model", and nothing is sent. A queued message waits with
@@ -80,7 +83,8 @@ and Google's models reference, Interactions guide and deprecations page.
   cap (it isn't sent), instead of falling back to its estimate.
 - A queued message or a Retry stops at any hard stop the estimate shows
   (it waits, or the reply says why), and never asks a price question in
-  its place.
+  its place. A Retry stopped that way, or whose question you cancel,
+  forgets your OK: once the stop is lifted, the next Retry asks again.
 - A request OpenAI doesn't keep (store: false) is never picked up by its
   id: 1.8.4 wrote one down for a streamed reply, and the jobs journal now
   drops it when it's read, so after the update such a reply is marked
