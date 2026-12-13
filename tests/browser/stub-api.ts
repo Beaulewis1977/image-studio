@@ -22,7 +22,12 @@ import type {
 } from '../../src/shared/entities'
 import type { ImageFacts } from '../../src/shared/edits'
 import { pushRecent } from '../../src/shared/picker'
-import { refKey, type Catalog, type ModelInfo, type ModelRef } from '../../src/shared/providers/types'
+import {
+  refKey,
+  type Catalog,
+  type ModelInfo,
+  type ModelRef
+} from '../../src/shared/providers/types'
 import { buildCatalog } from '../../src/main/providers/openai/catalog'
 import { catalogInfo } from '../../src/main/providers/openai/model-info'
 import { applySettingsPatch } from '../../src/shared/settings-schema'
