@@ -66,10 +66,8 @@ export class ProviderRegistry {
 
   model(ref: ModelRef | null | undefined): ModelInfo | undefined {
     if (!ref) return undefined
-    return this.byId
-      .get(ref.provider)
-      ?.models()
-      .find((m) => m.ref.model === ref.model)
+    const p = this.byId.get(ref.provider)
+    return p?.models().find((m) => m.ref.model === ref.model) ?? p?.unlisted?.(ref.model)
   }
 
   /** Every provider (summaries), and the models of those with a key (the ones you hid marked). */

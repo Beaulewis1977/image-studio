@@ -90,6 +90,8 @@ export interface ChatHarness {
   fallback: ToolFallback
   efforts: EffortMemory
   openai: OpenAIProvider
+  /** OpenAI's models list cache (clear() as when the key changes). */
+  openaiModels: ModelsService
   grants: DownloadGrants
   /** Every fetch the providers made went through this policy (as the app's guarded fetch). */
   policy: NetPolicy
@@ -279,7 +281,8 @@ export async function chatHarness(
       registry,
       fallback,
       efforts,
-      openai
+      openai,
+      openaiModels: models
     })
   }
   await build()

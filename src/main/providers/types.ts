@@ -537,6 +537,13 @@ export interface Provider {
   hasKey(): boolean
   /** The models this key can use, with their capabilities (from the cache when offline). */
   models(): ModelInfo[]
+  /**
+   * A model that isn't in models() (1.9.0, round 1 of review, P1 #4): a chat
+   * model its capability map doesn't know is a new model with your saved
+   * entry, whether or not the models list has been read (never a known
+   * model's defaults). undefined: a mapped model, or the provider has none.
+   */
+  unlisted?(model: string): ModelInfo | undefined
   /** Fetch the models list again (the connection test). */
   refreshModels(): Promise<void>
   /** The models list state changed (refresh started or ended, key changed). */

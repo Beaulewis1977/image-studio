@@ -300,6 +300,28 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
     expect(JSON.stringify(posts()[1].body)).toContain('input_image')
   })
 
+  it('with the models list not read (a key switch cleared it): still a new model’s limits (round 1: P1 #4)', async () => {
+    h = await chatHarness('mm-unread', CAP_OFF)
+    h.openaiModels.clear()
+    const pic = (await h.uploads.add(photo(64, 64), 'dot.png')).asset
+    const s = h.chat.createSession()
+    const m = await h.chat.send(
+      s.id,
+      h.draft('What is this?', {
+        chatModel: NOVA,
+        mode: 'general',
+        attachments: [{ assetId: pic.id, role: 'reference' as const }]
+      })
+    )
+    expect((await waitingOk(s.id)).confirm.reason).toBe('unknown-price')
+    await h.chat.confirm(s.id, m.id, null, true)
+    await h.idle(s.id)
+    const body = posts()[0].body
+    expect(body).toMatchObject({ store: false, max_output_tokens: 4096 })
+    expect(body.background).toBeUndefined()
+    expect(JSON.stringify(body)).not.toContain('input_image')
+  })
+
   it('a cut stream is never picked up again, after a restart either', async () => {
     h = await chatHarness('mm-unknown-cut', CAP_OFF)
     h.key.value = 'sk-fake-drop_mid-chattestchat01'

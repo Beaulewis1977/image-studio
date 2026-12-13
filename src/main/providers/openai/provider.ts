@@ -36,7 +36,8 @@ import {
 } from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
 import { noteImagesNotSent } from '../context-images'
-import { CAPABILITIES_CHECKED, chatCapabilities } from './capabilities'
+import { CAPABILITIES_CHECKED, chatCapabilities, imageCapabilities } from './capabilities'
+import { newModelEntry, newModelInfo } from '@shared/new-models'
 import { gifRefusal, isEffortRefusal, refusedOption, type EffortMemory } from './effort-memory'
 import { effortLabel, nearestEffort } from '@shared/options'
 
@@ -84,6 +85,12 @@ export class OpenAIProvider implements Provider {
 
   newModelPrices(model: string, s: NewModel) {
     return newModelPrices(model, s)
+  }
+
+  unlisted(model: string): ModelInfo | undefined {
+    if (chatCapabilities(model) || imageCapabilities(model)) return undefined
+    const ref = { provider: OPENAI_ID, model }
+    return newModelInfo(ref, newModelEntry(this.d.added?.(), ref))
   }
 
   hasKey(): boolean {

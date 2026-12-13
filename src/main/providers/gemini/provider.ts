@@ -80,6 +80,12 @@ export class GeminiProvider implements Provider {
     return newModelPrices(model, s)
   }
 
+  unlisted(model: string): ModelInfo | undefined {
+    if (mappedIds().includes(model)) return undefined
+    const ref = { provider: GEMINI_ID, model }
+    return newModelInfo(ref, newModelEntry(this.d.added?.(), ref))
+  }
+
   hasKey(): boolean {
     return this.d.hasKey()
   }
