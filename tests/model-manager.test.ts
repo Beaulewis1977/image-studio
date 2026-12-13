@@ -405,6 +405,26 @@ describe('tools for new chat models (your tick, and both prices)', () => {
     expect(a.cost?.unknown).toBe(false)
   })
 
+  it('with tools on, an image it can’t read still gets the note (round 1: P3 #14)', async () => {
+    h = await chatHarness('mm-tools-note', CAP_OFF)
+    h.settings.models.added = {
+      'openai:gpt-7-nova': { ...NEW_MODEL_DEFAULTS, inputUsd: 8, outputUsd: 40, tools: true }
+    }
+    const pic = (await h.uploads.add(photo(64, 64), 'dot.png')).asset
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('What is this?', {
+        chatModel: NOVA,
+        mode: 'chat',
+        attachments: [{ assetId: pic.id, role: 'reference' as const }]
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.notices).toContain(IMAGE_NOT_SENT)
+    expect(JSON.stringify(posts()[0].body)).not.toContain('input_image')
+  })
+
   it('ticked but unpriced: no tools are sent (one OK, one request)', async () => {
     h = await chatHarness('mm-tools-unpriced', CAP_OFF)
     h.settings.models.added = { 'openai:gpt-7-nova': { ...NEW_MODEL_DEFAULTS, tools: true } }
