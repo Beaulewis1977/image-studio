@@ -79,10 +79,10 @@ export function imagesUsage(model: string, u: unknown): UsageLine[] {
 /**
  * The chat model a request with these options names as its SVG author
  * (`svg.model`): only an SVG with one chosen ("Default" names none). The
- * request body and the availability check (round 2 of the 1.9.0 review) both
- * read it here.
+ * availability check reads the saved choice itself, before it's coerced
+ * (the option's `namesModel`), and refuses one that's no longer offered.
  */
-export function svgAuthor(o: ImageOptions): string | undefined {
+function svgAuthor(o: ImageOptions): string | undefined {
   const m = o.extras.svgModel
   return o.format === 'svg' && typeof m === 'string' && m !== 'default' ? m : undefined
 }

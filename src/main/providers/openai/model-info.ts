@@ -107,7 +107,8 @@ function extrasFor(c: ImageCapabilities, authors: SvgAuthor[]): OptionSpec[] {
         ...authors.map((a) => ({ value: a.id, label: a.label }))
       ],
       default: 'default',
-      when: { format: ['svg'] }
+      when: { format: ['svg'] },
+      namesModel: 'chat'
     })
   if (c.inputFidelity?.length)
     out.push({

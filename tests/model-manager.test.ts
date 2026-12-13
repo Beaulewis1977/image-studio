@@ -961,6 +961,72 @@ describe('round 2: one availability check, where money is held (fixes 1 and 2)',
   })
 })
 
+describe('round 3: what the request really uses, and Retry asking again', () => {
+  const FLARE = { provider: 'openai', model: 'gpt-image-2.6-flare' }
+  const gens = () =>
+    h!.fake.calls.filter((c) => c.method === 'POST' && c.path === '/v1/images/generations')
+  const svgImage = (author: string) => ({
+    ...h!.draft('').image,
+    size: '1024x1024',
+    quality: 'low',
+    format: 'svg',
+    count: 1,
+    extras: { moderation: 'auto', svgModel: author }
+  })
+
+  it('a saved SVG author that’s no longer offered is refused, never turned into Default: Send and Retry (P2 #1)', async () => {
+    h = await chatHarness('mm3-svg-gone', CAP_OFF)
+    // Refused before it ran (not charged): Retry would send it again without asking.
+    h.key.value = 'sk-fake-overloaded-chattestchat01'
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('a bakery logo', {
+        mode: 'direct',
+        imageModel: FLARE,
+        image: svgImage('gpt-6.2-sol')
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    const before = gens().length
+    // Saved by 1.8.4 with an author 1.9.0 doesn't offer (a new chat model is
+    // never an SVG author): the app closes, and opens with that message.
+    const msgPath = messagesPath(h.dataDir, s.id)
+    await h.restart({
+      before: async () => {
+        const text = await readFile(msgPath, 'utf8')
+        expect(text).toContain('"svgModel":"gpt-6.2-sol"')
+        await writeFile(
+          msgPath,
+          text.replaceAll('"svgModel":"gpt-6.2-sol"', '"svgModel":"gpt-7-nova"')
+        )
+      }
+    })
+    const refused = 'gpt-7-nova is hidden or not available: pick another model.'
+    await h.chat.retry(s.id, a.id)
+    expect(reply(await h.messages(s.id)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true,
+      message: refused
+    })
+    // Send and the estimate say the same.
+    const draft = h.draft('a bakery logo', {
+      mode: 'direct',
+      imageModel: FLARE,
+      image: svgImage('gpt-7-nova')
+    })
+    expect((await h.chat.estimate(s.id, draft)).confirm?.message).toBe(refused)
+    await expect(h.chat.send(s.id, draft)).rejects.toThrow(refused)
+    expect(gens()).toHaveLength(before)
+    // An SVG author that's offered, and "Default", still go.
+    for (const author of ['gpt-6.2-sol', 'default'])
+      expect(
+        (await h.chat.estimate(s.id, { ...draft, image: svgImage(author) })).confirm?.reason
+      ).not.toBe('model-unavailable')
+  })
+})
+
 describe('OpenAI’s 2.6 → 2.5 image-tool stand-in (round 1: P1 #6)', () => {
   it('is never a hidden model: the reply fails, not charged, and nothing is sent', async () => {
     h = await chatHarness('mm-standin', CAP_OFF)

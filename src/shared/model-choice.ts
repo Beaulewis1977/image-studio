@@ -20,6 +20,12 @@ export type ModelUse = 'chat' | 'image' | 'video'
 export interface UsedModel {
   ref: ModelRef
   use: ModelUse
+  /**
+   * false: an option names it (your saved choice) but doesn't offer it any
+   * more, so it's unavailable (round 3 of the review: never coerced to the
+   * option's default).
+   */
+  offered?: false
 }
 
 /**
@@ -81,7 +87,7 @@ export function modelRefusal(
   now: Date = new Date()
 ): string | null {
   for (const u of uses)
-    if (unusableWhy(catalog, u.ref, u.use, now, hidden))
+    if (u.offered === false || unusableWhy(catalog, u.ref, u.use, now, hidden))
       return `${label(catalog, u.ref)} is hidden or not available: pick another model.`
   return null
 }

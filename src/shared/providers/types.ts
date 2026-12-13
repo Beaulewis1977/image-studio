@@ -97,6 +97,13 @@ export type OptionSpec =
       when?: Record<string, string[]>
       /** Why it can't be used with this model ("not confirmed in the docs"): shown, never sent. */
       unavailable?: string
+      /**
+       * Its value names another model of the same provider, used as this
+       * (OpenAI's SVG author: a chat model); its default names none. The
+       * availability check reads your saved value before it's coerced
+       * (1.9.0, round 3 of the review).
+       */
+      namesModel?: 'chat' | 'image' | 'video'
     }
   | {
       id: string

@@ -14,7 +14,7 @@ import {
 } from '../types'
 import type { OpenAIClient } from './client'
 import { OPENAI_ID } from './ids'
-import { runImages, svgAuthor } from './images'
+import { runImages } from './images'
 import { catalogInfo, knownInfo } from './model-info'
 import type { ModelsService } from './models-service'
 import {
@@ -391,12 +391,6 @@ export class OpenAIProvider implements Provider {
   }
 
   readonly image = {
-    // The SVG author a request names (round 2 of the 1.9.0 review): checked
-    // like any model it uses, from the same function its request body reads.
-    alsoUses: (_model: string, options: Parameters<typeof svgAuthor>[0]) => {
-      const author = svgAuthor(options)
-      return author ? [{ provider: OPENAI_ID, model: author }] : []
-    },
     run: async (req: Parameters<typeof runImages>[1], ctx: Parameters<typeof runImages>[2]) => {
       try {
         return await runImages(this.d.client(), req, ctx)

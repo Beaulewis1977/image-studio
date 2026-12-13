@@ -75,6 +75,7 @@ import {
   coerceEffort,
   coerceExtra,
   coerceImageOptions,
+  extraApplies,
   refusedFormat,
   type ImageOptionValues
 } from '@shared/options'
@@ -1401,11 +1402,11 @@ export class ChatService {
    * Every model a request will use (1.9.0, round 2 of the review), routed as
    * it is when it runs. Direct sends one request: to the video model for a
    * Direct video with one chosen (runDirect), otherwise to the image model,
-   * with any model its options name (OpenAI's SVG author). General: the chat
-   * model. Chat: the chat model, the image model (the built-in tool or the
-   * app's image tools, with any model their options name for a new image or
-   * an edit), and the model each tool the turn offers runs with (create_video:
-   * the video model).
+   * with any model its options name (OpenAI's SVG author, as you saved it).
+   * General: the chat model. Chat: the chat model, the image model (the
+   * built-in tool or the app's image tools, with any model their options name
+   * for a new image or an edit), and the model each tool the turn offers runs
+   * with (create_video: the video model).
    */
   private modelsUsed(
     send: SendOptions,
@@ -1415,12 +1416,12 @@ export class ChatService {
       if (send.directVideo && send.videoModel) return [{ ref: send.videoModel, use: 'video' }]
       return [
         { ref: send.imageModel, use: 'image' },
-        ...this.imageAlso(send, [!!m.attachments?.length])
+        ...this.namedByOptions(send, [!!m.attachments?.length])
       ]
     }
     const out: UsedModel[] = [{ ref: send.chatModel, use: 'chat' }]
     if (send.mode === 'general') return out
-    out.push({ ref: send.imageModel, use: 'image' }, ...this.imageAlso(send, [false, true]))
+    out.push({ ref: send.imageModel, use: 'image' }, ...this.namedByOptions(send, [false, true]))
     const turn = this.turnFor(send, false)
     for (const t of this.tools.offered(turn)) {
       const ref = t.runsWith?.(turn)
@@ -1429,17 +1430,34 @@ export class ChatService {
     return out
   }
 
-  /** The models an image request names besides its image model (OpenAI: the SVG author). */
-  private imageAlso(send: SendOptions, forEdit: boolean[]): UsedModel[] {
-    const ops = this.d.registry.get(send.imageModel.provider)?.image
-    if (!ops?.alsoUses) return []
+  /**
+   * The models an image request's options name (OpenAI's SVG author), read
+   * from your saved choice before anything coerces it (round 3 of the
+   * review): one the option no longer offers is refused like any unavailable
+   * model, never turned into its default. Only an option that's sent with
+   * the request as it will go (a new image, or an edit), set to anything but
+   * its default (the provider's own).
+   */
+  private namedByOptions(send: SendOptions, forEdit: boolean[]): UsedModel[] {
     const info = this.d.registry.model(send.imageModel)
-    return forEdit.flatMap((edit) =>
-      ops.alsoUses!(send.imageModel.model, this.imageOptions(send, info, edit)).map((ref) => ({
-        ref,
-        use: 'chat' as const
-      }))
-    )
+    const caps = info?.image
+    if (!caps) return []
+    const out: UsedModel[] = []
+    for (const spec of caps.extras) {
+      if (spec.kind !== 'choice' || !spec.namesModel || spec.unavailable) continue
+      const saved = send.image.extras?.[spec.id]
+      if (typeof saved !== 'string' || saved === spec.default) continue
+      const sent = forEdit.some((edit) =>
+        extraApplies(spec, coerceImageOptions(send.image, caps, info.label, edit).value)
+      )
+      if (!sent) continue
+      out.push({
+        ref: { provider: send.imageModel.provider, model: saved },
+        use: spec.namesModel,
+        ...(spec.choices.some((c) => c.value === saved) ? {} : { offered: false as const })
+      })
+    }
+    return out
   }
 
   /**
