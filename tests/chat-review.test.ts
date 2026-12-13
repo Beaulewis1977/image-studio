@@ -710,11 +710,11 @@ describe('the daily cap bounds a reply’s output', () => {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
     })
     const s = h.chat.createSession()
-    // GPT-5.5 Pro (on the fake's list: 1.9.0 sends a model that isn't listed
-    // with its fallback instead), $180 / 1M output tokens like GPT-5.4 Pro.
+    // GPT-5.4 Pro streams (the streaming path), $180 / 1M output tokens; it's
+    // on the fake's list (1.9.0 refuses a model a read list doesn't have).
     await h.chat.send(
       s.id,
-      h.draft('Write a haiku', { chatModel: { provider: 'openai', model: 'gpt-5.5-pro' } })
+      h.draft('Write a haiku', { chatModel: { provider: 'openai', model: 'gpt-5.4-pro' } })
     )
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
@@ -1190,6 +1190,36 @@ describe('a resumed request is handled the way it was sent', () => {
 describe('an image model that bills text output under the cap', () => {
   // GPT Image 1.5 can't be bounded (boundImage, tested above). It shut down on
   // 2026-12-01, so since 1.9.0 a request naming it is refused.
+  it('the daily cap refuses an image whose output can’t be bounded: nothing is sent', async () => {
+    h = await chatHarness('review5-image-unbounded', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    // An SVG's author writes it with no documented limit (boundImage: null).
+    await h.chat.send(
+      s.id,
+      h.draft('a bakery logo', {
+        mode: 'direct',
+        imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' },
+        image: {
+          ...h.draft('').image,
+          size: '1024x1024',
+          quality: 'low',
+          format: 'svg',
+          count: 1,
+          extras: { moderation: 'auto', svgModel: 'default' }
+        }
+      })
+    )
+    await h.idle(s.id)
+    // A hard stop at Send: it waits as the daily cap's stop (no OK possible).
+    expect((await h.chat.waiting(s.id))[0]?.confirm).toMatchObject({
+      reason: 'daily-cap',
+      blocked: true
+    })
+    expect(imagePosts(h)).toBe(0)
+  })
+
   it('GPT Image 1.5 (shut down) is refused: nothing is sent', async () => {
     h = await chatHarness('review5-image-15', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }

@@ -109,6 +109,13 @@ export const FAKE_MODELS: ApiModel[] = [
     shutdown_date: null
   },
   {
+    id: 'gpt-5.4-pro',
+    object: 'model',
+    created: created('2026-03-05'),
+    owned_by: 'system',
+    shutdown_date: null
+  },
+  {
     id: 'gpt-5',
     object: 'model',
     created: created('2025-08-07'),
