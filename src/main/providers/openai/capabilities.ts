@@ -3,8 +3,9 @@
 // GET /v1/models only lists model ids (with `created`, `owned_by` and a
 // `shutdown_date`): it says nothing about capabilities. So the app keeps this
 // map, keyed by the ids /v1/models returns, and only offers models that are
-// both listed for the key AND known here (or recognisably part of a known
-// family, offered with a "not fully known" note).
+// both listed for the key AND known here. A chat model it doesn't know yet is
+// offered only by a strict name rule (isNewChatModel, 1.9.0), as "New" with no
+// guessed options; an image model it doesn't know is never offered.
 //
 // Checked against OpenAI's docs on 2026-11-18:
 //   https://developers.openai.com/api/docs/models/all
@@ -555,40 +556,42 @@ export function chatCapabilities(id: string): ChatCapabilities | undefined {
   return CHAT_FAMILIES.find((c) => c.family === f)
 }
 
-/** Looks like an image model this map doesn't know yet (a newer GPT Image). */
-export function looksLikeImageModel(id: string): boolean {
-  return /^gpt-image-/.test(id) && !(id in SHUT_DOWN_MODELS)
-}
+/**
+ * Words after the version that make a `gpt-…` id something other than an
+ * everyday chat model: never offered as a new one.
+ */
+const NOT_CHAT_WORDS = new Set([
+  'pro',
+  'codex',
+  'cyber',
+  'search',
+  'audio',
+  'realtime',
+  'live',
+  'transcribe',
+  'tts',
+  'oss',
+  'image',
+  'embedding'
+])
 
-/** Looks like a mainline GPT chat model this map doesn't know yet (gpt-6.3-…, gpt-7…). */
-export function looksLikeChatModel(id: string): boolean {
-  if (!/^gpt-\d/.test(id) || /^gpt-image-/.test(id)) return false
-  // Not the special-purpose ones: audio, realtime, search, transcription, codex, cyber, chat-latest, pro.
-  return !/(audio|realtime|search|transcribe|tts|codex|cyber|chat-latest|-pro\b|instruct|embedding)/.test(
-    id
-  )
-}
-
-/** Conservative options for an image model the map doesn't know. */
-export function fallbackImageCapabilities(id: string): ImageCapabilities {
-  return {
-    ...OLD_GEN,
-    family: familyOf(id),
-    label: id,
-    blurb: 'Newer model: only common options are offered'
-  }
-}
-
-export function fallbackChatCapabilities(id: string): ChatCapabilities {
-  return {
-    family: familyOf(id),
-    label: id,
-    blurb: 'Newer model: only common efforts are offered',
-    efforts: ['low', 'medium', 'high'],
-    defaultEffort: 'medium',
-    effortsSource: 'https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort',
-    imageTool: true,
-    effortsUnconfirmed: true,
-    defaultUnconfirmed: true
-  }
+/**
+ * A chat model this map doesn't know yet (1.9.0, the Model manager; approved
+ * 2026-12-13). OpenAI's models list says nothing about what a model does (it
+ * has only id, created, object, owned_by and shutdown_date:
+ * https://developers.openai.com/api/reference/resources/models/methods/list,
+ * checked 2026-12-12), so this is a strict name rule, not a guess about
+ * options: `gpt-<version>`, at most one word, maybe a date (gpt-7,
+ * gpt-6.3-astra, gpt-6.3-astra-2026-12-01), with no shutdown date announced (a
+ * retiring model isn't new). Configurations (…-healthcare), pro, codex, audio,
+ * realtime and the like, fine-tunes (ft:…) and image models never pass. Such a
+ * model gets only what every Responses model takes (no effort, no built-in
+ * image tool, no PDFs): see src/shared/new-models.ts.
+ */
+export function isNewChatModel(id: string, shutdownDate?: string | null): boolean {
+  if (shutdownDate) return false
+  if (chatCapabilities(id) || imageCapabilities(id)) return false
+  if (id in SHUT_DOWN_MODELS || familyOf(id) in SHUT_DOWN_MODELS) return false
+  const m = /^gpt-\d+(?:\.\d+)?(?:-([a-z]+))?(?:-\d{4}-\d{2}-\d{2})?$/.exec(id)
+  return !!m && !(m[1] && NOT_CHAT_WORDS.has(m[1]))
 }

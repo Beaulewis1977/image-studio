@@ -1,0 +1,96 @@
+// New chat models (1.9.0, the Model manager; approved 2026-12-13): chat models
+// a built-in provider's models list has (OpenAI, Google Gemini) that its
+// capability map doesn't know yet. Each provider decides which listed ids are
+// chat models by a strict name rule (isNewChatModel in its capabilities.ts).
+//
+// Such a model gets only what every model of its provider's API takes: no
+// reasoning effort, no PDFs, no built-in image tool, no resume after a
+// restart. It follows the custom endpoints' unknown-price rules, reused as
+// they are: until you enter both prices every request asks on the PC (no
+// tools), and with the daily cap on it's a hard stop. Your entry reuses the
+// custom endpoint's model fields (src/shared/endpoints.ts), except that a
+// price must be more than $0 (a $0 would let an OpenAI or Google model past
+// the cap and the budgets). Pure: no Node, no DOM.
+
+import { z } from 'zod'
+import { DEFAULT_MAX_OUTPUT, endpointModelSchema } from './endpoints'
+import { refKey, type ChatCaps, type ModelInfo, type ModelRef } from './providers/types'
+
+const price = z.number().finite().positive().max(1_000_000).nullable()
+
+/** What you entered for a new chat model (Settings → Providers & accounts). */
+export const newModelSchema = endpointModelSchema
+  .pick({ tools: true, vision: true, maxOutput: true })
+  .extend({
+    /** USD per 1M input tokens. null: not set (unknown). */
+    inputUsd: price,
+    /** USD per 1M output tokens. null: not set (unknown). */
+    outputUsd: price
+  })
+  .strict()
+
+export type NewModel = z.infer<typeof newModelSchema>
+
+/** Nothing entered: no prices (unknown), no tools, no images, the custom endpoints' longest reply. */
+export const NEW_MODEL_DEFAULTS: NewModel = {
+  inputUsd: null,
+  outputUsd: null,
+  tools: false,
+  vision: false,
+  maxOutput: DEFAULT_MAX_OUTPUT
+}
+
+/** The prices a new model still needs (empty: both entered). */
+export function newModelMissing(s: NewModel): string[] {
+  return [...(s.inputUsd === null ? ['input'] : []), ...(s.outputUsd === null ? ['output'] : [])]
+}
+
+/** A dated snapshot id → its family (`gpt-7-nova-2026-12-08` → `gpt-7-nova`). */
+function familyId(id: string): string {
+  return id.replace(/-\d{4}-\d{2}-\d{2}$/, '')
+}
+
+/** Your entry for a model (its own, else its family's), or the defaults. */
+export function newModelEntry(
+  added: Record<string, NewModel> | undefined,
+  ref: ModelRef
+): NewModel {
+  return (
+    added?.[refKey(ref)] ??
+    added?.[refKey({ provider: ref.provider, model: familyId(ref.model) })] ??
+    NEW_MODEL_DEFAULTS
+  )
+}
+
+/** What the model can do: tools only with both prices (the custom endpoints' rule). */
+export function newChatCaps(s: NewModel): ChatCaps {
+  return {
+    streaming: true,
+    maxOutputTokens: s.maxOutput,
+    functionTools: s.tools && !newModelMissing(s).length,
+    imageInput: s.vision,
+    pdfInput: false
+  }
+}
+
+/** The picker's price line. */
+export function newPriceHint(s: NewModel): string {
+  return newModelMissing(s).length
+    ? 'Price not set'
+    : `$${s.inputUsd} in · $${s.outputUsd} out / 1M tokens (your prices)`
+}
+
+/** A new chat model as the pickers and the chat service see it (`known: false`). */
+export function newModelInfo(ref: ModelRef, s: NewModel): ModelInfo {
+  const family = familyId(ref.model)
+  const snapshot = family !== ref.model
+  return {
+    ref,
+    label: snapshot ? `${family} (${ref.model.slice(family.length + 1)})` : ref.model,
+    blurb: 'New: not in the app’s model list yet',
+    chat: newChatCaps(s),
+    known: false,
+    ...(snapshot ? { snapshot: true } : {}),
+    priceHint: newPriceHint(s)
+  }
+}

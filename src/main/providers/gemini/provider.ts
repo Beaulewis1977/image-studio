@@ -24,7 +24,8 @@ import type {
   Provider,
   VideoRequest
 } from '../types'
-import { GEMINI_ID, mappedIds, modelInfo } from './capabilities'
+import { GEMINI_ID, isNewChatModel, mappedIds, modelInfo } from './capabilities'
+import { newModelEntry, newModelInfo, type NewModel } from '@shared/new-models'
 import type { GeminiClient } from './client'
 import { noteAfterTools, runChat, runImages } from './interactions'
 import type { GeminiModels } from './models'
@@ -44,6 +45,8 @@ export interface GeminiProviderDeps {
   client: () => GeminiClient
   models: GeminiModels
   hasKey: () => boolean
+  /** What you entered for new chat models (1.9.0; absent: nothing). */
+  added?: () => Record<string, NewModel>
   now?: () => Date
   /** How long a clip's stream may go quiet, and its size limit (tests make them small). */
   videoTiming?: VideoTiming
@@ -79,16 +82,25 @@ export class GeminiProvider implements Provider {
   /**
    * The mapped models the key can use (the list read from Google), or all the
    * mapped ones when it hasn't been read yet (so a chosen model still shows
-   * with its options; requests say when the key can't use it).
+   * with its options; requests say when the key can't use it). Then (1.9.0)
+   * the new chat models the list has: generateContent and isNewChatModel.
    */
   models(): ModelInfo[] {
     const ids = this.d.models.ids()
     const allowed = ids ? new Set(ids) : null
     const hint = (id: string): string | undefined => chatHint(id, this.now())
-    return mappedIds()
+    const mapped = mappedIds()
       .filter((id) => !allowed || allowed.has(id))
       .map((id) => modelInfo(id, hint))
       .filter((m): m is ModelInfo => !!m)
+    const added = this.d.added?.()
+    const fresh = (ids ?? [])
+      .filter((id) => this.d.models.generates(id) && isNewChatModel(id))
+      .map((id) => {
+        const ref = { provider: GEMINI_ID, model: id }
+        return newModelInfo(ref, newModelEntry(added, ref))
+      })
+    return [...mapped, ...fresh]
   }
 
   async refreshModels(): Promise<void> {

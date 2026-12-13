@@ -1,6 +1,7 @@
 // The OpenAI provider's model list (/v1/models matched to its capability
-// map: shut-down models left out, retiring ones dated, newer ones offered with
-// common options only), the same in the app's common terms (ModelInfo), the
+// map: shut-down models left out, retiring ones dated, new chat models by a
+// strict name rule with no guessed options, unknown image models never), the
+// same in the app's common terms (ModelInfo), the
 // pickers (grouped by provider, favorites, recent, keys), and options kept
 // valid when the model changes (whatever its provider).
 
@@ -10,8 +11,9 @@ import {
   IMAGE_FAMILIES,
   familyOf,
   imageCapabilities,
-  looksLikeChatModel
+  isNewChatModel
 } from '../src/main/providers/openai/capabilities'
+import { isNewChatModel as isNewGeminiChat } from '../src/main/providers/gemini/capabilities'
 import {
   buildCatalog,
   chatCapsFor,
@@ -102,16 +104,51 @@ describe('OpenAI capability map', () => {
     expect(chatCapsFor('gpt-6.2-sol').imageTool).toBe(true)
   })
 
-  it('tells special-purpose models from chat models', () => {
-    expect(looksLikeChatModel('gpt-7-nova')).toBe(true)
+  it('a new chat model is only a strict name with no shutdown date (1.9.0)', () => {
+    for (const id of ['gpt-7', 'gpt-7-nova', 'gpt-6.3-astra', 'gpt-6.3-astra-2026-12-01'])
+      expect(isNewChatModel(id), id).toBe(true)
     for (const id of [
-      'gpt-realtime-2',
+      // Mapped, image, configurations, special purposes, old naming, fine-tunes.
+      'gpt-6.2-sol',
       'gpt-image-9',
+      'gpt-6.3-astra-healthcare',
+      'gpt-7-pro',
+      'gpt-7-codex',
+      'gpt-realtime-2',
+      'gpt-4o',
       'gpt-4o-transcribe',
-      'gpt-5.5-pro',
-      'text-embedding-3-large'
+      'gpt-5-search-api',
+      'gpt-oss-120b',
+      'chat-latest',
+      'text-embedding-3-large',
+      'ft:gpt-6.2-sol:acme::abc123'
     ])
-      expect(looksLikeChatModel(id)).toBe(false)
+      expect(isNewChatModel(id), id).toBe(false)
+    // A model with a shutdown date announced isn't new.
+    expect(isNewChatModel('gpt-7-nova', '2027-06-01')).toBe(false)
+    expect(isNewChatModel('gpt-4.1-mini-2025-04-14', '2027-01-14')).toBe(false)
+  })
+
+  it('a new Gemini chat model: gemini-<version>-<word>[-lite], not on the not-offered list', () => {
+    for (const id of ['gemini-5-flash', 'gemini-5-flash-lite', 'gemini-5-pro'])
+      expect(isNewGeminiChat(id), id).toBe(true)
+    for (const id of [
+      'gemini-4-neon',
+      'gemini-3.7-flash',
+      'gemini-2.5-pro',
+      'gemini-2.5-flash-lite',
+      'gemini-5-flash-tts',
+      'gemini-5-live',
+      'gemini-5-flash-preview',
+      'gemini-5-flash-image',
+      'gemini-flash-latest',
+      'gemini-embedding-3',
+      'gemini-omni-2-flash',
+      'gemma-5-31b-it',
+      'lyria-4',
+      'gemini-2.5-flash-preview-09-2025'
+    ])
+      expect(isNewGeminiChat(id), id).toBe(false)
   })
 })
 
@@ -154,7 +191,15 @@ describe('buildCatalog (OpenAI)', () => {
     expect(catalog.image[0].recommended).toBe(true)
     expect(catalog.chat[0].id).toBe('gpt-6.2-sol')
     expect(catalog.chat.map((c) => c.id)).toContain('gpt-6.2-astra')
-    expect(catalog.otherCount).toBe(6) // embeddings, realtime, whisper, a pro model, moderation, a fine-tune
+    // embeddings, realtime, whisper, a pro model, moderation, a fine-tune,
+    // a configuration, a retiring model, an unmapped image model
+    expect(catalog.otherCount).toBe(9)
+    // The new chat model (and its snapshot) only, with no guessed options.
+    expect(catalog.chat.filter((c) => !c.known).map((c) => c.id)).toEqual([
+      'gpt-7-nova',
+      'gpt-7-nova-2026-12-08'
+    ])
+    expect(catalog.chat.find((c) => c.id === 'gpt-7-nova')?.caps).toBeNull()
   })
 
   it('keeps shutdown dates and leaves shut-down models out', () => {
@@ -169,10 +214,11 @@ describe('buildCatalog (OpenAI)', () => {
     expect(today.image).toHaveLength(0)
   })
 
-  it('offers a newer image model with common options only', () => {
+  it("never offers an image model the map doesn't know (1.9.0)", () => {
     const c = buildCatalog([m('gpt-image-3-nova')], NOW)
-    expect(c.image[0]).toMatchObject({ id: 'gpt-image-3-nova', known: false })
-    expect(c.image[0].caps.qualities).toEqual(['auto', 'low', 'medium', 'high'])
+    expect(c.image).toHaveLength(0)
+    expect(c.chat).toHaveLength(0)
+    expect(c.otherCount).toBe(1)
   })
 
   it('reads shutdown_date as a date string or unix seconds', () => {
@@ -202,6 +248,27 @@ describe('the common catalog (what the window sees)', () => {
     })
     // A price line from the calculator formula.
     expect(img.priceHint).toMatch(/^≈ \$\d/)
+  })
+
+  it("a new chat model has no guessed options, and isn't an SVG author (1.9.0)", () => {
+    const nova = info.find((x) => x.ref.model === 'gpt-7-nova')!
+    expect(nova).toMatchObject({ known: false, label: 'gpt-7-nova', priceHint: 'Price not set' })
+    expect(nova.chat).toEqual({
+      streaming: true,
+      maxOutputTokens: 4096,
+      functionTools: false,
+      imageInput: false,
+      pdfInput: false
+    })
+    expect(info.find((x) => x.ref.model === 'gpt-7-nova-2026-12-08')?.label).toBe(
+      'gpt-7-nova (2026-12-08)'
+    )
+    const svg = info
+      .find((x) => x.ref.model === 'gpt-image-2.6-sunburst')!
+      .image!.extras.find((e) => e.id === 'svgModel')
+    const authors = svg?.kind === 'choice' ? svg.choices.map((c) => c.value) : []
+    expect(authors).toContain('gpt-6.2-sol')
+    expect(authors).not.toContain('gpt-7-nova')
   })
 
   it('without a models list, the known models are offered (shut-down ones never)', () => {

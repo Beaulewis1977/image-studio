@@ -334,6 +334,51 @@ export function mappedIds(): string[] {
   ]
 }
 
+/**
+ * Chat models Google's list still has that the app leaves out on purpose,
+ * with why (https://aistudio.google.com/docs/deprecations.md, checked
+ * 2026-12-12): they'd otherwise pass isNewChatModel and show as "New".
+ */
+export const NOT_OFFERED: Record<string, string> = {
+  'gemini-2.5-pro': 'Deprecated: Google routes it to Gemini 3.8 Flash (since 2026-12-01)',
+  'gemini-2.5-flash': 'Deprecated: Google routes it to Gemini 3.5 Flash-Lite (since 2026-12-01)',
+  'gemini-2.5-flash-lite':
+    'Needs earlier Gemini 2.5 use: Google refused it for a new key (real-data check, 2026-11-27)',
+  'gemini-3.5-flash': 'Google routes it to Gemini 3.6 Flash',
+  'gemini-3.7-flash': 'Google routes it to Gemini 3.8 Flash'
+}
+
+/** Words after the version that make a `gemini-…` id something other than a chat model. */
+const NOT_CHAT_WORDS = new Set([
+  'live',
+  'tts',
+  'image',
+  'embedding',
+  'transcribe',
+  'omni',
+  'robotics',
+  'translate',
+  'audio'
+])
+
+/**
+ * A chat model this map doesn't know yet (1.9.0, the Model manager; approved
+ * 2026-12-13). Google's models list says which methods a model supports
+ * (supportedGenerationMethods) but not what it makes: image, TTS and music
+ * models list generateContent too
+ * (https://aistudio.google.com/api-reference/models.md, checked 2026-12-12).
+ * So, besides listing generateContent (checked by the caller), the id must be
+ * `gemini-<version>-<word>` with an optional `-lite` (gemini-5-flash,
+ * gemini-5-flash-lite): previews, experiments, `-latest` aliases, dated ids,
+ * Gemma, Lyria, TTS, live, embeddings and the like never pass, nor anything
+ * on NOT_OFFERED or already mapped.
+ */
+export function isNewChatModel(id: string): boolean {
+  if (id in NOT_OFFERED || mappedIds().includes(id)) return false
+  const m = /^gemini-\d+(?:\.\d+)?-([a-z]+)(?:-lite)?$/.exec(id)
+  return !!m && !NOT_CHAT_WORDS.has(m[1])
+}
+
 const LEVEL_LABEL: Record<string, string> = {
   minimal: 'Minimal',
   low: 'Low',

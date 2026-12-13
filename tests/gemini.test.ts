@@ -301,6 +301,31 @@ describe('against the fake server', () => {
     // On Google's list but refused for new keys: not mapped, not offered.
     expect(ids).not.toContain('gemini-2.5-flash-lite')
     expect(ids).toContain('gemini-3.5-flash-lite')
+    // 1.9.0: the one new chat model (generateContent, a strict name), offered
+    // as New with no guessed options; nothing else the list has.
+    const fresh = h.registry
+      .get('google')!
+      .models()
+      .filter((m) => !m.known)
+    expect(fresh.map((m) => m.ref.model)).toEqual(['gemini-5-flash'])
+    expect(fresh[0].chat).toEqual({
+      streaming: true,
+      maxOutputTokens: 4096,
+      functionTools: false,
+      imageInput: false,
+      pdfInput: false
+    })
+    for (const id of [
+      'gemini-5-pro', // countTokens only
+      'gemini-3.7-flash', // routed: not offered
+      'gemini-5-flash-tts',
+      'gemini-5-live',
+      'gemini-embedding-3',
+      'gemini-flash-latest',
+      'gemma-5-31b-it',
+      'lyria-4'
+    ])
+      expect(ids, id).not.toContain(id)
     const lite = h.registry
       .get('google')!
       .models()
