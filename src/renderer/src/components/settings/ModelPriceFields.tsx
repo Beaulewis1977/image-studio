@@ -43,10 +43,13 @@ export function PriceInput({
 /** The most output tokens one reply may have (sent with every request). */
 export function LongestReplyInput({
   value,
-  onSave
+  onSave,
+  min = 1
 }: {
   value: number
   onSave: (n: number) => void
+  /** The least it takes (a new OpenAI or Google model: 16, max_output_tokens' minimum). */
+  min?: number
 }) {
   return (
     <label className="flex items-center gap-1">
@@ -55,9 +58,10 @@ export function LongestReplyInput({
         defaultValue={String(value)}
         onBlur={(ev) => {
           const n = Math.round(Number(ev.target.value))
-          if (Number.isFinite(n) && n >= 1 && n <= 1_000_000 && n !== value) onSave(n)
+          if (Number.isFinite(n) && n >= min && n <= 1_000_000 && n !== value) onSave(n)
         }}
         aria-label="Longest reply (tokens)"
+        title={min > 1 ? `At least ${min}` : undefined}
         inputMode="numeric"
         className="h-7 w-[80px] text-right tabular-nums"
       />

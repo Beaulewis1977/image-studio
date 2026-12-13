@@ -18,10 +18,19 @@ import { refKey, type ChatCaps, type ModelInfo, type ModelRef } from './provider
 
 const price = z.number().finite().positive().max(1_000_000).nullable()
 
+/** The least Longest reply a new model can have (max_output_tokens' minimum: 16). */
+export const NEW_MODEL_MIN_OUTPUT = 16
+
 /** What you entered for a new chat model (Settings → Providers & accounts). */
 export const newModelSchema = endpointModelSchema
-  .pick({ tools: true, vision: true, maxOutput: true })
+  .pick({ tools: true, vision: true })
   .extend({
+    /**
+     * The most output tokens one reply may have, sent with every request: at
+     * least 16, the Responses reference's minimum (round 1 of review, P1 #3),
+     * so the estimate, the hold and the request agree.
+     */
+    maxOutput: z.number().int().min(NEW_MODEL_MIN_OUTPUT).max(1_000_000),
     /** USD per 1M input tokens. null: not set (unknown). */
     inputUsd: price,
     /** USD per 1M output tokens. null: not set (unknown). */

@@ -22,7 +22,13 @@ import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
 import type { ConnectionResult, KeyKind, KeyStatus } from '@shared/types'
 import { refKey, type ModelInfo, type ModelRef } from '@shared/providers/types'
-import { newModelEntry, newModelKey, newModelMissing, type NewModel } from '@shared/new-models'
+import {
+  NEW_MODEL_MIN_OUTPUT,
+  newModelEntry,
+  newModelKey,
+  newModelMissing,
+  type NewModel
+} from '@shared/new-models'
 import { applySettingsPatch } from '@/lib/settings-actions'
 import { api, errorMessage } from '@/lib/api'
 import { refreshModels, useApp } from '@/lib/store'
@@ -665,7 +671,11 @@ function NewModelFields({ model }: { model: ModelInfo }) {
           positive
           onSave={(outputUsd) => save({ outputUsd })}
         />
-        <LongestReplyInput value={cur.maxOutput} onSave={(maxOutput) => save({ maxOutput })} />
+        <LongestReplyInput
+          value={cur.maxOutput}
+          min={NEW_MODEL_MIN_OUTPUT}
+          onSave={(maxOutput) => save({ maxOutput })}
+        />
         <label
           className="flex items-center gap-1.5"
           title="The app's tools (make and edit images, video): only once both prices are entered"

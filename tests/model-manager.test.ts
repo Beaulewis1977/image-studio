@@ -51,6 +51,16 @@ describe('your entries for new chat models (settings)', () => {
     ).toBeNull()
   })
 
+  it('Longest reply is at least 16 tokens (round 1: P1 #3)', () => {
+    const patch = (maxOutput: number) => ({
+      models: { added: { 'openai:gpt-7-nova': { ...NEW_MODEL_DEFAULTS, maxOutput } }, hidden: [] }
+    })
+    expect(() => applySettingsPatch(DEFAULT_SETTINGS, patch(15))).toThrow(/maxOutput/)
+    expect(
+      applySettingsPatch(DEFAULT_SETTINGS, patch(16)).models.added['openai:gpt-7-nova'].maxOutput
+    ).toBe(16)
+  })
+
   it('what it can do follows your entry (images only when ticked; never tools, PDFs or effort)', () => {
     const m = newModelInfo(NOVA, {
       ...NEW_MODEL_DEFAULTS,
