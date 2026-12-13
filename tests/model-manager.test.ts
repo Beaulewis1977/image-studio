@@ -1080,4 +1080,55 @@ describe('round 3: what the request really uses, and Retry asking again', () => 
     expect(held).toEqual([])
     expect(posts()).toHaveLength(0)
   })
+
+  /** A reply cut mid-stream with store: false: it may have been charged, and Retry asks first. */
+  async function maybeCharged(name: string): Promise<{ sid: string; id: string }> {
+    h = await chatHarness(name, { ...CAP_OFF, advanced: { resumableChats: false } })
+    h.key.value = 'sk-fake-drop_mid-chattestchat01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Say hi', { chatModel: SOL, mode: 'general' }))
+    const a = reply(await h.idle(s.id))
+    expect(a.charged).toBe('maybe')
+    await h.chat.retry(s.id, a.id)
+    expect(reply(await h.messages(s.id)).confirm?.reason).toBe('may-charge-again')
+    return { sid: s.id, id: a.id }
+  }
+  const retryCard = async (sid: string) => reply(await h!.messages(sid)).confirm
+
+  it('Retry OK’d, then stopped by an unavailable model: once it’s back, Retry asks again (P1)', async () => {
+    const { sid, id } = await maybeCharged('mm3-retry-model')
+    h!.settings.models.hidden = ['openai:gpt-6.2-sol']
+    await h!.chat.confirmRetry(sid, id, true)
+    expect(await retryCard(sid)).toMatchObject({ reason: 'model-unavailable', blocked: true })
+    h!.settings.models.hidden = []
+    await h!.chat.retry(sid, id)
+    expect((await retryCard(sid))?.reason).toBe('may-charge-again')
+    expect(posts()).toHaveLength(1)
+  })
+
+  it('Retry OK’d, then stopped by the daily cap: once it’s lifted, Retry asks again (P1)', async () => {
+    const { sid, id } = await maybeCharged('mm3-retry-cap')
+    h!.settings.spending.dailyCap = { enabled: true, usd: 0.000001 }
+    await h!.chat.confirmRetry(sid, id, true)
+    expect(await retryCard(sid)).toMatchObject({ reason: 'daily-cap', blocked: true })
+    h!.settings.spending.dailyCap = { enabled: false, usd: 5 }
+    await h!.chat.retry(sid, id)
+    expect((await retryCard(sid))?.reason).toBe('may-charge-again')
+    expect(posts()).toHaveLength(1)
+  })
+
+  it('Retry OK’d, then asked again for a new reason and cancelled: the next Retry asks from the start (P1)', async () => {
+    const { sid, id } = await maybeCharged('mm3-retry-cancel')
+    // Your OK covers "may charge again"; a new reason (over your per-request limit) asks again.
+    h!.settings.spending.askAboveUsd = 0
+    await h!.chat.confirmRetry(sid, id, true)
+    const again = await retryCard(sid)
+    expect(again?.items).toEqual(expect.arrayContaining(['over-limit', 'may-charge-again']))
+    // You cancel it, and the limit goes back up.
+    await h!.chat.confirmRetry(sid, id, false)
+    h!.settings.spending.askAboveUsd = 100
+    await h!.chat.retry(sid, id)
+    expect((await retryCard(sid))?.reason).toBe('may-charge-again')
+    expect(posts()).toHaveLength(1)
+  })
 })

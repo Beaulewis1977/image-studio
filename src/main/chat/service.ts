@@ -2341,6 +2341,9 @@ export class ChatService {
               ...this.from(origin, user.helper)
             })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
+      // Stopped by a block, for any reason: your OK for it is forgotten, so
+      // once the block is lifted Retry asks again (round 3 of the 1.9.0 review).
+      if (need.blocked) forget(rt, `retry:${a.id}`)
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
@@ -2374,6 +2377,9 @@ export class ChatService {
     const a = rt.log.get(assistantId)
     if (!a) return
     if (!ok) {
+      // Cancelled: any OK given for this Retry goes too, so the next one asks
+      // from the start (round 3 of the 1.9.0 review).
+      forget(rt, `retry:${a.id}`)
       rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
