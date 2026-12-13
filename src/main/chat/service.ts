@@ -3225,7 +3225,12 @@ export class ChatService {
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
       ...(native ? { nativeImage: { model: send.imageModel.model, options: opts } } : {}),
       ...(rt.log.chatState && !unchained ? { state: rt.log.chatState } : {}),
-      resumable: settings.advanced.resumableChats
+      // A new chat model (1.9.0) is never resumable: store: false and the whole
+      // conversation each time (what every model takes); an interrupted reply
+      // shows Retry, as with Gemini and custom endpoints.
+      resumable: settings.advanced.resumableChats && chatInfo?.known !== false,
+      // It can't read images (a new model without "Sees images"): text lines.
+      ...(chatInfo?.chat?.imageInput === false ? { textOnly: true } : {})
     }
     if (mode === 'none' && imageInfo?.image && send.mode !== 'general')
       this.patch(sid, rt, asstId, (m) => ({
@@ -3362,7 +3367,14 @@ export class ChatService {
                 chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
               )
             : maxOutputTokens
-          req = { ...req, maxOutputTokens: limit }
+          // A new chat model (1.9.0) gets its Longest reply with every request,
+          // like a custom endpoint (with the cap on, the cap's allowance is
+          // already at most that).
+          req = {
+            ...req,
+            maxOutputTokens:
+              limit ?? (chatInfo?.known === false ? chatInfo.chat?.maxOutputTokens : undefined)
+          }
           roundHold = held ?? 0
           if (block) {
             if (round === 0) throw this.capError(block)
@@ -3673,7 +3685,7 @@ export class ChatService {
       if (!known || known.blocked) return true
       need = {
         ...known,
-        message: `${known.message} Part of the price isn’t known, so it may cost more.`
+        message: `${known.message} Part of it has no price set, so it isn’t counted in your budgets.`
       }
     }
     // Named by how many requests this reply has made (never reused: a reply

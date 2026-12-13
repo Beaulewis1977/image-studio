@@ -35,6 +35,7 @@ import {
   runChatNoStream
 } from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
+import { noteImagesNotSent } from '../context-images'
 import { CAPABILITIES_CHECKED, chatCapabilities } from './capabilities'
 import { gifRefusal, isEffortRefusal, refusedOption, type EffortMemory } from './effort-memory'
 import { effortLabel, nearestEffort } from '@shared/options'
@@ -234,6 +235,7 @@ export class OpenAIProvider implements Provider {
 
   /** One chat request, with the image tool's 2.6 → 2.5 fallback. */
   private async runOnce(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> {
+    noteImagesNotSent(req, (e) => ctx.emit(e))
     // A model whose page doesn't list streaming is sent without it (and checked until done).
     const runChat = chatCapabilities(req.model)?.streaming === false ? runChatNoStream : runStream
     if (!req.nativeImage) return runChat(this.d.client(), req, ctx)

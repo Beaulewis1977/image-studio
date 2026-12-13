@@ -573,7 +573,9 @@ describe('review fixes, round 2 (PR #6)', () => {
     const sid = await sendOkd('Please write a note about tea')
     const { a, t } = await cardIn(sid, 'waiting', 'next_step')
     expect(t.confirm).toMatchObject({ reason: 'over-limit', estimateUsd: 2 })
-    expect(t.confirm!.message).toMatch(/Part of the price isn’t known/)
+    expect(t.confirm!.message).toMatch(
+      /Part of it has no price set, so it isn’t counted in your budgets/
+    )
     await h!.chat.confirm(sid, a.id, t.key, true)
     expect(reply(await h!.idle(sid)).status).toBe('done')
   })

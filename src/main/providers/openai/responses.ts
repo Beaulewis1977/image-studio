@@ -102,15 +102,19 @@ async function inputImage(img: ContextImage): Promise<Json> {
 /**
  * The app's copy of a conversation → Responses input items. `chained`: sent
  * with previous_response_id (OpenAI has the earlier steps' outputs itself).
+ * `textOnly`: the model can't read images (a new chat model without "Sees
+ * images", 1.9.0): every image goes as its text line.
  */
 export async function toInput(
   items: ContextItem[],
-  o: { chained?: boolean } = {}
+  o: { chained?: boolean; textOnly?: boolean } = {}
 ): Promise<Json[]> {
   // Only the newest few images are sent as pixels, and always the ones you
   // attached to the message being answered (context-images.ts has the rules).
   // (A chained request's assistant items aren't sent at all: see below.)
-  const pixels = pixelsToSend(items, REBUILD_IMAGES, (i) => !!o.chained && i.role === 'assistant')
+  const pixels = o.textOnly
+    ? new Set<ContextImage>()
+    : pixelsToSend(items, REBUILD_IMAGES, (i) => !!o.chained && i.role === 'assistant')
   const out: Json[] = []
   let pdfBytes = 0
   for (const it of items) {
@@ -188,7 +192,10 @@ export async function toInput(
       if (shown && !step) out.push(shown)
     } else {
       const parts: Json[] = [{ type: 'input_text', text: it.output || 'Done.' }]
-      for (const img of it.images) parts.push(await inputImage(img))
+      for (const img of it.images)
+        parts.push(
+          o.textOnly ? { type: 'input_text', text: imageLine(img, 'you') } : await inputImage(img)
+        )
       out.push({ type: 'function_call_output', call_id: it.callId, output: parts })
     }
   }
@@ -247,7 +254,7 @@ export async function buildBody(
   const input: Json[] = []
   if (!chained && req.instructions.trim())
     input.push({ role: 'developer', content: req.instructions })
-  input.push(...(await toInput(items, { chained })))
+  input.push(...(await toInput(items, { chained, textOnly: req.textOnly })))
   const tools: Json[] = req.tools.map((t) => ({
     type: 'function',
     name: t.name,

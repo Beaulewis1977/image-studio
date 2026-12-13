@@ -165,6 +165,12 @@ export interface ChatRequest {
   /** Let the provider keep the response so an interrupted turn can resume (Settings → Advanced). */
   resumable: boolean
   /**
+   * The chat model can't read images (a new chat model without "Sees
+   * images", 1.9.0): every image goes as its text line. (A custom endpoint
+   * reads this from its own model.)
+   */
+  textOnly?: boolean
+  /**
    * The most output (and reasoning) tokens the reply may use: set from what's
    * left under the daily cap, so the cap is a hard stop.
    */

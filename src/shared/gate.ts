@@ -14,8 +14,9 @@
 // stop, and every video asks first. Pure functions.
 //
 // From the phone (Phase 6) the same reasons ask, and the card says when only
-// the PC can OK it (pcOnly): a budget's hard stop, a card charge, video and
-// an add-on's approval always; the rest too while "Confirm on PC" is on.
+// the PC can OK it (pcOnly): a budget's hard stop, a card charge, video, an
+// unknown price (1.9.0) and an add-on's approval always; the rest too while
+// "Confirm on PC" is on.
 // ChatService.confirm checks it again with phoneMayConfirm.
 
 import type { ConfirmNeed } from './chat'
@@ -33,12 +34,12 @@ export interface PhonePolicy {
   confirmOnPc: boolean
 }
 
-/** The only reasons the phone may OK, and only while "Confirm on PC" is off. */
-const PHONE_MAY_OK: ReadonlySet<string> = new Set([
-  'over-limit',
-  'unknown-price',
-  'may-charge-again'
-])
+/**
+ * The only reasons the phone may OK, and only while "Confirm on PC" is off.
+ * Not an unknown price (1.9.0, approved 2026-12-13): it isn't counted in your
+ * budgets, so it's OK'd on the PC only.
+ */
+const PHONE_MAY_OK: ReadonlySet<string> = new Set(['over-limit', 'may-charge-again'])
 
 export interface GateInput {
   estimate: Cost
@@ -171,7 +172,7 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
     out.push({
       reason: 'unknown-price',
       estimateUsd: est,
-      message: `Part of the price isn’t known${est > 0 ? ` (the known part is about ${usd(est)})` : ''}, so it may cost more than shown.`
+      message: unknownPriceMessage(est, i.budgets, i.video)
     })
   if (est > i.spending.askAboveUsd)
     out.push({
@@ -181,6 +182,34 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
       message: `About ${usd(est)}, over your ${usd(i.spending.askAboveUsd)} per-request limit.`
     })
   return i.origin === 'phone' ? out.map((n) => forPhone(n, i.phone)) : out
+}
+
+/**
+ * The card for a request whose price isn't set (1.9.0): it isn't counted in
+ * your budgets (only a part with a price is), and any budget that has already
+ * reached its hard stop is named.
+ */
+export function unknownPriceMessage(
+  knownUsd: number,
+  budgets: readonly BudgetLine[] | undefined,
+  video?: boolean
+): string {
+  const stopped = (budgets ?? [])
+    .filter(
+      (b) =>
+        b.scope !== 'batch' &&
+        (b.scope !== 'video' || video) &&
+        b.hardStop &&
+        b.spentUsd + b.reservedUsd >= b.limitUsd
+    )
+    .map(
+      (b) =>
+        `your ${b.scope === 'overall' ? 'overall' : b.scope === 'video' ? 'video' : b.label} budget of ${usd(b.limitUsd)}`
+    )
+  return (
+    `Price not set: this request isn’t counted in your budgets${knownUsd > 0 ? ` (only its part with a price, about ${usd(knownUsd)})` : ''}, so it may cost more than shown.` +
+    (stopped.length ? ` Already at its hard stop: ${stopped.join(', ')}.` : '')
+  )
 }
 
 /**

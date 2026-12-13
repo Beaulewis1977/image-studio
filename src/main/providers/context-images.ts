@@ -4,7 +4,24 @@
 // location never goes again as the original, and a copy that should have no
 // location but has some never goes as pixels at all.
 
-import { ProviderError, type ContextImage, type ContextItem } from './types'
+import { ProviderError, type ChatEvent, type ContextImage, type ContextItem } from './types'
+
+/** The note on a reply when its message's images didn't go to the model. */
+export const IMAGE_NOT_SENT = 'Image not sent: this model can’t read images.'
+
+/**
+ * A model that can't read images (a custom endpoint's, or a new chat model
+ * without "Sees images", 1.9.0) and has no tools to hand them on to: the
+ * reply says the message's own images didn't reach it.
+ */
+export function noteImagesNotSent(
+  req: { textOnly?: boolean; tools: unknown[]; context: ContextItem[] },
+  emit: (e: ChatEvent) => void
+): void {
+  if (!req.textOnly || req.tools.length) return
+  const asked = req.context.findLast((it) => it.role === 'user')
+  if (asked?.role === 'user' && asked.images.length) emit({ type: 'notice', text: IMAGE_NOT_SENT })
+}
 
 /**
  * An image that can't be read to send it (in the Trash, or gone). Every

@@ -22,7 +22,7 @@
 import type { UsageLine } from '@shared/providers/types'
 import { usage } from '@shared/pricing'
 import { parseSse } from '../../net/sse'
-import { imageLine, pixelsToSend } from '../context-images'
+import { imageLine, noteImagesNotSent, pixelsToSend } from '../context-images'
 import { fileText, loadFile } from '../context-files'
 import {
   ProviderError,
@@ -232,12 +232,16 @@ export async function toInput(
   items: ContextItem[],
   known: Record<string, Json[]>,
   budget = REQUEST_LIMIT_BYTES - TEXT_ROOM_BYTES,
-  drops?: Drop[]
+  drops?: Drop[],
+  /** The model can't read images (a new chat model without "Sees images", 1.9.0): text lines only. */
+  textOnly = false
 ): Promise<Json[]> {
-  const pixels = pixelsToSend(items, NEWEST_IMAGES, (i) => !!known[i.key])
+  const pixels = textOnly
+    ? new Set<ContextImage>()
+    : pixelsToSend(items, NEWEST_IMAGES, (i) => !!known[i.key])
   // Every image the privacy rules let go at all (no newest-N limit): a tool
   // result's images are always sent, but only these.
-  const allowed = pixelsToSend(items, Number.MAX_SAFE_INTEGER)
+  const allowed = textOnly ? new Set<ContextImage>() : pixelsToSend(items, Number.MAX_SAFE_INTEGER)
   // Tool results' images always go (the model asked for them), like OpenAI's.
   const must = new Set<ContextImage>()
   const lastUser = [...items].reverse().find((i) => i.role === 'user')
@@ -533,8 +537,9 @@ export async function runChat(
       : {}),
     ...(Object.keys(generation).length ? { generation_config: generation } : {})
   })
+  noteImagesNotSent(req, (e) => ctx.emit(e))
   const body = await fitRequest((drops) =>
-    toInput(req.context, known, Number.MAX_SAFE_INTEGER, drops).then(make)
+    toInput(req.context, known, Number.MAX_SAFE_INTEGER, drops, !!req.textOnly).then(make)
   )
   const { res, done } = await client.stream('/interactions', {
     body,

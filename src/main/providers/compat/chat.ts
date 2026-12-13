@@ -21,7 +21,7 @@ import type { UsageLine } from '@shared/providers/types'
 import { missingPrices, type EndpointModel } from '@shared/endpoints'
 import { parseSse } from '../../net/sse'
 import { fileText } from '../context-files'
-import { imageLine, pixelsToSend } from '../context-images'
+import { IMAGE_NOT_SENT, imageLine, pixelsToSend } from '../context-images'
 import { fillNulls, geminiSchema } from '../gemini/interactions'
 import {
   ProviderError,
@@ -42,8 +42,7 @@ type Json = Record<string, unknown>
 const NEWEST_IMAGES = 3
 /** A reply that goes quiet this long is cut off (maybe charged). */
 const IDLE_MS = 120_000
-/** The note on a reply when its message's images didn't go to the model. */
-export const IMAGE_NOT_SENT = 'Image not sent: this model can’t read images.'
+export { IMAGE_NOT_SENT }
 
 const text = (t: string): Json => ({ type: 'text', text: t })
 
