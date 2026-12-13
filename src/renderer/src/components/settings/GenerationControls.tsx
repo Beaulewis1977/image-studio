@@ -15,7 +15,8 @@ import {
   sizeProblem,
   type ImageOptionValues
 } from '@shared/options'
-import type { ImageCaps, OptionSpec, OptionValue } from '@shared/providers/types'
+import type { ImageCaps, OptionSpec, OptionValue, ProviderId } from '@shared/providers/types'
+import { modelLabel, useCatalog } from '@/lib/models'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
 import { Segmented } from '../ui/segmented'
@@ -359,28 +360,48 @@ export function PartialsControl({
 export function ExtraControl({
   spec,
   value,
-  onChange
+  onChange,
+  provider
 }: {
   spec: OptionSpec
   value: OptionValue | undefined
   onChange: (v: OptionValue) => void
+  /** The image model's provider (names a model an option names: the SVG author). */
+  provider?: ProviderId
 }) {
+  const catalog = useCatalog()
   const v = coerceExtra(spec, value)
-  if (spec.kind === 'choice')
-    return spec.choices.length <= 4 ? (
+  if (spec.kind === 'choice') {
+    // A saved model this option no longer offers (1.9.0, round 4 of the
+    // review): shown as itself, selected, until you pick another (Send
+    // refuses it meanwhile), never as the default it would have become.
+    const gone =
+      spec.namesModel &&
+      typeof value === 'string' &&
+      value !== spec.default &&
+      !spec.choices.some((c) => c.value === value)
+        ? {
+            value,
+            label: `${provider ? modelLabel(catalog, { provider, model: value }) : value} (not available)`,
+            hint: undefined
+          }
+        : null
+    const choices = gone ? [gone, ...spec.choices] : spec.choices
+    const shown = gone ? gone.value : String(v)
+    return choices.length <= 4 ? (
       <Segmented
         ariaLabel={spec.label}
-        value={String(v)}
+        value={shown}
         onChange={onChange}
-        options={spec.choices.map((c) => ({ value: c.value, label: c.label, title: c.hint }))}
+        options={choices.map((c) => ({ value: c.value, label: c.label, title: c.hint }))}
       />
     ) : (
-      <Select value={String(v)} onValueChange={onChange}>
+      <Select value={shown} onValueChange={onChange}>
         <SelectTrigger aria-label={spec.label} className="w-[200px]">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {spec.choices.map((c) => (
+          {choices.map((c) => (
             <SelectItem key={c.value} value={c.value} hint={c.hint}>
               {c.label}
             </SelectItem>
@@ -388,6 +409,7 @@ export function ExtraControl({
         </SelectContent>
       </Select>
     )
+  }
   if (spec.kind === 'number')
     return (
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -426,12 +448,15 @@ export function ExtrasControls({
   values,
   caps,
   onChange,
-  row
+  row,
+  provider
 }: {
   values: ImageOptionValues
   caps: ImageCaps
   onChange: (id: string, v: OptionValue) => void
   row: (spec: OptionSpec, control: React.ReactNode) => React.ReactNode
+  /** The image model's provider (labels a model an option names). */
+  provider?: ProviderId
 }) {
   return (
     <>
@@ -449,6 +474,7 @@ export function ExtrasControls({
                 spec={s}
                 value={values.extras[s.id]}
                 onChange={(v) => onChange(s.id, v)}
+                provider={provider}
               />
             )
           )

@@ -1391,6 +1391,7 @@ ${notesBlock}`
                 <ExtrasControls
                   values={opts.image}
                   caps={imageCaps}
+                  provider={opts.imageModel.provider}
                   onChange={(id, v) =>
                     change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
                   }

@@ -728,6 +728,7 @@ const GenerationSection = memo(function GenerationSection() {
               <ExtrasControls
                 values={gen}
                 caps={imageCaps}
+                provider={gen.imageModel.provider}
                 onChange={(id, v) => updateGen({ extras: { ...gen.extras, [id]: v } })}
                 row={(spec, control) => (
                   <div
