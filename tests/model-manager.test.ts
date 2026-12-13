@@ -61,6 +61,40 @@ describe('your entries for new chat models (settings)', () => {
     ).toBe(16)
   })
 
+  it('one entry per family: one under a dated id is refused, and dropped from a file (round 2: P2 #6)', () => {
+    const entry = { ...NEW_MODEL_DEFAULTS, inputUsd: 8, outputUsd: 40 }
+    const patch = (added: Record<string, typeof entry>) => ({ models: { added, hidden: [] } })
+    expect(() =>
+      applySettingsPatch(DEFAULT_SETTINGS, patch({ 'openai:gpt-7-nova-2026-12-08': entry }))
+    ).toThrow(/models\.added\.openai:gpt-7-nova-2026-12-08: A dated model has no entry/)
+    // With its family's beside it: still refused (it would never be used).
+    expect(() =>
+      applySettingsPatch(
+        DEFAULT_SETTINGS,
+        patch({ 'openai:gpt-7-nova': entry, 'google:gemini-5-flash-2026-12-01': entry })
+      )
+    ).toThrow(/A dated model has no entry/)
+    expect(
+      applySettingsPatch(DEFAULT_SETTINGS, patch({ 'openai:gpt-7-nova': entry })).models.added
+    ).toEqual({ 'openai:gpt-7-nova': entry })
+    // A file with one (an earlier 1.9.0 build) loads without it, keeping the
+    // rest; hiding stays per id (a dated copy can be hidden on its own).
+    const file = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      models: {
+        added: {
+          'openai:gpt-7-nova': entry,
+          'openai:gpt-7-nova-2026-12-08': { ...entry, inputUsd: 99 }
+        },
+        hidden: ['openai:gpt-7-nova-2026-12-08']
+      }
+    }
+    expect(loadSettings(file).models).toEqual({
+      added: { 'openai:gpt-7-nova': entry },
+      hidden: ['openai:gpt-7-nova-2026-12-08']
+    })
+  })
+
   it('what it can do follows your entry (images only when ticked; never tools, PDFs or effort)', () => {
     const m = newModelInfo(NOVA, {
       ...NEW_MODEL_DEFAULTS,

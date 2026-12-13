@@ -60,6 +60,15 @@ function familyId(id: string): string {
 }
 
 /**
+ * A saved key (`provider:model`) under a dated id (round 2 of review, P2 #6):
+ * it has no entry of its own (its family's is the one), so Settings refuses it.
+ */
+export function isDatedEntryKey(key: string): boolean {
+  const model = key.slice(key.indexOf(':') + 1)
+  return familyId(model) !== model
+}
+
+/**
  * The key of a new model's one saved entry (round 1 of review, P1 #2): its
  * family's. A dated copy has no entry of its own.
  */

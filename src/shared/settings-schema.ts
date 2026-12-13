@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { DEFAULT_SETTINGS, SETTINGS_VERSION, type AppSettings } from './types'
 import { EXPORT_FIELDS, GALLERY_SIZE, type ExportField } from './gallery'
 import { PRINT_LIMITS, printProblem } from './print'
-import { newModelSchema } from './new-models'
+import { isDatedEntryKey, newModelSchema } from './new-models'
 
 const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/, 'Not a model id')
 const providerId = z.string().regex(/^[a-z0-9][a-z0-9._:-]{0,63}$/, 'Not a provider id')
@@ -274,7 +274,18 @@ export const settingsSchema = z.object({
           z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/),
           newModelSchema
         )
-        .refine((r) => Object.keys(r).length <= 200, { message: 'Too many models' }),
+        .refine((r) => Object.keys(r).length <= 200, { message: 'Too many models' })
+        // One entry per new model, its family's (round 2 of review, P2 #6):
+        // one under a dated id would be saved and never used, so it's refused.
+        .superRefine((r, ctx) => {
+          for (const k of Object.keys(r))
+            if (isDatedEntryKey(k))
+              ctx.addIssue({
+                code: 'custom',
+                path: [k],
+                message: 'A dated model has no entry of its own: enter it for its family'
+              })
+        }),
       hidden: z
         .array(z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/))
         .max(1000)
@@ -320,6 +331,19 @@ export function mergeSettings(base: AppSettings, patch: unknown): Record<string,
 export class SettingsError extends Error {}
 
 /** The settings after `patch`, or a SettingsError saying what's wrong. */
+/**
+ * A file's new-model entries without any under a dated id (round 2 of review,
+ * P2 #6): Settings refuses those (an earlier 1.9.0 build could save one, and
+ * none was ever used), so they're dropped here instead of the whole group
+ * falling back to none.
+ */
+function withoutDatedEntries(raw: Record<string, unknown>): Record<string, unknown> {
+  const m = raw.models
+  if (!isObject(m) || !isObject(m.added)) return raw
+  const added = Object.fromEntries(Object.entries(m.added).filter(([k]) => !isDatedEntryKey(k)))
+  return { ...raw, models: { ...m, added } }
+}
+
 export function applySettingsPatch(base: AppSettings, patch: unknown): AppSettings {
   const merged = mergeSettings(base, patch)
   const r = settingsSchema.safeParse(merged)
@@ -381,12 +405,13 @@ function fromVersion1(
  * kept, anything invalid goes back to its default (a hand-edited file can't
  * stop the app starting).
  */
-export function loadSettings(raw: unknown): AppSettings {
+export function loadSettings(input: unknown): AppSettings {
   const out: Record<string, unknown> = structuredClone(DEFAULT_SETTINGS) as unknown as Record<
     string,
     unknown
   >
-  if (!isObject(raw)) return out as unknown as AppSettings
+  if (!isObject(input)) return out as unknown as AppSettings
+  const raw = withoutDatedEntries(input)
   const shape = settingsSchema.shape as Record<string, z.ZodType>
   for (const [key, schema] of Object.entries(shape)) {
     if (!(key in raw)) continue
