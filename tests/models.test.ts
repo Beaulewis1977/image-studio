@@ -129,6 +129,29 @@ describe('OpenAI capability map', () => {
     expect(isNewChatModel('gpt-4.1-mini-2025-04-14', '2027-01-14')).toBe(false)
   })
 
+  it('a denied word anywhere in the id excludes it (round 1: P2 #13)', () => {
+    for (const id of [
+      'gpt-7-healthcare',
+      'gpt-7-moderation',
+      'gpt-7-preview',
+      'gpt-7-video',
+      'gpt-7-law',
+      'gpt-7-latest',
+      'gpt-7-exp'
+    ])
+      expect(isNewChatModel(id), id).toBe(false)
+    for (const id of [
+      'gemini-5-preview',
+      'gemini-5-video',
+      'gemini-5-realtime',
+      'gemini-5-healthcare'
+    ])
+      expect(isNewGeminiChat(id), id).toBe(false)
+    // Gemini Pro is a normal chat model there (it asks until priced); OpenAI pro stays out.
+    expect(isNewGeminiChat('gemini-5-pro')).toBe(true)
+    expect(isNewChatModel('gpt-7-pro')).toBe(false)
+  })
+
   it('a new Gemini chat model: gemini-<version>-<word>[-lite], not on the not-offered list', () => {
     for (const id of ['gemini-5-flash', 'gemini-5-flash-lite', 'gemini-5-pro'])
       expect(isNewGeminiChat(id), id).toBe(true)

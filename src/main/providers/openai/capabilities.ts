@@ -561,18 +561,43 @@ export function chatCapabilities(id: string): ChatCapabilities | undefined {
  * everyday chat model: never offered as a new one.
  */
 const NOT_CHAT_WORDS = new Set([
+  // OpenAI's pro models (background only, minutes per reply): not offered as new.
   'pro',
-  'codex',
-  'cyber',
-  'search',
+  // Every category the plan leaves out (round 1 of review, P2 #13): any part
+  // of the id that's one of these excludes it.
+  'embedding',
+  'embeddings',
+  'moderation',
+  'tts',
+  'transcribe',
+  'transcription',
   'audio',
   'realtime',
   'live',
-  'transcribe',
-  'tts',
-  'oss',
+  'translate',
   'image',
-  'embedding'
+  'video',
+  'music',
+  'lyria',
+  'gemma',
+  'robotics',
+  'computer',
+  'search',
+  'codex',
+  'preview',
+  'exp',
+  'experimental',
+  'latest',
+  'healthcare',
+  'law',
+  'cyber',
+  'rosalind',
+  'whisper',
+  'oss',
+  'omni',
+  'native',
+  'instruct',
+  'chat'
 ])
 
 /**
@@ -592,6 +617,6 @@ export function isNewChatModel(id: string, shutdownDate?: string | null): boolea
   if (shutdownDate) return false
   if (chatCapabilities(id) || imageCapabilities(id)) return false
   if (id in SHUT_DOWN_MODELS || familyOf(id) in SHUT_DOWN_MODELS) return false
-  const m = /^gpt-\d+(?:\.\d+)?(?:-([a-z]+))?(?:-\d{4}-\d{2}-\d{2})?$/.exec(id)
-  return !!m && !(m[1] && NOT_CHAT_WORDS.has(m[1]))
+  if (!/^gpt-\d+(?:\.\d+)?(?:-[a-z]+)?(?:-\d{4}-\d{2}-\d{2})?$/.test(id)) return false
+  return !id.split('-').some((part) => NOT_CHAT_WORDS.has(part))
 }

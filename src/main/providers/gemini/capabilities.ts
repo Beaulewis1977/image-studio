@@ -350,15 +350,42 @@ export const NOT_OFFERED: Record<string, string> = {
 
 /** Words after the version that make a `gemini-…` id something other than a chat model. */
 const NOT_CHAT_WORDS = new Set([
-  'live',
-  'tts',
-  'image',
+  // (Gemini Pro stays allowed: a normal chat model there, asked about until priced.)
+  // Every category the plan leaves out (round 1 of review, P2 #13): any part
+  // of the id that's one of these excludes it.
   'embedding',
+  'embeddings',
+  'moderation',
+  'tts',
   'transcribe',
-  'omni',
-  'robotics',
+  'transcription',
+  'audio',
+  'realtime',
+  'live',
   'translate',
-  'audio'
+  'image',
+  'video',
+  'music',
+  'lyria',
+  'gemma',
+  'robotics',
+  'computer',
+  'search',
+  'codex',
+  'preview',
+  'exp',
+  'experimental',
+  'latest',
+  'healthcare',
+  'law',
+  'cyber',
+  'rosalind',
+  'whisper',
+  'oss',
+  'omni',
+  'native',
+  'instruct',
+  'chat'
 ])
 
 /**
@@ -375,8 +402,8 @@ const NOT_CHAT_WORDS = new Set([
  */
 export function isNewChatModel(id: string): boolean {
   if (id in NOT_OFFERED || mappedIds().includes(id)) return false
-  const m = /^gemini-\d+(?:\.\d+)?-([a-z]+)(?:-lite)?$/.exec(id)
-  return !!m && !NOT_CHAT_WORDS.has(m[1])
+  if (!/^gemini-\d+(?:\.\d+)?-[a-z]+(?:-lite)?$/.test(id)) return false
+  return !id.split('-').some((part) => NOT_CHAT_WORDS.has(part))
 }
 
 const LEVEL_LABEL: Record<string, string> = {
