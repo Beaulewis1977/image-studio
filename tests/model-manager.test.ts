@@ -28,7 +28,9 @@ describe('your entries for new chat models (settings)', () => {
   it('a settings file from before 1.9.0 loads with none', () => {
     const old = structuredClone(DEFAULT_SETTINGS) as unknown as Record<string, unknown>
     delete old.models
-    expect(loadSettings(old).models).toEqual({ added: {} })
+    expect(loadSettings(old).models).toEqual({ added: {}, hidden: [] })
+    // Nothing hidden yet: an empty list.
+    expect(loadSettings({ ...old, models: { added: {} } }).models.hidden).toEqual([])
   })
 
   it('a price must be more than $0; blank is unknown', () => {
@@ -340,5 +342,153 @@ describe('tools for new chat models (your tick, and both prices)', () => {
     expect(posts()).toHaveLength(1)
     expect(posts()[0].body.tools).toBeUndefined()
     expect(h.fake.calls.some((c) => c.path === '/v1/images/generations')).toBe(false)
+  })
+})
+
+describe('hidden and no-longer-offered models fall back (1.9.0)', () => {
+  const SOL = { provider: 'openai', model: 'gpt-6.2-sol' }
+  // On the fake's list with a shutdown date: one of the models 1.8.4 offered
+  // with guessed options, no longer offered.
+  const GONE = { provider: 'openai', model: 'gpt-4o' }
+  const NOTE = 'gpt-4o is hidden or no longer offered, so GPT-6.2 Sol was used.'
+
+  /** The session's waiting message whose card says `text`. */
+  async function waitingWith(sid: string, text: string) {
+    let w: { id: string; confirm: ConfirmNeed } | undefined
+    await until(
+      `a message waits with “${text}”`,
+      async () => {
+        w = (await h!.chat.waiting(sid)).find((x) => x.confirm.message.includes(text))
+        if (!w) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
+    return w!
+  }
+
+  it('the shared check: hidden, gone, or a list not read yet (nothing changes)', async () => {
+    const { swapFor, unusableWhy } = await import('../src/shared/model-choice')
+    h = await chatHarness('mm-choice', CAP_OFF)
+    const cat = h.registry.catalog()
+    expect(unusableWhy(cat, SOL, 'chat')).toBeNull()
+    expect(unusableWhy(cat, GONE, 'chat')).toBe('gone')
+    expect(unusableWhy(cat, { provider: 'openai', model: 'gpt-4.1' }, 'chat')).toBe('gone')
+    h.settings.models.hidden = ['openai:gpt-7-nova']
+    expect(unusableWhy(h.registry.catalog(), NOVA, 'chat')).toBe('hidden')
+    // A provider whose list hasn't been read: nothing is called gone.
+    const unread = {
+      ...cat,
+      providers: cat.providers.map((p) => (p.id === 'openai' ? { ...p, fetchedAt: undefined } : p))
+    }
+    expect(unusableWhy(unread, { provider: 'openai', model: 'gpt-4.1' }, 'chat')).toBeNull()
+    expect(swapFor(cat, GONE, 'chat', [SOL])?.to).toEqual(SOL)
+  })
+
+  it("your default, a project default, a chat's own choice and a preset's model: the same fallback and note", async () => {
+    h = await chatHarness('mm-swap-gone', CAP_OFF)
+    h.settings.chat.model = GONE
+    const project = h.chat.createProject('Uses gpt-4o', { defaults: { chatModel: GONE } })
+    const viaDefault = h.chat.createSession()
+    const viaProject = h.chat.createSession(project.id)
+    const viaChat = h.chat.createSession()
+    h.chat.setOverrides(viaChat.id, { chatModel: GONE })
+    const viaPreset = h.chat.createSession()
+    for (const s of [viaDefault, viaProject, viaChat])
+      await h.chat.send(s.id, { ...h.chat.defaults(s.id), mode: 'general', text: 'Hi' })
+    // A preset's options are put in the draft by the composer.
+    await h.chat.send(viaPreset.id, h.draft('Hi', { chatModel: GONE, mode: 'general' }))
+    for (const s of [viaDefault, viaProject, viaChat, viaPreset]) {
+      const ms = await h.idle(s.id)
+      const a = reply(ms)
+      expect(a.status).toBe('done')
+      expect(a.notices).toContain(NOTE)
+      // The message records the model it was sent with.
+      expect(ms.find((m) => m.role === 'user')?.send?.chatModel).toEqual(SOL)
+    }
+    expect(posts().every((b) => b.body.model === 'gpt-6.2-sol')).toBe(true)
+    // Your choice stays where you made it.
+    expect(h.settings.chat.model).toEqual(GONE)
+    expect(h.chat.defaults(viaChat.id).chatModel).toEqual(GONE)
+  })
+
+  it('a queued message whose model you hid goes with the fallback, and says so', async () => {
+    h = await chatHarness('mm-swap-queued', CAP_OFF)
+    h.fake.holdSlow()
+    h.key.value = 'sk-fake-slow-chattestchat0001'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('First', { chatModel: SOL, mode: 'general' }))
+    const q = await h.chat.send(
+      s.id,
+      h.draft('Second', {
+        chatModel: { provider: 'openai', model: 'gpt-6.1-terra' },
+        mode: 'general'
+      })
+    )
+    expect(q.status).toBe('queued')
+    h.settings.models.hidden = ['openai:gpt-6.1-terra']
+    h.fake.releaseSlow()
+    const ms = await h.idle(s.id)
+    const a = reply(ms)
+    expect(a.notices).toContain(
+      'GPT-6.1 Terra is hidden or no longer offered, so GPT-6.2 Sol was used.'
+    )
+    expect(posts().map((b) => b.body.model)).toEqual(['gpt-6.2-sol', 'gpt-6.2-sol'])
+  })
+
+  it('never on an earlier OK: approve with A, hide A, it asks again for B, nothing sent on A’s OK', async () => {
+    h = await chatHarness('mm-swap-ok', CAP_OFF)
+    // B, the fallback: your default, a new Gemini model whose price isn't set
+    // either (so an OK for A's unknown price would cover it, if it were reused).
+    h.settings.chat.model = G5
+    const s = h.chat.createSession()
+    const m = await h.chat.send(s.id, h.draft('Say hi', { chatModel: NOVA, mode: 'general' }))
+    expect((await waitingOk(s.id)).confirm.reason).toBe('unknown-price')
+    h.settings.models.hidden = ['openai:gpt-7-nova']
+    await h.chat.confirm(s.id, m.id, null, true)
+    const again = await waitingWith(s.id, 'gpt-7-nova is hidden or no longer offered')
+    expect(again.confirm.reason).toBe('unknown-price')
+    expect(again.confirm.message).toMatch(/so gemini-5-flash was used\. Price not set/)
+    // Nothing was sent, to A or B.
+    expect(posts()).toHaveLength(0)
+    expect(h.gemini.bodies).toHaveLength(0)
+    await h.chat.confirm(s.id, m.id, null, true)
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.notices).toContain(
+      'gpt-7-nova is hidden or no longer offered, so gemini-5-flash was used.'
+    )
+    expect(posts()).toHaveLength(0)
+    expect(h.gemini.bodies.map((b) => b.model)).toEqual(['gemini-5-flash'])
+  })
+
+  it('a hidden image model in Direct mode falls back to your default image model', async () => {
+    h = await chatHarness('mm-swap-image', CAP_OFF)
+    h.settings.models.hidden = ['openai:gpt-image-2.6-flare']
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('A red fox', {
+        mode: 'direct',
+        imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' }
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.notices?.join(' ')).toMatch(/GPT.Image 2\.6 Flare is hidden or no longer offered/i)
+    const gens = h.fake.responses.bodies.filter((b) => b.path === '/v1/images/generations')
+    expect(gens.map((b) => (b.body as { model: string }).model)).toEqual(['gpt-image-2.6-sunburst'])
+  })
+
+  it("hidden models aren't offered in the pickers; a chosen one says why", async () => {
+    const { pickerGroups } = await import('../src/shared/picker')
+    h = await chatHarness('mm-picker', CAP_OFF)
+    h.settings.models.hidden = ['openai:gpt-7-nova']
+    const cat = h.registry.catalog()
+    const r = pickerGroups(cat, 'chat', NOVA, { favorites: [], recent: [] })
+    const offered = r.groups.filter((g) => g.id !== 'unavailable').flatMap((g) => g.items)
+    expect(offered.some((i) => i.ref.model === 'gpt-7-nova')).toBe(false)
+    expect(r.current?.unavailable).toBe('Hidden in Settings: unhide it there, or pick another')
+    // Still in the catalog (its label for old messages, and Unhide).
+    expect(cat.models.find((m) => m.ref.model === 'gpt-7-nova')?.hidden).toBe(true)
   })
 })

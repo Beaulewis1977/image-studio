@@ -291,6 +291,12 @@ export interface Message {
   text: string
   /** User messages: what it's sent with. */
   send?: SendOptions
+  /**
+   * User messages (1.9.0): a model it was sent with was hidden or no longer
+   * offered, so another was used (its `send` now names the one used). The
+   * reply shows it.
+   */
+  modelNote?: string
   /** User messages: the images attached to it (copies in the app's data folder, or chat images). */
   attachments?: MessageAttachment[]
   /** User messages: files you attached to discuss (Phase 11); they go with every later message too. */

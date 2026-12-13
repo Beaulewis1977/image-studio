@@ -236,6 +236,7 @@ export async function chatHarness(
     })
     const registry = new ProviderRegistry([openai, fc, google])
     registry.setNewModels(() => settings.models.added)
+    registry.setHidden(() => settings.models.hidden)
     const db = new Database(dataDir, roots())
     await db.load()
     const images = new ImageStore({

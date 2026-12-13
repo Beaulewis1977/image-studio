@@ -962,7 +962,9 @@ export const SET_ELSEWHERE: Record<string, string> = {
   window: 'The window’s size and place (saved when you move it)',
   phone:
     'Settings → Phone & remote: changed through the phone companion’s own panel (never by Reset, like pairings)',
-  print: 'Settings → Library & files → Print sizes (your own list, never reset)'
+  print: 'Settings → Library & files → Print sizes (your own list, never reset)',
+  models:
+    'Settings → Providers & accounts → each models list: models you hid and your prices for new chat models (1.9.0; never reset)'
 }
 
 export type TargetKind = 'section' | 'sub' | 'setting'

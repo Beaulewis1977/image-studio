@@ -315,7 +315,11 @@ export interface AppSettings {
    * The Model manager (1.9.0): what you entered for new chat models (by
    * `provider:model`; src/shared/new-models.ts).
    */
-  models: { added: Record<string, NewModel> }
+  models: {
+    added: Record<string, NewModel>
+    /** Models you hid (by `provider:model`): never offered, never deleted; Unhide any time. */
+    hidden: string[]
+  }
   /** Settings → Batch (Phase 15): the main folder batch jobs get their folders in (null: not chosen). */
   batch: {
     folder: string | null
@@ -383,7 +387,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animation: { ...DEFAULT_ANIMATION },
   skills: { off: [] },
   print: { sizes: [] },
-  models: { added: {} },
+  models: { added: {}, hidden: [] },
   batch: { folder: null },
   onboarded: false
 }

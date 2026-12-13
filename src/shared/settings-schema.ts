@@ -274,10 +274,14 @@ export const settingsSchema = z.object({
           z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/),
           newModelSchema
         )
-        .refine((r) => Object.keys(r).length <= 200, { message: 'Too many models' })
+        .refine((r) => Object.keys(r).length <= 200, { message: 'Too many models' }),
+      hidden: z
+        .array(z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/))
+        .max(1000)
+        .default([])
     })
     .strict()
-    .default({ added: {} }),
+    .default({ added: {}, hidden: [] }),
   // Phase 15: a settings file from before it has none (no main folder yet).
   batch: z
     .object({

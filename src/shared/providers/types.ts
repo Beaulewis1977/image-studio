@@ -284,8 +284,10 @@ export interface ModelInfo {
   chat?: ChatCaps
   image?: ImageCaps
   video?: VideoCaps
-  /** In the provider's capability map (false: a newer model, offered with common options only). */
+  /** In the provider's capability map (false: a new chat model, 1.9.0: no guessed options). */
   known: boolean
+  /** You hid it in Settings (1.9.0): kept for labels and Unhide, never offered or used. */
+  hidden?: boolean
   /** A dated snapshot of a model. */
   snapshot?: boolean
   /** Planned shutdown (YYYY-MM-DD). */

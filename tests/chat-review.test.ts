@@ -710,9 +710,11 @@ describe('the daily cap bounds a reply’s output', () => {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
     })
     const s = h.chat.createSession()
+    // GPT-5.5 Pro (on the fake's list: 1.9.0 sends a model that isn't listed
+    // with its fallback instead), $180 / 1M output tokens like GPT-5.4 Pro.
     await h.chat.send(
       s.id,
-      h.draft('Write a haiku', { chatModel: { provider: 'openai', model: 'gpt-5.4-pro' } })
+      h.draft('Write a haiku', { chatModel: { provider: 'openai', model: 'gpt-5.5-pro' } })
     )
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
@@ -1186,7 +1188,10 @@ describe('a resumed request is handled the way it was sent', () => {
 })
 
 describe('an image model that bills text output under the cap', () => {
-  it('GPT Image 1.5 can’t be bounded, so it isn’t sent while the cap is on', async () => {
+  // GPT Image 1.5 can't be bounded (boundImage, tested above; an unbounded SVG
+  // under the cap: phase7-svg.test.ts). It shut down on 2026-12-01, so since
+  // 1.9.0 a request naming it is never sent with it: it falls back, and says so.
+  it('GPT Image 1.5 (shut down) is never sent: the request falls back, and says so', async () => {
     h = await chatHarness('review5-image-15', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
@@ -1199,9 +1204,11 @@ describe('an image model that bills text output under the cap', () => {
       })
     )
     const a = reply(await h.idle(s.id))
-    expect(a.status).toBe('failed')
-    expect(a.error?.title).toBe('Daily cap reached')
-    expect(imagePosts(h)).toBe(0)
+    expect(a.notices?.join(' ')).toMatch(
+      /is hidden or no longer offered, so GPT.Image 2\.6 Sunburst was used/i
+    )
+    const sent = h.fake.responses.bodies.filter((b) => b.path === '/v1/images/generations')
+    expect(sent.map((b) => (b.body as { model: string }).model)).toEqual(['gpt-image-2.6-sunburst'])
   })
 })
 

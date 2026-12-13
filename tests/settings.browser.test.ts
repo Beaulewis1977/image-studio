@@ -37,6 +37,43 @@ const saved = (page: Page) =>
   )
 
 describe('Settings page', () => {
+  it("models list (1.9.0): a new chat model's prices; Hide moves a model to Hidden, Unhide brings it back", async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await openSettings(page)
+      const list = page.locator('[data-setting-id="account.models"] [data-models-list]')
+      const nova = list.locator('[data-new-model="gpt-7-nova"]')
+      await nova.waitFor()
+      // No price yet: it asks before each request (the daily cap is off).
+      expect(await nova.locator('[data-missing-prices]').textContent()).toMatch(
+        /No input or output price entered: it asks before each request/
+      )
+      await nova.getByLabel('Input / 1M').fill('8')
+      await nova.getByLabel('Input / 1M').blur()
+      await expect
+        .poll(async () => (await saved(page)).models?.added)
+        .toMatchObject({ 'openai:gpt-7-nova': { inputUsd: 8, outputUsd: null } })
+      // $0 isn't a price for an OpenAI or Google model.
+      await nova.getByLabel('Output / 1M').fill('0')
+      expect(await nova.getByLabel('Output / 1M').getAttribute('aria-invalid')).toBe('true')
+      await list.getByRole('button', { name: 'Hide gpt-7-nova', exact: true }).click()
+      const hidden = page.locator('[data-setting-id="account.models"] [data-hidden-models]')
+      await hidden.waitFor()
+      expect(await list.locator('[data-new-model="gpt-7-nova"]').count()).toBe(0)
+      expect((await saved(page)).models?.hidden).toEqual(['openai:gpt-7-nova'])
+      await hidden.locator('summary').click()
+      await hidden.getByRole('button', { name: 'Unhide gpt-7-nova', exact: true }).click()
+      await hidden.waitFor({ state: 'detached' })
+      expect((await saved(page)).models?.hidden).toEqual([])
+      await list.locator('[data-new-model="gpt-7-nova"]').waitFor()
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('every setting in the registry is on the page exactly once', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

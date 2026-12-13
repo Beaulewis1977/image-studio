@@ -631,7 +631,19 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     : stubCatalog(true, !!opts.fakeProviders, !!opts.customProvider)
   let pending: { token: string; ids: string[] } | null = null
   let refreshing = !!opts.startRefreshing || !!opts.raceRefresh
-  const models = (): ModelsState => ({ catalog, refreshing })
+  // Models you hid (1.9.0) are marked, as the main process's registry does.
+  const marked = (c: Catalog | null): Catalog | null => {
+    const hidden = new Set(state.settings.models?.hidden ?? [])
+    return c && hidden.size
+      ? {
+          ...c,
+          models: c.models.map((m) =>
+            hidden.has(`${m.ref.provider}:${m.ref.model}`) ? { ...m, hidden: true } : m
+          )
+        }
+      : c
+  }
+  const models = (): ModelsState => ({ catalog: marked(catalog), refreshing })
   const modelListeners = new Set<
     (s: { models: ModelsState; connection: ConnectionResult | null }) => void
   >()
@@ -1098,7 +1110,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     updateSettings: async (patch) => {
       log('updateSettings', patch)
       if (state.failSettings) throw new Error('Couldn’t write settings.json')
+      const before = JSON.stringify(state.settings.models)
       state.settings = applySettingsPatch(state.settings, patch)
+      // Hidden models or new models' prices changed: the pickers hear it (as from main).
+      if (JSON.stringify(state.settings.models) !== before)
+        for (const l of modelListeners) l({ models: models(), connection })
       return state.settings
     },
     setTheme: async () => undefined,

@@ -4,7 +4,14 @@
 import type { SectionId } from './settings-registry'
 import { daysUntil, isShutDown, retirementNote } from './dates'
 import { findModel, type Catalog, type ModelRef } from './providers/types'
-import type { AppSettings, ConnectionResult, KeyStatus } from './types'
+import {
+  DEFAULT_CHAT_MODEL,
+  DEFAULT_IMAGE_MODEL,
+  type AppSettings,
+  type ConnectionResult,
+  type KeyStatus
+} from './types'
+import { fallbackModel } from './model-choice'
 
 export interface Attention {
   message: string
@@ -52,16 +59,32 @@ export function settingsAttention(input: AttentionInput): Partial<Record<Section
       target: 'account.test'
     })
 
-  for (const [section, ref, target] of [
-    ['generation', settings.generation.imageModel, 'generation.image-model'],
-    ['chat', settings.chat.model, 'chat.model']
-  ] as [SectionId, ModelRef, string][]) {
+  for (const [section, ref, target, kind, appDefault] of [
+    [
+      'generation',
+      settings.generation.imageModel,
+      'generation.image-model',
+      'image',
+      DEFAULT_IMAGE_MODEL
+    ],
+    ['chat', settings.chat.model, 'chat.model', 'chat', DEFAULT_CHAT_MODEL]
+  ] as [SectionId, ModelRef, string, 'chat' | 'image', ModelRef][]) {
     const provider = catalog?.providers.find((p) => p.id === ref.provider)
     const m = findModel(catalog, ref)
+    // What new chats use instead (1.9.0).
+    const instead = (): string => {
+      const to = fallbackModel(catalog, kind, [appDefault], now)
+      return to ? `: new chats use ${to.label}` : ''
+    }
+    if (m?.hidden) {
+      add(section, { message: `${m.label} is hidden in Settings${instead()}.`, target })
+      continue
+    }
     // The models list hasn't been fetched yet (no key, or offline): only a shutdown is flagged.
     const listed = !!provider?.hasKey && !!provider.fetchedAt
     if (!m) {
-      if (listed) add(section, { message: `${ref.model} isn’t available for your key.`, target })
+      if (listed)
+        add(section, { message: `${ref.model} isn’t available for your key${instead()}.`, target })
       continue
     }
     if (isShutDown(m.shutdownDate, now))

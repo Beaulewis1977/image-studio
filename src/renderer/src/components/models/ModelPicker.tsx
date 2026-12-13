@@ -12,10 +12,12 @@
 // selected model accepts (like ChatGPT's model and thinking level).
 
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Search, Star } from 'lucide-react'
+import { ChevronDown, Search, Star, TriangleAlert } from 'lucide-react'
 import { formatDay } from '@shared/dates'
 import { defaultEffortLabel, effortLabel } from '@shared/options'
 import { pickerGroups, type PickerItem } from '@shared/picker'
+import { fallbackModel, unusableWhy } from '@shared/model-choice'
+import { DEFAULT_CHAT_MODEL, DEFAULT_IMAGE_MODEL } from '@shared/types'
 import { refKey, type ModelInfo, type ModelKind, type ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import { useCatalog } from '@/lib/models'
@@ -200,6 +202,8 @@ export function ModelPicker({
 }) {
   const catalog = useCatalog()
   const prefs = useApp((s) => s.settings.pickers)
+  const defaultChat = useApp((s) => s.settings.chat.model)
+  const defaultImage = useApp((s) => s.settings.generation.imageModel)
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<ModelKind>(kinds[0])
   const [query, setQuery] = useState('')
@@ -235,6 +239,21 @@ export function ModelPicker({
       ? defaultEffortLabel(efforts)
       : effortLabel(effort!.value)
     : null
+  // A chosen model that's hidden or no longer offered (1.9.0): what's used instead.
+  const swaps = kinds
+    .filter((k): k is 'chat' | 'image' => k === 'chat' || k === 'image')
+    .flatMap((k) => {
+      const r = current(k)
+      if (!unusableWhy(catalog, r, k)) return []
+      const to = fallbackModel(
+        catalog,
+        k,
+        k === 'chat' ? [defaultChat, DEFAULT_CHAT_MODEL] : [defaultImage, DEFAULT_IMAGE_MODEL]
+      )
+      return [
+        `${label(k)} is hidden or no longer offered${to ? `: ${to.label} is used instead` : ''}`
+      ]
+    })
   const summary =
     (prefix ? `${prefix}: ` : '') +
     [...kinds.map((k) => (k === 'video' && !current('video') ? null : label(k))), effortText]
@@ -280,6 +299,15 @@ export function ModelPicker({
           >
             {/* Its name: what it is, then what it shows (the visible text is part of it). */}
             <span className="sr-only">{ariaLabel}: </span>
+            {swaps.length > 0 && (
+              <TriangleAlert
+                className="size-3.5 shrink-0 text-warning"
+                data-model-swap
+                aria-label={swaps.join('. ')}
+              >
+                <title>{swaps.join('. ')}</title>
+              </TriangleAlert>
+            )}
             <span className="min-w-0 truncate">{summary}</span>
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
           </button>

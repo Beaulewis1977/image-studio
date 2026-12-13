@@ -480,6 +480,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   registry.setPriceOverrides((id) => settings.value.spending.providers[id]?.priceOverrides)
   // Your prices for new chat models (1.9.0): the pickers hear when they change.
   registry.setNewModels(() => settings.value.models.added)
+  registry.setHidden(() => settings.value.models.hidden)
   settings.onChange((s, prev) => {
     if (JSON.stringify(s.models) !== JSON.stringify(prev.models)) registry.changed()
   })

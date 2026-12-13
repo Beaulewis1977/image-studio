@@ -9,6 +9,8 @@ import {
   CircleCheck,
   CircleX,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   PlugZap,
@@ -19,7 +21,7 @@ import {
 import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
 import type { ConnectionResult, KeyKind, KeyStatus } from '@shared/types'
-import { refKey, type ModelInfo } from '@shared/providers/types'
+import { refKey, type ModelInfo, type ModelRef } from '@shared/providers/types'
 import { newModelEntry, newModelMissing, type NewModel } from '@shared/new-models'
 import { applySettingsPatch } from '@/lib/settings-actions'
 import { api, errorMessage } from '@/lib/api'
@@ -536,7 +538,7 @@ export function ModelsAvailable({
       {fetched && (
         <div className="grid grid-cols-2 gap-3">
           {(['image', 'chat'] as const).map((kind) => {
-            const list = mine.filter((m) => (kind === 'image' ? !!m.image : !!m.chat))
+            const list = mine.filter((m) => !m.hidden && (kind === 'image' ? !!m.image : !!m.chat))
             return (
               <div key={kind} className="rounded-lg border border-border bg-surface p-3">
                 <div className="mb-2 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
@@ -559,6 +561,15 @@ export function ModelsAvailable({
                               {formatDay(m.shutdownDate!)}
                             </Badge>
                           )}
+                          <button
+                            type="button"
+                            className="flex size-6 shrink-0 items-center justify-center rounded text-subtle-foreground hover:bg-hover hover:text-foreground"
+                            aria-label={`Hide ${m.label}`}
+                            title="Hide: it isn't offered in the pickers (Unhide any time)"
+                            onClick={() => setModelHidden(m.ref, true)}
+                          >
+                            <EyeOff className="size-3.5" />
+                          </button>
                         </div>
                         {!m.known && m.chat && <NewModelFields model={m} />}
                       </li>
@@ -573,7 +584,45 @@ export function ModelsAvailable({
           })}
         </div>
       )}
+      {fetched && mine.some((m) => m.hidden) && (
+        <details className="rounded-lg border border-border bg-surface p-3" data-hidden-models>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            Hidden ({mine.filter((m) => m.hidden).length})
+          </summary>
+          <ul className="mt-2 space-y-1.5">
+            {mine
+              .filter((m) => m.hidden)
+              .map((m) => (
+                <li
+                  key={m.ref.model}
+                  className="flex items-center gap-2 text-[12.5px]"
+                  title={m.ref.model}
+                >
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{m.label}</span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={`Unhide ${m.label}`}
+                    onClick={() => setModelHidden(m.ref, false)}
+                  >
+                    <Eye /> Unhide
+                  </Button>
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
     </div>
+  )
+}
+
+/** Hide or unhide a model (1.9.0): never deleted; a hidden one in use falls back with a note. */
+function setModelHidden(ref: ModelRef, on: boolean): void {
+  const models = useApp.getState().settings.models
+  const key = refKey(ref)
+  const hidden = on ? [...new Set([...models.hidden, key])] : models.hidden.filter((k) => k !== key)
+  applySettingsPatch({ models: { ...models, hidden } }).catch((e: unknown) =>
+    toast.error(on ? 'Couldn’t hide it' : 'Couldn’t unhide it', { description: errorMessage(e) })
   )
 }
 
@@ -587,10 +636,12 @@ function NewModelFields({ model }: { model: ModelInfo }) {
   const capOn = useApp((s) => s.settings.spending.dailyCap.enabled)
   const cur = newModelEntry(added, model.ref)
   const save = (patch: Partial<NewModel>): void => {
-    const latest = useApp.getState().settings.models.added
-    const next = { ...newModelEntry(latest, model.ref), ...patch }
-    applySettingsPatch({ models: { added: { ...latest, [refKey(model.ref)]: next } } }).catch(
-      (e: unknown) => toast.error('Couldn’t save its prices', { description: errorMessage(e) })
+    const models = useApp.getState().settings.models
+    const next = { ...newModelEntry(models.added, model.ref), ...patch }
+    applySettingsPatch({
+      models: { ...models, added: { ...models.added, [refKey(model.ref)]: next } }
+    }).catch((e: unknown) =>
+      toast.error('Couldn’t save its prices', { description: errorMessage(e) })
     )
   }
   return (

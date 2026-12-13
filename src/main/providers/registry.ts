@@ -71,10 +71,11 @@ export class ProviderRegistry {
       .find((m) => m.ref.model === ref.model)
   }
 
-  /** Every provider (summaries), and the models of those with a key. */
+  /** Every provider (summaries), and the models of those with a key (the ones you hid marked). */
   catalog(): Catalog {
     const providers: ProviderSummary[] = []
     const models: ModelInfo[] = []
+    const hidden = new Set(this.hidden())
     for (const p of this.byId.values()) {
       const hasKey = p.hasKey()
       providers.push({
@@ -89,7 +90,11 @@ export class ProviderRegistry {
         ...(p.info.testOnly ? { testOnly: true } : {}),
         ...(p.info.removed ? { removed: p.info.removed } : {})
       })
-      models.push(...p.models())
+      models.push(
+        ...p
+          .models()
+          .map((m) => (hidden.has(`${m.ref.provider}:${m.ref.model}`) ? { ...m, hidden: true } : m))
+      )
     }
     return { providers, models }
   }
@@ -106,6 +111,13 @@ export class ProviderRegistry {
 
   setNewModels(fn: () => Record<string, NewModel>): void {
     this.added = fn
+  }
+
+  /** The models you hid (1.9.0; by `provider:model`), read on each use. */
+  private hidden: () => readonly string[] = () => []
+
+  setHidden(fn: () => readonly string[]): void {
+    this.hidden = fn
   }
 
   /** Your entries changed: the pickers and Settings hear it. */
