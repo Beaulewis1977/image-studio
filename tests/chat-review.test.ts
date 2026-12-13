@@ -1196,28 +1196,35 @@ describe('an image model that bills text output under the cap', () => {
     })
     const s = h.chat.createSession()
     // An SVG's author writes it with no documented limit (boundImage: null).
-    await h.chat.send(
-      s.id,
-      h.draft('a bakery logo', {
-        mode: 'direct',
-        imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' },
-        image: {
-          ...h.draft('').image,
-          size: '1024x1024',
-          quality: 'low',
-          format: 'svg',
-          count: 1,
-          extras: { moderation: 'auto', svgModel: 'default' }
-        }
-      })
-    )
-    await h.idle(s.id)
-    // A hard stop at Send: it waits as the daily cap's stop (no OK possible).
-    expect((await h.chat.waiting(s.id))[0]?.confirm).toMatchObject({
-      reason: 'daily-cap',
-      blocked: true
+    // A priced author (round 2 of the 1.9.0 review, P2 #8), so its estimate is
+    // known and under the cap: the queue's gate lets it through, and only the
+    // unbounded-image check, made when it's held, stops it ("Default" names no
+    // author, so its unknown price stopped it at the first gate instead).
+    const draft = h.draft('a bakery logo', {
+      mode: 'direct',
+      imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' },
+      image: {
+        ...h.draft('').image,
+        size: '1024x1024',
+        quality: 'low',
+        format: 'svg',
+        count: 1,
+        extras: { moderation: 'auto', svgModel: 'gpt-6.2-sol' }
+      }
     })
+    const est = await h.chat.estimate(s.id, draft)
+    expect(est.cost.unknown).toBe(false)
+    expect(est.cost.usd).toBeLessThan(5)
+    expect(est.confirm).toBeUndefined()
+    await h.chat.send(s.id, draft)
+    const a = reply(await h.idle(s.id))
+    // Refused where it's held, as the daily cap's hard stop: not charged.
+    expect(a.status).toBe('failed')
+    expect(a.error).toMatchObject({ kind: 'spend_limit' })
+    expect(a.error?.message).toMatch(/Part of the price isn’t known, so your daily cap/)
+    expect(a.charged).not.toBe('maybe')
     expect(imagePosts(h)).toBe(0)
+    expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
   })
 
   it('GPT Image 1.5 (shut down) is refused: nothing is sent', async () => {
