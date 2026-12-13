@@ -40,6 +40,31 @@ describe('chat screen', () => {
     }
   })
 
+  it('a model that’s refused shows as that, never as the daily cap (1.9.0, round 2)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.evaluate(() => {
+        const stub = (
+          globalThis as unknown as { stub: { settings: { models: { hidden: string[] } } } }
+        ).stub
+        const chat = (
+          stub.settings as unknown as { chat: { model: { provider: string; model: string } } }
+        ).chat.model
+        stub.settings.models.hidden = [`${chat.provider}:${chat.model}`]
+      })
+      await page.getByRole('textbox', { name: 'Message' }).fill('A paper boat on a pond')
+      const est = page.locator('[data-estimate]')
+      await expect.poll(() => est.textContent()).toMatch(/· model not available/)
+      expect(await est.textContent()).not.toMatch(/daily cap/)
+      expect(await est.getAttribute('title')).toMatch(/is hidden or not available/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('queues messages while a reply streams; “Stop and send now” sends one at once', async ({
     skip
   }) => {

@@ -302,6 +302,11 @@ export interface ModelInfo {
 export interface Catalog {
   providers: ProviderSummary[]
   models: ModelInfo[]
+  /**
+   * Your hidden models as saved (1.9.0; by `provider:model`), whether or not
+   * they're in `models`: the pickers and the phone match them by id.
+   */
+  hidden?: string[]
 }
 
 export function findModel(

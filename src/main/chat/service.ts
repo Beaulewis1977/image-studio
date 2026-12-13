@@ -97,7 +97,7 @@ import {
   type UsageLine
 } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
-import { modelProblem } from '@shared/model-choice'
+import { modelRefusal, type UsedModel } from '@shared/model-choice'
 import type { PendingCheck } from '@shared/api'
 import { log } from '../core/logger'
 import { coalesce, readNdjson } from '../core/ndjson'
@@ -1397,32 +1397,80 @@ export class ChatService {
     }
   }
 
-  /** The estimate for sending `text` with these options now (shown next to Send). */
   /**
-   * Why this send's chat or image model can't be used (1.9.0): hidden in
-   * Settings, shut down, or not on its provider's list once the list was
-   * read. It's never swapped for another: nothing is sent (round 1 of the
-   * review: a refusal, not a fallback). null: it can be.
+   * Every model a request will use (1.9.0, round 2 of the review), routed as
+   * it is when it runs. Direct sends one request: to the video model for a
+   * Direct video with one chosen (runDirect), otherwise to the image model,
+   * with any model its options name (OpenAI's SVG author). General: the chat
+   * model. Chat: the chat model, the image model (the built-in tool or the
+   * app's image tools, with any model their options name for a new image or
+   * an edit), and the model each tool the turn offers runs with (create_video:
+   * the video model).
    */
-  private modelProblem(send: SendOptions): string | null {
-    return modelProblem(this.d.registry.catalog(), send, new Date(this.now()))
+  private modelsUsed(
+    send: SendOptions,
+    m: { attachments?: readonly MessageAttachment[] } = {}
+  ): UsedModel[] {
+    if (send.mode === 'direct') {
+      if (send.directVideo && send.videoModel) return [{ ref: send.videoModel, use: 'video' }]
+      return [
+        { ref: send.imageModel, use: 'image' },
+        ...this.imageAlso(send, [!!m.attachments?.length])
+      ]
+    }
+    const out: UsedModel[] = [{ ref: send.chatModel, use: 'chat' }]
+    if (send.mode === 'general') return out
+    out.push({ ref: send.imageModel, use: 'image' }, ...this.imageAlso(send, [false, true]))
+    const turn = this.turnFor(send, false)
+    for (const t of this.tools.offered(turn)) {
+      const ref = t.runsWith?.(turn)
+      if (ref) out.push({ ref, use: t.videoTool ? 'video' : 'image' })
+    }
+    return out
   }
 
+  /** The models an image request names besides its image model (OpenAI: the SVG author). */
+  private imageAlso(send: SendOptions, forEdit: boolean[]): UsedModel[] {
+    const ops = this.d.registry.get(send.imageModel.provider)?.image
+    if (!ops?.alsoUses) return []
+    const info = this.d.registry.model(send.imageModel)
+    return forEdit.flatMap((edit) =>
+      ops.alsoUses!(send.imageModel.model, this.imageOptions(send, info, edit)).map((ref) => ({
+        ref,
+        use: 'chat' as const
+      }))
+    )
+  }
+
+  /**
+   * The one availability check (1.9.0, round 2 of the review): the first model
+   * this request will use that's hidden (your saved list, by id), shut down,
+   * no longer offered, missing from a list that was read, or whose provider is
+   * gone. It's never swapped for another. Enforced in startTurn, where money is
+   * held, which every paid request passes (a send, the queue, the phone,
+   * Retry, Regenerate, Edit & resend, the prompt helper, Direct); the estimate
+   * shows it, and Send refuses it at once. null: every one can be used.
+   */
+  private modelRefusal(
+    send: SendOptions,
+    m?: { attachments?: readonly MessageAttachment[] }
+  ): ConfirmNeed | null {
+    const message = modelRefusal(
+      this.d.registry.catalog(),
+      this.d.settings().models.hidden,
+      this.modelsUsed(send, m),
+      new Date(this.now())
+    )
+    return message ? { reason: 'model-unavailable', estimateUsd: 0, blocked: true, message } : null
+  }
+
+  /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
     const e = await this.estimateNow(sid, draft, origin)
-    // A model that can't be used: shown as a stop (Send says the same, and sends nothing).
-    const problem = this.modelProblem(draft)
-    return problem
-      ? {
-          ...e,
-          confirm: {
-            reason: 'model-unavailable',
-            estimateUsd: e.cost.usd,
-            blocked: true,
-            message: problem
-          }
-        }
-      : e
+    // A model it would use can't be: shown as the stop it is (information only:
+    // startTurn refuses it, and Send says the same).
+    const refused = this.modelRefusal(draft, draft)
+    return refused ? { ...e, confirm: { ...refused, estimateUsd: e.cost.usd } } : e
   }
 
   private async estimateNow(
@@ -1859,9 +1907,10 @@ export class ChatService {
       again,
       ...send
     } = draft
-    // A model that's hidden or not available (1.9.0): refused, nothing is queued.
-    const unusable = this.modelProblem(send)
-    if (unusable) throw new Error(unusable)
+    // A model it would use is hidden or not available (1.9.0): refused at once,
+    // nothing is queued (the same check startTurn makes where money is held).
+    const unusable = this.modelRefusal(send, { attachments })
+    if (unusable) throw new Error(unusable.message)
     // The Name box (Phase 14a): made safe now; it never reaches the prompt.
     const fileName = cleanFileName(rawName)
     // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
@@ -2149,21 +2198,6 @@ export class ChatService {
       this.touch(sid)
       return
     }
-    // A model it was sent with is hidden or not available (1.9.0): it waits,
-    // and nothing is sent (you remove it and send it again with another).
-    const problem = next.send ? this.modelProblem(next.send) : null
-    if (problem) {
-      rt.log.put({
-        ...next,
-        status: 'waiting',
-        confirm: { reason: 'model-unavailable', estimateUsd: 0, blocked: true, message: problem },
-        updatedAt: this.now()
-      })
-      rt.paused = true
-      this.touch(sid, next.id)
-      this.setActivity(sid, 'waiting')
-      return
-    }
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
@@ -2177,22 +2211,27 @@ export class ChatService {
       uncovered(est.confirm, approvedFor(rt, next.id)).length
         ? est.confirm
         : undefined)
-    if (need) {
+    // It waits, and the queue stops behind it (nothing is sent).
+    const stop = (why: ConfirmNeed): void => {
       rt.log.put({
         ...next,
         status: 'waiting',
-        confirm: need,
+        confirm: why,
         estimate: est.cost,
         updatedAt: this.now()
       })
       rt.paused = true
       this.touch(sid, next.id)
       this.setActivity(sid, 'waiting')
-      return
     }
+    if (need) return stop(need)
     if (rt.live) return
     forget(rt, next.id)
-    await this.startTurn(sid, rt, next, est)
+    // A model it uses is hidden or not available (1.9.0): refused where money
+    // is held, and it waits as that stop (you remove it and send it again
+    // with another; its options are never changed).
+    const refused = await this.startTurn(sid, rt, next, est)
+    if (refused) stop(refused)
   }
 
   /** Retry a reply that stopped, failed or was interrupted. A paid background reply is resumed first (free). */
@@ -2246,9 +2285,6 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    // A model it was sent with is hidden or not available (1.9.0): nothing is sent.
-    const problem = this.modelProblem(user.send)
-    if (problem) throw new Error(problem)
     const est = await this.estimate(sid, draftOf(user), origin)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
@@ -2276,7 +2312,19 @@ export class ChatService {
     forget(rt, `retry:${a.id}`)
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
     // A Retry from the phone runs as the phone's turn (whoever sent the message).
-    await this.startTurn(sid, rt, user, est, origin === 'phone' || user.origin === 'phone')
+    const refused = await this.startTurn(
+      sid,
+      rt,
+      user,
+      est,
+      origin === 'phone' || user.origin === 'phone'
+    )
+    // A model it was sent with is hidden or not available (1.9.0): refused
+    // where money is held; the reply stays as it was, with why.
+    if (refused) {
+      rt.log.put({ ...(rt.log.get(a.id) ?? a), confirm: refused, updatedAt: this.now() })
+      this.touch(sid, a.id)
+    }
   }
 
   /** "Retry anyway" after the retry's warning. */
@@ -2302,13 +2350,23 @@ export class ChatService {
 
   // ─── A turn ─────────────────────────────────────────────────────────
 
+  /**
+   * Start a reply: what it may cost is held, and it runs. Returns why it
+   * can't (nothing is written, held or sent): a model it uses is hidden or
+   * not available. That check (round 2 of the 1.9.0 review) is the one
+   * availability check, made here, before anything awaits or is held, because
+   * every paid request passes here (the queue: a send, the phone, Regenerate,
+   * Edit & resend, the prompt helper, Direct; and Retry).
+   */
   private async startTurn(
     sid: string,
     rt: Runtime,
     user: Message,
     est: Estimate,
     phone = user.origin === 'phone'
-  ): Promise<void> {
+  ): Promise<ConfirmNeed | null> {
+    const refused = this.modelRefusal(user.send!, user)
+    if (refused) return { ...refused, estimateUsd: est.cost.usd }
     const estimate = est.cost
     const t = this.now()
     // A message that waited in the queue takes its place in the chat when it's sent.
@@ -2356,6 +2414,7 @@ export class ChatService {
     live.done = this.runTurn(sid, rt, user, asst.id, live).catch((err: unknown) =>
       log.warn(`Reply ended with an error: ${(err as Error)?.message ?? String(err)}`)
     )
+    return null
   }
 
   /** A "Send now" message is waiting to go in at the next step. */

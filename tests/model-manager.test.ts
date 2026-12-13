@@ -11,7 +11,7 @@ import { boundChat as boundOpenAI } from '../src/main/providers/openai/prices'
 import { boundChat as boundGemini } from '../src/main/providers/gemini/prices'
 import type { ConfirmNeed, Message } from '../src/shared/chat'
 import { IMAGE_NOT_SENT } from '../src/main/providers/context-images'
-import { chatHarness, type ChatHarness } from './chat-harness'
+import { chatHarness, GEMINI_VIDEO, type ChatHarness } from './chat-harness'
 import { photo } from './edit-fixtures'
 import { harnessChanged, until } from './until'
 
@@ -447,7 +447,7 @@ describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 
   const REFUSED = 'gpt-4o is hidden or not available: pick another model.'
 
   it('the shared check: hidden, gone, or a list not read yet (nothing changes)', async () => {
-    const { unusableWhy, modelProblem, unusableNote } = await import('../src/shared/model-choice')
+    const { unusableWhy, unusableNote } = await import('../src/shared/model-choice')
     h = await chatHarness('mm-choice', CAP_OFF)
     const cat = h.registry.catalog()
     expect(unusableWhy(cat, SOL, 'chat')).toBeNull()
@@ -464,14 +464,14 @@ describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 
       providers: cat.providers.map((p) => (p.id === 'openai' ? { ...p, fetchedAt: undefined } : p))
     }
     expect(unusableWhy(unread, { provider: 'openai', model: 'gpt-4.1' }, 'chat')).toBeNull()
-    // Only the models the mode uses: Direct never checks the chat model.
-    expect(
-      modelProblem(cat, {
-        mode: 'direct',
-        chatModel: GONE,
-        imageModel: { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
-      })
-    ).toBeNull()
+    // Only the models the request uses: Direct never sends the chat model.
+    const s = h.chat.createSession()
+    const direct = h.draft('A red fox', {
+      mode: 'direct',
+      chatModel: GONE,
+      imageModel: { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
+    })
+    expect((await h.chat.estimate(s.id, direct)).confirm?.reason).not.toBe('model-unavailable')
   })
 
   it('your default, a project default, a chat’s own choice, a preset’s model: refused, nothing sent', async () => {
@@ -577,9 +577,13 @@ describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 
     expect(a.status).not.toBe('done')
     const before = posts().length
     h.settings.models.hidden = ['openai:gpt-6.2-sol']
-    await expect(h.chat.retry(s.id, a.id)).rejects.toThrow(
-      'GPT-6.2 Sol is hidden or not available: pick another model.'
-    )
+    // The reply stays as it was, with why (round 2: refused where money is held).
+    await h.chat.retry(s.id, a.id)
+    expect(reply(await h.messages(s.id)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true,
+      message: 'GPT-6.2 Sol is hidden or not available: pick another model.'
+    })
     expect(posts()).toHaveLength(before)
   })
 
@@ -641,6 +645,205 @@ describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 
     expect(offered.some((i) => i.ref.model === 'gpt-7-nova')).toBe(false)
     expect(r.current?.unavailable).toBe('Hidden in Settings: unhide it there, or pick another')
     expect(cat.models.find((m) => m.ref.model === 'gpt-7-nova')?.hidden).toBe(true)
+  })
+})
+
+describe('round 2: one availability check, where money is held (fixes 1 and 2)', () => {
+  const SOL = { provider: 'openai', model: 'gpt-6.2-sol' }
+  const TERRA = { provider: 'openai', model: 'gpt-6.1-terra' }
+  const FLARE = { provider: 'openai', model: 'gpt-image-2.6-flare' }
+  const imagePosts = (): unknown[] =>
+    h!.fake.responses.bodies.filter((b) => b.path.startsWith('/v1/images/'))
+  const svgImage = (author: string) => ({
+    ...h!.draft('').image,
+    size: '1024x1024',
+    quality: 'low',
+    format: 'svg',
+    count: 1,
+    extras: { moderation: 'auto', svgModel: author }
+  })
+
+  /** Runs `fn` once, right after the next estimate is worked out (before anything uses it). */
+  function afterNextEstimate(fn: () => void): void {
+    const svc = h!.chat as unknown as { estimateNow: (...a: unknown[]) => Promise<unknown> }
+    const orig = svc.estimateNow.bind(h!.chat)
+    svc.estimateNow = async (...a: unknown[]) => {
+      const e = await orig(...a)
+      delete (svc as { estimateNow?: unknown }).estimateNow
+      fn()
+      return e
+    }
+  }
+
+  async function waitsAsStop(sid: string): Promise<ConfirmNeed> {
+    let w: { confirm: ConfirmNeed } | undefined
+    await until(
+      'it waits as a stop',
+      async () => {
+        w = (await h!.chat.waiting(sid))[0]
+        if (w?.confirm.reason !== 'model-unavailable') throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
+    return w!.confirm
+  }
+
+  it('the queue: a model hidden while its estimate is worked out waits as a stop, never sent without your OK (P1 #1)', async () => {
+    h = await chatHarness('mm2-pump-race', CAP_OFF)
+    const s = h.chat.createSession()
+    // No price set: it would ask first. Hidden while the queue works out its estimate.
+    afterNextEstimate(() => {
+      h!.settings.models.hidden = ['openai:gpt-7-nova']
+    })
+    await h.chat.send(s.id, h.draft('Say hi', { chatModel: NOVA, mode: 'general' }))
+    expect(await waitsAsStop(s.id)).toMatchObject({
+      blocked: true,
+      message: 'gpt-7-nova is hidden or not available: pick another model.'
+    })
+    expect(posts()).toHaveLength(0)
+    expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
+  })
+
+  it('hidden after every other check, right before its hold: refused there, nothing held or sent', async () => {
+    h = await chatHarness('mm2-hold-race', CAP_OFF)
+    const s = h.chat.createSession()
+    // The cap's last look is the queue's final step before the hold.
+    const paid = (h.chat as unknown as { paid: { capBlock: (...a: unknown[]) => unknown } }).paid
+    const capBlock = paid.capBlock.bind(paid)
+    paid.capBlock = (...a: unknown[]) => {
+      h!.settings.models.hidden = ['openai:gpt-6.2-sol']
+      return capBlock(...a)
+    }
+    await h.chat.send(s.id, h.draft('Say hi', { chatModel: SOL, mode: 'general' }))
+    expect(await waitsAsStop(s.id)).toMatchObject({
+      blocked: true,
+      message: 'GPT-6.2 Sol is hidden or not available: pick another model.'
+    })
+    expect(posts()).toHaveLength(0)
+    expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
+  })
+
+  it('Retry: a model hidden while its estimate is worked out is refused, nothing sent again (P1 #1)', async () => {
+    h = await chatHarness('mm2-retry-race', CAP_OFF)
+    // Refused before it ran (not charged): Retry would send it again without asking.
+    h.key.value = 'sk-fake-overloaded-chattestchat01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hi', { chatModel: SOL, mode: 'general' }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).not.toBe('done')
+    const before = posts().length
+    afterNextEstimate(() => {
+      h!.settings.models.hidden = ['openai:gpt-6.2-sol']
+    })
+    await h.chat.retry(s.id, a.id)
+    expect(reply(await h.messages(s.id)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true,
+      message: 'GPT-6.2 Sol is hidden or not available: pick another model.'
+    })
+    expect(posts()).toHaveLength(before)
+  })
+
+  it('hidden is by id: a key switch cleared the list, the hidden new model stays refused (P2 #2)', async () => {
+    const { unusableWhy } = await import('../src/shared/model-choice')
+    h = await chatHarness('mm2-hidden-unread', CAP_OFF)
+    h.openaiModels.clear()
+    h.settings.models.hidden = ['openai:gpt-7-nova']
+    expect(unusableWhy(h.registry.catalog(), NOVA, 'chat')).toBe('hidden')
+    const s = h.chat.createSession()
+    const draft = h.draft('Say hi', { chatModel: NOVA, mode: 'general' })
+    expect((await h.chat.estimate(s.id, draft)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true
+    })
+    await expect(h.chat.send(s.id, draft)).rejects.toThrow(
+      'gpt-7-nova is hidden or not available: pick another model.'
+    )
+    expect(posts()).toHaveLength(0)
+  })
+
+  it('a hidden chat model is never sent as the SVG author, in Direct or Chat mode (P2 #3)', async () => {
+    h = await chatHarness('mm2-svg-author', CAP_OFF)
+    h.settings.models.hidden = ['openai:gpt-6.2-sol']
+    const s = h.chat.createSession()
+    const refused = 'GPT-6.2 Sol is hidden or not available: pick another model.'
+    const direct = h.draft('a bakery logo', {
+      mode: 'direct',
+      imageModel: FLARE,
+      image: svgImage('gpt-6.2-sol')
+    })
+    expect((await h.chat.estimate(s.id, direct)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true,
+      message: refused
+    })
+    await expect(h.chat.send(s.id, direct)).rejects.toThrow(refused)
+    const chat = h.draft('Draw a bakery logo', {
+      mode: 'chat',
+      chatModel: TERRA,
+      imageModel: FLARE,
+      image: svgImage('gpt-6.2-sol')
+    })
+    await expect(h.chat.send(s.id, chat)).rejects.toThrow(refused)
+    // OpenAI's own author ("Default") names no chat model: it goes.
+    expect(
+      (
+        await h.chat.estimate(s.id, {
+          ...direct,
+          image: svgImage('default')
+        })
+      ).confirm?.reason
+    ).not.toBe('model-unavailable')
+    expect(imagePosts()).toHaveLength(0)
+    expect(posts()).toHaveLength(0)
+  })
+
+  it('Direct video with no video model runs as an image request: its hidden image model is refused (P2 #4)', async () => {
+    h = await chatHarness('mm2-direct-video-none', CAP_OFF)
+    h.settings.models.hidden = ['openai:gpt-image-2.6-flare']
+    const s = h.chat.createSession()
+    const d = h.draft('A red fox', {
+      mode: 'direct',
+      directVideo: true,
+      videoModel: null,
+      imageModel: FLARE
+    })
+    expect((await h.chat.estimate(s.id, d)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true
+    })
+    await expect(h.chat.send(s.id, d)).rejects.toThrow(/2\.6 Flare is hidden or not available/i)
+    expect(imagePosts()).toHaveLength(0)
+  })
+
+  it('a hidden video model: Direct video and a Chat that offers create_video are refused', async () => {
+    h = await chatHarness('mm2-video-hidden', CAP_OFF)
+    h.settings.models.hidden = ['google:gemini-omni-1.2-flash']
+    const s = h.chat.createSession()
+    const direct = h.draft('A fox running', {
+      mode: 'direct',
+      directVideo: true,
+      videoModel: GEMINI_VIDEO
+    })
+    expect((await h.chat.estimate(s.id, direct)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true
+    })
+    await expect(h.chat.send(s.id, direct)).rejects.toThrow(/is hidden or not available/)
+    const chat = h.draft('Make a short clip of a fox', {
+      mode: 'chat',
+      chatModel: SOL,
+      videoModel: GEMINI_VIDEO
+    })
+    expect((await h.chat.estimate(s.id, chat)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true
+    })
+    // General mode never offers it: the video model isn't used.
+    expect((await h.chat.estimate(s.id, { ...chat, mode: 'general' })).confirm?.reason).not.toBe(
+      'model-unavailable'
+    )
+    expect(h.gemini.bodies).toHaveLength(0)
   })
 })
 

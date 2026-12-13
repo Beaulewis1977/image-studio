@@ -448,6 +448,12 @@ export type EndedChat =
     }
 
 export interface ImageOps {
+  /**
+   * Other models an image request with these options names (1.9.0, round 2:
+   * OpenAI's SVG author, `svg.model`), worked out exactly as its request body
+   * is built. None: only the image model.
+   */
+  alsoUses?(model: string, options: ImageOptions): ModelRef[]
   run(req: ImageRequest, ctx: ImageContext): Promise<ImageOutcome>
   resume?(handle: JobHandle, ctx: ImageContext): Promise<ImageOutcome>
   cancel?(handle: JobHandle): Promise<void>

@@ -1,28 +1,42 @@
-// Whether a send's chat and image models can be used (1.9.0, the Model
-// manager; round 1 of its review, approved 2026-12-13: a refusal, never a
-// fallback). A model that's hidden in Settings, shut down, or not on its
-// provider's list once the list was read (the 21 unmapped OpenAI models 1.8.4
-// offered with guessed options too) is never swapped for another: the
-// estimate and Send say so, and nothing is sent until you pick another.
-// Pure.
+// Whether the models a request uses can be used (1.9.0, the Model manager;
+// round 1 of its review, approved 2026-12-13: a refusal, never a fallback;
+// round 2: one check, made where money is held). A model that's hidden in
+// Settings, shut down, no longer offered, or missing from a models list that
+// was read, is never swapped for another: the estimate and Send say so, and nothing is sent until
+// you pick another.
+//
+// "Hidden" is your saved list (Settings → models.hidden, by `provider:model`),
+// matched by id: it holds whether or not a models list has been read. The
+// catalog carries a copy of that list so the pickers and the phone read the
+// same one; the chat service passes the saved list itself. Pure.
 
 import { isShutDown } from './dates'
-import { findModel, type Catalog, type ModelRef } from './providers/types'
+import { findModel, refKey, type Catalog, type ModelRef } from './providers/types'
 
-export type ModelUse = 'chat' | 'image'
+export type ModelUse = 'chat' | 'image' | 'video'
 
-/** Why a model can't be used: you hid it, or it isn't available. null: it can. */
+/** One model a request will use, and what for (its routing decides the list). */
+export interface UsedModel {
+  ref: ModelRef
+  use: ModelUse
+}
+
+/**
+ * Why a model can't be used: you hid it, or it isn't available. null: it can.
+ * `hidden`: your saved list (the catalog's copy unless given).
+ */
 export function unusableWhy(
   catalog: Catalog | null,
   ref: ModelRef | null | undefined,
   kind: ModelUse,
-  now: Date = new Date()
+  now: Date = new Date(),
+  hidden: readonly string[] = catalog?.hidden ?? []
 ): 'hidden' | 'gone' | null {
-  if (!catalog || !ref) return null
+  if (!ref) return null
+  if (hidden.includes(refKey(ref))) return 'hidden'
+  if (!catalog) return null
   const m = findModel(catalog, ref)
-  if (m?.hidden) return 'hidden'
-  if (m)
-    return isShutDown(m.shutdownDate, now) || !(kind === 'chat' ? m.chat : m.image) ? 'gone' : null
+  if (m) return isShutDown(m.shutdownDate, now) || !m[kind] ? 'gone' : null
   // Not in the catalog: unavailable only when its provider's list was read (a
   // list not read yet, or no key, changes nothing).
   const p = catalog.providers.find((x) => x.id === ref.provider)
@@ -46,20 +60,17 @@ export function unusableNote(
 }
 
 /**
- * Why a send can't go (null: it can): the chat model unless it's Direct, the
- * image model unless it's General or a Direct video.
+ * Why a request can't go (null: it can): the first of the models it uses
+ * that's hidden or not available. `hidden`: your saved list.
  */
-export function modelProblem(
+export function modelRefusal(
   catalog: Catalog | null,
-  send: { mode: string; directVideo?: boolean; chatModel: ModelRef; imageModel: ModelRef },
+  hidden: readonly string[],
+  uses: readonly UsedModel[],
   now: Date = new Date()
 ): string | null {
-  const refs: [ModelRef, ModelUse][] = []
-  if (send.mode !== 'direct') refs.push([send.chatModel, 'chat'])
-  if (send.mode !== 'general' && !(send.mode === 'direct' && send.directVideo))
-    refs.push([send.imageModel, 'image'])
-  for (const [ref, kind] of refs)
-    if (unusableWhy(catalog, ref, kind, now))
-      return `${label(catalog, ref)} is hidden or not available: pick another model.`
+  for (const u of uses)
+    if (unusableWhy(catalog, u.ref, u.use, now, hidden))
+      return `${label(catalog, u.ref)} is hidden or not available: pick another model.`
   return null
 }

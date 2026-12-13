@@ -18,6 +18,7 @@ import { parseSse } from '../../net/sse'
 import {
   ProviderError,
   type ImageContext,
+  type ImageOptions,
   type ImageOutcome,
   type ImageRequest,
   type ResultRef
@@ -75,6 +76,17 @@ export function imagesUsage(model: string, u: unknown): UsageLine[] {
   )
 }
 
+/**
+ * The chat model a request with these options names as its SVG author
+ * (`svg.model`): only an SVG with one chosen ("Default" names none). The
+ * request body and the availability check (round 2 of the 1.9.0 review) both
+ * read it here.
+ */
+export function svgAuthor(o: ImageOptions): string | undefined {
+  const m = o.extras.svgModel
+  return o.format === 'svg' && typeof m === 'string' && m !== 'default' ? m : undefined
+}
+
 export async function requestBody(
   req: ImageRequest
 ): Promise<{ path: '/images/generations' | '/images/edits'; body: Json; streams: boolean }> {
@@ -94,8 +106,8 @@ export async function requestBody(
     body.output_compression = ex.compression
   // SVG: the author model, only when one is chosen (the account needs SVG
   // model selection; otherwise the object is left out).
-  if (o.format === 'svg' && typeof ex.svgModel === 'string' && ex.svgModel !== 'default')
-    body.svg = { model: ex.svgModel }
+  const author = svgAuthor(o)
+  if (author) body.svg = { model: author }
   // GIF frames: only with GIF output, on a model the docs confirm (2.6).
   const gif = o.format === 'gif' ? imageCapabilities(req.model)?.gifFrames : undefined
   if (gif) {

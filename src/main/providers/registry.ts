@@ -95,7 +95,7 @@ export class ProviderRegistry {
           .map((m) => (hidden.has(`${m.ref.provider}:${m.ref.model}`) ? { ...m, hidden: true } : m))
       )
     }
-    return { providers, models }
+    return { providers, models, hidden: [...hidden] }
   }
 
   /** Your own prices per provider (Settings → Billing & budget), read on each use. */

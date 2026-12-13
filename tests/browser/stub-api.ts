@@ -1628,15 +1628,28 @@ export function installStubApi(opts: StubOptions = {}): StubState {
             }
           }
         : {}),
-      ...(state.settings.spending.askAboveUsd < 0.05
+      // A chat model you hid (1.9.0): the main process's refusal, as a stop.
+      ...(draft.mode !== 'direct' &&
+      (state.settings.models?.hidden ?? []).includes(
+        `${draft.chatModel.provider}:${draft.chatModel.model}`
+      )
         ? {
             confirm: {
-              reason: 'over-limit' as const,
+              reason: 'model-unavailable' as const,
               estimateUsd: 0.05,
-              message: 'About $0.05, over your limit.'
+              blocked: true,
+              message: `${draft.chatModel.model} is hidden or not available: pick another model.`
             }
           }
-        : {})
+        : state.settings.spending.askAboveUsd < 0.05
+          ? {
+              confirm: {
+                reason: 'over-limit' as const,
+                estimateUsd: 0.05,
+                message: 'About $0.05, over your limit.'
+              }
+            }
+          : {})
     }),
     send: async (sid, draft: Draft) => {
       log('send', sid, draft.text, {
