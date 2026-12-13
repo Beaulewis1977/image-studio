@@ -96,8 +96,8 @@ import {
   type ModelRef,
   type UsageLine
 } from '@shared/providers/types'
-import { DEFAULT_CHAT_MODEL, DEFAULT_IMAGE_MODEL, type AppSettings } from '@shared/types'
-import { swapsFor, type ModelSwap } from '@shared/model-choice'
+import type { AppSettings } from '@shared/types'
+import { modelProblem } from '@shared/model-choice'
 import type { PendingCheck } from '@shared/api'
 import { log } from '../core/logger'
 import { coalesce, readNdjson } from '../core/ndjson'
@@ -183,6 +183,8 @@ export const MAX_TOOL_ROUNDS = 6
 
 /** What an image card action may carry from its dialog. */
 export interface ActionOptions {
+  /** Regenerate (1.9.0): the image model you picked because the one it was made with isn't available. */
+  imageModel?: ModelRef
   count?: number
   note?: string
   /** Copies you OK'd for its inputs (PNG, smaller), with a layer scaled to match. */
@@ -1397,54 +1399,38 @@ export class ChatService {
 
   /** The estimate for sending `text` with these options now (shown next to Send). */
   /**
-   * A send's chat and image models that are hidden or no longer offered, and
-   * what's used instead (1.9.0): your default, then the app's, then a
-   * recommended model.
+   * Why this send's chat or image model can't be used (1.9.0): hidden in
+   * Settings, shut down, or not on its provider's list once the list was
+   * read. It's never swapped for another: nothing is sent (round 1 of the
+   * review: a refusal, not a fallback). null: it can be.
    */
-  private modelSwaps(send: SendOptions): ModelSwap[] {
-    const s = this.d.settings()
-    return swapsFor(
-      this.d.registry.catalog(),
-      send,
-      {
-        chat: [s.chat.model, DEFAULT_CHAT_MODEL],
-        image: [s.generation.imageModel, DEFAULT_IMAGE_MODEL]
-      },
-      new Date(this.now())
-    )
-  }
-
-  /** Send options with the models actually used (1.9.0). */
-  private usableSend<T extends SendOptions>(send: T, swaps = this.modelSwaps(send)): T {
-    if (!swaps.length) return send
-    const out = { ...send }
-    for (const w of swaps)
-      if (w.kind === 'chat') out.chatModel = w.to
-      else out.imageModel = w.to
-    return out
-  }
-
-  /**
-   * A message about to be sent whose chat or image model is hidden or no
-   * longer offered (1.9.0): the same message with the models used instead
-   * and its note, or null when nothing changes. Whoever calls it forgets any
-   * OK given for the old models: the gate runs again for the ones used.
-   */
-  private withUsableModels(m: Message): Message | null {
-    if (!m.send) return null
-    const swaps = this.modelSwaps(m.send)
-    if (!swaps.length) return null
-    return {
-      ...m,
-      send: this.usableSend(m.send, swaps),
-      modelNote: [m.modelNote, ...swaps.map((w) => w.note)].filter(Boolean).join(' '),
-      updatedAt: this.now()
-    }
+  private modelProblem(send: SendOptions): string | null {
+    return modelProblem(this.d.registry.catalog(), send, new Date(this.now()))
   }
 
   async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
-    // What's estimated is what's sent: a hidden model's fallback (1.9.0).
-    const send = this.usableSend(draft)
+    const e = await this.estimateNow(sid, draft, origin)
+    // A model that can't be used: shown as a stop (Send says the same, and sends nothing).
+    const problem = this.modelProblem(draft)
+    return problem
+      ? {
+          ...e,
+          confirm: {
+            reason: 'model-unavailable',
+            estimateUsd: e.cost.usd,
+            blocked: true,
+            message: problem
+          }
+        }
+      : e
+  }
+
+  private async estimateNow(
+    sid: string | null,
+    draft: Draft,
+    origin?: RequestOrigin
+  ): Promise<Estimate> {
+    const send = draft
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const log = sid && this.d.db.sessions.get(sid) ? (await this.open(sid)).log.list() : []
@@ -1709,8 +1695,10 @@ export class ChatService {
       draft.image.count = 1
       draft.attachments = [await input(src.id, 'edit')]
     } else {
-      // Regenerate: the same model and options it was made with, when they're still there.
-      if (src.imageRef && this.d.registry.model(src.imageRef)) draft.imageModel = src.imageRef
+      // Regenerate: the same model and options it was made with (1.9.0: always
+      // that model, or the one you picked in its dialog when it isn't available;
+      // an unavailable one is refused, never swapped).
+      if (src.imageRef) draft.imageModel = o.imageModel ?? src.imageRef
       const opt = (src.options ?? {}) as Record<string, unknown>
       for (const k of ['size', 'quality', 'format', 'background'] as const)
         if (typeof opt[k] === 'string') draft.image[k] = opt[k] as string
@@ -1871,6 +1859,9 @@ export class ChatService {
       again,
       ...send
     } = draft
+    // A model that's hidden or not available (1.9.0): refused, nothing is queued.
+    const unusable = this.modelProblem(send)
+    if (unusable) throw new Error(unusable)
     // The Name box (Phase 14a): made safe now; it never reaches the prompt.
     const fileName = cleanFileName(rawName)
     // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
@@ -2145,7 +2136,7 @@ export class ChatService {
   private async pump(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
     if (!rt || rt.live || rt.paused || this.closing) return
-    let next = rt.log
+    const next = rt.log
       .list()
       .filter((m) => m.role === 'user' && (m.status === 'queued' || m.status === 'waiting'))
       // "Send now" messages go first, then the queue in order.
@@ -2158,14 +2149,20 @@ export class ChatService {
       this.touch(sid)
       return
     }
-    // A model it was sent with is hidden or no longer offered (1.9.0): it
-    // goes with the one used instead, and an OK given for the old one never
-    // covers it (the gate runs again below).
-    const swapped = this.withUsableModels(next)
-    if (swapped) {
-      rt.log.put(swapped)
-      forget(rt, next.id)
-      next = swapped
+    // A model it was sent with is hidden or not available (1.9.0): it waits,
+    // and nothing is sent (you remove it and send it again with another).
+    const problem = next.send ? this.modelProblem(next.send) : null
+    if (problem) {
+      rt.log.put({
+        ...next,
+        status: 'waiting',
+        confirm: { reason: 'model-unavailable', estimateUsd: 0, blocked: true, message: problem },
+        updatedAt: this.now()
+      })
+      rt.paused = true
+      this.touch(sid, next.id)
+      this.setActivity(sid, 'waiting')
+      return
     }
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
@@ -2184,8 +2181,7 @@ export class ChatService {
       rt.log.put({
         ...next,
         status: 'waiting',
-        // A swapped model says so on the card it's asked with.
-        confirm: next.modelNote ? { ...need, message: `${next.modelNote} ${need.message}` } : need,
+        confirm: need,
         estimate: est.cost,
         updatedAt: this.now()
       })
@@ -2250,15 +2246,10 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    // A model it was sent with is hidden or no longer offered (1.9.0): Retry
-    // sends it with the one used instead, asking again for it.
-    const swapped = this.withUsableModels(user)
-    if (swapped) {
-      rt.log.put(swapped)
-      forget(rt, `retry:${a.id}`)
-    }
-    const sent = swapped ?? user
-    const est = await this.estimate(sid, draftOf(sent), origin)
+    // A model it was sent with is hidden or not available (1.9.0): nothing is sent.
+    const problem = this.modelProblem(user.send)
+    if (problem) throw new Error(problem)
+    const est = await this.estimate(sid, draftOf(user), origin)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
@@ -2278,18 +2269,14 @@ export class ChatService {
             ...this.from(origin, user.helper)
           })
     if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
-      rt.log.put({
-        ...a,
-        confirm: sent.modelNote ? { ...need, message: `${sent.modelNote} ${need.message}` } : need,
-        updatedAt: this.now()
-      })
+      rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }
     forget(rt, `retry:${a.id}`)
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
     // A Retry from the phone runs as the phone's turn (whoever sent the message).
-    await this.startTurn(sid, rt, sent, est, origin === 'phone' || sent.origin === 'phone')
+    await this.startTurn(sid, rt, user, est, origin === 'phone' || user.origin === 'phone')
   }
 
   /** "Retry anyway" after the retry's warning. */
@@ -2347,8 +2334,6 @@ export class ChatService {
       replyTo: user.id,
       // The prompt helper's reply shows as a Prompt card (Phase 14b).
       ...(user.helper ? { helper: true as const } : {}),
-      // A model it was sent with was hidden or no longer offered (1.9.0).
-      ...(user.modelNote ? { notices: [user.modelNote] } : {}),
       items: []
     }
     rt.log.put(asst)
@@ -3308,7 +3293,6 @@ export class ChatService {
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
         notices: [
-          ...(m.notices ?? []),
           `${chatInfo?.label ?? send.chatModel.model} can’t use image tools, so this chat can’t make images. Pick another chat model to make them.`
         ]
       }))

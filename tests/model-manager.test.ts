@@ -345,29 +345,15 @@ describe('tools for new chat models (your tick, and both prices)', () => {
   })
 })
 
-describe('hidden and no-longer-offered models fall back (1.9.0)', () => {
+describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 1: exit 3)', () => {
   const SOL = { provider: 'openai', model: 'gpt-6.2-sol' }
   // On the fake's list with a shutdown date: one of the models 1.8.4 offered
   // with guessed options, no longer offered.
   const GONE = { provider: 'openai', model: 'gpt-4o' }
-  const NOTE = 'gpt-4o is hidden or no longer offered, so GPT-6.2 Sol was used.'
-
-  /** The session's waiting message whose card says `text`. */
-  async function waitingWith(sid: string, text: string) {
-    let w: { id: string; confirm: ConfirmNeed } | undefined
-    await until(
-      `a message waits with “${text}”`,
-      async () => {
-        w = (await h!.chat.waiting(sid)).find((x) => x.confirm.message.includes(text))
-        if (!w) throw new Error('not yet')
-      },
-      harnessChanged(h!)
-    )
-    return w!
-  }
+  const REFUSED = 'gpt-4o is hidden or not available: pick another model.'
 
   it('the shared check: hidden, gone, or a list not read yet (nothing changes)', async () => {
-    const { swapFor, unusableWhy } = await import('../src/shared/model-choice')
+    const { unusableWhy, modelProblem, unusableNote } = await import('../src/shared/model-choice')
     h = await chatHarness('mm-choice', CAP_OFF)
     const cat = h.registry.catalog()
     expect(unusableWhy(cat, SOL, 'chat')).toBeNull()
@@ -375,111 +361,183 @@ describe('hidden and no-longer-offered models fall back (1.9.0)', () => {
     expect(unusableWhy(cat, { provider: 'openai', model: 'gpt-4.1' }, 'chat')).toBe('gone')
     h.settings.models.hidden = ['openai:gpt-7-nova']
     expect(unusableWhy(h.registry.catalog(), NOVA, 'chat')).toBe('hidden')
-    // A provider whose list hasn't been read: nothing is called gone.
+    expect(unusableNote(h.registry.catalog(), NOVA, 'chat')).toBe(
+      'gpt-7-nova is hidden: messages with it won’t send until you pick another model.'
+    )
+    // A provider whose list hasn't been read: nothing is called unavailable.
     const unread = {
       ...cat,
       providers: cat.providers.map((p) => (p.id === 'openai' ? { ...p, fetchedAt: undefined } : p))
     }
     expect(unusableWhy(unread, { provider: 'openai', model: 'gpt-4.1' }, 'chat')).toBeNull()
-    expect(swapFor(cat, GONE, 'chat', [SOL])?.to).toEqual(SOL)
+    // Only the models the mode uses: Direct never checks the chat model.
+    expect(
+      modelProblem(cat, {
+        mode: 'direct',
+        chatModel: GONE,
+        imageModel: { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
+      })
+    ).toBeNull()
   })
 
-  it("your default, a project default, a chat's own choice and a preset's model: the same fallback and note", async () => {
-    h = await chatHarness('mm-swap-gone', CAP_OFF)
+  it('your default, a project default, a chat’s own choice, a preset’s model: refused, nothing sent', async () => {
+    h = await chatHarness('mm-refuse-gone', CAP_OFF)
     h.settings.chat.model = GONE
     const project = h.chat.createProject('Uses gpt-4o', { defaults: { chatModel: GONE } })
     const viaDefault = h.chat.createSession()
     const viaProject = h.chat.createSession(project.id)
     const viaChat = h.chat.createSession()
     h.chat.setOverrides(viaChat.id, { chatModel: GONE })
-    const viaPreset = h.chat.createSession()
-    for (const s of [viaDefault, viaProject, viaChat])
-      await h.chat.send(s.id, { ...h.chat.defaults(s.id), mode: 'general', text: 'Hi' })
-    // A preset's options are put in the draft by the composer.
-    await h.chat.send(viaPreset.id, h.draft('Hi', { chatModel: GONE, mode: 'general' }))
-    for (const s of [viaDefault, viaProject, viaChat, viaPreset]) {
-      const ms = await h.idle(s.id)
-      const a = reply(ms)
-      expect(a.status).toBe('done')
-      expect(a.notices).toContain(NOTE)
-      // The message records the model it was sent with.
-      expect(ms.find((m) => m.role === 'user')?.send?.chatModel).toEqual(SOL)
+    for (const s of [viaDefault, viaProject, viaChat]) {
+      const draft = { ...h.chat.defaults(s.id), mode: 'general' as const, text: 'Hi' }
+      // The estimate says it, as a stop.
+      expect((await h.chat.estimate(s.id, draft)).confirm).toMatchObject({
+        reason: 'model-unavailable',
+        blocked: true,
+        message: REFUSED
+      })
+      await expect(h.chat.send(s.id, draft)).rejects.toThrow(REFUSED)
     }
-    expect(posts().every((b) => b.body.model === 'gpt-6.2-sol')).toBe(true)
-    // Your choice stays where you made it.
-    expect(h.settings.chat.model).toEqual(GONE)
+    // A preset's options are put in the draft by the composer: the same.
+    const viaPreset = h.chat.createSession()
+    await expect(
+      h.chat.send(viaPreset.id, h.draft('Hi', { chatModel: GONE, mode: 'general' }))
+    ).rejects.toThrow(REFUSED)
+    expect(posts()).toHaveLength(0)
+    // Nothing was queued, and your choices stay as they were.
+    for (const s of [viaDefault, viaProject, viaChat, viaPreset])
+      expect(await h.messages(s.id)).toHaveLength(0)
     expect(h.chat.defaults(viaChat.id).chatModel).toEqual(GONE)
   })
 
-  it('a queued message whose model you hid goes with the fallback, and says so', async () => {
-    h = await chatHarness('mm-swap-queued', CAP_OFF)
+  it('every chat model hidden: refused, nothing sent', async () => {
+    h = await chatHarness('mm-refuse-all', CAP_OFF)
+    h.settings.models.hidden = h.registry
+      .catalog()
+      .models.filter((m) => m.chat)
+      .map((m) => `${m.ref.provider}:${m.ref.model}`)
+    const s = h.chat.createSession()
+    await expect(h.chat.send(s.id, h.draft('Hi', { mode: 'general' }))).rejects.toThrow(
+      /is hidden or not available: pick another model/
+    )
+    expect(posts()).toHaveLength(0)
+  })
+
+  it('a queued message whose model you hid: waits as a stop, nothing sent', async () => {
+    h = await chatHarness('mm-refuse-queued', CAP_OFF)
     h.fake.holdSlow()
     h.key.value = 'sk-fake-slow-chattestchat0001'
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('First', { chatModel: SOL, mode: 'general' }))
-    const q = await h.chat.send(
-      s.id,
-      h.draft('Second', {
-        chatModel: { provider: 'openai', model: 'gpt-6.1-terra' },
-        mode: 'general'
-      })
-    )
+    const terra = { provider: 'openai', model: 'gpt-6.1-terra' }
+    const q = await h.chat.send(s.id, h.draft('Second', { chatModel: terra, mode: 'general' }))
     expect(q.status).toBe('queued')
     h.settings.models.hidden = ['openai:gpt-6.1-terra']
     h.fake.releaseSlow()
-    const ms = await h.idle(s.id)
-    const a = reply(ms)
-    expect(a.notices).toContain(
-      'GPT-6.1 Terra is hidden or no longer offered, so GPT-6.2 Sol was used.'
+    await until(
+      'the queued message waits as a stop',
+      async () => {
+        const w = (await h!.chat.waiting(s.id))[0]
+        if (w?.confirm.reason !== 'model-unavailable') throw new Error('not yet')
+      },
+      harnessChanged(h)
     )
-    expect(posts().map((b) => b.body.model)).toEqual(['gpt-6.2-sol', 'gpt-6.2-sol'])
+    const w = (await h.chat.waiting(s.id))[0]
+    expect(w.confirm).toMatchObject({
+      blocked: true,
+      message: 'GPT-6.1 Terra is hidden or not available: pick another model.'
+    })
+    // Only the first message went; the queued one never does (its options unchanged).
+    expect(posts().map((b) => b.body.model)).toEqual(['gpt-6.2-sol'])
+    expect((await h.messages(s.id)).find((m) => m.id === q.id)?.send?.chatModel).toEqual(terra)
+    await expect(h.chat.confirm(s.id, q.id, null, true)).rejects.toThrow()
+    expect(posts()).toHaveLength(1)
   })
 
-  it('never on an earlier OK: approve with A, hide A, it asks again for B, nothing sent on A’s OK', async () => {
-    h = await chatHarness('mm-swap-ok', CAP_OFF)
-    // B, the fallback: your default, a new Gemini model whose price isn't set
-    // either (so an OK for A's unknown price would cover it, if it were reused).
-    h.settings.chat.model = G5
+  it('approve with A, hide A: nothing is sent on A’s OK', async () => {
+    h = await chatHarness('mm-refuse-ok', CAP_OFF)
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Say hi', { chatModel: NOVA, mode: 'general' }))
     expect((await waitingOk(s.id)).confirm.reason).toBe('unknown-price')
     h.settings.models.hidden = ['openai:gpt-7-nova']
     await h.chat.confirm(s.id, m.id, null, true)
-    const again = await waitingWith(s.id, 'gpt-7-nova is hidden or no longer offered')
-    expect(again.confirm.reason).toBe('unknown-price')
-    expect(again.confirm.message).toMatch(/so gemini-5-flash was used\. Price not set/)
-    // Nothing was sent, to A or B.
+    await until(
+      'it waits as a stop',
+      async () => {
+        const w = (await h!.chat.waiting(s.id))[0]
+        if (w?.confirm.reason !== 'model-unavailable') throw new Error('not yet')
+      },
+      harnessChanged(h)
+    )
     expect(posts()).toHaveLength(0)
     expect(h.gemini.bodies).toHaveLength(0)
-    await h.chat.confirm(s.id, m.id, null, true)
-    const a = reply(await h.idle(s.id))
-    expect(a.status).toBe('done')
-    expect(a.notices).toContain(
-      'gpt-7-nova is hidden or no longer offered, so gemini-5-flash was used.'
-    )
-    expect(posts()).toHaveLength(0)
-    expect(h.gemini.bodies.map((b) => b.model)).toEqual(['gemini-5-flash'])
   })
 
-  it('a hidden image model in Direct mode falls back to your default image model', async () => {
-    h = await chatHarness('mm-swap-image', CAP_OFF)
+  it('Retry with a model you hid since: refused, nothing sent again', async () => {
+    h = await chatHarness('mm-refuse-retry', CAP_OFF)
+    // Refused before it ran (not charged): Retry would send it again.
+    h.key.value = 'sk-fake-overloaded-chattestchat01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hi', { chatModel: SOL, mode: 'general' }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).not.toBe('done')
+    const before = posts().length
+    h.settings.models.hidden = ['openai:gpt-6.2-sol']
+    await expect(h.chat.retry(s.id, a.id)).rejects.toThrow(
+      'GPT-6.2 Sol is hidden or not available: pick another model.'
+    )
+    expect(posts()).toHaveLength(before)
+  })
+
+  it('a hidden image model in Direct mode is refused', async () => {
+    h = await chatHarness('mm-refuse-image', CAP_OFF)
     h.settings.models.hidden = ['openai:gpt-image-2.6-flare']
     const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      h.draft('A red fox', {
-        mode: 'direct',
-        imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' }
-      })
+    await expect(
+      h.chat.send(
+        s.id,
+        h.draft('A red fox', {
+          mode: 'direct',
+          imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' }
+        })
+      )
+    ).rejects.toThrow(/2\.6 Flare is hidden or not available: pick another model/i)
+    expect(h.fake.responses.bodies.filter((b) => b.path === '/v1/images/generations')).toHaveLength(
+      0
     )
-    const a = reply(await h.idle(s.id))
-    expect(a.status).toBe('done')
-    expect(a.notices?.join(' ')).toMatch(/GPT.Image 2\.6 Flare is hidden or no longer offered/i)
-    const gens = h.fake.responses.bodies.filter((b) => b.path === '/v1/images/generations')
-    expect(gens.map((b) => (b.body as { model: string }).model)).toEqual(['gpt-image-2.6-sunburst'])
   })
 
-  it("hidden models aren't offered in the pickers; a chosen one says why", async () => {
+  it('Regenerate keeps the model it was made with: hidden, it’s refused until you pick one', async () => {
+    h = await chatHarness('mm-refuse-regen', CAP_OFF)
+    const FLARE = { provider: 'openai', model: 'gpt-image-2.6-flare' }
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('A red fox', { mode: 'direct', imageModel: FLARE }))
+    const made = reply(await h.idle(s.id))
+    const src = (made.items ?? []).find((i) => i.type === 'image') as { assetId: string }
+    const gens = () => h!.fake.responses.bodies.filter((b) => b.path === '/v1/images/generations')
+    expect(gens()).toHaveLength(1)
+    h.settings.models.hidden = ['openai:gpt-image-2.6-flare']
+    const base = h.chat.defaults(s.id)
+    const action = { kind: 'regenerate' as const, sourceId: src.assetId }
+    expect((await h.chat.estimateAction(s.id, base, action)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true
+    })
+    await expect(h.chat.runAction(s.id, base, action)).rejects.toThrow(
+      /2\.6 Flare is hidden or not available: pick another model/i
+    )
+    expect(gens()).toHaveLength(1)
+    // You pick another in the dialog: that one is used.
+    const SUN = { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
+    await h.chat.runAction(s.id, base, action, { imageModel: SUN })
+    await h.idle(s.id)
+    expect(gens().map((b) => (b.body as { model: string }).model)).toEqual([
+      'gpt-image-2.6-flare',
+      'gpt-image-2.6-sunburst'
+    ])
+  })
+
+  it('hidden models aren’t offered in the pickers; a chosen one says why', async () => {
     const { pickerGroups } = await import('../src/shared/picker')
     h = await chatHarness('mm-picker', CAP_OFF)
     h.settings.models.hidden = ['openai:gpt-7-nova']
@@ -488,7 +546,6 @@ describe('hidden and no-longer-offered models fall back (1.9.0)', () => {
     const offered = r.groups.filter((g) => g.id !== 'unavailable').flatMap((g) => g.items)
     expect(offered.some((i) => i.ref.model === 'gpt-7-nova')).toBe(false)
     expect(r.current?.unavailable).toBe('Hidden in Settings: unhide it there, or pick another')
-    // Still in the catalog (its label for old messages, and Unhide).
     expect(cat.models.find((m) => m.ref.model === 'gpt-7-nova')?.hidden).toBe(true)
   })
 })

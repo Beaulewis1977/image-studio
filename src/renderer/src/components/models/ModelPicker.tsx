@@ -16,8 +16,7 @@ import { ChevronDown, Search, Star, TriangleAlert } from 'lucide-react'
 import { formatDay } from '@shared/dates'
 import { defaultEffortLabel, effortLabel } from '@shared/options'
 import { pickerGroups, type PickerItem } from '@shared/picker'
-import { fallbackModel, unusableWhy } from '@shared/model-choice'
-import { DEFAULT_CHAT_MODEL, DEFAULT_IMAGE_MODEL } from '@shared/types'
+import { unusableNote } from '@shared/model-choice'
 import { refKey, type ModelInfo, type ModelKind, type ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import { useCatalog } from '@/lib/models'
@@ -202,8 +201,6 @@ export function ModelPicker({
 }) {
   const catalog = useCatalog()
   const prefs = useApp((s) => s.settings.pickers)
-  const defaultChat = useApp((s) => s.settings.chat.model)
-  const defaultImage = useApp((s) => s.settings.generation.imageModel)
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<ModelKind>(kinds[0])
   const [query, setQuery] = useState('')
@@ -239,20 +236,12 @@ export function ModelPicker({
       ? defaultEffortLabel(efforts)
       : effortLabel(effort!.value)
     : null
-  // A chosen model that's hidden or no longer offered (1.9.0): what's used instead.
+  // A chosen model that's hidden or not available (1.9.0): messages with it won't send.
   const swaps = kinds
     .filter((k): k is 'chat' | 'image' => k === 'chat' || k === 'image')
     .flatMap((k) => {
-      const r = current(k)
-      if (!unusableWhy(catalog, r, k)) return []
-      const to = fallbackModel(
-        catalog,
-        k,
-        k === 'chat' ? [defaultChat, DEFAULT_CHAT_MODEL] : [defaultImage, DEFAULT_IMAGE_MODEL]
-      )
-      return [
-        `${label(k)} is hidden or no longer offered${to ? `: ${to.label} is used instead` : ''}`
-      ]
+      const note = unusableNote(catalog, current(k), k)
+      return note ? [note] : []
     })
   const summary =
     (prefix ? `${prefix}: ` : '') +

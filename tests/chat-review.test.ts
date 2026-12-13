@@ -1188,27 +1188,23 @@ describe('a resumed request is handled the way it was sent', () => {
 })
 
 describe('an image model that bills text output under the cap', () => {
-  // GPT Image 1.5 can't be bounded (boundImage, tested above; an unbounded SVG
-  // under the cap: phase7-svg.test.ts). It shut down on 2026-12-01, so since
-  // 1.9.0 a request naming it is never sent with it: it falls back, and says so.
-  it('GPT Image 1.5 (shut down) is never sent: the request falls back, and says so', async () => {
+  // GPT Image 1.5 can't be bounded (boundImage, tested above). It shut down on
+  // 2026-12-01, so since 1.9.0 a request naming it is refused.
+  it('GPT Image 1.5 (shut down) is refused: nothing is sent', async () => {
     h = await chatHarness('review5-image-15', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
     const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      h.draft('a red fox', {
-        mode: 'direct',
-        imageModel: { provider: 'openai', model: 'gpt-image-1.5' }
-      })
-    )
-    const a = reply(await h.idle(s.id))
-    expect(a.notices?.join(' ')).toMatch(
-      /is hidden or no longer offered, so GPT.Image 2\.6 Sunburst was used/i
-    )
-    const sent = h.fake.responses.bodies.filter((b) => b.path === '/v1/images/generations')
-    expect(sent.map((b) => (b.body as { model: string }).model)).toEqual(['gpt-image-2.6-sunburst'])
+    await expect(
+      h.chat.send(
+        s.id,
+        h.draft('a red fox', {
+          mode: 'direct',
+          imageModel: { provider: 'openai', model: 'gpt-image-1.5' }
+        })
+      )
+    ).rejects.toThrow('gpt-image-1.5 is hidden or not available: pick another model.')
+    expect(imagePosts(h)).toBe(0)
   })
 })
 

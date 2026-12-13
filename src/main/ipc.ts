@@ -18,7 +18,7 @@ import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
 import { pushRecent } from '@shared/picker'
 import { restoreSize } from '@shared/print'
-import { printSizeSchema } from '@shared/settings-schema'
+import { modelRef, printSizeSchema } from '@shared/settings-schema'
 import { refKey, type ModelKind } from '@shared/providers/types'
 import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/types'
 import { providerSpending } from '@shared/types'
@@ -586,11 +586,13 @@ export function registerIpc(d: IpcDeps): void {
       note?: unknown
       copies?: unknown
       confirmInferred?: unknown
+      imageModel?: unknown
     }
     return {
       base: b,
       action: { kind, sourceId: checkId(a?.sourceId, 'image') },
       o: {
+        ...(opts.imageModel !== undefined ? { imageModel: modelRef.parse(opts.imageModel) } : {}),
         ...(typeof opts.count === 'number' && Number.isInteger(opts.count)
           ? { count: Math.max(1, Math.min(10, opts.count)) }
           : {}),

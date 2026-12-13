@@ -18,9 +18,8 @@ import { RoleFields } from './chat/RoleFields'
 import type { PresetDraft } from '@/lib/presets'
 import { savePreset, usePresetEditor } from '@/lib/presets'
 import { useApp } from '@/lib/store'
-import { modelLabel, useCatalog } from '@/lib/models'
-import { fallbackModel, unusableWhy } from '@shared/model-choice'
-import { DEFAULT_CHAT_MODEL, DEFAULT_IMAGE_MODEL } from '@shared/types'
+import { useCatalog } from '@/lib/models'
+import { unusableNote } from '@shared/model-choice'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from './ui/dialog'
@@ -402,22 +401,12 @@ export function PresetEditorDialog() {
   )
 }
 
-/** A preset's model that's hidden or no longer offered (1.9.0): what's used instead. */
+/** A preset's model that's hidden or not available (1.9.0): messages with it won't send. */
 function PresetModelNote({ options }: { options: PresetDraft['options'] }) {
   const catalog = useCatalog()
-  const defaultChat = useApp((s) => s.settings.chat.model)
-  const defaultImage = useApp((s) => s.settings.generation.imageModel)
   const notes = (['chat', 'image'] as const).flatMap((k) => {
-    const ref = k === 'chat' ? options?.chatModel : options?.imageModel
-    if (!ref || !unusableWhy(catalog, ref, k)) return []
-    const to = fallbackModel(
-      catalog,
-      k,
-      k === 'chat' ? [defaultChat, DEFAULT_CHAT_MODEL] : [defaultImage, DEFAULT_IMAGE_MODEL]
-    )
-    return [
-      `${modelLabel(catalog, ref)} is hidden or no longer offered${to ? `: ${to.label} is used instead` : ''}.`
-    ]
+    const note = unusableNote(catalog, k === 'chat' ? options?.chatModel : options?.imageModel, k)
+    return note ? [note] : []
   })
   if (!notes.length) return null
   return (
