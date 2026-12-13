@@ -396,7 +396,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     efforts,
     options: optionMemory,
     hasKey: () => secrets.has('api'),
-    added: () => settings.value.models.added
+    added: () => settings.value.models.added,
+    hidden: () => settings.value.models.hidden
   })
   // Google Gemini (Phase 9a): its key in use, its models list, the Interactions API.
   const geminiClient = new GeminiClient({

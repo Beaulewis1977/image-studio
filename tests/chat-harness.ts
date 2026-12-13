@@ -219,6 +219,7 @@ export async function chatHarness(
       options: optionMemory,
       hasKey: () => true,
       added: () => settings.models.added,
+      hidden: () => settings.models.hidden,
       ...(extras.queuedNoteMs !== undefined ? { queuedNoteMs: extras.queuedNoteMs } : {})
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })

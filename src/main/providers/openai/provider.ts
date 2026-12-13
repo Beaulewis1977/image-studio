@@ -52,6 +52,8 @@ export interface OpenAIProviderDeps {
   hasKey: () => boolean
   /** What you entered for new chat models (1.9.0; absent: nothing). */
   added?: () => Record<string, NewModel>
+  /** The models you hid (1.9.0; by provider:model): never a stand-in in the image tool. */
+  hidden?: () => readonly string[]
   now?: () => Date
   /** How long a resumed reply waits "queued" before its card says so (tests; default 2 min). */
   queuedNoteMs?: number
@@ -240,6 +242,25 @@ export class OpenAIProvider implements Provider {
     }
   }
 
+  /**
+   * The image tool's stand-in for a model (2.6 → 2.5) is never one you hid
+   * (1.9.0, round 1 of review, P1 #6): the request ends refused, before
+   * anything is sent (not charged).
+   */
+  private standInAllowed(model: string, use: string): void {
+    if (use === model || !(this.d.hidden?.() ?? []).includes(`${OPENAI_ID}:${use}`)) return
+    const label = (id: string): string => imageCapabilities(id)?.label ?? id
+    throw new ProviderError(
+      {
+        kind: 'bad_request',
+        title: 'The image tool’s stand-in is hidden',
+        message: `${label(model)} isn’t available in the chat’s image tool yet, and its stand-in ${label(use)} is hidden in Settings, so nothing was sent. Unhide it, or pick another image model.`,
+        retryable: false
+      },
+      'no'
+    )
+  }
+
   /** One chat request, with the image tool's 2.6 → 2.5 fallback. */
   private async runOnce(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> {
     noteImagesNotSent(req, (e) => ctx.emit(e))
@@ -247,6 +268,7 @@ export class OpenAIProvider implements Provider {
     const runChat = chatCapabilities(req.model)?.streaming === false ? runChatNoStream : runStream
     if (!req.nativeImage) return runChat(this.d.client(), req, ctx)
     const choice = this.d.fallback.choose(req.nativeImage.model)
+    this.standInAllowed(req.nativeImage.model, choice.use)
     const used = { ...req, nativeImage: { ...req.nativeImage, model: choice.use } }
     if (choice.notice) ctx.emit({ type: 'notice', text: choice.notice })
     try {
@@ -267,6 +289,7 @@ export class OpenAIProvider implements Provider {
       ) {
         this.d.fallback.record(req.nativeImage.model, 'rejected')
         const next = this.d.fallback.choose(req.nativeImage.model)
+        this.standInAllowed(req.nativeImage.model, next.use)
         if (next.use !== req.nativeImage.model) {
           if (next.notice) ctx.emit({ type: 'notice', text: next.notice })
           return runChat(

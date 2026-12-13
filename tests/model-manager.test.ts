@@ -615,3 +615,29 @@ describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 
     expect(cat.models.find((m) => m.ref.model === 'gpt-7-nova')?.hidden).toBe(true)
   })
 })
+
+describe('OpenAI’s 2.6 → 2.5 image-tool stand-in (round 1: P1 #6)', () => {
+  it('is never a hidden model: the reply fails, not charged, and nothing is sent', async () => {
+    h = await chatHarness('mm-standin', CAP_OFF)
+    // 2.6 was refused in the chat's image tool lately: 2.5 Sunburst stands in…
+    h.fallback.record('gpt-image-2.6-sunburst', 'rejected')
+    // …but you hid it.
+    h.settings.models.hidden = ['openai:gpt-image-2.5-sunburst']
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('Draw a red fox', {
+        mode: 'chat',
+        chatModel: { provider: 'openai', model: 'gpt-6.2-sol' },
+        imageModel: { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
+      })
+    )
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('failed')
+    expect(a.charged).not.toBe('maybe')
+    expect(a.error?.message).toMatch(
+      /GPT.Image 2\.5 Sunburst is hidden in Settings, so nothing was sent/i
+    )
+    expect(posts()).toHaveLength(0)
+  })
+})
