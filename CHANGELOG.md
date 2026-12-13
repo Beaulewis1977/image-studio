@@ -68,7 +68,7 @@ No new dependencies, hosts or settings.
   what's tested or measured, or an explicit limit kept for now).
   `tools/clock-audit.mjs` lists every clock wait in the tests.
 
-### Not changed
+### Known limits
 
 - The 42 node waits with an explicit limit (10–20 s, and the chat harness's
   `idle()`, 15 s) and the browser tests' 546 `expect.poll` (10 s), 11 with
