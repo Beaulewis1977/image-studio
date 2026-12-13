@@ -48,7 +48,8 @@ and Google's models reference, Interactions guide and deprecations page.
   model OpenAI's image tool will really use when it remembers that 2.6 was
   refused there, and the video model, as the message is routed when it's
   sent), at the moment what it may cost is held. A saved SVG author that's
-  no longer offered is refused too, never turned into Default: wherever it's used (your default, a project, a preset, a chat, a
+  no longer offered is refused too, never turned into Default (the SVG
+  author picker shows it as "X (not available)" until you pick another): wherever it's used (your default, a project, a preset, a chat, a
   queued message, the phone, Retry, Regenerate, Edit & resend, the prompt
   helper, Direct) the estimate and Send say "X is hidden or not available:
   pick another model", and nothing is sent. A queued message waits with
@@ -83,8 +84,9 @@ and Google's models reference, Interactions guide and deprecations page.
   cap (it isn't sent), instead of falling back to its estimate.
 - A queued message or a Retry stops at any hard stop the estimate shows
   (it waits, or the reply says why), and never asks a price question in
-  its place. A Retry stopped that way, or whose question you cancel,
-  forgets your OK: once the stop is lifted, the next Retry asks again.
+  its place. Your OK for a Retry works once: a Retry that doesn't send
+  (stopped, cancelled, an error, or one that can't start while another
+  reply is under way) leaves none behind, and the next Retry asks again.
 - A request OpenAI doesn't keep (store: false) is never picked up by its
   id: 1.8.4 wrote one down for a streamed reply, and the jobs journal now
   drops it when it's read, so after the update such a reply is marked
