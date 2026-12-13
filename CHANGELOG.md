@@ -3,6 +3,90 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.9.0: Model manager
+
+New chat models from OpenAI's and Google's models lists, and hiding models.
+No new dependencies or hosts: the models lists were already read from the
+same addresses, and new models are sent to the same APIs. Checked on
+2026-12-12 against OpenAI's models list reference and prompt-caching guide,
+and Google's models reference, Interactions guide and deprecations page.
+
+### Added
+
+- **New chat models** (Settings → Providers & accounts, the Chat picker and
+  the phone): a chat model OpenAI's or Google's list has but the app's map
+  doesn't shows as **New · Price not set**. Which ones count is a strict
+  name rule: `gpt-<version>` with at most one word and no shutdown date
+  announced (never pro, codex, audio, realtime, `-healthcare` and other
+  configurations, or fine-tunes); `gemini-<version>-<word>` with an
+  optional `-lite` that lists generateContent (never previews, aliases,
+  TTS, live, embeddings, Gemma or Lyria, nor Gemini 2.5 Pro, 2.5 Flash, 3.5
+  Flash and 3.7 Flash, which Google routes to other models, or 2.5
+  Flash-Lite).
+- **No price set** follows the custom endpoints' rules: every request asks
+  first, on the PC; with the daily cap on it's a hard stop. The card says
+  "Price not set: this request isn't counted in your budgets" and names any
+  budget already at its hard stop.
+- **Your prices** beside the model ($ per 1M input and output tokens, more
+  than $0; Longest reply; Sees images; Can use tools), like a custom
+  endpoint's. OpenAI's cached input counts at your input price and cache
+  writes at 1.25x it (OpenAI's rate for GPT-5.6 and later).
+- **What a new model is sent:** only what every model of that API takes:
+  no reasoning effort, PDFs or OpenAI's built-in image tool, and never
+  picked up after a restart (an interrupted reply shows Retry). Images only
+  with Sees images (otherwise their text line, and the reply says so); the
+  app's tools only with Can use tools and both prices (on OpenAI without
+  strict mode, like a custom endpoint).
+- **Hide** a model in the models list (never deleted; Unhide any time). A
+  hidden model, or one that isn't offered any more, used as your default,
+  a project default, a preset's model, a chat's model or a queued message
+  isn't used: the message goes with your default (or the app's), its reply
+  says so, and an OK given for the other model never covers it (it asks
+  again if it needs one). Old messages keep their labels.
+- **Billing:** how many requests this month had usage with no price set,
+  per provider (shown only, never counted; custom endpoints too).
+
+### Changed
+
+- **21 OpenAI models 1.8.4 offered with guessed options aren't offered
+  any more** (gpt-4o, gpt-4o mini, gpt-4.1, gpt-4.1 mini, gpt-5.1 and
+  gpt-5.4 nano, all retiring, the `-healthcare` configurations and their
+  snapshots; 1.8.4 sent them reasoning efforts, the built-in image tool and
+  PDFs that aren't confirmed for them). GPT-6.3 Astra comes back as New. A
+  chat, default, project, preset or queued message that used one falls
+  back, with the note.
+- An image model the app's map doesn't know is never offered.
+- The SVG author list holds only models the app knows.
+- **An unknown price is OK'd on the PC only**, even with Confirm on PC off
+  (custom endpoints too).
+- A chat request that can't be bounded counts as unknown under the daily
+  cap (it isn't sent), instead of falling back to its estimate.
+
+### Known limits
+
+- Neither models list says which models are chat models, so the name rule
+  can be wrong: a listed model that isn't one fails on its first request
+  (before it runs: not charged). Hide it.
+- Google lists models that route to others; the ones its docs name are left
+  out, and any others show as New until you hide them.
+- Requests with no price set aren't counted in totals, credits or budgets,
+  and entering prices later doesn't count them.
+- A new model's long-context rates aren't known: with the daily cap on, a
+  request past 272K input tokens (Google: 200K) isn't sent; with it off, it
+  counts at your prices.
+- Longest reply (4,096 tokens by default, reasoning included) may stop a
+  long-thinking reply early: raise it beside the model.
+- If every model of a kind is hidden or gone, there's nothing to fall back
+  to, and the message goes with the model it names.
+- New image and video models still come in their own checked releases, and
+  the Batch page's model choice ignores hiding.
+
+### Behind the scenes
+
+- The fake OpenAI and Gemini servers list new and never-offered models.
+- Spend rows can name providers with unpriced usage (`unpriced`, additive:
+  older files load as they are).
+
 ## 1.8.4: Test stability
 
 Tests only, apart from one description: the app works exactly as in 1.8.3.

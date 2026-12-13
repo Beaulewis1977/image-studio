@@ -12,6 +12,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [Google Gemini](#google-gemini)
 - [Google video](#google-video)
 - [Custom endpoints](#custom-endpoints)
+- [New models and hiding models](#new-models-and-hiding-models)
 - [Chat, Direct and General mode](#chat-direct-and-general-mode)
 - [Image skills and "What was sent"](#image-skills-and-what-was-sent)
 - [Prompt helper, image roles and presets with images](#prompt-helper-image-roles-and-presets-with-images)
@@ -96,6 +97,13 @@ From 1.4: any **OpenAI-compatible** server you add yourself, such as an aggregat
 - **If the server doesn't report what a reply used**, the most it could have cost (what was held for it) is counted. Turn off "Ask for usage while streaming" for a server that refuses it.
 - **Your prompts and images go to that server**, under its own terms (add its terms link in Settings): the pickers label its models "Third-party · added by you".
 - **Remove** an endpoint (it asks first): the app stops talking to it at once and deletes its keys; your chats, images and costs keep its name.
+
+## New models and hiding models
+
+From 1.9, the **Model manager** in **Settings → Providers & accounts** (each provider's models list):
+
+- **New chat models.** A chat model OpenAI's or Google's models list has but the app doesn't know yet shows as **New · Price not set** in the Chat picker and Settings. Neither list says which models are chat models, so the app uses a strict name rule (`gpt-<version>` with at most one word; `gemini-<version>-<word>`), never for image or video models (those still come in their own checked releases). Until you enter its prices, every request asks first, on the PC (the phone can't OK it), and with the daily cap on it can't be sent; its requests aren't counted in your budgets, and Billing says how many there were. Enter its prices ($ per 1M input and output tokens, more than $0) beside it, like a custom endpoint's: then it's estimated, capped and counted like any model. It gets only what every model of that API takes: no reasoning effort, PDFs, OpenAI's built-in image tool or pickup after a restart; images only if you tick **Sees images**, and the app's tools (make images) only if you tick **Can use tools** and both prices are entered.
+- **Hide** any model in the list: it isn't offered in any picker (the phone's too), and **Unhide** brings it back. A hidden model, or one that isn't offered any more, that's still your default, a project's default, a preset's or a chat's model isn't used: the message goes with your default (or the app's), its reply says so, and it asks again first if it needs an OK.
 
 ![First run](docs/screenshots/first-run.png)
 
