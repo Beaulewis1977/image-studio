@@ -410,6 +410,13 @@ export interface Estimator {
 export interface ChatOps {
   run(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
   /**
+   * The image model its built-in image tool will really use for this one
+   * (1.9.0, round 3 of the review: OpenAI's remembered 2.6 → 2.5 stand-in),
+   * so the availability check sees it before anything is held. Absent: the
+   * one asked for.
+   */
+  imageToolModel?(imageModel: string): string
+  /**
    * The provider's note for a reply that ends right after the app's tools ran,
    * with no further round (1.8.3: a send the final limits check refused,
    * "Send now", the tool-step limit): from `req`, whose context ends with that

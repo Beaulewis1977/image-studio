@@ -305,6 +305,9 @@ export class OpenAIProvider implements Provider {
   }
 
   readonly chat = {
+    // What the image tool will run with: the remembered stand-in, if any (a
+    // read only; probing for 2.6 again happens when it's sent).
+    imageToolModel: (model: string): string => this.d.fallback.choose(model).use,
     run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       try {
         return await this.withEffort(req, () => this.runOnce(req, ctx))
