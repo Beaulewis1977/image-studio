@@ -520,6 +520,12 @@ describe('nothing gets lost', () => {
           stored.push(h!.jobs.all().find((j) => j.handle?.id === id)?.handle?.cursor)
         }
     })
+    // Each event number the app records as its resume point once the
+    // continuation has been received, in order.
+    const recordedAfter: number[] = []
+    watch(h.jobs, 'cursor', (args) => {
+      if (stored.length) recordedAfter.push(Number(args[1]))
+    })
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Draw a red fox'))
     const a = reply(await h.idle(s.id))
@@ -528,7 +534,8 @@ describe('nothing gets lost', () => {
     expect(images(a)[0].status).toBe('done')
     expect(responseBodies(h)).toHaveLength(1)
     // Read again once, from exactly the resume point the journal had stored
-    // then (which event that is depends on how much arrived before the cut).
+    // then (which event that is depends on how much arrived before the cut),
+    // then on from the next one: nothing skipped, nothing twice.
     const again = h.fake.calls
       .filter((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
       .map((c) => new URLSearchParams(c.query))
@@ -537,6 +544,7 @@ describe('nothing gets lost', () => {
     expect(stored).toHaveLength(1)
     expect(stored[0]).toMatch(/^\d+$/)
     expect(again[0].get('starting_after')).toBe(stored[0])
+    expect(recordedAfter[0]).toBe(Number(stored[0]) + 1)
   })
 
   it('a paid background reply is picked up after a restart, never sent twice', async () => {
