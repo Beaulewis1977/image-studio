@@ -45,11 +45,15 @@ const MAX_REPLY = 1_000_000
 
 const tokens = (n: number): string => n.toLocaleString('en-US')
 
+/** How a Longest reply's save ended: saved, or not, with the number saved now (read back). */
+export type LongestSaved = { saved: true } | { saved: false; now: number }
+
 /**
  * The most output tokens one reply may have (sent with every request). It
  * never shows a number that wasn't saved (round 2 of the 1.9.0 review, P2
- * #7): one out of range says so and goes back to the saved value, and so does
- * one whose save failed.
+ * #7): one out of range says so and goes back to the saved value. After a
+ * save that failed it shows the number saved now, read back from settings
+ * (round 3: another save may have landed meanwhile), and says so.
  */
 export function LongestReplyInput({
   value,
@@ -57,41 +61,43 @@ export function LongestReplyInput({
   min = 1
 }: {
   value: number
-  /** Saves it: a promise of false (or one that fails) means it wasn't saved. */
-  onSave: (n: number) => void | Promise<boolean>
+  /** Saves it; never rejects (a failed save resolves with the number saved now). */
+  onSave: (n: number) => Promise<LongestSaved>
   /** The least it takes (a new OpenAI or Google model: 16, max_output_tokens' minimum). */
   min?: number
 }) {
   const [text, setText] = useState(String(value))
-  const [error, setError] = useState<string | null>(null)
-  // What's saved is what shows: a newly saved value (from here or anywhere) replaces the text.
+  /** What's wrong, and the saved number it names. */
+  const [error, setError] = useState<{ text: string; at: number } | null>(null)
+  // What's saved is what shows: a newly saved value (from here or anywhere)
+  // replaces the text, and an error naming another number goes.
   const [shown, setShown] = useState(value)
   if (shown !== value) {
     setShown(value)
     setText(String(value))
+    if (error && error.at !== value) setError(null)
   }
   const errorId = useId()
-  const back = (why: string): void => {
-    setError(why)
-    setText(String(value))
+  const back = (why: string, at: number): void => {
+    setError({ text: why, at })
+    setText(String(at))
   }
   const commit = (): void => {
     const t = text.trim()
     const n = Math.round(Number(t))
     if (!t || !Number.isFinite(n) || n < min || n > MAX_REPLY) {
-      back(`Enter ${tokens(min)} to ${tokens(MAX_REPLY)} tokens: it stays at ${tokens(value)}.`)
+      back(
+        `Enter ${tokens(min)} to ${tokens(MAX_REPLY)} tokens: it stays at ${tokens(value)}.`,
+        value
+      )
       return
     }
     setError(null)
     setText(String(n))
     if (n === value) return
-    const notSaved = `That wasn’t saved: it stays at ${tokens(value)}.`
-    void Promise.resolve(onSave(n)).then(
-      (ok) => {
-        if (ok === false) back(notSaved)
-      },
-      () => back(notSaved)
-    )
+    void onSave(n).then((r) => {
+      if (!r.saved) back(`That wasn’t saved: it stays at ${tokens(r.now)}.`, r.now)
+    })
   }
   return (
     <>
@@ -115,7 +121,7 @@ export function LongestReplyInput({
       </label>
       {error && (
         <span id={errorId} role="alert" className="text-2xs text-destructive" data-longest-error>
-          {error}
+          {error.text}
         </span>
       )}
     </>

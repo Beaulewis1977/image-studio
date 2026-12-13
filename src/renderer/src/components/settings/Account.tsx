@@ -679,7 +679,18 @@ function NewModelFields({ model }: { model: ModelInfo }) {
         <LongestReplyInput
           value={cur.maxOutput}
           min={NEW_MODEL_MIN_OUTPUT}
-          onSave={(maxOutput) => save({ maxOutput })}
+          onSave={(maxOutput) =>
+            save({ maxOutput }).then((ok) =>
+              ok
+                ? { saved: true as const }
+                : // What's saved now, read back from settings (a failed save
+                  // reloads them; another save may have landed meanwhile).
+                  {
+                    saved: false,
+                    now: newModelEntry(useApp.getState().settings.models.added, model.ref).maxOutput
+                  }
+            )
+          }
         />
         <label
           className="flex items-center gap-1.5"

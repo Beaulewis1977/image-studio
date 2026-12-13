@@ -186,8 +186,13 @@ export interface StubState {
   previewHold: (() => void)[] | null
   /** Your custom endpoints (Phase 10a). */
   endpoints: Endpoint[]
-  /** While set, saving an endpoint waits here until the test lets it through. */
-  endpointHold: (() => void)[] | null
+  /**
+   * While set, saving an endpoint waits here until the test lets it through
+   * (called with true: that save fails, as a write that failed would).
+   */
+  endpointHold: ((fail?: boolean) => void)[] | null
+  /** The same for saving settings (1.9.0, round 3: overlapping saves). */
+  settingsHold: ((fail?: boolean) => void)[] | null
   /** Settings → Skills (Phase 14a): the built-in skills (from the build) and yours. */
   skills: SkillInfo[]
   /** Texts "What was sent" points to, by SHA. */
@@ -536,6 +541,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       }
     ],
     failSettings: false,
+    settingsHold: null,
     chats: {
       's-3': [
         {
@@ -1117,6 +1123,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     getSettings: async () => state.settings,
     updateSettings: async (patch) => {
       log('updateSettings', patch)
+      const held = state.settingsHold
+      if (held && (await new Promise<boolean>((r) => held.push((fail) => r(!!fail)))))
+        throw new Error('Couldn’t write settings.json')
       if (state.failSettings) throw new Error('Couldn’t write settings.json')
       const before = JSON.stringify(state.settings.models)
       state.settings = applySettingsPatch(state.settings, patch)
@@ -1208,7 +1217,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     updateEndpoint: async (id, patch) => {
       log('updateEndpoint', id, patch)
       const hold = state.endpointHold
-      if (hold) await new Promise<void>((r) => hold.push(r))
+      if (hold && (await new Promise<boolean>((r) => hold.push((fail) => r(!!fail)))))
+        throw new Error('Couldn’t save endpoints.json')
       const e = { ...state.endpoints.find((x) => x.id === id)!, ...patch }
       state.endpoints = state.endpoints.map((x) => (x.id === id ? e : x))
       return e

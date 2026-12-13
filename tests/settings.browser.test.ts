@@ -110,6 +110,64 @@ describe('Settings page', () => {
     }
   })
 
+  it('Longest reply after a failed save shows what’s saved now, two overlapping saves too (1.9.0, round 3: P2 #3)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    type Holds = {
+      stub: { failSettings: boolean; settingsHold: ((fail?: boolean) => void)[] | null }
+    }
+    try {
+      await openSettings(page)
+      const list = page.locator('[data-setting-id="account.models"] [data-models-list]')
+      const nova = list.locator('[data-new-model="gpt-7-nova"]')
+      await nova.waitFor()
+      const field = nova.getByLabel('Longest reply (tokens)')
+      const error = nova.locator('[data-longest-error]')
+      const entry = async () =>
+        ((await saved(page)).models?.added as Record<string, { maxOutput: number }> | undefined)?.[
+          'openai:gpt-7-nova'
+        ]
+      // A save that fails: back to what's saved, and the error names it.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as Holds).stub.failSettings = true
+      })
+      await field.fill('2000')
+      await field.blur()
+      await expect.poll(() => error.textContent()).toBe('That wasn’t saved: it stays at 4,096.')
+      expect(await field.inputValue()).toBe('4096')
+      // Two saves under way at once: the second is saved, then the first fails.
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as Holds).stub
+        stub.failSettings = false
+        stub.settingsHold = []
+      })
+      await field.fill('2000')
+      await field.blur()
+      await field.fill('3000')
+      await field.blur()
+      await expect
+        .poll(() =>
+          page.evaluate(() => (globalThis as unknown as Holds).stub.settingsHold?.length ?? 0)
+        )
+        .toBe(2)
+      await page.evaluate(() => (globalThis as unknown as Holds).stub.settingsHold![1]())
+      await expect.poll(async () => (await entry())?.maxOutput).toBe(3000)
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as Holds).stub
+        const first = stub.settingsHold![0]
+        stub.settingsHold = null
+        first(true)
+      })
+      await expect.poll(() => error.textContent()).toBe('That wasn’t saved: it stays at 3,000.')
+      expect(await field.inputValue()).toBe('3000')
+      expect((await entry())?.maxOutput).toBe(3000)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('every setting in the registry is on the page exactly once', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)

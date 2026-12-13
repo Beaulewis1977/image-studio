@@ -369,6 +369,7 @@ function EndpointCard({
               onSave={(patch) =>
                 setModels((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...patch } : x)))
               }
+              saved={() => latest.current.models.find((x) => x.id === m.id)}
               onRemove={() => void setModels((ms) => ms.filter((x) => x.id !== m.id))}
             />
           ))}
@@ -402,13 +403,15 @@ function ModelRow({
   model: m,
   capOn,
   onSave,
+  saved,
   onRemove
 }: {
   model: EndpointModel
   capOn: boolean
-  /** What changed (applied to the latest saved model). */
-  /** Saves it: true once saved. */
+  /** What changed (applied to the latest saved model). Resolves true once saved. */
   onSave: (patch: Partial<EndpointModel>) => Promise<boolean>
+  /** This model as last saved (read back after a save that failed). */
+  saved: () => EndpointModel | undefined
   onRemove: () => void
 }) {
   const missing = missingPrices(m)
@@ -454,7 +457,16 @@ function ModelRow({
             <Checkbox checked={m.vision} onCheckedChange={(v) => onSave({ vision: v === true })} />
             Sees images
           </label>
-          <LongestReplyInput value={m.maxOutput} onSave={(maxOutput) => onSave({ maxOutput })} />
+          <LongestReplyInput
+            value={m.maxOutput}
+            onSave={(maxOutput) =>
+              onSave({ maxOutput }).then((ok) =>
+                ok
+                  ? { saved: true as const }
+                  : { saved: false, now: saved()?.maxOutput ?? m.maxOutput }
+              )
+            }
+          />
           <PriceInput
             label="Input / 1M"
             value={m.inputUsd}
