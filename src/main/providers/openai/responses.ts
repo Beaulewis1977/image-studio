@@ -474,14 +474,21 @@ async function onEvent(t: Turn, type: string, ev: Json): Promise<boolean> {
     case 'response.in_progress':
       if (!t.responseId && typeof resp.id === 'string') {
         t.responseId = resp.id
-        await t.ctx.onJob({
-          provider: OPENAI_ID,
-          op: 'chat',
-          id: resp.id,
-          cursor: String(t.cursor ?? 0),
-          // Whether OpenAI keeps it (store), so it can be read back by its id.
-          data: { ...(t.imageModel ? { imageModel: t.imageModel } : {}), stored: !!t.req.resumable }
-        })
+        // Only a stored response (resumable replies on) has a handle: one sent
+        // with store: false can't be read back, so recovery and Retry never
+        // try (1.9.0, round 1 of review, P2 #8; the non-streamed path already).
+        if (t.req.resumable)
+          await t.ctx.onJob({
+            provider: OPENAI_ID,
+            op: 'chat',
+            id: resp.id,
+            cursor: String(t.cursor ?? 0),
+            // Whether OpenAI keeps it (store), so it can be read back by its id.
+            data: {
+              ...(t.imageModel ? { imageModel: t.imageModel } : {}),
+              stored: !!t.req.resumable
+            }
+          })
       }
       return false
     case 'response.output_text.delta':

@@ -331,12 +331,20 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
     await h.chat.confirm(s.id, m.id, null, true)
     const a = reply(await h.idle(s.id))
     expect(a.status).not.toBe('done')
+    // A restart recovers as the app does (round 1: P2 #8), then Retry.
     await h.restart()
+    await h.chat.recover()
     await h.idle(s.id)
+    const gets = () =>
+      h!.fake.calls.filter((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
+    expect(gets()).toHaveLength(0)
+    const cut = reply(await h.messages(s.id))
+    expect(cut.status).not.toBe('done')
+    await h.chat.retry(s.id, cut.id)
+    // It asks first (it may have been charged); nothing is read back by its id.
+    expect(reply(await h.messages(s.id)).confirm?.reason).toBe('may-charge-again')
+    expect(gets()).toHaveLength(0)
     expect(posts()).toHaveLength(1)
-    expect(
-      h.fake.calls.some((c) => c.method === 'GET' && c.path.startsWith('/v1/responses/'))
-    ).toBe(false)
   })
 
   it('with prices: no ask under your limit, and the cap sends at most the Longest reply', async () => {
