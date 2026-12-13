@@ -154,7 +154,7 @@ describe('buildCatalog (OpenAI)', () => {
     expect(catalog.image[0].recommended).toBe(true)
     expect(catalog.chat[0].id).toBe('gpt-6.2-sol')
     expect(catalog.chat.map((c) => c.id)).toContain('gpt-6.2-astra')
-    expect(catalog.otherCount).toBe(3) // embeddings, realtime, whisper
+    expect(catalog.otherCount).toBe(6) // embeddings, realtime, whisper, a pro model, moderation, a fine-tune
   })
 
   it('keeps shutdown dates and leaves shut-down models out', () => {
