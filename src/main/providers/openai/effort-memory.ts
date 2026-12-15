@@ -118,7 +118,9 @@ export function refusedOption(
 ): string | null {
   if (!sent || (info.kind !== 'bad_request' && info.status !== 400)) return null
   const param = (info.param ?? '').replace(/^tools\[\d+\]\./, '')
-  if (OPTION_FIELDS[param] && OPTION_FIELDS[param] in sent) return OPTION_FIELDS[param]
+  const named = OPTION_FIELDS[param]
+  // With Default as the SVG author nothing names it (round 1 of the 1.9.2 review).
+  if (named && named in sent && !(named === 'svgModel' && sent[named] === 'default')) return named
   const msg = (info.message ?? '').toLowerCase()
   for (const [field, id] of Object.entries(OPTION_FIELDS))
     if (

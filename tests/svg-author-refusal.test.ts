@@ -87,4 +87,10 @@ describe('the SVG author is never remembered as refused (1.9.2)', () => {
     expect(refusedOption(info, { svgModel: 'default' })).toBeNull()
     expect(refusedOption(info, { svgModel: 'gpt-6.2-sol' })).toBe('svgModel')
   })
+
+  it('nor one that names the svg field itself (round 1, P3 14)', () => {
+    const info = { kind: 'bad_request', status: 400, param: 'svg', message: 'Invalid value.' }
+    expect(refusedOption(info, { svgModel: 'default' })).toBeNull()
+    expect(refusedOption(info, { svgModel: 'gpt-6.2-sol' })).toBe('svgModel')
+  })
 })
