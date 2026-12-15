@@ -326,9 +326,16 @@ export class PaidWork {
   ): Promise<void> {
     // What it cost goes into the journal first: if counting it or saving the
     // reply fails, the next start finishes both from there (a request with no
-    // provider id to ask, like an Images API call, included).
+    // provider id to ask, like an Images API call, included). If the journal
+    // can't be written (locked for a moment), it's counted all the same: the
+    // spend record is the proof it was, and the next start closes a job it has
+    // counted (1.9.2; before, it wasn't counted at all, "may have been charged").
     const at = this.now()
-    await this.d.jobs.settling(jobId, cost, !!o.final, !!o.keepOpen, at)
+    await this.d.jobs
+      .settling(jobId, cost, !!o.final, !!o.keepOpen, at)
+      .catch((err: unknown) =>
+        log.warn(`Couldn’t write job ${jobId}’s cost to the journal: ${(err as Error).message}`)
+      )
     await this.charge(sid, rt, asstId, jobId, cost, at)
     if (o.final) this.patch(sid, rt, asstId, finished)
     await rt.log.flush()
