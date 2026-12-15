@@ -15,16 +15,17 @@ reply the app couldn't read is) and OpenAI's
 
 ### Changed
 
-- **A Google reply too large to keep is counted.** A reply Google made and
+- **A Google reply too large to keep says so.** A reply Google made and
   sent back whole but that's over the app's 96 MB limit for one reply (as
   several 4K layers from Nano Banana 3 can be) can't be read, so nothing in
-  it is saved. It used to fail with "Answer too large", held for its day
-  only (never in the month's totals). Now it says "Too large to keep" and
-  why, it's counted at exactly what was held for it (as a reply with no
-  usage reported, since 1.8.3), on the message and in the month's totals,
-  and it stays "may have been charged", so its Retry asks first. This covers
-  every Google image: Direct mode, Regenerate, variations, Remove
-  background and the chat's `create_image` / `edit_image`.
+  it is saved. It used to fail with a vague "Answer too large". Now it says
+  "Too large to keep" and why: "… It may have been charged, so what was held
+  for it counts toward today's daily cap." It stays "may have been charged",
+  so its Retry asks first, and in a chat the reply ends after that step
+  (below). As before, what was held for it is held for its day only, never
+  in the month's totals (a Known limit). This covers every Google image:
+  Direct mode, Regenerate, variations, Remove background and the chat's
+  `create_image` / `edit_image`.
 - **In a chat, a request that fails and may have been charged ends the
   reply.** When an image (or video) the chat asked for fails after it may
   have reached the provider (the connection dropped, it timed out, Google
@@ -68,9 +69,6 @@ reply the app couldn't read is) and OpenAI's
   now waits, within its time limit, until every image whose answer is back
   is saved and counted: Direct mode, the chat's image tools and OpenAI's
   built-in image tool.
-- **A request waiting for its key as you quit** could still be sent. Once
-  quitting has started, no paid request is sent ("The app was quitting, so
-  this wasn't sent (nothing was charged)").
 - **Duplicate while something is being made:** the copy's reply lost "may
   have been charged" (so its Retry didn't ask first), and its images and
   cards stayed spinning or "Waiting for your OK"; a Direct video's clip card
@@ -83,9 +81,9 @@ reply the app couldn't read is) and OpenAI's
 
 ### Known limits
 
-- Removed from 1.8.3's Known limits: a Google reply over 96 MB, quitting
-  while a Direct reply saves its images, and the chat model asking for an
-  image again after the connection dropped.
+- Removed from 1.8.3's Known limits: quitting while a Direct reply saves
+  its images, and the chat model asking for an image again after the
+  connection dropped. A Google reply over 96 MB stays one (below).
 - **Cancel against a Retry you already OK'd:** if you press "Retry anyway"
   and then Cancel on the same card (or on the phone) while its estimate is
   being worked out, the Retry still goes: it was OK'd first. (A Retry's OK
@@ -107,11 +105,15 @@ reply the app couldn't read is) and OpenAI's
 - **Quitting while a request still waits for its answer:** it isn't waited
   for; the next start marks it "may have been charged", as before. A disk
   slower than the quit's time limit can still lose images being saved.
-- **A Google reply too large to keep** is counted at what was held for it
-  (its estimate, or with the daily cap on its upper bound), not at what
-  Google charged, which it doesn't report; nothing in it can be saved.
-  Bigger replies come with High resolution (1.10). Google video keeps its
-  own handling (as in 1.2.0).
+- **A paid request can still be sent after quitting has started** (one
+  waiting for its key as you quit, say), as in 1.9.1; the next start marks
+  it "may have been charged".
+- **A Google reply too large to keep** is held for the day it was sent only,
+  at what was held for it (its estimate, or with the daily cap on its upper
+  bound): it counts toward that day's daily cap and is never in the month's
+  totals, though Google may have charged it (as in 1.8.3). Nothing in it
+  can be saved. Bigger replies come with High resolution (1.10). Google
+  video keeps its own handling (as in 1.2.0).
 - **Without SVG model selection,** every send with a saved SVG author is
   refused (not charged) until you pick Default. A Regenerate whose author
   can't be used can't pick another in its dialog: use Reuse in Direct.
@@ -125,14 +127,14 @@ reply the app couldn't read is) and OpenAI's
 
 ### Behind the scenes
 
-- One rule for a Google answer too large to keep: the HTTP layer notes its
-  status, the Gemini client marks a 2xx one `tooLarge`, and
-  `PaidWork.settleTooLarge` counts it (Direct and the tool runner).
+- A Google answer too large to keep: the HTTP layer notes its status, and
+  the Gemini client gives a 2xx one its own message. Its money is handled as
+  any failure that may have been charged (`PaidWork.endPaid`: the hold for
+  the day is set before the jobs journal is written).
 - 1.8.3's "the reply ends after this step" is now a reason
   (`Live.endsAfterStep`: 'limits' or 'charged'), so each says why.
 - Quitting waits for `whileSaving` runs (`savesDone`, inside `close()`'s one
-  time limit), and `PaidWork.finalCheck` refuses every paid request once
-  quitting has started.
+  time limit).
 - `caughtMidway` (moved out of `SessionLog.open` unchanged) is the one rule
   for a reply caught while something was being made: a restart and
   Duplicate.
@@ -142,6 +144,13 @@ reply the app couldn't read is) and OpenAI's
   same rule for OpenAI and custom endpoints, unique ids for a custom
   endpoint's calls, counting a cost the journal can't take, and saving a
   setting before saying so): each is a Known limit above.
+- Codex review round 2: two more agreed exits. Counting a Google reply too
+  large to keep went back to its fallback (a hold for the day only: with
+  the jobs journal locked it said "counted" while nothing was counted or
+  held), and refusing paid requests once quitting has started was taken out
+  (a request refused during quit kept its full hold at the next start, and
+  a tool stopped by quitting was blamed on spending limits). Both are Known
+  limits above.
 - Tests use fake servers only; the chat harness can cap answers at a few KB
   to see one too large without building it. Each new test was shown failing
   with its fix broken on purpose.
