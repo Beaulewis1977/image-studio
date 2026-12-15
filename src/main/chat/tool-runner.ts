@@ -99,7 +99,7 @@ export interface ToolRunnerHost {
    * The prices a tool call is held with (1.9.1): every model its message can
    * settle, and the one it runs with.
    */
-  heldPrices?(user: Message | undefined, model: ModelRef | undefined): HeldPrices
+  heldPrices?(user: Message | undefined, model: ModelRef): HeldPrices
   saveResults(
     sid: string,
     rt: Runtime,
@@ -257,11 +257,6 @@ export class ToolRunner {
     const args = checked.args
     // 3. The spending gate and the tool's approval setting.
     const priced = plugin.estimate(args, ctx)
-    // The prices it's estimated with, read once with its estimate and bound
-    // (1.9.1, round 1 of the review): its hold, recorded prices and settlement
-    // use the same, so a price changed while its card waits applies from the
-    // next request.
-    const prices = h.heldPrices?.(ctx.user, model)
     const estimate = priced.estimate
     tool.estimate = estimate
     const gateNow = (): ConfirmNeed | null =>
@@ -412,8 +407,10 @@ export class ToolRunner {
             ...(spec.videoOptions ? { videoOptions: spec.videoOptions } : {}),
             ...(h.stepOf?.(asstId) !== undefined ? { step: h.stepOf(asstId) } : {}),
             ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {}),
-            // The prices it's estimated and held with (1.9.1): it settles at these.
-            ...(prices ? { prices } : {})
+            // The prices it's held with (1.9.1): it settles at these.
+            ...(h.heldPrices
+              ? { prices: h.heldPrices(ctx.user, { provider: spec.provider, model: spec.model }) }
+              : {})
           })
           .catch((err: unknown) => {
             throw new ProviderError(

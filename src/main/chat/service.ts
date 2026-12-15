@@ -90,8 +90,7 @@ import {
   familyOf,
   heldPrices,
   shareByProvider,
-  type HeldPrices,
-  type PriceTables
+  type HeldPrices
 } from '@shared/pricing'
 import {
   sameRef,
@@ -456,8 +455,8 @@ export class ChatService {
       stepOf: (id: string) => this.replyStep.get(id),
       heldPrices: (user, model) =>
         user?.send
-          ? this.heldPricesFor(user.send, user, model ? [model] : [])
-          : heldPrices(model ? [model] : [], this.d.registry.prices()),
+          ? this.heldPricesFor(user.send, user, [model])
+          : heldPrices([model], this.d.registry.prices()),
       registry: d.registry,
       jobs: d.jobs,
       spend: d.spend,
@@ -1438,7 +1437,6 @@ export class ChatService {
     m: { attachments?: readonly MessageAttachment[] } = {},
     also: readonly ModelRef[] = []
   ): HeldPrices {
-    // Read now: called in the same step as the estimate it goes with.
     const refs = [...this.modelsUsed(send, m).map((u) => u.ref), ...also]
     // The provider's own image tool may switch to a stand-in within the request.
     if (send.mode === 'chat' && send.imageModel.provider === send.chatModel.provider)
@@ -2574,15 +2572,13 @@ export class ChatService {
     opts: ImageOptions,
     promptBytes: number,
     inputs: ImageDims[],
-    estimate: Cost,
-    /** The prices it's worked out with (1.9.1: the ones read with its estimate). */
-    tables: PriceTables = this.d.registry.prices()
+    estimate: Cost
   ): Cost {
     const bound = this.d.registry.get(ref.provider)?.estimate.imageBound
     // A provider with no bounds at all: its estimate. One that can't bound this model: unknown (blocked).
     if (!bound) return estimate
     const lines = bound(ref.model, opts, promptBytes, inputs)
-    return lines ? costOf(lines, tables, true) : { ...estimate, unknown: true }
+    return lines ? costOf(lines, this.d.registry.prices(), true) : { ...estimate, unknown: true }
   }
 
   /**
@@ -2590,12 +2586,7 @@ export class ChatService {
    * price per token), or null when the provider gives none. Never with the
    * built-in image tool: with the cap on it isn't used (see native()).
    */
-  private roundBound(
-    send: SendOptions,
-    req: ChatRequest,
-    /** The prices it's worked out with (1.9.1: the ones read with its step's estimate). */
-    tables: PriceTables = this.d.registry.prices()
-  ): Cost | null {
+  private roundBound(send: SendOptions, req: ChatRequest): Cost | null {
     const size = this.requestBound(req)
     const est = this.d.registry.get(send.chatModel.provider)?.estimate
     if (!est?.chatBound) return null
@@ -2603,7 +2594,7 @@ export class ChatService {
     // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
     // so the daily cap stops it.
     if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
-    return costOf(lines, tables, true)
+    return costOf(lines, this.d.registry.prices(), true)
   }
 
   /**
@@ -3490,27 +3481,9 @@ export class ChatService {
     // A step as it will be sent when the daily cap cuts it to what's left
     // today (claimChat's sums, nothing held), or null when the cap is off or
     // stops it: a later step's gate runs on this (1.9.1, round 1 of the review).
-    // A step's estimate and the prices it's worked out with, read once
-    // together (1.9.1, round 1 of the review): its bound, hold, recorded
-    // prices and settlement all use this one read, so a price changed while
-    // its Next step card waits applies from the next request.
-    let stepPrices: HeldPrices | undefined
-    const estimateStep = (): { estimate: Cost; prices: HeldPrices } => ({
-      prices: this.heldPricesFor(send, user),
-      estimate: this.roundEstimate(
-        send,
-        req,
-        native,
-        opts,
-        this.inputDims(user.attachments),
-        !!user.animate
-      )
-    })
-    const stepBound = (): Cost | null =>
-      this.roundBound(send, req, asHeld(this.d.registry.prices(), stepPrices))
     const fitCap = (e: Cost): Cost | null => {
       if (!this.capOn()) return null
-      const f = this.paid.fitChat(e, stepBound(), outMax)
+      const f = this.paid.fitChat(e, this.roundBound(send, req), outMax)
       return f.block ? null : scaledTo(f.of, f.held)
     }
     // A reply that ends right after its tools ran, with no further round (a
@@ -3573,14 +3546,27 @@ export class ChatService {
       // tools returned can make it large, and one that still carries the
       // built-in image tool may make one more image (max_tool_calls counts
       // built-in calls per response).
-      const first = estimateStep()
-      let estimate = first.estimate
-      stepPrices = first.prices
+      let estimate = this.roundEstimate(
+        send,
+        req,
+        native,
+        opts,
+        this.inputDims(user.attachments),
+        !!user.animate
+      )
       if (round > 0) {
         const go = await this.nextStep(sid, rt, asstId, live, estimate, native, user, fitCap)
         if (!go) break
         // The wait may have been long: the cap may have been turned on meanwhile.
-        if (capDrop()) ({ estimate, prices: stepPrices } = estimateStep())
+        if (capDrop())
+          estimate = this.roundEstimate(
+            send,
+            req,
+            native,
+            opts,
+            this.inputDims(user.attachments),
+            !!user.animate
+          )
         // What a built-in "edit" in this step most likely changed: the newest
         // image so far, the ones this reply made included.
         if (native) editParent = this.newestImage(rt, user.id, asstId)
@@ -3605,7 +3591,7 @@ export class ChatService {
           const { block, maxOutputTokens, held, parts } = this.paid.claimChat(
             asstId,
             estimate,
-            this.capOn() ? stepBound() : null,
+            this.capOn() ? this.roundBound(send, req) : null,
             outMax
           )
           // "Animate SVG": at most its worst case (the estimate counted exactly that).
@@ -3651,15 +3637,23 @@ export class ChatService {
             ...(editParent ? { editParent } : {}),
             ...(roundHold > 0 ? { hold: roundHold } : {}),
             ...(roundHold > 0 && parts ? { holdParts: parts } : {}),
-            // The prices it's estimated and held with (1.9.1): it settles at these.
-            ...(stepPrices ? { prices: stepPrices } : {})
+            // The prices it's held with (1.9.1): it settles at these.
+            prices: this.heldPricesFor(send, user)
           })
           if (this.paid.capStamp() === stamp) break
           // Nothing was sent: closed, and checked again (the built-in image tool
           // goes if the cap is on now).
           await this.d.jobs.end(job.id, 'cancelled')
           this.d.spend.release(asstId)
-          if (capDrop()) ({ estimate, prices: stepPrices } = estimateStep())
+          if (capDrop())
+            estimate = this.roundEstimate(
+              send,
+              req,
+              native,
+              opts,
+              this.inputDims(user.attachments),
+              !!user.animate
+            )
         }
         if (capped) break
       }
@@ -4390,9 +4384,6 @@ export class ChatService {
       throw new ProviderError(appError('bad_request', 'That format isn’t available', refused), 'no')
     const opts = this.imageOptions(send, info, ri.inputs.length > 0)
     const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
-    // The prices it's estimated with, read once with its estimate (1.9.1): its
-    // bound, hold, recorded prices and settlement all use them.
-    const prices = this.heldPricesFor(send, user)
     const label = info?.label ?? send.imageModel.model
     let directCost: Cost
     let job: JobRecord
@@ -4401,14 +4392,7 @@ export class ChatService {
     for (;;) {
       const stamp = this.paid.capStamp()
       directCost = this.capOn()
-        ? this.imageBound(
-            send.imageModel,
-            opts,
-            Buffer.byteLength(user.text),
-            ri.dims,
-            est,
-            asHeld(this.d.registry.prices(), prices)
-          )
+        ? this.imageBound(send.imageModel, opts, Buffer.byteLength(user.text), ri.dims, est)
         : est
       const block = this.paid.claim(asstId, directCost, false, label)
       if (block) throw this.capError(block)
@@ -4422,8 +4406,8 @@ export class ChatService {
         prompt: user.text,
         ...(lineage ? { lineage } : {}),
         ...(directCost.usd > 0 ? { hold: directCost.usd } : {}),
-        // The prices it's estimated and held with (1.9.1): it settles at these.
-        prices
+        // The prices it's held with (1.9.1): it settles at these.
+        prices: this.heldPricesFor(send, user)
       })
       if (this.paid.capStamp() === stamp) break
       await this.d.jobs.end(job.id, 'cancelled')
@@ -4584,8 +4568,6 @@ export class ChatService {
       null
     if (why) throw new ProviderError(appError('bad_request', 'The video can’t be sent', why), 'no')
     const est = this.videoEstimate(ref, vopts, user.text.length, inputs.length)
-    // The prices it's estimated with, read once with its estimate and bound (1.9.1).
-    const prices = this.heldPricesFor(send, user)
     const bound = this.videoBound(ref, vopts, Buffer.byteLength(user.text), inputs.length, est)
     const lineage: Lineage | undefined = inputs.length
       ? {
@@ -4619,8 +4601,8 @@ export class ChatService {
           ...(lineage ? { lineage } : {}),
           videoOptions: clipOptions(vopts),
           ...(bound.usd > 0 ? { hold: bound.usd } : {}),
-          // The prices it's estimated and held with (1.9.1): it settles at these.
-          prices
+          // The prices it's held with (1.9.1): it settles at these.
+          prices: this.heldPricesFor(send, user)
         })
         if (this.paid.capStamp() === stamp) break
         await this.d.jobs.end(job.id, 'cancelled')
