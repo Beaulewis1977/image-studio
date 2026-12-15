@@ -16,7 +16,6 @@
 //   - an `error` inside a 200 stream (OpenRouter) ends the reply, maybe charged.
 // Canonical shapes: https://developers.openai.com/api/reference/resources/chat.md
 
-import { randomUUID } from 'node:crypto'
 import { usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
 import { missingPrices, type EndpointModel } from '@shared/endpoints'
@@ -326,17 +325,14 @@ export async function runChat(
   const toolCalls: ToolCall[] = native
     ? [...calls.entries()]
         .sort((a, b) => a[0] - b[0])
-        .map(([, c]) => {
+        .map(([i, c]) => {
           let args: unknown
           try {
             args = fillNulls(JSON.parse(c.args || '{}') as unknown, defs.get(c.name))
           } catch {
             args = null
           }
-          // A server that sends no id: one of the app's own, unique in the reply
-          // (1.9.2: `call_<index>` repeated in every step, so a later step's
-          // call was taken for one that already ran and never made).
-          return { id: c.id || `call_${randomUUID()}`, name: c.name, args }
+          return { id: c.id || `call_${i}`, name: c.name, args }
         })
         .filter((c) => c.name)
     : []
