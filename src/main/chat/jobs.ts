@@ -18,7 +18,6 @@ import { randomUUID } from 'node:crypto'
 import { log } from '../core/logger'
 import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
 import type { Cost } from '@shared/providers/types'
-import type { HeldPrices } from '@shared/pricing'
 import type { Lineage } from '@shared/edits'
 import type { JobHandle } from '../providers/types'
 
@@ -77,12 +76,6 @@ export interface JobRecord {
   settle?: { cost: Cost; final: boolean; at?: number }
   /** What was held against the daily cap for it (USD): kept while it may still be running, until it's settled or over. */
   hold?: number
-  /**
-   * The prices it was held with (1.9.1): every model it can settle, as the
-   * price tables had them when it was held. It settles at these, after a
-   * restart too; a job without them (from before 1.9.1) settles at today's.
-   */
-  prices?: HeldPrices
   /** A chat request: how images were to be made (the provider's own tool, the app's tools, none), so a resumed one is handled the same way. */
   chatMode?: 'native' | 'tools' | 'none'
   /** An image request: the prompt it sent and how its results came from earlier images (kept for results fetched after a restart). */

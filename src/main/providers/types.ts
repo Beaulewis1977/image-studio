@@ -417,12 +417,6 @@ export interface ChatOps {
    */
   imageToolModel?(imageModel: string): string
   /**
-   * Every image model its built-in image tool may use for this one within a
-   * request (1.9.1): the one asked for and any stand-in it may switch to (its
-   * prices are recorded with the request). Absent: the one asked for.
-   */
-  imageToolModels?(imageModel: string): string[]
-  /**
    * The provider's note for a reply that ends right after the app's tools ran,
    * with no further round (1.8.3: a send the final limits check refused,
    * "Send now", the tool-step limit): from `req`, whose context ends with that

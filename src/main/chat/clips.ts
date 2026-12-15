@@ -17,7 +17,7 @@
 
 import type { ReplyTool, SessionActivity } from '@shared/chat'
 import { toErrorInfo } from '@shared/errors'
-import { asHeld, costOf } from '@shared/pricing'
+import { costOf } from '@shared/pricing'
 import type { Cost, UsageLine } from '@shared/providers/types'
 import { log } from '../core/logger'
 import type { ProviderRegistry } from '../providers/registry'
@@ -194,8 +194,7 @@ export class ClipRunner {
     if (!job) return
     const sid = job.sessionId
     const key = job.key ?? 'direct-video'
-    // At the prices it was held with (1.9.1; a clip from before: today's).
-    const priced = costOf(back.usage, asHeld(this.h.registry.prices(), job.prices))
+    const priced = costOf(back.usage, this.h.registry.prices())
     // No usage reported: what it could have cost counts, never $0.
     const cost = priced.usd > 0 ? priced : (heldCost(job) ?? priced)
     let saved = false

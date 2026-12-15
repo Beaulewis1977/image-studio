@@ -289,8 +289,6 @@ export async function chatHarness(
     const registry = new ProviderRegistry([openai, fc, google])
     registry.setNewModels(() => settings.models.added)
     registry.setHidden(() => settings.models.hidden)
-    // Your own prices (Settings → Billing & budget), as the app wires them.
-    registry.setPriceOverrides((id) => settings.spending.providers[id]?.priceOverrides)
     const db = new Database(dataDir, roots())
     await db.load()
     const images = new ImageStore({

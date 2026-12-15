@@ -110,77 +110,16 @@ export function applyOverrides(
 
 /** Usage lines → a cost, each provider's lines priced with its own table. */
 export function costOf(lines: UsageLine[], tables: PriceTables, estimated = false): Cost {
-  return costOfLines(
-    lines.map((l) => ({ ...l, usd: priceUsd(l, tables[l.model.provider]) })),
-    estimated
-  )
-}
-
-/**
- * Lines already priced, added up exactly as costOf adds them (1.9.1: a reply
- * whose steps were each priced at what they were held with; with the same
- * prices it's the very same cost, to the last bit).
- */
-export function costOfLines(priced: CostLine[], estimated = false): Cost {
+  const priced: CostLine[] = lines.map((l) => ({
+    ...l,
+    usd: priceUsd(l, tables[l.model.provider])
+  }))
   return {
     lines: priced,
     usd: priced.reduce((s, l) => s + (l.usd ?? 0), 0),
     unknown: priced.some((l) => l.usd === null),
     ...(estimated || priced.some((l) => l.estimated) ? { estimated: true } : {})
   }
-}
-
-/**
- * The prices a request was held with (1.9.1), written in its job before it's
- * sent: every model it can settle (`provider:family`), and those models'
- * entries as the price tables had them then (your prices included). A model
- * with no entry then had no price, and stays unpriced.
- */
-export interface HeldPrices {
-  models: string[]
-  tables: Record<ProviderId, { creditUsd?: number; entries: PriceEntry[] }>
-}
-
-export function heldPrices(models: readonly ModelRef[], tables: PriceTables): HeldPrices {
-  const held: HeldPrices = { models: [], tables: {} }
-  for (const m of models) {
-    const family = familyOf(m.model)
-    const key = `${m.provider}:${family}`
-    if (held.models.includes(key)) continue
-    held.models.push(key)
-    const table = tables[m.provider]
-    const t = (held.tables[m.provider] ??= {
-      ...(table?.creditUsd !== undefined ? { creditUsd: table.creditUsd } : {}),
-      entries: []
-    })
-    t.entries.push(...(table?.entries ?? []).filter((e) => familyOf(e.model) === family))
-  }
-  return held
-}
-
-/**
- * The tables a held request settles with (1.9.1): a model it named has only
- * the prices it had then; any other model, and a request held before 1.9.1
- * (no held prices) or with a record that can't be read, has today's.
- */
-export function asHeld(tables: PriceTables, held: HeldPrices | undefined): PriceTables {
-  if (!held || !Array.isArray(held.models) || !held.tables || typeof held.tables !== 'object')
-    return tables
-  const out: PriceTables = { ...tables }
-  for (const [provider, h] of Object.entries(held.tables)) {
-    if (!h || !Array.isArray(h.entries)) continue
-    const now = tables[provider]
-    const named = (e: PriceEntry): boolean =>
-      held.models.includes(`${provider}:${familyOf(e.model)}`)
-    out[provider] = {
-      provider,
-      checked: now?.checked ?? '',
-      sources: now?.sources ?? [],
-      ...(h.creditUsd !== undefined ? { creditUsd: h.creditUsd } : {}),
-      entries: [...h.entries, ...(now?.entries ?? []).filter((e) => !named(e))]
-    }
-  }
-  return out
 }
 
 /** Two costs added up (an estimate stays an estimate). */

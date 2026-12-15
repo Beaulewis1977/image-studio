@@ -34,7 +34,7 @@ import {
   runChat as runStream,
   runChatNoStream
 } from './responses'
-import { fallbackFor, isToolModelRefusal, type ToolFallback } from './tool-fallback'
+import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
 import { noteImagesNotSent } from '../context-images'
 import { CAPABILITIES_CHECKED, chatCapabilities, imageCapabilities } from './capabilities'
 import { newModelEntry, newModelInfo } from '@shared/new-models'
@@ -308,12 +308,6 @@ export class OpenAIProvider implements Provider {
     // What the image tool will run with: the remembered stand-in, if any (a
     // read only; probing for 2.6 again happens when it's sent).
     imageToolModel: (model: string): string => this.d.fallback.choose(model).use,
-    // Any model the tool may use within the request: the one asked for, and
-    // the 2.5 stand-in it switches to when 2.6 is refused (1.9.1: prices).
-    imageToolModels: (model: string): string[] => {
-      const fb = fallbackFor(model)
-      return fb ? [model, fb] : [model]
-    },
     run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       try {
         return await this.withEffort(req, () => this.runOnce(req, ctx))

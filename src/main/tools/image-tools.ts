@@ -18,7 +18,7 @@ import type { Message } from '@shared/chat'
 import { refusedFormat } from '@shared/options'
 import { coerceVideoOptions, videoInputProblem, videoMaxInputs } from '@shared/video-options'
 import { cleanFileName } from '@shared/naming'
-import { asHeld, costOf } from '@shared/pricing'
+import { costOf } from '@shared/pricing'
 import { NAME_RULE, READ_FIRST } from '../skills/instructions'
 import type { Lineage, MessageAttachment } from '@shared/edits'
 import type { Cost, ImageCaps, ModelInfo, ModelRef } from '@shared/providers/types'
@@ -490,7 +490,7 @@ function imagePlugin(
                   cost: shareOf(
                     usageMissing && ctx.held
                       ? ctx.held
-                      : costOf(outcome.usage, asHeld(d.registry.prices(), ctx.heldPrices)),
+                      : costOf(outcome.usage, d.registry.prices()),
                     Math.max(1, outcome.results.length)
                   )
                 })
