@@ -992,13 +992,20 @@ export class ChatService {
     const idMap = new Map<string, string>()
     for (const m of upto) idMap.set(m.id, randomUUID())
     for (const m of upto) {
-      // A reply still being made is copied as a restart leaves it (1.9.2): "may
-      // have been charged" (so its Retry asks first), nothing left spinning or
-      // waiting for an OK (the copy is never picked up).
-      const c =
-        m.status === 'sending' || m.status === 'streaming'
-          ? caughtMidway(m, t)
-          : dropWorkingNotes(m)
+      // A reply still being made, or with anything in it still under way (a
+      // Direct video's clip finishing in its card: round 1 of the review), is
+      // copied as a restart leaves it (1.9.2): "may have been charged" (so its
+      // Retry asks first), nothing left spinning or waiting for an OK (the copy
+      // is never picked up, and nothing in it ever finishes).
+      const underWay =
+        m.status === 'sending' ||
+        m.status === 'streaming' ||
+        (m.items ?? []).some(
+          (i) =>
+            (i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')) ||
+            (i.type === 'image' && i.status === 'pending')
+        )
+      const c = underWay ? caughtMidway(m, t) : dropWorkingNotes(m)
       log.put({
         ...c,
         id: idMap.get(m.id)!,
