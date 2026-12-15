@@ -145,11 +145,24 @@ export async function startFakeCompat(): Promise<FakeCompat> {
               : ''
         const afterTool = last?.role === 'tool' || /^\[Images from/.test(userText)
         const names = tools.map((t) => String((t.function as Json | undefined)?.name))
-        // noids: after its first picture, "again" asks for a second one (1.9.2).
+        // noids: after its first picture, "again" (in what the user asked, not
+        // the app's "[Images from …]" line) asks for a second one (1.9.2).
+        const textOf = (m: Json | undefined): string =>
+          typeof m?.content === 'string'
+            ? m.content
+            : Array.isArray(m?.content)
+              ? (m.content as Json[])
+                  .filter((p) => p.type === 'text')
+                  .map((p) => String(p.text))
+                  .join('\n')
+              : ''
+        const asked = [...msgs]
+          .reverse()
+          .find((m) => m.role === 'user' && !/^\[Images from/.test(textOf(m)))
         const again =
           scenario === 'noids' &&
           afterTool &&
-          /\bagain\b/i.test(said(userText)) &&
+          /\bagain\b/i.test(textOf(asked)) &&
           msgs.filter((m) => m.role === 'tool').length === 1 &&
           names.includes('create_image')
         const wantsImage =
