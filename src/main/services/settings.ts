@@ -29,8 +29,6 @@ export class SettingsService {
   private pendingBackup: number | null = null
   /** Where the old file's copy was saved (shown in Settings → Advanced). */
   backupPath: string | null = null
-  /** Changes are saved one at a time, each from the settings the one before it left (1.9.2). */
-  private queue: Promise<unknown> = Promise.resolve()
 
   constructor(
     readonly path: string,
@@ -83,23 +81,8 @@ export class SettingsService {
     return this.store.value
   }
 
-  /**
-   * Validate and save a change: it applies as soon as the changes before it
-   * are saved, and resolves with the saved settings once they're on disk
-   * (1.9.2: before, it said "saved" first and wrote the file 150 ms later, so
-   * a write that failed, the disk full say, was only logged, and the old
-   * settings, limits and budgets included, came back at the next start). If
-   * it can't be written, the change is undone (everything that follows the
-   * settings is told) and it rejects with a SettingsError, as for an invalid
-   * change.
-   */
-  update(patch: unknown): Promise<AppSettings> {
-    const run = this.queue.then(() => this.updateNow(patch))
-    this.queue = run.catch(() => undefined)
-    return run
-  }
-
-  private async updateNow(patch: unknown): Promise<AppSettings> {
+  /** Validate and save a change; returns the saved settings. Throws SettingsError when invalid. */
+  update(patch: unknown): AppSettings {
     if (this.pendingBackup !== null)
       throw new SettingsError(
         'Your settings from the previous version couldn’t be backed up yet, so changes aren’t saved. Check that the data folder can be written, then restart the app.'
@@ -108,16 +91,6 @@ export class SettingsService {
     const next = applySettingsPatch(prev, patch)
     this.store.set(next)
     for (const l of this.listeners) l(next, prev)
-    try {
-      await this.store.flush()
-    } catch (err) {
-      // Not saved: nothing changes.
-      this.store.set(prev)
-      for (const l of this.listeners) l(prev, next)
-      throw new SettingsError(
-        `The setting couldn’t be saved (${(err as Error).message}), so nothing changed. Check that the data folder can be written (is the disk full?), then try again.`
-      )
-    }
     return next
   }
 

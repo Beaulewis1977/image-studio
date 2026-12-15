@@ -40,8 +40,8 @@ export interface SkillStoreDeps {
   dataDir: string
   /** Settings → Skills: the names turned off. */
   off(): readonly string[]
-  /** Turn a skill on or off (saved in Settings; 1.9.2: resolves once it's saved). */
-  setOff(off: string[]): void | Promise<unknown>
+  /** Turn a skill on or off (saved in Settings). */
+  setOff(off: string[]): void
   /** Built-in skills' SKILL.md texts (tests may give others). */
   builtins?: ReadonlyMap<string, string>
 }
@@ -267,13 +267,13 @@ export class SkillStore {
     })
   }
 
-  /** Turn a skill on or off (resolves once it's saved). */
-  async setEnabled(name: string, on: boolean): Promise<void> {
+  /** Turn a skill on or off. */
+  setEnabled(name: string, on: boolean): void {
     if (!this.taken(name)) throw new Error('That skill no longer exists.')
     const off = new Set(this.d.off())
     if (on) off.delete(name)
     else off.add(name)
-    await this.d.setOff([...off])
+    this.d.setOff([...off])
   }
 
   /** A copy of any skill as yours (`<name>-mine`); a built-in is turned off. */
@@ -290,7 +290,7 @@ export class SkillStore {
       },
       'new'
     )
-    if (src.builtin) await this.setEnabled(name, false)
+    if (src.builtin) this.setEnabled(name, false)
     return made
   }
 

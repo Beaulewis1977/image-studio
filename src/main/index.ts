@@ -516,7 +516,9 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const skills = new SkillStore({
     dataDir,
     off: () => settings.value.skills.off,
-    setOff: (off) => settings.update({ skills: { off } })
+    setOff: (off) => {
+      settings.update({ skills: { off } })
+    }
   })
   await skills.load()
   const texts = new TextStore(dataDir)
@@ -602,16 +604,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   // automatic emptying) handles batch jobs too; the service comes later.
   if (layout && !settings.value.batch.folder) {
     await mkdir(join(layout.root, 'batch'), { recursive: true })
-    await settings
-      .update({
-        batch: {
-          folder: join(layout.root, 'batch'),
-          real: await realpath(join(layout.root, 'batch'))
-        }
-      })
-      .catch((err: unknown) =>
-        log.warn(`Couldn’t save the batch folder: ${(err as Error).message}`)
-      )
+    settings.update({
+      batch: {
+        folder: join(layout.root, 'batch'),
+        real: await realpath(join(layout.root, 'batch'))
+      }
+    })
   }
   const batchStore = new BatchStore(
     dataDir,
@@ -970,7 +968,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     store: phoneStore,
     settings: () => settings.value.phone,
     saveSettings: async (next) => {
-      await settings.update({ phone: next })
+      settings.update({ phone: next })
     },
     call: callAsPhone,
     image: phoneImage,
@@ -1016,7 +1014,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       // Never inside the app's data folder or the image library.
       const bad = await mainFolderProblem(folder, [dataDir, libraryDir()])
       if (bad) throw new Error(bad)
-      await settings.update({ batch: { folder, real: await realpath(folder) } })
+      settings.update({ batch: { folder, real: await realpath(folder) } })
     },
     checks: batchChecks
   })
@@ -1251,10 +1249,11 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       if (win.isDestroyed()) return
       const maximized = win.isMaximized()
       const b = maximized ? win.getNormalBounds() : win.getBounds()
-      // An odd size (e.g. off-screen) isn't worth an error.
-      settings
-        .update({ window: { width: b.width, height: b.height, x: b.x, y: b.y, maximized } })
-        .catch(() => undefined)
+      try {
+        settings.update({ window: { width: b.width, height: b.height, x: b.x, y: b.y, maximized } })
+      } catch {
+        // An odd size (e.g. off-screen) isn't worth an error.
+      }
     }
     win.on('resized', saveBounds)
     win.on('moved', saveBounds)
