@@ -1531,6 +1531,20 @@ export class ChatService {
 
   /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
+    const { limits: _limits, ...e } = await this.estimateFor(sid, draft, origin)
+    return e
+  }
+
+  /**
+   * The estimate with the limit settings its gate decision was made under
+   * (1.9.1, round 1 of the review): the queue and Retry carry them to
+   * startTurn, and the final check compares against them, never a later read.
+   */
+  private async estimateFor(
+    sid: string | null,
+    draft: Draft,
+    origin?: RequestOrigin
+  ): Promise<Estimate & { limits: string }> {
     const e = await this.estimateNow(sid, draft, origin)
     // A model it would use can't be: shown as the stop it is (information only:
     // startTurn refuses it, and Send says the same).
@@ -1542,7 +1556,7 @@ export class ChatService {
     sid: string | null,
     draft: Draft,
     origin?: RequestOrigin
-  ): Promise<Estimate> {
+  ): Promise<Estimate & { limits: string }> {
     const send = draft
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -1657,8 +1671,11 @@ export class ChatService {
       ...(video ? { video: true, bound: video.bound } : {}),
       ...this.from(origin, draft.helper)
     })
+    // The limit settings this gate decision was made under, read with it.
+    const limits = limitSnapshot(settings.spending)
     const warnings = spendWarnings(checked, snap.budgets, snap.card, settings.spending.warnAt)
     return {
+      limits,
       cost,
       ...(need ? { confirm: need } : {}),
       ...(warnings.length ? { warnings } : {}),
@@ -2266,7 +2283,7 @@ export class ChatService {
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
-    const est = await this.estimate(sid, draftOf(next), next.origin)
+    const est = await this.estimateFor(sid, draftOf(next), next.origin)
     // A stop, for any reason (a model refused, a hard stop), is a stop: it
     // waits with that reason and nothing is sent (round 2 of the 1.9.0
     // review: nothing ignores a blocked result). An OK covers the reasons it
@@ -2357,7 +2374,7 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    const est = await this.estimate(sid, draftOf(user), origin)
+    const est = await this.estimateFor(sid, draftOf(user), origin)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
@@ -2382,6 +2399,9 @@ export class ChatService {
               mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
               ...this.from(origin, user.helper)
             })
+    // The limits of the gate decision just made (a video's: its estimate's),
+    // read with it: the final check compares against them (1.9.1).
+    const limits = est.video ? est.limits : limitSnapshot(this.d.settings().spending)
     if (need && (need.blocked || uncovered(need, okd).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
@@ -2393,7 +2413,7 @@ export class ChatService {
       sid,
       rt,
       user,
-      est,
+      { ...est, limits },
       origin === 'phone' || user.origin === 'phone'
     )
     // A model it was sent with is hidden or not available (1.9.0): refused
@@ -2442,7 +2462,8 @@ export class ChatService {
     sid: string,
     rt: Runtime,
     user: Message,
-    est: Estimate,
+    /** With the limit settings its gate decision was made under (1.9.1). */
+    est: Estimate & { limits: string },
     phone = user.origin === 'phone'
   ): Promise<ConfirmNeed | null> {
     const refused = this.modelRefusal(user.send!, user)
@@ -2481,7 +2502,10 @@ export class ChatService {
       assistantId: asst.id,
       // What your OK covered (it was given, or nothing needed one, to get here).
       okd: est.confirm ? needItems(est.confirm) : [],
-      limits: limitSnapshot(this.d.settings().spending),
+      // The limits of the gate decision it was sent on, carried from it, never
+      // read again here (round 1 of the review): a limit changed since, in the
+      // gaps between, stops it at the final check.
+      limits: est.limits,
       ...(phone ? { phone: true } : {})
     }
     rt.live = live

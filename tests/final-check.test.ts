@@ -464,3 +464,68 @@ describe('the final limits check: around it', () => {
     ).toBe(1)
   })
 })
+
+describe('round 1 of the review: the limits are those of the gate decision, carried', () => {
+  /** Runs `fn` once, right after the next estimate (its gate decision) is worked out. */
+  function afterNextEstimate(fn: () => void): void {
+    const svc = h!.chat as unknown as { estimateNow: (...a: unknown[]) => Promise<unknown> }
+    const orig = svc.estimateNow.bind(h!.chat)
+    svc.estimateNow = async (...a: unknown[]) => {
+      const e = await orig(...a)
+      delete (svc as { estimateNow?: unknown }).estimateNow
+      fn()
+      return e
+    }
+  }
+  const lowered = (): void => {
+    h!.settings.spending.askAboveUsd = 0
+  }
+
+  for (const [what, draft, posts] of [
+    ['a chat', () => h!.draft('Say hello', { mode: 'general' }), openaiPosts('/v1/responses')],
+    [
+      'a Direct image',
+      () => h!.draft('a red apple', { mode: 'direct', image: NO_PARTIALS }),
+      openaiPosts('/v1/images/generations')
+    ]
+  ] as const) {
+    it(`${what}: ask-above lowered right after its estimate: nothing sent, and it asks again`, async () => {
+      h = await chatHarness('fc-carried', {
+        spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+      })
+      const s = h.chat.createSession()
+      afterNextEstimate(lowered)
+      await h.chat.send(s.id, draft())
+      const a = reply(await h.idle(s.id))
+      expect(posts()).toBe(0)
+      expect(a.status).toBe('failed')
+      expect(a.error?.title).toBe(LIMITS_CHANGED)
+      expect(a.charged).toBe('no')
+      // Asked again: Retry now needs your OK under the new limit.
+      await h.chat.retry(s.id, a.id)
+      expect(reply(await h.messages(s.id)).confirm).toMatchObject({ reason: 'over-limit' })
+      expect(posts()).toBe(0)
+    })
+  }
+
+  it('a Direct video: a limit lowered right after its estimate (after your OK): nothing sent', async () => {
+    h = await chatHarness('fc-carried-video', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    const p = PATHS.find((x) => x.name === 'Direct video (Gemini Omni)')!
+    const user = await h.chat.send(s.id, p.draft())
+    await waitFor(
+      'the clip to wait for your OK',
+      async () => (await h!.messages(s.id)).find((m) => m.id === user.id)?.status === 'waiting'
+    )
+    afterNextEstimate(lowered)
+    await h.chat.confirm(s.id, user.id, null, true)
+    const a = reply(await h.idle(s.id))
+    expect(p.posts()).toBe(0)
+    const t = tools(a).at(-1)!
+    expect(t.status).toBe('failed')
+    expect(t.error?.title).toBe(LIMITS_CHANGED)
+    expect(h.spend.todayVideo().reserved).toBeCloseTo(0, 9)
+  })
+})
