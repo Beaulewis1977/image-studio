@@ -14,6 +14,7 @@ import type { ToolSource } from '@shared/tool-source'
 import type { AssetTool } from '@shared/entities'
 import type { Lineage } from '@shared/edits'
 import type { Cost, ModelInfo, ModelRef, UsageLine } from '@shared/providers/types'
+import type { HeldPrices } from '@shared/pricing'
 import type {
   ContextImage,
   ImageData,
@@ -182,6 +183,8 @@ export interface RunCtx extends ToolCallCtx {
    * result with no usage reported counts exactly this (1.8.3).
    */
   held?: Cost
+  /** The prices it was held with (1.9.1): its results' costs use them. */
+  heldPrices?: HeldPrices
   /**
    * Save results into this reply and the library (bytes, or downloads from
    * the URLs the provider returned, never with a key), through the reply's

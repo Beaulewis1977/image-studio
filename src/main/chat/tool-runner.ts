@@ -42,8 +42,8 @@ import {
   type GateInput,
   type RequestOrigin
 } from '@shared/gate'
-import { costOf } from '@shared/pricing'
-import { ZERO_COST, type Cost } from '@shared/providers/types'
+import { asHeld, costOf, type HeldPrices } from '@shared/pricing'
+import { ZERO_COST, type Cost, type ModelRef } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
 import type { ProviderRegistry } from '../providers/registry'
 import {
@@ -95,6 +95,11 @@ export interface ToolRunnerHost {
   clips: ClipRunner
   /** The step a reply is in (Phase 14a: kept with each call's journal entry). */
   stepOf?(asstId: string): number | undefined
+  /**
+   * The prices a tool call is held with (1.9.1): every model its message can
+   * settle, and the one it runs with.
+   */
+  heldPrices?(user: Message | undefined, model: ModelRef): HeldPrices
   saveResults(
     sid: string,
     rt: Runtime,
@@ -401,7 +406,11 @@ export class ToolRunner {
             ...(spec.lineage ? { lineage: spec.lineage } : {}),
             ...(spec.videoOptions ? { videoOptions: spec.videoOptions } : {}),
             ...(h.stepOf?.(asstId) !== undefined ? { step: h.stepOf(asstId) } : {}),
-            ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {})
+            ...(toolCost.usd > 0 ? { hold: toolCost.usd } : {}),
+            // The prices it's held with (1.9.1): it settles at these.
+            ...(h.heldPrices
+              ? { prices: h.heldPrices(ctx.user, { provider: spec.provider, model: spec.model }) }
+              : {})
           })
           .catch((err: unknown) => {
             throw new ProviderError(
@@ -432,6 +441,8 @@ export class ToolRunner {
       // What's held for it, as written in its job before it's sent (1.8.3):
       // what a result with no usage reported counts.
       const held = heldCost(job)
+      // The prices it was held with (1.9.1; read back from its job).
+      const heldPrices = job.prices
       // A long job's own stop (its card's): the reply's Stop reaches it only
       // until it's handed over to the clip runner.
       const own = plugin.detach ? new AbortController() : undefined
@@ -509,6 +520,7 @@ export class ToolRunner {
         // No usage reported: exactly what was held for this call, as written
         // in its job before it was sent (1.8.3).
         ...(held ? { held } : {}),
+        ...(heldPrices ? { heldPrices } : {}),
         // Through this reply's own runtime (not looked up again by session).
         // Each image records the tool that made it (Phase 4: the gallery's origin).
         saveResults: (results, meta) =>
@@ -587,7 +599,8 @@ export class ToolRunner {
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
       const result = await ran.finish()
       // No usage reported: exactly what was held for it, once (1.8.3).
-      const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
+      const cost =
+        (ran.usageMissing && held) || costOf(ran.usage, asHeld(h.registry.prices(), heldPrices))
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
         status: 'done',

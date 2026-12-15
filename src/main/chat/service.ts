@@ -83,15 +83,20 @@ import { STARTER_PRESETS } from '@shared/starter-presets'
 import { coerceVideoOptions, videoInputProblem } from '@shared/video-options'
 import {
   addCosts,
+  asHeld,
   byProvider as costByProvider,
   costOf,
+  costOfLines,
   familyOf,
-  shareByProvider
+  heldPrices,
+  shareByProvider,
+  type HeldPrices
 } from '@shared/pricing'
 import {
   sameRef,
   ZERO_COST,
   type Cost,
+  type CostLine,
   type OptionValue,
   type ModelInfo,
   type ModelRef,
@@ -447,6 +452,10 @@ export class ChatService {
       clips: this.clips,
       tools: this.tools,
       stepOf: (id: string) => this.replyStep.get(id),
+      heldPrices: (user, model) =>
+        user?.send
+          ? this.heldPricesFor(user.send, user, [model])
+          : heldPrices([model], this.d.registry.prices()),
       registry: d.registry,
       jobs: d.jobs,
       spend: d.spend,
@@ -1416,6 +1425,27 @@ export class ChatService {
    * really use (OpenAI's remembered 2.6 → 2.5 stand-in), and the model each
    * tool the turn offers runs with (create_video: the video model).
    */
+  /**
+   * The prices a request is held with (1.9.1), recorded in its job: every
+   * model it can settle (the models it uses as it's routed: chat, image, SVG
+   * author, video; the image tool's stand-ins; and `also`), as the price
+   * tables have them now. Taken in the same step as its hold.
+   */
+  private heldPricesFor(
+    send: SendOptions,
+    m: { attachments?: readonly MessageAttachment[] } = {},
+    also: readonly ModelRef[] = []
+  ): HeldPrices {
+    const refs = [...this.modelsUsed(send, m).map((u) => u.ref), ...also]
+    // The provider's own image tool may switch to a stand-in within the request.
+    if (send.mode === 'chat' && send.imageModel.provider === send.chatModel.provider)
+      for (const model of this.d.registry
+        .get(send.chatModel.provider)
+        ?.chat?.imageToolModels?.(send.imageModel.model) ?? [])
+        refs.push({ provider: send.imageModel.provider, model })
+    return heldPrices(refs, this.d.registry.prices())
+  }
+
   private modelsUsed(
     send: SendOptions,
     m: { attachments?: readonly MessageAttachment[] } = {}
@@ -3411,6 +3441,8 @@ export class ChatService {
         ]
       }))
     const usage: UsageLine[] = []
+    // Each step's usage priced at what that step was held with (1.9.1).
+    const chatLines: CostLine[] = []
     let toolCost = ZERO_COST
     let usedTools = false
     let lastOutcome: ChatOutcome | undefined
@@ -3572,7 +3604,9 @@ export class ChatService {
             // The built-in tool's likely edit source, fixed now (recovery uses this one).
             ...(editParent ? { editParent } : {}),
             ...(roundHold > 0 ? { hold: roundHold } : {}),
-            ...(roundHold > 0 && parts ? { holdParts: parts } : {})
+            ...(roundHold > 0 && parts ? { holdParts: parts } : {}),
+            // The prices it's held with (1.9.1): it settles at these.
+            prices: this.heldPricesFor(send, user)
           })
           if (this.paid.capStamp() === stamp) break
           // Nothing was sent: closed, and checked again (the built-in image tool
@@ -3728,6 +3762,9 @@ export class ChatService {
       // The reply goes on while the model calls the app's tools (built-in tools
       // run at the provider, inside the response).
       const last = !req.tools.length || !outcome.toolCalls.length
+      // At the prices it was held with (1.9.1; a job from before: today's).
+      const priced = costOf(outcome.usage, asHeld(this.d.registry.prices(), job.prices))
+      chatLines.push(...priced.lines)
       // Counted and saved before anything else is sent: after a restart only the
       // request under way is picked up (an earlier round's tools never run again).
       // An image the provider's tool made that couldn't be saved keeps it open.
@@ -3739,7 +3776,7 @@ export class ChatService {
         // No usage reported: exactly what was held for it (never less).
         outcome.usageMissing
           ? heldAs(job.hold ?? roundHold, 'chat', send.chatModel.provider, send.chatModel.model)
-          : costOf(outcome.usage, this.d.registry.prices()),
+          : priced,
         {
           final: last,
           live,
@@ -3820,7 +3857,7 @@ export class ChatService {
     if ((!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
       rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
     else rt.log.setState(null)
-    const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
+    const cost = addCosts(costOfLines(chatLines), toolCost)
     this.assignImageCosts(rt, asstId, cost)
     return { text: rt.log.get(asstId)?.text ?? '', usage, cost }
   }
@@ -4321,7 +4358,9 @@ export class ChatService {
         model: send.imageModel.model,
         prompt: user.text,
         ...(lineage ? { lineage } : {}),
-        ...(directCost.usd > 0 ? { hold: directCost.usd } : {})
+        ...(directCost.usd > 0 ? { hold: directCost.usd } : {}),
+        // The prices it's held with (1.9.1): it settles at these.
+        prices: this.heldPricesFor(send, user)
       })
       if (this.paid.capStamp() === stamp) break
       await this.d.jobs.end(job.id, 'cancelled')
@@ -4423,7 +4462,8 @@ export class ChatService {
     // its job before it was sent (never worked out again), once, split across
     // its images.
     const cost =
-      (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
+      (outcome.usageMissing && heldCost(job)) ||
+      costOf(outcome.usage, asHeld(this.d.registry.prices(), job.prices))
     this.assignDirectCosts(rt, asstId, cost)
     await this.paid.settle(sid, rt, asstId, job.id, cost, {
       final: true,
@@ -4513,7 +4553,9 @@ export class ChatService {
           prompt: user.text,
           ...(lineage ? { lineage } : {}),
           videoOptions: clipOptions(vopts),
-          ...(bound.usd > 0 ? { hold: bound.usd } : {})
+          ...(bound.usd > 0 ? { hold: bound.usd } : {}),
+          // The prices it's held with (1.9.1): it settles at these.
+          prices: this.heldPricesFor(send, user)
         })
         if (this.paid.capStamp() === stamp) break
         await this.d.jobs.end(job.id, 'cancelled')
@@ -4945,7 +4987,7 @@ export class ChatService {
         prompt: job.prompt ?? user.text,
         ...(job.lineage ? { parentId: job.lineage.parentId, lineage: job.lineage } : {})
       })
-      const cost = costOf(outcome.usage, this.d.registry.prices())
+      const cost = costOf(outcome.usage, asHeld(this.d.registry.prices(), job.prices))
       this.patch(sid, rt, a.id, (m) => ({
         ...m,
         ...(wasDone ? {} : { status: 'interrupted' as const, charged: 'maybe' as const }),
@@ -5330,7 +5372,7 @@ export class ChatService {
       // An image that started but isn't in the usage: not the whole cost (the hold stays).
       if ((now.imageStarted || now.progress?.image) && !usage.some((l) => l.category === 'image'))
         return
-      const cost = costOf(usage, this.d.registry.prices())
+      const cost = costOf(usage, asHeld(this.d.registry.prices(), now.prices))
       if (cost.unknown) return
       if (gone) {
         await this.paid.chargeGone(job, cost, job.createdAt)
