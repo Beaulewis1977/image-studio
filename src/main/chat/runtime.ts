@@ -31,11 +31,12 @@ export interface Live {
    */
   limits: string
   /**
-   * The final limits check refused a tool's send in this reply (1.8.3): no
-   * other tool call in it runs, and it ends after this step (a new message
-   * needs a new OK).
+   * The reply ends after this step, and no other tool call in it runs (a new
+   * message is needed): 'limits', the final limits check refused a send in it
+   * (1.8.3; a new message needs a new OK); 'charged', a paid tool call in it
+   * failed after it may have been charged (1.9.2), so it isn't asked for again.
    */
-  limitsRefused?: boolean
+  endsAfterStep?: 'limits' | 'charged'
   provider?: Provider
   handle?: JobHandle
   /** Why it's being stopped. */

@@ -145,7 +145,9 @@ function ToolCard({
           {item.status === 'failed' && 'Failed'}
           {item.charged === 'no'
             ? ' · Not charged ($0)'
-            : item.estimate && item.status !== 'waiting' && ` · ≈ ${formatCost(item.estimate)}`}
+            : item.charged === 'maybe'
+              ? ` · May have been charged${item.estimate ? ` (≈ ${formatCost(item.estimate)})` : ''}`
+              : item.estimate && item.status !== 'waiting' && ` · ≈ ${formatCost(item.estimate)}`}
         </span>
       </div>
       {item.prompt && (
@@ -424,6 +426,7 @@ function Status({ m }: { m: Message }) {
         data-status="stopped"
       >
         Stopped.
+        {m.charged === 'maybe' && ' It may have been charged.'}
         {again ?? (
           <button type="button" className="text-primary hover:underline" onClick={retry}>
             Retry

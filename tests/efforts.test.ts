@@ -16,7 +16,7 @@ import {
 } from '../src/main/providers/openai/capabilities'
 import { EffortMemory, isEffortRefusal } from '../src/main/providers/openai/effort-memory'
 import { imageToolConfig } from '../src/main/providers/openai/responses'
-import { RECHECK_MS } from '../src/main/providers/openai/tool-fallback'
+import { RECHECK_MS } from '../src/main/providers/openai/effort-memory'
 import { chatHarness, OPENAI_CHAT, OPENAI_IMAGE, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
 
@@ -205,16 +205,15 @@ describe('complexity in the Chat-mode image tool', () => {
     })
   })
 
-  it('when 2.6 falls back to 2.5 in the tool, it’s dropped', async () => {
-    h = await chatHarness('effort-complexity-fallback')
+  it('2.6 refused in the tool: nothing is sent again with 2.5 (1.9.2: no stand-in)', async () => {
+    h = await chatHarness('effort-complexity-refused')
     h.key.value = 'sk-fake-tool_refuse-complexitycomplex1'
     const s = h.chat.createSession()
     const image = { ...h.draft('').image, extras: { moderation: 'auto', complexity: 'low' } }
     await h.chat.send(s.id, h.draft('Draw a boat', { imageModel: OPENAI_IMAGE, image }))
     await h.idle(s.id)
-    const [refused, retried] = bodies(h).map(toolOf)
-    expect(refused).toMatchObject({ model: 'gpt-image-2.6-sunburst', complexity: 'low' })
-    expect(retried!.model).toBe('gpt-image-2.5-sunburst')
-    expect(retried!.complexity).toBeUndefined()
+    expect(bodies(h).map(toolOf)).toEqual([
+      expect.objectContaining({ model: 'gpt-image-2.6-sunburst', complexity: 'low' })
+    ])
   })
 })

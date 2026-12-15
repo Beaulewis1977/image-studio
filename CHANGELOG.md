@@ -3,6 +3,158 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.9.2: Money robustness, part B
+
+Money robustness, part B: what's charged is never lost silently, labelled
+wrongly or asked for twice. No new dependencies, hosts or settings. Checked
+on 2026-12-15 against Google's [billing](https://aistudio.google.com/docs/billing)
+page (a request is charged depending on how it ends; it doesn't say whether a
+reply the app couldn't read is) and OpenAI's
+[image tool guide](https://developers.openai.com/api/docs/guides/tools-image-generation)
+(it still lists only GPT-Image 2.5 for the chat's image tool).
+
+### Changed
+
+- **A Google reply too large to keep says so.** A reply Google made and
+  sent back whole but that's over the app's 96 MB limit for one reply (as
+  several 4K layers from Nano Banana 3 can be) can't be read, so nothing in
+  it is saved. It used to fail with a vague "Answer too large". Now it says
+  "Too large to keep" and why: "… It may have been charged, so what was held
+  for it counts toward today's daily cap." It stays "may have been charged",
+  so its Retry asks first, and in a chat the reply ends after that step
+  (below). As before, what was held for it is held for its day only, never
+  in the month's totals (a Known limit). This covers every Google image:
+  Direct mode, Regenerate, variations, Remove background and the chat's
+  `create_image` / `edit_image`.
+- **In a chat, a request that fails and may have been charged ends the
+  reply.** When an image (or video) the chat asked for fails after it may
+  have reached the provider (the connection dropped, it timed out, Google
+  sent no image, the reply was too large to keep), the chat model used to be
+  told "Failed: …" and could ask for it again in the same reply: a second
+  paid request. Now the reply ends after that step, as it does when your
+  limits stop a request (1.8.3), whether its price is known or not: nothing
+  else in it runs, the reply says "A request in this reply failed and may
+  have been charged, so this reply stopped here …", and the card says "May
+  have been charged (≈ $x)". Send a new message to try again. A failure that
+  wasn't charged (refused before it ran), or a free tool's, doesn't end the
+  reply.
+- **No 2.6 → 2.5 stand-in in OpenAI's image tool.** When OpenAI refused
+  GPT-Image 2.6 in the chat's built-in image tool, the app sent the same
+  request again with 2.5 (and used 2.5 there for a week) with no estimate or
+  OK of its own. Now the tool always gets the model you picked, and a refusal
+  ends that request, not charged: "OpenAI refused GPT-Image 2.6 Sunburst in
+  the chat's image tool (nothing was charged). Pick GPT-Image 2.5 as the
+  image model, or send it in Direct mode." Nothing is remembered, and
+  Settings → Providers & accounts no longer has a line for it. (2.6 has been
+  accepted there so far.)
+- **Regenerate keeps every option the image was made with:** the SVG author,
+  GIF frames and timing, moderation, its partial previews and the rest, not
+  only the size, quality, format and background (the others came from the
+  chat's current options). An SVG author that's hidden or gone is refused,
+  never swapped, and the dialog says to open the image's What was sent and
+  use Reuse in Direct to make it with another.
+- **The SVG author is never remembered as refused.** On an account without
+  SVG model selection, OpenAI refuses an author (not charged). The app used
+  to remember that for a week and then quietly send OpenAI's Default author
+  instead of the one you saved (asking about an unknown price, never saying
+  why). Now the author you saved always goes, priced as itself, and each
+  send says "Pick Default as the SVG author to make it without one." With
+  Default as the author, a refusal is never taken for it.
+
+### Fixed
+
+- **Quitting while images are being saved** lost the ones not yet written
+  (Google and OpenAI keep nothing to fetch again), and the reply came back
+  as "interrupted (it may have been charged)" with nothing counted. Quitting
+  now waits, within its time limit, until every image whose answer is back
+  is saved and counted: Direct mode, the chat's image tools and OpenAI's
+  built-in image tool.
+- **Duplicate while something is being made:** the copy's reply lost "may
+  have been charged" (so its Retry didn't ask first), and its images and
+  cards stayed spinning or "Waiting for your OK"; a Direct video's clip card
+  kept running forever. The copy now gets exactly what a restart would
+  leave.
+- **A stopped reply says "It may have been charged."** (promised in 1.7.1;
+  only interrupted and failed replies said it), on the PC and the phone.
+- **A Gemini reply that only called a tool** (no text) and then ended lost
+  that call and its result from the next request. They're kept now.
+
+### Known limits
+
+- Removed from 1.8.3's Known limits: quitting while a Direct reply saves
+  its images, and the chat model asking for an image again after the
+  connection dropped. A Google reply over 96 MB stays one (below).
+- **Cancel against a Retry you already OK'd:** if you press "Retry anyway"
+  and then Cancel on the same card (or on the phone) while its estimate is
+  being worked out, the Retry still goes: it was OK'd first. (A Retry's OK
+  still works once, as in 1.9.0.)
+- **A settings write that fails after it was reported saved** (the disk
+  full, say): the change shows as saved, and the old setting comes back at
+  the next start (as in 1.9.1).
+- **A cost that can't be written:** if writing a finished request's cost to
+  the jobs journal fails (the file locked for a moment) and the app is then
+  closed, the next start counts that request only as held for its day ("may
+  have been charged"), so the month's totals can miss it (as in 1.8.3; a
+  video's is held for its month).
+- **A custom endpoint that sends tool calls without ids** can have a later
+  call in the same reply answered "Already done earlier" (no image, not
+  charged), as in 1.9.1.
+- **A reply too large to keep from OpenAI or a custom endpoint** is handled
+  as before ("Answer too large"; OpenAI's streamed images over their limit
+  can say "Can't reach OpenAI"), held for its day only.
+- **Quitting while a request still waits for its answer:** it isn't waited
+  for; the next start marks it "may have been charged", as before. A disk
+  slower than the quit's time limit can still lose images being saved.
+- **A paid request can still be sent after quitting has started** (one
+  waiting for its key as you quit, say), as in 1.9.1; the next start marks
+  it "may have been charged".
+- **A Google reply too large to keep** is held for the day it was sent only,
+  at what was held for it (its estimate, or with the daily cap on its upper
+  bound): it counts toward that day's daily cap and is never in the month's
+  totals, though Google may have charged it (as in 1.8.3). Nothing in it
+  can be saved. Bigger replies come with High resolution (1.10). Google
+  video keeps its own handling (as in 1.2.0).
+- **Without SVG model selection,** every send with a saved SVG author is
+  refused (not charged) until you pick Default. A Regenerate whose author
+  can't be used can't pick another in its dialog: use Reuse in Direct.
+- **If OpenAI refuses GPT-Image 2.6 in the chat's image tool,** Chat-mode
+  images with it fail (not charged) until you pick 2.5 or send them in
+  Direct mode.
+- Kept from 1.9.1: prices you change count for requests already waiting or
+  running; a message waiting for your OK is estimated again when it's sent;
+  a later step the daily cap blocks ends the reply; any limit change stops a
+  request already checked. 1.8.3's other Known limits are unchanged.
+
+### Behind the scenes
+
+- A Google answer too large to keep: the HTTP layer notes its status, and
+  the Gemini client gives a 2xx one its own message. Its money is handled as
+  any failure that may have been charged (`PaidWork.endPaid`: the hold for
+  the day is set before the jobs journal is written).
+- 1.8.3's "the reply ends after this step" is now a reason
+  (`Live.endsAfterStep`: 'limits' or 'charged'), so each says why.
+- Quitting waits for `whileSaving` runs (`savesDone`, inside `close()`'s one
+  time limit).
+- `caughtMidway` (moved out of `SessionLog.open` unchanged) is the one rule
+  for a reply caught while something was being made: a restart and
+  Duplicate.
+- `tool-fallback.ts` is gone; `openai-tool-models.json` isn't read any more
+  (a copy on disk is kept and still backed up).
+- Codex review round 1: four items were taken out by the agreed exit (the
+  same rule for OpenAI and custom endpoints, unique ids for a custom
+  endpoint's calls, counting a cost the journal can't take, and saving a
+  setting before saying so): each is a Known limit above.
+- Codex review round 2: two more agreed exits. Counting a Google reply too
+  large to keep went back to its fallback (a hold for the day only: with
+  the jobs journal locked it said "counted" while nothing was counted or
+  held), and refusing paid requests once quitting has started was taken out
+  (a request refused during quit kept its full hold at the next start, and
+  a tool stopped by quitting was blamed on spending limits). Both are Known
+  limits above.
+- Tests use fake servers only; the chat harness can cap answers at a few KB
+  to see one too large without building it. Each new test was shown failing
+  with its fix broken on purpose.
+
 ## 1.9.1: The final limits check
 
 Money robustness, part A: your limits are checked once more right before

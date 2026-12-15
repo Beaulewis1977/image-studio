@@ -103,6 +103,8 @@ export interface ToolRunnerHost {
     results: ResultRef[],
     meta: SaveMeta
   ): Promise<{ ids: string[]; failed: number }>
+  /** An answer is back (1.9.2): quitting waits until the function it returns is called. */
+  whileSaving(): () => void
 }
 
 const DECLINED_COST = 'Not done: the user declined because of the cost. Nothing was made.'
@@ -116,10 +118,19 @@ const CAPPED =
 /** One clip at a time (Phase 9b). */
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
-const LIMITS_STOP_NOTE =
-  'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.'
-const LIMITS_STOP_TELL =
-  'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
+/** Why the reply ends after this step (Live.endsAfterStep): a call after that isn't run. */
+const STOP_NOTE: Record<NonNullable<Live['endsAfterStep']>, string> = {
+  limits:
+    'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.',
+  charged:
+    'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.'
+}
+const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
+  limits:
+    'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
+  charged:
+    'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
+}
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 
@@ -178,11 +189,13 @@ export class ToolRunner {
       status: 'running',
       ...(model ? { model } : {})
     }
-    // The final limits check refused a send in this reply (1.8.3): nothing
-    // else in it runs, and the reply ends after this step.
-    if (live.limitsRefused) {
-      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: LIMITS_STOP_NOTE })
-      return { item: answer(LIMITS_STOP_TELL), cost: ZERO_COST }
+    // The final limits check refused a send in this reply (1.8.3), or a paid
+    // call in it failed and may have been charged (1.9.2): nothing else in it
+    // runs, and the reply ends after this step.
+    const ends = live.endsAfterStep
+    if (ends) {
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: STOP_NOTE[ends] })
+      return { item: answer(STOP_TELL[ends]), cost: ZERO_COST }
     }
     // Read the skill first (Phase 14a): an image call in the same step as
     // load_skill is refused (free; nothing is sent), and made in the next step.
@@ -460,12 +473,12 @@ export class ToolRunner {
             )
           } catch (err) {
             // The reply ends after this step (1.8.3): the chat model can't ask again in it.
-            if (!live.abort.signal.aborted) live.limitsRefused = true
+            if (!live.abort.signal.aborted) live.endsAfterStep ??= 'limits'
             throw err
           }
           const again = gateNow()
           if (again && (again.blocked || uncovered(again, approved).length)) {
-            live.limitsRefused = true
+            live.endsAfterStep ??= 'limits'
             throw new ProviderError(
               appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
               'no'
@@ -478,7 +491,7 @@ export class ToolRunner {
           // Held against the daily cap again (its bound while the cap is on).
           const cap = h.paid.claim(reserveKey, toolCost, false, capLabel)
           if (cap) {
-            live.limitsRefused = true
+            live.endsAfterStep ??= 'limits'
             throw new ProviderError(appError('spend_limit', 'Daily cap reached', cap.message), 'no')
           }
         },
@@ -557,7 +570,16 @@ export class ToolRunner {
         // Stopped: the reply's Stop, or the tool's own (a conversion's Stop on
         // its card ends the tool with a 'cancelled' error, not a failure).
         const stopped = live.abort.signal.aborted || info.kind === 'cancelled'
+        const notCharged = err instanceof ProviderError && err.charged === 'no'
+        // It failed after it may have reached its provider (a dropped
+        // connection, a timeout, "no image", an answer too large to keep):
+        // it may have been charged (1.9.2), whether its price is known or
+        // not (round 1 of the review). A free tool never ends the reply.
+        const maybe = !stopped && !notCharged && (toolCost.usd > 0 || !!toolCost.unknown)
         await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
+        // The reply ends after this step: the chat model can't ask for it again
+        // in it (another call would be another paid request).
+        if (maybe) live.endsAfterStep ??= 'charged'
         h.patchItem(sid, rt, asstId, call.id, (i) => ({
           ...(i as ReplyTool),
           status: stopped ? 'cancelled' : 'failed',
@@ -565,9 +587,7 @@ export class ToolRunner {
           // A stop isn't an error: the card says "Stopped" and nothing else.
           ...(stopped ? {} : { error: info }),
           // Refused before any work: not charged (and nothing stays held).
-          ...(err instanceof ProviderError && err.charged === 'no'
-            ? { charged: 'no' as const }
-            : {})
+          ...(notCharged ? { charged: 'no' as const } : maybe ? { charged: 'maybe' as const } : {})
         }))
         if (own) live.abort.signal.removeEventListener('abort', onTurnStop)
         if (live.abort.signal.aborted) throw err
@@ -585,19 +605,25 @@ export class ToolRunner {
         return { item: answer(`Failed: ${info.title}. ${info.message}`), cost: ZERO_COST }
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-      const result = await ran.finish()
-      // No usage reported: exactly what was held for it, once (1.8.3).
-      const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
-      h.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'done',
-        progress: undefined,
-        ...(result.note ? { note: result.note } : {})
-      }))
-      await h.paid.settle(sid, rt, asstId, job.id, cost, {
-        keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
-      })
-      return { item: answer(result.output, result.images ?? []), cost }
+      // The answer is back: quitting waits until it's saved and counted (1.9.2).
+      const saved = h.whileSaving()
+      try {
+        const result = await ran.finish()
+        // No usage reported: exactly what was held for it, once (1.8.3).
+        const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
+        h.patchItem(sid, rt, asstId, call.id, (i) => ({
+          ...(i as ReplyTool),
+          status: 'done',
+          progress: undefined,
+          ...(result.note ? { note: result.note } : {})
+        }))
+        await h.paid.settle(sid, rt, asstId, job.id, cost, {
+          keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
+        })
+        return { item: answer(result.output, result.images ?? []), cost }
+      } finally {
+        saved()
+      }
     } finally {
       // Left open (it may still be running, or its results are still to fetch): its hold stays.
       if (toolJob) h.paid.keepHold(toolJob, toolCost.usd)

@@ -14,7 +14,9 @@
 //   cutoff (the stream ends with no finish and no [DONE]) ·
 //   halfusage (usage with input tokens only) · twoimages (two create_image calls in one step) ·
 //   imglink (the image comes back as a link on this server) ·
-//   imgother (a link on another host) · imgbad (bytes that aren't an image)
+//   imgother (a link on another host) · imgbad (bytes that aren't an image) ·
+//   noids (tool calls come without ids; with "again" in the message, the model
+//   asks for a second picture in its next step: 1.9.2)
 // No key at all is allowed (a local server), as `ok`.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -143,9 +145,23 @@ export async function startFakeCompat(): Promise<FakeCompat> {
               : ''
         const afterTool = last?.role === 'tool' || /^\[Images from/.test(userText)
         const names = tools.map((t) => String((t.function as Json | undefined)?.name))
+        // noids: after its first picture, "again" asks for a second one (1.9.2).
+        const again =
+          scenario === 'noids' &&
+          afterTool &&
+          /\bagain\b/i.test(said(userText)) &&
+          msgs.filter((m) => m.role === 'tool').length === 1 &&
+          names.includes('create_image')
         const wantsImage =
-          !afterTool && IMAGE_WORDS.test(said(userText)) && names.includes('create_image')
-        const reply = afterTool ? 'All done.' : wantsImage ? 'On it.' : `Fake heard: ${userText}`
+          (!afterTool && IMAGE_WORDS.test(said(userText)) && names.includes('create_image')) ||
+          again
+        const reply = again
+          ? 'One more.'
+          : afterTool
+            ? 'All done.'
+            : wantsImage
+              ? 'On it.'
+              : `Fake heard: ${userText}`
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const chunk = (d: Json): void => {
           res.write(
@@ -179,7 +195,8 @@ export async function startFakeCompat(): Promise<FakeCompat> {
                   tool_calls: [
                     {
                       index: 0,
-                      id,
+                      // noids: a server that sends none (the app makes its own).
+                      ...(scenario === 'noids' ? {} : { id }),
                       type: 'function',
                       function: { name: 'create_image', arguments: '' }
                     }

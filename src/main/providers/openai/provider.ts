@@ -34,7 +34,6 @@ import {
   runChat as runStream,
   runChatNoStream
 } from './responses'
-import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
 import { noteImagesNotSent } from '../context-images'
 import { CAPABILITIES_CHECKED, chatCapabilities, imageCapabilities } from './capabilities'
 import { newModelEntry, newModelInfo } from '@shared/new-models'
@@ -44,7 +43,6 @@ import { effortLabel, nearestEffort } from '@shared/options'
 export interface OpenAIProviderDeps {
   client: () => OpenAIClient
   models: ModelsService
-  fallback: ToolFallback
   /** Reasoning efforts the API refused per model (remembered for a week). */
   efforts: EffortMemory
   /** Image options the API refused per model (remembered for a week). */
@@ -52,8 +50,6 @@ export interface OpenAIProviderDeps {
   hasKey: () => boolean
   /** What you entered for new chat models (1.9.0; absent: nothing). */
   added?: () => Record<string, NewModel>
-  /** The models you hid (1.9.0; by provider:model): never a stand-in in the image tool. */
-  hidden?: () => readonly string[]
   now?: () => Date
   /** How long a resumed reply waits "queued" before its card says so (tests; default 2 min). */
   queuedNoteMs?: number
@@ -135,8 +131,10 @@ export class OpenAIProvider implements Provider {
                 }
               }
             : {}),
+          // An option that names a model (the SVG author) is never taken off
+          // for a remembered refusal (1.9.2): the saved one always goes.
           extras: m.image.extras.map((x) =>
-            until.has(x.id) && !x.unavailable
+            until.has(x.id) && !x.unavailable && !(x.kind === 'choice' && x.namesModel)
               ? {
                   ...x,
                   unavailable: `OpenAI refused it for this model; tried again after ${new Date(until.get(x.id)!).toISOString().slice(0, 10)}`
@@ -243,71 +241,42 @@ export class OpenAIProvider implements Provider {
   }
 
   /**
-   * The image tool's stand-in for a model (2.6 → 2.5) is never one you hid
-   * (1.9.0, round 1 of review, P1 #6): the request ends refused, before
-   * anything is sent (not charged).
+   * One chat request. The built-in image tool always gets the image model you
+   * picked (1.9.2: no 2.6 → 2.5 stand-in, which had no OK or availability
+   * check of its own): when OpenAI refuses it there (HTTP 400, nothing
+   * charged), the request ends with that, and nothing is sent with another.
    */
-  private standInAllowed(model: string, use: string): void {
-    if (use === model || !(this.d.hidden?.() ?? []).includes(`${OPENAI_ID}:${use}`)) return
-    const label = (id: string): string => imageCapabilities(id)?.label ?? id
-    throw new ProviderError(
-      {
-        kind: 'bad_request',
-        title: 'The image tool’s stand-in is hidden',
-        message: `${label(model)} isn’t available in the chat’s image tool yet, and its stand-in ${label(use)} is hidden in Settings, so nothing was sent. Unhide it, or pick another image model.`,
-        retryable: false
-      },
-      'no'
-    )
-  }
-
-  /** One chat request, with the image tool's 2.6 → 2.5 fallback. */
   private async runOnce(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> {
     noteImagesNotSent(req, (e) => ctx.emit(e))
     // A model whose page doesn't list streaming is sent without it (and checked until done).
     const runChat = chatCapabilities(req.model)?.streaming === false ? runChatNoStream : runStream
-    if (!req.nativeImage) return runChat(this.d.client(), req, ctx)
-    const choice = this.d.fallback.choose(req.nativeImage.model)
-    this.standInAllowed(req.nativeImage.model, choice.use)
-    const used = { ...req, nativeImage: { ...req.nativeImage, model: choice.use } }
-    if (choice.notice) ctx.emit({ type: 'notice', text: choice.notice })
     try {
-      const out = await runChat(this.d.client(), used, ctx, { imageModelUsed: choice.use })
-      // The request went through with this model in the tool: it's allowed there.
-      if (choice.probing) this.d.fallback.record(req.nativeImage.model, 'ok')
-      return out
+      return await runChat(this.d.client(), req, ctx)
     } catch (err) {
-      // A refusal before anything ran (HTTP 400): nothing was charged, so the
-      // same turn goes again once with 2.5, and the app remembers it.
+      const model = req.nativeImage?.model
       if (
-        choice.probing &&
+        model &&
         err instanceof ProviderError &&
         err.charged === 'no' &&
-        !isEffortRefusal(err.info, req.reasoningEffort) &&
-        !refusedOption(err.info, req.nativeImage.options.extras) &&
-        isToolModelRefusal(err.info)
+        toolModelRefused(err.info, model)
       ) {
-        this.d.fallback.record(req.nativeImage.model, 'rejected')
-        const next = this.d.fallback.choose(req.nativeImage.model)
-        this.standInAllowed(req.nativeImage.model, next.use)
-        if (next.use !== req.nativeImage.model) {
-          if (next.notice) ctx.emit({ type: 'notice', text: next.notice })
-          return runChat(
-            this.d.client(),
-            { ...req, nativeImage: { ...req.nativeImage, model: next.use } },
-            ctx,
-            { imageModelUsed: next.use }
-          )
-        }
+        const label = (id: string): string => imageCapabilities(id)?.label ?? id
+        throw new ProviderError(
+          {
+            kind: err.info.kind,
+            ...(err.info.status !== undefined ? { status: err.info.status } : {}),
+            title: 'Image model refused in the chat',
+            message: `OpenAI refused ${label(model)} in the chat’s image tool (nothing was charged). Pick GPT-Image 2.5 as the image model, or send it in Direct mode.`,
+            retryable: false
+          },
+          'no'
+        )
       }
       throw err
     }
   }
 
   readonly chat = {
-    // What the image tool will run with: the remembered stand-in, if any (a
-    // read only; probing for 2.6 again happens when it's sent).
-    imageToolModel: (model: string): string => this.d.fallback.choose(model).use,
     run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       try {
         return await this.withEffort(req, () => this.runOnce(req, ctx))
@@ -375,9 +344,25 @@ export class OpenAIProvider implements Provider {
       }
       const option = refusedOption(err.info, extras)
       if (option) {
-        this.d.options.record(model, option)
         const info = this.models().find((x) => x.ref.model === model)
-        const label = info?.image?.extras.find((x) => x.id === option)?.label ?? option
+        const spec = info?.image?.extras.find((x) => x.id === option)
+        const label = spec?.label ?? option
+        // An option that names a model (the SVG author: "SVG model selection"
+        // isn't on every account) is never remembered as refused (1.9.2): the
+        // author you saved goes every time, priced as itself, and OpenAI
+        // refuses it each time (not charged) until you pick Default.
+        if (spec?.kind === 'choice' && spec.namesModel)
+          throw new ProviderError(
+            {
+              ...err.info,
+              title: 'Option not accepted',
+              message: `OpenAI refused the ${label} you picked for ${info?.label ?? model} (nothing was charged): your account may not have SVG model selection. Pick Default as the ${label} to make it without one.`,
+              retryable: false,
+              optionRefused: { model, option, label }
+            },
+            'no'
+          )
+        this.d.options.record(model, option)
         throw new ProviderError(
           {
             ...err.info,
@@ -405,11 +390,29 @@ export class OpenAIProvider implements Provider {
 
   /** Image options refused per model (Settings → Providers & accounts). */
   optionStatus() {
-    return this.d.options.status()
+    // An option that names a model is never remembered (1.9.2): one on disk
+    // from before isn't shown (or used).
+    const named = new Set(
+      this.models().flatMap(
+        (m) =>
+          m.image?.extras.filter((x) => x.kind === 'choice' && x.namesModel).map((x) => x.id) ?? []
+      )
+    )
+    return this.d.options.status().filter((o) => !named.has(o.effort))
   }
+}
 
-  /** What's remembered about 2.6 in the image tool (Settings → Providers & accounts). */
-  toolStatus() {
-    return this.d.fallback.status()
-  }
+/**
+ * OpenAI refused the image model it was given in its image tool (HTTP 400 on
+ * `tools[N].model`, or naming that model with the tool): not an option it
+ * refused, and not another 400.
+ */
+export function toolModelRefused(
+  info: { kind: string; status?: number; param?: string; message?: string },
+  model: string
+): boolean {
+  if (info.kind !== 'bad_request' && info.status !== 400) return false
+  if (/^tools\[\d+\]\.model$/.test(info.param ?? '')) return true
+  const m = info.message ?? ''
+  return m.includes(model) && /image_generation|tool/i.test(m)
 }

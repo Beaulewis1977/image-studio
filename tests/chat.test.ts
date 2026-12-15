@@ -7,10 +7,9 @@
 
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { messagesPath } from '../src/main/chat/session-log'
-import { RECHECK_MS } from '../src/main/providers/openai/tool-fallback'
 import {
   chatHarness,
   FAKECO_CHAT,
@@ -177,43 +176,43 @@ describe('chat mode with the provider’s own image tool (OpenAI + OpenAI)', () 
     expect(responseBodies(h)).toHaveLength(1)
   })
 
-  it('GPT-Image 2.6 refused in the tool: the turn uses 2.5 (said so), remembered for a week, then checked again', async () => {
-    let now = Date.parse('2026-11-18T12:00:00Z')
-    vi.spyOn(Date, 'now').mockImplementation(() => now)
-    try {
-      h = await chatHarness('chat-tool26')
-      h.key.value = 'sk-fake-tool_refuse-chattestchat1'
-      const s = h.chat.createSession()
-      await h.chat.send(s.id, h.draft('Draw a castle'))
-      const a = reply(await h.idle(s.id))
-      expect(a.status).toBe('done')
-      expect(images(a)[0].model?.model).toBe('gpt-image-2.5-sunburst')
-      expect(a.notices?.join(' ')).toMatch(/isn’t available in chat yet/)
-      const bodies = responseBodies(h)
-      expect(bodies).toHaveLength(2) // the refused one (HTTP 400, nothing charged), then 2.5
-      expect(h.fallback.status()[0]).toMatchObject({
-        model: 'gpt-image-2.6-sunburst',
-        status: 'rejected'
-      })
-      // Within the week: 2.5 straight away (no second refused request).
-      await h.chat.send(s.id, h.draft('Another castle'))
-      await h.idle(s.id)
-      expect(responseBodies(h)).toHaveLength(3)
-      expect((responseBodies(h)[2].tools as Record<string, unknown>[])[0].model).toBe(
-        'gpt-image-2.5-sunburst'
-      )
-      // A week later 2.6 is tried again.
-      now += RECHECK_MS + 1000
-      h.key.value = 'sk-fake-ok-chattestchattest02'
-      await h.chat.send(s.id, h.draft('Draw one more castle'))
-      await h.idle(s.id)
-      expect((responseBodies(h)[3].tools as Record<string, unknown>[])[0].model).toBe(
-        'gpt-image-2.6-sunburst'
-      )
-      expect(h.fallback.status()[0].status).toBe('ok')
-    } finally {
-      vi.restoreAllMocks()
-    }
+  it('GPT-Image 2.6 refused in the tool: the request ends (not charged), never swapped for 2.5; it goes again next time (1.9.2)', async () => {
+    h = await chatHarness('chat-tool26')
+    h.key.value = 'sk-fake-tool_refuse-chattestchat1'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a castle'))
+    const a = reply(await h.idle(s.id))
+    expect(a).toMatchObject({ status: 'failed', charged: 'no' })
+    expect(a.error?.title).toBe('Image model refused in the chat')
+    expect(a.error?.message).toMatch(
+      /OpenAI refused GPT-Image 2\.6 Sunburst in the chat’s image tool \(nothing was charged\)\. Pick GPT-Image 2\.5/
+    )
+    // One request: nothing was sent again with 2.5.
+    expect(responseBodies(h)).toHaveLength(1)
+    // Nothing is remembered: the next message sends 2.6 again.
+    h.key.value = 'sk-fake-ok-chattestchattest02'
+    await h.chat.send(s.id, h.draft('Draw one more castle'))
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    expect((responseBodies(h)[1].tools as Record<string, unknown>[])[0].model).toBe(
+      'gpt-image-2.6-sunburst'
+    )
+  })
+
+  it('a remembered stand-in on disk (openai-tool-models.json, before 1.9.2) is ignored and left as it is', async () => {
+    h = await chatHarness('chat-tool26-file')
+    const file = join(h.dataDir, 'openai-tool-models.json')
+    const old = JSON.stringify({
+      version: 1,
+      models: { 'gpt-image-2.6-sunburst': { status: 'rejected', checkedAt: Date.now() } }
+    })
+    await h.restart({ before: () => writeFile(file, old) })
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a castle'))
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    expect((responseBodies(h)[0].tools as Record<string, unknown>[])[0].model).toBe(
+      'gpt-image-2.6-sunburst'
+    )
+    expect(await readFile(file, 'utf8')).toBe(old)
   })
 })
 

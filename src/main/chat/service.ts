@@ -142,7 +142,7 @@ import {
   type JobRecord,
   type RoundProgress
 } from './jobs'
-import { foldRows, messagesPath, SessionLog } from './session-log'
+import { caughtMidway, foldRows, messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import {
   layered,
@@ -321,9 +321,24 @@ function hardStopText(need: ConfirmNeed): string {
 }
 
 export { LIMITS_CHANGED }
+/** Regenerate with an SVG author that can't be used (1.9.2): where to pick another. */
+export const REGENERATE_AUTHOR =
+  'Regenerate uses the SVG author this image was made with: to make it with another, open the image’s What was sent and use Reuse in Direct.'
+
 /** A reply stopped because the final limits check refused a tool's send (1.8.3). */
 export const LIMITS_STOPPED =
   'Your spending limits stopped a request right before it was sent (nothing was charged), so this reply stopped here. Send a new message to ask again.'
+/**
+ * A reply stopped because a paid tool call in it failed after it may have been
+ * charged (1.9.2): the chat model isn't given a step in which to ask again.
+ */
+export const CHARGED_STOPPED =
+  'A request in this reply failed and may have been charged, so this reply stopped here: nothing was asked for again. Send a new message to try again.'
+/** The note a reply gets when it ends after a step, by why (Live.endsAfterStep). */
+const STEP_END_NOTICE: Record<NonNullable<Live['endsAfterStep']>, string> = {
+  limits: LIMITS_STOPPED,
+  charged: CHARGED_STOPPED
+}
 
 /**
  * A later chat step the daily cap blocks (1.9.1, round 3 of the review): it's
@@ -479,7 +494,8 @@ export class ChatService {
         for (const l of this.partialListeners) l(p)
       },
       saveResults: (sid, rt, asstId, callId, results, meta) =>
-        this.saveResults(sid, rt, asstId, callId, results, meta)
+        this.saveResults(sid, rt, asstId, callId, results, meta),
+      whileSaving: () => this.whileSaving()
     })
   }
 
@@ -975,12 +991,24 @@ export class ChatService {
     const idMap = new Map<string, string>()
     for (const m of upto) idMap.set(m.id, randomUUID())
     for (const m of upto) {
-      const status = m.status === 'sending' || m.status === 'streaming' ? 'interrupted' : m.status
+      // A reply still being made, or with anything in it still under way (a
+      // Direct video's clip finishing in its card: round 1 of the review), is
+      // copied as a restart leaves it (1.9.2): "may have been charged" (so its
+      // Retry asks first), nothing left spinning or waiting for an OK (the copy
+      // is never picked up, and nothing in it ever finishes).
+      const underWay =
+        m.status === 'sending' ||
+        m.status === 'streaming' ||
+        (m.items ?? []).some(
+          (i) =>
+            (i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')) ||
+            (i.type === 'image' && i.status === 'pending')
+        )
+      const c = underWay ? caughtMidway(m, t) : dropWorkingNotes(m)
       log.put({
-        ...dropWorkingNotes({ ...m, status }),
+        ...c,
         id: idMap.get(m.id)!,
         sessionId: copy.id,
-        status,
         ...(m.replyTo ? { replyTo: idMap.get(m.replyTo) ?? m.replyTo } : {}),
         jobId: undefined
       })
@@ -1427,9 +1455,9 @@ export class ChatService {
    * with any model its options name (OpenAI's SVG author, as you saved it).
    * General: the chat model. Chat: the chat model, the image model (the
    * built-in tool or the app's image tools, with any model their options name
-   * for a new image or an edit), the image model the built-in tool will
-   * really use (OpenAI's remembered 2.6 → 2.5 stand-in), and the model each
-   * tool the turn offers runs with (create_video: the video model).
+   * for a new image or an edit), and the model each tool the turn offers
+   * runs with (create_video: the video model). (1.9.2: the built-in tool
+   * always gets the image model as picked; there's no stand-in.)
    */
   private modelsUsed(
     send: SendOptions,
@@ -1446,15 +1474,6 @@ export class ChatService {
     if (send.mode === 'general') return out
     out.push({ ref: send.imageModel, use: 'image' }, ...this.namedByOptions(send, [false, true]))
     const turn = this.turnFor(send, !!layered(m))
-    // The provider's own image tool: the image model it will really use
-    // (round 3 of the review: OpenAI's remembered 2.6 → 2.5 stand-in).
-    if (turn.imagePath === 'native') {
-      const use = this.d.registry
-        .get(send.chatModel.provider)
-        ?.chat?.imageToolModel?.(send.imageModel.model)
-      if (use && use !== send.imageModel.model)
-        out.push({ ref: { provider: send.imageModel.provider, model: use }, use: 'image' })
-    }
     for (const t of this.tools.offered(turn)) {
       const ref = t.runsWith?.(turn)
       if (ref) out.push({ ref, use: t.videoTool ? 'video' : 'image' })
@@ -1817,6 +1836,26 @@ export class ChatService {
       const opt = (src.options ?? {}) as Record<string, unknown>
       for (const k of ['size', 'quality', 'format', 'background'] as const)
         if (typeof opt[k] === 'string') draft.image[k] = opt[k] as string
+      // …and every other option it was made with (1.9.2: the SVG author, GIF
+      // frames, moderation…; before, they came from the chat's own options).
+      // They're checked as any send's: an SVG author that's hidden or gone is
+      // refused, never swapped.
+      if (opt.extras && typeof opt.extras === 'object' && !Array.isArray(opt.extras))
+        draft.image.extras = {
+          ...draft.image.extras,
+          ...Object.fromEntries(
+            Object.entries(opt.extras as Record<string, unknown>).filter(
+              (e): e is [string, OptionValue] =>
+                ['string', 'number', 'boolean'].includes(typeof e[1])
+            )
+          )
+        }
+      // Its previews too (round 1 of the review): as many as it was made with,
+      // streamed only if it had any (they cost output tokens).
+      if (typeof opt.partialImages === 'number') {
+        draft.image.partialImages = opt.partialImages
+        draft.stream = opt.partialImages > 0
+      }
       draft.image.count = 1
       const lin = src.lineage
       if (lin?.inputIds.length) {
@@ -1855,7 +1894,24 @@ export class ChatService {
     o: ActionOptions = {},
     origin?: RequestOrigin
   ): Promise<Estimate> {
-    return this.estimate(sid, await this.actionDraft(base, action, o), origin)
+    const draft = await this.actionDraft(base, action, o)
+    const est = await this.estimate(sid, draft, origin)
+    // Regenerate keeps the SVG author the image was made with (1.9.2). When
+    // that's what can't be used (its image model can), it says where to pick
+    // another (its dialog offers only an image model).
+    const refused = est.confirm?.reason === 'model-unavailable' ? est.confirm : undefined
+    if (
+      action.kind === 'regenerate' &&
+      refused &&
+      !modelRefusal(
+        this.d.registry.catalog(),
+        this.d.settings().models.hidden,
+        [{ ref: draft.imageModel, use: 'image' }],
+        new Date(this.now())
+      )
+    )
+      return { ...est, confirm: { ...refused, message: `${refused.message} ${REGENERATE_AUTHOR}` } }
+    return est
   }
 
   /** Send an image card action (into the queue like any message). */
@@ -3054,6 +3110,9 @@ export class ChatService {
               }))
             })
           pending.set(e.key, save)
+          // It's back: quitting waits until it's saved (round 1 of the 1.9.2
+          // review: OpenAI's built-in tool, as Direct and the app's tools).
+          void save.finally(this.whileSaving())
           return
         }
         case 'image-failed':
@@ -3477,13 +3536,14 @@ export class ChatService {
       const step = stepBase + round
       this.replyStep.set(asstId, step)
       if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
-      // The final limits check refused a tool's send (1.8.3): the reply ends
-      // here, between steps (what it already did is kept); a new message needs
-      // a new OK.
-      if (round > 0 && live.limitsRefused) {
+      // The final limits check refused a tool's send (1.8.3), or a paid tool
+      // call failed and may have been charged (1.9.2): the reply ends here,
+      // between steps (what it already did is kept); a new message is needed.
+      const ends = live.endsAfterStep
+      if (round > 0 && ends) {
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
-          notices: [...(m.notices ?? []), LIMITS_STOPPED]
+          notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
         }))
         // Each refused call's refusal is its result in the provider's note too.
         break
@@ -3683,7 +3743,7 @@ export class ChatService {
             )
           } catch (err) {
             // A limit changed: the reply ends after the steps it made (as a refused tool's send, 1.8.3).
-            if (!live.abort.signal.aborted) live.limitsRefused = true
+            if (!live.abort.signal.aborted) live.endsAfterStep ??= 'limits'
             throw err
           }
         }
@@ -3741,10 +3801,11 @@ export class ChatService {
         if (ended.images?.length) await this.saveStoppedImages(job.id, ended.images)
         // The final limits check refused a later step (nothing was sent): the
         // reply ends here with what it did, as when it refuses a tool's send.
-        if (round > 0 && live.limitsRefused && !live.abort.signal.aborted) {
+        const ends = live.endsAfterStep
+        if (round > 0 && ends && !live.abort.signal.aborted) {
           this.patch(sid, rt, asstId, (m) => ({
             ...m,
-            notices: [...(m.notices ?? []), LIMITS_STOPPED]
+            notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
           }))
           break
         }
@@ -4053,6 +4114,28 @@ export class ChatService {
     if (!send?.print) return {}
     const rules = this.d.registry.model(send.imageModel)?.image?.sizes.custom
     return printFits(send.print, send.image, rules) ? { print: send.print } : {}
+  }
+
+  /**
+   * Answers that are back and still being saved and counted (1.9.2): quitting
+   * waits for them, as Google and OpenAI's Images API keep nothing to fetch again.
+   */
+  private readonly saving = new Set<Promise<void>>()
+
+  /** An answer is back: quitting waits until the function this returns is called. */
+  private whileSaving(): () => void {
+    let done = (): void => undefined
+    const run = new Promise<void>((resolve) => (done = resolve))
+    this.saving.add(run)
+    return () => {
+      this.saving.delete(run)
+      done()
+    }
+  }
+
+  /** Every answer that's back is saved and counted, ones that come back meanwhile too (1.9.2). */
+  private async savesDone(): Promise<void> {
+    while (this.saving.size) await Promise.allSettled([...this.saving])
   }
 
   /** Keeps (Phase 14c): one at a time across the app, in the order asked. */
@@ -4476,38 +4559,44 @@ export class ChatService {
       )
       throw err
     }
-    // The placeholders become the results (fewer may come back than asked for).
-    this.patch(sid, rt, asstId, (m) => ({
-      ...m,
-      items: (m.items ?? []).filter((it) => !it.key.startsWith('direct#'))
-    }))
-    const { failed } = await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
-      ref: send.imageModel,
-      prompt: user.text,
-      options: opts,
-      ...(lineage
-        ? { parentId: lineage.parentId, lineage: withSentHashes(lineage, ri.inputs[0], ri.mask) }
-        : {})
-    })
-    if (outcome.notices?.length)
+    // The answer is back: quitting waits until it's saved and counted (1.9.2).
+    const saved = this.whileSaving()
+    try {
+      // The placeholders become the results (fewer may come back than asked for).
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
-        notices: [...(m.notices ?? []), ...outcome.notices!]
+        items: (m.items ?? []).filter((it) => !it.key.startsWith('direct#'))
       }))
-    // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-    // No usage reported (1.8.3): exactly what was held for it, as written in
-    // its job before it was sent (never worked out again), once, split across
-    // its images.
-    const cost =
-      (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
-    this.assignDirectCosts(rt, asstId, cost)
-    await this.paid.settle(sid, rt, asstId, job.id, cost, {
-      final: true,
-      live,
-      keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
-    })
-    this.d.spend.release(asstId)
-    return { text: '', usage: outcome.usage, cost }
+      const { failed } = await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
+        ref: send.imageModel,
+        prompt: user.text,
+        options: opts,
+        ...(lineage
+          ? { parentId: lineage.parentId, lineage: withSentHashes(lineage, ri.inputs[0], ri.mask) }
+          : {})
+      })
+      if (outcome.notices?.length)
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []), ...outcome.notices!]
+        }))
+      // Paid: from here a failure leaves its journal entry open (picked up after a restart).
+      // No usage reported (1.8.3): exactly what was held for it, as written in
+      // its job before it was sent (never worked out again), once, split across
+      // its images.
+      const cost =
+        (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
+      this.assignDirectCosts(rt, asstId, cost)
+      await this.paid.settle(sid, rt, asstId, job.id, cost, {
+        final: true,
+        live,
+        keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
+      })
+      this.d.spend.release(asstId)
+      return { text: '', usage: outcome.usage, cost }
+    } finally {
+      saved()
+    }
   }
 
   /**
@@ -5239,6 +5328,12 @@ export class ChatService {
     await Promise.all(quits)
     // Clips stop waiting (they stay open and are checked at the next start).
     waits.push(this.clips.settled())
+    // Answers that are back (Direct, the chat's image tools and OpenAI's
+    // built-in tool) are saved and counted before file writes close (1.9.2):
+    // one still waiting for its answer isn't waited for. Within the same
+    // limit (round 1 of the review): a save that never ends (a disk that
+    // stopped answering) doesn't hold up the rest of quitting.
+    waits.push(this.savesDone())
     // One limit for all of them.
     let timer: NodeJS.Timeout | undefined
     await Promise.race([

@@ -244,7 +244,11 @@ export function buildContext(
             ? '\n\n[This reply was cut off before it finished.]'
             : ''
       const said = m.text.trim() ? m.text + cut : m.text
-      if (m.text.trim() || images.length || notes.length)
+      // A reply that only called tools (no text, nothing made) stays too (round
+      // 1 of the 1.9.2 review): a provider's own note keeps its calls and their
+      // results under it (Gemini's), and every provider skips its empty text.
+      const called = (m.items ?? []).some((i) => i.type === 'tool')
+      if (m.text.trim() || images.length || notes.length || called)
         out.push({
           key: m.id,
           role: 'assistant',

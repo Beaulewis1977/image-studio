@@ -18,9 +18,10 @@
 //   https://developers.openai.com/api/docs/deprecations
 // Where the docs disagree (2026-11-18), the entry says so in `unconfirmed`:
 //  - GPT-Image 2.6 in the Responses image tool: the reference lists it (and
-//    makes it the default); the tool guide lists only up to 2.5. The app tries
-//    2.6 and falls back to 2.5 Sunburst if the API refuses it (see
-//    tool-fallback.ts), re-checking at most weekly.
+//    makes it the default); the tool guide lists only up to 2.5 (still so on
+//    2026-12-15). The app sends 2.6; if OpenAI refuses it there, the request
+//    ends (not charged) and says to pick 2.5 or use Direct mode (1.9.2: no
+//    2.6 → 2.5 stand-in).
 //  - GIF, SVG and complexity on 2.5: the guide names only 2.6 for them.
 //  - SVG on edits: the guide says generations only; the edit reference lists it.
 // Edits, masks, markup and inputs re-checked on 2026-11-19 (Phase 3):
@@ -130,7 +131,7 @@ export interface ImageCapabilities {
   unconfirmedFormats?: ImageFormat[]
   /**
    * Usable in the Responses API image tool. 'unconfirmed': the docs disagree,
-   * so the app tries it and falls back when refused.
+   * so the app sends it, and a refusal ends the request (not charged).
    */
   inTool: boolean | 'unconfirmed'
   /** Planned shutdown (also read from /v1/models when it says so). */

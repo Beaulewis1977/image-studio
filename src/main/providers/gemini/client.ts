@@ -145,7 +145,7 @@ export class GeminiClient {
         throw new ProviderError(classifyGeminiError(res.status, parsed), 'no')
       return parsed as T
     } catch (err) {
-      throw this.wrap(err, o.signal, timeout.signal, method === 'POST')
+      throw this.wrap(err, o.signal, timeout.signal, method === 'POST', o.maxBytes)
     } finally {
       clearTimeout(timer)
     }
@@ -204,12 +204,27 @@ export class GeminiClient {
     err: unknown,
     outer: AbortSignal | undefined,
     own: AbortSignal,
-    reached: boolean
+    reached: boolean,
+    /** The answer's size limit (an answer read whole). */
+    limit = DEFAULT_MAX_BYTES
   ): ProviderError {
     const charged = reached ? 'maybe' : 'no'
     if (err instanceof ProviderError) return err
     if (err instanceof NetworkBlockedError)
       return new ProviderError(geminiTransport('blocked', err.message))
+    // A reply Google made and sent whole, over the app's limit for one reply
+    // (1.9.2): it was made, so it says so. It's held for its day like any
+    // other request that may have been charged (never counted: a Known limit).
+    if (err instanceof BodyTooLargeError && reached && answered(err.status))
+      return new ProviderError(
+        {
+          kind: 'unknown',
+          title: 'Too large to keep',
+          message: `Google sent back more than the app’s ${Math.round(limit / 1024 / 1024)} MB limit for one reply, so it couldn’t be read and nothing in it was saved. It may have been charged, so what was held for it counts toward today’s daily cap. Ask for fewer images or a smaller size.`,
+          retryable: false
+        },
+        'maybe'
+      )
     if (err instanceof BodyTooLargeError)
       return new ProviderError(
         { kind: 'unknown', title: 'Answer too large', message: err.message, retryable: false },
@@ -251,6 +266,11 @@ export class GeminiClient {
     }
     return out
   }
+}
+
+/** An HTTP status the provider answers a request it made with (2xx). */
+function answered(status: number | undefined): boolean {
+  return status !== undefined && status >= 200 && status < 300
 }
 
 /** `p`, or a rejection as soon as `signal` aborts (whichever comes first). */

@@ -65,7 +65,6 @@ import { bindEndpointKeys, EndpointStore } from './services/endpoints'
 import { fixtureEndpoint } from './fixtures/endpoint'
 import { PRICE_SOURCES } from './providers/openai/prices'
 import { CAPABILITIES_SOURCES } from './providers/openai/capabilities'
-import { ToolFallback } from './providers/openai/tool-fallback'
 import { EffortMemory } from './providers/openai/effort-memory'
 import { effortLabel } from '@shared/options'
 import { ProviderRegistry } from './providers/registry'
@@ -383,8 +382,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const client = new OpenAIClient({ ...clientOpts, getKey: (kind) => secrets.get(kind) })
   const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
   await models.load()
-  const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
-  await fallback.load()
+  // openai-tool-models.json (the image tool's 2.6 → 2.5 stand-in, removed in
+  // 1.9.2) isn't read any more; a copy on disk is left as it is.
   const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
   await efforts.load()
   const optionMemory = new EffortMemory(join(dataDir, 'openai-options.json'), [dataDir])
@@ -392,12 +391,10 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const openai = new OpenAIProvider({
     client: () => client,
     models,
-    fallback,
     efforts,
     options: optionMemory,
     hasKey: () => secrets.has('api'),
-    added: () => settings.value.models.added,
-    hidden: () => settings.value.models.hidden
+    added: () => settings.value.models.added
   })
   // Google Gemini (Phase 9a): its key in use, its models list, the Interactions API.
   const geminiClient = new GeminiClient({
@@ -840,16 +837,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
           : connectionOf(registry.get(provider)),
       last: (provider) => (provider === openai.info.id ? models.lastConnection() : null),
       notes: () => [
-        ...openai.toolStatus().map((t) => ({
-          provider: openai.info.id,
-          title: `${t.model} in the chat image tool`,
-          detail:
-            t.status === 'ok'
-              ? 'Works in the chat image tool.'
-              : 'OpenAI refused it in the chat image tool, so chat uses GPT-Image 2.5 instead (Direct mode still uses it).',
-          checkedAt: t.checkedAt,
-          nextCheck: t.nextCheck
-        })),
         ...openai.effortStatus().map((e) => ({
           provider: openai.info.id,
           title: `${e.model}: reasoning effort “${effortLabel(e.effort)}”`,
@@ -1183,7 +1170,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
           settings.flush(),
           secrets.flush(),
           models.flush(),
-          fallback.flush(),
           efforts.flush(),
           optionMemory.flush(),
           db.flush(),

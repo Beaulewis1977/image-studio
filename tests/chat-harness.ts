@@ -18,11 +18,10 @@ import {
   guardFetch,
   type NetPolicy
 } from '../src/main/core/net-guard'
-import { createFetcher, createStreamFetcher } from '../src/main/net/http'
+import { createFetcher, createStreamFetcher, type Fetcher } from '../src/main/net/http'
 import { OpenAIClient } from '../src/main/providers/openai/client'
 import { ModelsService } from '../src/main/providers/openai/models-service'
 import { OpenAIProvider } from '../src/main/providers/openai/provider'
-import { ToolFallback } from '../src/main/providers/openai/tool-fallback'
 import { EffortMemory } from '../src/main/providers/openai/effort-memory'
 import { ProviderRegistry } from '../src/main/providers/registry'
 import { Database } from '../src/main/services/db'
@@ -126,7 +125,6 @@ export interface ChatHarness {
   spend: SpendLedger
   chat: ChatService
   registry: ProviderRegistry
-  fallback: ToolFallback
   efforts: EffortMemory
   openai: OpenAIProvider
   /** OpenAI's models list cache (clear() as when the key changes). */
@@ -136,6 +134,12 @@ export interface ChatHarness {
   policy: NetPolicy
   /** Hold the provider's next key reads (its requests wait right before the final check). */
   holdKey(provider: 'openai' | 'google'): KeyHold
+  /**
+   * The most an answer read whole (not streamed) may be, for OpenAI and Google
+   * (1.9.2): a test sets a few KB to see a reply over the app's own limit
+   * without building one that big (the clients still name their own limit).
+   */
+  answerCap: { value: number }
   /** Choose another library folder (as in Settings → Library & files). */
   setLibrary(dir: string): void
   /**
@@ -214,9 +218,13 @@ export async function chatHarness(
   const guarded = guardFetch(fetch, () => policy)
   const roots = (): string[] => [dataDir, lib.value]
   const gates = { openai: keyGate(), google: keyGate() }
+  const answerCap = { value: Number.POSITIVE_INFINITY }
+  const plain = createFetcher(guarded)
+  const capped: Fetcher = (url, init, maxBytes) =>
+    plain(url, init, Math.min(maxBytes, answerCap.value))
   const client = new OpenAIClient({
     base: checkApiBase(fake.base, true),
-    fetcher: createFetcher(guarded),
+    fetcher: capped,
     streamFetcher: createStreamFetcher(guarded),
     getKey: async () => {
       await gates.openai.wait()
@@ -226,7 +234,7 @@ export async function chatHarness(
   const geminiKey = { value: FAKE_GEMINI_KEY }
   const geminiClient = new GeminiClient({
     base: checkApiBase(gemini.base, true),
-    fetcher: createFetcher(guarded),
+    fetcher: capped,
     streamFetcher: createStreamFetcher(guarded),
     getKey: async () => {
       await gates.google.wait()
@@ -245,7 +253,8 @@ export async function chatHarness(
     key,
     grants,
     policy,
-    holdKey: (provider: 'openai' | 'google') => gates[provider].hold()
+    holdKey: (provider: 'openai' | 'google') => gates[provider].hold(),
+    answerCap
   } as ChatHarness
   // The stores the app flushes when it quits (src/main/index.ts), besides the
   // database: a restart waits for their debounced saves, as the app does.
@@ -254,8 +263,6 @@ export async function chatHarness(
     const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
     await models.load()
     await models.refresh()
-    const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
-    await fallback.load()
     const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
     await efforts.load()
     const optionMemory = new EffortMemory(join(dataDir, 'openai-options.json'), [dataDir])
@@ -263,12 +270,10 @@ export async function chatHarness(
     const openai = new OpenAIProvider({
       client: () => client,
       models,
-      fallback,
       efforts,
       options: optionMemory,
       hasKey: () => true,
       added: () => settings.models.added,
-      hidden: () => settings.models.hidden,
       ...(extras.queuedNoteMs !== undefined ? { queuedNoteMs: extras.queuedNoteMs } : {})
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
@@ -307,7 +312,7 @@ export async function chatHarness(
       () => settings.spending
     )
     await spend.load()
-    memories = [models, geminiModels, fallback, efforts, optionMemory]
+    memories = [models, geminiModels, efforts, optionMemory]
     const chat = new ChatService({
       dataDir,
       roots,
@@ -329,7 +334,6 @@ export async function chatHarness(
       spend,
       chat,
       registry,
-      fallback,
       efforts,
       openai,
       openaiModels: models

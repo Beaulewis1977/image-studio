@@ -50,6 +50,7 @@ export const BACKUP_ITEMS = [
   'input-tokens.json',
   'openai-options.json',
   'openai-efforts.json',
+  // Not read or written since 1.9.2 (the image tool's 2.6 → 2.5 stand-in); yours is kept and backed up as it is.
   'openai-tool-models.json',
   // Phase 10a: your custom endpoints (their keys stay in secrets.json, never backed up).
   'endpoints.json',

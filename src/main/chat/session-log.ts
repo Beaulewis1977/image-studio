@@ -64,6 +64,41 @@ export function foldRows(rows: unknown[]): {
   return { messages, state }
 }
 
+/**
+ * A reply caught while it was being made: the app closed then, or a copy was
+ * made of it then (Duplicate, 1.9.2; the same rule). One you'd pressed Stop on
+ * is stopped (never picked up again), any other interrupted; a reply "may have
+ * been charged"; its images still to come failed, and its tool cards that ran
+ * or waited for your OK cancelled (an OK can't be given any more: Retry asks
+ * again).
+ */
+export function caughtMidway(m: Message, now: number): Message {
+  const { stopping, ...rest } = m
+  return dropWorkingNotes({
+    ...rest,
+    status: stopping ? 'stopped' : 'interrupted',
+    updatedAt: now,
+    charged: m.role === 'assistant' ? 'maybe' : m.charged,
+    items: m.items?.map((i) =>
+      i.type === 'image' && i.status === 'pending'
+        ? { ...i, status: 'failed' as const }
+        : i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')
+          ? {
+              ...i,
+              status: 'cancelled' as const,
+              // A card that waited for your OK: it can't be OK'd any more (Retry asks again).
+              ...(i.status === 'waiting'
+                ? {
+                    confirm: undefined,
+                    note: 'The app closed while this waited for your OK. Retry the reply to ask again.'
+                  }
+                : {})
+            }
+          : i
+    )
+  })
+}
+
 export class SessionLog {
   private messages = new Map<string, Message>()
   private state: ChatState | null = null
@@ -99,34 +134,7 @@ export class SessionLog {
     const now = Date.now()
     for (const m of l.messages.values()) {
       if ((m.status === 'sending' || m.status === 'streaming') && !resumable(m)) {
-        // One you'd pressed Stop on is stopped (never picked up again).
-        const { stopping, ...rest } = m
-        l.messages.set(
-          m.id,
-          dropWorkingNotes({
-            ...rest,
-            status: stopping ? 'stopped' : 'interrupted',
-            updatedAt: now,
-            charged: m.role === 'assistant' ? 'maybe' : m.charged,
-            items: m.items?.map((i) =>
-              i.type === 'image' && i.status === 'pending'
-                ? { ...i, status: 'failed' as const }
-                : i.type === 'tool' && (i.status === 'running' || i.status === 'waiting')
-                  ? {
-                      ...i,
-                      status: 'cancelled' as const,
-                      // A card that waited for your OK: it can't be OK'd any more (Retry asks again).
-                      ...(i.status === 'waiting'
-                        ? {
-                            confirm: undefined,
-                            note: 'The app closed while this waited for your OK. Retry the reply to ask again.'
-                          }
-                        : {})
-                    }
-                  : i
-            )
-          })
-        )
+        l.messages.set(m.id, caughtMidway(m, now))
         l.queue({ t: 'put', m: l.messages.get(m.id)! }, true)
       }
     }
