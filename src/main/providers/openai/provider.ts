@@ -131,8 +131,10 @@ export class OpenAIProvider implements Provider {
                 }
               }
             : {}),
+          // An option that names a model (the SVG author) is never taken off
+          // for a remembered refusal (1.9.2): the saved one always goes.
           extras: m.image.extras.map((x) =>
-            until.has(x.id) && !x.unavailable
+            until.has(x.id) && !x.unavailable && !(x.kind === 'choice' && x.namesModel)
               ? {
                   ...x,
                   unavailable: `OpenAI refused it for this model; tried again after ${new Date(until.get(x.id)!).toISOString().slice(0, 10)}`
@@ -342,9 +344,25 @@ export class OpenAIProvider implements Provider {
       }
       const option = refusedOption(err.info, extras)
       if (option) {
-        this.d.options.record(model, option)
         const info = this.models().find((x) => x.ref.model === model)
-        const label = info?.image?.extras.find((x) => x.id === option)?.label ?? option
+        const spec = info?.image?.extras.find((x) => x.id === option)
+        const label = spec?.label ?? option
+        // An option that names a model (the SVG author: "SVG model selection"
+        // isn't on every account) is never remembered as refused (1.9.2): the
+        // author you saved goes every time, priced as itself, and OpenAI
+        // refuses it each time (not charged) until you pick Default.
+        if (spec?.kind === 'choice' && spec.namesModel)
+          throw new ProviderError(
+            {
+              ...err.info,
+              title: 'Option not accepted',
+              message: `OpenAI refused the ${label} you picked for ${info?.label ?? model} (nothing was charged): your account may not have SVG model selection. Pick Default as the ${label} to make it without one.`,
+              retryable: false,
+              optionRefused: { model, option, label }
+            },
+            'no'
+          )
+        this.d.options.record(model, option)
         throw new ProviderError(
           {
             ...err.info,
@@ -372,7 +390,15 @@ export class OpenAIProvider implements Provider {
 
   /** Image options refused per model (Settings → Providers & accounts). */
   optionStatus() {
-    return this.d.options.status()
+    // An option that names a model is never remembered (1.9.2): one on disk
+    // from before isn't shown (or used).
+    const named = new Set(
+      this.models().flatMap(
+        (m) =>
+          m.image?.extras.filter((x) => x.kind === 'choice' && x.namesModel).map((x) => x.id) ?? []
+      )
+    )
+    return this.d.options.status().filter((o) => !named.has(o.effort))
   }
 }
 

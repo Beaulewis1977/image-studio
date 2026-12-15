@@ -121,7 +121,14 @@ export function refusedOption(
   if (OPTION_FIELDS[param] && OPTION_FIELDS[param] in sent) return OPTION_FIELDS[param]
   const msg = (info.message ?? '').toLowerCase()
   for (const [field, id] of Object.entries(OPTION_FIELDS))
-    if (id in sent && (msg.includes(field) || msg.includes(field.replace('_', ' ')))) return id
+    if (
+      id in sent &&
+      // The SVG author is sent only when one is picked (1.9.2): with Default,
+      // a refusal that says "svg" is about something else.
+      !(id === 'svgModel' && sent[id] === 'default') &&
+      (msg.includes(field) || msg.includes(field.replace('_', ' ')))
+    )
+      return id
   return null
 }
 

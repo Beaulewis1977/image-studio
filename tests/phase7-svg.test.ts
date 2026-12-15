@@ -209,7 +209,7 @@ describe('making an SVG (fake OpenAI)', () => {
     expect(imageBodies(h)).toHaveLength(0)
   })
 
-  it('an account without SVG model selection: refused, nothing charged, remembered', async () => {
+  it('an account without SVG model selection: refused, nothing charged (not remembered since 1.9.2)', async () => {
     h = await chatHarness('svg-refused', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 1 } }
     })
