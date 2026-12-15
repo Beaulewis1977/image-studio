@@ -41,8 +41,6 @@ export interface PaidWorkHost {
   ): Message | undefined
   saveSession(s: Session): void
   now(): number
-  /** The app is quitting (from its first step: nothing new is sent). Absent: never. */
-  closing?(): boolean
 }
 
 export class PaidWork {
@@ -77,20 +75,9 @@ export class PaidWork {
    * (not charged), when the request was stopped meanwhile, or when any limit
    * setting changed since the request's last gate decision (your OK, or the
    * gate passing without one): `limitsAtOk` is limitSnapshot() taken then.
-   * Once quitting has started, every paid request stops here too (round 1 of
-   * the 1.9.2 review): a request waiting for its key as you quit isn't sent.
    */
   finalCheck(signal: AbortSignal, limitsAtOk: string, stopped = 'Nothing was sent.'): void {
     if (signal.aborted) throw new ProviderError(appError('cancelled', 'Stopped', stopped), 'no')
-    if (this.host.closing?.())
-      throw new ProviderError(
-        appError(
-          'cancelled',
-          'The app is quitting',
-          'The app was quitting, so this wasn’t sent (nothing was charged).'
-        ),
-        'no'
-      )
     if (limitSnapshot(this.d.settings().spending) !== limitsAtOk)
       throw new ProviderError(appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE), 'no')
   }

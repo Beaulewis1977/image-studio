@@ -441,8 +441,7 @@ export class ChatService {
     this.paid = new PaidWork(d, {
       patch: (sid, rt, id, fn, sync) => this.patch(sid, rt, id, fn, sync),
       saveSession: (s) => this.saveSession(s),
-      now: () => this.now(),
-      closing: () => this.closing
+      now: () => this.now()
     })
     this.tools = new ToolRegistry(
       [
