@@ -7,7 +7,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Message } from '../src/shared/chat'
+import type { Message, ReplyTool } from '../src/shared/chat'
 import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
 import { NEW_MODEL_DEFAULTS } from '../src/shared/new-models'
 import { costOf, familyOf, type PriceTables } from '../src/shared/pricing'
@@ -22,6 +22,7 @@ import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
 import {
   chatHarness,
+  FAKECO_IMAGE,
   FAKECO_LITE,
   GEMINI_CHAT,
   GEMINI_IMAGE,
@@ -81,6 +82,9 @@ function raise(provider: string, model: string, times = 10): void {
   }
 }
 
+const waitFor = (what: string, ok: () => Promise<boolean> | boolean): Promise<unknown> =>
+  until(what, ok, harnessChanged(h!))
+
 /** It settled at the prices it was held with (`held`), and today's would differ. */
 function settledAsHeld(job: JobRecord | undefined, held: PriceTables): void {
   const c = h!.jobs.get(job!.id)!.settle!.cost
@@ -89,8 +93,76 @@ function settledAsHeld(job: JobRecord | undefined, held: PriceTables): void {
   expect(costOf(c.lines, h!.registry.prices()).usd).toBeGreaterThan(c.usd * 2)
 }
 
-const waitFor = (what: string, ok: () => Promise<boolean> | boolean): Promise<unknown> =>
-  until(what, ok, harnessChanged(h!))
+/** The fake custom endpoint, its key read held by `gate` (as the app sets one up). */
+async function addEndpoint(): Promise<{ store: EndpointStore; gate: ReturnType<typeof keyGate> }> {
+  fc = await startFakeCompat()
+  const store = new EndpointStore(join(h!.dataDir, 'endpoints.json'), [h!.dataDir], true)
+  await store.load()
+  await store.seedFixture(fixtureEndpoint(fc.base))
+  h!.settings.spending.providers[FIXTURE_ENDPOINT_ID] = {
+    ...DEFAULT_PROVIDER_SPENDING,
+    credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
+  }
+  const guarded = guardFetch(fetch, () => h!.policy)
+  h!.policy.userBases = () => store.bases()
+  const gate = keyGate()
+  h!.registry.add(
+    new CompatProvider({
+      endpoint: () => store.get(FIXTURE_ENDPOINT_ID)!,
+      client: new CompatClient({
+        base: store.get(FIXTURE_ENDPOINT_ID)!.base,
+        name: () => store.get(FIXTURE_ENDPOINT_ID)!.name,
+        fetcher: createFetcher(guarded),
+        streamFetcher: createStreamFetcher(guarded),
+        getKey: async () => {
+          await gate.wait()
+          return 'fake-compat-ok-0123456789'
+        },
+        keyOptional: true
+      }),
+      keySaved: () => true,
+      live: () => store.live(FIXTURE_ENDPOINT_ID),
+      grants: h!.grants
+    })
+  )
+  return { store, gate }
+}
+
+/** A custom endpoint model's prices changed (as in Settings). */
+async function setEndpointPrice(
+  store: EndpointStore,
+  model: string,
+  p: { imageUsd?: number; inputUsd?: number; outputUsd?: number }
+): Promise<void> {
+  const e = store.get(FIXTURE_ENDPOINT_ID)!
+  await store.update(FIXTURE_ENDPOINT_ID, {
+    models: e.models.map((m) => (m.id === model ? { ...m, ...p } : m))
+  })
+}
+
+/** The card a reply waits on (a tool's, or its Next step's), and the reply. */
+async function waitingCard(sid: string, name?: string): Promise<{ a: Message; t: ReplyTool }> {
+  let found: { a: Message; t: ReplyTool } | undefined
+  await waitFor('a card to wait for your OK', async () => {
+    const a = reply(await h!.messages(sid))
+    const t = (a?.items ?? []).find(
+      (x): x is ReplyTool =>
+        x.type === 'tool' && x.status === 'waiting' && (!name || x.name === name)
+    )
+    if (t) found = { a, t }
+    return !!t
+  })
+  return found!
+}
+
+/** OK a message the gate stopped for your OK. */
+async function okMessage(sid: string, userId: string): Promise<void> {
+  await waitFor(
+    'the message to wait for your OK',
+    async () => (await h!.messages(sid)).find((m) => m.id === userId)?.status === 'waiting'
+  )
+  await h!.chat.confirm(sid, userId, null, true)
+}
 
 describe('a request settles at the prices it was held with (1.9.1)', () => {
   it('an OpenAI chat step', async () => {
@@ -185,36 +257,7 @@ describe('a request settles at the prices it was held with (1.9.1)', () => {
 
   it('a custom endpoint’s chat, its prices changed in Settings meanwhile', async () => {
     h = await chatHarness('hp-custom', CAP_OFF)
-    fc = await startFakeCompat()
-    const store = new EndpointStore(join(h.dataDir, 'endpoints.json'), [h.dataDir], true)
-    await store.load()
-    await store.seedFixture(fixtureEndpoint(fc.base))
-    h.settings.spending.providers[FIXTURE_ENDPOINT_ID] = {
-      ...DEFAULT_PROVIDER_SPENDING,
-      credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
-    }
-    const guarded = guardFetch(fetch, () => h!.policy)
-    h.policy.userBases = () => store.bases()
-    const gate = keyGate()
-    h.registry.add(
-      new CompatProvider({
-        endpoint: () => store.get(FIXTURE_ENDPOINT_ID)!,
-        client: new CompatClient({
-          base: store.get(FIXTURE_ENDPOINT_ID)!.base,
-          name: () => store.get(FIXTURE_ENDPOINT_ID)!.name,
-          fetcher: createFetcher(guarded),
-          streamFetcher: createStreamFetcher(guarded),
-          getKey: async () => {
-            await gate.wait()
-            return 'fake-compat-ok-0123456789'
-          },
-          keyOptional: true
-        }),
-        keySaved: () => true,
-        live: () => store.live(FIXTURE_ENDPOINT_ID),
-        grants: h.grants
-      })
-    )
+    const { store, gate } = await addEndpoint()
     const s = h.chat.createSession()
     const held = gate.hold()
     await h.chat.send(
@@ -411,5 +454,55 @@ describe('after a restart', () => {
     await untilJob(h.jobs, job.id, (j) => j?.state === 'done')
     settledAsHeld(job, held)
     expect(h.spend.today().spent).toBeCloseTo(h.jobs.get(job.id)!.settle!.cost.usd, 12)
+  })
+})
+
+describe('round 1 of the review: a job reads its prices once, with its estimate', () => {
+  it('create_image on a custom endpoint at $1, changed to $5 while its card waits: held $1, settled $1', async () => {
+    h = await chatHarness('hp-card-tool', {
+      spending: { askAboveUsd: 0.5, dailyCap: { enabled: false, usd: 5 } }
+    })
+    const { store } = await addEndpoint()
+    await setEndpointPrice(store, 'fake-image-1', { imageUsd: 1 })
+    const s = h.chat.createSession()
+    const user = await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', {
+        chatModel: OPENAI_CHAT,
+        imageModel: { provider: FIXTURE_ENDPOINT_ID, model: 'fake-image-1' }
+      })
+    )
+    await okMessage(s.id, user.id)
+    const { a, t } = await waitingCard(s.id, 'create_image')
+    expect(t.estimate?.usd).toBeCloseTo(1, 12)
+    await setEndpointPrice(store, 'fake-image-1', { imageUsd: 5 })
+    await h.chat.confirm(s.id, a.id, t.key, true)
+    await h.idle(s.id)
+    const job = h.jobs.forMessage(a.id).find((j) => j.op === 'image')!
+    expect(job.hold).toBeCloseTo(1, 12)
+    expect(h.jobs.get(job.id)!.settle!.cost.usd).toBeCloseTo(1, 12)
+  })
+
+  it('a later chat step (cap off), its price raised while its Next step card waits: held and settled at the first', async () => {
+    // Every request asks (a tiny ask-above), so the second step shows a Next step card.
+    h = await chatHarness('hp-card-step', {
+      spending: { askAboveUsd: 0.000_000_1, dailyCap: { enabled: false, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    const user = await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { imageModel: FAKECO_IMAGE })
+    )
+    await okMessage(s.id, user.id)
+    const tool = await waitingCard(s.id, 'create_image')
+    await h.chat.confirm(s.id, tool.a.id, tool.t.key, true)
+    const { a, t } = await waitingCard(s.id, 'next_step')
+    const before = h.registry.prices()
+    raise('openai', OPENAI_CHAT.model)
+    await h.chat.confirm(s.id, a.id, t.key, true)
+    await h.idle(s.id)
+    const step = jobsOf(a, 'chat').sort((x, y) => x.createdAt - y.createdAt)[1]
+    expect(step.hold).toBeCloseTo(t.estimate!.usd, 12)
+    settledAsHeld(step, before)
   })
 })
