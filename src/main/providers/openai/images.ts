@@ -14,7 +14,7 @@
 import { complexityConfirmed, fidelityConfirmed, imageCapabilities } from './capabilities'
 import { usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
-import { parseSse, StreamTooLargeError } from '../../net/sse'
+import { parseSse } from '../../net/sse'
 import {
   ProviderError,
   type ImageContext,
@@ -23,7 +23,7 @@ import {
   type ImageRequest,
   type ResultRef
 } from '../types'
-import { OpenAIError, tooLargeToKeep, type OpenAIClient } from './client'
+import { OpenAIError, type OpenAIClient } from './client'
 import { classifyResponseError, transportError } from './errors'
 import { OPENAI_ID } from './ids'
 
@@ -151,10 +151,6 @@ function wrap(err: unknown, reached: boolean): ProviderError {
   if (err instanceof ProviderError) return err
   if (err instanceof OpenAIError)
     return new ProviderError(err.info, err.reached || reached ? 'maybe' : 'no')
-  // A stream of images over the app's limit for one reply (1.9.2): OpenAI made
-  // them, and none could be kept (it used to say "Can't reach OpenAI").
-  if (err instanceof StreamTooLargeError)
-    return new ProviderError(tooLargeToKeep('OpenAI', MAX_ANSWER_BYTES), 'maybe')
   return new ProviderError(
     transportError('network', (err as Error)?.message),
     reached ? 'maybe' : 'no'

@@ -34,16 +34,6 @@ export class BodyTooLargeError extends Error {
   }
 }
 
-/** A 2xx answer over the limit (1.9.2): the provider made it and sent it whole. */
-export function answeredTooLarge(err: unknown): err is BodyTooLargeError {
-  return (
-    err instanceof BodyTooLargeError &&
-    err.status !== undefined &&
-    err.status >= 200 &&
-    err.status < 300
-  )
-}
-
 export async function readBounded(
   body: ReadableStream<Uint8Array> | null,
   max: number

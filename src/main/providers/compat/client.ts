@@ -9,7 +9,6 @@
 
 import { NetworkBlockedError, outboundAllowed } from '../../core/net-guard'
 import {
-  answeredTooLarge,
   BodyTooLargeError,
   readBounded,
   type Fetcher,
@@ -134,7 +133,7 @@ export class CompatClient {
         )
       return parsed as T
     } catch (err) {
-      throw this.wrap(err, o.signal, timeout.signal, method === 'POST', o.maxBytes)
+      throw this.wrap(err, o.signal, timeout.signal, method === 'POST')
     } finally {
       clearTimeout(timer)
     }
@@ -205,27 +204,12 @@ export class CompatClient {
     err: unknown,
     outer: AbortSignal | undefined,
     own: AbortSignal,
-    reached: boolean,
-    /** The answer's size limit (an answer read whole). */
-    limit = DEFAULT_MAX_BYTES
+    reached: boolean
   ): ProviderError {
     const charged = reached ? 'maybe' : 'no'
     if (err instanceof ProviderError) return err
     if (err instanceof NetworkBlockedError)
       return new ProviderError(compatTransport(this.name, 'blocked', err.message))
-    // An answer the endpoint made and sent whole, over the app's limit for one
-    // reply (1.9.2): it was made, so it's counted at what was held for it.
-    if (reached && answeredTooLarge(err))
-      return new ProviderError(
-        {
-          kind: 'unknown',
-          title: 'Too large to keep',
-          message: `${this.name} sent back more than the app’s ${Math.round(limit / 1024 / 1024)} MB limit for one reply, so it couldn’t be read and nothing in it was saved. It’s counted at what was held for it, and may have been charged. Ask for a smaller size.`,
-          retryable: false,
-          tooLarge: true
-        },
-        'maybe'
-      )
     if (err instanceof BodyTooLargeError)
       return new ProviderError(
         { kind: 'unknown', title: 'Answer too large', message: err.message, retryable: false },
