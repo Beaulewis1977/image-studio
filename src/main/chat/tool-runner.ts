@@ -103,6 +103,8 @@ export interface ToolRunnerHost {
     results: ResultRef[],
     meta: SaveMeta
   ): Promise<{ ids: string[]; failed: number }>
+  /** An answer is back (1.9.2): quitting waits until the function it returns is called. */
+  whileSaving(): () => void
 }
 
 const DECLINED_COST = 'Not done: the user declined because of the cost. Nothing was made.'
@@ -611,19 +613,25 @@ export class ToolRunner {
         return { item: answer(`Failed: ${info.title}. ${info.message}`), cost: ZERO_COST }
       }
       // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-      const result = await ran.finish()
-      // No usage reported: exactly what was held for it, once (1.8.3).
-      const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
-      h.patchItem(sid, rt, asstId, call.id, (i) => ({
-        ...(i as ReplyTool),
-        status: 'done',
-        progress: undefined,
-        ...(result.note ? { note: result.note } : {})
-      }))
-      await h.paid.settle(sid, rt, asstId, job.id, cost, {
-        keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
-      })
-      return { item: answer(result.output, result.images ?? []), cost }
+      // The answer is back: quitting waits until it's saved and counted (1.9.2).
+      const saved = h.whileSaving()
+      try {
+        const result = await ran.finish()
+        // No usage reported: exactly what was held for it, once (1.8.3).
+        const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
+        h.patchItem(sid, rt, asstId, call.id, (i) => ({
+          ...(i as ReplyTool),
+          status: 'done',
+          progress: undefined,
+          ...(result.note ? { note: result.note } : {})
+        }))
+        await h.paid.settle(sid, rt, asstId, job.id, cost, {
+          keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
+        })
+        return { item: answer(result.output, result.images ?? []), cost }
+      } finally {
+        saved()
+      }
     } finally {
       // Left open (it may still be running, or its results are still to fetch): its hold stays.
       if (toolJob) h.paid.keepHold(toolJob, toolCost.usd)

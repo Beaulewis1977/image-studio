@@ -490,7 +490,8 @@ export class ChatService {
         for (const l of this.partialListeners) l(p)
       },
       saveResults: (sid, rt, asstId, callId, results, meta) =>
-        this.saveResults(sid, rt, asstId, callId, results, meta)
+        this.saveResults(sid, rt, asstId, callId, results, meta),
+      whileSaving: () => this.whileSaving()
     })
   }
 
@@ -4068,6 +4069,28 @@ export class ChatService {
     return printFits(send.print, send.image, rules) ? { print: send.print } : {}
   }
 
+  /**
+   * Answers that are back and still being saved and counted (1.9.2): quitting
+   * waits for them, as Google and OpenAI's Images API keep nothing to fetch again.
+   */
+  private readonly saving = new Set<Promise<void>>()
+
+  /** An answer is back: quitting waits until the function this returns is called. */
+  private whileSaving(): () => void {
+    let done = (): void => undefined
+    const run = new Promise<void>((resolve) => (done = resolve))
+    this.saving.add(run)
+    return () => {
+      this.saving.delete(run)
+      done()
+    }
+  }
+
+  /** Every answer that's back is saved and counted, ones that come back meanwhile too (1.9.2). */
+  private async savesDone(): Promise<void> {
+    while (this.saving.size) await Promise.allSettled([...this.saving])
+  }
+
   /** Keeps (Phase 14c): one at a time across the app, in the order asked. */
   private keepChain: Promise<unknown> = Promise.resolve()
   private readonly keepRuns = new Set<Promise<unknown>>()
@@ -4491,38 +4514,44 @@ export class ChatService {
         )
       throw err
     }
-    // The placeholders become the results (fewer may come back than asked for).
-    this.patch(sid, rt, asstId, (m) => ({
-      ...m,
-      items: (m.items ?? []).filter((it) => !it.key.startsWith('direct#'))
-    }))
-    const { failed } = await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
-      ref: send.imageModel,
-      prompt: user.text,
-      options: opts,
-      ...(lineage
-        ? { parentId: lineage.parentId, lineage: withSentHashes(lineage, ri.inputs[0], ri.mask) }
-        : {})
-    })
-    if (outcome.notices?.length)
+    // The answer is back: quitting waits until it's saved and counted (1.9.2).
+    const saved = this.whileSaving()
+    try {
+      // The placeholders become the results (fewer may come back than asked for).
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
-        notices: [...(m.notices ?? []), ...outcome.notices!]
+        items: (m.items ?? []).filter((it) => !it.key.startsWith('direct#'))
       }))
-    // Paid: from here a failure leaves its journal entry open (picked up after a restart).
-    // No usage reported (1.8.3): exactly what was held for it, as written in
-    // its job before it was sent (never worked out again), once, split across
-    // its images.
-    const cost =
-      (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
-    this.assignDirectCosts(rt, asstId, cost)
-    await this.paid.settle(sid, rt, asstId, job.id, cost, {
-      final: true,
-      live,
-      keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
-    })
-    this.d.spend.release(asstId)
-    return { text: '', usage: outcome.usage, cost }
+      const { failed } = await this.saveResults(sid, rt, asstId, undefined, outcome.results, {
+        ref: send.imageModel,
+        prompt: user.text,
+        options: opts,
+        ...(lineage
+          ? { parentId: lineage.parentId, lineage: withSentHashes(lineage, ri.inputs[0], ri.mask) }
+          : {})
+      })
+      if (outcome.notices?.length)
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []), ...outcome.notices!]
+        }))
+      // Paid: from here a failure leaves its journal entry open (picked up after a restart).
+      // No usage reported (1.8.3): exactly what was held for it, as written in
+      // its job before it was sent (never worked out again), once, split across
+      // its images.
+      const cost =
+        (outcome.usageMissing && heldCost(job)) || costOf(outcome.usage, this.d.registry.prices())
+      this.assignDirectCosts(rt, asstId, cost)
+      await this.paid.settle(sid, rt, asstId, job.id, cost, {
+        final: true,
+        live,
+        keepOpen: this.keepUnsaved(sid, rt, asstId, job, failed)
+      })
+      this.d.spend.release(asstId)
+      return { text: '', usage: outcome.usage, cost }
+    } finally {
+      saved()
+    }
   }
 
   /**
@@ -5261,6 +5290,10 @@ export class ChatService {
       new Promise((res) => (timer = setTimeout(res, this.timing.closeWaitMs)))
     ])
     clearTimeout(timer)
+    // Answers that are back (Direct and the chat's image tools) are saved and
+    // counted before file writes close (1.9.2): one still waiting for its
+    // answer isn't waited for.
+    await this.savesDone()
     // A keep under way (only ever pressed on a finished reply) ends after the
     // replies are seen to; whatever it saved is found again by its lineage.
     await Promise.allSettled([...this.keepRuns])
