@@ -8,7 +8,9 @@
 //     as Google documents).
 // Scenarios: the key `sk-fake-gemini-<scenario>-…`, or setScenario():
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
-//   blocked (image_safety) · noimage (no picture comes back) · busy (503)
+//   blocked (image_safety) · noimage (no picture comes back) · busy (503) ·
+//   quietnoimage (as noimage, and the chat model calls its tool with no text
+//   before it: 1.9.2)
 //   midstream (an error event after some text) · nousage (an image comes back
 //   with no usage) · triple (three images in one reply, each billed) ·
 //   triplenousage (three images, no usage)
@@ -269,7 +271,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
             : 'image/png'
         // A transparent request gets real transparency (its left quarter clear).
         const pictures =
-          scenario === 'noimage'
+          scenario === 'noimage' || scenario === 'quietnoimage'
             ? []
             : Array.from({ length: scenario.startsWith('triple') ? 3 : 1 }, (_, i) =>
                 fakePng(
@@ -377,9 +379,13 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       const wantsTool =
         (!afterTool || again) && (IMAGE_WORDS.test(said(prompt)) || !!forced?.length)
       const reply = wantsTool ? 'On it. ' : afterTool ? 'All done. ' : `Gemini heard: ${prompt}`
-      send({ event_type: 'step.start', index, step: { type: 'model_output' } })
-      for (const w of reply.match(/\S+\s*/g) ?? [])
-        send({ event_type: 'step.delta', index, delta: { type: 'text', text: w } })
+      // quiet…: a tool call with no text before it.
+      const quiet = wantsTool && scenario.startsWith('quiet')
+      if (!quiet) {
+        send({ event_type: 'step.start', index, step: { type: 'model_output' } })
+        for (const w of reply.match(/\S+\s*/g) ?? [])
+          send({ event_type: 'step.delta', index, delta: { type: 'text', text: w } })
+      }
       if (scenario === 'midstream') {
         send({
           event_type: 'error',
@@ -388,8 +394,10 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         res.end()
         return
       }
-      send({ event_type: 'step.stop', index })
-      index++
+      if (!quiet) {
+        send({ event_type: 'step.stop', index })
+        index++
+      }
       let status = 'completed'
       if (wantsTool) {
         const edit =
