@@ -576,15 +576,10 @@ export class ToolRunner {
         // it may have been charged (1.9.2), whether its price is known or
         // not (round 1 of the review). A free tool never ends the reply.
         const maybe = !stopped && !notCharged && (toolCost.usd > 0 || !!toolCost.unknown)
-        // An answer too large to keep is counted at what was held for it;
-        // anything else that may have been charged keeps its hold for the day.
-        const tooLarge =
-          !stopped && (await h.paid.settleTooLarge(sid, rt, asstId, h.jobs.get(job.id) ?? job, err))
-        if (!tooLarge)
-          await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
+        await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
         // The reply ends after this step: the chat model can't ask for it again
         // in it (another call would be another paid request).
-        if (maybe || tooLarge) live.endsAfterStep ??= 'charged'
+        if (maybe) live.endsAfterStep ??= 'charged'
         h.patchItem(sid, rt, asstId, call.id, (i) => ({
           ...(i as ReplyTool),
           status: stopped ? 'cancelled' : 'failed',
@@ -592,11 +587,7 @@ export class ToolRunner {
           // A stop isn't an error: the card says "Stopped" and nothing else.
           ...(stopped ? {} : { error: info }),
           // Refused before any work: not charged (and nothing stays held).
-          ...(notCharged
-            ? { charged: 'no' as const }
-            : maybe || tooLarge
-              ? { charged: 'maybe' as const }
-              : {})
+          ...(notCharged ? { charged: 'no' as const } : maybe ? { charged: 'maybe' as const } : {})
         }))
         if (own) live.abort.signal.removeEventListener('abort', onTurnStop)
         if (live.abort.signal.aborted) throw err

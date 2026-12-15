@@ -4550,15 +4550,13 @@ export class ChatService {
         }
       )
     } catch (err) {
-      // An answer too large to keep (1.9.2) is counted at what was held for it;
-      // anything else that may have been charged keeps its hold for the day it was sent.
-      if (!(await this.paid.settleTooLarge(sid, rt, asstId, job, err)))
-        await this.paid.endPaid(
-          job,
-          live.abort.signal.aborted ? 'cancelled' : 'failed',
-          job.hold ?? 0,
-          err
-        )
+      // If it may have been charged, what was held for it keeps counting for the day it was sent.
+      await this.paid.endPaid(
+        job,
+        live.abort.signal.aborted ? 'cancelled' : 'failed',
+        job.hold ?? 0,
+        err
+      )
       throw err
     }
     // The answer is back: quitting waits until it's saved and counted (1.9.2).

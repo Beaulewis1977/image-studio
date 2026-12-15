@@ -213,15 +213,15 @@ export class GeminiClient {
     if (err instanceof NetworkBlockedError)
       return new ProviderError(geminiTransport('blocked', err.message))
     // A reply Google made and sent whole, over the app's limit for one reply
-    // (1.9.2): it was made, so it's counted at what was held for it.
+    // (1.9.2): it was made, so it says so. It's held for its day like any
+    // other request that may have been charged (never counted: a Known limit).
     if (err instanceof BodyTooLargeError && reached && answered(err.status))
       return new ProviderError(
         {
           kind: 'unknown',
           title: 'Too large to keep',
-          message: `Google sent back more than the app’s ${Math.round(limit / 1024 / 1024)} MB limit for one reply, so it couldn’t be read and nothing in it was saved. It’s counted at what was held for it, and may have been charged. Ask for fewer images or a smaller size.`,
-          retryable: false,
-          tooLarge: true
+          message: `Google sent back more than the app’s ${Math.round(limit / 1024 / 1024)} MB limit for one reply, so it couldn’t be read and nothing in it was saved. It may have been charged, so what was held for it counts toward today’s daily cap. Ask for fewer images or a smaller size.`,
+          retryable: false
         },
         'maybe'
       )
