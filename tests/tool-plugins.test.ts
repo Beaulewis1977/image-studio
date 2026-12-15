@@ -1017,8 +1017,10 @@ describe('final review (PR #6): the cap changed while a request was written down
     const jobs = h.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
     expect(jobs[0].state).toBe('cancelled')
     expect(jobs.every((j) => !j.maybeCharged)).toBe(true)
+    // Every job closed, nothing counted or held.
+    expect(jobs.every((j) => !['submitting', 'running', 'unknown'].includes(j.state))).toBe(true)
     expect(posts(h)).toHaveLength(0)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
   })
 
   it('Direct mode: closed unsent and checked again: a cap it doesn’t fit stops it', async () => {
