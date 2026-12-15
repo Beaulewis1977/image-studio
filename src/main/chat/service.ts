@@ -142,7 +142,7 @@ import {
   type JobRecord,
   type RoundProgress
 } from './jobs'
-import { foldRows, messagesPath, SessionLog } from './session-log'
+import { caughtMidway, foldRows, messagesPath, SessionLog } from './session-log'
 import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import {
   layered,
@@ -987,12 +987,17 @@ export class ChatService {
     const idMap = new Map<string, string>()
     for (const m of upto) idMap.set(m.id, randomUUID())
     for (const m of upto) {
-      const status = m.status === 'sending' || m.status === 'streaming' ? 'interrupted' : m.status
+      // A reply still being made is copied as a restart leaves it (1.9.2): "may
+      // have been charged" (so its Retry asks first), nothing left spinning or
+      // waiting for an OK (the copy is never picked up).
+      const c =
+        m.status === 'sending' || m.status === 'streaming'
+          ? caughtMidway(m, t)
+          : dropWorkingNotes(m)
       log.put({
-        ...dropWorkingNotes({ ...m, status }),
+        ...c,
         id: idMap.get(m.id)!,
         sessionId: copy.id,
-        status,
         ...(m.replyTo ? { replyTo: idMap.get(m.replyTo) ?? m.replyTo } : {}),
         jobId: undefined
       })
