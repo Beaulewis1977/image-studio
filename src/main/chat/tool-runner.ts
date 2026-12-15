@@ -573,8 +573,9 @@ export class ToolRunner {
         const notCharged = err instanceof ProviderError && err.charged === 'no'
         // It failed after it may have reached its provider (a dropped
         // connection, a timeout, "no image", an answer too large to keep):
-        // it may have been charged (1.9.2).
-        const maybe = !stopped && !notCharged && toolCost.usd > 0
+        // it may have been charged (1.9.2), whether its price is known or
+        // not (round 1 of the review). A free tool never ends the reply.
+        const maybe = !stopped && !notCharged && (toolCost.usd > 0 || !!toolCost.unknown)
         // An answer too large to keep is counted at what was held for it;
         // anything else that may have been charged keeps its hold for the day.
         const tooLarge =

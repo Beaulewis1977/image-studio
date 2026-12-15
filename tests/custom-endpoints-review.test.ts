@@ -25,6 +25,7 @@ import { CompatClient } from '../src/main/providers/compat/client'
 import { CompatProvider } from '../src/main/providers/compat/provider'
 import { runImage } from '../src/main/providers/compat/images'
 import { ProviderError } from '../src/main/providers/types'
+import { CHARGED_STOPPED } from '../src/main/chat/service'
 import { OpenAIError } from '../src/main/providers/openai/client'
 import { bindEndpointKeys, EndpointStore } from '../src/main/services/endpoints'
 import { maskKey, SecretsService, shownMask } from '../src/main/services/secrets'
@@ -348,6 +349,46 @@ describe('5: money', () => {
     const gens = fc!.calls.filter((c) => c.path === '/v1/images/generations')
     expect(gens).toHaveLength(1)
     expect(gens[0].body).toMatchObject({ n: 1 })
+  })
+})
+
+describe('5b: an unknown-price tool call that may have been charged (1.9.2, round 1 P1 3)', () => {
+  it('ends the reply after its step, as one with a price does', async () => {
+    // The image comes back as something that isn't an image: it answered, so it may have been charged.
+    await withEndpoint('r10-blank-image-maybe', {
+      key: 'fake-compat-imgbad-0123456789',
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } },
+      edit: (e) => ({ models: e.models.map((m) => ({ ...m, imageUsd: null })) })
+    })
+    const s = h!.chat.createSession()
+    // "retry": the fake chat model asks again after a failed result.
+    const m = await h!.chat.send(
+      s.id,
+      h!.draft('Draw a sailboat, retry', { chatModel: OPENAI_CHAT, imageModel: IMAGE })
+    )
+    await waitStatus(s.id, m.id, 'waiting')
+    await h!.chat.confirm(s.id, m.id, null, true)
+    let call!: ReplyTool
+    await until(
+      'the image call waits for its OK',
+      async () => {
+        const a = (await h!.messages(s.id)).filter((x) => x.role === 'assistant').at(-1)
+        const t = a ? tools(a)[0] : undefined
+        if (t?.status !== 'waiting') throw new Error('not yet')
+        call = t
+      },
+      harnessChanged(h!)
+    )
+    await h!.chat.confirm(s.id, reply(await h!.messages(s.id)).id, call.key, true)
+    const a = reply(await h!.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.notices).toContain(CHARGED_STOPPED)
+    expect(tools(a)[0]).toMatchObject({ status: 'failed', charged: 'maybe' })
+    // The chat model got no further (paid) step.
+    expect(
+      h!.fake.calls.filter((c) => c.method === 'POST' && c.path === '/v1/responses')
+    ).toHaveLength(1)
+    expect(fc!.calls.filter((c) => c.path === '/v1/images/generations')).toHaveLength(1)
   })
 })
 
