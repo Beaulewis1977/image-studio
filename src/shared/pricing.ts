@@ -158,17 +158,48 @@ export function heldPrices(models: readonly ModelRef[], tables: PriceTables): He
   return held
 }
 
+const isNum = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x)
+const isRecord = (x: unknown): x is Record<string, unknown> =>
+  !!x && typeof x === 'object' && !Array.isArray(x)
+
+/** One price entry as priceUsd reads it. */
+function validEntry(e: unknown): boolean {
+  if (!isRecord(e)) return false
+  const lc = e.longContext
+  return (
+    typeof e.model === 'string' &&
+    typeof e.unit === 'string' &&
+    isNum(e.per) &&
+    (e.usd === undefined || isNum(e.usd)) &&
+    (e.credits === undefined || isNum(e.credits)) &&
+    (lc === undefined || (isRecord(lc) && isNum(lc.aboveTokens) && isNum(lc.usd)))
+  )
+}
+
+/** Held prices as written (1.9.1): every model a string, every table's every entry whole. */
+export function validHeld(h: unknown): h is HeldPrices {
+  if (!isRecord(h) || !Array.isArray(h.models) || !isRecord(h.tables)) return false
+  if (!h.models.every((m) => typeof m === 'string')) return false
+  return Object.values(h.tables).every(
+    (t) =>
+      isRecord(t) &&
+      Array.isArray(t.entries) &&
+      t.entries.every(validEntry) &&
+      (t.creditUsd === undefined || isNum(t.creditUsd))
+  )
+}
+
 /**
  * The tables a held request settles with (1.9.1): a model it named has only
  * the prices it had then; any other model, and a request held before 1.9.1
  * (no held prices) or with a record that can't be read, has today's.
  */
 export function asHeld(tables: PriceTables, held: HeldPrices | undefined): PriceTables {
-  if (!held || !Array.isArray(held.models) || !held.tables || typeof held.tables !== 'object')
-    return tables
+  // Read from the journal: all of it is checked first, and anything wrong in
+  // any part means today's prices for the whole job (round 1 of the review).
+  if (!validHeld(held)) return tables
   const out: PriceTables = { ...tables }
   for (const [provider, h] of Object.entries(held.tables)) {
-    if (!h || !Array.isArray(h.entries)) continue
     const now = tables[provider]
     const named = (e: PriceEntry): boolean =>
       held.models.includes(`${provider}:${familyOf(e.model)}`)

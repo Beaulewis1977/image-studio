@@ -126,6 +126,22 @@ describe('held prices (1.9.1)', () => {
     expect(asHeld(t, { models: [], tables: null } as never)).toBe(t)
   })
 
+  it('a malformed entry anywhere ([null], {}): the whole job at today’s prices (round 1 of the review)', () => {
+    const t = today(3)
+    const good = heldPrices([SOL], today(2))
+    for (const bad of [null, {}, { model: 'gpt-6.2-sol', unit: 'input_token', usd: 2 }]) {
+      const held = {
+        ...good,
+        tables: { openai: { entries: [...good.tables.openai.entries, bad] } }
+      } as never
+      expect(asHeld(t, held)).toBe(t)
+    }
+    expect(asHeld(t, { ...good, models: ['openai:gpt-6.2-sol', 7] } as never)).toBe(t)
+    expect(asHeld(t, { ...good, tables: { openai: null } } as never)).toBe(t)
+    // The same record, whole: its held price.
+    expect(costOf([line(SOL, 'input_token', 1e6)], asHeld(t, good)).usd).toBeCloseTo(2, 12)
+  })
+
   it('costOfLines adds lines exactly as costOf does (a pre-1.9.1 reply’s total is unchanged)', () => {
     const usage = [
       line(SOL, 'input_token', 1_234_567),
