@@ -168,6 +168,7 @@ import {
   LIMITS_CHANGED_MORE,
   maybeKey,
   PaidWork,
+  scaledTo,
   SPEND_UNREADABLE
 } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
@@ -3472,6 +3473,19 @@ export class ChatService {
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
+    // The most output tokens a request of this reply is held and sent for.
+    // "Animate SVG": the request can't use more, so no more is held (review of PR #20).
+    const outMax = user.animate
+      ? Math.min(ANIMATE_OUTPUT_TOKENS, chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY)
+      : chatInfo?.chat?.maxOutputTokens
+    // A step as it will be sent when the daily cap cuts it to what's left
+    // today (claimChat's sums, nothing held), or null when the cap is off or
+    // stops it: a later step's gate runs on this (1.9.1, round 1 of the review).
+    const fitCap = (e: Cost): Cost | null => {
+      if (!this.capOn()) return null
+      const f = this.paid.fitChat(e, this.roundBound(send, req), outMax)
+      return f.block ? null : scaledTo(f.of, f.held)
+    }
     // A reply that ends right after its tools ran, with no further round (a
     // refused send, "Send now", the tool-step limit): the provider's note is
     // rebuilt from the context that holds their results, so every call it
@@ -3541,7 +3555,7 @@ export class ChatService {
         !!user.animate
       )
       if (round > 0) {
-        const go = await this.nextStep(sid, rt, asstId, live, estimate, native, user)
+        const go = await this.nextStep(sid, rt, asstId, live, estimate, native, user, fitCap)
         if (!go) break
         // The wait may have been long: the cap may have been turned on meanwhile.
         if (capDrop())
@@ -3578,13 +3592,7 @@ export class ChatService {
             asstId,
             estimate,
             this.capOn() ? this.roundBound(send, req) : null,
-            // "Animate SVG": the request can't use more, so no more is held (review of PR #20).
-            user.animate
-              ? Math.min(
-                  ANIMATE_OUTPUT_TOKENS,
-                  chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
-                )
-              : chatInfo?.chat?.maxOutputTokens
+            outMax
           )
           // "Animate SVG": at most its worst case (the estimate counted exactly that).
           const limit = user.animate
@@ -3925,7 +3933,9 @@ export class ChatService {
     estimate: Cost,
     /** It carries the built-in image tool (it may make another image). */
     image: boolean,
-    user: Message
+    user: Message,
+    /** The step as it will be sent when the daily cap cuts it (null: it isn't). */
+    fitCap: (e: Cost) => Cost | null
   ): Promise<boolean> {
     // The limits of this step's gate decision (your OK, or the gate passing
     // without one): its final check compares them right before it's sent (1.9.1).
@@ -3933,12 +3943,30 @@ export class ChatService {
       live.limits = limitSnapshot(this.d.settings().spending)
       return true
     }
-    let need = gate({
-      estimate,
-      spending: this.d.settings().spending,
-      ...this.d.spend.snapshot(estimate),
-      ...this.from(user.origin, user.helper)
-    })
+    // Over the daily cap, a step is cut to what's left of it before it's sent
+    // (claimChat): the whole gate (budgets and their hard stops, the per-request
+    // limit, card charges) runs again on the step as it will be sent, in the
+    // same step as its snapshot (1.9.1, round 1 of the review). The cap's own
+    // block hid them.
+    const gateNow = (): ConfirmNeed | null => {
+      const g = gate({
+        estimate,
+        spending: this.d.settings().spending,
+        ...this.d.spend.snapshot(estimate),
+        ...this.from(user.origin, user.helper)
+      })
+      if (g?.reason !== 'daily-cap' || !g.blocked) return g
+      const sent = fitCap(estimate)
+      return sent
+        ? gate({
+            estimate: sent,
+            spending: this.d.settings().spending,
+            ...this.d.spend.snapshot(sent),
+            ...this.from(user.origin, user.helper)
+          })
+        : g
+    }
+    let need = gateNow()
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return decided()
     // The message was sent at a price that wasn't known: your OK for it covers
@@ -3986,12 +4014,7 @@ export class ChatService {
     if (user.estimate?.unknown) approved.add('unknown-price')
     for (;;) {
       if (!ok || live.abort.signal.aborted) break
-      const again = gate({
-        estimate,
-        spending: this.d.settings().spending,
-        ...this.d.spend.snapshot(estimate),
-        ...this.from(user.origin, user.helper)
-      })
+      const again = gateNow()
       if (!again || again.blocked || !uncovered(again, approved).length) {
         decided()
         break

@@ -30,6 +30,9 @@ import {
   type KeyHold
 } from './chat-harness'
 import { photo } from './edit-fixtures'
+import { pdf } from './doc-fixtures'
+import type { AttachedDoc } from '../src/main/edits/uploads'
+import type { Cost } from '../src/shared/providers/types'
 import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
@@ -527,5 +530,62 @@ describe('round 1 of the review: the limits are those of the gate decision, carr
     expect(t.status).toBe('failed')
     expect(t.error?.title).toBe(LIMITS_CHANGED)
     expect(h.spend.todayVideo().reserved).toBeCloseTo(0, 9)
+  })
+})
+
+describe('round 1 of the review: a step cut to fit the daily cap goes through the whole gate', () => {
+  it('cap room below the step, an overall hard stop with $0.10 left: it asks, nothing sent, and stops on No', async () => {
+    h = await chatHarness('fc-cap-cut', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1_000 } }
+    })
+    const s = h.chat.createSession()
+    // With a PDF in the chat, a later step is estimated at its whole allowed
+    // reply, so the cap's room can be below it and still fit a shorter one.
+    const doc = ((await h.uploads.add(pdf(1), 'Report.pdf')) as AttachedDoc).asset.id
+    // Right as the chat model wants to go on (its next step's gate): the cap's
+    // room set below that step, and an overall budget $0.10 from its hard stop.
+    const svc = h.chat as unknown as { nextStep: (...a: unknown[]) => Promise<boolean> }
+    const orig = svc.nextStep.bind(h.chat)
+    svc.nextStep = async (...a: unknown[]) => {
+      delete (svc as { nextStep?: unknown }).nextStep
+      const est = a[4] as Cost
+      const out = est.lines
+        .filter((l) => l.unit === 'output_token')
+        .reduce((x, l) => x + (l.usd ?? 0), 0)
+      const t = h!.spend.today()
+      h!.settings.spending.dailyCap = {
+        enabled: true,
+        usd: t.spent + t.reserved + est.usd - out / 2
+      }
+      h!.settings.spending.overall = { enabled: true, usd: t.spent + 0.1, hardStop: true }
+      return orig(...a)
+    }
+    await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { imageModel: FAKECO_IMAGE, files: [doc] })
+    )
+    let key = ''
+    let id = ''
+    let reason: string | undefined
+    await waitFor('the next step to ask', async () => {
+      const a = reply(await h!.messages(s.id))
+      const t = (a?.items ?? []).find(
+        (x): x is ReplyTool => x.type === 'tool' && x.name === 'next_step' && x.status === 'waiting'
+      )
+      if (t) {
+        key = t.key
+        id = a.id
+        reason = t.confirm?.reason
+      }
+      return !!t || a?.status === 'done'
+    })
+    // The step as it will be sent (cut to the cap) is over the budget's hard stop: it asks.
+    expect(reason).toBe('budget')
+    expect(openaiPosts('/v1/responses')()).toBe(1)
+    await h.chat.confirm(s.id, id, key, false)
+    const a = reply(await h.idle(s.id))
+    expect(openaiPosts('/v1/responses')()).toBe(1)
+    expect(a.status).toBe('done')
+    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
   })
 })
