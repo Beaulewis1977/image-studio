@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyTool } from '../src/shared/chat'
 import type { Draft } from '../src/shared/chat'
 import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
-import { LIMITS_CHANGED, LIMITS_STOPPED } from '../src/main/chat/service'
+import { CAP_REACHED, LIMITS_CHANGED, LIMITS_STOPPED } from '../src/main/chat/service'
 import { CompatClient } from '../src/main/providers/compat/client'
 import { CompatProvider } from '../src/main/providers/compat/provider'
 import { EndpointStore } from '../src/main/services/endpoints'
@@ -533,79 +533,20 @@ describe('round 1 of the review: the limits are those of the gate decision, carr
   })
 })
 
-describe('round 1 of the review: a step cut to fit the daily cap goes through the whole gate', () => {
-  it('cap room below the step, an overall hard stop with $0.10 left: it asks, nothing sent, and stops on No', async () => {
-    h = await chatHarness('fc-cap-cut', {
-      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1_000 } }
-    })
-    const s = h.chat.createSession()
-    // With a PDF in the chat, a later step is estimated at its whole allowed
-    // reply, so the cap's room can be below it and still fit a shorter one.
-    const doc = ((await h.uploads.add(pdf(1), 'Report.pdf')) as AttachedDoc).asset.id
-    // Right as the chat model wants to go on (its next step's gate): the cap's
-    // room set below that step, and an overall budget $0.10 from its hard stop.
-    const svc = h.chat as unknown as { nextStep: (...a: unknown[]) => Promise<boolean> }
-    const orig = svc.nextStep.bind(h.chat)
-    svc.nextStep = async (...a: unknown[]) => {
-      delete (svc as { nextStep?: unknown }).nextStep
-      const est = a[4] as Cost
-      const out = est.lines
-        .filter((l) => l.unit === 'output_token')
-        .reduce((x, l) => x + (l.usd ?? 0), 0)
-      const t = h!.spend.today()
-      h!.settings.spending.dailyCap = {
-        enabled: true,
-        usd: t.spent + t.reserved + est.usd - out / 2
-      }
-      h!.settings.spending.overall = { enabled: true, usd: t.spent + 0.1, hardStop: true }
-      return orig(...a)
-    }
-    await h.chat.send(
-      s.id,
-      h.draft('Create an image of a red apple', { imageModel: FAKECO_IMAGE, files: [doc] })
-    )
-    let key = ''
-    let id = ''
-    let reason: string | undefined
-    await waitFor('the next step to ask', async () => {
-      const a = reply(await h!.messages(s.id))
-      const t = (a?.items ?? []).find(
-        (x): x is ReplyTool => x.type === 'tool' && x.name === 'next_step' && x.status === 'waiting'
-      )
-      if (t) {
-        key = t.key
-        id = a.id
-        reason = t.confirm?.reason
-      }
-      return !!t || a?.status === 'done'
-    })
-    // The step as it will be sent (cut to the cap) is over the budget's hard stop: it asks.
-    expect(reason).toBe('budget')
-    expect(openaiPosts('/v1/responses')()).toBe(1)
-    await h.chat.confirm(s.id, id, key, false)
-    const a = reply(await h.idle(s.id))
-    expect(openaiPosts('/v1/responses')()).toBe(1)
-    expect(a.status).toBe('done')
-    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
-  })
-})
-
-describe('round 2 of the review: a step is fitted to the daily cap once, before its card', () => {
-  /** Another chat's hold (its key is never the reply's). */
-  const OTHER = 'another-chat'
+describe('round 3 of the review: a later step the daily cap blocks ends the reply (never shortened)', () => {
   const nextStepCard = (m: Message): ReplyTool | undefined =>
     (m.items ?? []).find((x): x is ReplyTool => x.type === 'tool' && x.name === 'next_step')
 
   /**
-   * A PDF chat (a later step is estimated at its whole allowed reply) whose
-   * next step is over the daily cap, fitted to it, and asks (a tiny
-   * per-request limit): `held` is another chat's hold at that moment. Returns
-   * once its Next step card waits, with the amount the card shows.
+   * A PDF chat (a later step is estimated at its whole allowed reply, so the
+   * cap's room can be below it and still fit a shorter one) whose model wants
+   * to go on after create_image. `atStep` runs as that step's gate starts,
+   * with its estimate and the output part of it.
    */
-  async function fittedCard(
+  async function pdfChat(
     name: string,
-    held: number
-  ): Promise<{ sid: string; id: string; key: string; shown: number; items: string[] }> {
+    atStep: (est: Cost, out: number) => void
+  ): Promise<{ sid: string }> {
     h = await chatHarness(name, {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 1_000 } }
     })
@@ -616,107 +557,94 @@ describe('round 2 of the review: a step is fitted to the daily cap once, before 
     svc.nextStep = async (...a: unknown[]) => {
       delete (svc as { nextStep?: unknown }).nextStep
       const est = a[4] as Cost
-      const out = est.lines
-        .filter((l) => l.unit === 'output_token')
-        .reduce((x, l) => x + (l.usd ?? 0), 0)
-      if (held > 0) h!.spend.reserve(OTHER, held, { openai: held })
-      const t = h!.spend.today()
-      // Room for half the step's output: it's cut to fit, then asks (over the per-request limit).
-      h!.settings.spending.dailyCap = {
-        enabled: true,
-        usd: t.spent + t.reserved + est.usd - out / 2
-      }
-      h!.settings.spending.askAboveUsd = 0.000_000_1
+      atStep(
+        est,
+        est.lines.filter((l) => l.unit === 'output_token').reduce((x, l) => x + (l.usd ?? 0), 0)
+      )
       return orig(...a)
     }
     await h.chat.send(
       s.id,
       h.draft('Create an image of a red apple', { imageModel: FAKECO_IMAGE, files: [doc] })
     )
-    let card: ReplyTool | undefined
+    return { sid: s.id }
+  }
+
+  /** Room under the cap for half the step's output: a shorter step would fit. */
+  const roomForHalf = (est: Cost, out: number): void => {
+    const t = h!.spend.today()
+    h!.settings.spending.dailyCap = { enabled: true, usd: t.spent + t.reserved + est.usd - out / 2 }
+  }
+
+  /** Nothing was held, written down, counted or sent for the step the cap blocked. */
+  function nothingForTheStep(a: Message): void {
+    expect(openaiPosts('/v1/responses')()).toBe(1)
+    const jobs = h!.jobs.forMessage(a.id)
+    expect(jobs.filter((j) => j.op === 'chat')).toHaveLength(1)
+    expect(jobs.every((j) => j.state === 'done')).toBe(true)
+    expect(jobs.some((j) => j.maybeCharged)).toBe(false)
+    const rows = h!.spend.rowsIn({ start: 0, end: Number.POSITIVE_INFINITY })
+    const ids = new Set(jobs.map((j) => j.id))
+    expect(rows.filter((r) => r.messageId === a.id).every((r) => ids.has(r.jobId ?? ''))).toBe(true)
+    expect(a.charged).not.toBe('maybe')
+    expect(h!.spend.today().reserved).toBeCloseTo(0, 9)
+  }
+
+  it('over the cap (a shorter step would fit): the reply ends, nothing held, written down or sent', async () => {
+    const c = await pdfChat('fc-cap-ends', roomForHalf)
+    const a = reply(await h!.idle(c.sid))
+    expect(a.status).toBe('done')
+    expect(a.notices?.some((n) => n.startsWith(CAP_REACHED))).toBe(true)
+    // Blocked before any card: nothing to OK.
+    expect(nextStepCard(a)).toBeUndefined()
+    nothingForTheStep(a)
+  })
+
+  it('a blocked result never sends, even when another reason would ask (the per-request limit)', async () => {
+    const c = await pdfChat('fc-cap-no-ask', (est, out) => {
+      roomForHalf(est, out)
+      h!.settings.spending.askAboveUsd = 0.000_000_1
+    })
+    const a = reply(await h!.idle(c.sid))
+    expect(a.status).toBe('done')
+    expect(a.notices?.some((n) => n.startsWith(CAP_REACHED))).toBe(true)
+    expect(nextStepCard(a)).toBeUndefined()
+    nothingForTheStep(a)
+  })
+
+  it('the cap’s room shrinks below the step while its card waits: on OK the reply ends, nothing sent', async () => {
+    const OTHER = 'another-chat'
+    // Room for the whole step, and it asks (the per-request limit).
+    let room = 0
+    const c = await pdfChat('fc-cap-shrinks', (est) => {
+      const t = h!.spend.today()
+      h!.settings.spending.dailyCap = { enabled: true, usd: t.spent + t.reserved + est.usd + 0.01 }
+      h!.settings.spending.askAboveUsd = 0.000_000_1
+      room = est.usd + 0.01
+    })
+    let key = ''
     let id = ''
-    await waitFor('the next step to ask', async () => {
-      const a = reply(await h!.messages(s.id))
+    await waitFor('the Next step card', async () => {
+      const a = reply(await h!.messages(c.sid))
       const t = a ? nextStepCard(a) : undefined
       if (t?.status === 'waiting') {
-        card = t
+        key = t.key
         id = a.id
       }
-      return !!card || a?.status === 'done'
+      return !!key || a?.status === 'done'
     })
-    expect(card).toBeDefined()
-    expect(openaiPosts('/v1/responses')()).toBe(1)
-    return {
-      sid: s.id,
-      id,
-      key: card!.key,
-      shown: card!.confirm!.estimateUsd,
-      items: card!.confirm!.items ?? [card!.confirm!.reason]
-    }
-  }
-
-  /** The reply's later chat step: its job and the request body it was sent with. */
-  function secondStep(asstId: string): { hold: number; tokens: number; sentMax: unknown } {
-    const job = h!.jobs.forMessage(asstId).filter((j) => j.op === 'chat')[1]!
-    const bodies = h!.fake.responses.bodies.filter((b) => b.path === '/v1/responses')
-    const body = bodies.at(-1)!.body as { max_output_tokens?: unknown }
-    return {
-      hold: job.hold ?? 0,
-      tokens: job.holdParts?.tokens ?? 0,
-      sentMax: body.max_output_tokens
-    }
-  }
-
-  it('Codex’s case: a $1 hold released while its card waits: it goes at the card’s amount, not more', async () => {
-    const c = await fittedCard('fc-fit-once', 1)
-    expect(c.items).toContain('over-limit')
-    // Another chat lets $1 go while the card waits: there's room for more now.
-    h!.spend.release(OTHER)
-    await h!.chat.confirm(c.sid, c.id, c.key, true)
+    expect(key).not.toBe('')
+    // Another chat holds 2 cents: the step no longer fits (a shorter one would).
+    h!.spend.reserve(OTHER, 0.02, { openai: 0.02 })
+    expect(room).toBeGreaterThan(0.02)
+    await h!.chat.confirm(c.sid, id, key, true)
     const a = reply(await h!.idle(c.sid))
     expect(a.status).toBe('done')
-    expect(openaiPosts('/v1/responses')()).toBe(2)
-    const step = secondStep(a.id)
-    // Held at exactly the card's amount, and sent with that hold's output tokens.
-    expect(step.hold).toBeCloseTo(c.shown, 9)
-    expect(step.sentMax).toBe(step.tokens)
-    expect(h!.spend.today().reserved).toBeCloseTo(0, 9)
-  })
-
-  it('the done card shows the amount it was fitted to and sent at', async () => {
-    const c = await fittedCard('fc-fit-card-ok', 0)
-    await h!.chat.confirm(c.sid, c.id, c.key, true)
-    const a = reply(await h!.idle(c.sid))
-    const card = nextStepCard(a)!
-    expect(card.status).toBe('done')
-    expect(card.estimate?.usd).toBeCloseTo(c.shown, 9)
-    expect(secondStep(a.id).hold).toBeCloseTo(c.shown, 9)
-  })
-
-  it('the skipped card shows the amount it was fitted to', async () => {
-    const c = await fittedCard('fc-fit-card-skip', 0)
-    await h!.chat.confirm(c.sid, c.id, c.key, false)
-    const a = reply(await h!.idle(c.sid))
+    expect(a.notices?.some((n) => n.startsWith(CAP_REACHED))).toBe(true)
     const card = nextStepCard(a)!
     expect(card.status).toBe('refused')
-    expect(card.estimate?.usd).toBeCloseTo(c.shown, 9)
-    expect(openaiPosts('/v1/responses')()).toBe(1)
-  })
-
-  it('the cap’s room shrinks below the card’s amount while it waits: the step stops, nothing sent', async () => {
-    const c = await fittedCard('fc-fit-shrunk', 0)
-    // Another chat holds a cent while the card waits: still room for a slightly
-    // shorter step, but it's never fitted again.
-    h!.spend.reserve(OTHER, 0.01, { openai: 0.01 })
-    await h!.chat.confirm(c.sid, c.id, c.key, true)
-    const a = reply(await h!.idle(c.sid))
-    expect(openaiPosts('/v1/responses')()).toBe(1)
-    expect(a.status).toBe('done')
-    expect(a.notices?.some((n) => n.startsWith('The chat model wasn’t asked to go on'))).toBe(true)
-    const card = nextStepCard(a)!
-    expect(card.status).toBe('refused')
-    expect(card.note).toMatch(/daily cap/)
+    expect(card.note).toMatch(/daily cap was reached/)
     h!.spend.release(OTHER)
-    expect(h!.spend.today().reserved).toBeCloseTo(0, 9)
+    nothingForTheStep(a)
   })
 })
