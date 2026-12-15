@@ -19,6 +19,7 @@
 import type { KeyKind } from '@shared/types'
 import { NetworkBlockedError, outboundAllowed } from '../../core/net-guard'
 import {
+  answeredTooLarge,
   BodyTooLargeError,
   readBounded,
   type Fetcher,
@@ -195,7 +196,7 @@ export class OpenAIClient {
         )
       return parsed as T
     } catch (err) {
-      throw this.wrap(err, o.signal, timeout.signal, sent && method === 'POST')
+      throw this.wrap(err, o.signal, timeout.signal, sent && method === 'POST', o.maxBytes)
     } finally {
       clearTimeout(timer)
     }
@@ -267,11 +268,17 @@ export class OpenAIClient {
     err: unknown,
     outer: AbortSignal | undefined,
     own: AbortSignal,
-    reached: boolean
+    reached: boolean,
+    /** The answer's size limit (an answer read whole). */
+    limit = DEFAULT_MAX_BYTES
   ): OpenAIError {
     if (err instanceof OpenAIError) return err
     if (err instanceof NetworkBlockedError)
       return new OpenAIError(transportError('blocked', err.message))
+    // An answer OpenAI made and sent whole, over the app's limit for one reply
+    // (1.9.2): it was made, so it's counted at what was held for it.
+    if (reached && answeredTooLarge(err))
+      return new OpenAIError(tooLargeToKeep('OpenAI', limit), true)
     if (err instanceof BodyTooLargeError)
       return new OpenAIError(
         { kind: 'unknown', title: 'Answer too large', message: err.message, retryable: false },
@@ -293,5 +300,19 @@ export class OpenAIClient {
         retryable: true
       })
     return res.data.filter((m): m is ApiModel => !!m && typeof m.id === 'string')
+  }
+}
+
+/**
+ * An answer OpenAI made and sent whole, over the app's limit for one reply
+ * (1.9.2): nothing in it could be read. It's counted at what was held for it.
+ */
+export function tooLargeToKeep(who: string, limit: number): ApiErrorInfo {
+  return {
+    kind: 'unknown',
+    title: 'Too large to keep',
+    message: `${who} sent back more than the app’s ${Math.round(limit / 1024 / 1024)} MB limit for one reply, so it couldn’t be read and nothing in it was saved. It’s counted at what was held for it, and may have been charged. Ask for fewer images or a smaller size.`,
+    retryable: false,
+    tooLarge: true
   }
 }
