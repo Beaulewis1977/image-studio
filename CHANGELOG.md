@@ -3,6 +3,84 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.9.1: The final limits check, and costs at the prices a request was held with
+
+Money robustness, part A: two rules for every paid request. No new
+dependencies, hosts, settings or screens, and no change to what's sent to
+any provider (nothing here depends on a provider's docs).
+
+### Changed
+
+- **Your limits are checked once more as the very last step before every
+  paid request is sent:** every chat step (OpenAI, Google Gemini and custom
+  endpoints), OpenAI and custom-endpoint images (Direct mode, Remove
+  background, variations, Regenerate and the chat's `create_image` /
+  `edit_image`), and Google images and video. If a limit setting (the daily
+  cap on or off and its amount, the per-request "ask above" amount, any
+  budget's amount or hard stop) changed since the request was last checked
+  against your limits (your OK, or the check that needed none), nothing is
+  held or sent, and it isn't charged: "Your limits changed … Ask again."
+  1.8.3 did this for Google images and video only; for OpenAI and
+  custom-endpoint images it was set up but never ran.
+- **A later step of a chat reply** is checked against its own step's check
+  (when the chat model wants to go on, after the Next step card's OK if one
+  was shown), so a limit you change while a reply works is checked again
+  there. A later step stopped by the final check ends the reply where it is,
+  with what it already made ("Your spending limits stopped a request right
+  before it was sent …"), as a stopped tool call does since 1.8.3.
+- **Google video** (Direct mode and the chat's `create_video`) also stops for
+  a limit setting changed since your OK (it ran the gate again only).
+- A chat request whose daily cap was turned on while it was being written
+  down isn't sent now (before, it was sent, held at its upper bound).
+- **A request counts at the prices it was held with**, not at the prices in
+  Settings when it finishes. Each request records its models' prices with
+  its job (the chat, image and video models, the SVG author, and the 2.5
+  model OpenAI's image tool may use in place of 2.6), kept over a restart.
+  Changing a price (your own price, a new model's or a custom endpoint's)
+  applies from the next request. A request held with no price set stays
+  unpriced (not counted, as before); one held with a price keeps it.
+  Requests sent before 1.9.1 count as they did.
+
+### Fixed
+
+- **Stop pressed while a request was being prepared** (while its key was
+  read): nothing was sent, so it's no longer "may have been charged" on
+  OpenAI and custom endpoints, and a chat step stops there at once (it used
+  to be sent first, then cancelled).
+
+### Known limits
+
+- Removed from 1.9.0's Known limits: "The daily cap is checked when a chat
+  request is held, not again right before it's sent" (the final check) and
+  "If you change a model's prices while a request is under way, it's
+  counted at the new prices when it finishes" (held prices). None of
+  1.8.3's Known limits is removed here: those left are for 1.9.2 or later.
+- A reply already under way keeps the models it started with: hiding a
+  model or changing its ticks applies from the next message (as in 1.9.0).
+  Its limits are checked before each of its requests, and each request
+  counts at the prices it was held with.
+- Any limit setting changed after a request's last check stops it, even a
+  change that would let it through (raising the cap, say): send it again.
+- A step that waited for its Next step card is held at the prices in
+  Settings when you OK it; the card's estimate may have used older ones.
+- The Batch page keeps its own checks (unchanged).
+- Still as in 1.8.3 and 1.9.0, for 1.9.2: quitting while images are being
+  saved, replies over 96 MB, a repeated tool-call id, a cost that can't be
+  written, the 2.6 → 2.5 stand-in's own OK, "may have been charged" on a
+  duplicated chat and a stopped message, Regenerate's SVG author, the
+  remembered SVG refusal, a settings write that fails after it was
+  reported saved, and Cancel against an OK'd Retry.
+
+### Behind the scenes
+
+- One check (`PaidWork.finalCheck`) on every path; the OpenAI and
+  custom-endpoint clients call it right after the key read, as the Gemini
+  client already did, with nothing awaited from there to the request.
+- Jobs carry `prices` (additive: checked once that the 1.9.0 code reads a
+  1.9.1 journal unchanged).
+- Tests hold each paid request at its key read (the last await before the
+  check) and release it, with no clock.
+
 ## 1.9.0: Model manager
 
 New chat models from OpenAI's and Google's models lists, and hiding models.
