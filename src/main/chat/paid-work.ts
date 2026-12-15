@@ -1,7 +1,7 @@
 // Where money is held, charged and released (moved unchanged from service.ts
 // in Step 0, so chat rounds, Direct mode, restart recovery and every tool call
 // go through one place):
-//   - capBlock / claim / claimChat: the daily cap's hard stop, checked
+//   - capBlock / claim / claimChat / claimFitted: the daily cap's hard stop, checked
 //     synchronously just before a request reserves what it may cost;
 //   - keepHold: what's held for a request that may still be running stays held;
 //   - charge / settle: a completed request's cost is counted once by its
@@ -37,6 +37,18 @@ export function scaledTo(c: Cost, usd: number): Cost {
     usd,
     lines: c.lines.map((l) => ({ ...l, usd: l.usd === null ? null : l.usd * k }))
   }
+}
+
+/**
+ * A chat request fitted to the daily cap (fitChat's sums): `of`, the cost it's
+ * worked out from (its bound, or its estimate); `held`, what's held for it
+ * (USD); the output tokens it's sent with, and how its hold splits.
+ */
+export interface ChatFit {
+  of: Cost
+  held: number
+  maxOutputTokens?: number
+  parts: HoldParts
 }
 
 /** The final limits check refused a request (1.8.3; every paid request from 1.9.1). */
@@ -349,19 +361,48 @@ export class PaidWork {
   }
 
   /**
+   * A later chat step already fitted to the daily cap before its Next step
+   * card (1.9.1, round 2 of the review): held at exactly that amount and sent
+   * with exactly its output tokens, never fitted again (not even when room has
+   * freed up since). When the room has shrunk below it, it's blocked: nothing
+   * is held or sent.
+   */
+  claimFitted(
+    key: string,
+    fit: ChatFit
+  ): { block?: ConfirmNeed; maxOutputTokens?: number; held?: number; parts?: HoldParts } {
+    this.d.spend.release(key)
+    const cap = this.d.settings().spending.dailyCap
+    const t = this.d.spend.today()
+    // The same sums as when it was fitted, so only a real shortfall stops it
+    // (a millionth of a cent allows for rounding).
+    if (
+      this.d.spend.unreadable ||
+      (cap.enabled && t.spent + t.reserved + fit.held > cap.usd + 1e-8)
+    ) {
+      const block = this.capBlock(scaledTo(fit.of, fit.held))
+      if (block) return { block }
+    }
+    this.d.spend.reserve(key, fit.held, shareByProvider(fit.of, fit.held))
+    return {
+      ...(fit.maxOutputTokens !== undefined ? { maxOutputTokens: fit.maxOutputTokens } : {}),
+      held: fit.held,
+      parts: fit.parts
+    }
+  }
+
+  /**
    * What a chat request is held and sent as, nothing held yet (claimChat's
    * sums): with the daily cap on, its bound with its output tokens cut to
    * what's left today. `of`: the cost it's worked out from (its bound, or its
-   * estimate), `held` of it. Read by a later step's gate too (1.9.1, round 1
-   * of the review): a step shrunk to fit the cap is gated as it will be sent.
+   * estimate), `held` of it. A later step over the cap is fitted with this
+   * once, before its Next step card (1.9.1, rounds 1 and 2 of the review).
    */
   fitChat(
     estimate: Cost,
     bound: Cost | null,
     modelMax: number | undefined
-  ):
-    | { block: ConfirmNeed }
-    | { block?: undefined; of: Cost; held: number; maxOutputTokens?: number; parts: HoldParts } {
+  ): { block: ConfirmNeed } | ({ block?: undefined } & ChatFit) {
     const cap = this.d.settings().spending.dailyCap
     // With the cap on, its checks use the upper bound (or the estimate, when the provider gives none).
     const est = cap.enabled && bound ? bound : estimate

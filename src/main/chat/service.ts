@@ -164,7 +164,8 @@ import {
   maybeKey,
   PaidWork,
   scaledTo,
-  SPEND_UNREADABLE
+  SPEND_UNREADABLE,
+  type ChatFit
 } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
@@ -3448,12 +3449,15 @@ export class ChatService {
       : chatInfo?.chat?.maxOutputTokens
     // A step as it will be sent when the daily cap cuts it to what's left
     // today (claimChat's sums, nothing held), or null when the cap is off or
-    // stops it: a later step's gate runs on this (1.9.1, round 1 of the review).
-    const fitCap = (e: Cost): Cost | null => {
+    // stops it: worked out once, before a later step's card, and that step is
+    // gated, shown, held and sent as this (1.9.1, rounds 1 and 2 of the review).
+    const fitCap = (e: Cost): ChatFit | null => {
       if (!this.capOn()) return null
       const f = this.paid.fitChat(e, this.roundBound(send, req), outMax)
-      return f.block ? null : scaledTo(f.of, f.held)
+      return f.block ? null : f
     }
+    // A later step fitted to the cap before its card (else undefined).
+    let fit: ChatFit | undefined
     // A reply that ends right after its tools ran, with no further round (a
     // refused send, "Send now", the tool-step limit): the provider's note is
     // rebuilt from the context that holds their results, so every call it
@@ -3522,11 +3526,29 @@ export class ChatService {
         this.inputDims(user.attachments),
         !!user.animate
       )
+      fit = undefined
       if (round > 0) {
-        const go = await this.nextStep(sid, rt, asstId, live, estimate, native, user, fitCap)
-        if (!go) break
-        // The wait may have been long: the cap may have been turned on meanwhile.
-        if (capDrop())
+        const next = await this.nextStep(sid, rt, asstId, live, estimate, native, user, fitCap)
+        if (!next.go) {
+          // The room under the daily cap shrank below the step while its card
+          // waited: it isn't fitted again, it stops (nothing sent).
+          if (next.block) {
+            const block = next.block
+            this.patch(sid, rt, asstId, (m) => ({
+              ...m,
+              notices: [
+                ...(m.notices ?? []),
+                `The chat model wasn’t asked to go on: ${block.message}`
+              ]
+            }))
+          }
+          break
+        }
+        fit = next.fit
+        // The wait may have been long: the cap may have been turned on meanwhile
+        // (only a step it was off for: one fitted to it had already dropped the tool).
+        if (capDrop()) {
+          fit = undefined
           estimate = this.roundEstimate(
             send,
             req,
@@ -3535,6 +3557,7 @@ export class ChatService {
             this.inputDims(user.attachments),
             !!user.animate
           )
+        }
         // What a built-in "edit" in this step most likely changed: the newest
         // image so far, the ones this reply made included.
         if (native) editParent = this.newestImage(rt, user.id, asstId)
@@ -3556,12 +3579,16 @@ export class ChatService {
         let capped = false
         for (;;) {
           const stamp = this.paid.capStamp()
-          const { block, maxOutputTokens, held, parts } = this.paid.claimChat(
-            asstId,
-            estimate,
-            this.capOn() ? this.roundBound(send, req) : null,
-            outMax
-          )
+          // A step fitted to the cap before its card: exactly what the card
+          // showed, or nothing (never fitted again after your OK).
+          const { block, maxOutputTokens, held, parts } = fit
+            ? this.paid.claimFitted(asstId, fit)
+            : this.paid.claimChat(
+                asstId,
+                estimate,
+                this.capOn() ? this.roundBound(send, req) : null,
+                outMax
+              )
           // "Animate SVG": at most its worst case (the estimate counted exactly that).
           const limit = user.animate
             ? Math.min(
@@ -3886,7 +3913,9 @@ export class ChatService {
    * A later step of a reply (after its tools ran): the spending gate on its
    * estimate (one image included when it carries the built-in image tool), as
    * for a new message. When the gate asks, a "Next step" card waits for your
-   * OK. False: you chose Skip, and the reply ends here (what it made is kept).
+   * OK. Not `go`: you chose Skip, or (`block`) the daily cap's room shrank
+   * below the step while its card waited, and the reply ends here (what it
+   * made is kept). `fit`: the step fitted to the cap before its card.
    */
   private async nextStep(
     sid: string,
@@ -3898,38 +3927,32 @@ export class ChatService {
     image: boolean,
     user: Message,
     /** The step as it will be sent when the daily cap cuts it (null: it isn't). */
-    fitCap: (e: Cost) => Cost | null
-  ): Promise<boolean> {
-    // The limits of this step's gate decision (your OK, or the gate passing
-    // without one): its final check compares them right before it's sent (1.9.1).
-    const decided = (): true => {
-      live.limits = limitSnapshot(this.d.settings().spending)
-      return true
-    }
-    // Over the daily cap, a step is cut to what's left of it before it's sent
-    // (claimChat): the whole gate (budgets and their hard stops, the per-request
-    // limit, card charges) runs again on the step as it will be sent, in the
-    // same step as its snapshot (1.9.1, round 1 of the review). The cap's own
-    // block hid them.
-    const gateNow = (): ConfirmNeed | null => {
-      const g = gate({
-        estimate,
+    fitCap: (e: Cost) => ChatFit | null
+  ): Promise<{ go: true; fit?: ChatFit } | { go: false; block?: ConfirmNeed }> {
+    const gateOn = (e: Cost): ConfirmNeed | null =>
+      gate({
+        estimate: e,
         spending: this.d.settings().spending,
-        ...this.d.spend.snapshot(estimate),
+        ...this.d.spend.snapshot(e),
         ...this.from(user.origin, user.helper)
       })
-      if (g?.reason !== 'daily-cap' || !g.blocked) return g
-      const sent = fitCap(estimate)
-      return sent
-        ? gate({
-            estimate: sent,
-            spending: this.d.settings().spending,
-            ...this.d.spend.snapshot(sent),
-            ...this.from(user.origin, user.helper)
-          })
-        : g
+    // Over the daily cap, a step is cut to what's left of it before it's sent:
+    // fitted once, here, before its card (1.9.1, round 2 of the review). The
+    // whole gate (budgets and their hard stops, the per-request limit, card
+    // charges; round 1: the cap's own block hid them), the card, the card's
+    // saved amount, the hold and the request all use that one amount, and it's
+    // never fitted again after your OK, not even upward when room frees up
+    // while the card waits.
+    const first = gateOn(estimate)
+    const fit = (first?.reason === 'daily-cap' && first.blocked && fitCap(estimate)) || undefined
+    const shown = fit ? scaledTo(fit.of, fit.held) : estimate
+    // The limits of this step's gate decision (your OK, or the gate passing
+    // without one): its final check compares them right before it's sent (1.9.1).
+    const decided = (): { go: true; fit?: ChatFit } => {
+      live.limits = limitSnapshot(this.d.settings().spending)
+      return { go: true, ...(fit ? { fit } : {}) }
     }
-    let need = gateNow()
+    let need = fit ? gateOn(shown) : first
     // A hard stop is the daily cap's (checked just below, before it's sent).
     if (!need || need.blocked) return decided()
     // The message was sent at a price that wasn't known: your OK for it covers
@@ -3938,9 +3961,9 @@ export class ChatService {
     // the known part is checked on its own).
     if (need.reason === 'unknown-price' && user.estimate?.unknown) {
       const known = gate({
-        estimate: { ...estimate, unknown: false },
+        estimate: { ...shown, unknown: false },
         spending: this.d.settings().spending,
-        ...this.d.spend.snapshot(estimate),
+        ...this.d.spend.snapshot(shown),
         ...this.from(user.origin, user.helper)
       })
       if (!known || known.blocked) return decided()
@@ -3961,7 +3984,8 @@ export class ChatService {
       icon: 'sparkles',
       summary: image ? 'May make another image' : 'The chat model wants to go on',
       status: 'waiting',
-      estimate,
+      // What it's held and sent as (fitted to the cap: that amount, kept when it's done or skipped).
+      estimate: shown,
       confirm: {
         ...need,
         message: `The chat model wants to go on${image ? ', and may make another image' : ''}. ${need.message}`
@@ -3969,17 +3993,24 @@ export class ChatService {
     })
     this.setActivity(sid, 'waiting')
     let ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
-    // Your OK covers the reasons it was shown: the gate runs again, and a new
-    // one (another chat filled a budget while this waited) asks again. A hard
-    // stop is the daily cap's, checked before it's sent.
+    // Your OK covers the reasons it was shown: the gate runs again on the same
+    // amount, and a new one (another chat filled a budget while this waited)
+    // asks again. The daily cap's room shrunk below it: it stops (never fitted
+    // again), nothing sent.
     const approved = new Set<string>(needItems(need))
     // A message sent at a price that wasn't known: your OK for it covers its steps' unknown prices.
     if (user.estimate?.unknown) approved.add('unknown-price')
+    let go: { go: true; fit?: ChatFit } | undefined
+    let capStop: ConfirmNeed | undefined
     for (;;) {
       if (!ok || live.abort.signal.aborted) break
-      const again = gateNow()
-      if (!again || again.blocked || !uncovered(again, approved).length) {
-        decided()
+      const again = gateOn(shown)
+      if (again?.blocked) {
+        capStop = again
+        break
+      }
+      if (!again || !uncovered(again, approved).length) {
+        go = decided()
         break
       }
       for (const r of needItems(again)) approved.add(r)
@@ -3994,13 +4025,19 @@ export class ChatService {
     this.setActivity(sid, 'busy')
     this.patchItem(sid, rt, asstId, key, (i) => ({
       ...(i as ReplyTool),
-      status: ok ? 'done' : live.abort.signal.aborted ? 'cancelled' : 'refused',
+      status: go ? 'done' : live.abort.signal.aborted ? 'cancelled' : 'refused',
       confirm: undefined,
-      ...(ok ? {} : { note: 'Not sent (you chose Skip). The reply ends here.' })
+      ...(go
+        ? {}
+        : {
+            note: capStop
+              ? 'Not sent: your daily cap’s room shrank while this waited. The reply ends here.'
+              : 'Not sent (you chose Skip). The reply ends here.'
+          })
     }))
     if (live.abort.signal.aborted)
       throw new ProviderError(appError('cancelled', 'Stopped', 'The reply was stopped.'), 'no')
-    return ok
+    return go ?? { go: false, ...(capStop ? { block: capStop } : {}) }
   }
 
   /** Wait for your OK on a tool call (false when stopped). */
