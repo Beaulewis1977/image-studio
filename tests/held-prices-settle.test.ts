@@ -506,3 +506,39 @@ describe('round 1 of the review: a job reads its prices once, with its estimate'
     settledAsHeld(step, before)
   })
 })
+
+describe('round 1 of the review: an SVG author the provider picks', () => {
+  it('Default author: the reported author (gpt-5.5), its price raised 10x meanwhile, settles at the held price', async () => {
+    h = await chatHarness('hp-svg-default', CAP_OFF)
+    const s = h.chat.createSession()
+    const held = h.holdKey('openai')
+    const user = await h.chat.send(
+      s.id,
+      h.draft('a bakery logo', {
+        mode: 'direct',
+        imageModel: FLARE,
+        image: {
+          size: '1024x1024',
+          quality: 'medium',
+          count: 1,
+          format: 'svg',
+          background: 'auto',
+          partialImages: 0,
+          extras: { moderation: 'auto', svgModel: 'default' }
+        }
+      })
+    )
+    // OpenAI's own author has no price of its own in the estimate: you OK it first.
+    await okMessage(s.id, user.id)
+    await held.reached
+    const before = h.registry.prices()
+    raise('openai', 'gpt-5.5')
+    held.release()
+    const a = reply(await h.idle(s.id))
+    const [job] = jobsOf(a, 'image')
+    const lines = h.jobs.get(job.id)!.settle!.cost.lines
+    expect(lines.some((l) => l.model.model === 'gpt-5.5')).toBe(true)
+    settledAsHeld(job, before)
+    expect(job.prices?.models).toContain('openai:gpt-5.5')
+  })
+})

@@ -314,6 +314,15 @@ export const VIDEO_NO_RETRY =
 export const ENDPOINT_REMOVED =
   'This endpoint was removed. Add it again in Settings → Providers & accounts.'
 
+/** The units a chat model is priced in (an author a provider picks is one). */
+const CHAT_UNITS: ReadonlySet<string> = new Set([
+  'input_token',
+  'cached_input_token',
+  'cache_write_token',
+  'cache_write_long_token',
+  'output_token'
+])
+
 /** Why a provider can't be used yet: removed, or no key. */
 function needsKey(p: Provider | undefined): string {
   return p?.info.removed ? ENDPOINT_REMOVED : `Add a ${p?.info.label ?? ''} key in Settings first.`
@@ -1440,13 +1449,46 @@ export class ChatService {
   ): HeldPrices {
     // Read now: called in the same step as the estimate it goes with.
     const refs = [...this.modelsUsed(send, m).map((u) => u.ref), ...also]
+    const tables = this.d.registry.prices()
+    // An author the provider picks (OpenAI's SVG author left at Default):
+    // every model it prices in chat tokens, so whichever one it reports
+    // settles at held prices too (1.9.1, round 1 of the review).
+    if (this.providerPicks(send, m))
+      for (const e of tables[send.imageModel.provider]?.entries ?? [])
+        if (CHAT_UNITS.has(e.unit))
+          refs.push({ provider: send.imageModel.provider, model: e.model })
     // The provider's own image tool may switch to a stand-in within the request.
     if (send.mode === 'chat' && send.imageModel.provider === send.chatModel.provider)
       for (const model of this.d.registry
         .get(send.chatModel.provider)
         ?.chat?.imageToolModels?.(send.imageModel.model) ?? [])
         refs.push({ provider: send.imageModel.provider, model })
-    return heldPrices(refs, this.d.registry.prices())
+    return heldPrices(refs, tables)
+  }
+
+  /**
+   * A model-naming option (OpenAI's SVG author) that goes with this request
+   * left for the provider to pick (its default, or one that can't be sent):
+   * the model that bills for it is the provider's choice.
+   */
+  private providerPicks(
+    send: SendOptions,
+    m: { attachments?: readonly MessageAttachment[] }
+  ): boolean {
+    if (send.mode === 'general' || (send.mode === 'direct' && send.directVideo && send.videoModel))
+      return false
+    const forEdit = send.mode === 'direct' ? [!!m.attachments?.length] : [false, true]
+    const info = this.d.registry.model(send.imageModel)
+    const caps = info?.image
+    if (!caps) return false
+    return caps.extras.some((spec) => {
+      if (spec.kind !== 'choice' || !spec.namesModel) return false
+      const saved = send.image.extras?.[spec.id]
+      if (!spec.unavailable && typeof saved === 'string' && saved !== spec.default) return false
+      return forEdit.some((edit) =>
+        extraApplies(spec, coerceImageOptions(send.image, caps, info.label, edit).value)
+      )
+    })
   }
 
   private modelsUsed(
