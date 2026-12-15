@@ -18,7 +18,7 @@ import {
   guardFetch,
   type NetPolicy
 } from '../src/main/core/net-guard'
-import { createFetcher, createStreamFetcher } from '../src/main/net/http'
+import { createFetcher, createStreamFetcher, type Fetcher } from '../src/main/net/http'
 import { OpenAIClient } from '../src/main/providers/openai/client'
 import { ModelsService } from '../src/main/providers/openai/models-service'
 import { OpenAIProvider } from '../src/main/providers/openai/provider'
@@ -136,6 +136,12 @@ export interface ChatHarness {
   policy: NetPolicy
   /** Hold the provider's next key reads (its requests wait right before the final check). */
   holdKey(provider: 'openai' | 'google'): KeyHold
+  /**
+   * The most an answer read whole (not streamed) may be, for OpenAI and Google
+   * (1.9.2): a test sets a few KB to see a reply over the app's own limit
+   * without building one that big (the clients still name their own limit).
+   */
+  answerCap: { value: number }
   /** Choose another library folder (as in Settings → Library & files). */
   setLibrary(dir: string): void
   /**
@@ -214,9 +220,13 @@ export async function chatHarness(
   const guarded = guardFetch(fetch, () => policy)
   const roots = (): string[] => [dataDir, lib.value]
   const gates = { openai: keyGate(), google: keyGate() }
+  const answerCap = { value: Number.POSITIVE_INFINITY }
+  const plain = createFetcher(guarded)
+  const capped: Fetcher = (url, init, maxBytes) =>
+    plain(url, init, Math.min(maxBytes, answerCap.value))
   const client = new OpenAIClient({
     base: checkApiBase(fake.base, true),
-    fetcher: createFetcher(guarded),
+    fetcher: capped,
     streamFetcher: createStreamFetcher(guarded),
     getKey: async () => {
       await gates.openai.wait()
@@ -226,7 +236,7 @@ export async function chatHarness(
   const geminiKey = { value: FAKE_GEMINI_KEY }
   const geminiClient = new GeminiClient({
     base: checkApiBase(gemini.base, true),
-    fetcher: createFetcher(guarded),
+    fetcher: capped,
     streamFetcher: createStreamFetcher(guarded),
     getKey: async () => {
       await gates.google.wait()
@@ -245,7 +255,8 @@ export async function chatHarness(
     key,
     grants,
     policy,
-    holdKey: (provider: 'openai' | 'google') => gates[provider].hold()
+    holdKey: (provider: 'openai' | 'google') => gates[provider].hold(),
+    answerCap
   } as ChatHarness
   // The stores the app flushes when it quits (src/main/index.ts), besides the
   // database: a restart waits for their debounced saves, as the app does.

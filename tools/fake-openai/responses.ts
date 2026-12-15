@@ -205,8 +205,10 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   const fileName = /\bname:(\S+)/.exec(prompt)?.[1]
   const readSkill = !!skillName && fnNames.includes('load_skill') && !afterTool
   // Tests only (1.8.3): with "retry", a refusal because the limits changed
-  // is answered by calling the image tool again (the case the app stops).
-  const afterRefusal = afterTool && /\bretry\b/.test(prompt) && /limits changed/i.test(lastOutput)
+  // is answered by calling the image tool again (the case the app stops); and
+  // (1.9.2) so is a failed image ("Failed: …"), which may have been charged.
+  const afterRefusal =
+    afterTool && /\bretry\b/.test(prompt) && /limits changed|^Failed:/i.test(lastOutput)
   // After the skill was read (or the image call waited for it), the image is made.
   const imageNow =
     (wantsImage && !afterTool && (!readSkill || sameStep)) || afterSkill || afterRefusal
