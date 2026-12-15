@@ -321,6 +321,10 @@ function hardStopText(need: ConfirmNeed): string {
 }
 
 export { LIMITS_CHANGED }
+/** Regenerate with an SVG author that can't be used (1.9.2): where to pick another. */
+export const REGENERATE_AUTHOR =
+  'Regenerate uses the SVG author this image was made with: to make it with another, open the image’s What was sent and use Reuse in Direct.'
+
 /** A reply stopped because the final limits check refused a tool's send (1.8.3). */
 export const LIMITS_STOPPED =
   'Your spending limits stopped a request right before it was sent (nothing was charged), so this reply stopped here. Send a new message to ask again.'
@@ -1825,6 +1829,20 @@ export class ChatService {
       const opt = (src.options ?? {}) as Record<string, unknown>
       for (const k of ['size', 'quality', 'format', 'background'] as const)
         if (typeof opt[k] === 'string') draft.image[k] = opt[k] as string
+      // …and every other option it was made with (1.9.2: the SVG author, GIF
+      // frames, moderation…; before, they came from the chat's own options).
+      // They're checked as any send's: an SVG author that's hidden or gone is
+      // refused, never swapped.
+      if (opt.extras && typeof opt.extras === 'object' && !Array.isArray(opt.extras))
+        draft.image.extras = {
+          ...draft.image.extras,
+          ...Object.fromEntries(
+            Object.entries(opt.extras as Record<string, unknown>).filter(
+              (e): e is [string, OptionValue] =>
+                ['string', 'number', 'boolean'].includes(typeof e[1])
+            )
+          )
+        }
       draft.image.count = 1
       const lin = src.lineage
       if (lin?.inputIds.length) {
@@ -1863,7 +1881,24 @@ export class ChatService {
     o: ActionOptions = {},
     origin?: RequestOrigin
   ): Promise<Estimate> {
-    return this.estimate(sid, await this.actionDraft(base, action, o), origin)
+    const draft = await this.actionDraft(base, action, o)
+    const est = await this.estimate(sid, draft, origin)
+    // Regenerate keeps the SVG author the image was made with (1.9.2). When
+    // that's what can't be used (its image model can), it says where to pick
+    // another (its dialog offers only an image model).
+    const refused = est.confirm?.reason === 'model-unavailable' ? est.confirm : undefined
+    if (
+      action.kind === 'regenerate' &&
+      refused &&
+      !modelRefusal(
+        this.d.registry.catalog(),
+        this.d.settings().models.hidden,
+        [{ ref: draft.imageModel, use: 'image' }],
+        new Date(this.now())
+      )
+    )
+      return { ...est, confirm: { ...refused, message: `${refused.message} ${REGENERATE_AUTHOR}` } }
+    return est
   }
 
   /** Send an image card action (into the queue like any message). */
