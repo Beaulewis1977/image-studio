@@ -18,7 +18,8 @@ any provider (nothing here depends on a provider's docs).
   `edit_image`), and Google images and video. If a limit setting (the daily
   cap on or off and its amount, the per-request "ask above" amount, any
   budget's amount or hard stop) changed since the request was last checked
-  against your limits (your OK, or the check that needed none), nothing is
+  against your limits (your OK, or the check that needed none; the limits
+  of that check go with the request, never read again later), nothing is
   held or sent, and it isn't charged: "Your limits changed … Ask again."
   1.8.3 did this for Google images and video only; for OpenAI and
   custom-endpoint images it was set up but never ran.
@@ -28,18 +29,27 @@ any provider (nothing here depends on a provider's docs).
   there. A later step stopped by the final check ends the reply where it is,
   with what it already made ("Your spending limits stopped a request right
   before it was sent …"), as a stopped tool call does since 1.8.3.
+- **A later step over the daily cap** is cut to what's left of the cap, as
+  before, but now checked as it will be sent against your budgets and their
+  hard stops, the per-request limit and card charges: it goes only if they
+  pass, asks on its Next step card if one needs your OK, and stops at a
+  hard stop. Before, the cap's own stop hid them and the cut step was sent.
 - **Google video** (Direct mode and the chat's `create_video`) also stops for
   a limit setting changed since your OK (it ran the gate again only).
 - A chat request whose daily cap was turned on while it was being written
   down isn't sent now (before, it was sent, held at its upper bound).
-- **A request counts at the prices it was held with**, not at the prices in
-  Settings when it finishes. Each request records its models' prices with
-  its job (the chat, image and video models, the SVG author, and the 2.5
-  model OpenAI's image tool may use in place of 2.6), kept over a restart.
-  Changing a price (your own price, a new model's or a custom endpoint's)
-  applies from the next request. A request held with no price set stays
-  unpriced (not counted, as before); one held with a price keeps it.
-  Requests sent before 1.9.1 count as they did.
+- **A request counts at the prices it was estimated with**, not at the
+  prices in Settings when it finishes. Each request reads its prices once,
+  when its estimate is made, and its estimate, upper bound, hold and cost
+  all use them; they're recorded with its job (the chat, image and video
+  models, the SVG author, and the 2.5 model OpenAI's image tool may use in
+  place of 2.6; with the SVG author left at Default, every chat model
+  OpenAI may pick) and kept over a restart. Changing a price (your own
+  price, a new model's or a custom endpoint's), even while a request waits
+  for your OK, applies from the next request. A request estimated with no
+  price set stays unpriced (not counted, as before); one with a price keeps
+  it. Requests sent before 1.9.1 count as they did, and so does a job whose
+  recorded prices can't be read.
 
 ### Fixed
 
@@ -61,8 +71,6 @@ any provider (nothing here depends on a provider's docs).
   counts at the prices it was held with.
 - Any limit setting changed after a request's last check stops it, even a
   change that would let it through (raising the cap, say): send it again.
-- A step that waited for its Next step card is held at the prices in
-  Settings when you OK it; the card's estimate may have used older ones.
 - The Batch page keeps its own checks (unchanged).
 - Still as in 1.8.3 and 1.9.0, for 1.9.2: quitting while images are being
   saved, replies over 96 MB, a repeated tool-call id, a cost that can't be
@@ -77,7 +85,11 @@ any provider (nothing here depends on a provider's docs).
   custom-endpoint clients call it right after the key read, as the Gemini
   client already did, with nothing awaited from there to the request.
 - Jobs carry `prices` (additive: checked once that the 1.9.0 code reads a
-  1.9.1 journal unchanged).
+  1.9.1 journal unchanged), checked whole before any of it is used.
+- Codex review round 1: the limits of a request's gate decision are carried
+  to its final check; a later step cut to fit the cap gets the whole gate;
+  prices are read once with the estimate; an SVG author OpenAI picks
+  settles at held prices; malformed held prices fall back to today's.
 - Tests hold each paid request at its key read (the last await before the
   check) and release it, with no clock.
 
