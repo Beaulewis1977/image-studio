@@ -76,7 +76,11 @@ function Item({
               Retires {formatDay(item.shutdownDate)}
             </Badge>
           )}
-          {item.newer && <Badge variant="muted">Newer</Badge>}
+          {item.newer && (
+            <Badge variant="muted" data-new-badge>
+              New
+            </Badge>
+          )}
         </div>
         <div className="truncate text-2xs text-muted-foreground">
           {item.unavailable ?? item.blurb}

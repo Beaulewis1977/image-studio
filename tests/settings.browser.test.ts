@@ -74,6 +74,30 @@ describe('Settings page', () => {
     }
   })
 
+  it('a new chat model is labelled "New" in the Chat picker and in Settings (1.9.0)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await page.locator('[data-composer] [data-model-picker="chat"]').click()
+      const option = page.locator('[data-model-option="openai:gpt-7-nova"]')
+      await option.waitFor()
+      expect((await option.locator('[data-new-badge]').textContent())?.trim()).toBe('New')
+      await page.keyboard.press('Escape')
+      await option.waitFor({ state: 'detached' })
+      await openSettings(page)
+      const row = page.locator(
+        '[data-setting-id="account.models"] [data-models-list] li[title="gpt-7-nova"]'
+      )
+      await row.waitFor()
+      expect((await row.locator('[data-new-badge]').textContent())?.trim()).toBe('New')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('Longest reply never shows a number that wasn’t saved (1.9.0, round 2: P2 #7)', async ({
     skip
   }) => {
