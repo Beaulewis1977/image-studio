@@ -1851,6 +1851,12 @@ export class ChatService {
             )
           )
         }
+      // Its previews too (round 1 of the review): as many as it was made with,
+      // streamed only if it had any (they cost output tokens).
+      if (typeof opt.partialImages === 'number') {
+        draft.image.partialImages = opt.partialImages
+        draft.stream = opt.partialImages > 0
+      }
       draft.image.count = 1
       const lin = src.lineage
       if (lin?.inputIds.length) {

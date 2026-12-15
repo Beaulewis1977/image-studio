@@ -83,4 +83,27 @@ describe('Regenerate keeps the image’s options (1.9.2)', () => {
     expect(est.confirm?.reason).toBe('model-unavailable')
     expect(est.confirm?.message).not.toContain(REGENERATE_AUTHOR)
   })
+
+  it('its previews as it was made: none if it had none, whatever the chat has now (round 1, P2 13)', async () => {
+    h = await chatHarness('regen-previews', CAP_OFF)
+    const s = h.chat.createSession()
+    const png = { ...h.draft('').image, format: 'png', partialImages: 0 }
+    await h.chat.send(
+      s.id,
+      h.draft('a red apple', { mode: 'direct', imageModel: FLARE, image: png, stream: false })
+    )
+    const a = reply(await h.idle(s.id))
+    const assetId = images(a)[0].assetId!
+    // The chat streams 3 previews now.
+    const base = {
+      ...h.chat.defaults(s.id),
+      image: { ...png, partialImages: 3 },
+      stream: true
+    }
+    await h.chat.runAction(s.id, base, { kind: 'regenerate', sourceId: assetId })
+    await h.idle(s.id)
+    expect(imageBodies(h)).toHaveLength(2)
+    expect(imageBodies(h)[1].partial_images).toBeUndefined()
+    expect(imageBodies(h)[1].stream).toBeFalsy()
+  })
 })
