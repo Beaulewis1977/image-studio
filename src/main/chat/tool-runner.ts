@@ -116,10 +116,19 @@ const CAPPED =
 /** One clip at a time (Phase 9b). */
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
-const LIMITS_STOP_NOTE =
-  'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.'
-const LIMITS_STOP_TELL =
-  'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
+/** Why the reply ends after this step (Live.endsAfterStep): a call after that isn't run. */
+const STOP_NOTE: Record<NonNullable<Live['endsAfterStep']>, string> = {
+  limits:
+    'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.',
+  charged:
+    'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.'
+}
+const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
+  limits:
+    'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
+  charged:
+    'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
+}
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 
@@ -178,11 +187,13 @@ export class ToolRunner {
       status: 'running',
       ...(model ? { model } : {})
     }
-    // The final limits check refused a send in this reply (1.8.3): nothing
-    // else in it runs, and the reply ends after this step.
-    if (live.limitsRefused) {
-      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: LIMITS_STOP_NOTE })
-      return { item: answer(LIMITS_STOP_TELL), cost: ZERO_COST }
+    // The final limits check refused a send in this reply (1.8.3), or a paid
+    // call in it failed and may have been charged (1.9.2): nothing else in it
+    // runs, and the reply ends after this step.
+    const ends = live.endsAfterStep
+    if (ends) {
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: STOP_NOTE[ends] })
+      return { item: answer(STOP_TELL[ends]), cost: ZERO_COST }
     }
     // Read the skill first (Phase 14a): an image call in the same step as
     // load_skill is refused (free; nothing is sent), and made in the next step.
@@ -460,12 +471,12 @@ export class ToolRunner {
             )
           } catch (err) {
             // The reply ends after this step (1.8.3): the chat model can't ask again in it.
-            if (!live.abort.signal.aborted) live.limitsRefused = true
+            if (!live.abort.signal.aborted) live.endsAfterStep ??= 'limits'
             throw err
           }
           const again = gateNow()
           if (again && (again.blocked || uncovered(again, approved).length)) {
-            live.limitsRefused = true
+            live.endsAfterStep ??= 'limits'
             throw new ProviderError(
               appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
               'no'
@@ -478,7 +489,7 @@ export class ToolRunner {
           // Held against the daily cap again (its bound while the cap is on).
           const cap = h.paid.claim(reserveKey, toolCost, false, capLabel)
           if (cap) {
-            live.limitsRefused = true
+            live.endsAfterStep ??= 'limits'
             throw new ProviderError(appError('spend_limit', 'Daily cap reached', cap.message), 'no')
           }
         },
@@ -557,7 +568,12 @@ export class ToolRunner {
         // Stopped: the reply's Stop, or the tool's own (a conversion's Stop on
         // its card ends the tool with a 'cancelled' error, not a failure).
         const stopped = live.abort.signal.aborted || info.kind === 'cancelled'
-        await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
+        // An answer too large to keep (1.9.2) is counted at what was held for
+        // it, and the reply ends after this step: it isn't asked for again.
+        const tooLarge =
+          !stopped && (await h.paid.settleTooLarge(sid, rt, asstId, h.jobs.get(job.id) ?? job, err))
+        if (tooLarge) live.endsAfterStep ??= 'charged'
+        else await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
         h.patchItem(sid, rt, asstId, call.id, (i) => ({
           ...(i as ReplyTool),
           status: stopped ? 'cancelled' : 'failed',

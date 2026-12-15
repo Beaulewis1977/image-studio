@@ -125,6 +125,35 @@ export class PaidWork {
   }
 
   /**
+   * A request whose answer came back whole but over the app's limit for one
+   * reply (1.9.2; `tooLarge` on its error): the provider made it, so it counts
+   * like an answer with no usage reported (1.8.3): exactly what was held for
+   * it, as written in its job before it was sent, once, on its message and in
+   * the month's totals, never a hold for the day only. Its reply still says it
+   * may have been charged (its error isn't "not charged"), so a Retry asks
+   * first. False when it isn't such an answer or nothing was held for it (it's
+   * closed as any other failure then). If counting it fails, its entry stays
+   * open and the next start finishes it, as for any settlement.
+   */
+  async settleTooLarge(
+    sid: string,
+    rt: Runtime,
+    asstId: string,
+    job: JobRecord,
+    err: unknown
+  ): Promise<boolean> {
+    if (!(err instanceof ProviderError && err.info.tooLarge)) return false
+    const cost = heldCost(job)
+    if (!cost) return false
+    try {
+      await this.settle(sid, rt, asstId, job.id, cost)
+    } catch (e) {
+      log.warn(`Couldn’t count job ${job.id} (too large to keep): ${(e as Error).message}`)
+    }
+    return true
+  }
+
+  /**
    * Hold what work that may have been charged could have cost, for the day it
    * was sent (when it closes, and again at every start): its whole hold, the
    * cap's upper bound for it. The cap is a hard stop, and the charge isn't

@@ -23,6 +23,11 @@ export interface FetchResult {
 export type Fetcher = (url: string, init: FetchInit, maxBytes: number) => Promise<FetchResult>
 
 export class BodyTooLargeError extends Error {
+  /**
+   * The answer's HTTP status, when it's known (1.9.2): a 2xx answer over the
+   * limit is one the provider made and sent whole, so it may have been charged.
+   */
+  status?: number
   constructor() {
     super('The answer was larger than expected, so it was not read.')
     this.name = 'BodyTooLargeError'
@@ -60,7 +65,13 @@ export function createFetcher(fetchFn: typeof fetch = (...a) => globalThis.fetch
       signal: init.signal,
       redirect: 'manual'
     })
-    const text = await readBounded(res.body, maxBytes)
+    let text: string
+    try {
+      text = await readBounded(res.body, maxBytes)
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) err.status = res.status
+      throw err
+    }
     return {
       ok: res.ok,
       status: res.status,

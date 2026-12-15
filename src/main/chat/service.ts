@@ -324,6 +324,17 @@ export { LIMITS_CHANGED }
 /** A reply stopped because the final limits check refused a tool's send (1.8.3). */
 export const LIMITS_STOPPED =
   'Your spending limits stopped a request right before it was sent (nothing was charged), so this reply stopped here. Send a new message to ask again.'
+/**
+ * A reply stopped because a paid tool call in it failed after it may have been
+ * charged (1.9.2): the chat model isn't given a step in which to ask again.
+ */
+export const CHARGED_STOPPED =
+  'A request in this reply failed and may have been charged, so this reply stopped here: nothing was asked for again. Send a new message to try again.'
+/** The note a reply gets when it ends after a step, by why (Live.endsAfterStep). */
+const STEP_END_NOTICE: Record<NonNullable<Live['endsAfterStep']>, string> = {
+  limits: LIMITS_STOPPED,
+  charged: CHARGED_STOPPED
+}
 
 /**
  * A later chat step the daily cap blocks (1.9.1, round 3 of the review): it's
@@ -3477,13 +3488,14 @@ export class ChatService {
       const step = stepBase + round
       this.replyStep.set(asstId, step)
       if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
-      // The final limits check refused a tool's send (1.8.3): the reply ends
-      // here, between steps (what it already did is kept); a new message needs
-      // a new OK.
-      if (round > 0 && live.limitsRefused) {
+      // The final limits check refused a tool's send (1.8.3), or a paid tool
+      // call failed and may have been charged (1.9.2): the reply ends here,
+      // between steps (what it already did is kept); a new message is needed.
+      const ends = live.endsAfterStep
+      if (round > 0 && ends) {
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
-          notices: [...(m.notices ?? []), LIMITS_STOPPED]
+          notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
         }))
         // Each refused call's refusal is its result in the provider's note too.
         break
@@ -3683,7 +3695,7 @@ export class ChatService {
             )
           } catch (err) {
             // A limit changed: the reply ends after the steps it made (as a refused tool's send, 1.8.3).
-            if (!live.abort.signal.aborted) live.limitsRefused = true
+            if (!live.abort.signal.aborted) live.endsAfterStep ??= 'limits'
             throw err
           }
         }
@@ -3741,10 +3753,11 @@ export class ChatService {
         if (ended.images?.length) await this.saveStoppedImages(job.id, ended.images)
         // The final limits check refused a later step (nothing was sent): the
         // reply ends here with what it did, as when it refuses a tool's send.
-        if (round > 0 && live.limitsRefused && !live.abort.signal.aborted) {
+        const ends = live.endsAfterStep
+        if (round > 0 && ends && !live.abort.signal.aborted) {
           this.patch(sid, rt, asstId, (m) => ({
             ...m,
-            notices: [...(m.notices ?? []), LIMITS_STOPPED]
+            notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
           }))
           break
         }
@@ -4467,13 +4480,15 @@ export class ChatService {
         }
       )
     } catch (err) {
-      // If it may have been charged, what was held for it keeps counting for the day it was sent.
-      await this.paid.endPaid(
-        job,
-        live.abort.signal.aborted ? 'cancelled' : 'failed',
-        job.hold ?? 0,
-        err
-      )
+      // An answer too large to keep (1.9.2) is counted at what was held for it;
+      // anything else that may have been charged keeps its hold for the day it was sent.
+      if (!(await this.paid.settleTooLarge(sid, rt, asstId, job, err)))
+        await this.paid.endPaid(
+          job,
+          live.abort.signal.aborted ? 'cancelled' : 'failed',
+          job.hold ?? 0,
+          err
+        )
       throw err
     }
     // The placeholders become the results (fewer may come back than asked for).

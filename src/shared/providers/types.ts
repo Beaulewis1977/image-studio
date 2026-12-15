@@ -369,6 +369,12 @@ export interface ErrorInfo {
   optionRefused?: { model: string; option: string; label: string }
   /** The chat model refused this reasoning effort; `next` is the nearest one it allows. */
   effortRefused?: { model: string; effort: string; next: string }
+  /**
+   * The answer came back whole (2xx) but over the app's limit for one reply
+   * (1.9.2): it couldn't be read, so nothing in it was kept. The provider made
+   * it, so it's counted at what was held for it, and may have been charged.
+   */
+  tooLarge?: true
   /** A page that helps (the provider's own: the billing page when the credit is used up). */
   link?: { label: string; url: string }
 }
