@@ -30,20 +30,18 @@ docs).
   there. A later step stopped by the final check ends the reply where it is,
   with what it already made ("Your spending limits stopped a request right
   before it was sent …"), as a stopped tool call does since 1.8.3.
-- **A later step over the daily cap** is cut to what's left of the cap, as
-  before, but now once, before its Next step card, and never again: the
-  card shows that amount (and keeps showing it once it's done or skipped),
-  and the step is checked, held and sent at exactly that amount, never more,
-  even when room under the cap frees up while the card waits. It's checked
-  as it will be sent against your budgets and their hard stops, the
-  per-request limit and card charges: it goes only if they pass, asks on its
-  Next step card if one needs your OK, and stops at a hard stop. Before, the
-  cap's own stop hid them, the cut step was sent, and it was worked out
-  again after your OK (it could be larger than the card said).
-- **A later step whose room under the daily cap shrinks while its Next step
-  card waits** isn't sent: when you OK it and it no longer fits, the reply
-  ends there with what it already made ("The chat model wasn't asked to go
-  on …"). Before, it was cut again to what was left and sent.
+- **A later step the daily cap blocks ends the reply:** it's no longer cut
+  down to what's left of the cap and sent. The reply ends there with what it
+  already made and says "Daily cap reached …" with the cap's numbers;
+  nothing is sent or held for that step, nothing is counted for it, and it
+  isn't "may have been charged". A later step now either passes all your
+  limits, asks on its Next step card, or ends the reply: a step the cap
+  blocks never goes on, even when another reason (the per-request limit, a
+  budget) would have asked. The same when the room under the cap shrinks
+  while its Next step card waits (another chat spent meanwhile): on your OK
+  the reply ends, and the card says why. Before, such a step was cut to fit
+  the cap and sent without the other checks. The first step of a message is
+  unchanged: the queue and Retry already stop a message the cap blocks.
 - **Google video** (Direct mode and the chat's `create_video`) also stops for
   a limit setting changed since your OK (it ran the gate again only).
 - A chat request whose daily cap was turned on while it was being written
@@ -55,6 +53,11 @@ docs).
   read): nothing was sent, so it's no longer "may have been charged" on
   OpenAI and custom endpoints, and a chat step stops there at once (it used
   to be sent first, then cancelled).
+- **A Google Gemini chat after a reply that ended right after its tools**
+  (you chose Skip on its Next step card, or the daily cap ended it): the next
+  message failed ("The function_call … has no function_result"). Every way a
+  reply can end after its tools now sends each tool call back with its
+  result, as "Send now", the tool-step limit and a refused send already did.
 
 ### Known limits
 
@@ -62,6 +65,11 @@ docs).
   request is held, not again right before it's sent" (the final check). None
   of 1.8.3's Known limits is removed here: those left are for 1.9.2 or
   later.
+- **A later step the daily cap blocks ends the reply** instead of being
+  shortened to fit what's left of the cap: raise the cap in Settings →
+  Billing & budget, or continue in a new message. (A step that fits the cap
+  is still sent with its longest possible reply limited to what's left
+  today, as every chat request is, as before.)
 - **Prices you change count for requests already waiting or running** (as
   in 1.9.0): if you change a model's prices while its request waits for your
   OK or is under way, it's counted at the new prices when it finishes, not
@@ -94,10 +102,13 @@ docs).
   custom-endpoint clients call it right after the key read, as the Gemini
   client already did, with nothing awaited from there to the request.
 - Codex review round 1: the limits of a request's gate decision are carried
-  to its final check; a later step cut to fit the cap gets the whole gate.
-- Codex review round 2: a later step is fitted to the cap once, before its
-  card, and held and sent at that amount (`PaidWork.claimFitted`), or not at
-  all.
+  to its final check.
+- Cutting a later step to fit the daily cap drew findings in review rounds
+  1, 2 and 3, so it was taken out, as agreed beforehand: a blocked gate
+  result never sends, and the claim checks the step's own estimate against
+  the cap again as it's held.
+- A reply that ends right after its tools rebuilds the provider's note in
+  one place, whichever way it ended.
 - Counting a request at the prices it was held with (planned as this
   release's second rule) drew findings in both review rounds, so it was
   taken out, as agreed beforehand; the jobs journal is unchanged from 1.9.0.
