@@ -1,34 +1,466 @@
 // The final limits check (1.9.1): the last step before every paid request,
 // with nothing awaited between it and the POST. Each test holds the request at
 // its key read (the last await before the check), changes a limit there, and
-// lets it go: nothing may reach the fake server. Fake servers only.
+// lets it go: nothing may reach the fake server. With the limits unchanged the
+// same request goes (no false refusals). Fake servers only.
 
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Message } from '../src/shared/chat'
-import { chatHarness, type ChatHarness } from './chat-harness'
+import type { Message, ReplyTool } from '../src/shared/chat'
+import type { Draft } from '../src/shared/chat'
+import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
+import { LIMITS_CHANGED, LIMITS_STOPPED } from '../src/main/chat/service'
+import { CompatClient } from '../src/main/providers/compat/client'
+import { CompatProvider } from '../src/main/providers/compat/provider'
+import { EndpointStore } from '../src/main/services/endpoints'
+import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpoint'
+import { guardFetch } from '../src/main/core/net-guard'
+import { createFetcher, createStreamFetcher } from '../src/main/net/http'
+import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
+import {
+  chatHarness,
+  FAKECO_IMAGE,
+  GEMINI_CHAT,
+  GEMINI_IMAGE,
+  GEMINI_VIDEO,
+  keyGate,
+  OPENAI_CHAT,
+  OPENAI_IMAGE,
+  type ChatHarness,
+  type KeyHold
+} from './chat-harness'
+import { photo } from './edit-fixtures'
+import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
+let fc: FakeCompat | undefined
 afterEach(async () => {
   await h?.close()
   h = undefined
+  await fc?.close()
+  fc = undefined
 })
 
-const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
-const posts = (path: string): number =>
-  h!.fake.calls.filter((c) => c.method === 'POST' && c.path === path).length
+const CUSTOM_CHAT = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-chat-mini' }
+const CUSTOM_IMAGE = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-image-1' }
+const PRO = { provider: 'openai', model: 'gpt-5.5-pro' }
 
-describe('the held key read (test hook)', () => {
-  it('a request waits at its key read until it is released, then goes', async () => {
-    h = await chatHarness('final-check-hook')
-    const s = h.chat.createSession()
-    const held = h.holdKey('openai')
-    await h.chat.send(s.id, h.draft('Say hello', { mode: 'general' }))
+const reply = (ms: Message[]): Message => ms.filter((m) => m.role === 'assistant').at(-1)!
+const tools = (m: Message): ReplyTool[] =>
+  (m.items ?? []).filter((i): i is ReplyTool => i.type === 'tool' && i.name !== 'next_step')
+const openaiPosts = (path: string) => (): number =>
+  h!.fake.calls.filter((c) => c.method === 'POST' && c.path === path).length
+const geminiPosts = (model: string) => (): number =>
+  h!.gemini.bodies.filter((b) => b.model === model).length
+const customPosts = (path: string) => (): number =>
+  fc!.calls.filter((c) => c.method === 'POST' && c.path === path).length
+
+/** A custom endpoint (the fake), its key read held by `gate` (as the app's own setup). */
+let customGate: ReturnType<typeof keyGate> | undefined
+async function addEndpoint(): Promise<void> {
+  fc = await startFakeCompat()
+  const store = new EndpointStore(join(h!.dataDir, 'endpoints.json'), [h!.dataDir], true)
+  await store.load()
+  await store.seedFixture(fixtureEndpoint(fc.base))
+  h!.settings.spending.providers[FIXTURE_ENDPOINT_ID] = {
+    ...DEFAULT_PROVIDER_SPENDING,
+    credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
+  }
+  const guarded = guardFetch(fetch, () => h!.policy)
+  h!.policy.userBases = () => store.bases()
+  const gate = keyGate()
+  customGate = gate
+  h!.registry.add(
+    new CompatProvider({
+      endpoint: () => store.get(FIXTURE_ENDPOINT_ID)!,
+      client: new CompatClient({
+        base: store.get(FIXTURE_ENDPOINT_ID)!.base,
+        name: () => store.get(FIXTURE_ENDPOINT_ID)!.name,
+        fetcher: createFetcher(guarded),
+        streamFetcher: createStreamFetcher(guarded),
+        getKey: async () => {
+          await gate.wait()
+          return 'fake-compat-ok-0123456789'
+        },
+        keyOptional: true
+      }),
+      keySaved: () => true,
+      live: () => store.live(FIXTURE_ENDPOINT_ID),
+      grants: h!.grants
+    })
+  )
+}
+
+type KeyOf = 'openai' | 'google' | 'custom'
+const hold = (k: KeyOf): KeyHold => (k === 'custom' ? customGate!.hold() : h!.holdKey(k))
+
+/** Waits on the harness's own events (never the clock). */
+const waitFor = (what: string, ok: () => Promise<boolean> | boolean): Promise<unknown> =>
+  until(what, ok, harnessChanged(h!))
+
+/** OK the card a tool call waits on (a video always asks). */
+async function okTool(sid: string): Promise<void> {
+  let key = ''
+  let id = ''
+  await waitFor('a tool card to wait for your OK', async () => {
+    const a = reply(await h!.messages(sid))
+    const t = a ? tools(a).find((x) => x.status === 'waiting') : undefined
+    if (t) {
+      key = t.key
+      id = a.id
+    }
+    return !!t
+  })
+  await h!.chat.confirm(sid, id, key, true)
+}
+
+/** OK a message the gate stopped for your OK (a Direct video always asks). */
+async function okMessage(sid: string, userId: string): Promise<void> {
+  await waitFor(
+    'the message to wait for your OK',
+    async () => (await h!.messages(sid)).find((m) => m.id === userId)?.status === 'waiting'
+  )
+  await h!.chat.confirm(sid, userId, null, true)
+}
+
+interface PaidPath {
+  name: string
+  /** Whose key the held request reads. */
+  key: KeyOf
+  /** The paid POSTs on this path so far. */
+  posts: () => number
+  draft: () => Draft
+  /** Before the held send: a custom endpoint, a first image to edit… */
+  setup?: (sid: string) => Promise<void>
+  /** Key reads to let go before the held one (earlier steps of the same reply). */
+  before?: number
+  /** OKs it needs on the way (a video's). */
+  ok?: 'message' | 'tool'
+  /** How a refusal shows: the reply fails, ends after its steps, or its tool card fails. */
+  shows: 'reply' | 'later-step' | 'tool'
+}
+
+const DIRECT = { mode: 'direct' as const }
+const NO_PARTIALS = {
+  size: '1024x1024',
+  quality: 'medium',
+  count: 1,
+  format: 'png',
+  background: 'auto',
+  partialImages: 0,
+  extras: { moderation: 'auto' }
+}
+
+const PATHS: PaidPath[] = [
+  {
+    name: 'OpenAI chat, first step (streamed)',
+    key: 'openai',
+    posts: openaiPosts('/v1/responses'),
+    draft: () => h!.draft('Say hello', { mode: 'general' }),
+    shows: 'reply'
+  },
+  {
+    name: 'OpenAI chat, a later step (after the app’s create_image ran)',
+    key: 'openai',
+    posts: openaiPosts('/v1/responses'),
+    draft: () => h!.draft('Create an image of a red apple', { imageModel: FAKECO_IMAGE }),
+    before: 1,
+    shows: 'later-step'
+  },
+  {
+    name: 'OpenAI chat, not streamed (GPT-5.5 Pro)',
+    key: 'openai',
+    posts: openaiPosts('/v1/responses'),
+    draft: () => h!.draft('Say hello', { mode: 'general', chatModel: PRO }),
+    shows: 'reply'
+  },
+  {
+    name: 'OpenAI Direct image (generations)',
+    key: 'openai',
+    posts: openaiPosts('/v1/images/generations'),
+    draft: () => h!.draft('a red apple', { ...DIRECT, image: NO_PARTIALS }),
+    shows: 'reply'
+  },
+  {
+    name: 'OpenAI Direct image with partial previews (streamed)',
+    key: 'openai',
+    posts: openaiPosts('/v1/images/generations'),
+    draft: () => h!.draft('a red apple', DIRECT),
+    shows: 'reply'
+  },
+  {
+    name: 'OpenAI Direct edit',
+    key: 'openai',
+    posts: openaiPosts('/v1/images/edits'),
+    setup: async () => {
+      upload = (await h!.uploads.add(photo(64, 48), 'photo.png')).asset.id
+    },
+    draft: () =>
+      h!.draft('make it night', {
+        ...DIRECT,
+        image: NO_PARTIALS,
+        attachments: [{ assetId: upload, role: 'edit' }]
+      }),
+    shows: 'reply'
+  },
+  {
+    name: 'create_image on an OpenAI image model',
+    key: 'openai',
+    posts: openaiPosts('/v1/images/generations'),
+    draft: () =>
+      h!.draft('Create an image of a red apple', {
+        chatModel: GEMINI_CHAT,
+        imageModel: OPENAI_IMAGE
+      }),
+    shows: 'tool'
+  },
+  {
+    name: 'edit_image on an OpenAI image model',
+    key: 'openai',
+    posts: openaiPosts('/v1/images/edits'),
+    setup: async (sid) => {
+      await h!.chat.send(
+        sid,
+        h!.draft('Create an image of a red apple', {
+          chatModel: GEMINI_CHAT,
+          imageModel: OPENAI_IMAGE
+        })
+      )
+      await h!.idle(sid)
+    },
+    draft: () => h!.draft('Make it darker', { chatModel: GEMINI_CHAT, imageModel: OPENAI_IMAGE }),
+    shows: 'tool'
+  },
+  {
+    name: 'Gemini chat (Interactions)',
+    key: 'google',
+    posts: geminiPosts(GEMINI_CHAT.model),
+    draft: () => h!.draft('Say hello', { mode: 'general', chatModel: GEMINI_CHAT }),
+    shows: 'reply'
+  },
+  {
+    name: 'Gemini Direct image',
+    key: 'google',
+    posts: geminiPosts(GEMINI_IMAGE.model),
+    draft: () => h!.draft('a red apple', { ...DIRECT, imageModel: GEMINI_IMAGE }),
+    shows: 'reply'
+  },
+  {
+    name: 'create_video (Gemini Omni)',
+    key: 'google',
+    posts: geminiPosts(GEMINI_VIDEO.model),
+    draft: () =>
+      h!.draft('Make a video of a paper boat', {
+        chatModel: GEMINI_CHAT,
+        imageModel: GEMINI_IMAGE,
+        videoModel: GEMINI_VIDEO,
+        video: { duration: 4, resolution: '360p', aspectRatio: '16:9' }
+      }),
+    before: 1,
+    ok: 'tool',
+    shows: 'tool'
+  },
+  {
+    name: 'Direct video (Gemini Omni)',
+    key: 'google',
+    posts: geminiPosts(GEMINI_VIDEO.model),
+    draft: () =>
+      h!.draft('a paper boat', {
+        ...DIRECT,
+        directVideo: true,
+        chatModel: GEMINI_CHAT,
+        imageModel: GEMINI_IMAGE,
+        videoModel: GEMINI_VIDEO,
+        video: { duration: 4, resolution: '360p', aspectRatio: '16:9' }
+      }),
+    ok: 'message',
+    shows: 'tool'
+  },
+  {
+    name: 'custom-endpoint chat',
+    key: 'custom',
+    posts: customPosts('/v1/chat/completions'),
+    setup: addEndpoint,
+    draft: () => h!.draft('Say hello', { mode: 'general', chatModel: CUSTOM_CHAT }),
+    shows: 'reply'
+  },
+  {
+    name: 'custom-endpoint Direct image',
+    key: 'custom',
+    posts: customPosts('/v1/images/generations'),
+    setup: addEndpoint,
+    draft: () => h!.draft('a red apple', { ...DIRECT, imageModel: CUSTOM_IMAGE }),
+    shows: 'reply'
+  },
+  {
+    name: 'create_image on a custom endpoint',
+    key: 'custom',
+    posts: customPosts('/v1/images/generations'),
+    setup: addEndpoint,
+    draft: () =>
+      h!.draft('Create an image of a red apple', {
+        chatModel: OPENAI_CHAT,
+        imageModel: CUSTOM_IMAGE
+      }),
+    shows: 'tool'
+  }
+]
+let upload = ''
+
+/** Limit changes made at the key read: each far from anything the gate alone would stop. */
+const CHANGES: [string, () => void][] = [
+  ['the daily cap turned on', () => (h!.settings.spending.dailyCap = { enabled: true, usd: 100 })],
+  ['the ask-above threshold changed', () => (h!.settings.spending.askAboveUsd = 50)],
+  [
+    'an overall budget with a hard stop set',
+    () => (h!.settings.spending.overall = { enabled: true, usd: 1_000, hardStop: true })
+  ],
+  [
+    'a provider budget set',
+    () =>
+      (h!.settings.spending.providers.openai = {
+        ...h!.settings.spending.providers.openai,
+        budget: { enabled: true, usd: 1_000, hardStop: false }
+      })
+  ]
+]
+
+/** Sends the path's message and holds its paid request at its key read; returns the held read. */
+async function sendHeld(p: PaidPath, sid: string): Promise<KeyHold> {
+  let held = hold(p.key)
+  const user = await h!.chat.send(sid, p.draft())
+  if (p.ok === 'message') await okMessage(sid, user.id)
+  // Earlier steps of the same reply go (held, then let go, with the next read held at once).
+  for (let i = 0; i < (p.before ?? 0); i++) {
     await held.reached
-    expect(posts('/v1/responses')).toBe(0)
+    const next = hold(p.key)
     held.release()
+    held = next
+  }
+  if (p.ok === 'tool') await okTool(sid)
+  await held.reached
+  return held
+}
+
+describe('the final limits check: every paid POST', () => {
+  PATHS.forEach((p, i) => {
+    const [what, change] = CHANGES[i % CHANGES.length]
+    it(`${p.name}: ${what} at its key read: nothing sent or held, “Your limits changed”`, async () => {
+      h = await chatHarness(`fc-${i}`, {
+        spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+      })
+      const s = h.chat.createSession()
+      await p.setup?.(s.id)
+      const held = await sendHeld(p, s.id)
+      const before = p.posts()
+      change()
+      held.release()
+      const a = reply(await h.idle(s.id))
+      expect(p.posts()).toBe(before)
+      if (p.shows === 'reply') {
+        expect(a.status).toBe('failed')
+        expect(a.error?.title).toBe(LIMITS_CHANGED)
+        expect(a.charged).toBe('no')
+      } else if (p.shows === 'later-step') {
+        expect(a.status).toBe('done')
+        expect(a.notices).toContain(LIMITS_STOPPED)
+      } else {
+        const t = tools(a).at(-1)!
+        expect(t.status).toBe('failed')
+        expect(t.error?.title).toBe(LIMITS_CHANGED)
+      }
+      expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+      expect(h.spend.todayVideo().reserved).toBeCloseTo(0, 9)
+      expect(h.jobs.forMessage(a.id).filter((j) => j.maybeCharged)).toHaveLength(0)
+    })
+
+    it(`${p.name}: limits unchanged: it goes`, async () => {
+      h = await chatHarness(`fc-same-${i}`, {
+        spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+      })
+      const s = h.chat.createSession()
+      await p.setup?.(s.id)
+      const held = await sendHeld(p, s.id)
+      const before = p.posts()
+      held.release()
+      const a = reply(await h.idle(s.id))
+      expect(p.posts()).toBe(before + 1)
+      expect(a.status).toBe('done')
+      expect(a.notices ?? []).not.toContain(LIMITS_STOPPED)
+    })
+  })
+})
+
+describe('the final limits check: around it', () => {
+  it('a later step’s limits are its own gate’s: a Next step card OK’d after a change goes', async () => {
+    // Every request asks (a tiny ask-above), so the second step shows a Next step card.
+    h = await chatHarness('fc-next-step', {
+      spending: { askAboveUsd: 0.000_000_1, dailyCap: { enabled: false, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    const user = await h.chat.send(
+      s.id,
+      h.draft('Create an image of a red apple', { imageModel: FAKECO_IMAGE })
+    )
+    await okMessage(s.id, user.id)
+    await okTool(s.id)
+    // The Next step card waits: a limit changes, then you OK it.
+    let key = ''
+    let id = ''
+    await waitFor('the Next step card', async () => {
+      const a = reply(await h!.messages(s.id))
+      const t = (a?.items ?? []).find(
+        (x): x is ReplyTool => x.type === 'tool' && x.name === 'next_step' && x.status === 'waiting'
+      )
+      if (t) {
+        key = t.key
+        id = a.id
+      }
+      return !!t
+    })
+    h.settings.spending.overall = { enabled: true, usd: 1_000, hardStop: true }
+    await h.chat.confirm(s.id, id, key, true)
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
-    expect(posts('/v1/responses')).toBe(1)
-    expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+    expect(a.notices ?? []).not.toContain(LIMITS_STOPPED)
+    expect(openaiPosts('/v1/responses')()).toBe(2)
+  })
+
+  for (const p of [PATHS[0], PATHS[3], PATHS[12]]) {
+    it(`${p.name}: Stop while its key is read: nothing sent, not charged`, async () => {
+      h = await chatHarness(`fc-stop-${p.key}`)
+      const s = h.chat.createSession()
+      await p.setup?.(s.id)
+      const held = await sendHeld(p, s.id)
+      const before = p.posts()
+      const stopping = h.chat.stop(s.id)
+      held.release()
+      await stopping
+      const a = reply(await h.idle(s.id))
+      expect(p.posts()).toBe(before)
+      expect(a.charged).not.toBe('maybe')
+      expect(h.jobs.forMessage(a.id).filter((j) => j.maybeCharged)).toHaveLength(0)
+      expect(h.spend.today().reserved).toBeCloseTo(0, 9)
+    })
+  }
+
+  it('OpenAI’s cancel is never stopped by it: Stop after a limit changed still cancels', async () => {
+    h = await chatHarness('fc-cancel', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 5 } }
+    })
+    h.key.value = 'sk-fake-slow_usage-chattestchat2'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('hello there, tell me about kites please', { mode: 'general' }))
+    await waitFor('the reply’s response id', () =>
+      h!.jobs.all().some((j) => j.op === 'chat' && !!j.handle)
+    )
+    h.settings.spending.dailyCap = { enabled: true, usd: 100 }
+    await h.chat.stop(s.id)
+    await h.idle(s.id)
+    expect(
+      h.fake.calls.filter(
+        (c) => c.method === 'POST' && /^\/v1\/responses\/resp_\w+\/cancel$/.test(c.path)
+      ).length
+    ).toBe(1)
   })
 })

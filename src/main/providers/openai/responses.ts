@@ -695,7 +695,9 @@ export async function runChat(
     const { res, done } = await client.stream('POST', '/responses', {
       body,
       signal: ctx.signal,
-      timeoutMs: 120_000
+      timeoutMs: 120_000,
+      // The final limits check, the last step before the POST (1.9.1).
+      ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
     })
     reached = true
     if (res.body && (await readStream(t, res.body, done))) return outcome(t, req)
@@ -866,7 +868,9 @@ export async function runChatNoStream(
       signal: ctx.signal,
       // Without background mode the answer arrives whole, which can take minutes.
       timeoutMs: req.resumable ? 120_000 : 30 * 60_000,
-      maxBytes: 256 * 1024 * 1024
+      maxBytes: 256 * 1024 * 1024,
+      // The final limits check, the last step before the POST (1.9.1).
+      ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
     })
   } catch (err) {
     throw asProviderError(err, false)

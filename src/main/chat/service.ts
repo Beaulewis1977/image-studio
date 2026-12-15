@@ -155,7 +155,16 @@ import {
 import type { UploadStore } from '../edits/uploads'
 import type { SpendLedger } from './spend'
 import type { PresetInput, ProjectPatch } from './validate'
-import { heldAs, heldCost, holdKey, maybeKey, PaidWork, SPEND_UNREADABLE } from './paid-work'
+import {
+  heldAs,
+  heldCost,
+  holdKey,
+  LIMITS_CHANGED,
+  LIMITS_CHANGED_MORE,
+  maybeKey,
+  PaidWork,
+  SPEND_UNREADABLE
+} from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
@@ -311,12 +320,10 @@ function hardStopText(need: ConfirmNeed): string {
     : 'The daily cap is a hard stop: raise it in Settings → Billing & budget first.'
 }
 
-export const LIMITS_CHANGED = 'Your limits changed'
+export { LIMITS_CHANGED }
 /** A reply stopped because the final limits check refused a tool's send (1.8.3). */
 export const LIMITS_STOPPED =
   'Your spending limits stopped a request right before it was sent (nothing was charged), so this reply stopped here. Send a new message to ask again.'
-const LIMITS_CHANGED_MORE =
-  'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
 
 /** One clip at a time, in every chat (Phase 9b). */
 /** Keep outside the mask (Phase 14c): its kept version is in the Trash. */
@@ -2613,7 +2620,12 @@ export class ChatService {
     const a = rt.log.get(job.messageId)
     const user = a?.replyTo ? rt.log.get(a.replyTo) : undefined
     if (!a || !user?.send) return
-    const live: Live = { abort: new AbortController(), userId: user.id, assistantId: a.id }
+    const live: Live = {
+      abort: new AbortController(),
+      userId: user.id,
+      assistantId: a.id,
+      limits: limitSnapshot(this.d.settings().spending)
+    }
     const ctx = this.chatContext(sid, rt, a.id, live, job.id, {
       imageModel: user.send.imageModel,
       chatModel: user.send.chatModel,
@@ -3596,6 +3608,28 @@ export class ChatService {
           ? { nativeFormat: req.nativeImage.options.format }
           : {})
       })
+      // The final limits check (1.9.1), the last step before a new request's
+      // POST (its client calls it after the key read): against the limits of
+      // this step's gate decision (the message's for the first, nextStep's for
+      // later ones). A request picked up after a restart is only read back.
+      if (!(round === 0 && resume))
+        ctx.beforeSend = () => {
+          // Stop was pressed while it was prepared: a reply in the provider's
+          // background waits for its id to cancel by, which can't come now.
+          // It stops here, and nothing is sent.
+          if (live.stopping) live.abort.abort()
+          try {
+            this.paid.finalCheck(
+              live.abort.signal,
+              live.limits,
+              'The reply was stopped. Nothing was sent.'
+            )
+          } catch (err) {
+            // A limit changed: the reply ends after the steps it made (as a refused tool's send, 1.8.3).
+            if (!live.abort.signal.aborted) live.limitsRefused = true
+            throw err
+          }
+        }
       let outcome: ChatOutcome
       live.round = {
         jobId: job.id,
@@ -3648,6 +3682,16 @@ export class ChatService {
         if (ended.usage) await this.chargeLate(this.d.jobs.get(job.id) ?? job, ended.usage, rt)
         // Images it finished before it stopped: paid for, so saved (the reply stays stopped).
         if (ended.images?.length) await this.saveStoppedImages(job.id, ended.images)
+        // The final limits check refused a later step (nothing was sent): the
+        // reply ends here with what it did, as when it refuses a tool's send.
+        if (round > 0 && live.limitsRefused && !live.abort.signal.aborted) {
+          this.patch(sid, rt, asstId, (m) => ({
+            ...m,
+            notices: [...(m.notices ?? []), LIMITS_STOPPED]
+          }))
+          closeAfterTools()
+          break
+        }
         // Its end wasn't confirmed: it may finish there (and be charged). It's
         // written down as stopped, so the next start cancels it again.
         if (ended.unconfirmed) {
@@ -3822,6 +3866,12 @@ export class ChatService {
     image: boolean,
     user: Message
   ): Promise<boolean> {
+    // The limits of this step's gate decision (your OK, or the gate passing
+    // without one): its final check compares them right before it's sent (1.9.1).
+    const decided = (): true => {
+      live.limits = limitSnapshot(this.d.settings().spending)
+      return true
+    }
     let need = gate({
       estimate,
       spending: this.d.settings().spending,
@@ -3829,7 +3879,7 @@ export class ChatService {
       ...this.from(user.origin, user.helper)
     })
     // A hard stop is the daily cap's (checked just below, before it's sent).
-    if (!need || need.blocked) return true
+    if (!need || need.blocked) return decided()
     // The message was sent at a price that wasn't known: your OK for it covers
     // its steps' unknown prices too, but not a step whose known part alone is
     // over your per-request limit (the gate names the unknown price first, so
@@ -3841,7 +3891,7 @@ export class ChatService {
         ...this.d.spend.snapshot(estimate),
         ...this.from(user.origin, user.helper)
       })
-      if (!known || known.blocked) return true
+      if (!known || known.blocked) return decided()
       need = {
         ...known,
         message: `${known.message} Part of it has no price set, so it isn’t counted in your budgets.`
@@ -3881,7 +3931,10 @@ export class ChatService {
         ...this.d.spend.snapshot(estimate),
         ...this.from(user.origin, user.helper)
       })
-      if (!again || again.blocked || !uncovered(again, approved).length) break
+      if (!again || again.blocked || !uncovered(again, approved).length) {
+        decided()
+        break
+      }
       for (const r of needItems(again)) approved.add(r)
       this.patchItem(sid, rt, asstId, key, (i) => ({
         ...(i as ReplyTool),
@@ -4305,18 +4358,15 @@ export class ChatService {
           // that now needs an OK you didn't give isn't held or sent.
           beforeSend: () => {
             this.d.spend.release(asstId)
-            // Stopped while it was written down or loaded: nothing is held or sent.
-            if (live.abort.signal.aborted)
-              throw new ProviderError(
-                appError('cancelled', 'Stopped', 'The image was stopped. Nothing was sent.'),
-                'no'
-              )
-            // Any limit setting changed since your OK (the daily cap turned on or
-            // lowered, a budget or its hard stop): nothing is held or sent.
-            if (
-              (live.limits && live.limits !== limitSnapshot(this.d.settings().spending)) ||
-              this.limitsChanged(est, undefined, user.origin, live.okd, false)
+            // Stopped while it was written down or loaded, or any limit setting
+            // changed since your OK (the daily cap turned on or lowered, a
+            // budget or its hard stop): nothing is held or sent.
+            this.paid.finalCheck(
+              live.abort.signal,
+              live.limits,
+              'The image was stopped. Nothing was sent.'
             )
+            if (this.limitsChanged(est, undefined, user.origin, live.okd, false))
               throw new ProviderError(
                 appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
                 'no'
@@ -4502,14 +4552,14 @@ export class ChatService {
           // didn't give isn't held or sent.
           beforeSend: () => {
             this.d.spend.release(asstId)
-            // Stopped while it was written down: nothing is held or sent (not charged).
-            if (live.abort.signal.aborted) {
-              own.abort()
-              throw new ProviderError(
-                appError('cancelled', 'Stopped', 'The video was stopped. Nothing was sent.'),
-                'no'
-              )
-            }
+            // Stopped while it was written down, or any limit setting changed
+            // since your OK (1.9.1: video too): nothing is held or sent (not charged).
+            if (live.abort.signal.aborted) own.abort()
+            this.paid.finalCheck(
+              live.abort.signal,
+              live.limits,
+              'The video was stopped. Nothing was sent.'
+            )
             if (this.limitsChanged(est, bound, user.origin, live.okd))
               throw new ProviderError(
                 appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
@@ -4851,6 +4901,8 @@ export class ChatService {
         abort: new AbortController(),
         userId: user.id,
         assistantId: a.id,
+        // Picked up after a restart: its later steps' own gates take theirs.
+        limits: limitSnapshot(this.d.settings().spending),
         provider,
         handle: job.handle
       }
@@ -4867,6 +4919,7 @@ export class ChatService {
       abort: new AbortController(),
       userId: user.id,
       assistantId: a.id,
+      limits: limitSnapshot(this.d.settings().spending),
       provider,
       handle: job.handle
     }
@@ -4944,6 +4997,7 @@ export class ChatService {
       abort: new AbortController(),
       userId: user.id,
       assistantId: a.id,
+      limits: limitSnapshot(this.d.settings().spending),
       provider,
       handle: job.handle
     }

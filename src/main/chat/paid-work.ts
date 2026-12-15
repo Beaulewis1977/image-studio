@@ -6,10 +6,12 @@
 //   - keepHold: what's held for a request that may still be running stays held;
 //   - charge / settle: a completed request's cost is counted once by its
 //     journal id, the reply saved, and only then its journal entry closed;
-//   - locked: one settlement of a request at a time.
+//   - locked: one settlement of a request at a time;
+//   - finalCheck: the last step before every paid request is sent (1.9.1).
 
 import type { Session } from '@shared/entities'
-import { capRoomMessage, gate } from '@shared/gate'
+import { appError } from '@shared/errors'
+import { capRoomMessage, gate, limitSnapshot } from '@shared/gate'
 import { addCosts, byProvider, shareByProvider } from '@shared/pricing'
 import { ZERO_COST, type Cost } from '@shared/providers/types'
 import type { ConfirmNeed, Message } from '@shared/chat'
@@ -22,6 +24,11 @@ import type { ChatServiceDeps } from './service'
 /** The spending record can't be read (1.8.1): every paid send is blocked, with no override. */
 export const SPEND_UNREADABLE =
   'Your spending record (db\\spend.ndjson in the app’s data folder) can’t be read, so today’s and this month’s spend aren’t known and your budgets can’t be checked. Nothing that costs money is sent until it can be read: close any program that has it open, then restart the app.'
+
+/** The final limits check refused a request (1.8.3; every paid request from 1.9.1). */
+export const LIMITS_CHANGED = 'Your limits changed'
+export const LIMITS_CHANGED_MORE =
+  'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
 
 /** What it needs from the chat service (the same methods it called there). */
 export interface PaidWorkHost {
@@ -58,6 +65,21 @@ export class PaidWork {
 
   private now(): number {
     return this.host.now()
+  }
+
+  /**
+   * The final limits check (1.9.1; Gemini images 1.8.3, video Phase 9b), the
+   * same on every path: called synchronously as the very last step before a
+   * paid request is sent (its client calls it right after the key read, and
+   * nothing is awaited from there to the POST). It throws, and nothing is sent
+   * (not charged), when the request was stopped meanwhile, or when any limit
+   * setting changed since the request's last gate decision (your OK, or the
+   * gate passing without one): `limitsAtOk` is limitSnapshot() taken then.
+   */
+  finalCheck(signal: AbortSignal, limitsAtOk: string, stopped = 'Nothing was sent.'): void {
+    if (signal.aborted) throw new ProviderError(appError('cancelled', 'Stopped', stopped), 'no')
+    if (limitSnapshot(this.d.settings().spending) !== limitsAtOk)
+      throw new ProviderError(appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE), 'no')
   }
 
   /**

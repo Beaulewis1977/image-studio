@@ -22,8 +22,14 @@ export interface Live {
   imageCalled?: boolean
   /** What your OK for its message covered (a Direct clip's gate runs again with it before it's sent). */
   okd?: string[]
-  /** The limit settings at that OK (limitSnapshot): a Direct image compares them right before it's sent (1.8.3). */
-  limits?: string
+  /**
+   * The limit settings at the last gate decision for its request (limitSnapshot):
+   * your OK for the message (or the gate passing without one), then each later
+   * step's own gate. The final check compares them right before every paid
+   * request is sent (1.8.3 Direct images; every request from 1.9.1). A reply
+   * picked up after a restart takes them when it's picked up.
+   */
+  limits: string
   /**
    * The final limits check refused a tool's send in this reply (1.8.3): no
    * other tool call in it runs, and it ends after this step (a new message

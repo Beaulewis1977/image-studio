@@ -97,6 +97,12 @@ export interface RequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
   maxBytes?: number
+  /**
+   * Called synchronously as the very last step before the request is sent,
+   * once its key is read (the final limits check of a paid request, 1.9.1):
+   * it throws to send nothing.
+   */
+  beforeSend?: () => void
 }
 
 /** Small answers (the models list); image answers pass their own cap. */
@@ -159,6 +165,7 @@ export class OpenAIClient {
 
   async request<T>(method: 'GET' | 'POST', path: ApiPath, o: RequestOptions = {}): Promise<T> {
     const { url, headers } = await this.prepare(method, path, o, 'application/json')
+    this.lastStep(o)
     const timeout = new AbortController()
     const timer = setTimeout(() => timeout.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 30_000)
     const signal = o.signal ? AbortSignal.any([o.signal, timeout.signal]) : timeout.signal
@@ -208,6 +215,7 @@ export class OpenAIClient {
     const sf = this.opts.streamFetcher
     if (!sf) throw new OpenAIError(transportError('blocked', 'Streaming isn’t set up.'))
     const { url, headers } = await this.prepare(method, path, o, o.accept ?? 'text/event-stream')
+    this.lastStep(o)
     const stop = new AbortController()
     const signal = o.signal ? AbortSignal.any([o.signal, stop.signal]) : stop.signal
     // Until the answer starts: the usual timeout.
@@ -241,6 +249,18 @@ export class OpenAIClient {
       throw new OpenAIError(classifyApiError(res.status, parsed, res.header('retry-after')), false)
     }
     return { res, done: () => stop.abort() }
+  }
+
+  /**
+   * A paid request's last step (1.9.1), outside the request's try so its
+   * refusal is never taken for a request that went: stopped while its key was
+   * read (nothing has left the PC: not charged), then its final check.
+   * Nothing is awaited from here to the request.
+   */
+  private lastStep(o: RequestOptions): void {
+    if (!o.beforeSend) return
+    if (o.signal?.aborted) throw new OpenAIError(transportError('cancelled'), false)
+    o.beforeSend()
   }
 
   private wrap(
