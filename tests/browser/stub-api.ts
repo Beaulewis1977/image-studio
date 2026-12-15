@@ -22,7 +22,12 @@ import type {
 } from '../../src/shared/entities'
 import type { ImageFacts } from '../../src/shared/edits'
 import { pushRecent } from '../../src/shared/picker'
-import { refKey, type Catalog, type ModelInfo } from '../../src/shared/providers/types'
+import {
+  refKey,
+  type Catalog,
+  type ModelInfo,
+  type ModelRef
+} from '../../src/shared/providers/types'
 import { buildCatalog } from '../../src/main/providers/openai/catalog'
 import { catalogInfo } from '../../src/main/providers/openai/model-info'
 import { applySettingsPatch } from '../../src/shared/settings-schema'
@@ -155,6 +160,8 @@ export interface StubState {
   nextAttach: string[]
   /** While set, estimateImageAction waits here until the test lets it through. */
   estimateHold: (() => void)[] | null
+  /** The model the tests' generated images (gen-N) say they were made with (none by default). */
+  genImageRef: ModelRef | null
   /** Tests: take a note off a reply, as the app does when it no longer applies (1.7.2). */
   takeOffNotice?: (sid: string, id: string, text: string) => void
   /** Picks wait (unanswered) until the test releases them. */
@@ -179,8 +186,13 @@ export interface StubState {
   previewHold: (() => void)[] | null
   /** Your custom endpoints (Phase 10a). */
   endpoints: Endpoint[]
-  /** While set, saving an endpoint waits here until the test lets it through. */
-  endpointHold: (() => void)[] | null
+  /**
+   * While set, saving an endpoint waits here until the test lets it through
+   * (called with true: that save fails, as a write that failed would).
+   */
+  endpointHold: ((fail?: boolean) => void)[] | null
+  /** The same for saving settings (1.9.0, round 3: overlapping saves). */
+  settingsHold: ((fail?: boolean) => void)[] | null
   /** Settings → Skills (Phase 14a): the built-in skills (from the build) and yours. */
   skills: SkillInfo[]
   /** Texts "What was sent" points to, by SHA. */
@@ -456,6 +468,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     calls: [],
     nextAttach: [],
     estimateHold: null,
+    genImageRef: null,
     attachHold: null,
     endModelsRefresh: () => undefined,
     removeCustomProvider: () => undefined,
@@ -528,6 +541,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       }
     ],
     failSettings: false,
+    settingsHold: null,
     chats: {
       's-3': [
         {
@@ -631,7 +645,19 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     : stubCatalog(true, !!opts.fakeProviders, !!opts.customProvider)
   let pending: { token: string; ids: string[] } | null = null
   let refreshing = !!opts.startRefreshing || !!opts.raceRefresh
-  const models = (): ModelsState => ({ catalog, refreshing })
+  // Models you hid (1.9.0) are marked, as the main process's registry does.
+  const marked = (c: Catalog | null): Catalog | null => {
+    const hidden = new Set(state.settings.models?.hidden ?? [])
+    return c && hidden.size
+      ? {
+          ...c,
+          models: c.models.map((m) =>
+            hidden.has(`${m.ref.provider}:${m.ref.model}`) ? { ...m, hidden: true } : m
+          )
+        }
+      : c
+  }
+  const models = (): ModelsState => ({ catalog: marked(catalog), refreshing })
   const modelListeners = new Set<
     (s: { models: ModelsState; connection: ConnectionResult | null }) => void
   >()
@@ -1097,8 +1123,15 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     getSettings: async () => state.settings,
     updateSettings: async (patch) => {
       log('updateSettings', patch)
+      const held = state.settingsHold
+      if (held && (await new Promise<boolean>((r) => held.push((fail) => r(!!fail)))))
+        throw new Error('Couldn’t write settings.json')
       if (state.failSettings) throw new Error('Couldn’t write settings.json')
+      const before = JSON.stringify(state.settings.models)
       state.settings = applySettingsPatch(state.settings, patch)
+      // Hidden models or new models' prices changed: the pickers hear it (as from main).
+      if (JSON.stringify(state.settings.models) !== before)
+        for (const l of modelListeners) l({ models: models(), connection })
       return state.settings
     },
     setTheme: async () => undefined,
@@ -1184,7 +1217,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     updateEndpoint: async (id, patch) => {
       log('updateEndpoint', id, patch)
       const hold = state.endpointHold
-      if (hold) await new Promise<void>((r) => hold.push(r))
+      if (hold && (await new Promise<boolean>((r) => hold.push((fail) => r(!!fail)))))
+        throw new Error('Couldn’t save endpoints.json')
       const e = { ...state.endpoints.find((x) => x.id === id)!, ...patch }
       state.endpoints = state.endpoints.map((x) => (x.id === id ? e : x))
       return e
@@ -1612,15 +1646,28 @@ export function installStubApi(opts: StubOptions = {}): StubState {
             }
           }
         : {}),
-      ...(state.settings.spending.askAboveUsd < 0.05
+      // A chat model you hid (1.9.0): the main process's refusal, as a stop.
+      ...(draft.mode !== 'direct' &&
+      (state.settings.models?.hidden ?? []).includes(
+        `${draft.chatModel.provider}:${draft.chatModel.model}`
+      )
         ? {
             confirm: {
-              reason: 'over-limit' as const,
+              reason: 'model-unavailable' as const,
               estimateUsd: 0.05,
-              message: 'About $0.05, over your limit.'
+              blocked: true,
+              message: `${draft.chatModel.model} is hidden or not available: pick another model.`
             }
           }
-        : {})
+        : state.settings.spending.askAboveUsd < 0.05
+          ? {
+              confirm: {
+                reason: 'over-limit' as const,
+                estimateUsd: 0.05,
+                message: 'About $0.05, over your limit.'
+              }
+            }
+          : {})
     }),
     send: async (sid, draft: Draft) => {
       log('send', sid, draft.text, {
@@ -1853,6 +1900,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         height: 1024,
         prompt: id === 'gen-1' ? 'a red fox' : 'make it night',
         createdAt: Date.now() - (id === 'gen-1' ? 2000 : 1000),
+        ...(state.genImageRef ? { imageRef: state.genImageRef } : {}),
         ...(id === 'gen-2'
           ? {
               parentId: 'gen-1',

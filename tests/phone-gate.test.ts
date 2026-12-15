@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyTool } from '../src/shared/chat'
 import { monthRange, type BudgetLine, type CardCheck } from '../src/shared/billing'
 import {
+  combineNeeds,
   gate,
   gateAll,
   phoneMayConfirm,
+  unknownPriceMessage,
   spendWarnings,
   type GateInput,
   type PhonePolicy
@@ -95,13 +97,28 @@ function pcInputs(): GateInput[] {
   return out
 }
 
+/**
+ * Main's answer with 1.9.0's one change: an unknown price's card says it
+ * isn't counted in your budgets and names a budget already at its hard stop
+ * (approved 2026-12-13). Everything else must stay exactly as main had it.
+ */
+function frozenNow(i: GateInput): ReturnType<typeof gateAll> {
+  return frozen
+    .gateAll(i)
+    .map((n) =>
+      n.reason === 'unknown-price'
+        ? { ...n, message: unknownPriceMessage(n.estimateUsd, i.budgets, i.video) }
+        : n
+    )
+}
+
 describe('the PC’s gate is unchanged (against main’s gate.ts, frozen)', () => {
   it('every combination: the same reasons, messages, items and hard stops', () => {
     const inputs = pcInputs()
     expect(inputs.length).toBeGreaterThan(1000)
     for (const i of inputs) {
-      expect(gateAll(i)).toEqual(frozen.gateAll(i))
-      expect(gate(i)).toEqual(frozen.gate(i))
+      expect(gateAll(i)).toEqual(frozenNow(i))
+      expect(gate(i)).toEqual(combineNeeds(frozenNow(i)))
       for (const n of gateAll(i)) expect(n.pcOnly).toBeUndefined()
     }
     const warn = [0.75, 0.9]
@@ -172,12 +189,29 @@ describe('the gate from the phone', () => {
     expect(both?.pcOnly).toBe(true)
   })
 
-  it('over the limit, unknown price, may charge again: the phone may OK them only with Confirm on PC off', () => {
-    for (const i of [
-      { estimate: cost(0.6) },
-      { estimate: cost(0.04, true) },
-      { estimate: cost(0.04), mayChargeAgain: true }
-    ]) {
+  it('an unknown price is OK’d on the PC only, even with Confirm on PC off (1.9.0)', () => {
+    for (const phone of [ON, OFF]) {
+      const n = gate({ estimate: cost(0.04, true), spending, today, origin: 'phone', phone })
+      expect(n).toMatchObject({ reason: 'unknown-price', pcOnly: true })
+      expect(n?.message).toMatch(/^Price not set: this request isn’t counted in your budgets/)
+      expect(phoneMayConfirm(n, phone)).toBe(false)
+    }
+  })
+
+  it('names a budget already at its hard stop on an unknown price’s card', () => {
+    const n = gateAll({
+      estimate: cost(0, true),
+      spending,
+      today,
+      budgets: [line('openai', 10, 10, true), line('overall', 50, 1, true)]
+    }).find((x) => x.reason === 'unknown-price')
+    expect(n?.message).toBe(
+      'Price not set: this request isn’t counted in your budgets, so it may cost more than shown. Already at its hard stop: your OpenAI budget of $10.'
+    )
+  })
+
+  it('over the limit, may charge again: the phone may OK them only with Confirm on PC off', () => {
+    for (const i of [{ estimate: cost(0.6) }, { estimate: cost(0.04), mayChargeAgain: true }]) {
       const on = gate({ ...i, spending, today, origin: 'phone', phone: ON })
       expect(on?.pcOnly).toBe(true)
       expect(phoneMayConfirm(on, ON)).toBe(false)

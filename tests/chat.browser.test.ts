@@ -40,6 +40,82 @@ describe('chat screen', () => {
     }
   })
 
+  it('a model that’s refused shows as that, never as the daily cap (1.9.0, round 2)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.evaluate(() => {
+        const stub = (
+          globalThis as unknown as { stub: { settings: { models: { hidden: string[] } } } }
+        ).stub
+        const chat = (
+          stub.settings as unknown as { chat: { model: { provider: string; model: string } } }
+        ).chat.model
+        stub.settings.models.hidden = [`${chat.provider}:${chat.model}`]
+      })
+      await page.getByRole('textbox', { name: 'Message' }).fill('A paper boat on a pond')
+      const est = page.locator('[data-estimate]')
+      await expect.poll(() => est.textContent()).toMatch(/· model not available/)
+      expect(await est.textContent()).not.toMatch(/daily cap/)
+      expect(await est.getAttribute('title')).toMatch(/is hidden or not available/)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a saved SVG author no longer offered shows as itself; picking Default replaces it (1.9.0, round 4)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    type Call = { name: string; args: unknown[] }
+    try {
+      // Saved by 1.8.4: an SVG author 1.9.0 doesn't offer.
+      await page.evaluate(() => {
+        const gen = (
+          globalThis as unknown as {
+            stub: { settings: { generation: { format: string; extras: Record<string, unknown> } } }
+          }
+        ).stub.settings.generation
+        gen.format = 'svg'
+        gen.extras = { ...gen.extras, svgModel: 'gpt-6.3-astra' }
+      })
+      await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
+      await page.locator('[data-composer]').getByRole('button', { name: 'Options' }).click()
+      const pop = page.locator('[data-options-popover]')
+      const author = pop.getByRole('combobox', { name: 'SVG author' })
+      // Shown as itself, never as Default.
+      await expect.poll(() => author.textContent()).toBe('gpt-6.3-astra (not available)')
+      await author.click()
+      await page.getByRole('option', { name: 'Default', exact: true }).click()
+      await expect.poll(() => author.textContent()).toBe('Default')
+      await page.keyboard.press('Escape')
+      await page.getByRole('textbox', { name: 'Message' }).fill('a bakery logo')
+      await page.keyboard.press('Control+Enter')
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (globalThis as unknown as { stub: { calls: Call[] } }).stub.calls.filter(
+                (c) => c.name === 'send'
+              ).length
+          )
+        )
+        .toBe(1)
+      const sent = await page.evaluate(
+        () =>
+          (globalThis as unknown as { stub: { calls: Call[] } }).stub.calls.find(
+            (c) => c.name === 'send'
+          )!.args[2] as { image: { extras: Record<string, unknown> } }
+      )
+      expect(sent.image.extras.svgModel).toBe('default')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('queues messages while a reply streams; “Stop and send now” sends one at once', async ({
     skip
   }) => {

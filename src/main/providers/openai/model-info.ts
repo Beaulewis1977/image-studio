@@ -16,6 +16,7 @@ import {
   type ImageCapabilities
 } from './capabilities'
 import type { ChatModelOption, ImageModelOption, ModelCatalog } from './catalog'
+import { newModelEntry, newModelInfo, type NewModel } from '@shared/new-models'
 import { OPENAI_ID } from './ids'
 import { imageOutputTokens } from './prices'
 
@@ -106,7 +107,8 @@ function extrasFor(c: ImageCapabilities, authors: SvgAuthor[]): OptionSpec[] {
         ...authors.map((a) => ({ value: a.id, label: a.label }))
       ],
       default: 'default',
-      when: { format: ['svg'] }
+      when: { format: ['svg'] },
+      namesModel: 'chat'
     })
   if (c.inputFidelity?.length)
     out.push({
@@ -201,9 +203,17 @@ function imageInfo(o: ImageModelOption, authors: SvgAuthor[] = []): ModelInfo {
   }
 }
 
-function chatInfo(o: ChatModelOption, toolImageModels: string[], hint?: string): ModelInfo {
+function chatInfo(
+  o: ChatModelOption,
+  toolImageModels: string[],
+  hint?: string,
+  added?: Record<string, NewModel>
+): ModelInfo {
+  const ref = { provider: OPENAI_ID, model: o.id }
+  // A new chat model (1.9.0): no guessed options, your prices and ticks.
+  if (!o.caps) return newModelInfo(ref, newModelEntry(added, ref))
   return {
-    ref: { provider: OPENAI_ID, model: o.id },
+    ref,
     label: o.label,
     blurb: o.blurb,
     chat: chatCaps(o.caps, toolImageModels),
@@ -215,15 +225,22 @@ function chatInfo(o: ChatModelOption, toolImageModels: string[], hint?: string):
   }
 }
 
-/** The catalog as ModelInfo. `chatHint`: the price line for a chat model ("$2 in · $10 out / 1M"). */
+/**
+ * The catalog as ModelInfo. `chatHint`: the price line for a chat model
+ * ("$2 in · $10 out / 1M"). `added`: what you entered for new chat models.
+ */
 export function catalogInfo(
   cat: ModelCatalog,
-  chatHint: (id: string) => string | undefined
+  chatHint: (id: string) => string | undefined,
+  added?: Record<string, NewModel>
 ): ModelInfo[] {
   const toolModels = cat.image.filter((m) => m.caps.inTool !== false).map((m) => m.id)
-  const authors = cat.chat.filter((m) => !m.snapshot).map((m) => ({ id: m.id, label: m.label }))
+  // SVG authors: mapped chat models only (a new one isn't confirmed for svg.model).
+  const authors = cat.chat
+    .filter((m) => !m.snapshot && m.known)
+    .map((m) => ({ id: m.id, label: m.label }))
   return [
-    ...cat.chat.map((m) => chatInfo(m, toolModels, chatHint(m.id))),
+    ...cat.chat.map((m) => chatInfo(m, toolModels, chatHint(m.id), added)),
     ...cat.image.map((m) => imageInfo(m, authors))
   ]
 }

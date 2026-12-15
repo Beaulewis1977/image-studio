@@ -18,6 +18,8 @@ import { RoleFields } from './chat/RoleFields'
 import type { PresetDraft } from '@/lib/presets'
 import { savePreset, usePresetEditor } from '@/lib/presets'
 import { useApp } from '@/lib/store'
+import { useCatalog } from '@/lib/models'
+import { unusableNote } from '@shared/model-choice'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from './ui/dialog'
@@ -356,6 +358,7 @@ function Form({ draft }: { draft: PresetDraft }) {
               : 'Also set its saved options'}
           </label>
         )}
+        {keepOptions && <PresetModelNote options={draft.current ?? draft.options} />}
       </div>
       {painting && template && (
         <MaskEditor
@@ -395,5 +398,20 @@ export function PresetEditorDialog() {
         {draft && <Form key={draft.id ?? 'new'} draft={draft} />}
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** A preset's model that's hidden or not available (1.9.0): messages with it won't send. */
+function PresetModelNote({ options }: { options: PresetDraft['options'] }) {
+  const catalog = useCatalog()
+  const notes = (['chat', 'image'] as const).flatMap((k) => {
+    const note = unusableNote(catalog, k === 'chat' ? options?.chatModel : options?.imageModel, k)
+    return note ? [note] : []
+  })
+  if (!notes.length) return null
+  return (
+    <p className="text-xs text-warning" data-preset-model-note>
+      {notes.join(' ')}
+    </p>
   )
 }

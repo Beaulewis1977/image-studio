@@ -24,7 +24,8 @@ import type {
   ThirdPartyInfo,
   UsageLine
 } from '@shared/providers/types'
-import type { PriceTable } from '@shared/pricing'
+import type { PriceEntry, PriceTable } from '@shared/pricing'
+import type { NewModel } from '@shared/new-models'
 import { redactSecrets } from '../core/secret-text'
 
 export interface ImageData {
@@ -163,6 +164,12 @@ export interface ChatRequest {
   state?: ChatState
   /** Let the provider keep the response so an interrupted turn can resume (Settings → Advanced). */
   resumable: boolean
+  /**
+   * The chat model can't read images (a new chat model without "Sees
+   * images", 1.9.0): every image goes as its text line. (A custom endpoint
+   * reads this from its own model.)
+   */
+  textOnly?: boolean
   /**
    * The most output (and reasoning) tokens the reply may use: set from what's
    * left under the daily cap, so the cap is a hard stop.
@@ -363,7 +370,8 @@ export interface Estimator {
   /**
    * Upper bounds, for the daily cap's hard stop: never less than the request
    * can cost (output tokens: one, as the price per token; the app bounds how
-   * many). Absent: the cap works from the estimate.
+   * many). Absent: the cap works from the estimate. null: this request can't
+   * be bounded (with the daily cap on, it isn't sent).
    */
   chatBound?(model: string, input: RequestSize): UsageLine[] | null
   /** null: this model's cost can't be bounded (with the daily cap on, it isn't sent). */
@@ -401,6 +409,13 @@ export interface Estimator {
 
 export interface ChatOps {
   run(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
+  /**
+   * The image model its built-in image tool will really use for this one
+   * (1.9.0, round 3 of the review: OpenAI's remembered 2.6 → 2.5 stand-in),
+   * so the availability check sees it before anything is held. Absent: the
+   * one asked for.
+   */
+  imageToolModel?(imageModel: string): string
   /**
    * The provider's note for a reply that ends right after the app's tools ran,
    * with no further round (1.8.3: a send the final limits check refused,
@@ -520,9 +535,22 @@ export interface Provider {
   readonly info: ProviderInfo
   /** The dated price table (bundled; editable from Phase 5). */
   prices(): PriceTable
+  /**
+   * Your prices for one of its new chat models (1.9.0), as entries in the
+   * units it reports usage in (absent: it has no new models). They go after
+   * the bundled entries, so a model the map learns later keeps its own.
+   */
+  newModelPrices?(model: string, s: NewModel): PriceEntry[]
   hasKey(): boolean
   /** The models this key can use, with their capabilities (from the cache when offline). */
   models(): ModelInfo[]
+  /**
+   * A model that isn't in models() (1.9.0, round 1 of review, P1 #4): a chat
+   * model its capability map doesn't know is a new model with your saved
+   * entry, whether or not the models list has been read (never a known
+   * model's defaults). undefined: a mapped model, or the provider has none.
+   */
+  unlisted?(model: string): ModelInfo | undefined
   /** Fetch the models list again (the connection test). */
   refreshModels(): Promise<void>
   /** The models list state changed (refresh started or ended, key changed). */

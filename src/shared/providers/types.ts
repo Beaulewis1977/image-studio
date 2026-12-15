@@ -97,6 +97,13 @@ export type OptionSpec =
       when?: Record<string, string[]>
       /** Why it can't be used with this model ("not confirmed in the docs"): shown, never sent. */
       unavailable?: string
+      /**
+       * Its value names another model of the same provider, used as this
+       * (OpenAI's SVG author: a chat model); its default names none. The
+       * availability check reads your saved value before it's coerced
+       * (1.9.0, round 3 of the review).
+       */
+      namesModel?: 'chat' | 'image' | 'video'
     }
   | {
       id: string
@@ -284,8 +291,10 @@ export interface ModelInfo {
   chat?: ChatCaps
   image?: ImageCaps
   video?: VideoCaps
-  /** In the provider's capability map (false: a newer model, offered with common options only). */
+  /** In the provider's capability map (false: a new chat model, 1.9.0: no guessed options). */
   known: boolean
+  /** You hid it in Settings (1.9.0): kept for labels and Unhide, never offered or used. */
+  hidden?: boolean
   /** A dated snapshot of a model. */
   snapshot?: boolean
   /** Planned shutdown (YYYY-MM-DD). */
@@ -300,6 +309,11 @@ export interface ModelInfo {
 export interface Catalog {
   providers: ProviderSummary[]
   models: ModelInfo[]
+  /**
+   * Your hidden models as saved (1.9.0; by `provider:model`), whether or not
+   * they're in `models`: the pickers and the phone match them by id.
+   */
+  hidden?: string[]
 }
 
 export function findModel(

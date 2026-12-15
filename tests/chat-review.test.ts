@@ -710,6 +710,8 @@ describe('the daily cap bounds a reply’s output', () => {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.5 } }
     })
     const s = h.chat.createSession()
+    // GPT-5.4 Pro streams (the streaming path), $180 / 1M output tokens; it's
+    // on the fake's list (1.9.0 refuses a model a read list doesn't have).
     await h.chat.send(
       s.id,
       h.draft('Write a haiku', { chatModel: { provider: 'openai', model: 'gpt-5.4-pro' } })
@@ -1186,21 +1188,59 @@ describe('a resumed request is handled the way it was sent', () => {
 })
 
 describe('an image model that bills text output under the cap', () => {
-  it('GPT Image 1.5 can’t be bounded, so it isn’t sent while the cap is on', async () => {
+  // GPT Image 1.5 can't be bounded (boundImage, tested above). It shut down on
+  // 2026-12-01, so since 1.9.0 a request naming it is refused.
+  it('the daily cap refuses an image whose output can’t be bounded: nothing is sent', async () => {
+    h = await chatHarness('review5-image-unbounded', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    const s = h.chat.createSession()
+    // An SVG's author writes it with no documented limit (boundImage: null).
+    // A priced author (round 2 of the 1.9.0 review, P2 #8), so its estimate is
+    // known and under the cap: the queue's gate lets it through, and only the
+    // unbounded-image check, made when it's held, stops it ("Default" names no
+    // author, so its unknown price stopped it at the first gate instead).
+    const draft = h.draft('a bakery logo', {
+      mode: 'direct',
+      imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' },
+      image: {
+        ...h.draft('').image,
+        size: '1024x1024',
+        quality: 'low',
+        format: 'svg',
+        count: 1,
+        extras: { moderation: 'auto', svgModel: 'gpt-6.2-sol' }
+      }
+    })
+    const est = await h.chat.estimate(s.id, draft)
+    expect(est.cost.unknown).toBe(false)
+    expect(est.cost.usd).toBeLessThan(5)
+    expect(est.confirm).toBeUndefined()
+    await h.chat.send(s.id, draft)
+    const a = reply(await h.idle(s.id))
+    // Refused where it's held, as the daily cap's hard stop: not charged.
+    expect(a.status).toBe('failed')
+    expect(a.error).toMatchObject({ kind: 'spend_limit' })
+    expect(a.error?.message).toMatch(/Part of the price isn’t known, so your daily cap/)
+    expect(a.charged).not.toBe('maybe')
+    expect(imagePosts(h)).toBe(0)
+    expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
+  })
+
+  it('GPT Image 1.5 (shut down) is refused: nothing is sent', async () => {
     h = await chatHarness('review5-image-15', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
     const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      h.draft('a red fox', {
-        mode: 'direct',
-        imageModel: { provider: 'openai', model: 'gpt-image-1.5' }
-      })
-    )
-    const a = reply(await h.idle(s.id))
-    expect(a.status).toBe('failed')
-    expect(a.error?.title).toBe('Daily cap reached')
+    await expect(
+      h.chat.send(
+        s.id,
+        h.draft('a red fox', {
+          mode: 'direct',
+          imageModel: { provider: 'openai', model: 'gpt-image-1.5' }
+        })
+      )
+    ).rejects.toThrow('gpt-image-1.5 is hidden or not available: pick another model.')
     expect(imagePosts(h)).toBe(0)
   })
 })

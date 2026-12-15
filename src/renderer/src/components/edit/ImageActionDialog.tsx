@@ -16,6 +16,9 @@ import { api, errorMessage } from '@/lib/api'
 import { formatCost } from '@/lib/cost'
 import { assetUrl, copyWords, makeCopy } from '@/lib/attachments'
 import { modelLabel, useCatalog } from '@/lib/models'
+import { unusableNote } from '@shared/model-choice'
+import type { ModelRef } from '@shared/providers/types'
+import { ModelPicker } from '../models/ModelPicker'
 import { useApp } from '@/lib/store'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
@@ -69,7 +72,21 @@ export function ImageActionDialog({
   const guessId = inferred ? (asset.lineage?.inputIds[0] ?? asset.lineage?.parentId) : undefined
   const [guess, setGuess] = useState<Asset | null | undefined>(undefined)
   const action: ImageAction = { kind, sourceId: asset.id }
+  /**
+   * Regenerate (1.9.0) always uses the model the image was made with; when
+   * that one is hidden or not available, nothing runs until you pick another.
+   */
+  const [picked, setPicked] = useState<ModelRef | null>(null)
+  const original =
+    kind === 'regenerate' && asset.imageRef ? unusableNote(catalog, asset.imageRef, 'image') : null
+  /**
+   * The image model it runs with (round 2 of the 1.9.0 review, P2 #5):
+   * Regenerate's own, or the one you picked; otherwise the composer's.
+   */
+  const runsWith =
+    kind === 'regenerate' && asset.imageRef ? (picked ?? asset.imageRef) : base?.imageModel
   const extra = {
+    ...(picked ? { imageModel: picked } : {}),
     ...(kind === 'variation' ? { count } : {}),
     ...(note.trim() ? { note } : {}),
     ...(copies.length ? { copies } : {}),
@@ -77,7 +94,7 @@ export function ImageActionDialog({
   }
   const needs = est?.inputs?.filter((p) => p.needs.length) ?? []
   /** The options the shown estimate is for: Run waits until it matches what you've picked. */
-  const optionsKey = JSON.stringify([kind, asset.id, sessionId, count, note, copies])
+  const optionsKey = JSON.stringify([kind, asset.id, sessionId, count, note, copies, picked])
   const [estFor, setEstFor] = useState<string | null>(null)
   const current = estFor === optionsKey
 
@@ -132,7 +149,7 @@ export function ImageActionDialog({
       window.clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, count, note, kind, asset.id, sessionId, copies])
+  }, [base, count, note, kind, asset.id, sessionId, copies, picked])
 
   const run = async (): Promise<void> => {
     if (!base || !current) return
@@ -187,12 +204,23 @@ export function ImageActionDialog({
       <DialogContent className="max-w-md" data-image-action={kind}>
         <DialogHeader title={TITLE[kind]} description={WHAT[kind]} />
         <div className="space-y-3 px-5 py-3 text-[13px]">
-          <div className="text-2xs text-muted-foreground">
-            Direct with {base ? modelLabel(catalog, base.imageModel) : '…'}
-            {kind === 'regenerate' && asset.imageRef
+          <div className="text-2xs text-muted-foreground" data-action-model>
+            Direct with {runsWith ? modelLabel(catalog, runsWith) : '…'}
+            {kind === 'regenerate' && asset.imageRef && picked
               ? ` (it was made with ${modelLabel(catalog, asset.imageRef)})`
               : ''}
           </div>
+          {original && (
+            <div className="space-y-1.5" data-regenerate-model>
+              <p className="text-xs text-warning">{original}</p>
+              <ModelPicker
+                kinds={['image']}
+                value={{ image: picked ?? asset.imageRef }}
+                onPick={(_, ref) => setPicked(ref)}
+                ariaLabel="Image model for Regenerate"
+              />
+            </div>
+          )}
           {kind === 'variation' && (
             <div className="flex items-center justify-between gap-3">
               <label htmlFor="variation-count" className="text-[12.5px] text-muted-foreground">
@@ -275,7 +303,7 @@ export function ImageActionDialog({
           {needs.length > 0 && (
             <div className="rounded-md bg-warning-soft px-2.5 py-2 text-2xs" data-action-needs>
               <p>
-                {base ? modelLabel(catalog, base.imageModel) : 'The model'} can’t take{' '}
+                {runsWith ? modelLabel(catalog, runsWith) : 'The model'} can’t take{' '}
                 {needs.length === 1 ? 'an image' : `${needs.length} images`} as they are:{' '}
                 {needs
                   .map((p) => `${copyWords(p)}. ${p.needs.map((n) => n.why).join(' ')}`)

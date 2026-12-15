@@ -5,6 +5,7 @@ import type { PrintSize } from './print'
 import { DEFAULT_ANIMATION, type AnimationSettings } from './recipe'
 import type { ModelRef, OptionValue } from './providers/types'
 import type { PriceOverride } from './pricing'
+import type { NewModel } from './new-models'
 import { DEFAULT_EDIT_SETTINGS, type EditSettings } from './edits'
 import {
   DEFAULT_EXPORT_FIELDS,
@@ -310,6 +311,15 @@ export interface AppSettings {
    * folder Save for print last used is kept by the main process only.
    */
   print: { sizes: PrintSize[] }
+  /**
+   * The Model manager (1.9.0): what you entered for new chat models (by
+   * `provider:model`; src/shared/new-models.ts).
+   */
+  models: {
+    added: Record<string, NewModel>
+    /** Models you hid (by `provider:model`): never offered, never deleted; Unhide any time. */
+    hidden: string[]
+  }
   /** Settings → Batch (Phase 15): the main folder batch jobs get their folders in (null: not chosen). */
   batch: {
     folder: string | null
@@ -377,6 +387,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animation: { ...DEFAULT_ANIMATION },
   skills: { off: [] },
   print: { sizes: [] },
+  models: { added: {}, hidden: [] },
   batch: { folder: null },
   onboarded: false
 }

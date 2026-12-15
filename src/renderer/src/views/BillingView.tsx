@@ -519,6 +519,11 @@ export function BillingView() {
                   {`${sum.credits.find((c) => c.provider === p)?.label ?? (p === 'openai' ? 'OpenAI' : p === 'google' ? 'Google Gemini' : p)}: ${usd(v)}`}
                 </span>
               ))}
+              {Object.entries(sum.totals.unpriced ?? {}).map(([p, n]) => (
+                <span key={`unpriced:${p}`} className="text-warning" data-unpriced={p}>
+                  {`${sum.credits.find((c) => c.provider === p)?.label ?? (p === 'openai' ? 'OpenAI' : p === 'google' ? 'Google Gemini' : p)}: ${n} ${n === 1 ? 'request' : 'requests'} with no price set (not counted)`}
+                </span>
+              ))}
               <span className="text-muted-foreground">
                 Chat {usd(sum.totals.byCategory.chat)} · Images {usd(sum.totals.byCategory.image)} ·
                 Video {usd(sum.totals.byCategory.video)}

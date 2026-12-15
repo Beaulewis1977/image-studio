@@ -1391,6 +1391,7 @@ ${notesBlock}`
                 <ExtrasControls
                   values={opts.image}
                   caps={imageCaps}
+                  provider={opts.imageModel.provider}
                   onChange={(id, v) =>
                     change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
                   }
@@ -1464,7 +1465,9 @@ ${notesBlock}`
                         ? ' · over budget'
                         : confirm.reason === 'spend-unreadable'
                           ? ' · spending record can’t be read'
-                          : ' · over daily cap'
+                          : confirm.reason === 'model-unavailable'
+                            ? ' · model not available'
+                            : ' · over daily cap'
                       : confirm.reason === 'budget'
                         ? ' · over budget, asks first'
                         : confirm.reason === 'billed-to-card'

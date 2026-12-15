@@ -19,6 +19,7 @@ import {
 } from '../src/main/fixtures/display'
 import { NavHistory, type NavState } from '../src/renderer/src/lib/nav-history'
 import { startFakeOpenAI, type FakeOpenAI } from '../tools/fake-openai/server'
+import { FAKE_MODELS } from '../tools/fake-openai/models'
 import { makeTemp, removeTemp } from './helpers'
 
 let dir: string
@@ -57,7 +58,7 @@ describe('ModelsService', () => {
     await s.load()
     expect(s.catalog()).toBeNull()
     const r = await s.testConnection()
-    expect(r).toMatchObject({ ok: true, modelCount: 18 })
+    expect(r).toMatchObject({ ok: true, modelCount: FAKE_MODELS.length })
     await s.flush()
     const again = service(join(dir, 'models-cache.json'))
     await again.load()

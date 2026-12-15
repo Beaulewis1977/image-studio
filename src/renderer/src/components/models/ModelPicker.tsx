@@ -12,10 +12,11 @@
 // selected model accepts (like ChatGPT's model and thinking level).
 
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Search, Star } from 'lucide-react'
+import { ChevronDown, Search, Star, TriangleAlert } from 'lucide-react'
 import { formatDay } from '@shared/dates'
 import { defaultEffortLabel, effortLabel } from '@shared/options'
 import { pickerGroups, type PickerItem } from '@shared/picker'
+import { unusableNote } from '@shared/model-choice'
 import { refKey, type ModelInfo, type ModelKind, type ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
 import { useCatalog } from '@/lib/models'
@@ -75,7 +76,11 @@ function Item({
               Retires {formatDay(item.shutdownDate)}
             </Badge>
           )}
-          {item.newer && <Badge variant="muted">Newer</Badge>}
+          {item.newer && (
+            <Badge variant="muted" data-new-badge>
+              New
+            </Badge>
+          )}
         </div>
         <div className="truncate text-2xs text-muted-foreground">
           {item.unavailable ?? item.blurb}
@@ -235,6 +240,13 @@ export function ModelPicker({
       ? defaultEffortLabel(efforts)
       : effortLabel(effort!.value)
     : null
+  // A chosen model that's hidden or not available (1.9.0): messages with it won't send.
+  const swaps = kinds
+    .filter((k): k is 'chat' | 'image' => k === 'chat' || k === 'image')
+    .flatMap((k) => {
+      const note = unusableNote(catalog, current(k), k)
+      return note ? [note] : []
+    })
   const summary =
     (prefix ? `${prefix}: ` : '') +
     [...kinds.map((k) => (k === 'video' && !current('video') ? null : label(k))), effortText]
@@ -280,6 +292,15 @@ export function ModelPicker({
           >
             {/* Its name: what it is, then what it shows (the visible text is part of it). */}
             <span className="sr-only">{ariaLabel}: </span>
+            {swaps.length > 0 && (
+              <TriangleAlert
+                className="size-3.5 shrink-0 text-warning"
+                data-model-swap
+                aria-label={swaps.join('. ')}
+              >
+                <title>{swaps.join('. ')}</title>
+              </TriangleAlert>
+            )}
             <span className="min-w-0 truncate">{summary}</span>
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
           </button>

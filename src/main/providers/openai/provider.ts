@@ -22,9 +22,11 @@ import {
   boundImage,
   estimateChat,
   estimateImage,
+  newModelPrices,
   openaiPrices,
   PRICES_CHECKED
 } from './prices'
+import type { NewModel } from '@shared/new-models'
 import {
   cancelChat,
   endedChat,
@@ -33,7 +35,9 @@ import {
   runChatNoStream
 } from './responses'
 import { isToolModelRefusal, type ToolFallback } from './tool-fallback'
-import { CAPABILITIES_CHECKED, chatCapabilities } from './capabilities'
+import { noteImagesNotSent } from '../context-images'
+import { CAPABILITIES_CHECKED, chatCapabilities, imageCapabilities } from './capabilities'
+import { newModelEntry, newModelInfo } from '@shared/new-models'
 import { gifRefusal, isEffortRefusal, refusedOption, type EffortMemory } from './effort-memory'
 import { effortLabel, nearestEffort } from '@shared/options'
 
@@ -46,6 +50,10 @@ export interface OpenAIProviderDeps {
   /** Image options the API refused per model (remembered for a week). */
   options: EffortMemory
   hasKey: () => boolean
+  /** What you entered for new chat models (1.9.0; absent: nothing). */
+  added?: () => Record<string, NewModel>
+  /** The models you hid (1.9.0; by provider:model): never a stand-in in the image tool. */
+  hidden?: () => readonly string[]
   now?: () => Date
   /** How long a resumed reply waits "queued" before its card says so (tests; default 2 min). */
   queuedNoteMs?: number
@@ -77,6 +85,16 @@ export class OpenAIProvider implements Provider {
     return openaiPrices()
   }
 
+  newModelPrices(model: string, s: NewModel) {
+    return newModelPrices(model, s)
+  }
+
+  unlisted(model: string): ModelInfo | undefined {
+    if (chatCapabilities(model) || imageCapabilities(model)) return undefined
+    const ref = { provider: OPENAI_ID, model }
+    return newModelInfo(ref, newModelEntry(this.d.added?.(), ref))
+  }
+
   hasKey(): boolean {
     return this.d.hasKey()
   }
@@ -85,7 +103,9 @@ export class OpenAIProvider implements Provider {
     const cat = this.d.models.catalog()
     // Not read yet (no key, or offline): the known models, shut-down ones too
     // (with their dates, so a chosen one is flagged; the pickers never offer them).
-    const list = cat ? catalogInfo(cat, chatHint) : knownInfo(chatHint, () => false)
+    const list = cat
+      ? catalogInfo(cat, chatHint, this.d.added?.())
+      : knownInfo(chatHint, () => false)
     return list.map((m) => this.withRefusals(m))
   }
 
@@ -222,12 +242,33 @@ export class OpenAIProvider implements Provider {
     }
   }
 
+  /**
+   * The image tool's stand-in for a model (2.6 → 2.5) is never one you hid
+   * (1.9.0, round 1 of review, P1 #6): the request ends refused, before
+   * anything is sent (not charged).
+   */
+  private standInAllowed(model: string, use: string): void {
+    if (use === model || !(this.d.hidden?.() ?? []).includes(`${OPENAI_ID}:${use}`)) return
+    const label = (id: string): string => imageCapabilities(id)?.label ?? id
+    throw new ProviderError(
+      {
+        kind: 'bad_request',
+        title: 'The image tool’s stand-in is hidden',
+        message: `${label(model)} isn’t available in the chat’s image tool yet, and its stand-in ${label(use)} is hidden in Settings, so nothing was sent. Unhide it, or pick another image model.`,
+        retryable: false
+      },
+      'no'
+    )
+  }
+
   /** One chat request, with the image tool's 2.6 → 2.5 fallback. */
   private async runOnce(req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> {
+    noteImagesNotSent(req, (e) => ctx.emit(e))
     // A model whose page doesn't list streaming is sent without it (and checked until done).
     const runChat = chatCapabilities(req.model)?.streaming === false ? runChatNoStream : runStream
     if (!req.nativeImage) return runChat(this.d.client(), req, ctx)
     const choice = this.d.fallback.choose(req.nativeImage.model)
+    this.standInAllowed(req.nativeImage.model, choice.use)
     const used = { ...req, nativeImage: { ...req.nativeImage, model: choice.use } }
     if (choice.notice) ctx.emit({ type: 'notice', text: choice.notice })
     try {
@@ -248,6 +289,7 @@ export class OpenAIProvider implements Provider {
       ) {
         this.d.fallback.record(req.nativeImage.model, 'rejected')
         const next = this.d.fallback.choose(req.nativeImage.model)
+        this.standInAllowed(req.nativeImage.model, next.use)
         if (next.use !== req.nativeImage.model) {
           if (next.notice) ctx.emit({ type: 'notice', text: next.notice })
           return runChat(
@@ -263,6 +305,9 @@ export class OpenAIProvider implements Provider {
   }
 
   readonly chat = {
+    // What the image tool will run with: the remembered stand-in, if any (a
+    // read only; probing for 2.6 again happens when it's sent).
+    imageToolModel: (model: string): string => this.d.fallback.choose(model).use,
     run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       try {
         return await this.withEffort(req, () => this.runOnce(req, ctx))

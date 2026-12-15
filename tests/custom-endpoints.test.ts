@@ -486,6 +486,51 @@ describe('polish from the real-data check (2026-12-01)', () => {
     expect(chatCalls()).toHaveLength(0)
   })
 
+  it('a removed endpoint’s model is unavailable with no models list: Regenerate says so, and runs with the one you pick (1.9.0, round 2: P2 #5)', async () => {
+    const { unusableWhy, unusableNote } = await import('../src/shared/model-choice')
+    const { store } = await withEndpoint('compat-removed-regen')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('A red fox', { mode: 'direct', imageModel: IMAGE }))
+    const made = images(reply(await h!.idle(s.id)))[0]
+    expect(made.status).toBe('done')
+    const imageCalls = () => fc!.calls.filter((c) => c.path === '/v1/images/generations')
+    expect(imageCalls()).toHaveLength(1)
+    // A model you took out of an endpoint you still have: its list is yours, so it's gone.
+    const cat = h!.registry.catalog()
+    expect(unusableWhy(cat, { provider: FIXTURE_ENDPOINT_ID, model: 'not-set-up' }, 'image')).toBe(
+      'gone'
+    )
+    // A provider this app doesn't have at all: gone.
+    expect(unusableWhy(cat, { provider: 'no-such-endpoint', model: 'x' }, 'image')).toBe('gone')
+    await store.remove(FIXTURE_ENDPOINT_ID)
+    // Removed: gone (it has no models list, and no key), named by its saved label.
+    expect(unusableNote(h!.registry.catalog(), IMAGE, 'image')).toBe(
+      'Fake Image 1 isn’t available: messages with it won’t send until you pick another model.'
+    )
+    const base = h!.chat.defaults(s.id)
+    const action = { kind: 'regenerate' as const, sourceId: made.assetId! }
+    expect((await h!.chat.estimateAction(s.id, base, action)).confirm).toMatchObject({
+      reason: 'model-unavailable',
+      blocked: true,
+      message: 'Fake Image 1 is hidden or not available: pick another model.'
+    })
+    await expect(h!.chat.runAction(s.id, base, action)).rejects.toThrow()
+    expect(imageCalls()).toHaveLength(1)
+    // The one you pick in its dialog is the one used.
+    expect(
+      (await h!.chat.estimateAction(s.id, base, action, { imageModel: OPENAI_IMAGE })).confirm
+        ?.reason
+    ).not.toBe('model-unavailable')
+    await h!.chat.runAction(s.id, base, action, { imageModel: OPENAI_IMAGE })
+    await h!.idle(s.id)
+    expect(
+      h!.fake.responses.bodies
+        .filter((b) => b.path === '/v1/images/edits' || b.path === '/v1/images/generations')
+        .map((b) => (b.body as { model: string }).model)
+    ).toEqual([OPENAI_IMAGE.model])
+    expect(imageCalls()).toHaveLength(1)
+  })
+
   it('Retry of a reply that cost $0 doesn’t ask whether it may charge again; a paid one still does', async () => {
     const free = (e: Endpoint): Partial<Endpoint> => ({
       models: e.models.map((m) => (m.kind === 'chat' ? { ...m, inputUsd: 0, outputUsd: 0 } : m))

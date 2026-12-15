@@ -15,10 +15,12 @@ import type {
 } from '@shared/providers/types'
 import {
   applyOverrides,
+  familyOf,
   type PriceOverride,
   type PriceTable,
   type PriceTables
 } from '@shared/pricing'
+import { newModelMissing, type NewModel } from '@shared/new-models'
 import type { NetPolicy, DownloadGrants } from '../core/net-guard'
 import type { Provider } from './types'
 
@@ -64,16 +66,15 @@ export class ProviderRegistry {
 
   model(ref: ModelRef | null | undefined): ModelInfo | undefined {
     if (!ref) return undefined
-    return this.byId
-      .get(ref.provider)
-      ?.models()
-      .find((m) => m.ref.model === ref.model)
+    const p = this.byId.get(ref.provider)
+    return p?.models().find((m) => m.ref.model === ref.model) ?? p?.unlisted?.(ref.model)
   }
 
-  /** Every provider (summaries), and the models of those with a key. */
+  /** Every provider (summaries), and the models of those with a key (the ones you hid marked). */
   catalog(): Catalog {
     const providers: ProviderSummary[] = []
     const models: ModelInfo[] = []
+    const hidden = new Set(this.hidden())
     for (const p of this.byId.values()) {
       const hasKey = p.hasKey()
       providers.push({
@@ -88,9 +89,13 @@ export class ProviderRegistry {
         ...(p.info.testOnly ? { testOnly: true } : {}),
         ...(p.info.removed ? { removed: p.info.removed } : {})
       })
-      models.push(...p.models())
+      models.push(
+        ...p
+          .models()
+          .map((m) => (hidden.has(`${m.ref.provider}:${m.ref.model}`) ? { ...m, hidden: true } : m))
+      )
     }
-    return { providers, models }
+    return { providers, models, hidden: [...hidden] }
   }
 
   /** Your own prices per provider (Settings → Billing & budget), read on each use. */
@@ -100,11 +105,49 @@ export class ProviderRegistry {
     this.overrides = fn
   }
 
-  /** The prices every cost uses: each provider's bundled table with your prices in it. */
+  /** What you entered for new chat models (1.9.0; by `provider:model`), read on each use. */
+  private added: () => Record<string, NewModel> = () => ({})
+
+  setNewModels(fn: () => Record<string, NewModel>): void {
+    this.added = fn
+  }
+
+  /** The models you hid (1.9.0; by `provider:model`), read on each use. */
+  private hidden: () => readonly string[] = () => []
+
+  setHidden(fn: () => readonly string[]): void {
+    this.hidden = fn
+  }
+
+  /** Your entries changed: the pickers and Settings hear it. */
+  changed(): void {
+    this.emit()
+  }
+
+  /**
+   * The prices every cost uses: each provider's bundled table, then your
+   * prices for its new chat models (1.9.0), with your own prices in it.
+   */
   prices(): PriceTables {
     const out: PriceTables = {}
-    for (const p of this.byId.values())
-      out[p.info.id] = applyOverrides(p.prices(), this.overrides(p.info.id))
+    const added = Object.entries(this.added())
+    for (const p of this.byId.values()) {
+      const table = p.prices()
+      // One entry per new model, its family's (a dated copy's own is ignored),
+      // and only with both prices: otherwise it's fully unpriced (round 1 of
+      // review, P1 #2 and P2 #10: no partial price or hold).
+      const mine = p.newModelPrices
+        ? added
+            .filter(([k, s]) => k.startsWith(`${p.info.id}:`) && !newModelMissing(s).length)
+            .map(([k, s]) => [k.slice(p.info.id.length + 1), s] as const)
+            .filter(([model]) => familyOf(model) === model)
+            .flatMap(([model, s]) => p.newModelPrices!(model, s))
+        : []
+      out[p.info.id] = applyOverrides(
+        mine.length ? { ...table, entries: [...table.entries, ...mine] } : table,
+        this.overrides(p.info.id)
+      )
+    }
     return out
   }
 

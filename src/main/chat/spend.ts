@@ -67,6 +67,13 @@ export interface SpendRow {
   /** Batch spending (Phase 15): its own budget, never the daily cap. */
   batch?: true
   estimated?: boolean
+  /**
+   * Providers some of whose usage had no price set (1.9.0): shown on the
+   * Billing page only ("requests with no price set"), never counted in any
+   * total or budget (`usd` is the known part, $0 when none). Older rows have
+   * none.
+   */
+  unpriced?: string[]
 }
 
 /** Spend counted from somewhere else for a provider (OpenAI's Costs API): spent since `from`. */
@@ -216,6 +223,18 @@ export class SpendLedger {
       } else sum += row.byProvider?.[provider] ?? 0
     }
     return sum
+  }
+
+  /**
+   * Requests with usage that had no price set in a range, per provider
+   * (1.9.0; the Billing page's line, display only).
+   */
+  unpricedIn(r: Range): Record<string, number> {
+    const out: Record<string, number> = {}
+    for (const row of this.rows)
+      if (row.at >= r.start && row.at < r.end && Array.isArray(row.unpriced))
+        for (const p of row.unpriced) if (typeof p === 'string') out[p] = (out[p] ?? 0) + 1
+    return out
   }
 
   /** The rows in a range (the Billing page's breakdowns). */
@@ -435,7 +454,12 @@ export class SpendLedger {
   ): Promise<boolean> {
     const again = jobId ? this.unsaved.get(jobId) : undefined
     if (again) return this.write(again, jobId)
-    if (!(cost.usd > 0)) return true
+    // Usage with no price set (1.9.0) is written down too, at its known part
+    // ($0 when none), so the Billing page can say so: it changes no total.
+    const unpriced = [
+      ...new Set((cost.lines ?? []).filter((l) => l.usd === null).map((l) => l.model.provider))
+    ]
+    if (!(cost.usd > 0) && !unpriced.length) return true
     const at = when ?? this.now()
     const row: SpendRow = {
       at,
@@ -448,7 +472,8 @@ export class SpendLedger {
       messageId,
       ...(jobId ? { jobId } : {}),
       ...(cost.estimated ? { estimated: true } : {}),
-      ...(batch ? { batch: true as const } : {})
+      ...(batch ? { batch: true as const } : {}),
+      ...(unpriced.length ? { unpriced } : {})
     }
     this.rows.push(row)
     return this.write(row, jobId)

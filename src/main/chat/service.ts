@@ -69,12 +69,13 @@ import {
   type PhonePolicy,
   type RequestOrigin
 } from '@shared/gate'
-import { approve, approvedFor, forget } from './runtime'
+import { approve, approvedFor, forget, takeApproval } from './runtime'
 import {
   appliedExtras,
   coerceEffort,
   coerceExtra,
   coerceImageOptions,
+  extraApplies,
   refusedFormat,
   type ImageOptionValues
 } from '@shared/options'
@@ -97,6 +98,7 @@ import {
   type UsageLine
 } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
+import { modelRefusal, type UsedModel } from '@shared/model-choice'
 import type { PendingCheck } from '@shared/api'
 import { log } from '../core/logger'
 import { coalesce, readNdjson } from '../core/ndjson'
@@ -182,6 +184,8 @@ export const MAX_TOOL_ROUNDS = 6
 
 /** What an image card action may carry from its dialog. */
 export interface ActionOptions {
+  /** Regenerate (1.9.0): the image model you picked because the one it was made with isn't available. */
+  imageModel?: ModelRef
   count?: number
   note?: string
   /** Copies you OK'd for its inputs (PNG, smaller), with a layer scaled to match. */
@@ -1394,8 +1398,114 @@ export class ChatService {
     }
   }
 
+  /**
+   * Every model a request will use (1.9.0, round 2 of the review), routed as
+   * it is when it runs. Direct sends one request: to the video model for a
+   * Direct video with one chosen (runDirect), otherwise to the image model,
+   * with any model its options name (OpenAI's SVG author, as you saved it).
+   * General: the chat model. Chat: the chat model, the image model (the
+   * built-in tool or the app's image tools, with any model their options name
+   * for a new image or an edit), the image model the built-in tool will
+   * really use (OpenAI's remembered 2.6 → 2.5 stand-in), and the model each
+   * tool the turn offers runs with (create_video: the video model).
+   */
+  private modelsUsed(
+    send: SendOptions,
+    m: { attachments?: readonly MessageAttachment[] } = {}
+  ): UsedModel[] {
+    if (send.mode === 'direct') {
+      if (send.directVideo && send.videoModel) return [{ ref: send.videoModel, use: 'video' }]
+      return [
+        { ref: send.imageModel, use: 'image' },
+        ...this.namedByOptions(send, [!!m.attachments?.length])
+      ]
+    }
+    const out: UsedModel[] = [{ ref: send.chatModel, use: 'chat' }]
+    if (send.mode === 'general') return out
+    out.push({ ref: send.imageModel, use: 'image' }, ...this.namedByOptions(send, [false, true]))
+    const turn = this.turnFor(send, !!layered(m))
+    // The provider's own image tool: the image model it will really use
+    // (round 3 of the review: OpenAI's remembered 2.6 → 2.5 stand-in).
+    if (turn.imagePath === 'native') {
+      const use = this.d.registry
+        .get(send.chatModel.provider)
+        ?.chat?.imageToolModel?.(send.imageModel.model)
+      if (use && use !== send.imageModel.model)
+        out.push({ ref: { provider: send.imageModel.provider, model: use }, use: 'image' })
+    }
+    for (const t of this.tools.offered(turn)) {
+      const ref = t.runsWith?.(turn)
+      if (ref) out.push({ ref, use: t.videoTool ? 'video' : 'image' })
+    }
+    return out
+  }
+
+  /**
+   * The models an image request's options name (OpenAI's SVG author), read
+   * from your saved choice before anything coerces it (round 3 of the
+   * review): one the option no longer offers is refused like any unavailable
+   * model, never turned into its default. Only an option that's sent with
+   * the request as it will go (a new image, or an edit), set to anything but
+   * its default (the provider's own).
+   */
+  private namedByOptions(send: SendOptions, forEdit: boolean[]): UsedModel[] {
+    const info = this.d.registry.model(send.imageModel)
+    const caps = info?.image
+    if (!caps) return []
+    const out: UsedModel[] = []
+    for (const spec of caps.extras) {
+      if (spec.kind !== 'choice' || !spec.namesModel || spec.unavailable) continue
+      const saved = send.image.extras?.[spec.id]
+      if (typeof saved !== 'string' || saved === spec.default) continue
+      const sent = forEdit.some((edit) =>
+        extraApplies(spec, coerceImageOptions(send.image, caps, info.label, edit).value)
+      )
+      if (!sent) continue
+      out.push({
+        ref: { provider: send.imageModel.provider, model: saved },
+        use: spec.namesModel,
+        ...(spec.choices.some((c) => c.value === saved) ? {} : { offered: false as const })
+      })
+    }
+    return out
+  }
+
+  /**
+   * The one availability check (1.9.0, round 2 of the review): the first model
+   * this request will use that's hidden (your saved list, by id), shut down,
+   * no longer offered, missing from a list that was read, or whose provider is
+   * gone. It's never swapped for another. Enforced in startTurn, where money is
+   * held, which every paid request passes (a send, the queue, the phone,
+   * Retry, Regenerate, Edit & resend, the prompt helper, Direct); the estimate
+   * shows it, and Send refuses it at once. null: every one can be used.
+   */
+  private modelRefusal(
+    send: SendOptions,
+    m?: { attachments?: readonly MessageAttachment[] }
+  ): ConfirmNeed | null {
+    const message = modelRefusal(
+      this.d.registry.catalog(),
+      this.d.settings().models.hidden,
+      this.modelsUsed(send, m),
+      new Date(this.now())
+    )
+    return message ? { reason: 'model-unavailable', estimateUsd: 0, blocked: true, message } : null
+  }
+
   /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
+    const e = await this.estimateNow(sid, draft, origin)
+    // A model it would use can't be: shown as the stop it is (information only:
+    // startTurn refuses it, and Send says the same).
+    const refused = this.modelRefusal(draft, draft)
+    return refused ? { ...e, confirm: { ...refused, estimateUsd: e.cost.usd } } : e
+  }
+
+  private async estimateNow(
+    sid: string | null,
+    draft: Draft,
+    origin?: RequestOrigin
+  ): Promise<Estimate> {
     const send = draft
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -1661,8 +1771,10 @@ export class ChatService {
       draft.image.count = 1
       draft.attachments = [await input(src.id, 'edit')]
     } else {
-      // Regenerate: the same model and options it was made with, when they're still there.
-      if (src.imageRef && this.d.registry.model(src.imageRef)) draft.imageModel = src.imageRef
+      // Regenerate: the same model and options it was made with (1.9.0: always
+      // that model, or the one you picked in its dialog when it isn't available;
+      // an unavailable one is refused, never swapped).
+      if (src.imageRef) draft.imageModel = o.imageModel ?? src.imageRef
       const opt = (src.options ?? {}) as Record<string, unknown>
       for (const k of ['size', 'quality', 'format', 'background'] as const)
         if (typeof opt[k] === 'string') draft.image[k] = opt[k] as string
@@ -1823,6 +1935,10 @@ export class ChatService {
       again,
       ...send
     } = draft
+    // A model it would use is hidden or not available (1.9.0): refused at once,
+    // nothing is queued (the same check startTurn makes where money is held).
+    const unusable = this.modelRefusal(send, { attachments })
+    if (unusable) throw new Error(unusable.message)
     // The Name box (Phase 14a): made safe now; it never reaches the prompt.
     const fileName = cleanFileName(rawName)
     // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
@@ -2114,31 +2230,38 @@ export class ChatService {
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
     const est = await this.estimate(sid, draftOf(next), next.origin)
-    // An OK covers the reasons it was shown: a new one (another chat filled a
-    // budget meanwhile, part of it would now be billed to card) asks again.
+    // A stop, for any reason (a model refused, a hard stop), is a stop: it
+    // waits with that reason and nothing is sent (round 2 of the 1.9.0
+    // review: nothing ignores a blocked result). An OK covers the reasons it
+    // was shown: a new one (another chat filled a budget meanwhile, part of it
+    // would now be billed to card) asks again.
     const need =
+      (est.confirm?.blocked ? est.confirm : undefined) ??
       this.paid.capBlock(est.cost, !!est.video) ??
-      (est.confirm &&
-      !est.confirm.blocked &&
-      uncovered(est.confirm, approvedFor(rt, next.id)).length
+      (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id)).length
         ? est.confirm
         : undefined)
-    if (need) {
+    // It waits, and the queue stops behind it (nothing is sent).
+    const stop = (why: ConfirmNeed): void => {
       rt.log.put({
         ...next,
         status: 'waiting',
-        confirm: need,
+        confirm: why,
         estimate: est.cost,
         updatedAt: this.now()
       })
       rt.paused = true
       this.touch(sid, next.id)
       this.setActivity(sid, 'waiting')
-      return
     }
+    if (need) return stop(need)
     if (rt.live) return
     forget(rt, next.id)
-    await this.startTurn(sid, rt, next, est)
+    // A model it uses is hidden or not available (1.9.0): refused where money
+    // is held, and it waits as that stop (you remove it and send it again
+    // with another; its options are never changed).
+    const refused = await this.startTurn(sid, rt, next, est)
+    if (refused) stop(refused)
   }
 
   /** Retry a reply that stopped, failed or was interrupted. A paid background reply is resumed first (free). */
@@ -2150,6 +2273,11 @@ export class ChatService {
 
   private async retryNow(sid: string, assistantId: string, origin?: RequestOrigin): Promise<void> {
     const rt = await this.open(sid)
+    // Your OK works once: it's taken as this attempt starts, so a Retry that
+    // doesn't send (blocked, refused, an error, or one that can't start now)
+    // leaves none behind, and the next Retry asks again (round 4 of the 1.9.0
+    // review).
+    const okd = takeApproval(rt, `retry:${assistantId}`)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
     if (!a || a.role !== 'assistant') throw new Error('That reply isn’t in this chat.')
@@ -2199,27 +2327,44 @@ export class ChatService {
     // A video asks as any new clip does (at its bound, on the PC). A spending
     // record that can't be read is a hard stop first (1.8.1): no OK asked for.
     const unreadable = this.d.spend.unreadable ? this.paid.capBlock(est.cost, !!est.video) : null
-    const need = unreadable
-      ? unreadable
-      : est.video
-        ? (est.confirm ?? null)
-        : gate({
-            estimate: est.cost,
-            spending: this.d.settings().spending,
-            ...this.d.spend.snapshot(est.cost),
-            // Sending again at a known $0 can't charge anything twice: no question.
-            mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
-            ...this.from(origin, user.helper)
-          })
-    if (need && (need.blocked || uncovered(need, approvedFor(rt, `retry:${a.id}`)).length)) {
+    // A stop the estimate shows, for any reason (a model refused, a hard
+    // stop), stays the answer: the gate worked out again below never replaces
+    // it with a question (round 2 of the 1.9.0 review).
+    const stop = est.confirm?.blocked ? est.confirm : null
+    const need = stop
+      ? stop
+      : unreadable
+        ? unreadable
+        : est.video
+          ? (est.confirm ?? null)
+          : gate({
+              estimate: est.cost,
+              spending: this.d.settings().spending,
+              ...this.d.spend.snapshot(est.cost),
+              // Sending again at a known $0 can't charge anything twice: no question.
+              mayChargeAgain: a.charged === 'maybe' && (est.cost.unknown || est.cost.usd > 0),
+              ...this.from(origin, user.helper)
+            })
+    if (need && (need.blocked || uncovered(need, okd).length)) {
       rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }
-    forget(rt, `retry:${a.id}`)
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
     // A Retry from the phone runs as the phone's turn (whoever sent the message).
-    await this.startTurn(sid, rt, user, est, origin === 'phone' || user.origin === 'phone')
+    const refused = await this.startTurn(
+      sid,
+      rt,
+      user,
+      est,
+      origin === 'phone' || user.origin === 'phone'
+    )
+    // A model it was sent with is hidden or not available (1.9.0): refused
+    // where money is held; the reply stays as it was, with why.
+    if (refused) {
+      rt.log.put({ ...(rt.log.get(a.id) ?? a), confirm: refused, updatedAt: this.now() })
+      this.touch(sid, a.id)
+    }
   }
 
   /** "Retry anyway" after the retry's warning. */
@@ -2233,6 +2378,9 @@ export class ChatService {
     const a = rt.log.get(assistantId)
     if (!a) return
     if (!ok) {
+      // Cancelled: an OK given for this Retry and not yet taken goes too, so
+      // the next one asks from the start (round 3 of the 1.9.0 review).
+      forget(rt, `retry:${a.id}`)
       rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
       this.touch(sid, a.id)
       return
@@ -2245,13 +2393,23 @@ export class ChatService {
 
   // ─── A turn ─────────────────────────────────────────────────────────
 
+  /**
+   * Start a reply: what it may cost is held, and it runs. Returns why it
+   * can't (nothing is written, held or sent): a model it uses is hidden or
+   * not available. That check (round 2 of the 1.9.0 review) is the one
+   * availability check, made here, before anything awaits or is held, because
+   * every paid request passes here (the queue: a send, the phone, Regenerate,
+   * Edit & resend, the prompt helper, Direct; and Retry).
+   */
   private async startTurn(
     sid: string,
     rt: Runtime,
     user: Message,
     est: Estimate,
     phone = user.origin === 'phone'
-  ): Promise<void> {
+  ): Promise<ConfirmNeed | null> {
+    const refused = this.modelRefusal(user.send!, user)
+    if (refused) return { ...refused, estimateUsd: est.cost.usd }
     const estimate = est.cost
     const t = this.now()
     // A message that waited in the queue takes its place in the chat when it's sent.
@@ -2299,6 +2457,7 @@ export class ChatService {
     live.done = this.runTurn(sid, rt, user, asst.id, live).catch((err: unknown) =>
       log.warn(`Reply ended with an error: ${(err as Error)?.message ?? String(err)}`)
     )
+    return null
   }
 
   /** A "Send now" message is waiting to go in at the next step. */
@@ -2367,10 +2526,12 @@ export class ChatService {
    */
   private roundBound(send: SendOptions, req: ChatRequest): Cost | null {
     const size = this.requestBound(req)
-    const lines = this.d.registry
-      .get(send.chatModel.provider)
-      ?.estimate.chatBound?.(send.chatModel.model, size)
-    if (!lines) return null
+    const est = this.d.registry.get(send.chatModel.provider)?.estimate
+    if (!est?.chatBound) return null
+    const lines = est.chatBound(send.chatModel.model, size)
+    // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
+    // so the daily cap stops it.
+    if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
   }
 
@@ -3223,7 +3384,12 @@ export class ChatService {
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
       ...(native ? { nativeImage: { model: send.imageModel.model, options: opts } } : {}),
       ...(rt.log.chatState && !unchained ? { state: rt.log.chatState } : {}),
-      resumable: settings.advanced.resumableChats
+      // A new chat model (1.9.0) is never resumable: store: false and the whole
+      // conversation each time (what every model takes); an interrupted reply
+      // shows Retry, as with Gemini and custom endpoints.
+      resumable: settings.advanced.resumableChats && chatInfo?.known !== false,
+      // It can't read images (a new model without "Sees images"): text lines.
+      ...(chatInfo?.chat?.imageInput === false ? { textOnly: true } : {})
     }
     if (mode === 'none' && imageInfo?.image && send.mode !== 'general')
       this.patch(sid, rt, asstId, (m) => ({
@@ -3360,7 +3526,14 @@ export class ChatService {
                 chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
               )
             : maxOutputTokens
-          req = { ...req, maxOutputTokens: limit }
+          // A new chat model (1.9.0) gets its Longest reply with every request,
+          // like a custom endpoint (with the cap on, the cap's allowance is
+          // already at most that).
+          req = {
+            ...req,
+            maxOutputTokens:
+              limit ?? (chatInfo?.known === false ? chatInfo.chat?.maxOutputTokens : undefined)
+          }
           roundHold = held ?? 0
           if (block) {
             if (round === 0) throw this.capError(block)
@@ -3671,7 +3844,7 @@ export class ChatService {
       if (!known || known.blocked) return true
       need = {
         ...known,
-        message: `${known.message} Part of the price isn’t known, so it may cost more.`
+        message: `${known.message} Part of it has no price set, so it isn’t counted in your budgets.`
       }
     }
     // Named by how many requests this reply has made (never reused: a reply

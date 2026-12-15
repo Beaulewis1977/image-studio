@@ -68,6 +68,10 @@ describe('the Billing page', () => {
       expect(await main.locator('[data-month-totals]').textContent()).toContain(
         'not split (before 0.5.0)'
       )
+      // 1.9.0: requests with no price set, shown only.
+      expect(await main.locator('[data-unpriced="openai"]').textContent()).toBe(
+        'OpenAI: 2 requests with no price set (not counted)'
+      )
       // Batch spend per job (1.8.1): every job, in the Trash or removed too, never as a chat.
       const jobs = main.locator('[data-batch-jobs] > li')
       expect(await jobs.allTextContents()).toEqual([

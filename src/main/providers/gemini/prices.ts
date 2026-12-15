@@ -13,6 +13,7 @@
 import { usage, type PriceEntry, type PriceTable } from '@shared/pricing'
 import type { ImageDims, ImageOptions, RequestSize, VideoOptions } from '../types'
 import type { UsageLine } from '@shared/providers/types'
+import type { NewModel } from '@shared/new-models'
 import {
   CHAT_MAX_INPUT,
   chatRow,
@@ -208,6 +209,24 @@ export function estimateChat(model: string, inputChars: number, imageInputs: num
   )
 }
 
+/** A new chat model's bound stops here (Google's lowest long-context threshold). */
+export const NEW_MODEL_BOUND_TOKENS = 200_000
+
+/**
+ * Your two prices for a new chat model (1.9.0): Gemini chat usage is input
+ * and output only (chatUsage: thinking counts as output), so they cover it.
+ */
+export function newModelPrices(model: string, s: NewModel): PriceEntry[] {
+  return [
+    ...(s.inputUsd !== null
+      ? [{ model, unit: 'input_token' as const, usd: s.inputUsd, per: M }]
+      : []),
+    ...(s.outputUsd !== null
+      ? [{ model, unit: 'output_token' as const, usd: s.outputUsd, per: M }]
+      : [])
+  ]
+}
+
 /** The most a chat request's input can cost (a token per byte); output: per token (the app bounds how many). */
 export function boundChat(model: string, input: RequestSize): UsageLine[] | null {
   let tokens =
@@ -219,6 +238,10 @@ export function boundChat(model: string, input: RequestSize): UsageLine[] | null
     if (!chatRow(model)) return null
     tokens = Math.max(tokens, CHAT_MAX_INPUT)
   }
+  // A new chat model (1.9.0): its long-context rates aren't known, so a
+  // request past Google's lowest long-context line (200K input tokens,
+  // pricing.md) has no bound (with the daily cap on, it isn't sent).
+  if (!chatRow(model) && tokens > NEW_MODEL_BOUND_TOKENS) return null
   return usage(
     'chat',
     { provider: GEMINI_ID, model },

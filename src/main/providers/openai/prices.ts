@@ -14,7 +14,8 @@
 // table ("Older-model pricing examples"). Each partial preview adds 100 image
 // output tokens (the guide, "Partial images cost").
 
-import { imageCapabilities, maxInputTokens } from './capabilities'
+import { chatCapabilities, imageCapabilities, maxInputTokens } from './capabilities'
+import type { NewModel } from '@shared/new-models'
 import type { ImageDims, RequestSize } from '../types'
 import type { PriceTable, PriceEntry } from '@shared/pricing'
 import { familyOf, usage } from '@shared/pricing'
@@ -372,8 +373,15 @@ export function boundChat(model: string, input: RequestSize): UsageLine[] | null
     if (!limit) return null
     tokens = Math.max(tokens, limit)
   }
-  // Every input token may be a cache write (at 1.25x) where the model charges for them.
-  const unit = CACHE_WRITE_MODELS.has(familyOf(model)) ? 'cache_write_token' : 'input_token'
+  // A new chat model (1.9.0): its long-context rates (over 272K input tokens)
+  // aren't known, so a request that may go past them has no bound (with the
+  // daily cap on, it isn't sent).
+  const known = !!chatCapabilities(model)
+  if (!known && tokens > LONG_CONTEXT_TOKENS) return null
+  // Every input token may be a cache write (at 1.25x) where the model charges
+  // for them: a new model too (GPT-5.6 and later, newModelPrices).
+  const unit =
+    !known || CACHE_WRITE_MODELS.has(familyOf(model)) ? 'cache_write_token' : 'input_token'
   return usage('chat', { provider: OPENAI_ID, model }, { [unit]: tokens, output_token: 1 }, tokens)
 }
 
@@ -431,4 +439,30 @@ export function estimateChat(model: string, inputChars: number, imageInputs: num
     { input_token: input, output_token: 800 },
     input
   )
+}
+
+/**
+ * Your two prices for a new chat model (1.9.0, approved 2026-12-13), in the
+ * units the Responses API reports: input, and cached input at your input
+ * price (never counted low); cache writes at 1.25× it (30 minutes, the
+ * default) and 2.5× (12 hours; the app never asks for it): "For GPT-5.6 and
+ * later, cache writes cost 1.25× the standard, uncached input-token rate for
+ * the default 30-minute lifetime"
+ * (https://developers.openai.com/api/docs/guides/prompt-caching, checked
+ * 2026-12-12); output at your output price. Long-context rates aren't known
+ * (boundChat keeps the daily cap a hard stop).
+ */
+export function newModelPrices(model: string, s: NewModel): PriceEntry[] {
+  const out: PriceEntry[] = []
+  if (s.inputUsd !== null) {
+    const input = s.inputUsd
+    out.push(
+      { model, unit: 'input_token', usd: input, per: M },
+      { model, unit: 'cached_input_token', usd: input, per: M },
+      { model, unit: 'cache_write_token', usd: input * 1.25, per: M },
+      { model, unit: 'cache_write_long_token', usd: input * 2.5, per: M }
+    )
+  }
+  if (s.outputUsd !== null) out.push({ model, unit: 'output_token', usd: s.outputUsd, per: M })
+  return out
 }

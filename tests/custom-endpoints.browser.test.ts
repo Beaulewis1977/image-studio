@@ -162,6 +162,55 @@ describe('Custom endpoints in Settings', () => {
     }
   })
 
+  it('Longest reply: a save that fails after an earlier one was saved shows what’s saved now (1.9.0, round 3: P2 #3)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    type Holds = { stub: { endpointHold: ((fail?: boolean) => void)[] | null } }
+    const heldCount = () =>
+      page.evaluate(() => (globalThis as unknown as Holds).stub.endpointHold?.length ?? 0)
+    try {
+      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
+      const section = page.locator('[data-custom-endpoints]')
+      const form = section.locator('[data-endpoint-add]')
+      await form.waitFor()
+      await form.getByLabel('Endpoint name').fill('Lengths')
+      await form.getByLabel('Endpoint address').fill('https://lengths.example.com/v1')
+      await form.getByRole('button', { name: 'Add' }).click()
+      const card = section.locator('[data-endpoint]').last()
+      await card.waitFor()
+      await card.getByLabel('Model id').fill('m1')
+      await card.getByRole('button', { name: 'Add chat model' }).click()
+      const row = card.locator('[data-endpoint-model="m1"]')
+      await row.waitFor()
+      const field = row.getByLabel('Longest reply (tokens)')
+      await page.evaluate(() => {
+        ;(globalThis as unknown as Holds).stub.endpointHold = []
+      })
+      // Two edits: the first saves, the second (waiting its turn) fails.
+      await field.fill('2000')
+      await field.blur()
+      await field.fill('3000')
+      await field.blur()
+      await expect.poll(heldCount).toBe(1)
+      await page.evaluate(() => (globalThis as unknown as Holds).stub.endpointHold!.shift()!())
+      await expect.poll(heldCount).toBe(1)
+      await page.evaluate(() => {
+        const stub = (globalThis as unknown as Holds).stub
+        const second = stub.endpointHold!.shift()!
+        stub.endpointHold = null
+        second(true)
+      })
+      await expect
+        .poll(() => row.locator('[data-longest-error]').textContent())
+        .toBe('That wasn’t saved: it stays at 2,000.')
+      expect(await field.inputValue()).toBe('2000')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('adding a model while a price is saving keeps the price (saves wait their turn)', async ({
     skip
   }) => {

@@ -26,6 +26,7 @@ import { Input } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ProviderKeyList } from './Account'
+import { LongestReplyInput, MissingPricesNote, PriceInput } from './ModelPriceFields'
 
 /** The pickers' models list changed (an endpoint or its models): read it again. */
 async function refreshModels(): Promise<void> {
@@ -152,7 +153,8 @@ function EndpointCard({
 
   // Saves (a price, a new model, any field) wait for the one before them.
   const queue = useRef<Promise<void>>(Promise.resolve())
-  const save = (patch: (cur: Endpoint) => EndpointPatch): Promise<void> => {
+  /** Resolves true once saved, false when it wasn't (a toast says why). */
+  const save = (patch: (cur: Endpoint) => EndpointPatch): Promise<boolean> => {
     const run = queue.current.then(async () => {
       setSaving(true)
       try {
@@ -160,16 +162,18 @@ function EndpointCard({
         latest.current = next
         onChanged(next)
         await refreshModels()
+        return true
       } catch (err) {
         toast.error('That wasn’t saved', { description: errorMessage(err) })
+        return false
       } finally {
         setSaving(false)
       }
     })
-    queue.current = run
+    queue.current = run.then(() => undefined)
     return run
   }
-  const setModels = (fn: (models: EndpointModel[]) => EndpointModel[]): Promise<void> =>
+  const setModels = (fn: (models: EndpointModel[]) => EndpointModel[]): Promise<boolean> =>
     save((cur) => ({ models: fn(cur.models) }))
   const addModel = (id: string, kind: EndpointModel['kind']): void => {
     const clean = id.trim()
@@ -363,8 +367,9 @@ function EndpointCard({
               model={m}
               capOn={!!capOn}
               onSave={(patch) =>
-                void setModels((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...patch } : x)))
+                setModels((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...patch } : x)))
               }
+              saved={() => latest.current.models.find((x) => x.id === m.id)}
               onRemove={() => void setModels((ms) => ms.filter((x) => x.id !== m.id))}
             />
           ))}
@@ -394,45 +399,19 @@ function EndpointCard({
 }
 
 /** A price box: blank is "not entered" (unknown), never $0. */
-function PriceInput({
-  label,
-  value,
-  onSave
-}: {
-  label: string
-  value: number | null
-  onSave: (v: number | null) => void
-}) {
-  const [text, setText] = useState(value === null ? '' : String(value))
-  const parsed = text.trim() === '' ? null : Number(text)
-  const ok = parsed === null || (Number.isFinite(parsed) && parsed >= 0)
-  return (
-    <label className="flex items-center gap-1 text-xs">
-      {label} $
-      <Input
-        value={text}
-        onChange={(ev) => setText(ev.target.value)}
-        onBlur={() => ok && parsed !== value && onSave(parsed)}
-        aria-label={label}
-        aria-invalid={!ok}
-        inputMode="decimal"
-        placeholder="—"
-        className="h-7 w-[80px] text-right tabular-nums"
-      />
-    </label>
-  )
-}
-
 function ModelRow({
   model: m,
   capOn,
   onSave,
+  saved,
   onRemove
 }: {
   model: EndpointModel
   capOn: boolean
-  /** What changed (applied to the latest saved model). */
-  onSave: (patch: Partial<EndpointModel>) => void
+  /** What changed (applied to the latest saved model). Resolves true once saved. */
+  onSave: (patch: Partial<EndpointModel>) => Promise<boolean>
+  /** This model as last saved (read back after a save that failed). */
+  saved: () => EndpointModel | undefined
   onRemove: () => void
 }) {
   const missing = missingPrices(m)
@@ -478,21 +457,16 @@ function ModelRow({
             <Checkbox checked={m.vision} onCheckedChange={(v) => onSave({ vision: v === true })} />
             Sees images
           </label>
-          <label className="flex items-center gap-1">
-            Longest reply
-            <Input
-              defaultValue={String(m.maxOutput)}
-              onBlur={(ev) => {
-                const n = Math.round(Number(ev.target.value))
-                if (Number.isFinite(n) && n >= 1 && n <= 1_000_000 && n !== m.maxOutput)
-                  onSave({ maxOutput: n })
-              }}
-              aria-label="Longest reply (tokens)"
-              inputMode="numeric"
-              className="h-7 w-[80px] text-right tabular-nums"
-            />
-            tokens
-          </label>
+          <LongestReplyInput
+            value={m.maxOutput}
+            onSave={(maxOutput) =>
+              onSave({ maxOutput }).then((ok) =>
+                ok
+                  ? { saved: true as const }
+                  : { saved: false, now: saved()?.maxOutput ?? m.maxOutput }
+              )
+            }
+          />
           <PriceInput
             label="Input / 1M"
             value={m.inputUsd}
@@ -534,18 +508,7 @@ function ModelRow({
           <span className="text-muted-foreground">One image per send; new images only.</span>
         </div>
       )}
-      {missing.length > 0 && (
-        <p
-          className={`flex items-center gap-1 text-xs ${capOn ? 'text-warning' : 'text-muted-foreground'}`}
-          data-missing-prices
-        >
-          {capOn && <TriangleAlert className="size-3.5" />}
-          No {missing.join(' or ')} price entered:{' '}
-          {capOn
-            ? 'with the daily cap on it can’t be sent (the cap can’t hold an unknown price).'
-            : 'it asks before each request.'}
-        </p>
-      )}
+      <MissingPricesNote missing={missing} capOn={capOn} />
     </div>
   )
 }

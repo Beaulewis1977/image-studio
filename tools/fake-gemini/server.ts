@@ -34,7 +34,12 @@ type Json = Record<string, unknown>
 
 export const FAKE_GEMINI_KEY = 'sk-fake-gemini-ok-0123456789abcd'
 
-/** The models the fake lists (mapped ones, a preview and a TTS model the app leaves out). */
+/**
+ * The models the fake lists: mapped ones; a chat model the map doesn't know
+ * (gemini-5-flash, offered as "New" in 1.9.0); and models the app leaves out
+ * (a preview, TTS, live, embeddings, Gemma, Lyria, an alias, a routed model
+ * on the "not offered" list, one that can't generate content).
+ */
 export const FAKE_GEMINI_MODELS = [
   'gemini-4-hydrogen',
   'gemini-4-neon',
@@ -47,8 +52,25 @@ export const FAKE_GEMINI_MODELS = [
   'gemini-omni-1.2-flash',
   'gemini-omni-1.1-flash',
   'gemini-3.1-pro-preview',
-  'gemini-3.8-flash-tts'
+  'gemini-3.8-flash-tts',
+  'gemini-5-flash',
+  'gemini-5-flash-tts',
+  'gemini-5-live',
+  'gemini-embedding-3',
+  'gemini-flash-latest',
+  'gemma-5-31b-it',
+  'lyria-4',
+  'gemini-3.7-flash',
+  'gemini-5-pro'
 ]
+
+/** supportedGenerationMethods where it isn't just generateContent (the list's documented field). */
+const FAKE_GEMINI_METHODS: Record<string, string[]> = {
+  'gemini-5-live': ['bidiGenerateContent'],
+  'gemini-embedding-3': ['embedContent', 'countTokens'],
+  // Listed, but it can't generate content: never a chat model.
+  'gemini-5-pro': ['countTokens']
+}
 
 export interface FakeGeminiCall {
   method: string
@@ -187,7 +209,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
           name: `models/${m}`,
           baseModelId: m,
           displayName: m,
-          supportedGenerationMethods: ['generateContent']
+          supportedGenerationMethods: FAKE_GEMINI_METHODS[m] ?? ['generateContent', 'countTokens']
         }))
         const half = Math.ceil(list.length / 2)
         return json(res, 200, {

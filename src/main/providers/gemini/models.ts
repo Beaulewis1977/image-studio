@@ -1,6 +1,7 @@
 // The Gemini models the key in use can use (GET /v1beta/models), cached in
 // gemini-models-cache.json so the pickers work offline and at start. Only
-// the ids are kept: what each model can do comes from the capability map.
+// the ids are kept, and (1.9.0) which of them list generateContent: what each
+// model can do comes from the capability map (new chat models: isNewChatModel).
 // Shaped like the OpenAI provider's ModelsService (same rules: a request made
 // for an older key never fills the cache for the new one).
 
@@ -14,6 +15,8 @@ interface Cache {
   version: 1
   fetchedAt: number
   ids: string[]
+  /** The ids whose supportedGenerationMethods has generateContent (absent: a cache from before 1.9.0). */
+  generate?: string[]
 }
 
 export class GeminiModels {
@@ -35,7 +38,12 @@ export class GeminiModels {
         return {
           version: 1,
           fetchedAt: typeof r?.fetchedAt === 'number' ? r.fetchedAt : 0,
-          ids: Array.isArray(r?.ids) ? r!.ids.filter((x): x is string => typeof x === 'string') : []
+          ids: Array.isArray(r?.ids)
+            ? r!.ids.filter((x): x is string => typeof x === 'string')
+            : [],
+          ...(Array.isArray(r?.generate)
+            ? { generate: r!.generate.filter((x): x is string => typeof x === 'string') }
+            : {})
         }
       }
     })
@@ -48,6 +56,14 @@ export class GeminiModels {
   /** The model ids the key can use (null: not read yet). */
   ids(): string[] | null {
     return this.store.value.fetchedAt ? this.store.value.ids : null
+  }
+
+  /**
+   * The model lists generateContent (Google's documented field). false for a
+   * cache from before 1.9.0 until the list is read again.
+   */
+  generates(id: string): boolean {
+    return !!this.store.value.generate?.includes(id)
   }
 
   fetchedAt(): number | undefined {
@@ -81,6 +97,17 @@ export class GeminiModels {
         if (current()) {
           this.store.update((d) => {
             d.ids = [...new Set(list.map(modelId))]
+            d.generate = [
+              ...new Set(
+                list
+                  .filter(
+                    (m) =>
+                      Array.isArray(m.supportedGenerationMethods) &&
+                      m.supportedGenerationMethods.includes('generateContent')
+                  )
+                  .map(modelId)
+              )
+            ]
             d.fetchedAt = this.now()
           })
           this.lastError = undefined
@@ -110,6 +137,7 @@ export class GeminiModels {
     this.lastError = undefined
     this.store.update((d) => {
       d.ids = []
+      d.generate = []
       d.fetchedAt = 0
     })
     this.emit()

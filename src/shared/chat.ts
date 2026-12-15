@@ -145,6 +145,8 @@ export interface ConfirmNeed {
     | 'approval'
     | 'budget'
     | 'billed-to-card'
+    /** 1.9.0: its chat or image model is hidden or not available (a stop: pick another). */
+    | 'model-unavailable'
   /**
    * What an OK for this card covers (see gate.ts): each reason, each budget
    * (`budget:<scope>`), card charges up to an amount. Only these.

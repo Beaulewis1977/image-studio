@@ -194,7 +194,9 @@ export function meantWithoutLocation(
 }
 
 /** The attachment you painted a mask or markup on, if this message has one. */
-export function layered(m: Message | undefined): MessageAttachment | undefined {
+export function layered(
+  m: { attachments?: readonly MessageAttachment[] } | undefined
+): MessageAttachment | undefined {
   const a = m?.attachments?.find((x) => x.role === 'edit')
   return a && (a.maskId || a.markupId) ? a : undefined
 }

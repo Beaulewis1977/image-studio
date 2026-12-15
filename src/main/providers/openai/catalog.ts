@@ -5,13 +5,10 @@
 import {
   CHAT_FAMILIES,
   chatCapabilities,
-  fallbackChatCapabilities,
-  fallbackImageCapabilities,
   familyOf,
   IMAGE_FAMILIES,
   imageCapabilities,
-  looksLikeChatModel,
-  looksLikeImageModel,
+  isNewChatModel,
   SHUT_DOWN_MODELS,
   type ChatCapabilities,
   type ImageCapabilities
@@ -37,7 +34,7 @@ interface OptionBase {
   id: string
   label: string
   blurb: string
-  /** In the capability map (false: a newer model, offered with common options only). */
+  /** In the capability map (false: a new chat model, offered with no guessed options). */
   known: boolean
   /** A dated snapshot of a family (`…-2026-09-08`). */
   snapshot: boolean
@@ -53,14 +50,15 @@ export interface ImageModelOption extends OptionBase {
 
 export interface ChatModelOption extends OptionBase {
   kind: 'chat'
-  caps: ChatCapabilities
+  /** null: a new chat model the map doesn't know (src/shared/new-models.ts). */
+  caps: ChatCapabilities | null
 }
 
 export interface ModelCatalog {
   fetchedAt: number
   image: ImageModelOption[]
   chat: ChatModelOption[]
-  /** Models the key lists that aren't image or chat models (embeddings, audio…). */
+  /** Models the key lists that aren't offered (embeddings, audio, unmapped image models…). */
   otherCount: number
   /** Listed but already shut down (never offered). */
   shutDown: string[]
@@ -96,8 +94,11 @@ export function buildCatalog(
     const listedShutdown = normalizeDate(m.shutdown_date)
     const ic = imageCapabilities(id)
     const cc = chatCapabilities(id)
-    const isImage = !!ic || looksLikeImageModel(id)
-    const isChat = !isImage && (!!cc || looksLikeChatModel(id))
+    // An image model the map doesn't know is never offered (1.9.0): new image
+    // models come in their own checked releases.
+    const isImage = !!ic
+    const isNew = !ic && !cc && isNewChatModel(id, listedShutdown)
+    const isChat = !isImage && (!!cc || isNew)
     const mapShutdown = SHUT_DOWN_MODELS[id] ?? SHUT_DOWN_MODELS[familyOf(id)]
     const shutdownDate = listedShutdown ?? mapShutdown ?? ic?.shutdownDate ?? cc?.shutdownDate
     if ((isImage || isChat || mapShutdown) && (mapShutdown || isShutDown(shutdownDate, now))) {
@@ -105,26 +106,27 @@ export function buildCatalog(
       continue
     }
     const snapshot = familyOf(id) !== id
-    if (isImage) {
-      const caps = ic ?? fallbackImageCapabilities(id)
+    if (ic) {
+      const caps = ic
       image.push({
         kind: 'image',
         id,
         label: snapshot ? `${caps.label} (${id.slice(familyOf(id).length + 1)})` : caps.label,
         blurb: caps.blurb,
-        known: !!ic,
+        known: true,
         snapshot,
         shutdownDate,
         recommended: !!ic?.recommended && !snapshot,
         caps
       })
     } else if (isChat) {
-      const caps = cc ?? fallbackChatCapabilities(id)
+      const caps = cc ?? null
+      const label = caps?.label ?? familyOf(id)
       chat.push({
         kind: 'chat',
         id,
-        label: snapshot ? `${caps.label} (${id.slice(familyOf(id).length + 1)})` : caps.label,
-        blurb: caps.blurb,
+        label: snapshot ? `${label} (${id.slice(familyOf(id).length + 1)})` : label,
+        blurb: caps?.blurb ?? 'New: not in the app’s model list yet',
         known: !!cc,
         snapshot,
         shutdownDate,
@@ -138,11 +140,16 @@ export function buildCatalog(
   return { fetchedAt, image, chat, otherCount, shutDown: shutDown.sort() }
 }
 
-/** Options for a model id that may not be in the catalog (e.g. no key yet, or not listed). */
+/** A mapped image model's options (throws for a model the map doesn't know). */
 export function imageCapsFor(id: string): ImageCapabilities {
-  return imageCapabilities(id) ?? fallbackImageCapabilities(id)
+  const c = imageCapabilities(id)
+  if (!c) throw new Error(`Not a mapped image model: ${id}`)
+  return c
 }
 
+/** A mapped chat model's options (throws for a model the map doesn't know). */
 export function chatCapsFor(id: string): ChatCapabilities {
-  return chatCapabilities(id) ?? fallbackChatCapabilities(id)
+  const c = chatCapabilities(id)
+  if (!c) throw new Error(`Not a mapped chat model: ${id}`)
+  return c
 }

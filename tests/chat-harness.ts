@@ -90,6 +90,8 @@ export interface ChatHarness {
   fallback: ToolFallback
   efforts: EffortMemory
   openai: OpenAIProvider
+  /** OpenAI's models list cache (clear() as when the key changes). */
+  openaiModels: ModelsService
   grants: DownloadGrants
   /** Every fetch the providers made went through this policy (as the app's guarded fetch). */
   policy: NetPolicy
@@ -216,6 +218,8 @@ export async function chatHarness(
       efforts,
       options: optionMemory,
       hasKey: () => true,
+      added: () => settings.models.added,
+      hidden: () => settings.models.hidden,
       ...(extras.queuedNoteMs !== undefined ? { queuedNoteMs: extras.queuedNoteMs } : {})
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
@@ -230,9 +234,12 @@ export async function chatHarness(
       client: () => geminiClient,
       models: geminiModels,
       hasKey: () => !!geminiKey.value,
+      added: () => settings.models.added,
       videoTiming: extras.videoTiming ?? { idleMs: 10_000 }
     })
     const registry = new ProviderRegistry([openai, fc, google])
+    registry.setNewModels(() => settings.models.added)
+    registry.setHidden(() => settings.models.hidden)
     const db = new Database(dataDir, roots())
     await db.load()
     const images = new ImageStore({
@@ -275,7 +282,8 @@ export async function chatHarness(
       registry,
       fallback,
       efforts,
-      openai
+      openai,
+      openaiModels: models
     })
   }
   await build()

@@ -9,6 +9,8 @@ import {
   CircleCheck,
   CircleX,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   PlugZap,
@@ -19,6 +21,15 @@ import {
 import { formatDay, retirementNote } from '@shared/dates'
 import { formatRelative } from '@shared/format'
 import type { ConnectionResult, KeyKind, KeyStatus } from '@shared/types'
+import { refKey, type ModelInfo, type ModelRef } from '@shared/providers/types'
+import {
+  NEW_MODEL_MIN_OUTPUT,
+  newModelEntry,
+  newModelKey,
+  newModelMissing,
+  type NewModel
+} from '@shared/new-models'
+import { applySettingsPatch } from '@/lib/settings-actions'
 import { api, errorMessage } from '@/lib/api'
 import { refreshModels, useApp } from '@/lib/store'
 import { keyChanged, testConnection } from '@/lib/account'
@@ -27,6 +38,8 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
+import { Checkbox } from '../ui/checkbox'
+import { LongestReplyInput, MissingPricesNote, PriceInput } from './ModelPriceFields'
 
 // The keys page the error-codes guide links to (developers.openai.com/api/docs/guides/error-codes).
 export const OPENAI_KEYS_PAGE = 'https://platform.openai.com/settings/organization/api-keys'
@@ -531,7 +544,7 @@ export function ModelsAvailable({
       {fetched && (
         <div className="grid grid-cols-2 gap-3">
           {(['image', 'chat'] as const).map((kind) => {
-            const list = mine.filter((m) => (kind === 'image' ? !!m.image : !!m.chat))
+            const list = mine.filter((m) => !m.hidden && (kind === 'image' ? !!m.image : !!m.chat))
             return (
               <div key={kind} className="rounded-lg border border-border bg-surface p-3">
                 <div className="mb-2 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
@@ -541,18 +554,35 @@ export function ModelsAvailable({
                   {list.map((m) => {
                     const note = retirementNote(m.shutdownDate, now)
                     return (
-                      <li
-                        key={m.ref.model}
-                        className="flex items-center gap-2 text-[12.5px]"
-                        title={m.ref.model}
-                      >
-                        <span className="min-w-0 flex-1 truncate">{m.label}</span>
-                        {!m.known && <Badge variant="muted">new</Badge>}
-                        {note && (
-                          <Badge variant="warning" title={note}>
-                            {formatDay(m.shutdownDate!)}
-                          </Badge>
-                        )}
+                      <li key={m.ref.model} className="text-[12.5px]" title={m.ref.model}>
+                        <div className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">{m.label}</span>
+                          {!m.known && (
+                            <Badge variant="muted" data-new-badge>
+                              New
+                            </Badge>
+                          )}
+                          {note && (
+                            <Badge variant="warning" title={note}>
+                              {formatDay(m.shutdownDate!)}
+                            </Badge>
+                          )}
+                          <button
+                            type="button"
+                            className="flex size-6 shrink-0 items-center justify-center rounded text-subtle-foreground hover:bg-hover hover:text-foreground"
+                            aria-label={`Hide ${m.label}`}
+                            title="Hide: it isn't offered in the pickers (Unhide any time)"
+                            onClick={() => setModelHidden(m.ref, true)}
+                          >
+                            <EyeOff className="size-3.5" />
+                          </button>
+                        </div>
+                        {/* One set of fields per family: on its own row, or its first dated copy's. */}
+                        {!m.known &&
+                          m.chat &&
+                          list.find(
+                            (x) => !x.known && newModelKey(x.ref) === newModelKey(m.ref)
+                          ) === m && <NewModelFields model={m} />}
                       </li>
                     )
                   })}
@@ -565,6 +595,122 @@ export function ModelsAvailable({
           })}
         </div>
       )}
+      {fetched && mine.some((m) => m.hidden) && (
+        <details className="rounded-lg border border-border bg-surface p-3" data-hidden-models>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            Hidden ({mine.filter((m) => m.hidden).length})
+          </summary>
+          <ul className="mt-2 space-y-1.5">
+            {mine
+              .filter((m) => m.hidden)
+              .map((m) => (
+                <li
+                  key={m.ref.model}
+                  className="flex items-center gap-2 text-[12.5px]"
+                  title={m.ref.model}
+                >
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{m.label}</span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={`Unhide ${m.label}`}
+                    onClick={() => setModelHidden(m.ref, false)}
+                  >
+                    <Eye /> Unhide
+                  </Button>
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  )
+}
+
+/** Hide or unhide a model (1.9.0): never deleted; a hidden one in use falls back with a note. */
+function setModelHidden(ref: ModelRef, on: boolean): void {
+  const models = useApp.getState().settings.models
+  const key = refKey(ref)
+  const hidden = on ? [...new Set([...models.hidden, key])] : models.hidden.filter((k) => k !== key)
+  applySettingsPatch({ models: { ...models, hidden } }).catch((e: unknown) =>
+    toast.error(on ? 'Couldn’t hide it' : 'Couldn’t unhide it', { description: errorMessage(e) })
+  )
+}
+
+/**
+ * A new chat model's prices and what it can do (1.9.0, the Model manager),
+ * with the custom endpoints' fields: until both prices are entered, every
+ * request asks first, and the daily cap stops it.
+ */
+function NewModelFields({ model }: { model: ModelInfo }) {
+  const added = useApp((s) => s.settings.models.added)
+  const capOn = useApp((s) => s.settings.spending.dailyCap.enabled)
+  const cur = newModelEntry(added, model.ref)
+  /** Saved (true), or not (false, with a toast saying why). */
+  const save = (patch: Partial<NewModel>): Promise<boolean> => {
+    const models = useApp.getState().settings.models
+    const next = { ...newModelEntry(models.added, model.ref), ...patch }
+    // Its family's one entry (a dated copy has none of its own).
+    return applySettingsPatch({
+      models: { ...models, added: { ...models.added, [newModelKey(model.ref)]: next } }
+    }).then(
+      () => true,
+      (e: unknown) => {
+        toast.error('Couldn’t save its prices', { description: errorMessage(e) })
+        return false
+      }
+    )
+  }
+  return (
+    <div className="mt-1 space-y-1.5 rounded-md bg-muted/40 p-2" data-new-model={model.ref.model}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+        <PriceInput
+          label="Input / 1M"
+          value={cur.inputUsd}
+          positive
+          onSave={(inputUsd) => save({ inputUsd })}
+        />
+        <PriceInput
+          label="Output / 1M"
+          value={cur.outputUsd}
+          positive
+          onSave={(outputUsd) => save({ outputUsd })}
+        />
+        <LongestReplyInput
+          value={cur.maxOutput}
+          min={NEW_MODEL_MIN_OUTPUT}
+          onSave={(maxOutput) =>
+            save({ maxOutput }).then((ok) =>
+              ok
+                ? { saved: true as const }
+                : // What's saved now, read back from settings (a failed save
+                  // reloads them; another save may have landed meanwhile).
+                  {
+                    saved: false,
+                    now: newModelEntry(useApp.getState().settings.models.added, model.ref).maxOutput
+                  }
+            )
+          }
+        />
+        <label
+          className="flex items-center gap-1.5"
+          title="The app's tools (make and edit images, video): only once both prices are entered"
+        >
+          <Checkbox checked={cur.tools} onCheckedChange={(v) => save({ tools: v === true })} />
+          Can use tools (make images)
+        </label>
+        <label className="flex items-center gap-1.5">
+          <Checkbox checked={cur.vision} onCheckedChange={(v) => save({ vision: v === true })} />
+          Sees images
+        </label>
+      </div>
+      <MissingPricesNote missing={newModelMissing(cur)} capOn={capOn} />
+      <p className="text-2xs text-muted-foreground">
+        Not in the app’s model list yet: it gets no reasoning effort, PDFs or built-in image tool.
+        {model.ref.provider === 'openai'
+          ? ' Cached input counts at your input price, cache writes at 1.25× it.'
+          : ''}
+      </p>
     </div>
   )
 }

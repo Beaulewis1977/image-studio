@@ -88,7 +88,8 @@ export function pickerGroups(
   const items: PickerItem[] = []
   for (const m of catalog?.models ?? []) {
     if (!capsOf(m, kind) || !keyed.has(m.ref.provider)) continue
-    if (isShutDown(m.shutdownDate, now)) continue
+    // Shut down, or hidden by you (1.9.0): never offered.
+    if (isShutDown(m.shutdownDate, now) || m.hidden) continue
     const key = refKey(m.ref)
     items.push({
       ref: m.ref,
@@ -123,9 +124,11 @@ export function pickerGroups(
       favorite: prefs.favorites.includes(refKey(value)),
       unavailable: gone
         ? 'This model has shut down: pick another'
-        : !keyed.has(value.provider)
-          ? `Add a ${label(value.provider)} key to use it`
-          : 'Your key can’t use this model: pick another'
+        : known?.hidden
+          ? 'Hidden in Settings: unhide it there, or pick another'
+          : !keyed.has(value.provider)
+            ? `Add a ${label(value.provider)} key to use it`
+            : 'Your key can’t use this model: pick another'
     }
   }
   const q = query.trim()

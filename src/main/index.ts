@@ -395,7 +395,9 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fallback,
     efforts,
     options: optionMemory,
-    hasKey: () => secrets.has('api')
+    hasKey: () => secrets.has('api'),
+    added: () => settings.value.models.added,
+    hidden: () => settings.value.models.hidden
   })
   // Google Gemini (Phase 9a): its key in use, its models list, the Interactions API.
   const geminiClient = new GeminiClient({
@@ -414,7 +416,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const gemini = new GeminiProvider({
     client: () => geminiClient,
     models: geminiModels,
-    hasKey: () => secrets.has('api', GEMINI_ID)
+    hasKey: () => secrets.has('api', GEMINI_ID),
+    added: () => settings.value.models.added
   })
   // Your custom OpenAI-compatible endpoints (Phase 10a): one provider each,
   // added as you add them; the allow-list reads their bases on each request.
@@ -476,6 +479,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   })
   // Your own prices, from Settings → Billing & budget (read on each use).
   registry.setPriceOverrides((id) => settings.value.spending.providers[id]?.priceOverrides)
+  // Your prices for new chat models (1.9.0): the pickers hear when they change.
+  registry.setNewModels(() => settings.value.models.added)
+  registry.setHidden(() => settings.value.models.hidden)
+  settings.onChange((s, prev) => {
+    if (JSON.stringify(s.models) !== JSON.stringify(prev.models)) registry.changed()
+  })
 
   const db = new Database(dataDir, roots())
   await db.load()
