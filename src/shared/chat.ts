@@ -260,8 +260,11 @@ export interface ReplyTool {
   /** The model it ran with (the one you chose, never the chat model's pick). */
   model?: ModelRef
   prompt?: string
-  /** It failed before any work at the provider: nothing was charged for it. */
-  charged?: 'no'
+  /**
+   * no: it failed before any work at the provider (nothing was charged for it).
+   * maybe: it failed after it may have reached the provider (1.9.2).
+   */
+  charged?: 'no' | 'maybe'
   /** Images it edited (asset ids). */
   inputs?: string[]
   estimate?: Cost

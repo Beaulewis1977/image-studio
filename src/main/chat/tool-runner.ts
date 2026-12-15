@@ -568,12 +568,20 @@ export class ToolRunner {
         // Stopped: the reply's Stop, or the tool's own (a conversion's Stop on
         // its card ends the tool with a 'cancelled' error, not a failure).
         const stopped = live.abort.signal.aborted || info.kind === 'cancelled'
-        // An answer too large to keep (1.9.2) is counted at what was held for
-        // it, and the reply ends after this step: it isn't asked for again.
+        const notCharged = err instanceof ProviderError && err.charged === 'no'
+        // It failed after it may have reached its provider (a dropped
+        // connection, a timeout, "no image", an answer too large to keep):
+        // it may have been charged (1.9.2).
+        const maybe = !stopped && !notCharged && toolCost.usd > 0
+        // An answer too large to keep is counted at what was held for it;
+        // anything else that may have been charged keeps its hold for the day.
         const tooLarge =
           !stopped && (await h.paid.settleTooLarge(sid, rt, asstId, h.jobs.get(job.id) ?? job, err))
-        if (tooLarge) live.endsAfterStep ??= 'charged'
-        else await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
+        if (!tooLarge)
+          await h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', toolCost.usd, err)
+        // The reply ends after this step: the chat model can't ask for it again
+        // in it (another call would be another paid request).
+        if (maybe || tooLarge) live.endsAfterStep ??= 'charged'
         h.patchItem(sid, rt, asstId, call.id, (i) => ({
           ...(i as ReplyTool),
           status: stopped ? 'cancelled' : 'failed',
@@ -581,9 +589,11 @@ export class ToolRunner {
           // A stop isn't an error: the card says "Stopped" and nothing else.
           ...(stopped ? {} : { error: info }),
           // Refused before any work: not charged (and nothing stays held).
-          ...(err instanceof ProviderError && err.charged === 'no'
+          ...(notCharged
             ? { charged: 'no' as const }
-            : {})
+            : maybe || tooLarge
+              ? { charged: 'maybe' as const }
+              : {})
         }))
         if (own) live.abort.signal.removeEventListener('abort', onTurnStop)
         if (live.abort.signal.aborted) throw err
