@@ -3097,6 +3097,9 @@ export class ChatService {
               }))
             })
           pending.set(e.key, save)
+          // It's back: quitting waits until it's saved (round 1 of the 1.9.2
+          // review: OpenAI's built-in tool, as Direct and the app's tools).
+          void save.finally(this.whileSaving())
           return
         }
         case 'image-failed':
@@ -5314,6 +5317,12 @@ export class ChatService {
     await Promise.all(quits)
     // Clips stop waiting (they stay open and are checked at the next start).
     waits.push(this.clips.settled())
+    // Answers that are back (Direct, the chat's image tools and OpenAI's
+    // built-in tool) are saved and counted before file writes close (1.9.2):
+    // one still waiting for its answer isn't waited for. Within the same
+    // limit (round 1 of the review): a save that never ends (a disk that
+    // stopped answering) doesn't hold up the rest of quitting.
+    waits.push(this.savesDone())
     // One limit for all of them.
     let timer: NodeJS.Timeout | undefined
     await Promise.race([
@@ -5321,10 +5330,6 @@ export class ChatService {
       new Promise((res) => (timer = setTimeout(res, this.timing.closeWaitMs)))
     ])
     clearTimeout(timer)
-    // Answers that are back (Direct and the chat's image tools) are saved and
-    // counted before file writes close (1.9.2): one still waiting for its
-    // answer isn't waited for.
-    await this.savesDone()
     // A keep under way (only ever pressed on a finished reply) ends after the
     // replies are seen to; whatever it saved is found again by its lineage.
     await Promise.allSettled([...this.keepRuns])
