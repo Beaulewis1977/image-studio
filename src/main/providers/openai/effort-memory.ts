@@ -10,7 +10,9 @@
 
 import { familyOf } from '@shared/pricing'
 import { JsonStore } from '../../core/json-store'
-import { RECHECK_MS } from './tool-fallback'
+
+/** A refusal is remembered for a week, then checked again. */
+export const RECHECK_MS = 7 * 86_400_000
 
 interface EffortFile {
   version: 1

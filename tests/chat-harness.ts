@@ -22,7 +22,6 @@ import { createFetcher, createStreamFetcher, type Fetcher } from '../src/main/ne
 import { OpenAIClient } from '../src/main/providers/openai/client'
 import { ModelsService } from '../src/main/providers/openai/models-service'
 import { OpenAIProvider } from '../src/main/providers/openai/provider'
-import { ToolFallback } from '../src/main/providers/openai/tool-fallback'
 import { EffortMemory } from '../src/main/providers/openai/effort-memory'
 import { ProviderRegistry } from '../src/main/providers/registry'
 import { Database } from '../src/main/services/db'
@@ -126,7 +125,6 @@ export interface ChatHarness {
   spend: SpendLedger
   chat: ChatService
   registry: ProviderRegistry
-  fallback: ToolFallback
   efforts: EffortMemory
   openai: OpenAIProvider
   /** OpenAI's models list cache (clear() as when the key changes). */
@@ -265,8 +263,6 @@ export async function chatHarness(
     const models = new ModelsService(join(dataDir, 'models-cache.json'), [dataDir], () => client)
     await models.load()
     await models.refresh()
-    const fallback = new ToolFallback(join(dataDir, 'openai-tool-models.json'), [dataDir])
-    await fallback.load()
     const efforts = new EffortMemory(join(dataDir, 'openai-efforts.json'), [dataDir])
     await efforts.load()
     const optionMemory = new EffortMemory(join(dataDir, 'openai-options.json'), [dataDir])
@@ -274,12 +270,10 @@ export async function chatHarness(
     const openai = new OpenAIProvider({
       client: () => client,
       models,
-      fallback,
       efforts,
       options: optionMemory,
       hasKey: () => true,
       added: () => settings.models.added,
-      hidden: () => settings.models.hidden,
       ...(extras.queuedNoteMs !== undefined ? { queuedNoteMs: extras.queuedNoteMs } : {})
     })
     const fc = new FakecoProvider({ base: fakeco.base, key: FAKECO_KEY, fetch: guarded })
@@ -318,7 +312,7 @@ export async function chatHarness(
       () => settings.spending
     )
     await spend.load()
-    memories = [models, geminiModels, fallback, efforts, optionMemory]
+    memories = [models, geminiModels, efforts, optionMemory]
     const chat = new ChatService({
       dataDir,
       roots,
@@ -340,7 +334,6 @@ export async function chatHarness(
       spend,
       chat,
       registry,
-      fallback,
       efforts,
       openai,
       openaiModels: models

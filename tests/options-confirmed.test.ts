@@ -179,6 +179,5 @@ describe('an option the provider refuses', () => {
     expect(a).toMatchObject({ status: 'failed', charged: 'no' })
     expect(a.error?.title).toBe('Option not accepted')
     expect(responseBodies(h)).toHaveLength(1)
-    expect(h.fallback.status().some((t) => t.status === 'rejected')).toBe(false)
   })
 })

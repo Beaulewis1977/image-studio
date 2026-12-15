@@ -1028,57 +1028,15 @@ describe('round 3: what the request really uses, and Retry asking again', () => 
       ).not.toBe('model-unavailable')
   })
 
-  it('the 2.6 → 2.5 stand-in the provider will use: hidden, it’s refused before anything is held (P2 #2)', async () => {
+  it('a hidden 2.5 is never involved in a 2.6 chat: the image tool always gets 2.6 (1.9.2: no stand-in)', async () => {
     h = await chatHarness('mm3-standin', CAP_OFF)
     h.settings.models.hidden = ['openai:gpt-image-2.5-sunburst']
     const s = h.chat.createSession()
     const draft = h.draft('Draw a red fox', { mode: 'chat', chatModel: SOL, imageModel: SUN26 })
-    // Nothing remembered: 2.6 itself goes in the image tool, so the hidden 2.5 isn't used.
     expect((await h.chat.estimate(s.id, draft)).confirm?.reason).not.toBe('model-unavailable')
-    // 2.6 was refused in the chat's image tool lately: 2.5 Sunburst stands in…
-    h.fallback.record('gpt-image-2.6-sunburst', 'rejected')
-    const refused = /GPT.Image 2\.5 Sunburst is hidden or not available: pick another model/i
-    expect((await h.chat.estimate(s.id, draft)).confirm).toMatchObject({
-      reason: 'model-unavailable',
-      blocked: true
-    })
-    await expect(h.chat.send(s.id, draft)).rejects.toThrow(refused)
-    expect(posts()).toHaveLength(0)
-  })
-
-  it('a stand-in hidden as the queue sends it: refused before its hold, nothing held or sent (P2 #2)', async () => {
-    h = await chatHarness('mm3-standin-hold', CAP_OFF)
-    h.fallback.record('gpt-image-2.6-sunburst', 'rejected')
-    const held: string[] = []
-    const reserve = h.spend.reserve.bind(h.spend)
-    h.spend.reserve = (key: string, ...rest: unknown[]) => {
-      held.push(key)
-      return (reserve as (...a: unknown[]) => void)(key, ...rest)
-    }
-    // The cap's last look is the queue's final step before the hold.
-    const paid = (h.chat as unknown as { paid: { capBlock: (...a: unknown[]) => unknown } }).paid
-    const capBlock = paid.capBlock.bind(paid)
-    paid.capBlock = (...a: unknown[]) => {
-      h!.settings.models.hidden = ['openai:gpt-image-2.5-sunburst']
-      return capBlock(...a)
-    }
-    const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      h.draft('Draw a red fox', { mode: 'chat', chatModel: SOL, imageModel: SUN26 })
-    )
-    let w: ConfirmNeed | undefined
-    await until(
-      'it waits as a stop',
-      async () => {
-        w = (await h!.chat.waiting(s.id))[0]?.confirm
-        if (w?.reason !== 'model-unavailable') throw new Error('not yet')
-      },
-      harnessChanged(h)
-    )
-    expect(w?.message).toMatch(/GPT.Image 2\.5 Sunburst is hidden or not available/i)
-    expect(held).toEqual([])
-    expect(posts()).toHaveLength(0)
+    await h.chat.send(s.id, draft)
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    expect(posts()).toHaveLength(1)
   })
 
   /** A reply cut mid-stream with store: false: it may have been charged, and Retry asks first. */

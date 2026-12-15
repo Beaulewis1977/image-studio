@@ -1439,9 +1439,9 @@ export class ChatService {
    * with any model its options name (OpenAI's SVG author, as you saved it).
    * General: the chat model. Chat: the chat model, the image model (the
    * built-in tool or the app's image tools, with any model their options name
-   * for a new image or an edit), the image model the built-in tool will
-   * really use (OpenAI's remembered 2.6 → 2.5 stand-in), and the model each
-   * tool the turn offers runs with (create_video: the video model).
+   * for a new image or an edit), and the model each tool the turn offers
+   * runs with (create_video: the video model). (1.9.2: the built-in tool
+   * always gets the image model as picked; there's no stand-in.)
    */
   private modelsUsed(
     send: SendOptions,
@@ -1458,15 +1458,6 @@ export class ChatService {
     if (send.mode === 'general') return out
     out.push({ ref: send.imageModel, use: 'image' }, ...this.namedByOptions(send, [false, true]))
     const turn = this.turnFor(send, !!layered(m))
-    // The provider's own image tool: the image model it will really use
-    // (round 3 of the review: OpenAI's remembered 2.6 → 2.5 stand-in).
-    if (turn.imagePath === 'native') {
-      const use = this.d.registry
-        .get(send.chatModel.provider)
-        ?.chat?.imageToolModel?.(send.imageModel.model)
-      if (use && use !== send.imageModel.model)
-        out.push({ ref: { provider: send.imageModel.provider, model: use }, use: 'image' })
-    }
     for (const t of this.tools.offered(turn)) {
       const ref = t.runsWith?.(turn)
       if (ref) out.push({ ref, use: t.videoTool ? 'video' : 'image' })

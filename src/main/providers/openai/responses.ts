@@ -216,7 +216,7 @@ export function imageToolConfig(model: string, o: ImageOptions): Json {
   // `complexity` is documented on the image_generation tool in the Responses
   // reference (checked 2026-11-18: it overrides the outer reasoning.effort for
   // the image's planning). It's only sent for a tool model the docs confirm has
-  // it (2.6, not 2.5), so a 2.6 → 2.5 fallback drops it.
+  // it (2.6, not 2.5).
   if (typeof ex.complexity === 'string' && complexityConfirmed(model, ex.complexity))
     t.complexity = ex.complexity
   if (typeof ex.compression === 'number' && (o.format === 'jpeg' || o.format === 'webp'))
@@ -669,17 +669,11 @@ async function continueResponse(client: OpenAIClient, t: Turn): Promise<boolean>
   return false
 }
 
-export interface RunOptions {
-  /** The tool's image model may be swapped (2.6 → 2.5 fallback): the one actually used. */
-  imageModelUsed?: string
-}
-
 /** Run a chat turn. */
 export async function runChat(
   client: OpenAIClient,
   req: ChatRequest,
-  ctx: ChatContext,
-  opts: RunOptions = {}
+  ctx: ChatContext
 ): Promise<ChatOutcome> {
   const { body } = await buildBody(req)
   const t: Turn = {
@@ -688,7 +682,7 @@ export async function runChat(
     text: '',
     toolCalls: new Map(),
     images: new Set(),
-    imageModel: opts.imageModelUsed ?? req.nativeImage?.model
+    imageModel: req.nativeImage?.model
   }
   let reached = false
   try {
@@ -856,11 +850,10 @@ function wholeResponse(t: Turn, req: ChatRequest, ctx: ChatContext, resp: Json):
 export async function runChatNoStream(
   client: OpenAIClient,
   req: ChatRequest,
-  ctx: ChatContext,
-  opts: RunOptions = {}
+  ctx: ChatContext
 ): Promise<ChatOutcome> {
   const { body } = await buildBody(req, Date.now(), { stream: false })
-  const imageModel = opts.imageModelUsed ?? req.nativeImage?.model
+  const imageModel = req.nativeImage?.model
   let resp: Json
   try {
     resp = await client.request<Json>('POST', '/responses', {
