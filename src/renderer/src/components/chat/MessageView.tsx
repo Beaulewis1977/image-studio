@@ -426,6 +426,7 @@ function Status({ m }: { m: Message }) {
         data-status="stopped"
       >
         Stopped.
+        {m.charged === 'maybe' && ' It may have been charged.'}
         {again ?? (
           <button type="button" className="text-primary hover:underline" onClick={retry}>
             Retry

@@ -392,6 +392,10 @@ describe('the phone app', () => {
           timeout: 15_000
         })
         .toBe(1)
+      // The phone says it may have been charged too (1.9.2).
+      expect(
+        await page.locator('[data-message="assistant"] [data-status="stopped"]').textContent()
+      ).toMatch(/It may have been charged\./)
       // Nothing is held now: the sent messages get their replies.
       h.key.value = key
       h.fake.releaseSlow()

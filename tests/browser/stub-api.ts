@@ -799,7 +799,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     window.clearTimeout(b.timer)
     busy.delete(sid)
     const cur = msgs(sid).find((m) => m.id === b.assistantId)
-    if (cur) put(sid, { ...cur, status: 'stopped' })
+    // As the app: a reply stopped after it was sent may have been charged.
+    if (cur) put(sid, { ...cur, status: 'stopped', charged: 'maybe' })
     setActivity(sid, null)
   }
   const defaults = () => ({
