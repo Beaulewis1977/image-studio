@@ -6,7 +6,7 @@
 
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Message, ReplyTool } from '../src/shared/chat'
+import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import type { Draft } from '../src/shared/chat'
 import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
 import { CAP_REACHED, LIMITS_CHANGED, LIMITS_STOPPED } from '../src/main/chat/service'
@@ -646,5 +646,86 @@ describe('round 3 of the review: a later step the daily cap blocks ends the repl
     expect(card.note).toMatch(/daily cap was reached/)
     h!.spend.release(OTHER)
     nothingForTheStep(a)
+  })
+})
+
+describe('round 3 of the review: a reply that ends after its tools sends each call back with its result', () => {
+  type Step = Record<string, unknown>
+  const images = (m: Message): ReplyImage[] =>
+    (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image')
+  const draft = (text: string): Draft =>
+    h!.draft(text, { chatModel: GEMINI_CHAT, imageModel: GEMINI_IMAGE })
+  /** The last Gemini chat request's input (the fake refuses a function_call without its function_result). */
+  const lastInput = (): Step[] =>
+    h!.gemini.bodies.filter((b) => b.model === GEMINI_CHAT.model).at(-1)!.input as Step[]
+  const unpaired = (input: Step[]): string[] => {
+    const done = new Set(input.filter((x) => x.type === 'function_result').map((x) => x.call_id))
+    return input
+      .filter((x) => x.type === 'function_call' && !done.has(x.id))
+      .map((x) => String(x.id))
+  }
+  /** `fn` runs as the step after create_image starts its gate. */
+  function atNextStep(fn: () => void): void {
+    const svc = h!.chat as unknown as { nextStep: (...a: unknown[]) => Promise<unknown> }
+    const orig = svc.nextStep.bind(h!.chat)
+    svc.nextStep = async (...a: unknown[]) => {
+      delete (svc as { nextStep?: unknown }).nextStep
+      fn()
+      return orig(...a)
+    }
+  }
+  /** A new message in the same chat after the reply ended: sent and accepted. */
+  async function nextMessageGoes(sid: string, first: Message): Promise<void> {
+    expect(images(first).filter((i) => i.status === 'done')).toHaveLength(1)
+    await h!.chat.send(sid, draft('thanks, that is all'))
+    const next = reply(await h!.idle(sid))
+    expect(next.id).not.toBe(first.id)
+    expect(next.error).toBeUndefined()
+    expect(next.status).toBe('done')
+    const input = lastInput()
+    expect(input.some((x) => x.type === 'function_call')).toBe(true)
+    expect(unpaired(input)).toEqual([])
+  }
+
+  it('the daily cap blocks the next step', async () => {
+    h = await chatHarness('fc-close-cap')
+    const s = h.chat.createSession()
+    atNextStep(() => {
+      const t = h!.spend.today()
+      // No room left today: the step after create_image is blocked.
+      h!.settings.spending.dailyCap = { enabled: true, usd: t.spent + t.reserved }
+    })
+    await h.chat.send(s.id, draft('make a picture of a red apple'))
+    const first = reply(await h.idle(s.id))
+    expect(first.notices?.some((n) => n.startsWith(CAP_REACHED))).toBe(true)
+    h.settings.spending.dailyCap = { enabled: false, usd: 5 }
+    await nextMessageGoes(s.id, first)
+  })
+
+  it('Skip on the Next step card', async () => {
+    h = await chatHarness('fc-close-skip')
+    const s = h.chat.createSession()
+    atNextStep(() => {
+      h!.settings.spending.askAboveUsd = 0.000_000_1
+    })
+    await h.chat.send(s.id, draft('make a picture of a red apple'))
+    let key = ''
+    let id = ''
+    await waitFor('the Next step card', async () => {
+      const a = reply(await h!.messages(s.id))
+      const t = (a?.items ?? []).find(
+        (x): x is ReplyTool => x.type === 'tool' && x.name === 'next_step' && x.status === 'waiting'
+      )
+      if (t) {
+        key = t.key
+        id = a.id
+      }
+      return !!t || a?.status === 'done'
+    })
+    expect(key).not.toBe('')
+    await h.chat.confirm(s.id, id, key, false)
+    const first = reply(await h.idle(s.id))
+    h.settings.spending.askAboveUsd = 100
+    await nextMessageGoes(s.id, first)
   })
 })

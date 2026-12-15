@@ -3452,13 +3452,19 @@ export class ChatService {
     const usage: UsageLine[] = []
     let toolCost = ZERO_COST
     let usedTools = false
+    // The app's tools ran and no later step has answered them yet: a reply
+    // that ends now ends right after its tools.
+    let afterTools = false
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
-    // A reply that ends right after its tools ran, with no further round (a
-    // refused send, "Send now", the tool-step limit): the provider's note is
-    // rebuilt from the context that holds their results, so every call it
-    // sends back next turn has its result (Gemini keeps its steps; 1.8.3).
+    // A reply that ends right after its tools ran, with no further round: the
+    // provider's note is rebuilt from the context that holds their results, so
+    // every call it sends back next turn has its result (Gemini keeps its
+    // steps; 1.8.3). One rule for every way it can end so (1.9.1, round 3 of
+    // the review): called once, after the loop, whichever exit was taken (a
+    // refused send, "Send now", the tool-step limit, Skip, the daily cap, any
+    // later one).
     const closeAfterTools = (): void => {
       const closing = provider.chat?.noteAfterTools?.(req)
       if (closing && lastOutcome) lastOutcome = { ...lastOutcome, state: closing }
@@ -3480,7 +3486,6 @@ export class ChatService {
           notices: [...(m.notices ?? []), LIMITS_STOPPED]
         }))
         // Each refused call's refusal is its result in the provider's note too.
-        closeAfterTools()
         break
       }
       // "Send now" while this reply works: it ends here, between steps (what it
@@ -3491,7 +3496,6 @@ export class ChatService {
           ...m,
           notices: [...(m.notices ?? []), STEERED]
         }))
-        closeAfterTools()
         break
       }
       // The daily cap was turned on while this reply worked: the built-in image
@@ -3742,7 +3746,6 @@ export class ChatService {
             ...m,
             notices: [...(m.notices ?? []), LIMITS_STOPPED]
           }))
-          closeAfterTools()
           break
         }
         // Its end wasn't confirmed: it may finish there (and be charged). It's
@@ -3801,6 +3804,8 @@ export class ChatService {
       )
       this.d.spend.release(asstId)
       lastOutcome = outcome
+      // This step answered the tools before it (its own note covers them).
+      afterTools = false
       usage.push(...outcome.usage)
       if (last) break
       usedTools = true
@@ -3856,7 +3861,10 @@ export class ChatService {
         ],
         ...(outcome.state && !unchained ? { state: outcome.state } : {})
       }
-      if (round === maxRounds - 1) {
+      // Its tools ran, with their results in the context: until a later step
+      // answers them, the reply would end right after its tools.
+      afterTools = true
+      if (round === maxRounds - 1)
         this.patch(sid, rt, asstId, (m) => ({
           ...m,
           notices: [
@@ -3864,9 +3872,10 @@ export class ChatService {
             `The chat model kept calling tools, so the app stopped it after ${maxRounds} round${maxRounds === 1 ? '' : 's'}.`
           ]
         }))
-        closeAfterTools()
-      }
     }
+    // It ended right after its tools ran (whichever exit): each call goes back
+    // with its result next turn.
+    if (afterTools) closeAfterTools()
     // The provider's note for next turn: it now covers this reply too. A turn
     // with the app's tools starts fresh next time (the copy is rebuilt),
     // unless the provider's note is kept by the app's own items (Gemini).
