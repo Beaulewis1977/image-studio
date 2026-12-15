@@ -4890,12 +4890,9 @@ export class ChatService {
       // plug-in may have reported an id for it, but nothing can check it):
       // closed, never run again.
       if (job.state === 'unknown' || !job.handle || job.op === 'tool') {
-        // Its cost is in the spend record (the journal couldn't take it): it
-        // was counted, so it's done, never "may have been charged" (1.9.2).
-        if (this.d.spend.hasCounted(job.id)) await this.d.jobs.end(job.id, 'done')
         // It may have been charged: its hold moves to the day it was sent
         // (before the job closes and lets its own hold go).
-        else await this.paid.endPaid(job, 'failed', job.hold ?? 0)
+        await this.paid.endPaid(job, 'failed', job.hold ?? 0)
         continue
       }
       bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
