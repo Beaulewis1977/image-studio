@@ -544,7 +544,9 @@ export async function runChat(
   const { res, done } = await client.stream('/interactions', {
     body,
     signal: ctx.signal,
-    timeoutMs: 120_000
+    timeoutMs: 120_000,
+    // The final limits check, the last step before the POST (1.9.1).
+    ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
   })
   const steps: Json[] = []
   const args = new Map<number, string>()

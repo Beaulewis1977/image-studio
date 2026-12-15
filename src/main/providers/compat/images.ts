@@ -59,7 +59,9 @@ export async function runImage(
     signal: ctx.signal,
     timeoutMs: 300_000,
     // base64 of the largest image, and room for the rest.
-    maxBytes: Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 1024 * 1024
+    maxBytes: Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 1024 * 1024,
+    // The final limits check, the last step before the POST (1.9.1).
+    ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
   })
   const item = (Array.isArray(res?.data) ? (res.data[0] as Json | undefined) : undefined) ?? {}
   const revisedPrompt = typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined

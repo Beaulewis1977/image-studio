@@ -68,6 +68,45 @@ export interface HarnessExtras {
   queuedNoteMs?: number
 }
 
+/**
+ * A held key read (1.9.1): a provider's request waits at its key read, the
+ * last await before the final limits check and its POST, until the test
+ * releases it.
+ */
+export interface KeyHold {
+  /** A request reached its key read (it waits there). */
+  reached: Promise<void>
+  release(): void
+}
+
+/** Holds a client's key reads while armed (each read waits until released). */
+export function keyGate(): { hold(): KeyHold; wait(): Promise<void> } {
+  let held: { arrived: () => void; go: Promise<void> } | null = null
+  return {
+    hold() {
+      let arrived!: () => void
+      const reached = new Promise<void>((r) => (arrived = r))
+      let go!: () => void
+      const mine = { arrived, go: new Promise<void>((r) => (go = r)) }
+      held = mine
+      return {
+        reached,
+        // A hold armed after this one (for a later request) stays armed.
+        release: () => {
+          if (held === mine) held = null
+          go()
+        }
+      }
+    },
+    async wait() {
+      const h = held
+      if (!h) return
+      h.arrived()
+      await h.go
+    }
+  }
+}
+
 export interface ChatHarness {
   dir: string
   dataDir: string
@@ -95,6 +134,8 @@ export interface ChatHarness {
   grants: DownloadGrants
   /** Every fetch the providers made went through this policy (as the app's guarded fetch). */
   policy: NetPolicy
+  /** Hold the provider's next key reads (its requests wait right before the final check). */
+  holdKey(provider: 'openai' | 'google'): KeyHold
   /** Choose another library folder (as in Settings → Library & files). */
   setLibrary(dir: string): void
   /**
@@ -172,18 +213,25 @@ export async function chatHarness(
   }
   const guarded = guardFetch(fetch, () => policy)
   const roots = (): string[] => [dataDir, lib.value]
+  const gates = { openai: keyGate(), google: keyGate() }
   const client = new OpenAIClient({
     base: checkApiBase(fake.base, true),
     fetcher: createFetcher(guarded),
     streamFetcher: createStreamFetcher(guarded),
-    getKey: async () => key.value
+    getKey: async () => {
+      await gates.openai.wait()
+      return key.value
+    }
   })
   const geminiKey = { value: FAKE_GEMINI_KEY }
   const geminiClient = new GeminiClient({
     base: checkApiBase(gemini.base, true),
     fetcher: createFetcher(guarded),
     streamFetcher: createStreamFetcher(guarded),
-    getKey: async () => geminiKey.value
+    getKey: async () => {
+      await gates.google.wait()
+      return geminiKey.value
+    }
   })
   const h = {
     dir,
@@ -196,7 +244,8 @@ export async function chatHarness(
     settings,
     key,
     grants,
-    policy
+    policy,
+    holdKey: (provider: 'openai' | 'google') => gates[provider].hold()
   } as ChatHarness
   // The stores the app flushes when it quits (src/main/index.ts), besides the
   // database: a restart waits for their debounced saves, as the app does.

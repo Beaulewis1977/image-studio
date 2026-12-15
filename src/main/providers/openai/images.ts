@@ -171,7 +171,9 @@ export async function runImages(
         body,
         signal: ctx.signal,
         timeoutMs: 10 * 60_000,
-        maxBytes: MAX_ANSWER_BYTES
+        maxBytes: MAX_ANSWER_BYTES,
+        // The final limits check, the last step before the POST (1.9.1).
+        ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
       })
     } catch (err) {
       // An API error says itself whether it may have been charged (a 400 refusal
@@ -215,7 +217,8 @@ export async function runImages(
     const { res, done } = await client.stream('POST', path, {
       body,
       signal: ctx.signal,
-      timeoutMs: 120_000
+      timeoutMs: 120_000,
+      ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
     })
     reached = true
     let idle: NodeJS.Timeout | undefined

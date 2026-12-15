@@ -8,6 +8,7 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { LIMITS_CHANGED } from '../src/main/chat/service'
 import type { Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import type { JobRecord } from '../src/main/chat/jobs'
 import { messagesPath } from '../src/main/chat/session-log'
@@ -529,12 +530,13 @@ describe('review fixes (PR #6)', () => {
 describe('review fixes, round 2 (PR #6)', () => {
   /** Make a message's and its steps' estimates what a test needs (unknown prices, say). */
   function priceSteps(first: Cost, later: Cost): void {
+    // The queue's estimate (1.9.1: it carries its gate decision's limits).
     const svc = h!.chat as unknown as {
-      estimate: ChatHarness['chat']['estimate']
+      estimateFor: ChatHarness['chat']['estimate']
       roundEstimate: (...a: unknown[]) => Cost
     }
-    const est = svc.estimate.bind(h!.chat)
-    vi.spyOn(svc, 'estimate').mockImplementation(async (sid, d) => {
+    const est = svc.estimateFor.bind(h!.chat)
+    vi.spyOn(svc, 'estimateFor').mockImplementation(async (sid, d) => {
       const real = await est(sid, d)
       const confirm = gate({
         estimate: first,
@@ -1001,21 +1003,24 @@ describe('final review (PR #6): the cap changed while a request was written down
     })
   }
 
-  it('a chat request: closed unsent, checked again, and sent without the built-in image tool, by its bound', async () => {
+  it('a chat request: closed unsent and checked again, then the final limits check sends nothing (1.9.1)', async () => {
     h = await chatHarness('final-chat-write')
     capOnDuringWrite('chat', 5)
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Make a picture of a cat'))
     const a = reply(await h.idle(s.id))
-    expect(a.status).toBe('done')
+    // The cap was turned on after your OK: a limit changed, so nothing is sent
+    // (1.9.1, as for Direct images since 1.8.3); before, it was sent by its bound.
+    expect(a.status).toBe('failed')
+    expect(a.error?.title).toBe(LIMITS_CHANGED)
+    expect(a.charged).toBe('no')
     const jobs = h.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
     expect(jobs[0].state).toBe('cancelled')
-    expect(jobs[0].maybeCharged).toBeUndefined()
-    expect(posts(h)).toHaveLength(1)
-    expect(toolTypes(posts(h)[0])).not.toContain('image_generation')
-    expect(posts(h)[0].max_output_tokens).toBeDefined()
-    expect(a.notices?.some((n) => /daily cap was turned on/.test(n))).toBe(true)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(jobs.every((j) => !j.maybeCharged)).toBe(true)
+    // Every job closed, nothing counted or held.
+    expect(jobs.every((j) => !['submitting', 'running', 'unknown'].includes(j.state))).toBe(true)
+    expect(posts(h)).toHaveLength(0)
+    expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
   })
 
   it('Direct mode: closed unsent and checked again: a cap it doesn’t fit stops it', async () => {

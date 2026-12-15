@@ -3,6 +3,118 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.9.1: The final limits check
+
+Money robustness, part A: your limits are checked once more right before
+every paid request. No new dependencies, hosts, settings or screens, and no
+change to what's sent to any provider (nothing here depends on a provider's
+docs).
+
+### Changed
+
+- **Your limits are checked once more as the very last step before every
+  paid request is sent:** every chat step (OpenAI, Google Gemini and custom
+  endpoints), OpenAI and custom-endpoint images (Direct mode, Remove
+  background, variations, Regenerate and the chat's `create_image` /
+  `edit_image`), and Google images and video. If a limit setting (the daily
+  cap on or off and its amount, the per-request "ask above" amount, any
+  budget's amount or hard stop) changed since the request was last checked
+  against your limits (your OK, or the check that needed none; the limits
+  of that check go with the request, never read again later), nothing is
+  held or sent, and it isn't charged: "Your limits changed … Ask again."
+  1.8.3 did this for Google images and video only; for OpenAI and
+  custom-endpoint images it was set up but never ran.
+- **A later step of a chat reply** is checked against its own step's check
+  (when the chat model wants to go on, after the Next step card's OK if one
+  was shown), so a limit you change while a reply works is checked again
+  there. A later step stopped by the final check ends the reply where it is,
+  with what it already made ("Your spending limits stopped a request right
+  before it was sent …"), as a stopped tool call does since 1.8.3.
+- **A later step the daily cap blocks ends the reply:** it's no longer cut
+  down to what's left of the cap and sent. The reply ends there with what it
+  already made and says "Daily cap reached …" with the cap's numbers;
+  nothing is sent or held for that step, nothing is counted for it, and it
+  isn't "may have been charged". A later step now either passes all your
+  limits, asks on its Next step card, or ends the reply: a step the cap
+  blocks never goes on, even when another reason (the per-request limit, a
+  budget) would have asked. The same when the room under the cap shrinks
+  while its Next step card waits (another chat spent meanwhile): on your OK
+  the reply ends, and the card says why. Before, such a step was cut to fit
+  the cap and sent without the other checks. The first step of a message is
+  unchanged: the queue and Retry already stop a message the cap blocks.
+- **Google video** (Direct mode and the chat's `create_video`) also stops for
+  a limit setting changed since your OK (it ran the gate again only).
+- A chat request whose daily cap was turned on while it was being written
+  down isn't sent now (before, it was sent, held at its upper bound).
+
+### Fixed
+
+- **Stop pressed while a request was being prepared** (while its key was
+  read): nothing was sent, so it's no longer "may have been charged" on
+  OpenAI and custom endpoints, and a chat step stops there at once (it used
+  to be sent first, then cancelled).
+- **A Google Gemini chat after a reply that ended right after its tools**
+  (you chose Skip on its Next step card, or the daily cap ended it): the next
+  message failed ("The function_call … has no function_result"). Every way a
+  reply can end after its tools now sends each tool call back with its
+  result, as "Send now", the tool-step limit and a refused send already did.
+
+### Known limits
+
+- Removed from 1.9.0's Known limits: "The daily cap is checked when a chat
+  request is held, not again right before it's sent" (the final check). None
+  of 1.8.3's Known limits is removed here: those left are for 1.9.2 or
+  later.
+- **A later step the daily cap blocks ends the reply** instead of being
+  shortened to fit what's left of the cap: raise the cap in Settings →
+  Billing & budget, or continue in a new message. (A step that fits the cap
+  is still sent with its longest possible reply limited to what's left
+  today, as every chat request is, as before.)
+- **Prices you change count for requests already waiting or running** (as
+  in 1.9.0): if you change a model's prices while its request waits for your
+  OK or is under way, it's counted at the new prices when it finishes, not
+  the ones it was estimated with. (Counting it at the prices it was estimated
+  with was planned for 1.9.1 and taken out after review: a later fix.)
+- A message waiting for your OK is estimated again when it's sent: if you
+  changed a price while it waited, it's held at the new price, and your OK
+  still covers it when it asks for the same reasons (the new amount isn't
+  shown first).
+- If you turn the daily cap on while a Next step card that may make another
+  image waits (OpenAI's own image tool), the step goes without that tool and
+  its amount is worked out again after your OK, so it can differ from the
+  card's.
+- A reply already under way keeps the models it started with: hiding a
+  model or changing its ticks applies from the next message (as in 1.9.0).
+  Its limits are checked before each of its requests.
+- Any limit setting changed after a request's last check stops it, even a
+  change that would let it through (raising the cap, say): send it again.
+- The Batch page keeps its own checks (unchanged).
+- Still as in 1.8.3 and 1.9.0, for 1.9.2: quitting while images are being
+  saved, replies over 96 MB, a repeated tool-call id, a cost that can't be
+  written, the 2.6 → 2.5 stand-in's own OK, "may have been charged" on a
+  duplicated chat and a stopped message, Regenerate's SVG author, the
+  remembered SVG refusal, a settings write that fails after it was
+  reported saved, and Cancel against an OK'd Retry.
+
+### Behind the scenes
+
+- One check (`PaidWork.finalCheck`) on every path; the OpenAI and
+  custom-endpoint clients call it right after the key read, as the Gemini
+  client already did, with nothing awaited from there to the request.
+- Codex review round 1: the limits of a request's gate decision are carried
+  to its final check.
+- Cutting a later step to fit the daily cap drew findings in review rounds
+  1, 2 and 3, so it was taken out, as agreed beforehand: a blocked gate
+  result never sends, and the claim checks the step's own estimate against
+  the cap again as it's held.
+- A reply that ends right after its tools rebuilds the provider's note in
+  one place, whichever way it ended.
+- Counting a request at the prices it was held with (planned as this
+  release's second rule) drew findings in both review rounds, so it was
+  taken out, as agreed beforehand; the jobs journal is unchanged from 1.9.0.
+- Tests hold each paid request at its key read (the last await before the
+  check) and release it, with no clock.
+
 ## 1.9.0: Model manager
 
 New chat models from OpenAI's and Google's models lists, and hiding models.

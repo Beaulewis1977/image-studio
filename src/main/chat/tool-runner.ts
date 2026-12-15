@@ -60,7 +60,7 @@ import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { ClipRunner } from './clips'
 import type { JobJournal, JobRecord } from './jobs'
-import { heldCost, type PaidWork } from './paid-work'
+import { heldCost, LIMITS_CHANGED, LIMITS_CHANGED_MORE, type PaidWork } from './paid-work'
 import type { Live, Runtime } from './runtime'
 import type { SpendLedger } from './spend'
 
@@ -116,8 +116,6 @@ const CAPPED =
 /** One clip at a time (Phase 9b). */
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
-const LIMITS_CHANGED =
-  'Your spending limits changed since you OK’d this, so it wasn’t sent (nothing was charged). Ask again.'
 const LIMITS_STOP_NOTE =
   'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.'
 const LIMITS_STOP_TELL =
@@ -452,25 +450,24 @@ export class ToolRunner {
         // you didn't give isn't held or sent.
         beforeSend: () => {
           h.spend.release(reserveKey)
-          // Stopped while it was written down: nothing is held or sent (not charged).
-          if (live.abort.signal.aborted)
-            throw new ProviderError(
-              appError(
-                'cancelled',
-                'Stopped',
-                `${priced.video ? 'The video' : 'It'} was stopped. Nothing was sent.`
-              ),
-              'no'
+          // Stopped while it was written down, or any limit setting changed
+          // since its OK (1.9.1: video too): nothing is held or sent (not charged).
+          try {
+            h.paid.finalCheck(
+              live.abort.signal,
+              limitsAtOk,
+              `${priced.video ? 'The video' : 'It'} was stopped. Nothing was sent.`
             )
-          const again = gateNow()
-          if (
-            (!priced.video && limitSnapshot(h.settings().spending) !== limitsAtOk) ||
-            (again && (again.blocked || uncovered(again, approved).length))
-          ) {
+          } catch (err) {
             // The reply ends after this step (1.8.3): the chat model can't ask again in it.
+            if (!live.abort.signal.aborted) live.limitsRefused = true
+            throw err
+          }
+          const again = gateNow()
+          if (again && (again.blocked || uncovered(again, approved).length)) {
             live.limitsRefused = true
             throw new ProviderError(
-              appError('spend_limit', 'Your limits changed', LIMITS_CHANGED),
+              appError('spend_limit', LIMITS_CHANGED, LIMITS_CHANGED_MORE),
               'no'
             )
           }

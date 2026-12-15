@@ -41,6 +41,12 @@ export interface CompatRequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
   maxBytes?: number
+  /**
+   * Called synchronously as the very last step before the request is sent,
+   * once its key is read (the final limits check of a paid request, 1.9.1):
+   * it throws to send nothing.
+   */
+  beforeSend?: () => void
 }
 
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
@@ -98,6 +104,7 @@ export class CompatClient {
     o: CompatRequestOptions = {}
   ): Promise<T> {
     const { url, headers } = await this.prepare(path, o, 'application/json')
+    this.lastStep(o)
     const timeout = new AbortController()
     const timer = setTimeout(() => timeout.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 30_000)
     const signal = o.signal ? AbortSignal.any([o.signal, timeout.signal]) : timeout.signal
@@ -142,6 +149,7 @@ export class CompatClient {
       throw new ProviderError(compatTransport(this.name, 'blocked', 'Streaming isn’t set up.'))
     const { url, headers } = await this.prepare(path, o, 'text/event-stream')
     if (o.signal?.aborted) throw new ProviderError(compatTransport(this.name, 'cancelled'), 'no')
+    this.lastStep(o)
     const stop = new AbortController()
     const signal = o.signal ? AbortSignal.any([o.signal, stop.signal]) : stop.signal
     const startTimer = setTimeout(() => stop.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 120_000)
@@ -179,6 +187,17 @@ export class CompatClient {
     }
     clearTimeout(startTimer)
     return { res, done: () => stop.abort() }
+  }
+
+  /**
+   * A paid request's last step (1.9.1), outside the request's try: stopped
+   * while its key was read (nothing has left the PC: not charged), then its
+   * final check. Nothing is awaited from here to the request.
+   */
+  private lastStep(o: CompatRequestOptions): void {
+    if (!o.beforeSend) return
+    if (o.signal?.aborted) throw new ProviderError(compatTransport(this.name, 'cancelled'), 'no')
+    o.beforeSend()
   }
 
   private wrap(

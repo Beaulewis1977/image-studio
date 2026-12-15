@@ -236,7 +236,12 @@ export async function runChat(
       ? { tool_choice: { type: 'function', function: { name: req.toolChoice } } }
       : {})
   }
-  const { res, done } = await client.stream('/chat/completions', { body, signal: ctx.signal })
+  const { res, done } = await client.stream('/chat/completions', {
+    body,
+    signal: ctx.signal,
+    // The final limits check, the last step before the POST (1.9.1).
+    ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
+  })
   const calls = new Map<number, { id: string; name: string; args: string }>()
   let u: Json | undefined
   let finish = ''
