@@ -3,11 +3,12 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
-## 1.9.1: The final limits check, and costs at the prices a request was held with
+## 1.9.1: The final limits check
 
-Money robustness, part A: two rules for every paid request. No new
-dependencies, hosts, settings or screens, and no change to what's sent to
-any provider (nothing here depends on a provider's docs).
+Money robustness, part A: your limits are checked once more right before
+every paid request. No new dependencies, hosts, settings or screens, and no
+change to what's sent to any provider (nothing here depends on a provider's
+docs).
 
 ### Changed
 
@@ -30,26 +31,23 @@ any provider (nothing here depends on a provider's docs).
   with what it already made ("Your spending limits stopped a request right
   before it was sent …"), as a stopped tool call does since 1.8.3.
 - **A later step over the daily cap** is cut to what's left of the cap, as
-  before, but now checked as it will be sent against your budgets and their
-  hard stops, the per-request limit and card charges: it goes only if they
-  pass, asks on its Next step card if one needs your OK, and stops at a
-  hard stop. Before, the cap's own stop hid them and the cut step was sent.
+  before, but now once, before its Next step card, and never again: the
+  card shows that amount (and keeps showing it once it's done or skipped),
+  and the step is checked, held and sent at exactly that amount, never more,
+  even when room under the cap frees up while the card waits. It's checked
+  as it will be sent against your budgets and their hard stops, the
+  per-request limit and card charges: it goes only if they pass, asks on its
+  Next step card if one needs your OK, and stops at a hard stop. Before, the
+  cap's own stop hid them, the cut step was sent, and it was worked out
+  again after your OK (it could be larger than the card said).
+- **A later step whose room under the daily cap shrinks while its Next step
+  card waits** isn't sent: when you OK it and it no longer fits, the reply
+  ends there with what it already made ("The chat model wasn't asked to go
+  on …"). Before, it was cut again to what was left and sent.
 - **Google video** (Direct mode and the chat's `create_video`) also stops for
   a limit setting changed since your OK (it ran the gate again only).
 - A chat request whose daily cap was turned on while it was being written
   down isn't sent now (before, it was sent, held at its upper bound).
-- **A request counts at the prices it was estimated with**, not at the
-  prices in Settings when it finishes. Each request reads its prices once,
-  when its estimate is made, and its estimate, upper bound, hold and cost
-  all use them; they're recorded with its job (the chat, image and video
-  models, the SVG author, and the 2.5 model OpenAI's image tool may use in
-  place of 2.6; with the SVG author left at Default, every chat model
-  OpenAI may pick) and kept over a restart. Changing a price (your own
-  price, a new model's or a custom endpoint's), even while a request waits
-  for your OK, applies from the next request. A request estimated with no
-  price set stays unpriced (not counted, as before); one with a price keeps
-  it. Requests sent before 1.9.1 count as they did, and so does a job whose
-  recorded prices can't be read.
 
 ### Fixed
 
@@ -61,14 +59,25 @@ any provider (nothing here depends on a provider's docs).
 ### Known limits
 
 - Removed from 1.9.0's Known limits: "The daily cap is checked when a chat
-  request is held, not again right before it's sent" (the final check) and
-  "If you change a model's prices while a request is under way, it's
-  counted at the new prices when it finishes" (held prices). None of
-  1.8.3's Known limits is removed here: those left are for 1.9.2 or later.
+  request is held, not again right before it's sent" (the final check). None
+  of 1.8.3's Known limits is removed here: those left are for 1.9.2 or
+  later.
+- **Prices you change count for requests already waiting or running** (as
+  in 1.9.0): if you change a model's prices while its request waits for your
+  OK or is under way, it's counted at the new prices when it finishes, not
+  the ones it was estimated with. (Counting it at the prices it was estimated
+  with was planned for 1.9.1 and taken out after review: a later fix.)
+- A message waiting for your OK is estimated again when it's sent: if you
+  changed a price while it waited, it's held at the new price, and your OK
+  still covers it when it asks for the same reasons (the new amount isn't
+  shown first).
+- If you turn the daily cap on while a Next step card that may make another
+  image waits (OpenAI's own image tool), the step goes without that tool and
+  its amount is worked out again after your OK, so it can differ from the
+  card's.
 - A reply already under way keeps the models it started with: hiding a
   model or changing its ticks applies from the next message (as in 1.9.0).
-  Its limits are checked before each of its requests, and each request
-  counts at the prices it was held with.
+  Its limits are checked before each of its requests.
 - Any limit setting changed after a request's last check stops it, even a
   change that would let it through (raising the cap, say): send it again.
 - The Batch page keeps its own checks (unchanged).
@@ -84,12 +93,14 @@ any provider (nothing here depends on a provider's docs).
 - One check (`PaidWork.finalCheck`) on every path; the OpenAI and
   custom-endpoint clients call it right after the key read, as the Gemini
   client already did, with nothing awaited from there to the request.
-- Jobs carry `prices` (additive: checked once that the 1.9.0 code reads a
-  1.9.1 journal unchanged), checked whole before any of it is used.
 - Codex review round 1: the limits of a request's gate decision are carried
-  to its final check; a later step cut to fit the cap gets the whole gate;
-  prices are read once with the estimate; an SVG author OpenAI picks
-  settles at held prices; malformed held prices fall back to today's.
+  to its final check; a later step cut to fit the cap gets the whole gate.
+- Codex review round 2: a later step is fitted to the cap once, before its
+  card, and held and sent at that amount (`PaidWork.claimFitted`), or not at
+  all.
+- Counting a request at the prices it was held with (planned as this
+  release's second rule) drew findings in both review rounds, so it was
+  taken out, as agreed beforehand; the jobs journal is unchanged from 1.9.0.
 - Tests hold each paid request at its key read (the last await before the
   check) and release it, with no clock.
 
