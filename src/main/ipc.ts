@@ -285,11 +285,14 @@ export function registerIpc(d: IpcDeps): void {
   })
   handle('providers:notes', () => d.account.notes())
   handle('providers:dates', () => d.account.dates())
-  handle('pickers:picked', (_e, kind: unknown, ref: unknown) => {
+  handle('pickers:picked', async (_e, kind: unknown, ref: unknown) => {
     oneOf(kind, MODEL_KINDS, 'kind')
     const r = checkRef(ref)
     const p = d.settings.value.pickers
-    d.settings.update({ pickers: { ...p, recent: pushRecent(p.recent, r) } })
+    // The recent list isn't worth an error.
+    await d.settings
+      .update({ pickers: { ...p, recent: pushRecent(p.recent, r) } })
+      .catch(() => undefined)
   })
   handle('pickers:favorite', (_e, ref: unknown, on: unknown) => {
     const k = refKey(checkRef(ref))
@@ -377,7 +380,7 @@ export function registerIpc(d: IpcDeps): void {
   )
   handle('skills:enable', (_e, name: unknown, on: unknown) => {
     if (typeof on !== 'boolean') throw new Error('Invalid value')
-    d.skills.setEnabled(skillName(name), on)
+    return d.skills.setEnabled(skillName(name), on)
   })
   handle('skills:duplicate', (_e, name: unknown) => d.skills.duplicate(skillName(name)))
   handle('skills:trash', (_e, name: unknown) => d.trash.trash('skill', skillName(name)))
@@ -692,7 +695,7 @@ export function registerIpc(d: IpcDeps): void {
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     const folder = r.canceled ? undefined : r.filePaths[0]
     if (!folder) return null
-    d.settings.update({ library: { ...d.settings.value.library, folder } })
+    await d.settings.update({ library: { ...d.settings.value.library, folder } })
     log.info('Library folder changed')
     return folder
   })
