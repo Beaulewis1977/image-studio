@@ -24,7 +24,8 @@
 //   MP4) · bigclip (a valid MP4 of about 200 KB) · nousage (the clip comes
 //   back with no usage) · fatstream (about 200 KB of keep-alive comments on
 //   the stream after interaction.created) · resetafter (the connection is
-//   reset right after interaction.completed)
+//   reset right after interaction.completed) · late (nothing, not even the
+//   headers, until the clip is done: hold it with holdVideo(); 1.10.1)
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
@@ -565,6 +566,15 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       scenario
     }
     videos.set(id, v)
+    // As Google was seen to do (9b, 1.10.0): nothing at all, not even the
+    // headers, until the clip is done (held with holdVideo()).
+    if (scenario === 'late') {
+      await videoGate()
+      if (res.destroyed || res.writableEnded) {
+        finishVideo(v)
+        return
+      }
+    }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     // Accepted, but cut off before its id was sent (it may have been charged).
     if (scenario === 'cutoff') {

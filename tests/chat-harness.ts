@@ -61,8 +61,8 @@ export interface HarnessExtras {
   timing?: Partial<StopTiming>
   /** A provider's video once it's saved (Phase 9b: facts and a poster with ffmpeg). */
   describeVideo?: (assetId: string) => Promise<void>
-  /** How long a clip's stream may go quiet (default 10 s). */
-  videoTiming?: { idleMs: number; maxAnswerBytes?: number }
+  /** How long a clip's stream may go quiet (default 10 s), and may take to start. */
+  videoTiming?: { idleMs: number; startMs?: number; maxAnswerBytes?: number }
   /** The image skills (Phase 14a; absent: none). */
   skills?: SkillStore
   /** The keep-outside-the-mask step (Phase 14c; tests can make it throw or wait). */

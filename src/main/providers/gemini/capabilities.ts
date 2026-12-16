@@ -18,7 +18,7 @@
 //   https://aistudio.google.com/docs/omni.md and docs/models/gemini-omni-flash.md (video)
 
 import type { ImageCaps, ModelInfo, OptionSpec, VideoCaps } from '@shared/providers/types'
-import { upscaledLabel } from '@shared/options'
+import { upscaledLabel, videoResolutionLabel } from '@shared/options'
 
 export const GEMINI_ID = 'google'
 export const CAPABILITIES_CHECKED = '2026-12-15'
@@ -270,6 +270,14 @@ interface VideoRow {
   twoImageMax: number
   /** The model's output token limit (models/gemini-omni-flash.md). */
   maxOutput: number
+  /**
+   * The longest length offered at a resolution, where it's shorter than
+   * `maxSeconds` (1.10.1). Google sends nothing until a clip is done, and a
+   * request whose answer hasn't started in 300 s is ended (Electron's fetch),
+   * so 1080p and 4K are offered only up to the lengths the real-data check
+   * measured to come back in time.
+   */
+  longestAt?: Record<string, number>
 }
 
 const VIDEO_ROWS: VideoRow[] = [
@@ -294,6 +302,18 @@ export function videoRow(id: string): VideoRow | undefined {
 /** USD per 1M video output tokens (pricing.md, checked 2026-11-28): only for the picker's hint. */
 export const VIDEO_RATE: Record<string, number> = { 'gemini-omni-1.2-flash': 12 }
 
+/** The picker's price line: each resolution's price a second, 720p (the usual one) first. */
+function videoPriceHint(r: VideoRow): string {
+  const order = ['720p', ...Object.keys(r.tokensPerSecond).filter((k) => k !== '720p')]
+  const parts = order
+    .filter((k) => r.tokensPerSecond[k] !== undefined)
+    .map(
+      (k) =>
+        `$${((r.tokensPerSecond[k] * VIDEO_RATE[r.id]) / 1_000_000).toFixed(3)} / s at ${videoResolutionLabel(k)}`
+    )
+  return `≈ ${parts.join(' · ')}`
+}
+
 function videoCaps(r: VideoRow): VideoCaps {
   const durations: number[] = []
   for (let s = r.minSeconds; s <= r.maxSeconds; s++) durations.push(s)
@@ -302,6 +322,7 @@ function videoCaps(r: VideoRow): VideoCaps {
     // Google's own default is 10 s; the app always sends a length (5 s by default).
     defaultDuration: 5,
     resolutions: Object.keys(r.tokensPerSecond),
+    ...(r.longestAt ? { longest: { ...r.longestAt } } : {}),
     aspectRatios: r.ratios,
     // Omni always makes sound (there's no switch): describe it in the prompt.
     audio: true,
@@ -314,6 +335,13 @@ function videoCaps(r: VideoRow): VideoCaps {
       'Google doesn’t say how many thinking tokens a video uses: the estimate leaves them out, and the most it can cost counts the model’s whole output limit.'
     ]
   }
+}
+
+/** The longest length a video model makes at this resolution (the row's longest when none is set). */
+export function videoLongest(id: string, resolution: string | undefined): number | null {
+  const r = videoRow(id)
+  if (!r) return null
+  return r.longestAt?.[resolution ?? ''] ?? r.maxSeconds
 }
 
 /** The video output tokens a second at this resolution is billed as (null: not offered). */
@@ -549,7 +577,7 @@ export function modelInfo(
       blurb: v.blurb,
       known: true,
       video: videoCaps(v),
-      priceHint: `≈ $${((v.tokensPerSecond['720p'] * VIDEO_RATE[v.id]) / 1_000_000).toFixed(3)} / s at 720p · $${((v.tokensPerSecond['360p'] * VIDEO_RATE[v.id]) / 1_000_000).toFixed(3)} / s at 360p`
+      priceHint: videoPriceHint(v)
     }
   const r = imageRow(id)
   if (!r) return null

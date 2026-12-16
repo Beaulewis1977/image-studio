@@ -274,6 +274,7 @@ export class ToolRunner {
         // A video is checked at its bound (the most it can cost) everywhere.
         ...h.spend.snapshot(priced.video && priced.bound ? priced.bound : estimate),
         video: priced.video,
+        ...(priced.video && priced.clip ? { clip: priced.clip } : {}),
         ...(priced.video && priced.bound ? { bound: priced.bound } : {}),
         ...h.from(ctx.user?.origin)
       })

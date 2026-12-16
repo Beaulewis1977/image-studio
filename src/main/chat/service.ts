@@ -86,7 +86,7 @@ import {
   type ImageOptionValues
 } from '@shared/options'
 import { STARTER_PRESETS } from '@shared/starter-presets'
-import { coerceVideoOptions, videoInputProblem } from '@shared/video-options'
+import { clipLabel, coerceVideoOptions, videoInputProblem } from '@shared/video-options'
 import {
   addCosts,
   byProvider as costByProvider,
@@ -1585,7 +1585,7 @@ export class ChatService {
     let cost: Cost
     let includesImage = false
     let animateProblem: string | undefined
-    let video: { bound: Cost; label: string; problem: string | null } | undefined
+    let video: { bound: Cost; label: string; clip: string; problem: string | null } | undefined
     if (send.mode === 'direct' && send.directVideo && send.videoModel) {
       // Direct video (Phase 9b): your exact prompt to the video model, its images as inputs.
       const vinfo = this.d.registry.model(send.videoModel)
@@ -1601,6 +1601,8 @@ export class ChatService {
           cost
         ),
         label,
+        // Exactly the length and resolution that are sent (fitted above).
+        clip: clipLabel({ duration: vopts.duration ?? 0, resolution: vopts.resolution ?? '' }),
         problem: vinfo?.video
           ? videoInputProblem(label, vinfo.video, attachments.length, vopts.duration ?? 0)
           : `${label} can’t make videos.`
@@ -1679,7 +1681,7 @@ export class ChatService {
       estimate: cost,
       spending: settings.spending,
       ...snap,
-      ...(video ? { video: true, bound: video.bound } : {}),
+      ...(video ? { video: true, clip: video.clip, bound: video.bound } : {}),
       ...this.from(origin, draft.helper)
     })
     // The limit settings this gate decision was made under, read with it.
@@ -1693,7 +1695,7 @@ export class ChatService {
       ...(video ? { video: { boundUsd: video.bound.usd } } : {}),
       ...(video?.problem ? { inputProblem: video.problem } : {}),
       models: video
-        ? `Direct: ${video.label}`
+        ? `Direct: ${video.label} · ${video.clip}`
         : send.mode === 'direct'
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
           : send.mode === 'general'
