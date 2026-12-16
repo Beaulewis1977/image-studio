@@ -329,6 +329,12 @@ export interface Message {
   /** The estimate when it was (or will be) sent. */
   estimate?: Cost
   confirm?: ConfirmNeed
+  /**
+   * User messages: changed while it waited for your OK (1.10.1), so the card
+   * it shows is for the old text. Your next OK isn't counted: it asks again,
+   * with the new amount (a clip's length and resolution too).
+   */
+  askAgain?: true
   /** Assistant messages: the user message it answers. */
   replyTo?: string
   items?: ReplyItem[]
