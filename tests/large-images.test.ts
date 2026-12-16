@@ -1,12 +1,12 @@
 // Large images (1.10.0): over 40 MP, the file is kept exactly as it is and
-// only what's shown changes. Here: the line itself, Copy image and Open with
-// Windows (refused before anything is decoded or opened), and a chat model
+// only what's shown changes. Here: the line itself, Copy image (refused
+// before anything is decoded or downloaded), and a chat model
 // getting a large image's text line, never its pixels (OpenAI, Gemini and a
 // custom endpoint alike). No network: nothing is sent or charged.
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Asset } from '../src/shared/entities'
-import { isLargeImage, LARGE_IMAGE_PIXELS, largeSize } from '../src/shared/edits'
+import { copyRefusal, isLargeImage, LARGE_IMAGE_PIXELS, largeSize } from '../src/shared/edits'
 import { copyAsPicture } from '../src/main/gallery/open-copy'
 import type { ContextImage, ContextItem } from '../src/main/providers/types'
 import { imageLine, pixelsToSend } from '../src/main/providers/context-images'
@@ -79,6 +79,26 @@ describe('Copy image (1.10.0)', () => {
     await copyAsPicture(asset({ width: 4096, height: 4096 }), small.d)
     expect(small.decoded).toEqual(['C:/lib/apple.png'])
     expect(small.written).toHaveLength(1)
+  })
+
+  it('the phone refuses an image whose size can’t be read, before anything is downloaded (round 2)', () => {
+    const unknown =
+      'This image’s size couldn’t be read, so it isn’t copied (it could be too large). Use Save to phone.'
+    // No record (the size lookup failed), or none on it.
+    for (const a of [
+      null,
+      undefined,
+      {},
+      { width: 1024 },
+      { height: 1024 },
+      { width: 0, height: 0 }
+    ])
+      expect(copyRefusal(a, true), JSON.stringify(a)).toBe(unknown)
+    expect(copyRefusal({ width: 1024, height: 1024 }, true)).toBeNull()
+    expect(copyRefusal({ width: 8192, height: 8192 }, true)).toMatch(/too large to copy/)
+    // The PC reads the file itself: as before.
+    expect(copyRefusal(null, false)).toBeNull()
+    expect(copyRefusal({}, false)).toBeNull()
   })
 
   // Show in folder (which file, checked on disk): see

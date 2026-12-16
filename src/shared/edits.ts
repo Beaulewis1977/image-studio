@@ -312,12 +312,16 @@ export function largeSize(a: { width?: number; height?: number }): string {
 /**
  * Copy image refuses a large image (1.10.0) before it's decoded, on the PC
  * and the phone alike (round 1 of the review): why, in words. Null: it can
- * be copied.
+ * be copied. On the phone the size decides before anything is downloaded, so
+ * an image whose size can't be read (no record, or none on it) is refused
+ * too, never downloaded whole (round 2).
  */
 export function copyRefusal(
   a: { width?: number; height?: number } | null | undefined,
   phone: boolean
 ): string | null {
+  if (phone && !(a?.width && a.height))
+    return 'This image’s size couldn’t be read, so it isn’t copied (it could be too large). Use Save to phone.'
   if (!a || !isLargeImage(a)) return null
   return `This image is too large to copy as a picture (${largeSize(a)}). ${phone ? 'Use Save to phone.' : 'Use Save a copy or Show in folder.'}`
 }

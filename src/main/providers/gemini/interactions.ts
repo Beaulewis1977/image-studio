@@ -704,16 +704,21 @@ export const IMAGE_TIMEOUT_MS = 300_000
  * An image part's bytes (round 1 of the review): a picture the answer's read
  * decoded on the way ("@part:N", each taken once), or one still in the answer
  * as base64 (a key written another way), decoded strictly. Anything else is
- * null (counted as an image that couldn't be read).
+ * null (counted as an image that couldn't be read), and so is a picture with
+ * no bytes (round 2: an empty data string is never saved as an empty file).
  */
 function answerImage(data: unknown, parts: Uint8Array[], used: Set<number>): Uint8Array | null {
   if (typeof data !== 'string') return null
-  if (!data.startsWith(PART_PREFIX)) return decodeBase64Strict(data)
-  const n = data.slice(PART_PREFIX.length)
-  const i = /^\d+$/.test(n) ? Number(n) : -1
-  if (!(i >= 0 && i < parts.length) || used.has(i)) return null
-  used.add(i)
-  return parts[i]
+  let bytes: Uint8Array
+  if (!data.startsWith(PART_PREFIX)) bytes = decodeBase64Strict(data)
+  else {
+    const n = data.slice(PART_PREFIX.length)
+    const i = /^\d+$/.test(n) ? Number(n) : -1
+    if (!(i >= 0 && i < parts.length) || used.has(i)) return null
+    used.add(i)
+    bytes = parts[i]
+  }
+  return bytes.byteLength ? bytes : null
 }
 
 /**

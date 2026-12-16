@@ -265,6 +265,32 @@ describe('strict base64: a damaged picture is never saved (P1 3)', () => {
   })
 })
 
+// ─── Round 2, on main: an image part with no bytes ─────────────────────
+
+describe('an image part with zero bytes makes the reply unreadable, never an empty file (round 2)', () => {
+  it('decoded on the way or left in the answer: maybe charged, nothing returned to save', async () => {
+    const cases: [string, string][] = [
+      [steps(`{"type":"image","data":""}`), 'had 1 image and 0 could be read'],
+      [steps(`{"type":"image","d\\u0061ta":""}`), 'had 1 image and 0 could be read'],
+      [
+        steps(
+          [
+            `{"type":"image","mime_type":"image/png","data":"${RED.toString('base64')}"}`,
+            `{"type":"image","mime_type":"image/png","data":""}`
+          ].join(',')
+        ),
+        'had 2 images and 1 could be read'
+      ]
+    ]
+    for (const [answer, says] of cases)
+      expect(await failure(runImages(answering(answer), request(), ctx())), answer).toEqual({
+        kind: 'unknown',
+        charged: 'maybe',
+        message: `Google’s answer ${says}, so nothing in it was saved.`
+      })
+  })
+})
+
 // ─── Round 2: the body is cancelled however the reading ends early (P2 4) ─
 
 /**

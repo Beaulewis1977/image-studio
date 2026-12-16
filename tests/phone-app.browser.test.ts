@@ -529,6 +529,42 @@ describe('the phone app', () => {
     }
   }, 60_000)
 
+  it('Copy image refuses an image whose size can’t be read, before anything is downloaded (round 2)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a paper boat'))
+    await h.idle(s.id)
+    const made = h.db.assets.list().find((a) => a.sessionId === s.id && a.media !== 'video')!
+    // Its record has no size (the phone can't tell whether it's large).
+    const { width: _w, height: _h, ...sizeless } = made
+    void _w
+    void _h
+    h.db.assets.put(sizeless)
+    const { ctx, page } = await paired()
+    try {
+      await page.locator('[data-phone-tab="gallery"]').click()
+      await page.locator(`[data-phone-tile="${made.id}"]`).click()
+      await page.locator(`[data-phone-image="${made.id}"]`).waitFor()
+      await page.getByRole('button', { name: 'Open its chat' }).click()
+      const card = page.locator('[data-image-card="done"]').first()
+      await card.waitFor()
+      await card.getByRole('button', { name: 'Copy image' }).click()
+      const said = page.getByText('This image’s size couldn’t be read')
+      await expect.poll(() => said.count()).toBe(1)
+      expect(await said.textContent()).toBe(
+        'This image’s size couldn’t be read, so it isn’t copied (it could be too large). Use Save to phone.'
+      )
+      // Never its full file (only previews were asked for).
+      expect(
+        requested.filter(([id, k]) => id === made.id && k !== 'thumb-256' && k !== 'thumb-512')
+      ).toEqual([])
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
   it('push alerts: off on the PC says so; on, the phone offers to turn them on', async ({
     skip
   }) => {

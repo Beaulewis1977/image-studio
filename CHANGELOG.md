@@ -46,7 +46,8 @@ video at 1080p and 4K comes in 1.10.1.
     (for a library file) to work on it in another app;
   - Copy image refuses one, on the PC (decoding it would hold the app for
     seconds: "Use Save a copy or Show in folder") and the phone (before
-    anything is downloaded);
+    anything is downloaded; an image whose size the phone can't read is
+    refused too, never downloaded whole);
   - a chat model gets its text line ("too large to send as a picture"),
     never its pixels, so a chat with an 8K image keeps working: every image
     a chat model can be sent is built in one place, the app's image tools'
@@ -63,7 +64,9 @@ video at 1080p and 4K comes in 1.10.1.
   control characters), JSON whitespace around `"data"`'s colon is read as
   the compact form is, and every image part in the reply must be read: if
   one can't be, the reply fails as "may have been charged" and nothing in it
-  is saved (never some pictures saved and the whole reply counted). However
+  is saved (never some pictures saved and the whole reply counted). An image
+  part with no bytes (an empty data string) counts as one that can't be
+  read: it's never saved as an empty file, as it could be before. However
   the reading of an answer ends early (data that isn't base64, too large,
   Stop, the timeout, any other error), the rest of it is let go at once, so
   no download or connection is left open.
@@ -107,6 +110,8 @@ video at 1080p and 4K comes in 1.10.1.
   unchanged): with it on, a library PNG isn't byte for byte what Google sent.
 - **Quitting while an 8K image is still being made** isn't waited for: the
   next start marks it "may have been charged" (as in 1.9.2).
+- On the phone, switching the viewer from a small image to an 8K version can
+  load the 8K one's full file before its size arrives (as before 1.10.0).
 - With the daily cap on, an 8K image needs room for its bound (the image
   plus the model's whole output limit as thinking, about $0.83): 1.8.3's
   rule.
@@ -138,7 +143,9 @@ video at 1080p and 4K comes in 1.10.1.
   exit (its PC-only check could be passed by the phone releasing a queued
   one, and Locate could slip a different image past its size check); Open
   with Windows taken out (`assets:openFile` is gone; Show in folder keeps
-  round 1's check).
+  round 1's check). Two older faults in the same code: an image part with
+  zero bytes makes the reply unreadable, and the phone's Copy image refuses
+  an image whose size it can't read.
 - `LARGE_IMAGE_PIXELS` (40,000,000) and `isLargeImage` in `shared/edits.ts`;
   `sizeLabel` (8K's label) in `shared/options.ts`.
 - The fake Gemini server bills 8K (and refuses it for other models), and can
