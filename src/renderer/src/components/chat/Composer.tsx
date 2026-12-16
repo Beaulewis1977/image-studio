@@ -44,11 +44,11 @@ import type { AttachResult } from '@shared/api'
 import { cleanNote, hasRole, imageNotesBlock } from '@shared/edits'
 import {
   ASSET_DRAG,
-  assetUrl,
   copyWords,
   fileBytes,
   fromAsset,
   fromResult,
+  imageUrl,
   makeCopy,
   roleOf,
   setEditTarget,
@@ -948,7 +948,11 @@ ${notesBlock}`
               aria-label="Add a project image as a reference"
               className="size-7 overflow-hidden rounded border border-border bg-surface hover:border-primary focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none"
             >
-              <img src={assetUrl(r.assetId)} alt="" className="size-full object-cover" />
+              <img
+                src={imageUrl(r.assetId, 'thumb-256')}
+                alt=""
+                className="size-full object-cover"
+              />
             </button>
           ))}
         </div>

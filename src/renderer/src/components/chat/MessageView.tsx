@@ -32,7 +32,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Tooltip } from '../ui/tooltip'
 import { ImageCard } from './ImageCard'
-import { assetUrl } from '@/lib/attachments'
+import { imageUrl } from '@/lib/attachments'
 import { fileTrays } from '@/lib/composer-drafts'
 import { FileChips } from './FileTray'
 import { startDraft } from '@/lib/composer-drafts'
@@ -578,7 +578,8 @@ export const MessageView = memo(function MessageView({
                   title={`${a.role === 'edit' ? 'Edited' : 'Reference'}${a.maskId ? ' · with a mask' : a.markupId ? ' · with markup' : ''}${a.changes?.length ? ` · sent as a copy (${a.changes.map((c) => COPY_CHANGE_LABEL[c]).join(', ')})` : ''}`}
                 >
                   <img
-                    src={assetUrl(a.assetId)}
+                    // Its thumbnail, never the full file (1.10.0: one may be 8K).
+                    src={imageUrl(a.assetId, 'thumb-256')}
                     alt={a.role === 'edit' ? 'The image to edit' : 'A reference image'}
                     className="size-full object-cover"
                   />

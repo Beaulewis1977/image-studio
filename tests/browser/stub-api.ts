@@ -915,8 +915,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     const id = `up${++n}`
     const facts: ImageFacts = {
       mime: /gif/i.test(name) ? 'image/gif' : 'image/png',
-      width: /big/i.test(name) ? 6000 : 1024,
-      height: /big/i.test(name) ? 4000 : 768,
+      // "huge": an 8K image (1.10.0: over 40 MP).
+      width: /huge/i.test(name) ? 8192 : /big/i.test(name) ? 6000 : 1024,
+      height: /huge/i.test(name) ? 8192 : /big/i.test(name) ? 4000 : 768,
       bytes: /big/i.test(name) ? 30_000_000 : 400_000,
       metadata: /gps/i.test(name)
         ? [
@@ -934,6 +935,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       format: 'png',
       createdAt: Date.now(),
       source: 'upload',
+      // As the app records an upload: its size on the record too.
+      width: facts.width,
+      height: facts.height,
       facts
     }
     stubAssets.set(id, asset)
@@ -1959,7 +1963,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       stubAssets.set(layer.id, layer)
       return layer
     },
-    imageBytes: async () => {
+    imageBytes: async (id) => {
+      log('imageBytes', id)
       // A 64×48 image (the mask editor paints at the image's size).
       const c = new OffscreenCanvas(64, 48)
       const g = c.getContext('2d')!

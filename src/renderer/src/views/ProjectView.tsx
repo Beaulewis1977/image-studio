@@ -14,7 +14,7 @@ import { formatRelative, formatUsd, plural } from '@shared/format'
 import { coerceEffort, coerceImageOptions } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
 import { api, errorMessage } from '@/lib/api'
-import { ASSET_DRAG, assetUrl } from '@/lib/attachments'
+import { ASSET_DRAG, imageUrl } from '@/lib/attachments'
 import { imageCapsOf, modelInfo, useCatalog } from '@/lib/models'
 import { newChatIn, trashProject } from '@/lib/row-actions'
 import { openSession, reloadLists, useApp, useScreenRequest } from '@/lib/store'
@@ -373,7 +373,11 @@ function References({ project }: { project: Project }) {
         {refs.map((r) => (
           <div key={r.assetId} className="w-36" data-project-ref={r.assetId}>
             <div className="checkerboard relative h-24 overflow-hidden rounded-lg border border-border bg-surface">
-              <img src={assetUrl(r.assetId)} alt="" className="size-full object-cover" />
+              <img
+                src={imageUrl(r.assetId, 'thumb-256')}
+                alt=""
+                className="size-full object-cover"
+              />
               <button
                 type="button"
                 onClick={() => put(refs.filter((x) => x.assetId !== r.assetId))}

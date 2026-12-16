@@ -26,7 +26,7 @@ import {
   type RefPurpose
 } from '@shared/edits'
 import { formatBytes } from '@shared/format'
-import { assetUrl, trayNumbers, type TrayItem } from '@/lib/attachments'
+import { imageUrl, trayNumbers, type TrayItem } from '@/lib/attachments'
 import { cn } from '@/lib/utils'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
@@ -160,7 +160,8 @@ export function AttachmentTray({
                 title={`${it.name}${trouble ? `\n${trouble}` : ''}`}
               >
                 <img
-                  src={assetUrl(it.assetId)}
+                  // Its thumbnail, never the full file (1.10.0: one may be 8K).
+                  src={imageUrl(it.assetId, 'thumb-256')}
                   alt={it.name}
                   className="size-full object-cover"
                   draggable={false}

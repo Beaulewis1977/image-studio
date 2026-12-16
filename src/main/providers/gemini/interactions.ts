@@ -50,6 +50,7 @@ import {
 } from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
+import { decodeBase64Strict, PART_PREFIX, unreadableAnswer } from './reply-stream'
 
 export type Json = Record<string, unknown>
 
@@ -680,6 +681,47 @@ export async function runChat(
 // ─── Images ─────────────────────────────────────────────────────────────
 
 /**
+ * The biggest image answer read (1.10.0; 96 MB before): an 8K PNG with a
+ * transparent background can be about 200 MB, about 270 MB as base64 in the
+ * answer. The same limit as OpenAI's image answers. The answer is read as it
+ * arrives with each picture decoded on the way (client.requestDecoding), so
+ * the main process holds about the pictures' own size, not their base64
+ * text and a parsed copy of it too.
+ */
+export const MAX_IMAGE_ANSWER_BYTES = 400 * 1024 * 1024
+
+/**
+ * How long an image request may take: 300 s, 8K included. Google asks for a
+ * client timeout of 300 s or more at 4K and 8K (image-generation.md, checked
+ * 2026-12-15), but Electron's fetch (Undici) ends any request whose answer
+ * hasn't started in 300 s (its headers and body timeouts), so the app never
+ * promises more (round 1 of the review: a Known limit; the real-data check
+ * records how long 8K takes).
+ */
+export const IMAGE_TIMEOUT_MS = 300_000
+
+/**
+ * An image part's bytes (round 1 of the review): a picture the answer's read
+ * decoded on the way ("@part:N", each taken once), or one still in the answer
+ * as base64 (a key written another way), decoded strictly. Anything else is
+ * null (counted as an image that couldn't be read), and so is a picture with
+ * no bytes (round 2: an empty data string is never saved as an empty file).
+ */
+function answerImage(data: unknown, parts: Uint8Array[], used: Set<number>): Uint8Array | null {
+  if (typeof data !== 'string') return null
+  let bytes: Uint8Array
+  if (!data.startsWith(PART_PREFIX)) bytes = decodeBase64Strict(data)
+  else {
+    const n = data.slice(PART_PREFIX.length)
+    const i = /^\d+$/.test(n) ? Number(n) : -1
+    if (!(i >= 0 && i < parts.length) || used.has(i)) return null
+    used.add(i)
+    bytes = parts[i]
+  }
+  return bytes.byteLength ? bytes : null
+}
+
+/**
  * One request (one send). Google doesn't promise a number of images per
  * reply ("won't always follow the exact number"; layers and cutouts come as
  * several): every image in it is returned, in order, so none that was paid
@@ -712,31 +754,51 @@ async function oneImage(
     response_format: format,
     ...(level ? { generation_config: { thinking_level: level } } : {})
   }
-  const it = await client.request<Json>('POST', '/interactions', {
+  // Read as it arrives, each picture decoded on the way (1.10.0): an 8K image
+  // is never held as the answer's text or inside its parsed JSON.
+  const answer = await client.requestDecoding('/interactions', {
     body,
     signal: ctx.signal,
-    timeoutMs: 300_000,
-    maxBytes: 96 * 1024 * 1024,
+    timeoutMs: IMAGE_TIMEOUT_MS,
+    maxBytes: MAX_IMAGE_ANSWER_BYTES,
     // The final spending check: after the input images are loaded and every
     // journal write, as the last step before the POST (it throws to send nothing).
     ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
   })
+  const it = (answer.json && typeof answer.json === 'object' ? answer.json : {}) as Json
   const status = String(it?.status ?? '')
   const steps = Array.isArray(it?.steps) ? (it.steps as Json[]) : []
-  const images: { mime: string; data: string }[] = []
+  const images: { mime: string; bytes: Uint8Array }[] = []
   const text: string[] = []
-  for (const s of steps) {
-    if (s.type !== 'model_output' || !Array.isArray(s.content)) continue
-    for (const c of s.content as Json[]) {
-      if (c.type === 'image' && typeof c.data === 'string')
-        images.push({
-          mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png',
-          data: c.data
-        })
-      // A result URI is never downloaded in 9a (the allow-list has no Google storage host).
-      else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
+  /** Every image part the answer has: each must be read, or nothing is saved. */
+  let imageParts = 0
+  const used = new Set<number>()
+  try {
+    for (const s of steps) {
+      if (s.type !== 'model_output' || !Array.isArray(s.content)) continue
+      for (const c of s.content as Json[]) {
+        if (c.type === 'image') {
+          imageParts++
+          // A result URI is never downloaded (the allow-list has no Google storage host).
+          const bytes = answerImage(c.data, answer.parts, used)
+          if (bytes)
+            images.push({
+              mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png',
+              bytes
+            })
+        } else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
+      }
     }
+  } catch (err) {
+    if (err instanceof SyntaxError) throw unreadableAnswer()
+    throw err
   }
+  // An image in the answer that couldn't be read (round 1 of the review): the
+  // reply fails, maybe charged, rather than saving some and counting all.
+  if (images.length !== imageParts)
+    throw unreadableAnswer(
+      `Google’s answer had ${imageParts} image${imageParts === 1 ? '' : 's'} and ${images.length} could be read, so nothing in it was saved.`
+    )
   const u = it?.usage as GeminiUsage | undefined
   const lines = imageUsage(req.model, u, images.length > 0)
   // Pictures came back with no usage reported (or no output counted): the app
@@ -755,7 +817,7 @@ async function oneImage(
   return {
     results: images.map((image) => ({
       kind: 'bytes',
-      image: { mime: image.mime, bytes: new Uint8Array(Buffer.from(image.data, 'base64')) }
+      image: { mime: image.mime, bytes: image.bytes }
     })),
     usage: lines,
     usageMissing,

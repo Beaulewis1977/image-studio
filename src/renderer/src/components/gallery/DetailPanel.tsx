@@ -23,7 +23,7 @@ import {
   Sparkles
 } from 'lucide-react'
 import type { ImageDetail, ImagePatch } from '@shared/api'
-import type { LineageTree as Tree } from '@shared/edits'
+import { inLibrary, type LineageTree as Tree } from '@shared/edits'
 import { formatBytes } from '@shared/format'
 import { describeFile } from '@shared/documents'
 import { originLabel } from '@shared/gallery'
@@ -270,14 +270,17 @@ export function DetailPanel({
               <MessageSquarePlus /> Use in a new chat
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={d.file !== 'ok'}
-            onClick={() => void api.showImageInFolder(a.id).catch(() => undefined)}
-          >
-            <FolderOpen /> Show in folder
-          </Button>
+          {/* Only a file in the library folder (1.10.0, round 1 of the review). */}
+          {inLibrary(a) && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={d.file !== 'ok'}
+              onClick={() => void api.showImageInFolder(a.id).catch(() => undefined)}
+            >
+              <FolderOpen /> Show in folder
+            </Button>
+          )}
         </div>
 
         <Field label="Rating">
@@ -396,7 +399,7 @@ export function DetailPanel({
           {a.pending && <Fact label="Saved">Waiting for the library folder</Fact>}
           <Fact label="Location">
             {/* On the PC the path opens its folder in Explorer, with the file selected. */}
-            {onPhone() || d.file !== 'ok' ? (
+            {onPhone() || d.file !== 'ok' || !inLibrary(a) ? (
               <span
                 className="font-mono text-[11px] break-all text-muted-foreground"
                 data-detail-path

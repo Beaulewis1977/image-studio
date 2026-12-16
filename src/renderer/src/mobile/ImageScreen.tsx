@@ -24,6 +24,7 @@ import { openSession } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { AnimatedMedia, PlayToggle } from '@/components/media/AnimatedMedia'
 import { isMoving, usePlayback } from '@/lib/playback'
+import { isLargeImage, largeSize } from '@shared/edits'
 import { RenameImageDialog } from '@/components/gallery/FileDialogs'
 import { TagEditor } from '@/components/gallery/Labels'
 import { Button } from '@/components/ui/button'
@@ -59,6 +60,7 @@ export function ImageScreen({
     )
 
   const a = d?.asset
+  const large = !isMoving(a) && isLargeImage(a)
   const prompt = a?.revisedPrompt ?? a?.prompt ?? ''
   return (
     <div className="flex h-full flex-col bg-background" data-phone-image={id}>
@@ -109,21 +111,32 @@ export function ImageScreen({
               <PlayToggle playback={playback} className="size-9" />
             </>
           ) : (
+            // Always its on-screen preview (round 1 of the 1.10.0 review): never
+            // the full file, not even before the phone knows the image's size.
+            // Full size and Save to phone get the file.
             <img
-              src={imageUrl(id)}
+              src={imageUrl(id, 'thumb-512')}
               alt={prompt || 'Image'}
               className="max-h-[60dvh] w-full object-contain"
+              {...(large ? { 'data-shown-smaller': true } : {})}
             />
           )}
         </div>
+        {large && a && (
+          <p className="px-4 pt-3 text-[12.5px] text-muted-foreground" data-phone-smaller>
+            Shown smaller on the phone ({largeSize(a)}). Save it to the phone to see it full size.
+          </p>
+        )}
         {a && (
           <div className="space-y-4 p-4">
             <div className="flex flex-wrap gap-2">
               {a.media !== 'document' && (
                 <>
-                  <Button variant="outline" onClick={() => window.open(imageUrl(id), '_blank')}>
-                    <Maximize2 /> Full size
-                  </Button>
+                  {!large && (
+                    <Button variant="outline" onClick={() => window.open(imageUrl(id), '_blank')}>
+                      <Maximize2 /> Full size
+                    </Button>
+                  )}
                   <Button variant="outline" onClick={() => run(api.saveImageCopy(id))}>
                     <Download /> Save to phone
                   </Button>

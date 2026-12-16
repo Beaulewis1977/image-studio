@@ -73,6 +73,7 @@ import { ConvertPanel } from '../media/ConvertPanel'
 import { animateInComposer } from '@/lib/animate'
 import { isMoving, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
+import { inLibrary, isLargeImage, largeSize } from '@shared/edits'
 import { Conversions } from './Conversions'
 import { WhatWasSent } from './WhatWasSent'
 import { Dialog, DialogContent, DialogHeader } from '../ui/dialog'
@@ -379,6 +380,7 @@ function ImageCardInner({
     )
 
   const prompt = item.revisedPrompt ?? item.prompt ?? asset?.prompt ?? ''
+  const large = !isMoving(asset) && isLargeImage(asset)
   return (
     <figure className="group relative w-fit max-w-full" data-image-card="done">
       {/* The picture and its Pause button (on the picture, not over the caption). */}
@@ -407,15 +409,26 @@ function ImageCardInner({
             />
           ) : (
             <img
-              src={assetUrl(item.assetId)}
+              // Always its on-screen preview (round 1 of the 1.10.0 review): the
+              // card never asks for the full file, not even before it knows the
+              // image's size. The viewer, a click away, shows it full size.
+              src={imageUrl(item.assetId, 'thumb-512')}
               alt={prompt || 'Generated image'}
               loading="lazy"
               className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
+              {...(large ? { 'data-shown-smaller': true } : {})}
             />
           )}
         </button>
         {isMoving(asset) && <PlayToggle playback={playback} />}
       </div>
+      {large && asset && (
+        <p className="mt-1 text-[11.5px] text-muted-foreground" data-card-smaller>
+          {phone
+            ? `Shown smaller on the phone (${largeSize(asset)}). Save it to the phone to see it full size.`
+            : `Shown smaller here (${largeSize(asset)}). Open it to see it full size.`}
+        </p>
+      )}
       <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
         <Action label="Open full size" icon={<Maximize2 />} onClick={() => setOpen(true)} />
         {sessionId && <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />}
@@ -544,7 +557,8 @@ function ImageCardInner({
                 <MessageSquareQuote /> Copy prompt
               </DropdownMenuItem>
             )}
-            {!phone && (
+            {/* Only a file in the library folder (1.10.0, round 1 of the review). */}
+            {!phone && asset && inLibrary(asset) && (
               <DropdownMenuItem onSelect={() => run(api.showImageInFolder(item.assetId!))}>
                 <FolderOpen /> Show in folder
               </DropdownMenuItem>

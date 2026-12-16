@@ -36,7 +36,13 @@ import type { ProviderRegistry } from '../providers/registry'
 import { imageUnavailable } from '../providers/context-images'
 import type { Database } from '../services/db'
 import type { ImageStore } from '../chat/image-store'
-import { imageFacts, imageHandles, resolveImage, type ImageLoader } from '../chat/context'
+import {
+  contextImage,
+  imageFacts,
+  imageHandles,
+  resolveImage,
+  type ImageLoader
+} from '../chat/context'
 import type { AnyTool } from './registry'
 import type { Rejected, ToolCallCtx, ToolPlugin, TurnInfo } from './types'
 
@@ -555,17 +561,10 @@ export function imageAnswer(
       return `${handles.get(x) ?? 'img'}${rec ? ` (${imageFacts(rec)})` : ''}`
     })
     .join(', ')
+  // Built as every image a chat model can be sent is (contextImage: one over
+  // 40 MP goes as its text line; round 1 of the 1.10.0 review).
   const images: ContextImage[] = ctx.turn.chatInfo?.chat?.imageInput
-    ? saved.map((id) => {
-        const rec = d.db.assets.get(id)
-        return {
-          assetId: id,
-          handle: handles.get(id) ?? 'img',
-          mime: rec?.mime ?? 'image/png',
-          ...(rec ? { facts: imageFacts(rec) } : {}),
-          load: async () => (await d.images.bytesOf(id))?.bytes ?? new Uint8Array()
-        }
-      })
+    ? saved.map((id) => contextImage(id, handles.get(id) ?? 'img', d.loader))
     : []
   return { output: `Done: made ${names} with ${a.info.label}.`, images }
 }

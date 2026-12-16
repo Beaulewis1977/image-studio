@@ -14,7 +14,7 @@ import type { Estimate, ImageAction, SendOptions } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost } from '@/lib/cost'
-import { assetUrl, copyWords, makeCopy } from '@/lib/attachments'
+import { copyWords, imageUrl, makeCopy } from '@/lib/attachments'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { unusableNote } from '@shared/model-choice'
 import type { ModelRef } from '@shared/providers/types'
@@ -279,7 +279,7 @@ export function ImageActionDialog({
               {guessId && guess !== null ? (
                 <div className="flex items-center gap-2" data-action-guess={guessId}>
                   <img
-                    src={assetUrl(guessId)}
+                    src={imageUrl(guessId, 'thumb-256')}
                     alt=""
                     className="checkerboard size-12 shrink-0 rounded border border-border object-cover"
                   />

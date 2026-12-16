@@ -287,6 +287,62 @@ export const REFERENCE_EDGE_OPTION = 2048
 /** The largest file the app copies in as an attachment (bigger: refused before it's read). */
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 
+/**
+ * A large image (1.10.0): more than 40 megapixels, the same line as the app's
+ * other limits for working on pixels. Everything the image models made before
+ * 1.10 (at most 18.9 MP) and typical camera photos are under it; an 8K image
+ * (63 to 67 MP) is over. A large image is saved and exported exactly as it
+ * is; only what's shown changes: a smaller on-screen preview in a chat's
+ * image card, in Compare and on the phone, no painting a mask or markup on
+ * it, no copying it as a picture, and a chat model gets its text line, not
+ * its pixels.
+ */
+export const LARGE_IMAGE_PIXELS = 40_000_000
+
+export function isLargeImage(a: { width?: number; height?: number } | null | undefined): boolean {
+  return !!a?.width && !!a?.height && a.width * a.height > LARGE_IMAGE_PIXELS
+}
+
+/** "8192×8192, 67 MP": a large image's size, in words. */
+export function largeSize(a: { width?: number; height?: number }): string {
+  const mp = Math.round(((a.width ?? 0) * (a.height ?? 0)) / 1_000_000)
+  return `${a.width}×${a.height}, ${mp} MP`
+}
+
+/**
+ * Copy image refuses a large image (1.10.0) before it's decoded, on the PC
+ * and the phone alike (round 1 of the review): why, in words. Null: it can
+ * be copied. On the phone the size decides before anything is downloaded, so
+ * an image whose size can't be read (no record, or none on it) is refused
+ * too, never downloaded whole (round 2).
+ */
+export function copyRefusal(
+  a: { width?: number; height?: number } | null | undefined,
+  phone: boolean
+): string | null {
+  if (phone && !(a?.width && a.height))
+    return 'This image’s size couldn’t be read, so it isn’t copied (it could be too large). Use Save to phone.'
+  if (!a || !isLargeImage(a)) return null
+  return `This image is too large to copy as a picture (${largeSize(a)}). ${phone ? 'Use Save to phone.' : 'Use Save a copy or Show in folder.'}`
+}
+
+/**
+ * Show in folder is offered (round 1 of the 1.10.0 review) only for an image
+ * or video saved in the library: never an upload, a mask or markup layer, or
+ * a file still waiting for the library folder (those are in the app's own
+ * data folder). The PC checks the file itself again (gallery/open-copy.ts).
+ */
+export function inLibrary(a: { pending?: boolean; source?: string; media?: string }): boolean {
+  const source = a.source ?? 'generated'
+  return (
+    !a.pending &&
+    source !== 'upload' &&
+    source !== 'mask' &&
+    source !== 'markup' &&
+    (a.media === undefined || a.media === 'image' || a.media === 'video')
+  )
+}
+
 /** File types refused outright, with what to do instead. */
 export const REFUSED_TYPES: Record<string, string> = {
   'image/heic':

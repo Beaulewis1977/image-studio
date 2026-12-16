@@ -28,6 +28,7 @@
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
+import { createReadStream, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fakePng } from '../fake-openai/responses'
@@ -248,6 +249,17 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
 
       // ── Images: one picture per request, inline ──
       if (b.response_format && typeof b.response_format === 'object') {
+        // Measuring big replies (1.10.0): every image request gets this whole
+        // reply, streamed from its file as it's read (the fake holds none of it).
+        const replyFile = process.env.FAKE_GEMINI_REPLY_FILE
+        if (replyFile && (b.response_format as Json).type === 'image') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Content-Length': statSync(replyFile).size
+          })
+          createReadStream(replyFile).pipe(res)
+          return
+        }
         if (scenario === 'blocked')
           return err(res, 400, 'image_safety', 'Safety violations blocked image generation.')
         const inputs = input.flatMap((s) =>
@@ -261,8 +273,21 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
           return err(res, 400, 'invalid_argument', `background isn’t supported for ${model}.`)
         if (f.background === 'transparent' && f.mime_type === 'image/jpeg')
           return err(res, 400, 'invalid_argument', 'A transparent background needs image/png.')
+        // 8K is Nano Banana 3's only (1.10.0); other models refuse it, as Google does.
+        if (size === '8K' && !nb3)
+          return err(res, 400, 'invalid_argument', `8K isn’t supported for ${model}.`)
         const tokens =
-          size === '4K' ? (nb3 ? 3780 : 2520) : size === '2K' ? 1680 : size === '512' ? 747 : 1120
+          size === '8K'
+            ? 11340
+            : size === '4K'
+              ? nb3
+                ? 3780
+                : 2520
+              : size === '2K'
+                ? 1680
+                : size === '512'
+                  ? 747
+                  : 1120
         // Nano Banana 3 returns a JPEG for an opaque picture unless PNG is asked for by name.
         const mime =
           f.mime_type === 'image/jpeg' ||

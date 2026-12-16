@@ -52,6 +52,11 @@ export interface ContextImage {
   locationFree?: boolean
   /** Never sent as pixels (a copy meant to have no location that has some): a text line only. */
   withheld?: boolean
+  /**
+   * Over 40 MP (1.10.0, LARGE_IMAGE_PIXELS): never sent as pixels (no chat
+   * model's request takes an image that size), a text line that says so.
+   */
+  tooLarge?: boolean
   /** The SHA-256 of the bytes `load` last gave (shared by copies of this object; Phase 14c keep). */
   loaded?: { sha256?: string }
 }

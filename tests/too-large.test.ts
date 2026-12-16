@@ -51,7 +51,7 @@ describe('Direct: an answer too large to keep is held for its day (1.9.2)', () =
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('failed')
     expect(a.error?.title).toBe('Too large to keep')
-    expect(a.error?.message).toMatch(/more than the app’s 96 MB limit for one reply/)
+    expect(a.error?.message).toMatch(/more than the app’s 400 MB limit for one reply/)
     // It says what happens to it, and no longer that it's counted.
     expect(a.error?.message).toMatch(
       /It may have been charged, so what was held for it counts toward today’s daily cap\./
@@ -295,5 +295,60 @@ describe('only an answer the provider made counts as too large to keep (1.9.2)',
       const err = await failure(client(status), method)
       expect(err?.info.title).toBe('Answer too large')
     }
+  })
+})
+
+describe('an image answer read as it arrives (1.10.0)', () => {
+  /** A Gemini client whose image answers come with this status and body. */
+  const client = (status: number, text: string) =>
+    new GeminiClient({
+      base: 'https://generativelanguage.googleapis.com/v1beta',
+      fetcher: async () => {
+        throw new Error('not used for image answers')
+      },
+      streamFetcher: async () => ({
+        ok: status >= 200 && status < 300,
+        status,
+        header: () => null,
+        body: new Response(text).body
+      }),
+      getKey: async () => 'test-key'
+    })
+  const failure = async (c: GeminiClient, maxBytes: number): Promise<ProviderError | undefined> => {
+    try {
+      await c.requestDecoding('/interactions', { body: {}, maxBytes })
+    } catch (err) {
+      return err as ProviderError
+    }
+    return undefined
+  }
+  const answer = JSON.stringify({
+    status: 'completed',
+    steps: [{ type: 'model_output', content: [{ type: 'image', data: 'QUJD'.repeat(400) }] }]
+  })
+
+  it('over its limit, answered 200: too large to keep (may have been charged)', async () => {
+    const err = await failure(client(200, answer), 1024)
+    expect(err).toBeInstanceOf(ProviderError)
+    expect(err?.info.title).toBe('Too large to keep')
+    expect(err?.charged).toBe('maybe')
+  })
+
+  it('an error answer is classified and not charged; one under its limit is read', async () => {
+    const err = await failure(client(500, '{"error":{"code":500,"message":"x"}}'), 1024)
+    expect(err?.info.title).not.toBe('Too large to keep')
+    expect(err?.charged).toBe('no')
+    const ok = await client(200, answer).requestDecoding('/interactions', {
+      body: {},
+      maxBytes: answer.length
+    })
+    expect(ok.parts).toHaveLength(1)
+    expect(Buffer.from(ok.parts[0]).toString()).toBe('ABC'.repeat(400))
+  })
+
+  it('what came back that isn’t an answer: may have been charged, nothing saved', async () => {
+    const err = await failure(client(200, '{"steps":[{"data":"QUJ'), 1 << 20)
+    expect(err?.info.title).toBe('Unexpected answer')
+    expect(err?.charged).toBe('maybe')
   })
 })

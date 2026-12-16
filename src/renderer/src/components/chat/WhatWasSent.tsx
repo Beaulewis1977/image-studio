@@ -16,7 +16,15 @@ import { formatCost } from '@/lib/cost'
 import { imageOptionsOf, reuseInComposer } from '@/lib/reuse'
 import { roleOf } from '@/lib/attachments'
 import { PURPOSE_LABEL } from '@shared/edits'
-import { HOW, NOT_RECORDED, sentDetails, sentPrompt, sentUses, stepWord } from '@/lib/sent'
+import {
+  HOW,
+  NOT_RECORDED,
+  sentDetails,
+  sentPrompt,
+  sentSettings,
+  sentUses,
+  stepWord
+} from '@/lib/sent'
 import { openSession } from '@/lib/store'
 import { Button } from '../ui/button'
 
@@ -248,14 +256,12 @@ function SentPanel({ asset: a, readOnly, onReused }: PanelProps) {
               <dd>{a.chatRef.model}</dd>
             </>
           )}
-          {Object.entries(a.options ?? {})
-            .filter(([, v]) => v !== undefined && typeof v !== 'object')
-            .map(([k, v]) => (
-              <span key={k} className="contents">
-                <dt className="text-muted-foreground">{k}</dt>
-                <dd>{String(v)}</dd>
-              </span>
-            ))}
+          {sentSettings(a).map(([k, v]) => (
+            <span key={k} className="contents">
+              <dt className="text-muted-foreground">{k}</dt>
+              <dd>{v}</dd>
+            </span>
+          ))}
         </dl>
         {s?.preset && (
           <div className="mt-1 text-2xs" data-sent-preset>

@@ -23,6 +23,8 @@ export interface ImageLoader {
   mimeOf(assetId: string): string | undefined
   /** What the chat model is told about it (imageFacts), when its record is known. */
   factsOf?(assetId: string): string | undefined
+  /** Over 40 MP (1.10.0): it goes to a chat model as its text line only. */
+  largeOf?(assetId: string): boolean
   /** A file you attached to discuss (Phase 11): its bytes, from the app's uploads only ('changed': not the bytes it was attached with). */
   documentOf?(assetId: string): Promise<Uint8Array | 'changed' | null>
 }
@@ -135,22 +137,32 @@ export function attachmentLine(m: Message, handles: Map<string, string>): string
   return parts.length ? `[Attached: ${parts.join(', ')}]` : ''
 }
 
-/** An image the conversation refers to (loaded only when it's sent). */
+/**
+ * An image the conversation refers to (loaded only when it's sent): the one
+ * place every image a chat model can be sent is built (round 1 of the 1.10.0
+ * review): your attachments, replies' images and tool results. `sendId`: the
+ * file that goes, when it isn't the image itself (a copy without location…).
+ * One over 40 MP (that file's record) is marked tooLarge: its text line only.
+ */
 export function contextImage(
   assetId: string,
   handle: string,
   loader: ImageLoader,
   prompt?: string,
-  nativeId?: { provider: string; id: string }
+  nativeId?: { provider: string; id: string },
+  sendId?: string
 ): ContextImage {
   const facts = loader.factsOf?.(assetId)
+  const file = sendId ?? assetId
   return {
     assetId,
     handle,
-    mime: loader.mimeOf(assetId) ?? 'image/png',
+    ...(sendId ? { sendId } : {}),
+    mime: loader.mimeOf(file) ?? 'image/png',
     ...(facts ? { facts } : {}),
+    ...(loader.largeOf?.(file) ? { tooLarge: true } : {}),
     load: async () => {
-      const b = await loader.bytesOf(assetId)
+      const b = await loader.bytesOf(file)
       if (!b) throw imageUnavailable(handle)
       return b.bytes
     },
@@ -180,28 +192,22 @@ export function buildContext(
       }
       // Images you attached: named, and sent as the file that goes (a copy
       // without location, a PNG copy…), never the original when there's a copy.
-      const images: ContextImage[] = (m.attachments ?? []).map((a) => {
-        const sendId = a.sendAssetId ?? a.assetId
-        const facts = loader.factsOf?.(a.assetId)
-        return {
-          assetId: a.assetId,
-          handle: handles.get(a.assetId) ?? 'img',
-          sendId,
-          ...(facts ? { facts } : {}),
-          // From the asset records and their copy history, not only the saved marker.
-          ...(sentWithoutLocation(a, get) ? { locationFree: true } : {}),
-          // A copy meant to have no location that's been found to have some.
-          ...(get && meantWithoutLocation(a, get) && !sentWithoutLocation(a, get)
-            ? { withheld: true }
-            : {}),
-          mime: loader.mimeOf(sendId) ?? 'image/png',
-          load: async () => {
-            const b = await loader.bytesOf(sendId)
-            if (!b) throw imageUnavailable(handles.get(a.assetId) ?? '')
-            return b.bytes
-          }
-        }
-      })
+      const images: ContextImage[] = (m.attachments ?? []).map((a) => ({
+        ...contextImage(
+          a.assetId,
+          handles.get(a.assetId) ?? 'img',
+          loader,
+          undefined,
+          undefined,
+          a.sendAssetId ?? a.assetId
+        ),
+        // From the asset records and their copy history, not only the saved marker.
+        ...(sentWithoutLocation(a, get) ? { locationFree: true } : {}),
+        // A copy meant to have no location that's been found to have some.
+        ...(get && meantWithoutLocation(a, get) && !sentWithoutLocation(a, get)
+          ? { withheld: true }
+          : {})
+      }))
       const line = attachmentLine(m, handles)
       // A clip is never sent as an image: a short note names it instead.
       const clips = images.filter((i) => isVideo(loader, i.sendId ?? i.assetId))

@@ -36,6 +36,9 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Slider } from '../ui/slider'
 import { Tooltip } from '../ui/tooltip'
+import type { Asset } from '@shared/entities'
+import { isLargeImage, largeSize } from '@shared/edits'
+import { LargeImageNote } from './LargeImage'
 
 type Tool = 'brush' | 'eraser' | Shape
 
@@ -132,6 +135,9 @@ export function MaskEditor({
   const [coverage, setCoverage] = useState(0)
   const [saving, setSaving] = useState(false)
   const [askDiscard, setAskDiscard] = useState(false)
+  /** A large image (1.10.0): never decoded here, refused with what to do instead. */
+  const [large, setLarge] = useState<Asset | null>(null)
+  const tooLarge = large?.id === assetId ? large : null
   const space = useRef(false)
   const drag = useRef<null | {
     mode: 'paint' | 'pan' | 'box' | 'pinch'
@@ -163,6 +169,14 @@ export function MaskEditor({
     let live = true
     void (async () => {
       try {
+        // Its size first: a large image is painted at full size here, about
+        // 1 GB of layers in the window, so it isn't opened at all.
+        const a = await api.getAsset(assetId).catch(() => null)
+        if (!live) return
+        if (a?.width && a.height && isLargeImage(a)) {
+          setLarge(a)
+          return
+        }
         const bmp = await bitmapOf(await api.imageBytes(assetId))
         const l = new PaintLayer(bmp.width, bmp.height)
         if (layerId) {
@@ -412,6 +426,33 @@ export function MaskEditor({
       fn()
     }
   }
+
+  if (tooLarge)
+    return (
+      <D.Root open={open} onOpenChange={(o) => !o && onClose()}>
+        <D.Portal>
+          <D.Overlay className="fixed inset-0 z-50 bg-black/70" />
+          <D.Content
+            className="fixed top-1/2 left-1/2 z-50 w-[min(92vw,480px)] -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl outline-none"
+            aria-describedby={undefined}
+            data-mask-too-large
+          >
+            <D.Title className="text-[15px] font-semibold">
+              {kind === 'mask' ? 'Can’t paint a mask on this image' : 'Can’t mark up this image'}
+            </D.Title>
+            <LargeImageNote
+              asset={tooLarge}
+              text={(show) =>
+                `Masks and markup can be painted on images up to 40 megapixels; this one is ${largeSize(tooLarge)}. Make a smaller copy first (Convert → Resize), or ${show ? 'use Show in folder to work on it in another app' : 'work on it in another app'}.`
+              }
+            />
+            <div className="flex justify-end">
+              <Button onClick={onClose}>Close</Button>
+            </div>
+          </D.Content>
+        </D.Portal>
+      </D.Root>
+    )
 
   return (
     <D.Root

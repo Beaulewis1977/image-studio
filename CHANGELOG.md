@@ -3,6 +3,164 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.10.0: High resolution (8K, big replies, large images)
+
+High resolution, part A: Nano Banana 3 at 8K, replies of up to 400 MB, and
+images over 40 MP handled everywhere (or refused clearly). No new
+dependencies, hosts or settings: everything still goes to
+`generativelanguage.googleapis.com/v1beta`, with the image inline. Checked
+on 2026-12-15 against Google's [image generation guide](https://aistudio.google.com/docs/image-generation.md)
+(8K), the [Nano Banana 3 page](https://aistudio.google.com/docs/models/gemini-nano-banana-3.md)
+and the [pricing page](https://aistudio.google.com/docs/pricing.md). Google
+video at 1080p and 4K comes in 1.10.1.
+
+### Added
+
+- **8K on Nano Banana 3** (Resolution → **8K (upscaled by Google)**): about
+  67 megapixels (8192×8192 at 1:1, 10880×6120 at 16:9…), billed as 11,340
+  image tokens (about $0.34 an image). Google's guide says 8K outputs
+  "require additional upsampling time", so it's labelled as upscaled wherever
+  it's offered. PNG or JPEG, and Background → Transparent (PNG), as at every
+  other size. An 8K request waits up to 300 s for its answer, as every image
+  request does (Google asks for 300 s or more: see Known limits).
+
+### Changed
+
+- **Big Google replies work.** A Gemini image answer is read as it arrives,
+  each picture decoded into bytes on the way, so the answer's text and a
+  parsed copy of it are never held; the limit for one answer goes from 96 MB
+  to 400 MB (OpenAI's image answers already had 400 MB). A reply under it is
+  saved and counted at its real usage, like any other. Measured with the
+  largest realistic 8K reply (an 8192×8192 transparent PNG of 197 MB, a
+  263 MB answer): the app's main process peaks at about 550 MB (it was about
+  1.3 GB read whole, and 2.3 GB or more for several in a row).
+- **Images over 40 MP** (an 8K one is 63 to 67 MP) are saved and exported
+  exactly as they are; only what's shown changes:
+  - a chat's image card and Compare show a smaller on-screen preview and say
+    so ("Shown smaller here"); the viewer shows the full image on the PC
+    (about 2 s and 1 GB of memory for 8K, measured);
+  - the phone shows the preview ("Shown smaller on the phone"), and Save to
+    phone gets the full file; Full size is hidden there;
+  - the mask and markup editor refuses one (it paints at full size, about
+    1 GB): make a smaller copy with Convert → Resize, or use Show in folder
+    (for a library file) to work on it in another app;
+  - Copy image refuses one, on the PC (decoding it would hold the app for
+    seconds: "Use Save a copy or Show in folder") and the phone (before
+    anything is downloaded; an image whose size the phone can't read is
+    refused too, never downloaded whole);
+  - a chat model gets its text line ("too large to send as a picture"),
+    never its pixels, so a chat with an 8K image keeps working: every image
+    a chat model can be sent is built in one place, the app's image tools'
+    results included, and OpenAI's tool results follow it too.
+- **Previews, never the full file:** a chat's image cards (every still
+  image), the images a message sent, the composer's and presets' and
+  projects' image tiles, Versions and the phone's image screen always show
+  the image's thumbnail, even before they know its size (an SVG, which has
+  no thumbnail, is its own small file). The viewer, Save, Save to phone and
+  Export use the full file. Animations and videos still play from their
+  file.
+- **Google's image answers are read strictly:** a picture's base64 must be
+  exactly base64 (its alphabet, whole groups, padding only at its end, no
+  control characters), JSON whitespace around `"data"`'s colon is read as
+  the compact form is, and every image part in the reply must be read: if
+  one can't be, the reply fails as "may have been charged" and nothing in it
+  is saved (never some pictures saved and the whole reply counted). An image
+  part with no bytes (an empty data string) counts as one that can't be
+  read: it's never saved as an empty file, as it could be before. However
+  the reading of an answer ends early (data that isn't base64, too large,
+  Stop, the timeout, any other error), the rest of it is let go at once, so
+  no download or connection is left open.
+- What was sent and Copy details show the settings inside `extras` too
+  (`image_size`, `thinking_level`…), with 8K as "8K (upscaled by Google)".
+- The viewer says when it can't show an image, and points to Show in
+  folder.
+- **Show in folder** shows only an image or video file in your library
+  folder, checked on disk (its real path, links and junctions followed,
+  outside the library's `.trash` and the app's data folder, with its
+  format's own extension); an attachment, a mask or markup layer and a file
+  still waiting for the library don't get it (it had no check before). It
+  only selects the file in Explorer; the app never opens it.
+- Nano Banana 3's description says "up to 8K (upscaled by Google)".
+
+### Known limits
+
+- Removed from 1.9.2's Known limits: a Google reply over 96 MB ("Too large
+  to keep"). It now applies only over 400 MB, held for its day only as before.
+- **8K is upscaled by Google**, by its own guide's words. Measured in this
+  release's real-data check (a transparent PNG at 1:1): 8192×8192, a
+  71 MB file in a 110 MB answer.
+- **Upscale isn't in 1.10.0; it may come back as its own feature.** It was
+  built, then taken out whole after the second review round (the agreed
+  exit).
+- **No Open with Windows:** it was built for large images, then taken out in
+  the second review round (through a former library folder that now leads
+  somewhere else, it could open an unrelated file). Use Show in folder, and
+  open the file from Explorer.
+- **300 s for 8K, as for every image request.** Google asks for 300 s or
+  more at 4K and 8K, but Electron's fetch (Undici) ends any request whose
+  answer hasn't started within 300 s, so the app promises no more. An 8K
+  image that takes longer fails as "may have been charged".
+  In the real-data check Google's answer started after 43 s and ended
+  after 51 s. If it ever needs more, the fix is the `undici` package's own
+  connection settings (a new dependency, pure JavaScript), only with your OK.
+- **A reply with several 8K images can cost more than its hold** (1.8.3's
+  Known limit: Google may return more than one image per request): each
+  extra 8K image is about $0.34 that the daily cap's bound doesn't hold.
+- **Settings → Library & files → Metadata → "In the PNG"** adds a text chunk
+  to each PNG the app saves (your setting, as before; the pixels are
+  unchanged): with it on, a library PNG isn't byte for byte what Google sent.
+- **Quitting while an 8K image is still being made** isn't waited for: the
+  next start marks it "may have been charged" (as in 1.9.2).
+- On the phone, switching the viewer from a small image to an 8K version can
+  load the 8K one's full file before its size arrives (as before 1.10.0).
+- With the daily cap on, an 8K image needs room for its bound (the image
+  plus the model's whole output limit as thinking, about $0.83): 1.8.3's
+  rule.
+- Backups keep their 3.9 GB limit; 8K images (about 50 to 200 MB each as
+  PNG) fill it sooner.
+- GPT Image 2.6's GIF and SVG at large sizes are as before (a GIF's frames
+  must fit OpenAI's unpublished pixel budget).
+- Kept from 1.9.2: Cancel against an OK'd Retry, a settings write that fails
+  after it was reported saved, a cost that can't be written, a custom
+  endpoint's calls without ids, too-large replies from OpenAI or a custom
+  endpoint, a paid request sent after quitting starts, the SVG author and
+  2.6 tool refusals, and 1.9.1's Known limits.
+
+### Behind the scenes
+
+- `reply-stream.ts`: Google answers read as they arrive (`readDecoding`:
+  the JSON's strings followed to find each `"data"` key, its value decoded
+  with `Base64Strict`; and `ClipBytes`, moved from `video.ts` unchanged);
+  `GeminiClient.requestDecoding`; the image reader takes a decoded part or
+  base64 left in the answer, and counts every image part. Round 2:
+  `readDecoding` takes the request's signal (Stop and the timeout end the
+  reading at once, one promise per read so no chunk is kept) and cancels the
+  body in one place, its catch, however the reading ends early (measured in
+  Node over a 250 MB answer: the same peak memory as round 1's reading).
+- Round 1 of the review (Codex, at 0f2c74b): `libraryFile` for Show in
+  folder; `contextImage` builds every image a chat model can be sent; a
+  thumbnail address serves an SVG's own file and nothing else's.
+- Round 2 of the review (Codex, at 3fdadd0): Upscale taken out, the agreed
+  exit (its PC-only check could be passed by the phone releasing a queued
+  one, and Locate could slip a different image past its size check); Open
+  with Windows taken out (`assets:openFile` is gone; Show in folder keeps
+  round 1's check). Two older faults in the same code: an image part with
+  zero bytes makes the reply unreadable, and the phone's Copy image refuses
+  an image whose size it can't read.
+- `LARGE_IMAGE_PIXELS` (40,000,000) and `isLargeImage` in `shared/edits.ts`;
+  `sizeLabel` (8K's label) in `shared/options.ts`.
+- The fake Gemini server bills 8K (and refuses it for other models), and can
+  answer every image request with a reply file streamed from disk
+  (`FAKE_GEMINI_REPLY_FILE`, for measuring).
+- The real-data check (at fb47c98) found two display faults, fixed here:
+  Compare drew a large image's preview at the preview's own 512 px while
+  the other images filled their panes (side by side they looked different
+  sizes, and Swipe couldn't line them up); it's now laid out as its full
+  file would be. On the phone, the viewer's "Shown smaller on the phone"
+  note sat under the zoom bar, which covered its end; it's now above it.
+- Tests use fake servers only. Each new test was shown failing with its fix
+  broken on purpose.
+
 ## 1.9.2: Money robustness, part B
 
 Money robustness, part B: what's charged is never lost silently, labelled

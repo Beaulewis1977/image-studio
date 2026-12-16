@@ -4,6 +4,7 @@ import type { Asset } from '@shared/entities'
 import type { SentRef, SentSkill } from '@shared/sent'
 import { formatCost } from './cost'
 import { PURPOSE_LABEL } from '@shared/edits'
+import { sizeLabel } from '@shared/options'
 
 export const NOT_RECORDED = 'Not recorded (made before 1.5.0)'
 
@@ -16,6 +17,21 @@ export const HOW: Record<SentSkill['how'], string> = {
 
 /** Steps are counted from 1 for people. */
 export const stepWord = (n: number | undefined): string => (n === undefined ? '' : `step ${n + 1}`)
+
+/** The options an image went with, its extras too (image_size…), as name and value. */
+export function sentSettings(a: Asset): [string, string][] {
+  const rows: [string, string][] = []
+  const add = (k: string, v: unknown): void => {
+    if (v === undefined || v === null || typeof v === 'object') return
+    // 8K is always "8K (upscaled by Google)" (1.10.0).
+    rows.push([k, k === 'image_size' ? sizeLabel(String(v)) : String(v)])
+  }
+  for (const [k, v] of Object.entries(a.options ?? {}))
+    if (k === 'extras' && v && typeof v === 'object')
+      for (const [ek, ev] of Object.entries(v as Record<string, unknown>)) add(ek, ev)
+    else add(k, v)
+  return rows
+}
 
 /** The prompt that went, and where it came from. */
 export function sentPrompt(a: Asset): { text: string | null; from: string } {
@@ -66,9 +82,8 @@ export function sentDetails(a: Asset): string {
     ...(a.chatRef ? [`Chat model: ${a.chatRef.provider} · ${a.chatRef.model}`] : []),
     ...(a.options
       ? [
-          `Settings as sent: ${Object.entries(a.options)
-            .filter(([, v]) => v !== undefined && typeof v !== 'object')
-            .map(([k, v]) => `${k} ${String(v)}`)
+          `Settings as sent: ${sentSettings(a)
+            .map(([k, v]) => `${k} ${v}`)
             .join(', ')}`
         ]
       : []),

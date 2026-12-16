@@ -48,6 +48,8 @@ let settings: PhoneSettings
 let browser: Browser | undefined
 let outDir: string
 let origin: string
+/** Every image the phone asked the PC for: its id and kind (thumb-512, full…). */
+const requested: [string, string][] = []
 
 beforeAll(async () => {
   outDir = await makeTemp('phone-app-build')
@@ -116,6 +118,7 @@ beforeAll(async () => {
     },
     call: callAsPhone,
     image: async (id, kind) => {
+      requested.push([id, kind])
       // No thumbnail worker here: thumbnails are the full image.
       const f = await h.images.fileOf(id)
       if (!f) return undefined
@@ -473,6 +476,106 @@ describe('the phone app', () => {
       await expect
         .poll(() => h.db.assets.list().filter((x) => x.source === 'mask').length)
         .toBe(masks + 1)
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
+  it('a large image (1.10.0) is shown smaller on the phone and says so; Save to phone stays', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a paper crane'))
+    await h.idle(s.id)
+    const made = h.db.assets.list().find((a) => a.sessionId === s.id && a.media !== 'video')!
+    // Its record says 8K (the file itself stays the small fake one).
+    h.db.assets.put({ ...made, width: 8192, height: 8192 })
+    const { ctx, page } = await paired()
+    try {
+      await page.locator('[data-phone-tab="gallery"]').click()
+      const tile = page.locator(`[data-phone-tile="${made.id}"]`)
+      await tile.click()
+      await page.locator(`[data-phone-image="${made.id}"]`).waitFor()
+      await expect
+        .poll(() => page.locator('[data-phone-smaller]').textContent())
+        .toBe(
+          'Shown smaller on the phone (8192×8192, 67 MP). Save it to the phone to see it full size.'
+        )
+      expect(await page.locator('img[data-shown-smaller]').getAttribute('src')).toMatch(
+        /\/thumb-512/
+      )
+      expect(await page.getByRole('button', { name: 'Full size' }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Save to phone' }).count()).toBe(1)
+      // Round 1 of the review: its full file was never asked for (not even
+      // before the screen knew its size), and Copy image refuses it before
+      // anything is downloaded, as on the PC.
+      const full = () =>
+        requested.filter(([id, k]) => id === made.id && k !== 'thumb-256' && k !== 'thumb-512')
+      expect(full()).toEqual([])
+      await page.getByRole('button', { name: 'Open its chat' }).click()
+      const card = page.locator('[data-image-card="done"]').first()
+      await card.waitFor()
+      await card.getByRole('button', { name: 'Copy image' }).click()
+      await expect
+        .poll(() => page.getByText('This image is too large to copy as a picture').count())
+        .toBe(1)
+      expect(
+        await page.getByText('This image is too large to copy as a picture').textContent()
+      ).toBe('This image is too large to copy as a picture (8192×8192, 67 MP). Use Save to phone.')
+      expect(full()).toEqual([])
+      // The viewer (the real-data check found its zoom bar covering the end of
+      // the note): the whole note is above the zoom bar, nothing under it.
+      await card.getByRole('button', { name: 'Open full size' }).first().click()
+      const note = page.locator('[data-viewer-stage] [data-large-note]')
+      await note.waitFor()
+      expect(await note.textContent()).toBe(
+        'Shown smaller on the phone (8192×8192, 67 MP). Save it to the phone to see it full size.'
+      )
+      const bar = page.locator('[data-viewer-stage]').getByRole('button', { name: 'Zoom out' })
+      const n = (await note.boundingBox())!
+      const b = (await bar.locator('..').boundingBox())!
+      const overlapX = Math.min(n.x + n.width, b.x + b.width) - Math.max(n.x, b.x)
+      const overlapY = Math.min(n.y + n.height, b.y + b.height) - Math.max(n.y, b.y)
+      expect(overlapX > 0 && overlapY > 0).toBe(false)
+      expect(n.y + n.height).toBeLessThanOrEqual(b.y)
+      expect(full()).toEqual([])
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
+  it('Copy image refuses an image whose size can’t be read, before anything is downloaded (round 2)', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a paper boat'))
+    await h.idle(s.id)
+    const made = h.db.assets.list().find((a) => a.sessionId === s.id && a.media !== 'video')!
+    // Its record has no size (the phone can't tell whether it's large).
+    const { width: _w, height: _h, ...sizeless } = made
+    void _w
+    void _h
+    h.db.assets.put(sizeless)
+    const { ctx, page } = await paired()
+    try {
+      await page.locator('[data-phone-tab="gallery"]').click()
+      await page.locator(`[data-phone-tile="${made.id}"]`).click()
+      await page.locator(`[data-phone-image="${made.id}"]`).waitFor()
+      await page.getByRole('button', { name: 'Open its chat' }).click()
+      const card = page.locator('[data-image-card="done"]').first()
+      await card.waitFor()
+      await card.getByRole('button', { name: 'Copy image' }).click()
+      const said = page.getByText('This image’s size couldn’t be read')
+      await expect.poll(() => said.count()).toBe(1)
+      expect(await said.textContent()).toBe(
+        'This image’s size couldn’t be read, so it isn’t copied (it could be too large). Use Save to phone.'
+      )
+      // Never its full file (only previews were asked for).
+      expect(
+        requested.filter(([id, k]) => id === made.id && k !== 'thumb-256' && k !== 'thumb-512')
+      ).toEqual([])
     } finally {
       await ctx.close()
     }

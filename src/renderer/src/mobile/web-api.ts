@@ -10,6 +10,7 @@
 
 import type { AttachResult, StudioApi } from '@shared/api'
 import type { ChatChange, PartialPreview } from '@shared/chat'
+import { copyRefusal } from '@shared/edits'
 import { unpackGalleryResult, type PackedGalleryResult } from '@shared/gallery'
 import type { PhoneEvent, PhoneMe } from '@shared/phone'
 import type { AppInfo } from '@shared/types'
@@ -601,6 +602,13 @@ export const phoneApi: StudioApi = {
   runImageAction: (sid, base, action, o) => rpc('runImageAction', sid, base, action, o),
   lineage: (id) => rpc('lineage', id),
   copyImage: async (id) => {
+    // Over 40 MP: refused before anything is downloaded, as on the PC (1.10.0,
+    // round 1 of the review).
+    const a = await rpc<{ width?: number; height?: number } | null>('getAsset', id).catch(
+      () => null
+    )
+    const refused = copyRefusal(a, true)
+    if (refused) throw new Error(refused)
     const blob = await imageBlob(id)
     await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
   },

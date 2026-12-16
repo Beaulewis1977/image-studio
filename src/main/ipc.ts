@@ -16,6 +16,7 @@ import type {
 } from '@shared/api'
 import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
+import { copyAsPicture, libraryFile } from './gallery/open-copy'
 import { pushRecent } from '@shared/picker'
 import { restoreSize } from '@shared/print'
 import { modelRef, printSizeSchema } from '@shared/settings-schema'
@@ -632,19 +633,23 @@ export function registerIpc(d: IpcDeps): void {
     lineageTree(d.db.assets.list(), checkId(id, 'image'))
   )
 
-  handle('assets:copy', async (_e, id: unknown) => {
-    const img = nativeImage.createFromPath(asset(id).path)
-    if (img.isEmpty())
-      throw new Error('This image can’t be copied (the clipboard doesn’t take its format).')
-    const png = img.toPNG()
-    await clipboard.write([
-      new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })
-    ])
-  })
-  handle('assets:show', (_e, id: unknown) => {
+  handle('assets:copy', (_e, id: unknown) =>
+    copyAsPicture(asset(id), {
+      decode: (path) => nativeImage.createFromPath(path),
+      write: (png) =>
+        clipboard.write([
+          new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })
+        ])
+    })
+  )
+  // Show in folder: by id only, and only an image or video file in its
+  // library folder, checked (libraryFile: round 1 of the 1.10.0 review; it had
+  // no check before). It selects the file in Explorer and never opens it.
+  handle('assets:show', async (_e, id: unknown) => {
     const a = asset(id)
     // Fixtures mode shows fake paths only: no real folder is opened.
-    if (!d.fixtures) shell.showItemInFolder(a.path)
+    if (d.fixtures) return
+    shell.showItemInFolder(await libraryFile(a, { dataDir: d.dataDir, library: d.libraryDir() }))
   })
   handle('assets:saveCopy', async (_e, id: unknown) => {
     const a = asset(id)
