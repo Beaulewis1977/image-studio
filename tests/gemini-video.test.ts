@@ -74,10 +74,10 @@ function ctx(
 }
 
 describe('Omni in the capability map and price table', () => {
-  it('only gemini-omni-1.2-flash, 3–15 s, 360p and 720p (1080p: 1.10.1), 16:9 and 9:16, up to 6 images', () => {
+  it('only gemini-omni-1.2-flash, 3–15 s, 360p and 720p (1080p and 4K: 1.10.1), 16:9 and 9:16, up to 6 images', () => {
     const m = modelInfo(OMNI, () => undefined)!
     expect(m.video).toMatchObject({
-      resolutions: ['360p', '720p', '1080p'],
+      resolutions: ['360p', '720p', '1080p', '4k'],
       aspectRatios: ['16:9', '9:16'],
       audio: true,
       imageToVideo: true,

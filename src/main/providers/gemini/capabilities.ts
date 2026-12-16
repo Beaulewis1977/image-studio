@@ -290,14 +290,15 @@ const VIDEO_ROWS: VideoRow[] = [
     blurb: 'Google’s video model: 3–15 s clips with sound, from text or images',
     minSeconds: 3,
     maxSeconds: 15,
-    // pricing.md (checked 2026-12-16): 1080p "with upsampling" at 8,688 tokens a second.
-    tokensPerSecond: { '360p': 1931, '720p': 5792, '1080p': 8688 },
+    // pricing.md (checked 2026-12-16): 1080p and 4K "with upsampling", at
+    // 8,688 and 17,376 tokens a second. The API spells 4K `4k`.
+    tokensPerSecond: { '360p': 1931, '720p': 5792, '1080p': 8688, '4k': 17376 },
     ratios: ['16:9', '9:16'],
     maxInputs: 6,
     twoImageMax: 10,
     maxOutput: 65_536,
-    // 3 s until the real-data check measures a 1080p clip (1.10.1).
-    longestAt: { '1080p': 3 }
+    // 3 s until the real-data check measures a 1080p and a 4K clip (1.10.1).
+    longestAt: { '1080p': 3, '4k': 3 }
   }
 ]
 

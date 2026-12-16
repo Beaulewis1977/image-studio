@@ -79,7 +79,7 @@ describe('Google video', () => {
       const block = page.locator('[data-google-video]')
       await block.waitFor()
       expect(await block.locator('[data-video-upscaled]').textContent()).toMatch(
-        /1080p is made with an upscaling step at Google/
+        /1080p and 4K are made with an upscaling step at Google/
       )
       // 720p: every length, no note.
       await block.getByRole('radio', { name: '720p' }).click()
@@ -104,6 +104,19 @@ describe('Google video', () => {
       await items.first().waitFor()
       expect(await items.allTextContents()).toEqual(['3 s'])
       await page.keyboard.press('Escape')
+      // 4K (sent as `4k`): the same label and the same rule.
+      await items.first().waitFor({ state: 'detached' })
+      await block.getByRole('radio', { name: '4K (upscaled by Google)' }).click()
+      await expect
+        .poll(async () => {
+          const last = (await calls(page, 'updateSettings')).at(-1)?.[0] as
+            { generation?: { video?: { resolution?: string } } } | undefined
+          return last?.generation?.video?.resolution
+        })
+        .toBe('4k')
+      await expect
+        .poll(() => block.locator('[data-video-longest]').textContent())
+        .toMatch(/At 4K \(upscaled by Google\), up to 3 s/)
     } finally {
       await closePage(page)
     }

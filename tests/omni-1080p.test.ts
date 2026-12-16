@@ -60,7 +60,7 @@ describe('1080p in the capability map and price table', () => {
   it('offered, at 3 s only until it’s measured; Settings’ fallback says the same', () => {
     const v = modelInfo(OMNI, () => undefined)!.video!
     expect(v.resolutions).toContain('1080p')
-    expect(v.longest).toEqual({ '1080p': 3 })
+    expect(v.longest?.['1080p']).toBe(3)
     // Settings shows Omni's options before a video model is chosen: the same as the map.
     expect(OMNI_VIDEO_FALLBACK).toMatchObject({
       durations: v.durations,
@@ -86,8 +86,8 @@ describe('1080p in the capability map and price table', () => {
   })
 
   it('the price line says it’s upscaled', () => {
-    expect(modelInfo(OMNI, () => undefined)!.priceHint).toBe(
-      `≈ $0.070 / s at 720p · $0.023 / s at 360p · $0.104 / s at ${LABEL}`
+    expect(modelInfo(OMNI, () => undefined)!.priceHint).toMatch(
+      /^≈ \$0\.070 \/ s at 720p · \$0\.023 \/ s at 360p · \$0\.104 \/ s at 1080p \(upscaled by Google\)( · |$)/
     )
   })
 })

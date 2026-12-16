@@ -139,9 +139,9 @@ export function GoogleVideoNotes() {
         still be charged (the app asks before quitting).
       </li>
       <li data-video-upscaled>
-        1080p is made with an upscaling step at Google, so it reads “upscaled by Google”. It’s
-        offered only at the lengths measured to come back in time: Google sends nothing until a clip
-        is done, and the app waits up to 290 s for it to start coming back.
+        1080p and 4K are made with an upscaling step at Google, so they read “upscaled by Google”.
+        They’re offered only at the lengths measured to come back in time: Google sends nothing
+        until a clip is done, and the app waits up to 290 s for it to start coming back.
       </li>
       <li>Every Gemini Omni video carries Google’s invisible SynthID watermark.</li>
       <li>

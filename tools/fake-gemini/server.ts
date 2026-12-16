@@ -127,8 +127,13 @@ export function fakeMp4(seed: string): Buffer {
   return Buffer.concat([ftyp, head, data])
 }
 
-/** Omni's video tokens per second (pricing.md): 360p, 720p and 1080p (1.10.1). */
-const VIDEO_TPS: Record<string, number> = { '360p': 1931, '720p': 5792, '1080p': 8688 }
+/** Omni's video tokens per second (pricing.md): 360p, 720p, 1080p and 4k (1.10.1). */
+const VIDEO_TPS: Record<string, number> = {
+  '360p': 1931,
+  '720p': 5792,
+  '1080p': 8688,
+  '4k': 17376
+}
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)

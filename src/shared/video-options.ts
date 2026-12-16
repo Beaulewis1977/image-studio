@@ -21,8 +21,8 @@ import { DEFAULT_VIDEO_OPTIONS, type VideoOptionValues } from './types'
 export const OMNI_VIDEO_FALLBACK: VideoCaps = {
   durations: Array.from({ length: 13 }, (_, i) => i + 3),
   defaultDuration: 5,
-  resolutions: ['360p', '720p', '1080p'],
-  longest: { '1080p': 3 },
+  resolutions: ['360p', '720p', '1080p', '4k'],
+  longest: { '1080p': 3, '4k': 3 },
   aspectRatios: ['16:9', '9:16'],
   audio: true,
   imageToVideo: true,
