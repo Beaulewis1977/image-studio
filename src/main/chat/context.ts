@@ -23,6 +23,8 @@ export interface ImageLoader {
   mimeOf(assetId: string): string | undefined
   /** What the chat model is told about it (imageFacts), when its record is known. */
   factsOf?(assetId: string): string | undefined
+  /** Over 40 MP (1.10.0): it goes to a chat model as its text line only. */
+  largeOf?(assetId: string): boolean
   /** A file you attached to discuss (Phase 11): its bytes, from the app's uploads only ('changed': not the bytes it was attached with). */
   documentOf?(assetId: string): Promise<Uint8Array | 'changed' | null>
 }
@@ -149,6 +151,7 @@ export function contextImage(
     handle,
     mime: loader.mimeOf(assetId) ?? 'image/png',
     ...(facts ? { facts } : {}),
+    ...(loader.largeOf?.(assetId) ? { tooLarge: true } : {}),
     load: async () => {
       const b = await loader.bytesOf(assetId)
       if (!b) throw imageUnavailable(handle)
@@ -194,6 +197,8 @@ export function buildContext(
           ...(get && meantWithoutLocation(a, get) && !sentWithoutLocation(a, get)
             ? { withheld: true }
             : {}),
+          // The file that goes is over 40 MP (1.10.0): its text line only.
+          ...(loader.largeOf?.(sendId) ? { tooLarge: true } : {}),
           mime: loader.mimeOf(sendId) ?? 'image/png',
           load: async () => {
             const b = await loader.bytesOf(sendId)

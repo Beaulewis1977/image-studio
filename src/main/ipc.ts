@@ -16,6 +16,7 @@ import type {
 } from '@shared/api'
 import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
+import { copyAsPicture, openableFile } from './gallery/open-copy'
 import { pushRecent } from '@shared/picker'
 import { restoreSize } from '@shared/print'
 import { modelRef, printSizeSchema } from '@shared/settings-schema'
@@ -632,14 +633,23 @@ export function registerIpc(d: IpcDeps): void {
     lineageTree(d.db.assets.list(), checkId(id, 'image'))
   )
 
-  handle('assets:copy', async (_e, id: unknown) => {
-    const img = nativeImage.createFromPath(asset(id).path)
-    if (img.isEmpty())
-      throw new Error('This image can’t be copied (the clipboard doesn’t take its format).')
-    const png = img.toPNG()
-    await clipboard.write([
-      new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })
-    ])
+  handle('assets:copy', (_e, id: unknown) =>
+    copyAsPicture(asset(id), {
+      decode: (path) => nativeImage.createFromPath(path),
+      write: (png) =>
+        clipboard.write([
+          new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })
+        ])
+    })
+  )
+  // Open with Windows (1.10.0): an image or video in the app Windows picks
+  // for it (for one the app shows only smaller, or can't show).
+  handle('assets:openFile', async (_e, id: unknown) => {
+    const path = openableFile(asset(id))
+    // Fixtures mode shows fake paths only: nothing real is opened.
+    if (d.fixtures) return
+    const err = await shell.openPath(path)
+    if (err) throw new Error(err)
   })
   handle('assets:show', (_e, id: unknown) => {
     const a = asset(id)

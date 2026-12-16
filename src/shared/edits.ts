@@ -287,6 +287,28 @@ export const REFERENCE_EDGE_OPTION = 2048
 /** The largest file the app copies in as an attachment (bigger: refused before it's read). */
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 
+/**
+ * A large image (1.10.0): more than 40 megapixels, the same line as the app's
+ * other limits for working on pixels. Everything the image models made before
+ * 1.10 (at most 18.9 MP) and typical camera photos are under it; an 8K image
+ * (63 to 67 MP) is over. A large image is saved and exported exactly as it
+ * is; only what's shown changes: a smaller on-screen preview in a chat's
+ * image card, in Compare and on the phone, no painting a mask or markup on
+ * it, no copying it as a picture, and a chat model gets its text line, not
+ * its pixels.
+ */
+export const LARGE_IMAGE_PIXELS = 40_000_000
+
+export function isLargeImage(a: { width?: number; height?: number } | null | undefined): boolean {
+  return !!a?.width && !!a?.height && a.width * a.height > LARGE_IMAGE_PIXELS
+}
+
+/** "8192×8192, 67 MP": a large image's size, in words. */
+export function largeSize(a: { width?: number; height?: number }): string {
+  const mp = Math.round(((a.width ?? 0) * (a.height ?? 0)) / 1_000_000)
+  return `${a.width}×${a.height}, ${mp} MP`
+}
+
 /** File types refused outright, with what to do instead. */
 export const REFUSED_TYPES: Record<string, string> = {
   'image/heic':

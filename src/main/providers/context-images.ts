@@ -42,7 +42,10 @@ export function imageUnavailable(handle: string): ProviderError {
 
 /** "[Image img_2 that you made (animated GIF, 3 frames, 0.6 s, 1024×640): “prompt”]" */
 export function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
-  return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${img.facts ? ` (${img.facts})` : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
+  const facts = [img.facts, img.tooLarge ? 'too large to send as a picture' : '']
+    .filter(Boolean)
+    .join('; ')
+  return `[Image ${img.handle}${who === 'you' ? ' that you made' : ''}${facts ? ` (${facts})` : ''}${img.prompt ? `: “${img.prompt.slice(0, 300)}”` : ''}]`
 }
 
 /**
@@ -72,5 +75,7 @@ export function pixelsToSend(
     if (!current.has(img) && clean.has(img.assetId) && !img.locationFree) pixels.delete(img)
   // A copy that should have had no location but has some: never as pixels.
   for (const img of [...pixels]) if (img.withheld) pixels.delete(img)
+  // Over 40 MP (1.10.0): never as pixels, even one you attached to this message.
+  for (const img of [...pixels]) if (img.tooLarge) pixels.delete(img)
   return pixels
 }

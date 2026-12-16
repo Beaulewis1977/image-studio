@@ -54,7 +54,13 @@ import {
   type PresetTemplate,
   type StylePreset
 } from '@shared/entities'
-import { cleanNote, withRole, type Lineage, type MessageAttachment } from '@shared/edits'
+import {
+  cleanNote,
+  isLargeImage,
+  withRole,
+  type Lineage,
+  type MessageAttachment
+} from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
 import { appError, toErrorInfo } from '@shared/errors'
@@ -436,6 +442,7 @@ export class ChatService {
         const a = d.db.assets.get(id)
         return a ? imageFacts(a) : undefined
       },
+      largeOf: (id) => isLargeImage(d.db.assets.get(id)),
       documentOf: (id) => d.images.documentBytes(id)
     }
     this.paid = new PaidWork(d, {

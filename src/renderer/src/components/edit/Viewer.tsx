@@ -22,6 +22,8 @@ import { onPhone } from '@/lib/platform'
 import { CompareDialog } from '../gallery/Compare'
 import { useApp } from '@/lib/store'
 import { guidesSvg } from '@shared/print'
+import { isLargeImage, largeSize } from '@shared/edits'
+import { LargeImageNote } from './LargeImage'
 
 /** The stage's backgrounds behind transparent pixels. */
 const BACKGROUNDS = [
@@ -279,6 +281,7 @@ export function Viewer({
 /** The picture: an animation or video plays (with its own Pause / Play); a still is an image. */
 function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSProperties }) {
   const playback = usePlayback()
+  const [failed, setFailed] = useState(false)
   const className = 'absolute top-1/2 left-1/2 max-h-full max-w-full select-none'
   // An audio file you added (Phase 9b): a player, no picture.
   if (asset.media === 'audio')
@@ -299,7 +302,36 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
         <span className="text-[13px]">{asset.originalName ?? asset.name}</span>
       </div>
     )
-  if (!isMoving(asset))
+  if (!isMoving(asset)) {
+    const large = isLargeImage(asset)
+    // A still the window couldn't show: why, and other ways to see it.
+    if (failed)
+      return (
+        <LargeImageNote
+          assetId={asset.id}
+          text={`This image couldn’t be shown here${asset.width && asset.height ? ` (${largeSize(asset)})` : ''}. It’s kept as it is.`}
+          className="absolute top-1/2 left-1/2 w-[min(520px,90%)] -translate-x-1/2 -translate-y-1/2 justify-center text-center"
+        />
+      )
+    // A large image on the phone (1.10.0): its smaller on-screen preview.
+    if (large && onPhone())
+      return (
+        <>
+          <img
+            src={imageUrl(asset.id, 'thumb-512')}
+            alt={asset.prompt ?? asset.name}
+            draggable={false}
+            className={className}
+            style={style}
+            data-shown-smaller
+          />
+          <LargeImageNote
+            assetId={asset.id}
+            text={`Shown smaller on the phone (${largeSize(asset)}). Save it to the phone to see it full size.`}
+            className="absolute right-3 bottom-3 left-3 justify-center rounded-lg bg-popover/90 p-2"
+          />
+        </>
+      )
     return (
       <img
         src={assetUrl(asset.id)}
@@ -307,8 +339,10 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
         draggable={false}
         className={className}
         style={style}
+        onError={() => setFailed(true)}
       />
     )
+  }
   return (
     <>
       <AnimatedMedia

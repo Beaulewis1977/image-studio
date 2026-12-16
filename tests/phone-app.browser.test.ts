@@ -478,6 +478,37 @@ describe('the phone app', () => {
     }
   }, 60_000)
 
+  it('a large image (1.10.0) is shown smaller on the phone and says so; Save to phone stays', async ({
+    skip
+  }) => {
+    if (!browser) return skip(unavailableReason)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Draw a paper crane'))
+    await h.idle(s.id)
+    const made = h.db.assets.list().find((a) => a.sessionId === s.id && a.media !== 'video')!
+    // Its record says 8K (the file itself stays the small fake one).
+    h.db.assets.put({ ...made, width: 8192, height: 8192 })
+    const { ctx, page } = await paired()
+    try {
+      await page.locator('[data-phone-tab="gallery"]').click()
+      const tile = page.locator(`[data-phone-tile="${made.id}"]`)
+      await tile.click()
+      await page.locator(`[data-phone-image="${made.id}"]`).waitFor()
+      await expect
+        .poll(() => page.locator('[data-phone-smaller]').textContent())
+        .toBe(
+          'Shown smaller on the phone (8192×8192, 67 MP). Save it to the phone to see it full size.'
+        )
+      expect(await page.locator('img[data-shown-smaller]').getAttribute('src')).toMatch(
+        /\/thumb-512/
+      )
+      expect(await page.getByRole('button', { name: 'Full size' }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Save to phone' }).count()).toBe(1)
+    } finally {
+      await ctx.close()
+    }
+  }, 60_000)
+
   it('push alerts: off on the PC says so; on, the phone offers to turn them on', async ({
     skip
   }) => {

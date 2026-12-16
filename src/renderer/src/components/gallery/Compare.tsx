@@ -8,6 +8,7 @@ import { Columns2, SplitSquareHorizontal } from 'lucide-react'
 import { Dialog as D } from 'radix-ui'
 import type { Asset } from '@shared/entities'
 import { formatRelative } from '@shared/format'
+import { isLargeImage } from '@shared/edits'
 import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
 import { imageUrl } from '@/lib/image-url'
@@ -31,7 +32,11 @@ function compareRows(list: Asset[], model: (a: Asset) => string): Row[] {
     { label: 'Model', values: list.map(model) },
     {
       label: 'Size',
-      values: list.map((a) => (a.width && a.height ? `${a.width}×${a.height}` : '—'))
+      values: list.map((a) =>
+        a.width && a.height
+          ? `${a.width}×${a.height}${isLargeImage(a) ? ' (shown smaller here: open it on its own to see it full size)' : ''}`
+          : '—'
+      )
     },
     { label: 'Quality', values: list.map((a) => opt(a, 'quality')) },
     { label: 'Prompt', values: list.map((a) => a.revisedPrompt ?? a.prompt ?? '—') },
@@ -105,7 +110,9 @@ export function CompareDialog({ ids, onClose }: { ids: string[]; onClose: () => 
       />
     ) : (
       <img
-        src={assetUrl(a.id)}
+        // A large image (1.10.0): its smaller on-screen preview (several at
+        // full size together took over 2 GB of the window, measured).
+        src={isLargeImage(a) ? imageUrl(a.id, 'thumb-512') : assetUrl(a.id)}
         alt={a.name}
         draggable={false}
         className={cn('absolute top-1/2 left-1/2 max-h-full max-w-full select-none', extra)}

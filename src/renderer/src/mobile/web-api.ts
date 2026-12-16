@@ -605,6 +605,7 @@ export const phoneApi: StudioApi = {
     await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
   },
   showImageInFolder: onPc('Show in folder'),
+  openImageFile: onPc('Open with Windows'),
   saveImageCopy: async (id) => {
     const a = await rpc<{ name?: string } | null>('getAsset', id).catch(() => null)
     return saveToPhone(id, a?.name)
