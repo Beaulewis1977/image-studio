@@ -42,6 +42,10 @@ import {
   type Json
 } from './interactions'
 import { videoSeconds } from './prices'
+import { ClipBytes } from './reply-stream'
+
+// Moved to reply-stream.ts in 1.10.0 (image answers use it too).
+export { ClipBytes }
 
 /** How long a clip's stream may go quiet, and the biggest answer read. */
 export interface VideoTiming {
@@ -120,47 +124,6 @@ function result(model: string, mime: string, bytes: Uint8Array, u: GeminiUsage |
   return {
     results: [{ kind: 'bytes' as const, image: { mime: mime || 'video/mp4', bytes } }],
     usage: videoUsage(model, u, true)
-  }
-}
-
-/**
- * A streamed clip's base64, decoded as it comes (Phase 9b): each delta is
- * turned into bytes at once and its text let go, so the answer is never held
- * as text, joined, and decoded again.
- */
-export class ClipBytes {
-  private carry = ''
-  private parts: Buffer[] = []
-  private size = 0
-  mime = ''
-
-  get empty(): boolean {
-    return !this.size && !this.carry
-  }
-
-  push(b64: string, mime?: string): void {
-    if (!this.mime && mime) this.mime = mime
-    const t = this.carry + b64.replace(/\s+/g, '')
-    const whole = t.length - (t.length % 4)
-    if (whole) {
-      const b = Buffer.from(t.slice(0, whole), 'base64')
-      this.parts.push(b)
-      this.size += b.byteLength
-    }
-    this.carry = t.slice(whole)
-  }
-
-  /** The clip's bytes, in one buffer of their own. */
-  bytes(): Uint8Array {
-    if (this.carry) this.push('====')
-    const out = new Uint8Array(this.size)
-    let at = 0
-    for (const p of this.parts) {
-      out.set(p, at)
-      at += p.byteLength
-    }
-    this.parts = []
-    return out
   }
 }
 

@@ -28,6 +28,7 @@
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
+import { createReadStream, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fakePng } from '../fake-openai/responses'
@@ -248,6 +249,17 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
 
       // ── Images: one picture per request, inline ──
       if (b.response_format && typeof b.response_format === 'object') {
+        // Measuring big replies (1.10.0): every image request gets this whole
+        // reply, streamed from its file as it's read (the fake holds none of it).
+        const replyFile = process.env.FAKE_GEMINI_REPLY_FILE
+        if (replyFile && (b.response_format as Json).type === 'image') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Content-Length': statSync(replyFile).size
+          })
+          createReadStream(replyFile).pipe(res)
+          return
+        }
         if (scenario === 'blocked')
           return err(res, 400, 'image_safety', 'Safety violations blocked image generation.')
         const inputs = input.flatMap((s) =>

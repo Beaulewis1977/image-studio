@@ -21,6 +21,7 @@ import {
 } from '../../net/http'
 import { ProviderError } from '../types'
 import { classifyGeminiError, geminiTransport } from './errors'
+import { readDecoding, type DecodedAnswer } from './reply-stream'
 
 export const API_REVISION = '2026-05-20'
 export const GEMINI_PATHS = ['/models', '/interactions'] as const
@@ -146,6 +147,73 @@ export class GeminiClient {
       return parsed as T
     } catch (err) {
       throw this.wrap(err, o.signal, timeout.signal, method === 'POST', o.maxBytes)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * A POST whose answer can carry big images (1.10.0): read as it arrives,
+   * each image's base64 decoded on the way (readDecoding), so neither the
+   * answer's text nor its parsed JSON ever holds a picture. As request():
+   * the key and `beforeSend` the same, one timeout over the whole request
+   * (the answer's body included), an error answer is classified and not
+   * charged, and an answer over `maxBytes` is too large to keep.
+   */
+  async requestDecoding(path: GeminiPath, o: GeminiRequestOptions = {}): Promise<DecodedAnswer> {
+    const sf = this.opts.streamFetcher
+    if (!sf) throw new ProviderError(geminiTransport('blocked', 'Streaming isn’t set up.'))
+    const { url, headers } = await this.prepare(path, o, 'application/json')
+    // Stopped while its key was read: nothing has left the PC (not charged).
+    if (o.signal?.aborted) throw new ProviderError(geminiTransport('cancelled'), 'no')
+    // Nothing is awaited from here to the POST.
+    o.beforeSend?.()
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 30_000)
+    const signal = o.signal ? AbortSignal.any([o.signal, timeout.signal]) : timeout.signal
+    const max = o.maxBytes ?? DEFAULT_MAX_BYTES
+    try {
+      const res = await sf(url, {
+        method: 'POST',
+        headers,
+        body: o.body === undefined ? undefined : JSON.stringify(o.body),
+        signal
+      })
+      // 400 and 500 answers aren't charged (billing.md); a redirect is never followed.
+      if (!res.ok || res.status >= 300) {
+        let text = ''
+        try {
+          text = await readBounded(res.body, 256 * 1024)
+        } catch {
+          // Too large or cut off: classify by status alone.
+        }
+        let parsed: unknown = text
+        try {
+          parsed = text ? (JSON.parse(text) as unknown) : null
+        } catch {
+          // Not JSON: keep the text (an error page).
+        }
+        throw new ProviderError(classifyGeminiError(res.status, parsed), 'no')
+      }
+      try {
+        return await readDecoding(res.body, max)
+      } catch (err) {
+        if (err instanceof BodyTooLargeError) err.status = res.status
+        // Google made it, but what came back isn't an answer the app can read.
+        if (err instanceof SyntaxError)
+          throw new ProviderError(
+            {
+              kind: 'unknown',
+              title: 'Unexpected answer',
+              message: 'Google’s answer couldn’t be read, so nothing in it was saved.',
+              retryable: false
+            },
+            'maybe'
+          )
+        throw err
+      }
+    } catch (err) {
+      throw this.wrap(err, o.signal, timeout.signal, true, max)
     } finally {
       clearTimeout(timer)
     }

@@ -50,6 +50,7 @@ import {
 } from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
+import { PART_PREFIX } from './reply-stream'
 
 export type Json = Record<string, unknown>
 
@@ -680,6 +681,25 @@ export async function runChat(
 // ─── Images ─────────────────────────────────────────────────────────────
 
 /**
+ * The biggest image answer read (1.10.0; 96 MB before): an 8K PNG with a
+ * transparent background can be about 200 MB, about 270 MB as base64 in the
+ * answer. The same limit as OpenAI's image answers. The answer is read as it
+ * arrives with each picture decoded on the way (client.requestDecoding), so
+ * the main process holds about the pictures' own size, not their base64
+ * text and a parsed copy of it too.
+ */
+export const MAX_IMAGE_ANSWER_BYTES = 400 * 1024 * 1024
+
+/**
+ * How long an image request may take (1.10.0). Google asks for a client
+ * timeout of 300 s or more at 4K and 8K (image-generation.md, checked
+ * 2026-12-15); an 8K one gets 600 s.
+ */
+export function imageTimeoutMs(size: string | undefined): number {
+  return size === '8K' ? 600_000 : 300_000
+}
+
+/**
  * One request (one send). Google doesn't promise a number of images per
  * reply ("won't always follow the exact number"; layers and cutouts come as
  * several): every image in it is returned, in order, so none that was paid
@@ -712,26 +732,33 @@ async function oneImage(
     response_format: format,
     ...(level ? { generation_config: { thinking_level: level } } : {})
   }
-  const it = await client.request<Json>('POST', '/interactions', {
+  // Read as it arrives, each picture decoded on the way (1.10.0): an 8K image
+  // is never held as the answer's text or inside its parsed JSON.
+  const answer = await client.requestDecoding('/interactions', {
     body,
     signal: ctx.signal,
-    timeoutMs: 300_000,
-    maxBytes: 96 * 1024 * 1024,
+    timeoutMs: imageTimeoutMs(size),
+    maxBytes: MAX_IMAGE_ANSWER_BYTES,
     // The final spending check: after the input images are loaded and every
     // journal write, as the last step before the POST (it throws to send nothing).
     ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
   })
+  const it = (answer.json && typeof answer.json === 'object' ? answer.json : {}) as Json
   const status = String(it?.status ?? '')
   const steps = Array.isArray(it?.steps) ? (it.steps as Json[]) : []
-  const images: { mime: string; data: string }[] = []
+  const images: { mime: string; bytes: Uint8Array }[] = []
   const text: string[] = []
   for (const s of steps) {
     if (s.type !== 'model_output' || !Array.isArray(s.content)) continue
     for (const c of s.content as Json[]) {
-      if (c.type === 'image' && typeof c.data === 'string')
+      const part =
+        typeof c.data === 'string' && c.data.startsWith(PART_PREFIX)
+          ? answer.parts[Number(c.data.slice(PART_PREFIX.length))]
+          : undefined
+      if (c.type === 'image' && part)
         images.push({
           mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png',
-          data: c.data
+          bytes: part
         })
       // A result URI is never downloaded in 9a (the allow-list has no Google storage host).
       else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
@@ -755,7 +782,7 @@ async function oneImage(
   return {
     results: images.map((image) => ({
       kind: 'bytes',
-      image: { mime: image.mime, bytes: new Uint8Array(Buffer.from(image.data, 'base64')) }
+      image: { mime: image.mime, bytes: image.bytes }
     })),
     usage: lines,
     usageMissing,

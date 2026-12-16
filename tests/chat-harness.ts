@@ -18,7 +18,13 @@ import {
   guardFetch,
   type NetPolicy
 } from '../src/main/core/net-guard'
-import { createFetcher, createStreamFetcher, type Fetcher } from '../src/main/net/http'
+import {
+  BodyTooLargeError,
+  createFetcher,
+  createStreamFetcher,
+  type Fetcher,
+  type StreamFetcher
+} from '../src/main/net/http'
 import { OpenAIClient } from '../src/main/providers/openai/client'
 import { ModelsService } from '../src/main/providers/openai/models-service'
 import { OpenAIProvider } from '../src/main/providers/openai/provider'
@@ -232,10 +238,32 @@ export async function chatHarness(
     }
   })
   const geminiKey = { value: FAKE_GEMINI_KEY }
+  // Google's image answers are read as they arrive (1.10.0): the same cap
+  // stops one of them (a JSON answer, not a stream of events) as it would an
+  // answer read whole: too large, with its status.
+  const geminiStreams = createStreamFetcher(guarded)
+  const cappedStreams: StreamFetcher = async (url, init) => {
+    const r = await geminiStreams(url, init)
+    const cap = answerCap.value
+    if (init.headers.Accept !== 'application/json' || !r.body || !Number.isFinite(cap)) return r
+    let seen = 0
+    const body = r.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, c) {
+          seen += chunk.byteLength
+          if (seen <= cap) return c.enqueue(chunk)
+          const err = new BodyTooLargeError()
+          err.status = r.status
+          c.error(err)
+        }
+      })
+    )
+    return { ...r, body }
+  }
   const geminiClient = new GeminiClient({
     base: checkApiBase(gemini.base, true),
     fetcher: capped,
-    streamFetcher: createStreamFetcher(guarded),
+    streamFetcher: cappedStreams,
     getKey: async () => {
       await gates.google.wait()
       return geminiKey.value
