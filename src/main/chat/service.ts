@@ -2150,14 +2150,7 @@ export class ChatService {
     if (!text.trim()) throw new Error('Write something first.')
     // A prompt from the helper (Phase 14b) is checked again: you may have changed it.
     const by = m.promptBy ? this.promptBy(rt, m.promptBy.messageId, text) : undefined
-    rt.log.put({
-      ...m,
-      text: text.trim(),
-      promptBy: by,
-      // 1.10.1: its card is for the old text, so an OK on it isn't counted.
-      ...(m.status === 'waiting' ? { askAgain: true as const } : {}),
-      updatedAt: this.now()
-    })
+    rt.log.put({ ...m, text: text.trim(), promptBy: by, updatedAt: this.now() })
     forget(rt, id)
     this.touch(sid, id)
   }
@@ -2303,17 +2296,8 @@ export class ChatService {
       return
     }
     if (m.confirm?.blocked) throw new Error(hardStopText(m.confirm))
-    // Changed since its card was shown (1.10.1): this OK was for the old text,
-    // so nothing is approved. The queue runs the gate again and asks with the
-    // new amount (on the PC for a clip) before anything is sent.
-    if (!m.askAgain) approve(rt, messageId, m.confirm)
-    rt.log.put({
-      ...m,
-      status: 'queued',
-      confirm: undefined,
-      askAgain: undefined,
-      updatedAt: this.now()
-    })
+    approve(rt, messageId, m.confirm)
+    rt.log.put({ ...m, status: 'queued', confirm: undefined, updatedAt: this.now() })
     rt.paused = false
     this.touch(sid, messageId)
     if (this.activity.get(sid) === 'waiting') this.setActivity(sid, null)
