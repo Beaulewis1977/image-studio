@@ -175,11 +175,15 @@ export interface DecodedAnswer {
  * Read a JSON answer from `body`, decoding the value of each "data" key as
  * it comes. Over `max` bytes in all, it stops and throws BodyTooLargeError
  * (as readBounded does for an answer read whole). An answer that isn't JSON,
- * or a data value that isn't strict base64, throws SyntaxError.
+ * or a data value that isn't strict base64, throws SyntaxError. `signal`
+ * (Stop and the request's timeout) ends the reading at once. However it ends
+ * early, the rest of the body is cancelled, in one place (round 2 of the
+ * review).
  */
 export async function readDecoding(
   body: ReadableStream<Uint8Array> | null,
-  max: number
+  max: number,
+  signal?: AbortSignal
 ): Promise<DecodedAnswer> {
   const rest: Buffer[] = []
   const parts: Uint8Array[] = []
@@ -212,16 +216,28 @@ export async function readDecoding(
     if (ch === undefined || !/^[A-Za-z0-9+/=]$/.test(ch)) throw notBase64()
     data!.push(ch)
   }
-  if (body) {
-    const reader = body.getReader()
+  if (!body) return { json: null, parts }
+  const reader = body.getReader()
+  // Stop and the timeout end the reading at once, whatever the body does:
+  // the read under way fails, and the body is cancelled below. Each read
+  // has its own promise (never one raced against a promise that lives as
+  // long as the answer, which would keep every chunk it read).
+  const stopped = (): Error => new Error('Stopped while the answer was read.')
+  let stop: ((err: Error) => void) | undefined
+  const onAbort = (): void => stop?.(stopped())
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const next = (): ReturnType<typeof reader.read> =>
+    new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(stopped())
+      stop = reject
+      reader.read().then(resolve, reject)
+    })
+  try {
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await next()
       if (done) break
       size += value.byteLength
-      if (size > max) {
-        await reader.cancel().catch(() => undefined)
-        throw new BodyTooLargeError()
-      }
+      if (size > max) throw new BodyTooLargeError()
       const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
       let pos = 0
       while (pos < chunk.length) {
@@ -283,8 +299,17 @@ export async function readDecoding(
         rest.push(Buffer.from(chunk.subarray(from, pos)))
       }
     }
+    if (data || dataEsc) throw new SyntaxError('Google’s answer ended inside an image.')
+    const text = Buffer.concat(rest).toString('utf8')
+    return { json: text ? (JSON.parse(text) as unknown) : null, parts }
+  } catch (err) {
+    // Every way the reading ends early (data that isn't base64, an answer
+    // that isn't JSON, too large, Stop, the timeout, any other error): the
+    // rest of the body is cancelled here and only here, so no download or
+    // connection is left open once the request has failed in the app.
+    await reader.cancel().catch(() => undefined)
+    throw err
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
   }
-  if (data || dataEsc) throw new SyntaxError('Google’s answer ended inside an image.')
-  const text = Buffer.concat(rest).toString('utf8')
-  return { json: text ? (JSON.parse(text) as unknown) : null, parts }
 }

@@ -49,7 +49,12 @@ import { toInput as openaiInput } from '../src/main/providers/openai/responses'
 import { imageAnswer, type ImageArgs, type ImageToolDeps } from '../src/main/tools/image-tools'
 import type { ToolCallCtx } from '../src/main/tools/types'
 import { ProviderError, type ContextItem, type ImageRequest } from '../src/main/providers/types'
-import { createFetcher, createStreamFetcher, type StreamFetcher } from '../src/main/net/http'
+import {
+  BodyTooLargeError,
+  createFetcher,
+  createStreamFetcher,
+  type StreamFetcher
+} from '../src/main/net/http'
 import { FAKE_GEMINI_KEY, startFakeGemini } from '../tools/fake-gemini/server'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
@@ -257,6 +262,93 @@ describe('strict base64: a damaged picture is never saved (P1 3)', () => {
         expect(Buffer.from(out.parts[0]).equals(bytes)).toBe(true)
       }
     }
+  })
+})
+
+// ─── Round 2: the body is cancelled however the reading ends early (P2 4) ─
+
+/**
+ * An answer Google is still sending: these pieces, then nothing more for now
+ * (never closed). `stalled` resolves once every piece was read; `cancelled`
+ * says whether the reader let the rest of the body go.
+ */
+function sending(pieces: Uint8Array[]) {
+  const seen = { cancelled: false }
+  let reached = (): void => undefined
+  const stalled = new Promise<void>((resolve) => (reached = resolve))
+  let i = 0
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (i < pieces.length) return c.enqueue(pieces[i++])
+      reached()
+      return new Promise<void>(() => undefined)
+    },
+    cancel() {
+      seen.cancelled = true
+    }
+  })
+  return { body, seen, stalled }
+}
+/** A client whose image answer is `body`. */
+const clientFor = (body: ReadableStream<Uint8Array>): GeminiClient =>
+  new GeminiClient({
+    base: 'http://127.0.0.1:9/v1beta',
+    fetcher: createFetcher(),
+    streamFetcher: async () => ({ ok: true, status: 200, header: () => null, body }),
+    getKey: async () => FAKE_GEMINI_KEY
+  })
+/** The start of an image answer, its picture still coming. */
+const opening = `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"image","data":"${RED.toString('base64').slice(0, 8)}`
+
+describe('the decoder lets the rest of the body go however its reading ends early (P2 4)', () => {
+  it('data that isn’t base64, mid-answer: the body is cancelled', async () => {
+    const r = sending(pieces(`${opening}QU!J`, 5))
+    await expect(readDecoding(r.body, 1 << 20)).rejects.toBeInstanceOf(SyntaxError)
+    expect(r.seen.cancelled).toBe(true)
+  })
+
+  it('too large: the body is cancelled (as before)', async () => {
+    const r = sending(pieces(opening, 5))
+    await expect(readDecoding(r.body, 20)).rejects.toBeInstanceOf(BodyTooLargeError)
+    expect(r.seen.cancelled).toBe(true)
+  })
+
+  it('Stop while it’s read: the reading ends at once and the body is cancelled', async () => {
+    const r = sending(pieces(opening, 5))
+    const stop = new AbortController()
+    const read = readDecoding(r.body, 1 << 20, stop.signal)
+    await r.stalled
+    stop.abort()
+    await expect(read).rejects.toThrow('Stopped while the answer was read.')
+    expect(r.seen.cancelled).toBe(true)
+  })
+
+  it('through the client: unreadable, stopped or timed out, it fails as maybe charged and cancels the body', async () => {
+    const bad = sending(pieces(`${opening}QU!J`, 5))
+    expect(
+      await failure(clientFor(bad.body).requestDecoding('/interactions', { body: {} }))
+    ).toMatchObject({ kind: 'unknown', charged: 'maybe' })
+    expect(bad.seen.cancelled).toBe(true)
+
+    const stopped = sending(pieces(opening, 5))
+    const stop = new AbortController()
+    const asked = clientFor(stopped.body).requestDecoding('/interactions', {
+      body: {},
+      signal: stop.signal
+    })
+    await stopped.stalled
+    stop.abort()
+    expect(await failure(asked)).toMatchObject({ kind: 'cancelled', charged: 'maybe' })
+    expect(stopped.seen.cancelled).toBe(true)
+
+    // The request's own timeout (1 ms: the answer is still coming when it ends).
+    const slow = sending(pieces(opening, 5))
+    expect(
+      await failure(
+        clientFor(slow.body).requestDecoding('/interactions', { body: {}, timeoutMs: 1 })
+      )
+    ).toMatchObject({ kind: 'timeout', charged: 'maybe' })
+    expect(slow.seen.cancelled).toBe(true)
   })
 })
 

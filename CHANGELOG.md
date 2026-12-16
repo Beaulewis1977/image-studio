@@ -63,7 +63,10 @@ video at 1080p and 4K comes in 1.10.1.
   control characters), JSON whitespace around `"data"`'s colon is read as
   the compact form is, and every image part in the reply must be read: if
   one can't be, the reply fails as "may have been charged" and nothing in it
-  is saved (never some pictures saved and the whole reply counted).
+  is saved (never some pictures saved and the whole reply counted). However
+  the reading of an answer ends early (data that isn't base64, too large,
+  Stop, the timeout, any other error), the rest of it is let go at once, so
+  no download or connection is left open.
 - What was sent and Copy details show the settings inside `extras` too
   (`image_size`, `thinking_level`…), with 8K as "8K (upscaled by Google)".
 - The viewer says when it can't show an image, and points to Show in
@@ -123,7 +126,11 @@ video at 1080p and 4K comes in 1.10.1.
   the JSON's strings followed to find each `"data"` key, its value decoded
   with `Base64Strict`; and `ClipBytes`, moved from `video.ts` unchanged);
   `GeminiClient.requestDecoding`; the image reader takes a decoded part or
-  base64 left in the answer, and counts every image part.
+  base64 left in the answer, and counts every image part. Round 2:
+  `readDecoding` takes the request's signal (Stop and the timeout end the
+  reading at once, one promise per read so no chunk is kept) and cancels the
+  body in one place, its catch, however the reading ends early (measured in
+  Node over a 250 MB answer: the same peak memory as round 1's reading).
 - Round 1 of the review (Codex, at 0f2c74b): `libraryFile` for Show in
   folder; `contextImage` builds every image a chat model can be sent; a
   thumbnail address serves an SVG's own file and nothing else's.

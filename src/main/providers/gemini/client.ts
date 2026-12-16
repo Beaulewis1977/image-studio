@@ -196,7 +196,8 @@ export class GeminiClient {
         throw new ProviderError(classifyGeminiError(res.status, parsed), 'no')
       }
       try {
-        return await readDecoding(res.body, max)
+        // Stop and the timeout end the reading too (it cancels the body itself).
+        return await readDecoding(res.body, max, signal)
       } catch (err) {
         if (err instanceof BodyTooLargeError) err.status = res.status
         // Google made it, but what came back isn't an answer the app can read.
