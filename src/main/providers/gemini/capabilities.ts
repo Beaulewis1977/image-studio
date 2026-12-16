@@ -20,7 +20,7 @@
 import type { ImageCaps, ModelInfo, OptionSpec, VideoCaps } from '@shared/providers/types'
 
 export const GEMINI_ID = 'google'
-export const CAPABILITIES_CHECKED = '2026-12-10'
+export const CAPABILITIES_CHECKED = '2026-12-15'
 export const CAPABILITIES_SOURCES = [
   'https://aistudio.google.com/docs/models.md',
   'https://aistudio.google.com/docs/image-generation.md',
@@ -132,6 +132,8 @@ interface ImageRow {
    * returns a JPEG for an opaque picture (Nano Banana 3's output format docs).
    */
   pngMime?: boolean
+  /** Sizes Google makes with an upscaling step (1.10.0): labelled so wherever they're offered. */
+  upscaled?: string[]
   /**
    * Makes transparent backgrounds (`response_format.background:
    * "transparent"`, PNG only: JPEG is refused with 400 INVALID_ARGUMENT).
@@ -163,10 +165,13 @@ const IMAGE_ROWS: ImageRow[] = [
   {
     id: 'gemini-nano-banana-3',
     label: 'Nano Banana 3',
-    blurb: 'Google’s newest image model, up to 4K (released December 2026)',
+    blurb: 'Google’s newest image model, up to 8K (released December 2026)',
     // Each size is billed as these image tokens at every ratio (the guide's
-    // table and the pricing page agree). 8K (11,340) isn't offered in 1.8.3.
-    sizes: { '1K': 1120, '2K': 1680, '4K': 3780 },
+    // table and the pricing page agree; checked 2026-12-15). 8K (1.10.0):
+    // about 67 MP by area (8192×8192, 10880×6120…); Google says 8K outputs
+    // "require additional upsampling time", so it's labelled as upscaled.
+    sizes: { '1K': 1120, '2K': 1680, '4K': 3780, '8K': 11340 },
+    upscaled: ['8K'],
     defaultSize: '1K',
     ratios: RATIOS_14,
     // 14 references: up to 10 objects and 4 characters.
@@ -433,8 +438,13 @@ function imageCaps(r: ImageRow): ImageCaps {
       id: 'image_size',
       kind: 'choice',
       label: 'Resolution',
-      help: 'Bigger images cost more (Google bills each size as a set number of image tokens).',
-      choices: sizes.map((s) => ({ value: s, label: s === '512' ? '512 px' : s })),
+      help: r.sizes['8K']
+        ? 'Bigger images cost more (Google bills each size as a set number of image tokens). 8K is about 67 megapixels: a large file that can take a few minutes, made with an upscaling step at Google.'
+        : 'Bigger images cost more (Google bills each size as a set number of image tokens).',
+      choices: sizes.map((s) => ({
+        value: s,
+        label: s === '512' ? '512 px' : r.upscaled?.includes(s) ? `${s} (upscaled by Google)` : s
+      })),
       default: r.defaultSize
     })
   if (r.thinking)

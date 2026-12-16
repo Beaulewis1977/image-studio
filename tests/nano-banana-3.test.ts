@@ -74,8 +74,8 @@ describe('Nano Banana 3 in the capability map', () => {
       if (x.kind !== 'choice') throw new Error(`${id} isn’t a choice`)
       return { values: x.choices.map((c) => c.value), default: x.default }
     }
-    // 1K, 2K and 4K only (no 512 on this model; 8K not offered in 1.8.3).
-    expect(extra('image_size').values).toEqual(['1K', '2K', '4K'])
+    // 1K, 2K, 4K and (1.10.0) 8K; no 512 on this model.
+    expect(extra('image_size').values).toEqual(['1K', '2K', '4K', '8K'])
     expect(extra('image_size').default).toBe('1K')
     expect(extra('thinking_level').values).toEqual(['minimal', 'medium', 'high'])
     expect(extra('thinking_level').default).toBe('medium')
@@ -102,7 +102,7 @@ describe('Nano Banana 3 prices', () => {
     const at = (size: string) =>
       estimateImage(NB3.model, o(size), 0, 0)!.find((l) => l.unit === 'image_output_token')
         ?.quantity
-    expect([at('1K'), at('2K'), at('4K')]).toEqual([1120, 1680, 3780])
+    expect([at('1K'), at('2K'), at('4K'), at('8K')]).toEqual([1120, 1680, 3780, 11340])
     const one = costOf(estimateImage(NB3.model, o('1K'), 0, 1)!, prices, true)
     // 1,120 image tokens ($0.0336) + 1,000 thinking ($0.0075) + one input image ($0.00168).
     expect(one.unknown).toBe(false)

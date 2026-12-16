@@ -273,8 +273,21 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
           return err(res, 400, 'invalid_argument', `background isn’t supported for ${model}.`)
         if (f.background === 'transparent' && f.mime_type === 'image/jpeg')
           return err(res, 400, 'invalid_argument', 'A transparent background needs image/png.')
+        // 8K is Nano Banana 3's only (1.10.0); other models refuse it, as Google does.
+        if (size === '8K' && !nb3)
+          return err(res, 400, 'invalid_argument', `8K isn’t supported for ${model}.`)
         const tokens =
-          size === '4K' ? (nb3 ? 3780 : 2520) : size === '2K' ? 1680 : size === '512' ? 747 : 1120
+          size === '8K'
+            ? 11340
+            : size === '4K'
+              ? nb3
+                ? 3780
+                : 2520
+              : size === '2K'
+                ? 1680
+                : size === '512'
+                  ? 747
+                  : 1120
         // Nano Banana 3 returns a JPEG for an opaque picture unless PNG is asked for by name.
         const mime =
           f.mime_type === 'image/jpeg' ||
