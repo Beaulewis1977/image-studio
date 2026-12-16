@@ -24,19 +24,11 @@ import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
 import { Input } from '../ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select'
-import {
-  sizeLabel,
-  twoKTier,
-  UPSCALE_MODEL,
-  UPSCALE_TARGETS,
-  type UpscaleTarget
-} from '@shared/upscale'
 
 const TITLE: Record<ImageAction['kind'], string> = {
   variation: 'Variations',
   regenerate: 'Regenerate',
-  background: 'Remove background',
-  upscale: 'Upscale'
+  background: 'Remove background'
 }
 
 const WHAT: Record<ImageAction['kind'], string> = {
@@ -45,9 +37,7 @@ const WHAT: Record<ImageAction['kind'], string> = {
   regenerate:
     'The same request again: an edit repeats the same edit (same images, mask and prompt); a new image repeats its prompt.',
   background:
-    'An AI edit to a transparent background (PNG). The model redraws the image, so small details may change.',
-  upscale:
-    'Google enlarges this image with Nano Banana 3: upscaling, with no prompt, so it adds detail of its own. You get a new PNG; this image stays exactly as it is.'
+    'An AI edit to a transparent background (PNG). The model redraws the image, so small details may change.'
 }
 
 export function ImageActionDialog({
@@ -68,16 +58,6 @@ export function ImageActionDialog({
   const [base, setBase] = useState<SendOptions | null>(null)
   const [count, setCount] = useState(defaultCount)
   const [note, setNote] = useState('')
-  /** Upscale (1.10.0): the size asked for. */
-  const [target, setTarget] = useState<UpscaleTarget>('2K')
-  /** 8K needs a 2K-tier image (Google's rule): otherwise it isn't offered. */
-  const eightK =
-    kind === 'upscale' &&
-    asset.width &&
-    asset.height &&
-    !twoKTier(asset as { width: number; height: number })
-      ? `${sizeLabel('8K')} needs an image of at least 2K (this one is ${asset.width}×${asset.height}): upscale it to 2K first, then that one to 8K.`
-      : null
   const [est, setEst] = useState<Estimate | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -104,31 +84,17 @@ export function ImageActionDialog({
    * Regenerate's own, or the one you picked; otherwise the composer's.
    */
   const runsWith =
-    kind === 'upscale'
-      ? UPSCALE_MODEL
-      : kind === 'regenerate' && asset.imageRef
-        ? (picked ?? asset.imageRef)
-        : base?.imageModel
+    kind === 'regenerate' && asset.imageRef ? (picked ?? asset.imageRef) : base?.imageModel
   const extra = {
     ...(picked ? { imageModel: picked } : {}),
     ...(kind === 'variation' ? { count } : {}),
-    ...(kind === 'upscale' ? { target } : {}),
     ...(note.trim() ? { note } : {}),
     ...(copies.length ? { copies } : {}),
     ...(confirmInferred ? { confirmInferred: true } : {})
   }
   const needs = est?.inputs?.filter((p) => p.needs.length) ?? []
   /** The options the shown estimate is for: Run waits until it matches what you've picked. */
-  const optionsKey = JSON.stringify([
-    kind,
-    asset.id,
-    sessionId,
-    count,
-    note,
-    copies,
-    picked,
-    target
-  ])
+  const optionsKey = JSON.stringify([kind, asset.id, sessionId, count, note, copies, picked])
   const [estFor, setEstFor] = useState<string | null>(null)
   const current = estFor === optionsKey
 
@@ -183,7 +149,7 @@ export function ImageActionDialog({
       window.clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, count, note, kind, asset.id, sessionId, copies, picked, target])
+  }, [base, count, note, kind, asset.id, sessionId, copies, picked])
 
   const run = async (): Promise<void> => {
     if (!base || !current) return
@@ -274,36 +240,7 @@ export function ImageActionDialog({
               </Select>
             </div>
           )}
-          {kind === 'upscale' && (
-            <div className="space-y-1.5" data-upscale>
-              <div className="flex items-center justify-between gap-3">
-                <label htmlFor="upscale-to" className="text-[12.5px] text-muted-foreground">
-                  Upscale to
-                </label>
-                <Select value={target} onValueChange={(v) => setTarget(v as UpscaleTarget)}>
-                  <SelectTrigger id="upscale-to" aria-label="Upscale to" className="w-[210px]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {UPSCALE_TARGETS.map((t) => (
-                      <SelectItem key={t} value={t} disabled={t === '8K' && !!eightK}>
-                        {sizeLabel(t)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              {eightK && (
-                <p className="text-2xs text-muted-foreground" data-upscale-8k>
-                  {eightK}
-                </p>
-              )}
-              <p className="text-2xs text-muted-foreground">
-                As a PNG. Google decides the exact size and keeps the image’s shape.
-              </p>
-            </div>
-          )}
-          {kind !== 'regenerate' && kind !== 'upscale' && (
+          {kind !== 'regenerate' && (
             <Input
               value={note}
               onChange={(e) => setNote(e.target.value)}
@@ -411,11 +348,7 @@ export function ImageActionDialog({
             data-action-run
           >
             {busy ? <Loader2 className="animate-spin" /> : null}
-            {kind === 'variation'
-              ? `Make ${count}`
-              : kind === 'upscale'
-                ? `Upscale to ${sizeLabel(target)}`
-                : TITLE[kind]}
+            {kind === 'variation' ? `Make ${count}` : TITLE[kind]}
           </Button>
         </DialogFooter>
       </DialogContent>

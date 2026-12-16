@@ -50,6 +50,16 @@ const LABEL: Record<string, string> = {
 }
 export const optionLabel = (v: string): string => LABEL[v] ?? v
 
+/** A size Google makes with an upscaling step, as the app names it: "8K (upscaled by Google)". */
+export const upscaledLabel = (size: string): string => `${size} (upscaled by Google)`
+
+/**
+ * A size as the app shows it (1.10.0): Google makes Nano Banana 3's 8K with
+ * an upscaling step ("requires additional upsampling time"), so 8K always
+ * reads "8K (upscaled by Google)", wherever it's offered or shown.
+ */
+export const sizeLabel = (size: string): string => (size === '8K' ? upscaledLabel(size) : size)
+
 // ─── Sizes ──────────────────────────────────────────────────────────────
 
 export function parseSize(size: string): { width: number; height: number } | null {

@@ -4,7 +4,7 @@ import type { Asset } from '@shared/entities'
 import type { SentRef, SentSkill } from '@shared/sent'
 import { formatCost } from './cost'
 import { PURPOSE_LABEL } from '@shared/edits'
-import { sizeLabel, upscaleTitle } from '@shared/upscale'
+import { sizeLabel } from '@shared/options'
 
 export const NOT_RECORDED = 'Not recorded (made before 1.5.0)'
 
@@ -33,16 +33,9 @@ export function sentSettings(a: Asset): [string, string][] {
   return rows
 }
 
-/** An Upscale (1.10.0): no prompt went, only the image. */
-export const isUpscale = (a: Asset): boolean => a.lineage?.kind === 'upscale'
-
 /** The prompt that went, and where it came from. */
 export function sentPrompt(a: Asset): { text: string | null; from: string } {
   const s = a.sent
-  if (isUpscale(a)) {
-    const extras = (a.options?.extras ?? {}) as Record<string, unknown>
-    return { text: null, from: upscaleTitle(extras.image_size) }
-  }
   if (s?.promptFrom === 'direct' && s.helper)
     return {
       text: a.prompt ?? null,
@@ -81,7 +74,7 @@ export function sentDetails(a: Asset): string {
   const uses = sentUses(a)
   const lines = [
     `Image: ${a.name}`,
-    isUpscale(a) ? p.from : `Prompt (${p.from}): ${p.text ?? '—'}`,
+    `Prompt (${p.from}): ${p.text ?? '—'}`,
     ...(a.revisedPrompt && p.text !== a.revisedPrompt
       ? [`Revised prompt: ${a.revisedPrompt}`]
       : []),

@@ -269,11 +269,6 @@ export interface ImageRequest {
   mask?: ContextImage
   /** A markup layer on the first input. Only where the caps say `markup`; never with a mask. */
   markup?: ContextImage
-  /**
-   * upscale (1.10.0, Nano Banana 3 only): Google's upscaling of the one input
-   * image, with no prompt (the prompt is empty and never sent).
-   */
-  task?: 'upscale'
 }
 
 export interface ImageContext extends OpContext {
@@ -391,16 +386,12 @@ export interface Estimator {
     promptBytes: number,
     inputs: ImageDims[]
   ): UsageLine[] | null
-  /**
-   * `inputs`: the input images that go (their sizes, when known), or how
-   * many. `task`: an Upscale (1.10.0; thinking has no effect there).
-   */
+  /** `inputs`: the input images that go (their sizes, when known), or how many. */
   image?(
     model: string,
     options: ImageOptions,
     promptChars: number,
-    inputs: number | ImageDims[],
-    task?: 'upscale'
+    inputs: number | ImageDims[]
   ): UsageLine[] | null
   /** `inputs`: how many input images go (a start image or references). */
   video?(

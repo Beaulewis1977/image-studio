@@ -149,14 +149,7 @@ import {
   type RoundProgress
 } from './jobs'
 import { caughtMidway, foldRows, messagesPath, SessionLog } from './session-log'
-import { factsOf, isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
-import {
-  sizeLabel,
-  UPSCALE_MODEL,
-  UPSCALE_TARGETS,
-  upscaleProblem,
-  type UpscaleTarget
-} from '@shared/upscale'
+import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
 import {
   layered,
   lineageFor,
@@ -214,12 +207,8 @@ export interface ActionOptions {
   copies?: { assetId: string; copyId: string; maskId?: string; markupId?: string }[]
   /** You OK'd the image the app found as the source of a built-in tool edit. */
   confirmInferred?: boolean
-  /** Upscale (1.10.0): the size asked for (2K, Google's default, when absent). */
-  target?: UpscaleTarget
 }
 const MAX_RESULT_BYTES = 512 * 1024 * 1024
-/** Upscale (1.10.0) runs from the PC only. */
-export const UPSCALE_PC_ONLY = 'Upscale is on the PC only.'
 
 /** An OK from the phone for something only the PC can OK (the phone shows "Confirm this on your PC"). */
 export class PcOnlyError extends Error {
@@ -309,10 +298,7 @@ function draftOf(m: Message): Draft {
     ...(m.helper ? { helper: true } : {}),
     ...(m.helperLayer ? { helperLayer: m.helperLayer } : {}),
     ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
-    ...(m.animate ? { animate: m.animate } : {}),
-    // An image card action (1.10.0: an Upscale is estimated as one, with no
-    // thinking and its one image never made smaller, in the queue and Retry too).
-    ...(m.action ? { action: m.action } : {})
+    ...(m.animate ? { animate: m.animate } : {})
   }
 }
 
@@ -1191,13 +1177,11 @@ export class ChatService {
     ref: ModelRef,
     options: ImageOptions,
     promptChars: number,
-    inputs: number | ImageDims[],
-    /** An Upscale (1.10.0): its estimate counts no thinking. */
-    task?: 'upscale'
+    inputs: number | ImageDims[]
   ): Cost {
     const lines = this.d.registry
       .get(ref.provider)
-      ?.estimate.image?.(ref.model, options, promptChars, inputs, task)
+      ?.estimate.image?.(ref.model, options, promptChars, inputs)
     if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
     return costOf(lines, this.d.registry.prices(), true)
   }
@@ -1207,7 +1191,7 @@ export class ChatService {
    * the image model in Direct mode, and in Chat mode when the chat can make
    * images (otherwise only the chat model looks at them).
    */
-  private plan(send: SendOptions, attachments: MessageAttachment[], upscale = false): Plan {
+  private plan(send: SendOptions, attachments: MessageAttachment[]): Plan {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     // Direct: the image model gets them. Chat: the chat model looks at them
@@ -1224,22 +1208,7 @@ export class ChatService {
     return planInputs({
       attachments,
       get: (id) => this.d.db.assets.get(id),
-      // Upscale (1.10.0): its one image is never made smaller, so no smaller
-      // copy is ever asked for here: its size has one rule, upscaleProblem
-      // (Google's 20 MB request, counted as the provider counts it).
-      caps:
-        toImages && upscale && imageInfo?.image
-          ? {
-              ...imageInfo.image,
-              inputs: {
-                types: imageInfo.image.inputs?.types ?? ['image/png', 'image/jpeg', 'image/webp'],
-                ...imageInfo.image.inputs,
-                maxBytes: Number.MAX_SAFE_INTEGER
-              }
-            }
-          : toImages
-            ? imageInfo?.image
-            : undefined,
+      caps: toImages ? imageInfo?.image : undefined,
       label: toImages
         ? (imageInfo?.label ?? send.imageModel.model)
         : directVideo
@@ -1248,51 +1217,6 @@ export class ChatService {
       format: opts?.format,
       edits: this.d.settings().edits
     })
-  }
-
-  /**
-   * Why an Upscale can't go as it is (1.10.0), from its image's record as it
-   * is now: the one rule, used where its message is made (actionDraft) and
-   * again where money is held (upscaleRefusal). Null: it can.
-   */
-  private upscaleProblemOf(att: MessageAttachment | undefined, target: unknown): string | null {
-    const sendId = att ? (att.sendAssetId ?? att.assetId) : undefined
-    const sent = sendId ? this.d.db.assets.get(sendId) : undefined
-    if (!sendId || !sent) return 'That image isn’t there any more.'
-    if (!UPSCALE_TARGETS.includes(target as UpscaleTarget))
-      return `Upscale goes to 2K, 4K or ${sizeLabel('8K')}.`
-    const f = factsOf(sent)
-    return upscaleProblem(
-      {
-        width: f.shownWidth ?? f.width,
-        height: f.shownHeight ?? f.height,
-        bytes: f.bytes,
-        // Named as its request names it (requestInputs).
-        mime: this.loader.mimeOf(sendId) ?? sent.mime ?? 'image/png'
-      },
-      target as UpscaleTarget
-    )
-  }
-
-  /**
-   * An Upscale (1.10.0) goes only from the PC, and only as its image is now
-   * (round 1 of the review): checked in startTurn, where money is held,
-   * before anything awaits, is held or is written down, for every way one is
-   * sent (the queue, Send now, Retry). Null: it can go, or isn't an Upscale.
-   */
-  private upscaleRefusal(user: Message, phone: boolean): ConfirmNeed | null {
-    if (user.action?.kind !== 'upscale') return null
-    const send = user.send!
-    const message = phone
-      ? UPSCALE_PC_ONLY
-      : user.text ||
-          send.mode !== 'direct' ||
-          user.attachments?.length !== 1 ||
-          send.imageModel.provider !== UPSCALE_MODEL.provider ||
-          send.imageModel.model !== UPSCALE_MODEL.model
-        ? 'Upscale sends one image to Nano Banana 3 in Direct mode, with no words.'
-        : this.upscaleProblemOf(user.attachments?.[0], send.image.extras.image_size)
-    return message ? { reason: 'upscale', estimateUsd: 0, blocked: true, message } : null
   }
 
   /** The image sizes that go with a message (inputs, then the mask or markup). */
@@ -1655,9 +1579,7 @@ export class ChatService {
     const fileProblem = this.fileProblem(send, draft.files, chatFiles(log))
     let atMost = false
     const attachments = draft.attachments ?? []
-    const plan = attachments.length
-      ? this.plan(send, attachments, draft.action?.kind === 'upscale')
-      : undefined
+    const plan = attachments.length ? this.plan(send, attachments) : undefined
     const dims = this.inputDims(plan?.ordered)
     const opts = this.imageOptions(send, imageInfo, attachments.length > 0)
     let cost: Cost
@@ -1684,13 +1606,7 @@ export class ChatService {
           : `${label} can’t make videos.`
       }
     } else if (send.mode === 'direct')
-      cost = this.imageEstimate(
-        send.imageModel,
-        opts,
-        draft.text.length,
-        dims,
-        draft.action?.kind === 'upscale' ? 'upscale' : undefined
-      )
+      cost = this.imageEstimate(send.imageModel, opts, draft.text.length, dims)
     else {
       const layeredDraft = attachments.some((a) => a.maskId || a.markupId) || !!draft.helperLayer
       const sk = this.skillsFor(
@@ -1919,34 +1835,7 @@ export class ChatService {
         draft.image.format = 'png'
       draft.image.count = 1
       draft.attachments = [await input(src.id, 'edit')]
-    } else if (action.kind === 'upscale') {
-      // Upscale (1.10.0): Google enlarges the image with Nano Banana 3, with
-      // no prompt (any text is refused by Google). It's never made smaller or
-      // changed to fit: one that can't go as it is, is refused here, before
-      // anything is held or sent. One image per send, PNG.
-      const target = o.target ?? '2K'
-      draft.imageModel = UPSCALE_MODEL
-      draft.text = ''
-      draft.stream = false
-      draft.image = {
-        ...draft.image,
-        count: 1,
-        size: 'auto',
-        format: 'png',
-        background: 'auto',
-        partialImages: 0,
-        extras: { image_size: target }
-      }
-      const att = await input(src.id, 'edit')
-      const problem = this.upscaleProblemOf(att, target)
-      if (problem) throw new Error(problem)
-      draft.attachments = [att]
     } else {
-      // An upscaled image has no prompt to repeat: Upscale its source again.
-      if (src.lineage?.kind === 'upscale')
-        throw new Error(
-          'An upscaled image can’t be regenerated: use Upscale on the image it came from again.'
-        )
       // Regenerate: the same model and options it was made with (1.9.0: always
       // that model, or the one you picked in its dialog when it isn't available;
       // an unavailable one is refused, never swapped).
@@ -2012,7 +1901,6 @@ export class ChatService {
     o: ActionOptions = {},
     origin?: RequestOrigin
   ): Promise<Estimate> {
-    if (action.kind === 'upscale' && origin === 'phone') throw new Error(UPSCALE_PC_ONLY)
     const draft = await this.actionDraft(base, action, o)
     const est = await this.estimate(sid, draft, origin)
     // Regenerate keeps the SVG author the image was made with (1.9.2). When
@@ -2041,7 +1929,6 @@ export class ChatService {
     o: ActionOptions = {},
     origin?: RequestOrigin
   ): Promise<Message> {
-    if (action.kind === 'upscale' && origin === 'phone') throw new Error(UPSCALE_PC_ONLY)
     return this.send(sid, await this.actionDraft(base, action, o), origin)
   }
 
@@ -2086,11 +1973,7 @@ export class ChatService {
   // ─── Sending and the queue ──────────────────────────────────────────
 
   private checkDraft(draft: Draft): void {
-    // Upscale (1.10.0) is the one message with no words: Google refuses any.
-    if (draft.action?.kind === 'upscale') {
-      if (draft.text || draft.mode !== 'direct' || draft.attachments?.length !== 1)
-        throw new Error('Upscale sends one image in Direct mode, with no words.')
-    } else if (!draft.text.trim()) throw new Error('Write something first.')
+    if (!draft.text.trim()) throw new Error('Write something first.')
     if (draft.text.length > 100_000) throw new Error('That message is too long.')
     // "Write the prompt" (Phase 14b) is a General-mode message with images only.
     if (draft.helper) {
@@ -2127,9 +2010,7 @@ export class ChatService {
     // Attached images go only as they'll really be sent: nothing is converted
     // or made smaller here (the window makes those copies, with your OK).
     if (draft.attachments?.length) {
-      const blocker = planBlocker(
-        this.plan(draft, draft.attachments, draft.action?.kind === 'upscale')
-      )
+      const blocker = planBlocker(this.plan(draft, draft.attachments))
       if (blocker) throw new Error(blocker)
     }
   }
@@ -2166,9 +2047,7 @@ export class ChatService {
     const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
     if (fp) throw new Error(fp)
     const files = this.draftFiles(fileIds)
-    const plan = attachments?.length
-      ? this.plan(send, attachments, draft.action?.kind === 'upscale')
-      : undefined
+    const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
     const ordered = (plan?.ordered ?? []).map((a, i) => {
@@ -2266,8 +2145,6 @@ export class ChatService {
     const m = rt.log.get(id)
     if (!m || (m.status !== 'queued' && m.status !== 'waiting'))
       throw new Error('Only waiting messages can be changed.')
-    // An Upscale (1.10.0) sends no words: there's nothing to change.
-    if (m.action?.kind === 'upscale') throw new Error('An Upscale has no words to change.')
     if (!text.trim()) throw new Error('Write something first.')
     // A prompt from the helper (Phase 14b) is checked again: you may have changed it.
     const by = m.promptBy ? this.promptBy(rt, m.promptBy.messageId, text) : undefined
@@ -2637,7 +2514,7 @@ export class ChatService {
     est: Estimate & { limits: string },
     phone = user.origin === 'phone'
   ): Promise<ConfirmNeed | null> {
-    const refused = this.modelRefusal(user.send!, user) ?? this.upscaleRefusal(user, phone)
+    const refused = this.modelRefusal(user.send!, user)
     if (refused) return { ...refused, estimateUsd: est.cost.usd }
     const estimate = est.cost
     const t = this.now()
@@ -3542,9 +3419,7 @@ export class ChatService {
       if (fp) throw new ProviderError(appError('bad_request', 'The files can’t be sent', fp), 'no')
     }
     if (user.attachments?.length && !resume) {
-      const blocker = planBlocker(
-        this.plan(send, user.attachments, user.action?.kind === 'upscale')
-      )
+      const blocker = planBlocker(this.plan(send, user.attachments))
       if (blocker)
         throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
     }
@@ -4578,7 +4453,7 @@ export class ChatService {
     const attachments = user.attachments ?? []
     // Checked again when it's sent (an image may have gone since it was queued).
     if (attachments.length) {
-      const blocker = planBlocker(this.plan(send, attachments, user.action?.kind === 'upscale'))
+      const blocker = planBlocker(this.plan(send, attachments))
       if (blocker)
         throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
     }
@@ -4590,8 +4465,7 @@ export class ChatService {
     if (refused)
       throw new ProviderError(appError('bad_request', 'That format isn’t available', refused), 'no')
     const opts = this.imageOptions(send, info, ri.inputs.length > 0)
-    const task = user.action?.kind === 'upscale' ? ('upscale' as const) : undefined
-    const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims, task)
+    const est = this.imageEstimate(send.imageModel, opts, user.text.length, ri.dims)
     const label = info?.label ?? send.imageModel.model
     let directCost: Cost
     let job: JobRecord
@@ -4641,8 +4515,7 @@ export class ChatService {
           options: opts,
           inputs: ri.inputs,
           ...(ri.mask ? { mask: ri.mask } : {}),
-          ...(ri.markup ? { markup: ri.markup } : {}),
-          ...(task ? { task } : {})
+          ...(ri.markup ? { markup: ri.markup } : {})
         },
         {
           signal: live.abort.signal,

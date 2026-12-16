@@ -15,7 +15,6 @@ import {
 } from '../ui/dropdown-menu'
 import type { Message } from '@shared/chat'
 import { confirmLabel } from '@shared/gate'
-import { upscaleTitle } from '@shared/upscale'
 import { onlyOnPc } from '@/lib/platform'
 import { api, errorMessage } from '@/lib/api'
 import { Button } from '../ui/button'
@@ -29,8 +28,6 @@ const run = (p: Promise<unknown>): void => {
 function Row({ m, busy }: { m: Message; busy: boolean }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(m.text)
-  /** An Upscale (1.10.0) sends no words: nothing to edit, its title instead. */
-  const upscale = m.action?.kind === 'upscale'
   return (
     <li className="rounded-lg border border-border bg-card px-3 py-2" data-queued={m.status}>
       {editing ? (
@@ -67,30 +64,24 @@ function Row({ m, busy }: { m: Message; busy: boolean }) {
         </div>
       ) : (
         <div className="flex items-start gap-2">
-          <div
-            className="min-w-0 flex-1 truncate text-[13px]"
-            title={m.text}
-            {...(upscale ? { 'data-queued-upscale': true } : {})}
-          >
-            {upscale ? upscaleTitle(m.send?.image.extras.image_size) : m.text}
+          <div className="min-w-0 flex-1 truncate text-[13px]" title={m.text}>
+            {m.text}
             {busy && m.status === 'queued' && (
               <div className="mt-0.5 text-2xs text-muted-foreground" data-queue-when>
                 {m.steer ? 'Will be added at the next step' : 'Will send when the reply finishes'}
               </div>
             )}
           </div>
-          {!upscale && (
-            <Tooltip content="Edit">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Edit"
-                onClick={() => setEditing(true)}
-              >
-                <Pencil />
-              </Button>
-            </Tooltip>
-          )}
+          <Tooltip content="Edit">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Edit"
+              onClick={() => setEditing(true)}
+            >
+              <Pencil />
+            </Button>
+          </Tooltip>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="icon-xs" variant="ghost" aria-label="More">

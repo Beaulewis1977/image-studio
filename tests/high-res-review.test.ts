@@ -37,17 +37,13 @@ vi.mock('electron', () => ({
 }))
 
 import type { Asset } from '../src/shared/entities'
-import type { Message } from '../src/shared/chat'
-import { imageRequestBytes, sizeLabel, upscaleProblem, upscaleTitle } from '../src/shared/upscale'
-import { checkDraft } from '../src/main/chat/validate'
-import { UPSCALE_PC_ONLY } from '../src/main/chat/service'
+import { sizeLabel } from '../src/shared/options'
 import { libraryFile } from '../src/main/gallery/open-copy'
 import { callAsPhone } from '../src/main/ipc-guard'
 import { registerIpc, type IpcDeps } from '../src/main/ipc'
 import { handleAssetProtocol } from '../src/main/services/asset-protocol'
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { IMAGE_TIMEOUT_MS, runImages } from '../src/main/providers/gemini/interactions'
-import { estimateImage } from '../src/main/providers/gemini/prices'
 import { PART_PREFIX, readDecoding } from '../src/main/providers/gemini/reply-stream'
 import { toInput as openaiInput } from '../src/main/providers/openai/responses'
 import { imageAnswer, type ImageArgs, type ImageToolDeps } from '../src/main/tools/image-tools'
@@ -55,12 +51,33 @@ import type { ToolCallCtx } from '../src/main/tools/types'
 import { ProviderError, type ContextItem, type ImageRequest } from '../src/main/providers/types'
 import { createFetcher, createStreamFetcher, type StreamFetcher } from '../src/main/net/http'
 import { FAKE_GEMINI_KEY, startFakeGemini } from '../tools/fake-gemini/server'
-import { fakePng } from '../tools/fake-openai/responses'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { makeTemp, removeTemp } from './helpers'
-import { harnessChanged, until } from './until'
 
 const NB3 = { provider: 'google', model: 'gemini-nano-banana-3' }
+
+/** The app's IPC handlers over a chat harness (called as the phone: callAsPhone). */
+function ipcFor(h: ChatHarness): void {
+  registerIpc({
+    info: () => ({ version: '1.10.0' }),
+    fixtures: false,
+    dataDir: h.dataDir,
+    logsDir: join(h.dataDir, 'logs'),
+    libraryDir: () => h.library,
+    settings: { value: h.settings, update: () => h.settings },
+    secrets: {},
+    account: {},
+    registry: h.registry,
+    chat: h.chat,
+    db: h.db,
+    uploads: h.uploads,
+    trash: {},
+    spend: h.spend,
+    costs: {},
+    window: () => undefined,
+    applyTheme: () => undefined
+  } as unknown as IpcDeps)
+}
 
 // ─── Reading Google's image answers (P1 2, P1 3) ───────────────────────
 
@@ -246,7 +263,7 @@ describe('strict base64: a damaged picture is never saved (P1 3)', () => {
 // ─── 300 s (P1 4) ───────────────────────────────────────────────────────
 
 describe('image requests promise no more than Electron’s fetch gives (P1 4)', () => {
-  it('8K and Upscale wait 300 s, as every image request does', async () => {
+  it('8K waits 300 s, as every image request does', async () => {
     expect(IMAGE_TIMEOUT_MS).toBe(300_000)
     const server = await startFakeGemini()
     const c = new GeminiClient({
@@ -261,7 +278,6 @@ describe('image requests promise no more than Electron’s fetch gives (P1 4)', 
       timeouts.push(o?.timeoutMs)
       return read(path, o)
     }
-    const png = fakePng('source', 48, false)
     try {
       await runImages(
         c,
@@ -270,263 +286,41 @@ describe('image requests promise no more than Electron’s fetch gives (P1 4)', 
         }),
         ctx()
       )
-      await runImages(
-        c,
-        request({
-          prompt: '',
-          options: { count: 1, partialImages: 0, format: 'png', extras: { image_size: '4K' } },
-          inputs: [
-            {
-              assetId: 'a',
-              handle: 'img_1',
-              mime: 'image/png',
-              load: async () => new Uint8Array(png)
-            }
-          ],
-          task: 'upscale'
-        }),
-        ctx()
-      )
-      expect(timeouts).toEqual([300_000, 300_000])
+      expect(timeouts).toEqual([300_000])
     } finally {
       await server.close()
     }
   })
 })
 
-// ─── One request-size sum (P2 8) ────────────────────────────────────────
+// ─── Round 2: Upscale is out (the agreed exit) ─────────────────────────
 
-describe('Upscale’s size check and the provider’s are one sum (P2 8)', () => {
-  /** The biggest PNG the Upscale check lets go. */
-  function largest(): number {
-    let lo = 0
-    let hi = 20_000_000
-    while (lo < hi) {
-      const mid = Math.ceil((lo + hi) / 2)
-      if (upscaleProblem({ width: 1024, height: 1024, bytes: mid, mime: 'image/png' }, '2K'))
-        hi = mid - 1
-      else lo = mid
+describe('Upscale is out of 1.10.0 (round 2)', () => {
+  it('an image card action can’t be an Upscale: estimating or running one is refused', async () => {
+    const h = await chatHarness('upscale-out')
+    try {
+      ipcFor(h)
+      const s = h.chat.createSession()
+      const base = h.chat.defaults(s.id)
+      const posts = h.gemini.bodies.length
+      for (const channel of ['chat:estimateAction', 'chat:runAction'])
+        await expect(
+          callAsPhone(channel, [s.id, base, { kind: 'upscale', sourceId: 'img1' }, {}]),
+          channel
+        ).rejects.toThrow('Invalid action')
+      // The other actions still get through the same check (to their own refusals).
+      await expect(
+        callAsPhone('chat:estimateAction', [
+          s.id,
+          base,
+          { kind: 'variation', sourceId: 'img1' },
+          {}
+        ])
+      ).rejects.not.toThrow('Invalid action')
+      expect(h.gemini.bodies.length).toBe(posts)
+    } finally {
+      await h.close()
     }
-    return lo
-  }
-
-  it('what the check lets go, the provider sends; a byte more is refused by both, before anything is sent', async () => {
-    const max = largest()
-    expect(max).toBeGreaterThan(14_000_000)
-    expect(imageRequestBytes('', [{ mime: 'image/png', bytes: max }])).toBeLessThanOrEqual(
-      20_000_000
-    )
-    const posts: string[] = []
-    const c = new GeminiClient({
-      base: 'http://127.0.0.1:9/v1beta',
-      fetcher: createFetcher(),
-      streamFetcher: async (url) => {
-        posts.push(url)
-        throw new Error('nothing is sent in this test')
-      },
-      getKey: async () => FAKE_GEMINI_KEY
-    })
-    // Stopped already: once the size check has passed it stops there (not charged).
-    const stopped = new AbortController()
-    stopped.abort()
-    const upscale = (bytes: number) =>
-      runImages(
-        c,
-        request({
-          prompt: '',
-          options: { count: 1, partialImages: 0, format: 'png', extras: { image_size: '2K' } },
-          inputs: [
-            {
-              assetId: 'a',
-              handle: 'img_1',
-              mime: 'image/png',
-              load: async () => new Uint8Array(bytes)
-            }
-          ],
-          task: 'upscale'
-        }),
-        { signal: stopped.signal, onJob: async () => undefined }
-      )
-    expect(await failure(upscale(max))).toMatchObject({ kind: 'cancelled', charged: 'no' })
-    expect(
-      upscaleProblem({ width: 1024, height: 1024, bytes: max + 1, mime: 'image/png' }, '2K')
-    ).toMatch(/Google takes at most 20 MB in one request/)
-    expect(await failure(upscale(max + 1))).toMatchObject({ kind: 'bad_request', charged: 'no' })
-    expect(posts).toEqual([])
-  })
-})
-
-// ─── The phone and the queue (P1 1), its estimate (P3 14), its text (P2 12) ─
-
-describe('an Upscale goes only from the PC, as its image is now (P1 1)', () => {
-  let h: ChatHarness | undefined
-  afterEach(async () => {
-    vi.restoreAllMocks()
-    await h?.close()
-    h = undefined
-  })
-
-  /** A chat with one Nano Banana 3 image (the fake's 48×48 PNG). */
-  async function withImage() {
-    h = await chatHarness('upscale-review', { spending: { askAboveUsd: 100 } })
-    const s = h.chat.createSession()
-    await h.chat.send(s.id, h.draft('a glass apple', { mode: 'direct', imageModel: NB3 }))
-    await h.idle(s.id)
-    const made = h.db.assets.list().find((a) => a.sessionId === s.id)!
-    return { s, made, base: h.chat.defaults(s.id) }
-  }
-  const replyTo = (list: Message[], userId: string): Message | undefined =>
-    list.find((m) => m.role === 'assistant' && m.replyTo === userId)
-  /** A Direct image under way, held at Google once it's written down and held here. */
-  async function busy(sid: string): Promise<void> {
-    h!.gemini.hold()
-    const pear = await h!.chat.send(sid, h!.draft('a pear', { mode: 'direct', imageModel: NB3 }))
-    await until(
-      'the pear is written down',
-      async () => !!replyTo(await h!.messages(sid), pear.id)?.jobId,
-      harnessChanged(h!)
-    )
-  }
-
-  it('chat:send never carries an Upscale (from the window or the phone)', () => {
-    const draft = {
-      mode: 'direct',
-      chatModel: { provider: 'openai', model: 'gpt-6.2-sol' },
-      imageModel: NB3,
-      videoModel: null,
-      image: {
-        size: 'auto',
-        quality: 'auto',
-        count: 1,
-        format: 'png',
-        background: 'auto',
-        partialImages: 0,
-        extras: { image_size: '8K' }
-      },
-      reasoningEffort: 'default',
-      stream: false,
-      text: '',
-      attachments: [{ assetId: 'img1', role: 'edit' }]
-    }
-    expect(() => checkDraft({ ...draft, action: { kind: 'upscale', sourceId: 'img1' } })).toThrow(
-      /Invalid message: action/
-    )
-    expect(() =>
-      checkDraft({ ...draft, text: 'x', action: { kind: 'variation', sourceId: 'img1' } })
-    ).not.toThrow()
-  })
-
-  it('Retry from the phone is refused before anything is held, written down or sent', async () => {
-    const { s, made, base } = await withImage()
-    const action = { kind: 'upscale' as const, sourceId: made.id }
-    // An Upscale on the PC that Google turns down (busy: not charged).
-    h!.gemini.setScenario('busy')
-    const user = await h!.chat.runAction(s.id, base, action, { target: '2K' })
-    await h!.idle(s.id)
-    h!.gemini.setScenario('ok')
-    const failed = replyTo(await h!.messages(s.id), user.id)!
-    expect(failed.status).toBe('failed')
-    const posts = h!.gemini.bodies.length
-    const jobs = h!.jobs.all().length
-    const reserve = vi.spyOn(h!.spend, 'reserve')
-    await h!.chat.retry(s.id, failed.id, 'phone')
-    await h!.idle(s.id)
-    expect(h!.gemini.bodies.length).toBe(posts)
-    expect(h!.jobs.all().length).toBe(jobs)
-    expect(reserve).not.toHaveBeenCalled()
-    expect(replyTo(await h!.messages(s.id), user.id)!.confirm).toMatchObject({
-      reason: 'upscale',
-      blocked: true,
-      message: UPSCALE_PC_ONLY
-    })
-    // On the PC it goes.
-    await h!.chat.confirmRetry(s.id, failed.id, false)
-    await h!.chat.retry(s.id, failed.id)
-    await h!.idle(s.id)
-    expect(h!.gemini.bodies.length).toBe(posts + 1)
-    expect(h!.db.assets.list().some((a) => a.lineage?.kind === 'upscale')).toBe(true)
-    // Retry estimated it as an Upscale too (no thinking: P3 14).
-    const sentAgain = (await h!.messages(s.id)).find((m) => m.id === user.id)!
-    expect(sentAgain.estimate!.lines.some((l) => l.unit === 'output_token' && l.quantity > 0)).toBe(
-      false
-    )
-  })
-
-  it('a queued Upscale from the phone, or whose image is now too big to send, waits refused: nothing held, written down or sent', async () => {
-    const { s, made, base } = await withImage()
-    const action = { kind: 'upscale' as const, sourceId: made.id }
-    const reserve = vi.spyOn(h!.spend, 'reserve')
-    const begin = vi.spyOn(h!.jobs, 'begin')
-    const posts = h!.gemini.bodies.length
-    // Sent as the phone (the queue's own way in: chat:send can't carry one).
-    const fromPhone = await h!.chat.send(
-      s.id,
-      await h!.chat.actionDraft(base, action, { target: '2K' }),
-      'phone'
-    )
-    await h!.idle(s.id)
-    let mine = (await h!.messages(s.id)).find((m) => m.id === fromPhone.id)!
-    expect(mine.status).toBe('waiting')
-    expect(mine.confirm).toMatchObject({
-      reason: 'upscale',
-      blocked: true,
-      message: UPSCALE_PC_ONLY
-    })
-    expect(replyTo(await h!.messages(s.id), fromPhone.id)).toBeUndefined()
-    await h!.chat.removeQueued(s.id, fromPhone.id)
-
-    // From the PC, queued behind a reply; its image's record changes meanwhile.
-    await busy(s.id)
-    const queued = await h!.chat.runAction(s.id, base, action, { target: '2K' })
-    expect((await h!.messages(s.id)).find((m) => m.id === queued.id)!.status).toBe('queued')
-    const now = h!.db.assets.get(made.id)!
-    h!.db.assets.put({
-      ...now,
-      bytes: 25_000_000,
-      ...(now.facts ? { facts: { ...now.facts, bytes: 25_000_000 } } : {})
-    })
-    reserve.mockClear()
-    begin.mockClear()
-    h!.gemini.release()
-    await h!.idle(s.id)
-    mine = (await h!.messages(s.id)).find((m) => m.id === queued.id)!
-    expect(mine.status).toBe('waiting')
-    expect(mine.confirm).toMatchObject({ reason: 'upscale', blocked: true })
-    // The queue estimated it as an Upscale (no thinking: P3 14).
-    expect(mine.estimate!.lines.find((l) => l.unit === 'image_output_token')?.quantity).toBe(1680)
-    expect(mine.estimate!.lines.some((l) => l.unit === 'output_token' && l.quantity > 0)).toBe(
-      false
-    )
-    expect(mine.confirm!.message).toMatch(/This image is 25\.0 MB.*at most 20 MB in one request/)
-    expect(replyTo(await h!.messages(s.id), queued.id)).toBeUndefined()
-    // Only the pear went; the Upscale held nothing and wrote nothing down.
-    expect(h!.gemini.bodies.length).toBe(posts + 1)
-    expect(reserve).not.toHaveBeenCalled()
-    expect(begin).not.toHaveBeenCalled()
-  })
-
-  it('its estimate counts no thinking (P3 14), and a queued one has no words to change (P2 12)', async () => {
-    const { s, made, base } = await withImage()
-    const action = { kind: 'upscale' as const, sourceId: made.id }
-    const est = await h!.chat.estimateAction(s.id, base, action, { target: '2K' })
-    expect(est.cost.lines.some((l) => l.unit === 'output_token' && l.quantity > 0)).toBe(false)
-    expect(est.cost.lines.find((l) => l.unit === 'image_output_token')?.quantity).toBe(1680)
-    // An image Google makes (not an Upscale) still counts its thinking.
-    const made2 = estimateImage(
-      NB3.model,
-      { count: 1, partialImages: 0, extras: { image_size: '2K' } },
-      10,
-      1
-    )!
-    expect(made2.find((l) => l.unit === 'output_token')?.quantity).toBe(1000)
-    // Queued behind a reply: its text can't be edited.
-    await busy(s.id)
-    const queued = await h!.chat.runAction(s.id, base, action, { target: '2K' })
-    await expect(h!.chat.editQueued(s.id, queued.id, 'sharper')).rejects.toThrow(
-      'An Upscale has no words to change.'
-    )
-    h!.gemini.release()
-    await h!.idle(s.id)
   })
 })
 
@@ -694,25 +488,7 @@ describe('Open with Windows and Show in folder: a library file only (P1 5)', () 
       await mkdir(join(h.dataDir, 'uploads'), { recursive: true })
       await writeFile(upload, 'x')
       h.db.assets.put(asset({ id: 'up1', path: upload, source: 'upload' }))
-      registerIpc({
-        info: () => ({ version: '1.10.0' }),
-        fixtures: false,
-        dataDir: h.dataDir,
-        logsDir: join(h.dataDir, 'logs'),
-        libraryDir: () => h.library,
-        settings: { value: h.settings, update: () => h.settings },
-        secrets: {},
-        account: {},
-        registry: h.registry,
-        chat: h.chat,
-        db: h.db,
-        uploads: h.uploads,
-        trash: {},
-        spend: h.spend,
-        costs: {},
-        window: () => undefined,
-        applyTheme: () => undefined
-      } as unknown as IpcDeps)
+      ipcFor(h)
       electron.open.length = 0
       electron.show.length = 0
       await callAsPhone('assets:openFile', ['lib1'])
@@ -763,11 +539,9 @@ describe('a thumbnail address never serves the full file (P2 9)', () => {
   })
 })
 
-describe('labels (P3 13, P2 12)', () => {
-  it('8K is “8K (upscaled by Google)” wherever it’s shown, Upscale’s title too', () => {
+describe('labels (P3 13)', () => {
+  it('8K is “8K (upscaled by Google)” wherever it’s shown', () => {
     expect(sizeLabel('8K')).toBe('8K (upscaled by Google)')
     expect(sizeLabel('4K')).toBe('4K')
-    expect(upscaleTitle('8K')).toBe('Upscale to 8K (upscaled by Google), no prompt')
-    expect(upscaleTitle(undefined)).toBe('Upscale to 2K, no prompt')
   })
 })

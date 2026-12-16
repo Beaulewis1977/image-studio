@@ -18,7 +18,6 @@ import { roleOf } from '@/lib/attachments'
 import { PURPOSE_LABEL } from '@shared/edits'
 import {
   HOW,
-  isUpscale,
   NOT_RECORDED,
   sentDetails,
   sentPrompt,
@@ -336,8 +335,7 @@ function SentPanel({ asset: a, readOnly, onReused }: PanelProps) {
             <Copy /> Copy prompt
           </Button>
         )}
-        {/* An Upscale (1.10.0) had no words: there's nothing to reuse. */}
-        {!readOnly && a.sessionId && !isUpscale(a) && (
+        {!readOnly && a.sessionId && (
           <Button
             size="sm"
             variant="outline"

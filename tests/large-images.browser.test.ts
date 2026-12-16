@@ -3,7 +3,7 @@
 // preview and say so (the file is never changed), and the mask editor
 // refuses one before it's decoded, with Open with Windows and Show in folder
 // for a library file only. Round 1 of the review: cards, sent images and
-// Versions never ask for the full file; an Upscale reads as one everywhere.
+// Versions never ask for the full file; What was sent shows an 8K image's size.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
@@ -229,6 +229,9 @@ describe('large images (1.10.0)', () => {
       const small = cards.nth(1)
       await small.hover()
       await small.getByRole('button', { name: 'More actions' }).click()
+      // Round 2 of the review: Upscale is out of 1.10.0 (the agreed exit).
+      await page.getByRole('menuitem', { name: /Versions/ }).waitFor()
+      expect(await page.getByRole('menuitem', { name: /Upscale/ }).count()).toBe(0)
       await page.getByRole('menuitem', { name: /Versions/ }).click()
       const dialog = page.locator('[data-lineage-dialog]')
       await dialog.waitFor()
@@ -296,55 +299,8 @@ describe('large images (1.10.0)', () => {
   })
 })
 
-describe('Upscale (1.10.0)', () => {
-  it('from the image card: 8K is off for an image under 2K (with why), and 2K goes as the target', async ({
-    skip
-  }) => {
-    if (!h?.browser) return skip(unavailableReason)
-    const page = await openApp(h)
-    try {
-      await seed(page)
-      await page
-        .locator('[data-main-sidebar] [data-sidebar-row="pinned:s-4"] [data-row-main]')
-        .click()
-      const card = page.locator('[data-image-card="done"]').nth(1)
-      await card.hover()
-      await card.getByRole('button', { name: 'More actions' }).click()
-      await page.getByRole('menuitem', { name: 'Upscale… (Nano Banana 3)' }).click()
-      const dialog = page.locator('[data-image-action="upscale"]')
-      await dialog.waitFor()
-      expect(await dialog.locator('[data-action-model]').textContent()).toMatch(
-        /Nano Banana 3|gemini-nano-banana-3/
-      )
-      expect(await dialog.locator('[data-upscale-8k]').textContent()).toBe(
-        '8K (upscaled by Google) needs an image of at least 2K (this one is 1024×1024): upscale it to 2K first, then that one to 8K.'
-      )
-      await dialog.getByRole('combobox', { name: 'Upscale to' }).click()
-      // 8K is named as it's made (round 1 of the review), off here (under 2K).
-      expect(
-        await page
-          .getByRole('option', { name: '8K (upscaled by Google)' })
-          .getAttribute('data-disabled')
-      ).not.toBeNull()
-      await page.getByRole('option', { name: '4K' }).click()
-      const run = dialog.locator('[data-action-run]')
-      await expect.poll(() => run.textContent()).toBe('Upscale to 4K')
-      await expect.poll(() => run.isEnabled()).toBe(true)
-      await run.click()
-      await expect.poll(async () => (await calls(page, 'runImageAction')).length).toBe(1)
-      const [, action, o] = (await calls(page, 'runImageAction'))[0].args as [
-        string,
-        { kind: string; sourceId: string },
-        { target?: string }
-      ]
-      expect(action).toEqual({ kind: 'upscale', sourceId: 'img-small' })
-      expect(o.target).toBe('4K')
-    } finally {
-      await closePage(page)
-    }
-  })
-
-  it('an Upscale reads as one: in the chat, its queue and What was sent (with its size)', async ({
+describe('What was sent (1.10.0)', () => {
+  it('shows an 8K image’s size as “8K (upscaled by Google)”, in its settings and Copy details', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -358,120 +314,74 @@ describe('Upscale (1.10.0)', () => {
             stub: { chats: Record<string, unknown[]>; gallery: { images: unknown[] } }
           }
         ).stub
-        const send = (size: string) => ({
-          mode: 'direct',
-          chatModel: { provider: 'openai', model: 'gpt-6.2-sol' },
-          imageModel: { provider: 'google', model: 'gemini-nano-banana-3' },
-          videoModel: null,
-          image: {
-            size: 'auto',
-            quality: 'auto',
-            count: 1,
-            format: 'png',
-            background: 'auto',
-            partialImages: 0,
-            extras: { image_size: size }
-          },
-          reasoningEffort: 'default',
-          stream: false
-        })
         stub.gallery.images.unshift({
-          id: 'img-up',
-          path: 'C:\\Users\\alex\\Pictures\\Image Studio\\img-up.png',
-          name: 'img-up',
+          id: 'img-8k',
+          path: 'C:\\Users\\alex\\Pictures\\Image Studio\\img-8k.png',
+          name: 'img-8k',
           format: 'png',
           mime: 'image/png',
-          width: 4096,
-          height: 4096,
+          width: 8192,
+          height: 8192,
           sessionId: 's-4',
-          messageId: 'a-up',
+          messageId: 'a-8k',
+          prompt: 'a glass apple at 8K',
           options: {
             size: 'auto',
             quality: 'auto',
             count: 1,
             format: 'png',
             background: 'auto',
-            extras: { image_size: '8K' }
+            extras: { image_size: '8K', thinking_level: 'minimal' }
           },
           imageRef: { provider: 'google', model: 'gemini-nano-banana-3' },
-          lineage: { kind: 'upscale', parentId: 'img-small', inputIds: ['img-small'] },
           createdAt: now
         })
         stub.chats['s-4'].push(
           {
-            id: 'u-up',
+            id: 'u-8k',
             sessionId: 's-4',
             role: 'user',
             createdAt: now + 1,
             updatedAt: now + 1,
             status: 'done',
-            text: '',
-            send: send('8K'),
-            action: { kind: 'upscale', sourceId: 'img-small' },
-            attachments: [{ assetId: 'img-small', role: 'edit' }]
+            text: 'a glass apple at 8K'
           },
           {
-            id: 'a-up',
+            id: 'a-8k',
             sessionId: 's-4',
             role: 'assistant',
             createdAt: now + 2,
             updatedAt: now + 2,
             status: 'done',
             text: '',
-            replyTo: 'u-up',
-            items: [{ type: 'image', key: 'k3', at: 0, status: 'done', assetId: 'img-up' }]
-          },
-          {
-            id: 'q-up',
-            sessionId: 's-4',
-            role: 'user',
-            createdAt: now + 3,
-            updatedAt: now + 3,
-            status: 'queued',
-            queueOrder: 1,
-            text: '',
-            send: send('4K'),
-            action: { kind: 'upscale', sourceId: 'img-small' },
-            attachments: [{ assetId: 'img-small', role: 'edit' }]
+            replyTo: 'u-8k',
+            items: [{ type: 'image', key: 'k3', at: 0, status: 'done', assetId: 'img-8k' }]
           }
         )
       })
       await page
         .locator('[data-main-sidebar] [data-sidebar-row="pinned:s-4"] [data-row-main]')
         .click()
-      // In the chat: what it is, and no empty bubble.
-      await expect
-        .poll(() => page.locator('[data-user-action]').last().textContent())
-        .toBe('Upscale to 8K (upscaled by Google), no prompt')
-      expect(await page.locator('[data-user-text]').count()).toBe(1)
-      // In the queue: what it is, and nothing to edit.
-      const queued = page.locator('[data-queued-upscale]')
-      await expect.poll(() => queued.textContent()).toBe('Upscale to 4K, no prompt')
-      expect(await page.locator('[data-queue]').getByRole('button', { name: 'Edit' }).count()).toBe(
-        0
-      )
-      // What was sent: what it is, the size it asked for; nothing to reuse.
       const card = page.locator('[data-image-card="done"]').nth(2)
+      await card.waitFor()
       await card.hover()
       await card.getByRole('button', { name: 'More actions' }).click()
       await page.locator('[data-card-sent]').click()
       const sent = page.getByRole('dialog', { name: 'What was sent' })
-      await expect
-        .poll(() => sent.locator('[data-sent-prompt-from]').textContent())
-        .toBe('Upscale to 8K (upscaled by Google), no prompt')
       await sent.locator('summary', { hasText: /^Settings$/ }).click()
-      expect(
-        await sent
-          .locator('dt', { hasText: /^image_size$/ })
+      const value = (name: string) =>
+        sent
+          .locator('dt', { hasText: new RegExp(`^${name}$`) })
           .locator('xpath=following-sibling::dd[1]')
           .textContent()
-      ).toBe('8K (upscaled by Google)')
-      expect(await sent.locator('[data-reuse-direct]').count()).toBe(0)
+      // The settings inside extras show too (round 1 of the review), 8K named as it's made.
+      expect(await value('image_size')).toBe('8K (upscaled by Google)')
+      expect(await value('thinking_level')).toBe('minimal')
       await sent.getByRole('button', { name: 'Copy details' }).click()
       await expect.poll(async () => (await calls(page, 'copyText')).length).toBe(1)
       const details = String((await calls(page, 'copyText'))[0].args[0])
-      expect(details).toContain('Upscale to 8K (upscaled by Google), no prompt')
       expect(details).toContain('image_size 8K (upscaled by Google)')
+      expect(details).toContain('thinking_level minimal')
     } finally {
       await closePage(page)
     }

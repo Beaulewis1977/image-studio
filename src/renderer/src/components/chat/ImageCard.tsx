@@ -14,7 +14,6 @@ import {
   Copy,
   Download,
   Eraser,
-  Expand,
   Film,
   FolderOpen,
   GitBranch,
@@ -498,12 +497,6 @@ function ImageCardInner({
                 <DropdownMenuItem onSelect={() => setAction('background')}>
                   <Eraser /> Remove background…
                 </DropdownMenuItem>
-                {/* Upscale (1.10.0): PC only, a still image (never a GIF, SVG or video). */}
-                {!phone && asset && !isMoving(asset) && asset.format.toLowerCase() !== 'svg' && (
-                  <DropdownMenuItem onSelect={() => setAction('upscale')} data-card-upscale>
-                    <Expand /> Upscale… (Nano Banana 3)
-                  </DropdownMenuItem>
-                )}
                 <DropdownMenuItem onSelect={() => toComposer('reference')}>
                   <ImagePlus /> Use as reference
                 </DropdownMenuItem>

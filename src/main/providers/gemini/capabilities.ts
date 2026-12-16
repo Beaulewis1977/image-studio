@@ -18,7 +18,7 @@
 //   https://aistudio.google.com/docs/omni.md and docs/models/gemini-omni-flash.md (video)
 
 import type { ImageCaps, ModelInfo, OptionSpec, VideoCaps } from '@shared/providers/types'
-import { GEMINI_REQUEST_LIMIT_BYTES, upscaledLabel } from '@shared/upscale'
+import { upscaledLabel } from '@shared/options'
 
 export const GEMINI_ID = 'google'
 export const CAPABILITIES_CHECKED = '2026-12-15'
@@ -428,7 +428,7 @@ const INPUT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
  * the whole request body is measured against it, read as 20,000,000 bytes
  * (the smaller reading of "MB"). Each input stays well under it.
  */
-export const REQUEST_LIMIT_BYTES = GEMINI_REQUEST_LIMIT_BYTES
+export const REQUEST_LIMIT_BYTES = 20_000_000
 const INPUT_MAX_BYTES = 7 * 1024 * 1024
 
 function imageCaps(r: ImageRow): ImageCaps {

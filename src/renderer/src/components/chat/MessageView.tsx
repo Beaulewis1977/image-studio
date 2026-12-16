@@ -24,7 +24,6 @@ import type { Asset, Session } from '@shared/entities'
 import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { splitHelperReply } from '@shared/prompt-helper'
-import { upscaleTitle } from '@shared/upscale'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
 import { modelLabel, sentModelLabel, useCatalog } from '@/lib/models'
@@ -603,9 +602,7 @@ export const MessageView = memo(function MessageView({
                 ? 'Variations'
                 : m.action.kind === 'regenerate'
                   ? 'Regenerate'
-                  : m.action.kind === 'upscale'
-                    ? upscaleTitle(m.send?.image.extras.image_size)
-                    : 'Remove background'}
+                  : 'Remove background'}
             </div>
           )}
           {m.helper && (
@@ -614,15 +611,12 @@ export const MessageView = memo(function MessageView({
               Prompt helper
             </div>
           )}
-          {/* An Upscale sends no words (1.10.0): its line above says what it is. */}
-          {(m.text || m.action?.kind !== 'upscale') && (
-            <div
-              data-user-text
-              className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap"
-            >
-              {m.text}
-            </div>
-          )}
+          <div
+            data-user-text
+            className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap"
+          >
+            {m.text}
+          </div>
           <div className={cn(FOOTER, 'justify-end')} data-message-actions>
             {m.send && (
               <span className="mr-1">

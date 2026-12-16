@@ -17,7 +17,6 @@ import type {
 import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
 import { copyAsPicture, libraryFile } from './gallery/open-copy'
-import { UPSCALE_TARGETS } from '@shared/upscale'
 import { pushRecent } from '@shared/picker'
 import { restoreSize } from '@shared/print'
 import { modelRef, printSizeSchema } from '@shared/settings-schema'
@@ -582,13 +581,8 @@ export function registerIpc(d: IpcDeps): void {
     const { text: _t, ...b } = checkDraft({ ...(base as object), text: 'x' })
     void _t
     const a = action as { kind?: unknown; sourceId?: unknown } | null
-    const kind = oneOf(
-      a?.kind,
-      ['variation', 'regenerate', 'background', 'upscale'] as const,
-      'action'
-    )
+    const kind = oneOf(a?.kind, ['variation', 'regenerate', 'background'] as const, 'action')
     const opts = (o ?? {}) as {
-      target?: unknown
       count?: unknown
       note?: unknown
       copies?: unknown
@@ -600,9 +594,6 @@ export function registerIpc(d: IpcDeps): void {
       action: { kind, sourceId: checkId(a?.sourceId, 'image') },
       o: {
         ...(opts.imageModel !== undefined ? { imageModel: modelRef.parse(opts.imageModel) } : {}),
-        ...(opts.target !== undefined
-          ? { target: oneOf(opts.target, UPSCALE_TARGETS, 'target') }
-          : {}),
         ...(typeof opts.count === 'number' && Number.isInteger(opts.count)
           ? { count: Math.max(1, Math.min(10, opts.count)) }
           : {}),

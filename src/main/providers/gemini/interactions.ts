@@ -51,7 +51,6 @@ import {
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
 import { decodeBase64Strict, PART_PREFIX, unreadableAnswer } from './reply-stream'
-import { imageRequestBytes } from '@shared/upscale'
 
 export type Json = Record<string, unknown>
 
@@ -692,12 +691,12 @@ export async function runChat(
 export const MAX_IMAGE_ANSWER_BYTES = 400 * 1024 * 1024
 
 /**
- * How long an image request may take: 300 s, 8K and Upscale included. Google
- * asks for a client timeout of 300 s or more at 4K and 8K
- * (image-generation.md, checked 2026-12-15), but Electron's fetch (Undici)
- * ends any request whose answer hasn't started in 300 s (its headers and body
- * timeouts), so the app never promises more (round 1 of the review: a Known
- * limit; the real-data check records how long 8K takes).
+ * How long an image request may take: 300 s, 8K included. Google asks for a
+ * client timeout of 300 s or more at 4K and 8K (image-generation.md, checked
+ * 2026-12-15), but Electron's fetch (Undici) ends any request whose answer
+ * hasn't started in 300 s (its headers and body timeouts), so the app never
+ * promises more (round 1 of the review: a Known limit; the real-data check
+ * records how long 8K takes).
  */
 export const IMAGE_TIMEOUT_MS = 300_000
 
@@ -736,36 +735,19 @@ async function oneImage(
   // Transparent goes only with PNG (the options never pair it with JPEG).
   const background =
     mime === 'image/jpeg' ? undefined : imageBackgroundToSend(req.model, req.options.background)
-  // Upscale (1.10.0): images only (Google refuses any text with 400), and no
-  // aspect ratio (each image keeps its own), background or thinking level.
-  const upscale = req.task === 'upscale'
-  if (upscale && (req.model !== 'gemini-nano-banana-3' || req.inputs.length !== 1))
-    throw new ProviderError(
-      {
-        kind: 'bad_request',
-        title: 'Can’t upscale',
-        message: 'Upscale sends one image to Nano Banana 3.',
-        retryable: false
-      },
-      'no'
-    )
   const format: Json = {
     type: 'image',
-    ...(ratio && !upscale ? { aspect_ratio: ratio } : {}),
+    ...(ratio ? { aspect_ratio: ratio } : {}),
     ...(size ? { image_size: size } : {}),
     ...(mime ? { mime_type: mime } : {}),
-    ...(background && !upscale ? { background } : {})
+    ...(background ? { background } : {})
   }
   const body: Json = {
     model: req.model,
     store: false,
-    input: [{ type: 'user_input', content: upscale ? inputs : [textPart(req.prompt), ...inputs] }],
+    input: [{ type: 'user_input', content: [textPart(req.prompt), ...inputs] }],
     response_format: format,
-    ...(upscale
-      ? { generation_config: { image_config: { task: 'upscale' } } }
-      : level
-        ? { generation_config: { thinking_level: level } }
-        : {})
+    ...(level ? { generation_config: { thinking_level: level } } : {})
   }
   // Read as it arrives, each picture decoded on the way (1.10.0): an 8K image
   // is never held as the answer's text or inside its parsed JSON.
@@ -847,14 +829,9 @@ export async function runImages(
   // that comes back in it is kept.
   // The input images go inline; the whole request (prompt, images, options)
   // must fit in Google's 20 MB, measured before anything is sent.
-  const loaded: Uint8Array[] = []
-  for (const img of req.inputs) loaded.push(await img.load())
-  // Counted as the Upscale check counts it (one sum: imageRequestBytes). An
-  // Upscale sends no words.
-  const sent = req.inputs.map((img, i) => ({ mime: img.mime, bytes: loaded[i].byteLength }))
-  if (imageRequestBytes(req.task === 'upscale' ? '' : req.prompt, sent) > REQUEST_LIMIT_BYTES)
-    throw tooBig()
-  const inputs = req.inputs.map((img, i) => imagePart(img.mime, b64(loaded[i])))
+  const inputs: Json[] = []
+  for (const img of req.inputs) inputs.push(imagePart(img.mime, b64(await img.load())))
+  if (bodyBytes({ prompt: req.prompt, inputs }) + 4 * 1024 > REQUEST_LIMIT_BYTES) throw tooBig()
   if (ctx.signal.aborted)
     throw new ProviderError(
       { kind: 'cancelled', title: 'Stopped', message: 'The image was stopped.' },
