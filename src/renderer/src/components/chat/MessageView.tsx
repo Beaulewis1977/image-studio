@@ -24,6 +24,7 @@ import type { Asset, Session } from '@shared/entities'
 import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
 import { splitHelperReply } from '@shared/prompt-helper'
+import { upscaleTitle } from '@shared/upscale'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost, costBreakdown } from '@/lib/cost'
 import { modelLabel, sentModelLabel, useCatalog } from '@/lib/models'
@@ -32,7 +33,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Tooltip } from '../ui/tooltip'
 import { ImageCard } from './ImageCard'
-import { assetUrl } from '@/lib/attachments'
+import { imageUrl } from '@/lib/attachments'
 import { fileTrays } from '@/lib/composer-drafts'
 import { FileChips } from './FileTray'
 import { startDraft } from '@/lib/composer-drafts'
@@ -578,7 +579,8 @@ export const MessageView = memo(function MessageView({
                   title={`${a.role === 'edit' ? 'Edited' : 'Reference'}${a.maskId ? ' · with a mask' : a.markupId ? ' · with markup' : ''}${a.changes?.length ? ` · sent as a copy (${a.changes.map((c) => COPY_CHANGE_LABEL[c]).join(', ')})` : ''}`}
                 >
                   <img
-                    src={assetUrl(a.assetId)}
+                    // Its thumbnail, never the full file (1.10.0: one may be 8K).
+                    src={imageUrl(a.assetId, 'thumb-256')}
                     alt={a.role === 'edit' ? 'The image to edit' : 'A reference image'}
                     className="size-full object-cover"
                   />
@@ -601,7 +603,9 @@ export const MessageView = memo(function MessageView({
                 ? 'Variations'
                 : m.action.kind === 'regenerate'
                   ? 'Regenerate'
-                  : 'Remove background'}
+                  : m.action.kind === 'upscale'
+                    ? upscaleTitle(m.send?.image.extras.image_size)
+                    : 'Remove background'}
             </div>
           )}
           {m.helper && (
@@ -610,12 +614,15 @@ export const MessageView = memo(function MessageView({
               Prompt helper
             </div>
           )}
-          <div
-            data-user-text
-            className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap"
-          >
-            {m.text}
-          </div>
+          {/* An Upscale sends no words (1.10.0): its line above says what it is. */}
+          {(m.text || m.action?.kind !== 'upscale') && (
+            <div
+              data-user-text
+              className="selectable rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap"
+            >
+              {m.text}
+            </div>
+          )}
           <div className={cn(FOOTER, 'justify-end')} data-message-actions>
             {m.send && (
               <span className="mr-1">

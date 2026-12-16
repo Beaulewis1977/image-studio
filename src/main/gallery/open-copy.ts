@@ -1,9 +1,13 @@
-// Copy image and Open with Windows, for the image card and the gallery
-// (1.10.0: what a large image may and may not do). The file itself is never
-// changed.
+// Copy image, Open with Windows and Show in folder, for the image card and
+// the gallery (1.10.0: what a large image may and may not do). The file
+// itself is never changed.
 
+import { realpath } from 'node:fs/promises'
+import { extname, join, resolve } from 'node:path'
 import type { Asset } from '@shared/entities'
-import { isLargeImage, largeSize } from '@shared/edits'
+import { copyRefusal, inLibrary } from '@shared/edits'
+import { isInside } from '../core/safe-paths'
+import { TRASH_DIR } from '../services/trash'
 
 export interface PictureDecoder {
   /** The image decoded (Electron's nativeImage: on the main thread). */
@@ -18,10 +22,8 @@ export interface PictureDecoder {
  * hold the whole app for seconds.
  */
 export async function copyAsPicture(a: Asset, d: PictureDecoder): Promise<void> {
-  if (isLargeImage(a))
-    throw new Error(
-      `This image is too large to copy as a picture (${largeSize(a)}). Use Save a copy, Open with Windows or Show in folder.`
-    )
+  const refused = copyRefusal(a, false)
+  if (refused) throw new Error(refused)
   const img = d.decode(a.path)
   if (img.isEmpty())
     throw new Error('This image can’t be copied (the clipboard doesn’t take its format).')
@@ -29,12 +31,64 @@ export async function copyAsPicture(a: Asset, d: PictureDecoder): Promise<void> 
 }
 
 /**
- * Open with Windows: the file's path, for an image or video only. Never an
- * SVG (a browser would open it, scripts and all) or another kind of file.
+ * The file types Open with Windows and Show in folder may point at, by the
+ * format an image or video was saved as: its own extension only. An SVG
+ * only to show in its folder (opened, a browser would run it).
  */
-export function openableFile(a: Asset): string {
-  const svg = a.format.toLowerCase() === 'svg' || /svg/i.test(a.mime ?? '')
-  if (svg || (a.media !== undefined && a.media !== 'image' && a.media !== 'video'))
-    throw new Error('This file opens in Image Studio only.')
-  return a.path
+const TYPES: Record<string, readonly string[]> = {
+  png: ['.png'],
+  jpg: ['.jpg', '.jpeg'],
+  jpeg: ['.jpg', '.jpeg'],
+  webp: ['.webp'],
+  gif: ['.gif'],
+  avif: ['.avif'],
+  mp4: ['.mp4'],
+  webm: ['.webm']
+}
+
+export interface LibraryRoots {
+  /** The app's data folder (uploads, layers, files waiting for the library): never. */
+  dataDir: string
+  /** The library folder now. */
+  library: string
+}
+
+const NOT_HERE = 'Only an image or video saved in your library folder opens from here.'
+
+/**
+ * The file Open with Windows (`open`) or Show in folder (`show`) may point at
+ * (round 1 of the 1.10.0 review; Show in folder had no check before): an
+ * image's or a video's own file, by its id only. Its real path (links and
+ * junctions followed) must be inside its library folder (the one now, or the
+ * one it was saved to), not in that folder's .trash and never in the app's
+ * data folder (uploads, layers and files waiting for the library get no
+ * button), with its format's own extension. Returns that real path.
+ */
+export async function libraryFile(
+  a: Asset,
+  roots: LibraryRoots,
+  action: 'open' | 'show'
+): Promise<string> {
+  const format = a.format.toLowerCase()
+  const types = format === 'svg' ? (action === 'show' ? ['.svg'] : []) : (TYPES[format] ?? [])
+  if (!inLibrary(a) || !types.includes(extname(a.path).toLowerCase())) throw new Error(NOT_HERE)
+  const root = [roots.library, a.libraryRoot].find((r) => !!r && isInside(a.path, r))
+  if (!root) throw new Error(NOT_HERE)
+  let real: string
+  let lib: string
+  try {
+    real = await realpath(a.path)
+    lib = await realpath(root)
+  } catch {
+    throw new Error('The file isn’t where it was saved: use Locate… in the gallery.')
+  }
+  const data = await realpath(roots.dataDir).catch(() => resolve(roots.dataDir))
+  if (
+    !isInside(real, lib) ||
+    isInside(real, join(lib, TRASH_DIR)) ||
+    isInside(real, data) ||
+    !types.includes(extname(real).toLowerCase())
+  )
+    throw new Error(NOT_HERE)
+  return real
 }

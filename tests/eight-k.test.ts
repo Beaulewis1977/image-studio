@@ -1,7 +1,8 @@
 // 8K on Nano Banana 3 (1.10.0): offered on that model only, labelled as
 // upscaled (Google says 8K outputs "require additional upsampling time"),
-// billed as 11,340 image tokens ($0.3402), sent as "8K" with 600 s to
-// answer, PNG with a transparent background as at every other size. Fake
+// billed as 11,340 image tokens ($0.3402), sent as "8K" with 300 s to
+// answer (Electron's fetch gives no more: round 1 of the review), PNG with a
+// transparent background as at every other size. Fake
 // server only: nothing real is called or charged.
 
 import { describe, expect, it } from 'vitest'
@@ -39,7 +40,9 @@ describe('8K on Nano Banana 3 (1.10.0)', () => {
       { value: '4K', label: '4K' },
       { value: '8K', label: '8K (upscaled by Google)' }
     ])
-    expect(r.help).toMatch(/8K is about 67 megapixels.*upscaling step at Google/)
+    expect(r.help).toMatch(
+      /8K \(upscaled by Google\) is about 67 megapixels.*upscaling step at Google/
+    )
     for (const m of ['gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3-pro-image']) {
       expect(sizes(m).choices.map((c) => c.value)).not.toContain('8K')
       expect(imageSizeToSend(m, '8K')).toBeUndefined()
@@ -61,7 +64,7 @@ describe('8K on Nano Banana 3 (1.10.0)', () => {
     expect(bound.find((l) => l.unit === 'output_token')?.quantity).toBe(imageMaxOutput(NB3))
   })
 
-  it('sent as "8K" with 600 s to answer; a transparent PNG as at every size', async () => {
+  it('sent as "8K" with 300 s to answer (as every size); a transparent PNG as at every size', async () => {
     const server = await startFakeGemini()
     const c = new GeminiClient({
       base: server.base,
@@ -97,7 +100,7 @@ describe('8K on Nano Banana 3 (1.10.0)', () => {
       })
       expect(out.usage.find((l) => l.unit === 'image_output_token')?.quantity).toBe(11340)
       await run('4K')
-      expect(timeouts).toEqual([600_000, 300_000])
+      expect(timeouts).toEqual([300_000, 300_000])
     } finally {
       await server.close()
     }

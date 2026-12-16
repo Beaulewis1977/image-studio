@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Asset } from '../src/shared/entities'
 import { isLargeImage, LARGE_IMAGE_PIXELS, largeSize } from '../src/shared/edits'
-import { copyAsPicture, openableFile } from '../src/main/gallery/open-copy'
+import { copyAsPicture } from '../src/main/gallery/open-copy'
 import type { ContextImage, ContextItem } from '../src/main/providers/types'
 import { imageLine, pixelsToSend } from '../src/main/providers/context-images'
 import { toInput as openaiInput } from '../src/main/providers/openai/responses'
@@ -49,7 +49,7 @@ describe('the line (1.10.0)', () => {
   })
 })
 
-describe('Copy image and Open with Windows (1.10.0)', () => {
+describe('Copy image (1.10.0)', () => {
   const decoder = () => {
     const decoded: string[] = []
     const written: Buffer[] = []
@@ -81,20 +81,8 @@ describe('Copy image and Open with Windows (1.10.0)', () => {
     expect(small.written).toHaveLength(1)
   })
 
-  it('Open with Windows: an image or a video, never an SVG or another kind of file', () => {
-    expect(openableFile(asset({ media: 'image' }))).toBe('C:/lib/apple.png')
-    expect(openableFile(asset({}))).toBe('C:/lib/apple.png')
-    expect(openableFile(asset({ media: 'video', format: 'mp4', mime: 'video/mp4' }))).toBe(
-      'C:/lib/apple.png'
-    )
-    for (const o of [
-      { format: 'svg', mime: 'image/svg+xml' },
-      { format: 'SVG', mime: 'image/png' },
-      { media: 'document' as const, format: 'pdf', mime: 'application/pdf' },
-      { media: 'audio' as const, format: 'mp3', mime: 'audio/mpeg' }
-    ])
-      expect(() => openableFile(asset(o))).toThrow(/opens in Image Studio only/)
-  })
+  // Open with Windows and Show in folder (which file, checked on disk): see
+  // high-res-review.test.ts (round 1 of the review).
 })
 
 describe('a large image goes to a chat model as its text line (1.10.0)', () => {

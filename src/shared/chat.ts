@@ -148,6 +148,11 @@ export interface ConfirmNeed {
     | 'billed-to-card'
     /** 1.9.0: its chat or image model is hidden or not available (a stop: pick another). */
     | 'model-unavailable'
+    /**
+     * 1.10.0 (round 1 of the review): an Upscale that can't go as it is (from
+     * the phone, or an image Google won't take as it is now): a stop.
+     */
+    | 'upscale'
   /**
    * What an OK for this card covers (see gate.ts): each reason, each budget
    * (`budget:<scope>`), card charges up to an amount. Only these.

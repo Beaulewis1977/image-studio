@@ -36,6 +36,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Slider } from '../ui/slider'
 import { Tooltip } from '../ui/tooltip'
+import type { Asset } from '@shared/entities'
 import { isLargeImage, largeSize } from '@shared/edits'
 import { LargeImageNote } from './LargeImage'
 
@@ -135,10 +136,8 @@ export function MaskEditor({
   const [saving, setSaving] = useState(false)
   const [askDiscard, setAskDiscard] = useState(false)
   /** A large image (1.10.0): never decoded here, refused with what to do instead. */
-  const [large, setLarge] = useState<{ assetId: string; width: number; height: number } | null>(
-    null
-  )
-  const tooLarge = large?.assetId === assetId ? large : null
+  const [large, setLarge] = useState<Asset | null>(null)
+  const tooLarge = large?.id === assetId ? large : null
   const space = useRef(false)
   const drag = useRef<null | {
     mode: 'paint' | 'pan' | 'box' | 'pinch'
@@ -175,7 +174,7 @@ export function MaskEditor({
         const a = await api.getAsset(assetId).catch(() => null)
         if (!live) return
         if (a?.width && a.height && isLargeImage(a)) {
-          setLarge({ assetId, width: a.width, height: a.height })
+          setLarge(a)
           return
         }
         const bmp = await bitmapOf(await api.imageBytes(assetId))
@@ -442,7 +441,7 @@ export function MaskEditor({
               {kind === 'mask' ? 'Can’t paint a mask on this image' : 'Can’t mark up this image'}
             </D.Title>
             <LargeImageNote
-              assetId={assetId}
+              asset={tooLarge}
               text={`Masks and markup can be painted on images up to 40 megapixels; this one is ${largeSize(tooLarge)}. Make a smaller copy first (Convert → Resize), or work on it in another app.`}
             />
             <div className="flex justify-end">

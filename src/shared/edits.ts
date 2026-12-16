@@ -312,6 +312,47 @@ export function largeSize(a: { width?: number; height?: number }): string {
   return `${a.width}×${a.height}, ${mp} MP`
 }
 
+/**
+ * Copy image refuses a large image (1.10.0) before it's decoded, on the PC
+ * and the phone alike (round 1 of the review): why, in words. Null: it can
+ * be copied.
+ */
+export function copyRefusal(
+  a: { width?: number; height?: number } | null | undefined,
+  phone: boolean
+): string | null {
+  if (!a || !isLargeImage(a)) return null
+  return `This image is too large to copy as a picture (${largeSize(a)}). ${phone ? 'Use Save to phone.' : 'Use Save a copy, Open with Windows or Show in folder.'}`
+}
+
+/**
+ * Show in folder and Open with Windows are offered (round 1 of the 1.10.0
+ * review) only for an image or video saved in the library: never an upload,
+ * a mask or markup layer, or a file still waiting for the library folder
+ * (those are in the app's own data folder). Open with Windows: never an SVG
+ * (a browser would open it, scripts and all). The PC checks the file itself
+ * again (gallery/open-copy.ts).
+ */
+export function inLibrary(a: { pending?: boolean; source?: string; media?: string }): boolean {
+  const source = a.source ?? 'generated'
+  return (
+    !a.pending &&
+    source !== 'upload' &&
+    source !== 'mask' &&
+    source !== 'markup' &&
+    (a.media === undefined || a.media === 'image' || a.media === 'video')
+  )
+}
+
+export function opensWithWindows(a: {
+  pending?: boolean
+  source?: string
+  media?: string
+  format: string
+}): boolean {
+  return inLibrary(a) && a.format.toLowerCase() !== 'svg'
+}
+
 /** File types refused outright, with what to do instead. */
 export const REFUSED_TYPES: Record<string, string> = {
   'image/heic':

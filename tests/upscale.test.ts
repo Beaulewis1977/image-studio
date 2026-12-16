@@ -7,8 +7,8 @@
 
 import { appendFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
-import { twoKTier, UPSCALE_MAX_INPUT_BYTES, upscaleProblem } from '../src/shared/upscale'
-import { imageTimeoutMs, runImages } from '../src/main/providers/gemini/interactions'
+import { imageRequestBytes, twoKTier, upscaleProblem } from '../src/shared/upscale'
+import { runImages } from '../src/main/providers/gemini/interactions'
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { FAKE_GEMINI_KEY, startFakeGemini } from '../tools/fake-gemini/server'
@@ -28,25 +28,34 @@ describe('Google’s upscaling rules (1.10.0)', () => {
   })
 
   it('refused as it is (never shrunk): sides, total, shape, 20 MB, and 8K from under 2K', () => {
-    const ok = { width: 1024, height: 1024, bytes: 2_000_000 }
+    const ok = { width: 1024, height: 1024, bytes: 2_000_000, mime: 'image/png' }
     expect(upscaleProblem(ok, '2K')).toBeNull()
     expect(upscaleProblem(ok, '4K')).toBeNull()
-    expect(upscaleProblem(ok, '8K')).toMatch(/8K needs an image of at least 2K/)
+    expect(upscaleProblem(ok, '8K')).toMatch(
+      /8K \(upscaled by Google\) needs an image of at least 2K/
+    )
     expect(upscaleProblem({ ...ok, width: 2048, height: 2048 }, '8K')).toBeNull()
     expect(upscaleProblem({ ...ok, width: 12, height: 100 }, '2K')).toMatch(/16 to 16,384 px/)
     expect(upscaleProblem({ ...ok, width: 16_400, height: 2000 }, '2K')).toMatch(/16,384/)
     expect(upscaleProblem({ ...ok, width: 9000, height: 9000 }, '2K')).toMatch(/8192×8192/)
     expect(upscaleProblem({ ...ok, width: 1800, height: 200 }, '2K')).toMatch(/8:1/)
-    expect(upscaleProblem({ ...ok, bytes: UPSCALE_MAX_INPUT_BYTES }, '2K')).toBeNull()
-    expect(upscaleProblem({ ...ok, bytes: UPSCALE_MAX_INPUT_BYTES + 1 }, '2K')).toMatch(
+    // Google's 20 MB, counted as the provider counts the request (imageRequestBytes).
+    const fits = (bytes: number) =>
+      imageRequestBytes('', [{ mime: 'image/png', bytes }]) <= 20_000_000
+    expect(fits(14_990_000)).toBe(true)
+    expect(upscaleProblem({ ...ok, bytes: 14_990_000 }, '2K')).toBeNull()
+    expect(fits(15_000_000)).toBe(false)
+    expect(upscaleProblem({ ...ok, bytes: 15_000_000 }, '2K')).toMatch(
       /at most 20 MB in one request.*never shrinks it.*JPEG copy/
     )
-    expect(upscaleProblem({ width: 0, height: 0, bytes: 1 }, '2K')).toMatch(/size couldn’t be read/)
+    expect(upscaleProblem({ width: 0, height: 0, bytes: 1, mime: 'image/png' }, '2K')).toMatch(
+      /size couldn’t be read/
+    )
   })
 })
 
 describe('what an Upscale sends (1.10.0)', () => {
-  it('the image only, the task, the size and PNG; no aspect ratio or thinking; 600 s', async () => {
+  it('the image only, the task, the size and PNG; no aspect ratio or thinking; 300 s', async () => {
     const server = await startFakeGemini()
     const c = new GeminiClient({
       base: server.base,
@@ -97,8 +106,7 @@ describe('what an Upscale sends (1.10.0)', () => {
         mime_type: 'image/png'
       })
       expect(body.generation_config).toEqual({ image_config: { task: 'upscale' } })
-      expect(timeouts).toEqual([600_000])
-      expect(imageTimeoutMs('2K', 'upscale')).toBe(600_000)
+      expect(timeouts).toEqual([300_000])
       expect(out.results).toHaveLength(1)
     } finally {
       await server.close()
@@ -163,10 +171,10 @@ describe('Upscale in the app (1.10.0)', () => {
     const spent = rows()
     const action = { kind: 'upscale' as const, sourceId: made.id }
     await expect(h!.chat.runAction(s.id, base, action, { target: '8K' })).rejects.toThrow(
-      /8K needs an image of at least 2K \(this one is 48×48\)/
+      /8K \(upscaled by Google\) needs an image of at least 2K \(this one is 48×48\)/
     )
     // A file too big to go in one request (its real size: the facts are read from it).
-    appendFileSync(made.path, Buffer.alloc(UPSCALE_MAX_INPUT_BYTES))
+    appendFileSync(made.path, Buffer.alloc(15_000_000))
     await expect(h!.chat.runAction(s.id, base, action, { target: '2K' })).rejects.toThrow(
       /Google takes at most 20 MB in one request/
     )

@@ -1,9 +1,13 @@
 // What the app says where it can't show (or work on) a large image (1.10.0:
 // over 40 MP, see LARGE_IMAGE_PIXELS): why, and on the PC, Open with Windows
-// and Show in folder. The file itself is always kept exactly as it is.
+// and Show in folder, only for a file in the library folder (never an
+// upload, a layer or a file waiting for the library: round 1 of the review).
+// The file itself is always kept exactly as it is.
 
 import { ExternalLink, FolderOpen } from 'lucide-react'
 import { toast } from 'sonner'
+import type { Asset } from '@shared/entities'
+import { inLibrary, opensWithWindows } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { onPhone } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -17,14 +21,16 @@ const run = (p: Promise<unknown>): void => {
 }
 
 export function LargeImageNote({
-  assetId,
+  asset,
   text,
   className
 }: {
-  assetId: string
+  asset: Asset
   text: string
   className?: string
 }) {
+  const open = !onPhone() && opensWithWindows(asset)
+  const show = !onPhone() && inLibrary(asset)
   return (
     <div
       className={cn(
@@ -34,14 +40,22 @@ export function LargeImageNote({
       data-large-note
     >
       <span>{text}</span>
-      {!onPhone() && (
+      {(open || show) && (
         <span className="flex gap-1.5">
-          <Button size="xs" variant="outline" onClick={() => run(api.openImageFile(assetId))}>
-            <ExternalLink /> Open with Windows
-          </Button>
-          <Button size="xs" variant="outline" onClick={() => run(api.showImageInFolder(assetId))}>
-            <FolderOpen /> Show in folder
-          </Button>
+          {open && (
+            <Button size="xs" variant="outline" onClick={() => run(api.openImageFile(asset.id))}>
+              <ExternalLink /> Open with Windows
+            </Button>
+          )}
+          {show && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => run(api.showImageInFolder(asset.id))}
+            >
+              <FolderOpen /> Show in folder
+            </Button>
+          )}
         </span>
       )}
     </div>

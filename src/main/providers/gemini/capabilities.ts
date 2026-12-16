@@ -18,6 +18,7 @@
 //   https://aistudio.google.com/docs/omni.md and docs/models/gemini-omni-flash.md (video)
 
 import type { ImageCaps, ModelInfo, OptionSpec, VideoCaps } from '@shared/providers/types'
+import { GEMINI_REQUEST_LIMIT_BYTES, upscaledLabel } from '@shared/upscale'
 
 export const GEMINI_ID = 'google'
 export const CAPABILITIES_CHECKED = '2026-12-15'
@@ -165,7 +166,7 @@ const IMAGE_ROWS: ImageRow[] = [
   {
     id: 'gemini-nano-banana-3',
     label: 'Nano Banana 3',
-    blurb: 'Google’s newest image model, up to 8K (released December 2026)',
+    blurb: 'Google’s newest image model, up to 8K (upscaled by Google; released December 2026)',
     // Each size is billed as these image tokens at every ratio (the guide's
     // table and the pricing page agree; checked 2026-12-15). 8K (1.10.0):
     // about 67 MP by area (8192×8192, 10880×6120…); Google says 8K outputs
@@ -427,7 +428,7 @@ const INPUT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
  * the whole request body is measured against it, read as 20,000,000 bytes
  * (the smaller reading of "MB"). Each input stays well under it.
  */
-export const REQUEST_LIMIT_BYTES = 20_000_000
+export const REQUEST_LIMIT_BYTES = GEMINI_REQUEST_LIMIT_BYTES
 const INPUT_MAX_BYTES = 7 * 1024 * 1024
 
 function imageCaps(r: ImageRow): ImageCaps {
@@ -439,11 +440,11 @@ function imageCaps(r: ImageRow): ImageCaps {
       kind: 'choice',
       label: 'Resolution',
       help: r.sizes['8K']
-        ? 'Bigger images cost more (Google bills each size as a set number of image tokens). 8K is about 67 megapixels: a large file that can take a few minutes, made with an upscaling step at Google.'
+        ? `Bigger images cost more (Google bills each size as a set number of image tokens). ${upscaledLabel('8K')} is about 67 megapixels: a large file that can take a few minutes, made with an upscaling step at Google.`
         : 'Bigger images cost more (Google bills each size as a set number of image tokens).',
       choices: sizes.map((s) => ({
         value: s,
-        label: s === '512' ? '512 px' : r.upscaled?.includes(s) ? `${s} (upscaled by Google)` : s
+        label: s === '512' ? '512 px' : r.upscaled?.includes(s) ? upscaledLabel(s) : s
       })),
       default: r.defaultSize
     })

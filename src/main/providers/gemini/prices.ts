@@ -253,19 +253,25 @@ export function boundChat(model: string, input: RequestSize): UsageLine[] | null
 /** Thinking an image model is expected to use per picture (an estimate; real usage shows the rest). */
 const THINKING_ESTIMATE = 1_000
 
-/** One image request per picture: its estimate. */
+/**
+ * One image request per picture: its estimate. An Upscale (1.10.0) counts no
+ * thinking: Google says thinking has no effect there (it's billed as its
+ * input image and the output at its size).
+ */
 export function estimateImage(
   model: string,
   o: ImageOptions,
   promptChars: number,
-  inputs: number | ImageDims[]
+  inputs: number | ImageDims[],
+  task?: 'upscale'
 ): UsageLine[] | null {
   const per = imageOutputTokens(model, o.extras.image_size as string | undefined)
   if (per === null) return null
   const list: ImageDims[] =
     typeof inputs === 'number' ? Array.from({ length: inputs }, () => ({})) : inputs
   const count = Math.max(1, o.count)
-  const thinks = !!imageRow(model)?.thinking || model === 'gemini-3-pro-image'
+  const thinks =
+    task !== 'upscale' && (!!imageRow(model)?.thinking || model === 'gemini-3-pro-image')
   return usage(
     'image',
     { provider: GEMINI_ID, model },

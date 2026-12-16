@@ -16,7 +16,7 @@ import type {
 } from '@shared/api'
 import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
-import { copyAsPicture, openableFile } from './gallery/open-copy'
+import { copyAsPicture, libraryFile } from './gallery/open-copy'
 import { UPSCALE_TARGETS } from '@shared/upscale'
 import { pushRecent } from '@shared/picker'
 import { restoreSize } from '@shared/print'
@@ -651,19 +651,22 @@ export function registerIpc(d: IpcDeps): void {
         ])
     })
   )
-  // Open with Windows (1.10.0): an image or video in the app Windows picks
-  // for it (for one the app shows only smaller, or can't show).
+  // Open with Windows (1.10.0) and Show in folder: by id only, and only an
+  // image or video file in its library folder, checked (libraryFile: round 1
+  // of the 1.10.0 review; Show in folder had no check before).
+  const roots = () => ({ dataDir: d.dataDir, library: d.libraryDir() })
   handle('assets:openFile', async (_e, id: unknown) => {
-    const path = openableFile(asset(id))
+    const a = asset(id)
     // Fixtures mode shows fake paths only: nothing real is opened.
     if (d.fixtures) return
-    const err = await shell.openPath(path)
+    const err = await shell.openPath(await libraryFile(a, roots(), 'open'))
     if (err) throw new Error(err)
   })
-  handle('assets:show', (_e, id: unknown) => {
+  handle('assets:show', async (_e, id: unknown) => {
     const a = asset(id)
     // Fixtures mode shows fake paths only: no real folder is opened.
-    if (!d.fixtures) shell.showItemInFolder(a.path)
+    if (d.fixtures) return
+    shell.showItemInFolder(await libraryFile(a, roots(), 'show'))
   })
   handle('assets:saveCopy', async (_e, id: unknown) => {
     const a = asset(id)

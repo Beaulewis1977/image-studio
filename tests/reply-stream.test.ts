@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { BodyTooLargeError } from '../src/main/net/http'
 import { PART_PREFIX, readDecoding } from '../src/main/providers/gemini/reply-stream'
 import {
-  imageTimeoutMs,
+  IMAGE_TIMEOUT_MS,
   MAX_IMAGE_ANSWER_BYTES,
   runImages
 } from '../src/main/providers/gemini/interactions'
@@ -123,9 +123,8 @@ describe('image answers and their time (1.10.0)', () => {
     expect(MAX_IMAGE_ANSWER_BYTES).toBe(400 * 1024 * 1024)
   })
 
-  it('8K gets 600 s (Google asks for 300 s or more at 4K and 8K); others 300 s', () => {
-    expect(imageTimeoutMs('8K')).toBe(600_000)
-    for (const s of ['4K', '2K', '1K', '512', undefined]) expect(imageTimeoutMs(s)).toBe(300_000)
+  it('300 s for every size (Electron’s fetch ends any answer that hasn’t started by then)', () => {
+    expect(IMAGE_TIMEOUT_MS).toBe(300_000)
   })
 })
 

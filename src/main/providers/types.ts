@@ -391,12 +391,16 @@ export interface Estimator {
     promptBytes: number,
     inputs: ImageDims[]
   ): UsageLine[] | null
-  /** `inputs`: the input images that go (their sizes, when known), or how many. */
+  /**
+   * `inputs`: the input images that go (their sizes, when known), or how
+   * many. `task`: an Upscale (1.10.0; thinking has no effect there).
+   */
   image?(
     model: string,
     options: ImageOptions,
     promptChars: number,
-    inputs: number | ImageDims[]
+    inputs: number | ImageDims[],
+    task?: 'upscale'
   ): UsageLine[] | null
   /** `inputs`: how many input images go (a start image or references). */
   video?(

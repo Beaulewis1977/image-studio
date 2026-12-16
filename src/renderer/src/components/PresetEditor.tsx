@@ -13,7 +13,7 @@ import { PRESET_MAX_IMAGES, type PresetReference, type PresetTemplate } from '@s
 import { MaskEditor } from './edit/MaskEditor'
 import type { SkillInfo } from '@shared/skills'
 import { api } from '@/lib/api'
-import { ASSET_DRAG, assetUrl } from '@/lib/attachments'
+import { ASSET_DRAG, imageUrl } from '@/lib/attachments'
 import { RoleFields } from './chat/RoleFields'
 import type { PresetDraft } from '@/lib/presets'
 import { savePreset, usePresetEditor } from '@/lib/presets'
@@ -222,7 +222,11 @@ function Form({ draft }: { draft: PresetDraft }) {
             {template ? (
               <div className="flex items-start gap-2" data-preset-template>
                 <div className="checkerboard relative h-20 w-28 shrink-0 overflow-hidden rounded-md border border-border">
-                  <img src={assetUrl(template.assetId)} alt="" className="size-full object-cover" />
+                  <img
+                    src={imageUrl(template.assetId, 'thumb-256')}
+                    alt=""
+                    className="size-full object-cover"
+                  />
                   <button
                     type="button"
                     onClick={() => setTemplate(null)}
@@ -276,7 +280,11 @@ function Form({ draft }: { draft: PresetDraft }) {
                       Image missing (in the Trash or deleted)
                     </div>
                   ) : (
-                    <img src={assetUrl(r.assetId)} alt="" className="size-full object-cover" />
+                    <img
+                      src={imageUrl(r.assetId, 'thumb-256')}
+                      alt=""
+                      className="size-full object-cover"
+                    />
                   )}
                   <button
                     type="button"

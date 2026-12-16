@@ -21,7 +21,7 @@ import {
 } from '../../net/http'
 import { ProviderError } from '../types'
 import { classifyGeminiError, geminiTransport } from './errors'
-import { readDecoding, type DecodedAnswer } from './reply-stream'
+import { readDecoding, unreadableAnswer, type DecodedAnswer } from './reply-stream'
 
 export const API_REVISION = '2026-05-20'
 export const GEMINI_PATHS = ['/models', '/interactions'] as const
@@ -200,16 +200,7 @@ export class GeminiClient {
       } catch (err) {
         if (err instanceof BodyTooLargeError) err.status = res.status
         // Google made it, but what came back isn't an answer the app can read.
-        if (err instanceof SyntaxError)
-          throw new ProviderError(
-            {
-              kind: 'unknown',
-              title: 'Unexpected answer',
-              message: 'Google’s answer couldn’t be read, so nothing in it was saved.',
-              retryable: false
-            },
-            'maybe'
-          )
+        if (err instanceof SyntaxError) throw unreadableAnswer()
         throw err
       }
     } catch (err) {

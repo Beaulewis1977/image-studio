@@ -21,18 +21,56 @@ export const UPSCALE_MODEL: ModelRef = { provider: 'google', model: 'gemini-nano
 export const UPSCALE_TARGETS = ['2K', '4K', '8K'] as const
 export type UpscaleTarget = (typeof UPSCALE_TARGETS)[number]
 
+/** A size Google makes with an upscaling step, as the app names it: "8K (upscaled by Google)". */
+export const upscaledLabel = (size: string): string => `${size} (upscaled by Google)`
+
 /**
- * The biggest file one Upscale sends: Google takes at most 20 MB in a
- * request with inline data (image-understanding.md; another page says
- * 100 MB, so the smaller reading is used), and the image goes as base64,
- * with a little room for the rest of the request.
+ * A size as the app shows it (round 1 of the review): Google makes 8K with an
+ * upscaling step ("requires additional upsampling time"), so 8K always reads
+ * "8K (upscaled by Google)", wherever it's offered or shown.
  */
-export const UPSCALE_MAX_INPUT_BYTES = Math.floor((20_000_000 - 4 * 1024) / 4) * 3
+export const sizeLabel = (size: string): string => (size === '8K' ? upscaledLabel(size) : size)
+
+/** "Upscale to 4K, no prompt": what an Upscale message is, wherever it's shown. */
+export const upscaleTitle = (target: unknown): string =>
+  `Upscale to ${sizeLabel(typeof target === 'string' && target ? target : '2K')}, no prompt`
+
+/**
+ * Google's limit for one request with its data inline: 20 MB
+ * (image-understanding.md; file-input-methods.md says 100 MB, so the smaller
+ * reading is used).
+ */
+export const GEMINI_REQUEST_LIMIT_BYTES = 20_000_000
+
+/**
+ * The size an image request to Google is counted at (round 1 of the review):
+ * its prompt and its images (as base64) as JSON, and 4 KB for the rest of the
+ * request (its model, options and steps). The one sum both the Upscale check
+ * (before anything is held) and the provider (right before it sends) use, so
+ * one can't pass what the other refuses.
+ */
+export function imageRequestBytes(
+  prompt: string,
+  inputs: readonly { mime: string; bytes: number }[]
+): number {
+  const shell = JSON.stringify({
+    prompt,
+    inputs: inputs.map((i) => ({ type: 'image', mime_type: i.mime, data: '' }))
+  })
+  // Base64 needs no JSON escapes: each image adds exactly its base64 length.
+  return (
+    new TextEncoder().encode(shell).length +
+    inputs.reduce((s, i) => s + 4 * Math.ceil(i.bytes / 3), 0) +
+    4 * 1024
+  )
+}
 
 export interface UpscaleInput {
   width: number
   height: number
   bytes: number
+  /** As it's sent (it's named in the request). */
+  mime: string
 }
 
 /** Google's "2K-tier" input: more than 2,048 patches of 32×32 px, or a long side of 4,096 px or more. */
@@ -53,9 +91,10 @@ export function upscaleProblem(i: UpscaleInput, target: UpscaleTarget): string |
   if (w * h > 8192 * 8192)
     return `Google upscales images up to 8192×8192 (about 67 MP) in all (this one is ${w}×${h}).`
   if (long / short > 8) return `Google upscales images up to 8:1 (this one is ${w}×${h}).`
-  if (i.bytes > UPSCALE_MAX_INPUT_BYTES)
+  // An Upscale sends no words: only the image, counted as the provider counts it.
+  if (imageRequestBytes('', [i]) > GEMINI_REQUEST_LIMIT_BYTES)
     return `This image is ${(i.bytes / 1e6).toFixed(1)} MB, and Google takes at most 20 MB in one request, so it can’t be sent as it is (the app never shrinks it). Make a JPEG copy with Convert first, and upscale that.`
   if (target === '8K' && !twoKTier(i))
-    return `8K needs an image of at least 2K (this one is ${w}×${h}): upscale it to 2K first, then that one to 8K.`
+    return `${sizeLabel('8K')} needs an image of at least 2K (this one is ${w}×${h}): upscale it to 2K first, then that one to 8K.`
   return null
 }

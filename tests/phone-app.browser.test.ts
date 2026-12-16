@@ -48,6 +48,8 @@ let settings: PhoneSettings
 let browser: Browser | undefined
 let outDir: string
 let origin: string
+/** Every image the phone asked the PC for: its id and kind (thumb-512, full…). */
+const requested: [string, string][] = []
 
 beforeAll(async () => {
   outDir = await makeTemp('phone-app-build')
@@ -116,6 +118,7 @@ beforeAll(async () => {
     },
     call: callAsPhone,
     image: async (id, kind) => {
+      requested.push([id, kind])
       // No thumbnail worker here: thumbnails are the full image.
       const f = await h.images.fileOf(id)
       if (!f) return undefined
@@ -504,6 +507,23 @@ describe('the phone app', () => {
       )
       expect(await page.getByRole('button', { name: 'Full size' }).count()).toBe(0)
       expect(await page.getByRole('button', { name: 'Save to phone' }).count()).toBe(1)
+      // Round 1 of the review: its full file was never asked for (not even
+      // before the screen knew its size), and Copy image refuses it before
+      // anything is downloaded, as on the PC.
+      const full = () =>
+        requested.filter(([id, k]) => id === made.id && k !== 'thumb-256' && k !== 'thumb-512')
+      expect(full()).toEqual([])
+      await page.getByRole('button', { name: 'Open its chat' }).click()
+      const card = page.locator('[data-image-card="done"]').first()
+      await card.waitFor()
+      await card.getByRole('button', { name: 'Copy image' }).click()
+      await expect
+        .poll(() => page.getByText('This image is too large to copy as a picture').count())
+        .toBe(1)
+      expect(
+        await page.getByText('This image is too large to copy as a picture').textContent()
+      ).toBe('This image is too large to copy as a picture (8192×8192, 67 MP). Use Save to phone.')
+      expect(full()).toEqual([])
     } finally {
       await ctx.close()
     }

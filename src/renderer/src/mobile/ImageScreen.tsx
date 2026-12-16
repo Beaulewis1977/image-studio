@@ -110,20 +110,15 @@ export function ImageScreen({
               />
               <PlayToggle playback={playback} className="size-9" />
             </>
-          ) : large ? (
-            // A large image (1.10.0): a phone can't show one this big reliably,
-            // so its smaller preview; Save to phone gets the full file.
+          ) : (
+            // Always its on-screen preview (round 1 of the 1.10.0 review): never
+            // the full file, not even before the phone knows the image's size.
+            // Full size and Save to phone get the file.
             <img
               src={imageUrl(id, 'thumb-512')}
               alt={prompt || 'Image'}
               className="max-h-[60dvh] w-full object-contain"
-              data-shown-smaller
-            />
-          ) : (
-            <img
-              src={imageUrl(id)}
-              alt={prompt || 'Image'}
-              className="max-h-[60dvh] w-full object-contain"
+              {...(large ? { 'data-shown-smaller': true } : {})}
             />
           )}
         </div>

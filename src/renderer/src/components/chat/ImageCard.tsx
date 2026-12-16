@@ -74,7 +74,7 @@ import { ConvertPanel } from '../media/ConvertPanel'
 import { animateInComposer } from '@/lib/animate'
 import { isMoving, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
-import { isLargeImage, largeSize } from '@shared/edits'
+import { inLibrary, isLargeImage, largeSize } from '@shared/edits'
 import { Conversions } from './Conversions'
 import { WhatWasSent } from './WhatWasSent'
 import { Dialog, DialogContent, DialogHeader } from '../ui/dialog'
@@ -410,9 +410,10 @@ function ImageCardInner({
             />
           ) : (
             <img
-              // A large image (1.10.0): its smaller on-screen preview here (the
-              // viewer, a click away, shows it full size on the PC).
-              src={large ? imageUrl(item.assetId, 'thumb-512') : assetUrl(item.assetId)}
+              // Always its on-screen preview (round 1 of the 1.10.0 review): the
+              // card never asks for the full file, not even before it knows the
+              // image's size. The viewer, a click away, shows it full size.
+              src={imageUrl(item.assetId, 'thumb-512')}
               alt={prompt || 'Generated image'}
               loading="lazy"
               className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
@@ -563,7 +564,8 @@ function ImageCardInner({
                 <MessageSquareQuote /> Copy prompt
               </DropdownMenuItem>
             )}
-            {!phone && (
+            {/* Only a file in the library folder (1.10.0, round 1 of the review). */}
+            {!phone && asset && inLibrary(asset) && (
               <DropdownMenuItem onSelect={() => run(api.showImageInFolder(item.assetId!))}>
                 <FolderOpen /> Show in folder
               </DropdownMenuItem>

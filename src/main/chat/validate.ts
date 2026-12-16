@@ -69,8 +69,11 @@ const draft = sendOptions.extend({
   attachments: z.array(attachment).max(32).optional(),
   /** Files to discuss (Phase 11): their upload ids (at most 10 is checked when it's sent). */
   files: z.array(id).max(32).optional(),
+  // An image card action's message. Never an Upscale (1.10.0, round 1 of the
+  // review): that's made only by Upscale on a chat's image card, on the PC
+  // (chat:runAction), never sent as a message from the window or the phone.
   action: z
-    .object({ kind: z.enum(['variation', 'regenerate', 'background', 'upscale']), sourceId: id })
+    .object({ kind: z.enum(['variation', 'regenerate', 'background']), sourceId: id })
     .optional(),
   preset: z
     .object({ id, name: z.string().max(200) })

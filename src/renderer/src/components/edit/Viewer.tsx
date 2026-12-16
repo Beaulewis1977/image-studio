@@ -308,7 +308,7 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
     if (failed)
       return (
         <LargeImageNote
-          assetId={asset.id}
+          asset={asset}
           text={`This image couldn’t be shown here${asset.width && asset.height ? ` (${largeSize(asset)})` : ''}. It’s kept as it is.`}
           className="absolute top-1/2 left-1/2 w-[min(520px,90%)] -translate-x-1/2 -translate-y-1/2 justify-center text-center"
         />
@@ -326,7 +326,7 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
             data-shown-smaller
           />
           <LargeImageNote
-            assetId={asset.id}
+            asset={asset}
             text={`Shown smaller on the phone (${largeSize(asset)}). Save it to the phone to see it full size.`}
             className="absolute right-3 bottom-3 left-3 justify-center rounded-lg bg-popover/90 p-2"
           />

@@ -50,7 +50,8 @@ import {
 } from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
-import { PART_PREFIX } from './reply-stream'
+import { decodeBase64Strict, PART_PREFIX, unreadableAnswer } from './reply-stream'
+import { imageRequestBytes } from '@shared/upscale'
 
 export type Json = Record<string, unknown>
 
@@ -691,12 +692,29 @@ export async function runChat(
 export const MAX_IMAGE_ANSWER_BYTES = 400 * 1024 * 1024
 
 /**
- * How long an image request may take (1.10.0). Google asks for a client
- * timeout of 300 s or more at 4K and 8K (image-generation.md, checked
- * 2026-12-15); an 8K one, and every Upscale, gets 600 s.
+ * How long an image request may take: 300 s, 8K and Upscale included. Google
+ * asks for a client timeout of 300 s or more at 4K and 8K
+ * (image-generation.md, checked 2026-12-15), but Electron's fetch (Undici)
+ * ends any request whose answer hasn't started in 300 s (its headers and body
+ * timeouts), so the app never promises more (round 1 of the review: a Known
+ * limit; the real-data check records how long 8K takes).
  */
-export function imageTimeoutMs(size: string | undefined, task?: 'upscale'): number {
-  return size === '8K' || task === 'upscale' ? 600_000 : 300_000
+export const IMAGE_TIMEOUT_MS = 300_000
+
+/**
+ * An image part's bytes (round 1 of the review): a picture the answer's read
+ * decoded on the way ("@part:N", each taken once), or one still in the answer
+ * as base64 (a key written another way), decoded strictly. Anything else is
+ * null (counted as an image that couldn't be read).
+ */
+function answerImage(data: unknown, parts: Uint8Array[], used: Set<number>): Uint8Array | null {
+  if (typeof data !== 'string') return null
+  if (!data.startsWith(PART_PREFIX)) return decodeBase64Strict(data)
+  const n = data.slice(PART_PREFIX.length)
+  const i = /^\d+$/.test(n) ? Number(n) : -1
+  if (!(i >= 0 && i < parts.length) || used.has(i)) return null
+  used.add(i)
+  return parts[i]
 }
 
 /**
@@ -754,7 +772,7 @@ async function oneImage(
   const answer = await client.requestDecoding('/interactions', {
     body,
     signal: ctx.signal,
-    timeoutMs: imageTimeoutMs(size, req.task),
+    timeoutMs: IMAGE_TIMEOUT_MS,
     maxBytes: MAX_IMAGE_ANSWER_BYTES,
     // The final spending check: after the input images are loaded and every
     // journal write, as the last step before the POST (it throws to send nothing).
@@ -765,22 +783,35 @@ async function oneImage(
   const steps = Array.isArray(it?.steps) ? (it.steps as Json[]) : []
   const images: { mime: string; bytes: Uint8Array }[] = []
   const text: string[] = []
-  for (const s of steps) {
-    if (s.type !== 'model_output' || !Array.isArray(s.content)) continue
-    for (const c of s.content as Json[]) {
-      const part =
-        typeof c.data === 'string' && c.data.startsWith(PART_PREFIX)
-          ? answer.parts[Number(c.data.slice(PART_PREFIX.length))]
-          : undefined
-      if (c.type === 'image' && part)
-        images.push({
-          mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png',
-          bytes: part
-        })
-      // A result URI is never downloaded in 9a (the allow-list has no Google storage host).
-      else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
+  /** Every image part the answer has: each must be read, or nothing is saved. */
+  let imageParts = 0
+  const used = new Set<number>()
+  try {
+    for (const s of steps) {
+      if (s.type !== 'model_output' || !Array.isArray(s.content)) continue
+      for (const c of s.content as Json[]) {
+        if (c.type === 'image') {
+          imageParts++
+          // A result URI is never downloaded (the allow-list has no Google storage host).
+          const bytes = answerImage(c.data, answer.parts, used)
+          if (bytes)
+            images.push({
+              mime: typeof c.mime_type === 'string' ? c.mime_type : 'image/png',
+              bytes
+            })
+        } else if (c.type === 'text' && typeof c.text === 'string') text.push(c.text)
+      }
     }
+  } catch (err) {
+    if (err instanceof SyntaxError) throw unreadableAnswer()
+    throw err
   }
+  // An image in the answer that couldn't be read (round 1 of the review): the
+  // reply fails, maybe charged, rather than saving some and counting all.
+  if (images.length !== imageParts)
+    throw unreadableAnswer(
+      `Google’s answer had ${imageParts} image${imageParts === 1 ? '' : 's'} and ${images.length} could be read, so nothing in it was saved.`
+    )
   const u = it?.usage as GeminiUsage | undefined
   const lines = imageUsage(req.model, u, images.length > 0)
   // Pictures came back with no usage reported (or no output counted): the app
@@ -816,9 +847,14 @@ export async function runImages(
   // that comes back in it is kept.
   // The input images go inline; the whole request (prompt, images, options)
   // must fit in Google's 20 MB, measured before anything is sent.
-  const inputs: Json[] = []
-  for (const img of req.inputs) inputs.push(imagePart(img.mime, b64(await img.load())))
-  if (bodyBytes({ prompt: req.prompt, inputs }) + 4 * 1024 > REQUEST_LIMIT_BYTES) throw tooBig()
+  const loaded: Uint8Array[] = []
+  for (const img of req.inputs) loaded.push(await img.load())
+  // Counted as the Upscale check counts it (one sum: imageRequestBytes). An
+  // Upscale sends no words.
+  const sent = req.inputs.map((img, i) => ({ mime: img.mime, bytes: loaded[i].byteLength }))
+  if (imageRequestBytes(req.task === 'upscale' ? '' : req.prompt, sent) > REQUEST_LIMIT_BYTES)
+    throw tooBig()
+  const inputs = req.inputs.map((img, i) => imagePart(img.mime, b64(loaded[i])))
   if (ctx.signal.aborted)
     throw new ProviderError(
       { kind: 'cancelled', title: 'Stopped', message: 'The image was stopped.' },

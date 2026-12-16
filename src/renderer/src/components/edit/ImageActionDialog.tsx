@@ -14,7 +14,7 @@ import type { Estimate, ImageAction, SendOptions } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { formatCost } from '@/lib/cost'
-import { assetUrl, copyWords, makeCopy } from '@/lib/attachments'
+import { copyWords, imageUrl, makeCopy } from '@/lib/attachments'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { unusableNote } from '@shared/model-choice'
 import type { ModelRef } from '@shared/providers/types'
@@ -24,7 +24,13 @@ import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
 import { Input } from '../ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select'
-import { twoKTier, UPSCALE_MODEL, UPSCALE_TARGETS, type UpscaleTarget } from '@shared/upscale'
+import {
+  sizeLabel,
+  twoKTier,
+  UPSCALE_MODEL,
+  UPSCALE_TARGETS,
+  type UpscaleTarget
+} from '@shared/upscale'
 
 const TITLE: Record<ImageAction['kind'], string> = {
   variation: 'Variations',
@@ -70,7 +76,7 @@ export function ImageActionDialog({
     asset.width &&
     asset.height &&
     !twoKTier(asset as { width: number; height: number })
-      ? `8K needs an image of at least 2K (this one is ${asset.width}×${asset.height}): upscale it to 2K first, then that one to 8K.`
+      ? `${sizeLabel('8K')} needs an image of at least 2K (this one is ${asset.width}×${asset.height}): upscale it to 2K first, then that one to 8K.`
       : null
   const [est, setEst] = useState<Estimate | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -275,13 +281,13 @@ export function ImageActionDialog({
                   Upscale to
                 </label>
                 <Select value={target} onValueChange={(v) => setTarget(v as UpscaleTarget)}>
-                  <SelectTrigger id="upscale-to" aria-label="Upscale to" className="w-[90px]">
+                  <SelectTrigger id="upscale-to" aria-label="Upscale to" className="w-[210px]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {UPSCALE_TARGETS.map((t) => (
                       <SelectItem key={t} value={t} disabled={t === '8K' && !!eightK}>
-                        {t}
+                        {sizeLabel(t)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -336,7 +342,7 @@ export function ImageActionDialog({
               {guessId && guess !== null ? (
                 <div className="flex items-center gap-2" data-action-guess={guessId}>
                   <img
-                    src={assetUrl(guessId)}
+                    src={imageUrl(guessId, 'thumb-256')}
                     alt=""
                     className="checkerboard size-12 shrink-0 rounded border border-border object-cover"
                   />
@@ -408,7 +414,7 @@ export function ImageActionDialog({
             {kind === 'variation'
               ? `Make ${count}`
               : kind === 'upscale'
-                ? `Upscale to ${target}`
+                ? `Upscale to ${sizeLabel(target)}`
                 : TITLE[kind]}
           </Button>
         </DialogFooter>

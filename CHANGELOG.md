@@ -23,8 +23,8 @@ pages (inline request size). Google video at 1080p and 4K comes in 1.10.1.
   image tokens (about $0.34 an image). Google's guide says 8K outputs
   "require additional upsampling time", so it's labelled as upscaled wherever
   it's offered. PNG or JPEG, and Background → Transparent (PNG), as at every
-  other size. An 8K request waits up to 600 s for its answer (Google asks for
-  300 s or more).
+  other size. An 8K request waits up to 300 s for its answer, as every image
+  request does (Google asks for 300 s or more: see Known limits).
 - **Upscale… (Nano Banana 3)** on a chat's image card (PC only): Google
   enlarges the image to 2K, 4K or 8K with no prompt (it adds detail of its
   own) and you get a new PNG, marked "Upscaled" in Versions; the original
@@ -33,11 +33,22 @@ pages (inline request size). Google video at 1080p and 4K comes in 1.10.1.
   (Google's rule: upscale to 2K first). An image Google won't take as it is
   (over 20 MB in the request, a side outside 16 to 16,384 px, over 8192×8192,
   or beyond 8:1) is refused before anything is held or sent: the app never
-  shrinks it ("make a JPEG copy with Convert first"). Billed as 1,120 input
-  tokens and the output at the size Google makes (the estimate counts the
-  size you ask for).
+  shrinks it ("make a JPEG copy with Convert first"). The request's size is
+  counted as the provider counts it, once (`imageRequestBytes`), and an
+  Upscale is checked again where money is held, as its image is then: one
+  sent from the phone (or retried there) or whose image changed while it
+  waited in the queue waits refused, with nothing held, written down or sent.
+  Billed as 1,120 input tokens and the output at the size Google makes (the
+  estimate counts the size you ask for, and no thinking: it has no effect
+  there). In the chat, its queue and What was sent it reads "Upscale to 4K,
+  no prompt" (a queued one has no words to edit).
 - **Open with Windows**, next to Show in folder, wherever the app can't show
-  a large image (or can't show an image at all).
+  a large image (or can't show an image at all). Both open or show only an
+  image or video file in your library folder, checked on disk (its real
+  path, links and junctions followed, outside the library's `.trash` and the
+  app's data folder, with its format's own extension); an attachment, a mask
+  or markup layer and a file still waiting for the library get neither
+  button (Show in folder had no check before).
 
 ### Changed
 
@@ -57,14 +68,33 @@ pages (inline request size). Google video at 1080p and 4K comes in 1.10.1.
   - the phone shows the preview ("Shown smaller on the phone"), and Save to
     phone gets the full file; Full size is hidden there;
   - the mask and markup editor refuses one (it paints at full size, about
-    1 GB), with Open with Windows and Show in folder: make a smaller copy
-    with Convert → Resize;
-  - Copy image refuses one (decoding it would hold the app for seconds);
+    1 GB), with Open with Windows and Show in folder for a library file:
+    make a smaller copy with Convert → Resize;
+  - Copy image refuses one, on the PC (decoding it would hold the app for
+    seconds) and the phone (before anything is downloaded);
   - a chat model gets its text line ("too large to send as a picture"),
-    never its pixels, so a chat with an 8K image keeps working.
+    never its pixels, so a chat with an 8K image keeps working: every image
+    a chat model can be sent is built in one place, the app's image tools'
+    results included, and OpenAI's tool results follow it too.
+- **Previews, never the full file:** a chat's image cards (every still
+  image), the images a message sent, the composer's and presets' and
+  projects' image tiles, Versions and the phone's image screen always show
+  the image's thumbnail, even before they know its size (an SVG, which has
+  no thumbnail, is its own small file). The viewer, Save, Save to phone,
+  Export and Open with Windows use the full file. Animations and videos
+  still play from their file.
+- **Google's image answers are read strictly:** a picture's base64 must be
+  exactly base64 (its alphabet, whole groups, padding only at its end, no
+  control characters), JSON whitespace around `"data"`'s colon is read as
+  the compact form is, and every image part in the reply must be read: if
+  one can't be, the reply fails as "may have been charged" and nothing in it
+  is saved (never some pictures saved and the whole reply counted).
+- What was sent and Copy details show the settings inside `extras` too
+  (`image_size`, `thinking_level`…), with 8K as "8K (upscaled by Google)".
 - The viewer says when it can't show an image, with Open with Windows and
   Show in folder.
-- Nano Banana 3's description says "up to 8K".
+- Nano Banana 3's description says "up to 8K (upscaled by Google)", and the
+  Upscale dialog names 8K the same way.
 
 ### Known limits
 
@@ -72,12 +102,28 @@ pages (inline request size). Google video at 1080p and 4K comes in 1.10.1.
   to keep"). It now applies only over 400 MB, held for its day only as before.
 - **8K is upscaled by Google**, by its own guide's words; its exact size and
   file size are measured in this release's real-data check.
+- **300 s for 8K and Upscale, as for every image request.** Google asks for
+  300 s or more at 4K and 8K, but Electron's fetch (Undici) ends any request
+  whose answer hasn't started within 300 s, so the app promises no more. An
+  8K image or Upscale that takes longer fails as "may have been charged".
+  The real-data check records how long 8K takes; if it needs more, the fix
+  is the `undici` package's own connection settings (a new dependency, pure
+  JavaScript), only with your OK.
+- **A reply with several 8K images can cost more than its hold** (1.8.3's
+  Known limit: Google may return more than one image per request): each
+  extra 8K image is about $0.34 that the daily cap's bound doesn't hold.
+- **Settings → Library & files → Metadata → "In the PNG"** adds a text chunk
+  to each PNG the app saves (your setting, as before; the pixels are
+  unchanged): with it on, a library PNG isn't byte for byte what Google sent.
 - **Upscale is PNG only**: JPEG output and keeping a transparent background
   aren't documented for upscaling. Google decides the exact size (it keeps
   the image's shape; how much 2K enlarges isn't documented). It's on a chat's
   image card only (not the gallery's menus), on the PC only, one image per
   send. An upscaled image can't be regenerated (use Upscale on its source
-  again), and its Reuse in Direct puts no words in the composer (it had none).
+  again), and What was sent offers no Reuse in Direct for it (it had no
+  words). An image file changed outside the app after it was recorded is
+  caught by the provider's own size check before anything is sent (not
+  charged).
 - **Google's request size:** one page says 20 MB, another 100 MB; the app
   keeps 20 MB, so an image over about 15 MB can't be upscaled as it is.
 - **Quitting while an 8K image or an Upscale is still being made** isn't
@@ -97,8 +143,18 @@ pages (inline request size). Google video at 1080p and 4K comes in 1.10.1.
 
 ### Behind the scenes
 
-- `reply-stream.ts`: Google answers read as they arrive (`readDecoding`,
-  and `ClipBytes`, moved from `video.ts`); `GeminiClient.requestDecoding`.
+- `reply-stream.ts`: Google answers read as they arrive (`readDecoding`:
+  the JSON's strings followed to find each `"data"` key, its value decoded
+  with `Base64Strict`; and `ClipBytes`, moved from `video.ts` unchanged);
+  `GeminiClient.requestDecoding`; the image reader takes a decoded part or
+  base64 left in the answer, and counts every image part.
+- Round 1 of the review (Codex, at 0f2c74b): an Upscale is checked where
+  money is held (`upscaleRefusal` in `startTurn`, reason `upscale`), and a
+  message from the window or the phone (`chat:send`) can't carry one;
+  `imageRequestBytes` (one sum for Google's 20 MB); `libraryFile` for Open
+  with Windows and Show in folder; `contextImage` builds every image a chat
+  model can be sent; a thumbnail address serves an SVG's own file and
+  nothing else's; the Upscale estimate takes the task (no thinking).
 - `LARGE_IMAGE_PIXELS` (40,000,000) and `isLargeImage` in `shared/edits.ts`;
   `src/shared/upscale.ts` holds Google's upscaling rules for the dialog and
   the main process.

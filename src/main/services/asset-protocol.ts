@@ -57,6 +57,11 @@ export function handleBatchProtocol(
   })
 }
 
+/** An SVG file (its type, or its name when an older record has no type). */
+export function isSvg(f: { path: string; mime: string }): boolean {
+  return f.mime === 'image/svg+xml' || /\.svg$/i.test(f.path)
+}
+
 export function handleAssetProtocol(
   fileOf: (id: string) => Promise<{ path: string; mime: string } | null>,
   thumbOf?: (id: string, size: 256 | 512) => Promise<string | null>
@@ -72,19 +77,24 @@ export function handleAssetProtocol(
       const path = thumbOf
         ? await thumbOf(id, m[2] === 'thumb-512' ? 512 : 256).catch(() => null)
         : null
-      if (!path) return new Response('Not found', { status: 404 })
-      try {
-        return new Response(await readFile(path), {
-          status: 200,
-          headers: {
-            'Content-Type': 'image/webp',
-            'X-Content-Type-Options': 'nosniff',
-            'Cache-Control': 'no-cache'
-          }
-        })
-      } catch {
-        return new Response('Not available', { status: 404 })
-      }
+      if (path)
+        try {
+          return new Response(await readFile(path), {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/webp',
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'no-cache'
+            }
+          })
+        } catch {
+          return new Response('Not available', { status: 404 })
+        }
+      // An SVG has no thumbnail (it's drawn at any size, and small): its own
+      // file, served as below (1.10.0: cards, trays and Versions always ask
+      // for a thumbnail, never the full file of an image that may be 8K).
+      const svg = await fileOf(id).catch(() => null)
+      if (!svg || !isSvg(svg)) return new Response('Not found', { status: 404 })
     }
     const f = await fileOf(id).catch(() => null)
     if (!f) return new Response('Not found', { status: 404 })

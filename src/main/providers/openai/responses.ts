@@ -192,9 +192,13 @@ export async function toInput(
       if (shown && !step) out.push(shown)
     } else {
       const parts: Json[] = [{ type: 'input_text', text: it.output || 'Done.' }]
+      // A tool result's images always go as pixels, except over 40 MP (1.10.0,
+      // round 1 of the review: its text line, as everywhere).
       for (const img of it.images)
         parts.push(
-          o.textOnly ? { type: 'input_text', text: imageLine(img, 'you') } : await inputImage(img)
+          o.textOnly || img.tooLarge
+            ? { type: 'input_text', text: imageLine(img, 'you') }
+            : await inputImage(img)
         )
       out.push({ type: 'function_call_output', call_id: it.callId, output: parts })
     }

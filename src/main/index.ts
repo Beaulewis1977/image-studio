@@ -72,6 +72,7 @@ import type { ImageBatchOps, Provider } from './providers/types'
 import {
   handleAssetProtocol,
   handleBatchProtocol,
+  isSvg,
   registerAssetScheme
 } from './services/asset-protocol'
 import { Database } from './services/db'
@@ -950,13 +951,17 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     id: string,
     kind: ImageKind
   ): Promise<{ body: Buffer; type: string; name?: string } | undefined> => {
-    if (kind === 'thumb-256' || kind === 'thumb-512') {
+    const thumb = kind === 'thumb-256' || kind === 'thumb-512'
+    if (thumb) {
       const p = await thumbs.get(id, kind === 'thumb-512' ? 512 : 256).catch(() => null)
-      return p ? { body: await readFile(p), type: 'image/webp' } : undefined
+      if (p) return { body: await readFile(p), type: 'image/webp' }
     }
     // Only images the app knows, from inside its own folders (as studio-asset://).
     const f = await images.fileOf(id)
     if (!f) return undefined
+    // An SVG has no thumbnail: its own file, cleaned, as below (1.10.0: the
+    // phone's image screen always asks for a thumbnail). Anything else: none.
+    if (thumb && !isSvg(f)) return undefined
     const raw = await readFile(f.path).catch(() => null)
     // An SVG goes cleaned (older ones weren't when saved): like a PC export.
     const body = raw ? forDownload(raw, f.mime) : null

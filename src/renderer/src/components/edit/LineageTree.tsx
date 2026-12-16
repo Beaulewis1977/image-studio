@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, FolderOpen, GitBranch, Images, Loader2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Asset } from '@shared/entities'
-import { LINEAGE_LABEL, type LineageNode, type LineageTree as Tree } from '@shared/edits'
+import { inLibrary, LINEAGE_LABEL, type LineageNode, type LineageTree as Tree } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
 import { imageUrl } from '@/lib/image-url'
@@ -233,7 +233,9 @@ export function LineageDialog({
                 />
               ) : (
                 <img
-                  src={assetUrl(selected)}
+                  // Its on-screen preview, never the full file (round 1 of the
+                  // 1.10.0 review: one may be 8K); the viewer shows it full size.
+                  src={imageUrl(selected, 'thumb-512')}
                   alt={asset?.prompt ?? asset?.name ?? ''}
                   className="max-h-[52vh] max-w-full object-contain"
                 />
@@ -267,7 +269,7 @@ export function LineageDialog({
                 >
                   <Images /> Show in gallery
                 </Button>
-                {!phone && (
+                {!phone && inLibrary(asset) && (
                   <Button
                     size="sm"
                     variant="ghost"
