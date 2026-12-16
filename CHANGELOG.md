@@ -86,8 +86,9 @@ video at 1080p and 4K comes in 1.10.1.
 
 - Removed from 1.9.2's Known limits: a Google reply over 96 MB ("Too large
   to keep"). It now applies only over 400 MB, held for its day only as before.
-- **8K is upscaled by Google**, by its own guide's words; its exact size and
-  file size are measured in this release's real-data check.
+- **8K is upscaled by Google**, by its own guide's words. Measured in this
+  release's real-data check (a transparent PNG at 1:1): 8192×8192, a
+  71 MB file in a 110 MB answer.
 - **Upscale isn't in 1.10.0; it may come back as its own feature.** It was
   built, then taken out whole after the second review round (the agreed
   exit).
@@ -99,9 +100,9 @@ video at 1080p and 4K comes in 1.10.1.
   more at 4K and 8K, but Electron's fetch (Undici) ends any request whose
   answer hasn't started within 300 s, so the app promises no more. An 8K
   image that takes longer fails as "may have been charged".
-  The real-data check records how long 8K takes; if it needs more, the fix
-  is the `undici` package's own connection settings (a new dependency, pure
-  JavaScript), only with your OK.
+  In the real-data check Google's answer started after 43 s and ended
+  after 51 s. If it ever needs more, the fix is the `undici` package's own
+  connection settings (a new dependency, pure JavaScript), only with your OK.
 - **A reply with several 8K images can cost more than its hold** (1.8.3's
   Known limit: Google may return more than one image per request): each
   extra 8K image is about $0.34 that the daily cap's bound doesn't hold.
@@ -151,6 +152,12 @@ video at 1080p and 4K comes in 1.10.1.
 - The fake Gemini server bills 8K (and refuses it for other models), and can
   answer every image request with a reply file streamed from disk
   (`FAKE_GEMINI_REPLY_FILE`, for measuring).
+- The real-data check (at fb47c98) found two display faults, fixed here:
+  Compare drew a large image's preview at the preview's own 512 px while
+  the other images filled their panes (side by side they looked different
+  sizes, and Swipe couldn't line them up); it's now laid out as its full
+  file would be. On the phone, the viewer's "Shown smaller on the phone"
+  note sat under the zoom bar, which covered its end; it's now above it.
 - Tests use fake servers only. Each new test was shown failing with its fix
   broken on purpose.
 

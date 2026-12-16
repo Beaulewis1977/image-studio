@@ -111,12 +111,21 @@ export function CompareDialog({ ids, onClose }: { ids: string[]; onClose: () => 
     ) : (
       <img
         // A large image (1.10.0): its smaller on-screen preview (several at
-        // full size together took over 2 GB of the window, measured).
+        // full size together took over 2 GB of the window, measured), laid
+        // out as its full file would be: over 40 MP, that always fills the
+        // pane (fitted, its shape kept), so the preview fills it the same way
+        // and lines up with the other images, side by side and in Swipe (the
+        // real-data check found it drawn at the preview's own 512 px).
         src={isLargeImage(a) ? imageUrl(a.id, 'thumb-512') : assetUrl(a.id)}
         alt={a.name}
         draggable={false}
-        className={cn('absolute top-1/2 left-1/2 max-h-full max-w-full select-none', extra)}
+        className={cn(
+          'absolute top-1/2 left-1/2 select-none',
+          isLargeImage(a) ? 'h-full w-full object-contain' : 'max-h-full max-w-full',
+          extra
+        )}
         style={style}
+        {...(isLargeImage(a) ? { 'data-compare-preview': true } : {})}
       />
     )
 

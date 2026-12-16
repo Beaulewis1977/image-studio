@@ -524,6 +524,22 @@ describe('the phone app', () => {
         await page.getByText('This image is too large to copy as a picture').textContent()
       ).toBe('This image is too large to copy as a picture (8192×8192, 67 MP). Use Save to phone.')
       expect(full()).toEqual([])
+      // The viewer (the real-data check found its zoom bar covering the end of
+      // the note): the whole note is above the zoom bar, nothing under it.
+      await card.getByRole('button', { name: 'Open full size' }).first().click()
+      const note = page.locator('[data-viewer-stage] [data-large-note]')
+      await note.waitFor()
+      expect(await note.textContent()).toBe(
+        'Shown smaller on the phone (8192×8192, 67 MP). Save it to the phone to see it full size.'
+      )
+      const bar = page.locator('[data-viewer-stage]').getByRole('button', { name: 'Zoom out' })
+      const n = (await note.boundingBox())!
+      const b = (await bar.locator('..').boundingBox())!
+      const overlapX = Math.min(n.x + n.width, b.x + b.width) - Math.max(n.x, b.x)
+      const overlapY = Math.min(n.y + n.height, b.y + b.height) - Math.max(n.y, b.y)
+      expect(overlapX > 0 && overlapY > 0).toBe(false)
+      expect(n.y + n.height).toBeLessThanOrEqual(b.y)
+      expect(full()).toEqual([])
     } finally {
       await ctx.close()
     }

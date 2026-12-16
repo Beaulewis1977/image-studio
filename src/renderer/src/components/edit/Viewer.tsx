@@ -327,10 +327,12 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
             style={style}
             data-shown-smaller
           />
+          {/* Above the zoom bar (right-3 bottom-3, one row about 34 px tall), never
+              under it: the real-data check found it covering the note's end. */}
           <LargeImageNote
             asset={asset}
             text={`Shown smaller on the phone (${largeSize(asset)}). Save it to the phone to see it full size.`}
-            className="absolute right-3 bottom-3 left-3 justify-center rounded-lg bg-popover/90 p-2"
+            className="absolute right-3 bottom-14 left-3 justify-center rounded-lg bg-popover/90 p-2"
           />
         </>
       )

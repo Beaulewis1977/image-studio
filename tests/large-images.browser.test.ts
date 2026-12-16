@@ -265,6 +265,25 @@ describe('large images (1.10.0)', () => {
       expect(await page.locator('[data-compare-row="Size"]').textContent()).toContain(
         '8192×8192 (shown smaller here: open it on its own to see it full size)'
       )
+      // The real-data check: the preview is laid out as its full file would be
+      // (filling its pane, its shape kept), never at the preview's own 512 px,
+      // so it lines up with the other image side by side and in Swipe.
+      const fills = () =>
+        page.locator('img[data-compare-preview]').evaluate((i) => {
+          const p = i.parentElement!.getBoundingClientRect()
+          const r = i.getBoundingClientRect()
+          return {
+            width: Math.round(r.width) === Math.round(p.width),
+            height: Math.round(r.height) === Math.round(p.height),
+            fit: (
+              globalThis as unknown as { getComputedStyle(x: unknown): { objectFit: string } }
+            ).getComputedStyle(i).objectFit
+          }
+        })
+      expect(await fills()).toEqual({ width: true, height: true, fit: 'contain' })
+      await page.getByRole('radio', { name: 'Swipe' }).click()
+      await page.locator('[data-compare-swipe]').waitFor()
+      expect(await fills()).toEqual({ width: true, height: true, fit: 'contain' })
     } finally {
       await closePage(page)
     }
