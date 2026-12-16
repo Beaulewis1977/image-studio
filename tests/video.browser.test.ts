@@ -53,6 +53,10 @@ describe('Google video', () => {
       expect(await block.textContent()).toMatch(/abuse-monitoring logs/)
       expect(await block.textContent()).not.toMatch(/keeps nothing/)
       expect(await block.textContent()).not.toMatch(/Logs retention/)
+      // Round 1 of the review, finding 4: 3 s only, nothing "measured" before the real-data check.
+      const upscaled = await block.locator('[data-video-upscaled]').textContent()
+      expect(upscaled).toMatch(/Until a real clip has been timed, .+ offered at 3 s only/)
+      expect(upscaled).not.toMatch(/measured/)
       await block.getByRole('radio', { name: '360p' }).click()
       await expect
         .poll(async () => {

@@ -19,6 +19,16 @@ import {
 /** Omni's lengths and options, for when no video model is chosen yet. */
 const FALLBACK: VideoCaps = OMNI_VIDEO_FALLBACK
 
+/**
+ * The resolutions Google upscales, as the notes name them ("1080p and 4K"):
+ * the ones with a shorter longest length, from the data (round 1 of the
+ * review, finding 4: 3 s only until a real clip has been timed).
+ */
+const UPSCALED = (() => {
+  const names = Object.keys(FALLBACK.longest ?? {}).map((r) => (r === '4k' ? '4K' : r))
+  return { names: names.join(' and '), many: names.length > 1 }
+})()
+
 const RATIO_LABEL: Record<string, string> = { '16:9': 'Landscape 16:9', '9:16': 'Portrait 9:16' }
 
 export function VideoOptionsFields({
@@ -139,9 +149,10 @@ export function GoogleVideoNotes() {
         still be charged (the app asks before quitting).
       </li>
       <li data-video-upscaled>
-        1080p and 4K are made with an upscaling step at Google, so they read “upscaled by Google”.
-        They’re offered only at the lengths measured to come back in time: Google sends nothing
-        until a clip is done, and the app waits up to 290 s for it to start coming back.
+        {UPSCALED.names} {UPSCALED.many ? 'are' : 'is'} made with an upscaling step at Google, so{' '}
+        {UPSCALED.many ? 'they read' : 'it reads'} “upscaled by Google”. Until a real clip has been
+        timed, {UPSCALED.many ? 'they’re' : 'it’s'} offered at 3 s only: Google sends nothing until
+        a clip is done, and the app waits up to 290 s for it to start coming back.
       </li>
       <li>Every Gemini Omni video carries Google’s invisible SynthID watermark.</li>
       <li>
