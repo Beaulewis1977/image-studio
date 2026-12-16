@@ -193,3 +193,49 @@ describe('large images (1.10.0)', () => {
     }
   })
 })
+
+describe('Upscale (1.10.0)', () => {
+  it('from the image card: 8K is off for an image under 2K (with why), and 2K goes as the target', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await seed(page)
+      await page
+        .locator('[data-main-sidebar] [data-sidebar-row="pinned:s-4"] [data-row-main]')
+        .click()
+      const card = page.locator('[data-image-card="done"]').nth(1)
+      await card.hover()
+      await card.getByRole('button', { name: 'More actions' }).click()
+      await page.getByRole('menuitem', { name: 'Upscale… (Nano Banana 3)' }).click()
+      const dialog = page.locator('[data-image-action="upscale"]')
+      await dialog.waitFor()
+      expect(await dialog.locator('[data-action-model]').textContent()).toMatch(
+        /Nano Banana 3|gemini-nano-banana-3/
+      )
+      expect(await dialog.locator('[data-upscale-8k]').textContent()).toBe(
+        '8K needs an image of at least 2K (this one is 1024×1024): upscale it to 2K first, then that one to 8K.'
+      )
+      await dialog.getByRole('combobox', { name: 'Upscale to' }).click()
+      expect(
+        await page.getByRole('option', { name: '8K' }).getAttribute('data-disabled')
+      ).not.toBeNull()
+      await page.getByRole('option', { name: '4K' }).click()
+      const run = dialog.locator('[data-action-run]')
+      await expect.poll(() => run.textContent()).toBe('Upscale to 4K')
+      await expect.poll(() => run.isEnabled()).toBe(true)
+      await run.click()
+      await expect.poll(async () => (await calls(page, 'runImageAction')).length).toBe(1)
+      const [, action, o] = (await calls(page, 'runImageAction'))[0].args as [
+        string,
+        { kind: string; sourceId: string },
+        { target?: string }
+      ]
+      expect(action).toEqual({ kind: 'upscale', sourceId: 'img-small' })
+      expect(o.target).toBe('4K')
+    } finally {
+      await closePage(page)
+    }
+  })
+})

@@ -193,6 +193,8 @@ export type LineageKind =
   | 'keep'
   /** A video made from images (a start image or references; Phase 9b). */
   | 'video'
+  /** Upscaled by Nano Banana 3 (1.10.0): Google enlarged it, no prompt. */
+  | 'upscale'
 
 export const LINEAGE_LABEL: Record<LineageKind, string> = {
   edit: 'Edit',
@@ -205,7 +207,8 @@ export const LINEAGE_LABEL: Record<LineageKind, string> = {
   convert: 'Converted',
   animate: 'Animated',
   keep: 'Kept outside mask',
-  video: 'Video from'
+  video: 'Video from',
+  upscale: 'Upscaled'
 }
 
 /** How an image was made from earlier ones (the edit's inputs, as sent). */

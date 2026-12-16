@@ -262,6 +262,28 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         }
         if (scenario === 'blocked')
           return err(res, 400, 'image_safety', 'Safety violations blocked image generation.')
+        // Upscale (1.10.0), as Google documents it: images only, no aspect
+        // ratio, and 8K needs a 2K-tier image (more than 2,048 32 px patches,
+        // or a long side of 4,096 px).
+        const gc = (b.generation_config ?? {}) as Json
+        if (((gc.image_config ?? {}) as Json).task === 'upscale') {
+          const parts = input.flatMap((st) =>
+            Array.isArray(st.content) ? (st.content as Json[]) : []
+          )
+          const rf = b.response_format as Json
+          if (parts.some((c) => c.type === 'text'))
+            return err(res, 400, 'invalid_argument', 'Upscaling takes images only (no text).')
+          if (rf.aspect_ratio !== undefined)
+            return err(res, 400, 'invalid_argument', 'aspect_ratio isn’t supported for upscaling.')
+          if (rf.image_size === '8K')
+            for (const c of parts) {
+              const png = Buffer.from(String(c.data ?? ''), 'base64')
+              const w = png.length > 24 ? png.readUInt32BE(16) : 0
+              const h = png.length > 24 ? png.readUInt32BE(20) : 0
+              if (Math.ceil(w / 32) * Math.ceil(h / 32) <= 2048 && Math.max(w, h) < 4096)
+                return err(res, 400, 'invalid_argument', '8K upscaling needs a 2K-tier input.')
+            }
+        }
         const inputs = input.flatMap((s) =>
           Array.isArray(s.content) ? (s.content as Json[]).filter((c) => c.type === 'image') : []
         )

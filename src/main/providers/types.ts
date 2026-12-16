@@ -269,6 +269,11 @@ export interface ImageRequest {
   mask?: ContextImage
   /** A markup layer on the first input. Only where the caps say `markup`; never with a mask. */
   markup?: ContextImage
+  /**
+   * upscale (1.10.0, Nano Banana 3 only): Google's upscaling of the one input
+   * image, with no prompt (the prompt is empty and never sent).
+   */
+  task?: 'upscale'
 }
 
 export interface ImageContext extends OpContext {

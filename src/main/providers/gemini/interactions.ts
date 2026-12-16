@@ -693,10 +693,10 @@ export const MAX_IMAGE_ANSWER_BYTES = 400 * 1024 * 1024
 /**
  * How long an image request may take (1.10.0). Google asks for a client
  * timeout of 300 s or more at 4K and 8K (image-generation.md, checked
- * 2026-12-15); an 8K one gets 600 s.
+ * 2026-12-15); an 8K one, and every Upscale, gets 600 s.
  */
-export function imageTimeoutMs(size: string | undefined): number {
-  return size === '8K' ? 600_000 : 300_000
+export function imageTimeoutMs(size: string | undefined, task?: 'upscale'): number {
+  return size === '8K' || task === 'upscale' ? 600_000 : 300_000
 }
 
 /**
@@ -718,26 +718,43 @@ async function oneImage(
   // Transparent goes only with PNG (the options never pair it with JPEG).
   const background =
     mime === 'image/jpeg' ? undefined : imageBackgroundToSend(req.model, req.options.background)
+  // Upscale (1.10.0): images only (Google refuses any text with 400), and no
+  // aspect ratio (each image keeps its own), background or thinking level.
+  const upscale = req.task === 'upscale'
+  if (upscale && (req.model !== 'gemini-nano-banana-3' || req.inputs.length !== 1))
+    throw new ProviderError(
+      {
+        kind: 'bad_request',
+        title: 'Can’t upscale',
+        message: 'Upscale sends one image to Nano Banana 3.',
+        retryable: false
+      },
+      'no'
+    )
   const format: Json = {
     type: 'image',
-    ...(ratio ? { aspect_ratio: ratio } : {}),
+    ...(ratio && !upscale ? { aspect_ratio: ratio } : {}),
     ...(size ? { image_size: size } : {}),
     ...(mime ? { mime_type: mime } : {}),
-    ...(background ? { background } : {})
+    ...(background && !upscale ? { background } : {})
   }
   const body: Json = {
     model: req.model,
     store: false,
-    input: [{ type: 'user_input', content: [textPart(req.prompt), ...inputs] }],
+    input: [{ type: 'user_input', content: upscale ? inputs : [textPart(req.prompt), ...inputs] }],
     response_format: format,
-    ...(level ? { generation_config: { thinking_level: level } } : {})
+    ...(upscale
+      ? { generation_config: { image_config: { task: 'upscale' } } }
+      : level
+        ? { generation_config: { thinking_level: level } }
+        : {})
   }
   // Read as it arrives, each picture decoded on the way (1.10.0): an 8K image
   // is never held as the answer's text or inside its parsed JSON.
   const answer = await client.requestDecoding('/interactions', {
     body,
     signal: ctx.signal,
-    timeoutMs: imageTimeoutMs(size),
+    timeoutMs: imageTimeoutMs(size, req.task),
     maxBytes: MAX_IMAGE_ANSWER_BYTES,
     // The final spending check: after the input images are loaded and every
     // journal write, as the last step before the POST (it throws to send nothing).

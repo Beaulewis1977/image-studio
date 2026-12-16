@@ -149,7 +149,13 @@ import {
   type RoundProgress
 } from './jobs'
 import { caughtMidway, foldRows, messagesPath, SessionLog } from './session-log'
-import { isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
+import { factsOf, isCopyOf, planBlocker, planInputs, type Plan } from '../edits/plan'
+import {
+  UPSCALE_MAX_INPUT_BYTES,
+  UPSCALE_MODEL,
+  upscaleProblem,
+  type UpscaleTarget
+} from '@shared/upscale'
 import {
   layered,
   lineageFor,
@@ -207,8 +213,12 @@ export interface ActionOptions {
   copies?: { assetId: string; copyId: string; maskId?: string; markupId?: string }[]
   /** You OK'd the image the app found as the source of a built-in tool edit. */
   confirmInferred?: boolean
+  /** Upscale (1.10.0): the size asked for (2K, Google's default, when absent). */
+  target?: UpscaleTarget
 }
 const MAX_RESULT_BYTES = 512 * 1024 * 1024
+/** Upscale (1.10.0) runs from the PC only. */
+export const UPSCALE_PC_ONLY = 'Upscale is on the PC only.'
 
 /** An OK from the phone for something only the PC can OK (the phone shows "Confirm this on your PC"). */
 export class PcOnlyError extends Error {
@@ -1191,7 +1201,7 @@ export class ChatService {
    * the image model in Direct mode, and in Chat mode when the chat can make
    * images (otherwise only the chat model looks at them).
    */
-  private plan(send: SendOptions, attachments: MessageAttachment[]): Plan {
+  private plan(send: SendOptions, attachments: MessageAttachment[], upscale = false): Plan {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     // Direct: the image model gets them. Chat: the chat model looks at them
@@ -1208,7 +1218,21 @@ export class ChatService {
     return planInputs({
       attachments,
       get: (id) => this.d.db.assets.get(id),
-      caps: toImages ? imageInfo?.image : undefined,
+      // Upscale (1.10.0): its one image may fill the request (Google's 20 MB);
+      // it's never made smaller (one over that is refused by upscaleProblem).
+      caps:
+        toImages && upscale && imageInfo?.image
+          ? {
+              ...imageInfo.image,
+              inputs: {
+                types: imageInfo.image.inputs?.types ?? ['image/png', 'image/jpeg', 'image/webp'],
+                ...imageInfo.image.inputs,
+                maxBytes: UPSCALE_MAX_INPUT_BYTES
+              }
+            }
+          : toImages
+            ? imageInfo?.image
+            : undefined,
       label: toImages
         ? (imageInfo?.label ?? send.imageModel.model)
         : directVideo
@@ -1579,7 +1603,9 @@ export class ChatService {
     const fileProblem = this.fileProblem(send, draft.files, chatFiles(log))
     let atMost = false
     const attachments = draft.attachments ?? []
-    const plan = attachments.length ? this.plan(send, attachments) : undefined
+    const plan = attachments.length
+      ? this.plan(send, attachments, draft.action?.kind === 'upscale')
+      : undefined
     const dims = this.inputDims(plan?.ordered)
     const opts = this.imageOptions(send, imageInfo, attachments.length > 0)
     let cost: Cost
@@ -1835,7 +1861,45 @@ export class ChatService {
         draft.image.format = 'png'
       draft.image.count = 1
       draft.attachments = [await input(src.id, 'edit')]
+    } else if (action.kind === 'upscale') {
+      // Upscale (1.10.0): Google enlarges the image with Nano Banana 3, with
+      // no prompt (any text is refused by Google). It's never made smaller or
+      // changed to fit: one that can't go as it is, is refused here, before
+      // anything is held or sent. One image per send, PNG.
+      const target = o.target ?? '2K'
+      draft.imageModel = UPSCALE_MODEL
+      draft.text = ''
+      draft.stream = false
+      draft.image = {
+        ...draft.image,
+        count: 1,
+        size: 'auto',
+        format: 'png',
+        background: 'auto',
+        partialImages: 0,
+        extras: { image_size: target }
+      }
+      const att = await input(src.id, 'edit')
+      const sent = get(att.sendAssetId ?? att.assetId)
+      const f = sent ? factsOf(sent) : null
+      const problem = f
+        ? upscaleProblem(
+            {
+              width: f.shownWidth ?? f.width,
+              height: f.shownHeight ?? f.height,
+              bytes: f.bytes
+            },
+            target
+          )
+        : 'That image isn’t there any more.'
+      if (problem) throw new Error(problem)
+      draft.attachments = [att]
     } else {
+      // An upscaled image has no prompt to repeat: Upscale its source again.
+      if (src.lineage?.kind === 'upscale')
+        throw new Error(
+          'An upscaled image can’t be regenerated: use Upscale on the image it came from again.'
+        )
       // Regenerate: the same model and options it was made with (1.9.0: always
       // that model, or the one you picked in its dialog when it isn't available;
       // an unavailable one is refused, never swapped).
@@ -1901,6 +1965,7 @@ export class ChatService {
     o: ActionOptions = {},
     origin?: RequestOrigin
   ): Promise<Estimate> {
+    if (action.kind === 'upscale' && origin === 'phone') throw new Error(UPSCALE_PC_ONLY)
     const draft = await this.actionDraft(base, action, o)
     const est = await this.estimate(sid, draft, origin)
     // Regenerate keeps the SVG author the image was made with (1.9.2). When
@@ -1929,6 +1994,7 @@ export class ChatService {
     o: ActionOptions = {},
     origin?: RequestOrigin
   ): Promise<Message> {
+    if (action.kind === 'upscale' && origin === 'phone') throw new Error(UPSCALE_PC_ONLY)
     return this.send(sid, await this.actionDraft(base, action, o), origin)
   }
 
@@ -1973,7 +2039,11 @@ export class ChatService {
   // ─── Sending and the queue ──────────────────────────────────────────
 
   private checkDraft(draft: Draft): void {
-    if (!draft.text.trim()) throw new Error('Write something first.')
+    // Upscale (1.10.0) is the one message with no words: Google refuses any.
+    if (draft.action?.kind === 'upscale') {
+      if (draft.text || draft.mode !== 'direct' || draft.attachments?.length !== 1)
+        throw new Error('Upscale sends one image in Direct mode, with no words.')
+    } else if (!draft.text.trim()) throw new Error('Write something first.')
     if (draft.text.length > 100_000) throw new Error('That message is too long.')
     // "Write the prompt" (Phase 14b) is a General-mode message with images only.
     if (draft.helper) {
@@ -2010,7 +2080,9 @@ export class ChatService {
     // Attached images go only as they'll really be sent: nothing is converted
     // or made smaller here (the window makes those copies, with your OK).
     if (draft.attachments?.length) {
-      const blocker = planBlocker(this.plan(draft, draft.attachments))
+      const blocker = planBlocker(
+        this.plan(draft, draft.attachments, draft.action?.kind === 'upscale')
+      )
       if (blocker) throw new Error(blocker)
     }
   }
@@ -2047,7 +2119,9 @@ export class ChatService {
     const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
     if (fp) throw new Error(fp)
     const files = this.draftFiles(fileIds)
-    const plan = attachments?.length ? this.plan(send, attachments) : undefined
+    const plan = attachments?.length
+      ? this.plan(send, attachments, draft.action?.kind === 'upscale')
+      : undefined
     // Each attachment records what its copy changed (from the copy itself), so
     // later turns know which file is the one without location.
     const ordered = (plan?.ordered ?? []).map((a, i) => {
@@ -3419,7 +3493,9 @@ export class ChatService {
       if (fp) throw new ProviderError(appError('bad_request', 'The files can’t be sent', fp), 'no')
     }
     if (user.attachments?.length && !resume) {
-      const blocker = planBlocker(this.plan(send, user.attachments))
+      const blocker = planBlocker(
+        this.plan(send, user.attachments, user.action?.kind === 'upscale')
+      )
       if (blocker)
         throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
     }
@@ -4453,7 +4529,7 @@ export class ChatService {
     const attachments = user.attachments ?? []
     // Checked again when it's sent (an image may have gone since it was queued).
     if (attachments.length) {
-      const blocker = planBlocker(this.plan(send, attachments))
+      const blocker = planBlocker(this.plan(send, attachments, user.action?.kind === 'upscale'))
       if (blocker)
         throw new ProviderError(appError('bad_request', 'The images can’t be sent', blocker), 'no')
     }
@@ -4515,7 +4591,8 @@ export class ChatService {
           options: opts,
           inputs: ri.inputs,
           ...(ri.mask ? { mask: ri.mask } : {}),
-          ...(ri.markup ? { markup: ri.markup } : {})
+          ...(ri.markup ? { markup: ri.markup } : {}),
+          ...(user.action?.kind === 'upscale' ? { task: 'upscale' as const } : {})
         },
         {
           signal: live.abort.signal,

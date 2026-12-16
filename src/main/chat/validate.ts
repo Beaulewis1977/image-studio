@@ -70,7 +70,7 @@ const draft = sendOptions.extend({
   /** Files to discuss (Phase 11): their upload ids (at most 10 is checked when it's sent). */
   files: z.array(id).max(32).optional(),
   action: z
-    .object({ kind: z.enum(['variation', 'regenerate', 'background']), sourceId: id })
+    .object({ kind: z.enum(['variation', 'regenerate', 'background', 'upscale']), sourceId: id })
     .optional(),
   preset: z
     .object({ id, name: z.string().max(200) })

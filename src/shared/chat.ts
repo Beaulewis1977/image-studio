@@ -67,7 +67,8 @@ export type SendOptionsPatch = Partial<Omit<SendOptions, 'image'>> & {
 }
 
 export interface ImageAction {
-  kind: 'variation' | 'regenerate' | 'background'
+  /** upscale (1.10.0): Google's upscaling with Nano Banana 3, no prompt. */
+  kind: 'variation' | 'regenerate' | 'background' | 'upscale'
   /** The image it's for. */
   sourceId: string
 }
