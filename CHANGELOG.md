@@ -3,6 +3,111 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.10.0: High resolution (8K, Upscale, big replies, large images)
+
+High resolution, part A: Nano Banana 3 at 8K, Google's Upscale, replies of
+up to 400 MB, and images over 40 MP handled everywhere (or refused clearly).
+No new dependencies, hosts or settings: everything still goes to
+`generativelanguage.googleapis.com/v1beta`, with the image inline. Checked
+on 2026-12-15 against Google's [image generation guide](https://aistudio.google.com/docs/image-generation.md)
+(8K, Direct upsampling and its rules), the [Nano Banana 3 page](https://aistudio.google.com/docs/models/gemini-nano-banana-3.md),
+the [pricing page](https://aistudio.google.com/docs/pricing.md), and the
+[file input methods](https://aistudio.google.com/docs/file-input-methods.md)
+and [image understanding](https://aistudio.google.com/docs/image-understanding.md)
+pages (inline request size). Google video at 1080p and 4K comes in 1.10.1.
+
+### Added
+
+- **8K on Nano Banana 3** (Resolution → **8K (upscaled by Google)**): about
+  67 megapixels (8192×8192 at 1:1, 10880×6120 at 16:9…), billed as 11,340
+  image tokens (about $0.34 an image). Google's guide says 8K outputs
+  "require additional upsampling time", so it's labelled as upscaled wherever
+  it's offered. PNG or JPEG, and Background → Transparent (PNG), as at every
+  other size. An 8K request waits up to 600 s for its answer (Google asks for
+  300 s or more).
+- **Upscale… (Nano Banana 3)** on a chat's image card (PC only): Google
+  enlarges the image to 2K, 4K or 8K with no prompt (it adds detail of its
+  own) and you get a new PNG, marked "Upscaled" in Versions; the original
+  stays exactly as it is. One image per Upscale, through the usual estimate,
+  limits and final check; never automatic. 8K needs an image of at least 2K
+  (Google's rule: upscale to 2K first). An image Google won't take as it is
+  (over 20 MB in the request, a side outside 16 to 16,384 px, over 8192×8192,
+  or beyond 8:1) is refused before anything is held or sent: the app never
+  shrinks it ("make a JPEG copy with Convert first"). Billed as 1,120 input
+  tokens and the output at the size Google makes (the estimate counts the
+  size you ask for).
+- **Open with Windows**, next to Show in folder, wherever the app can't show
+  a large image (or can't show an image at all).
+
+### Changed
+
+- **Big Google replies work.** A Gemini image answer is read as it arrives,
+  each picture decoded into bytes on the way, so the answer's text and a
+  parsed copy of it are never held; the limit for one answer goes from 96 MB
+  to 400 MB (OpenAI's image answers already had 400 MB). A reply under it is
+  saved and counted at its real usage, like any other. Measured with the
+  largest realistic 8K reply (an 8192×8192 transparent PNG of 197 MB, a
+  263 MB answer): the app's main process peaks at about 550 MB (it was about
+  1.3 GB read whole, and 2.3 GB or more for several in a row).
+- **Images over 40 MP** (an 8K one is 63 to 67 MP) are saved and exported
+  exactly as they are; only what's shown changes:
+  - a chat's image card and Compare show a smaller on-screen preview and say
+    so ("Shown smaller here"); the viewer shows the full image on the PC
+    (about 2 s and 1 GB of memory for 8K, measured);
+  - the phone shows the preview ("Shown smaller on the phone"), and Save to
+    phone gets the full file; Full size is hidden there;
+  - the mask and markup editor refuses one (it paints at full size, about
+    1 GB), with Open with Windows and Show in folder: make a smaller copy
+    with Convert → Resize;
+  - Copy image refuses one (decoding it would hold the app for seconds);
+  - a chat model gets its text line ("too large to send as a picture"),
+    never its pixels, so a chat with an 8K image keeps working.
+- The viewer says when it can't show an image, with Open with Windows and
+  Show in folder.
+- Nano Banana 3's description says "up to 8K".
+
+### Known limits
+
+- Removed from 1.9.2's Known limits: a Google reply over 96 MB ("Too large
+  to keep"). It now applies only over 400 MB, held for its day only as before.
+- **8K is upscaled by Google**, by its own guide's words; its exact size and
+  file size are measured in this release's real-data check.
+- **Upscale is PNG only**: JPEG output and keeping a transparent background
+  aren't documented for upscaling. Google decides the exact size (it keeps
+  the image's shape; how much 2K enlarges isn't documented). It's on a chat's
+  image card only (not the gallery's menus), on the PC only, one image per
+  send. An upscaled image can't be regenerated (use Upscale on its source
+  again), and its Reuse in Direct puts no words in the composer (it had none).
+- **Google's request size:** one page says 20 MB, another 100 MB; the app
+  keeps 20 MB, so an image over about 15 MB can't be upscaled as it is.
+- **Quitting while an 8K image or an Upscale is still being made** isn't
+  waited for: the next start marks it "may have been charged" (as in 1.9.2).
+- With the daily cap on, an 8K image or an Upscale needs room for its bound
+  (the image plus the model's whole output limit as thinking, about $0.83):
+  1.8.3's rule.
+- Backups keep their 3.9 GB limit; 8K images (about 50 to 200 MB each as
+  PNG) fill it sooner.
+- GPT Image 2.6's GIF and SVG at large sizes are as before (a GIF's frames
+  must fit OpenAI's unpublished pixel budget).
+- Kept from 1.9.2: Cancel against an OK'd Retry, a settings write that fails
+  after it was reported saved, a cost that can't be written, a custom
+  endpoint's calls without ids, too-large replies from OpenAI or a custom
+  endpoint, a paid request sent after quitting starts, the SVG author and
+  2.6 tool refusals, and 1.9.1's Known limits.
+
+### Behind the scenes
+
+- `reply-stream.ts`: Google answers read as they arrive (`readDecoding`,
+  and `ClipBytes`, moved from `video.ts`); `GeminiClient.requestDecoding`.
+- `LARGE_IMAGE_PIXELS` (40,000,000) and `isLargeImage` in `shared/edits.ts`;
+  `src/shared/upscale.ts` holds Google's upscaling rules for the dialog and
+  the main process.
+- The fake Gemini server bills 8K, checks Upscale requests as Google
+  documents them, and can answer every image request with a reply file
+  streamed from disk (`FAKE_GEMINI_REPLY_FILE`, for measuring).
+- Tests use fake servers only. Each new test was shown failing with its fix
+  broken on purpose.
+
 ## 1.9.2: Money robustness, part B
 
 Money robustness, part B: what's charged is never lost silently, labelled

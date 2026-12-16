@@ -14,7 +14,10 @@ its Markdown):
 - Release notes, December 8, 2026: https://aistudio.google.com/docs/changelog.md
 
 Release 1.8.3 added the model (1K, 2K, 4K), PNG by name, and Background →
-Transparent. Everything below is **not** built. Each one stays on
+Transparent. **Release 1.10.0 built 8K** (labelled "8K (upscaled by Google)")
+**and Upscale** (2K/4K/8K, PNG, one image per send; see CHANGELOG 1.10.0);
+the rows for them below are kept as the findings of 2026-12-10. Everything
+else below is **not** built. Each one stays on
 `generativelanguage.googleapis.com/v1beta` with the image returned inline:
 none of them needs another host, the Files API or a download link.
 
