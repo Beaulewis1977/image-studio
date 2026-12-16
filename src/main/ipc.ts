@@ -642,22 +642,14 @@ export function registerIpc(d: IpcDeps): void {
         ])
     })
   )
-  // Open with Windows (1.10.0) and Show in folder: by id only, and only an
-  // image or video file in its library folder, checked (libraryFile: round 1
-  // of the 1.10.0 review; Show in folder had no check before).
-  const roots = () => ({ dataDir: d.dataDir, library: d.libraryDir() })
-  handle('assets:openFile', async (_e, id: unknown) => {
-    const a = asset(id)
-    // Fixtures mode shows fake paths only: nothing real is opened.
-    if (d.fixtures) return
-    const err = await shell.openPath(await libraryFile(a, roots(), 'open'))
-    if (err) throw new Error(err)
-  })
+  // Show in folder: by id only, and only an image or video file in its
+  // library folder, checked (libraryFile: round 1 of the 1.10.0 review; it had
+  // no check before). It selects the file in Explorer and never opens it.
   handle('assets:show', async (_e, id: unknown) => {
     const a = asset(id)
     // Fixtures mode shows fake paths only: no real folder is opened.
     if (d.fixtures) return
-    shell.showItemInFolder(await libraryFile(a, roots(), 'show'))
+    shell.showItemInFolder(await libraryFile(a, { dataDir: d.dataDir, library: d.libraryDir() }))
   })
   handle('assets:saveCopy', async (_e, id: unknown) => {
     const a = asset(id)

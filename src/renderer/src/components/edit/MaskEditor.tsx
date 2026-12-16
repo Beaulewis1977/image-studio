@@ -442,7 +442,9 @@ export function MaskEditor({
             </D.Title>
             <LargeImageNote
               asset={tooLarge}
-              text={`Masks and markup can be painted on images up to 40 megapixels; this one is ${largeSize(tooLarge)}. Make a smaller copy first (Convert → Resize), or work on it in another app.`}
+              text={(show) =>
+                `Masks and markup can be painted on images up to 40 megapixels; this one is ${largeSize(tooLarge)}. Make a smaller copy first (Convert → Resize), or ${show ? 'use Show in folder to work on it in another app' : 'work on it in another app'}.`
+              }
             />
             <div className="flex justify-end">
               <Button onClick={onClose}>Close</Button>

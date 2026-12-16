@@ -123,7 +123,6 @@ const api: StudioApi = {
   runImageAction: (sid, base, action, o) => invoke('chat:runAction', sid, base, action, o),
   copyImage: (id) => invoke('assets:copy', id),
   showImageInFolder: (id) => invoke('assets:show', id),
-  openImageFile: (id) => invoke('assets:openFile', id),
   saveImageCopy: (id) => invoke('assets:saveCopy', id),
 
   queryGallery: (q) => invoke<PackedGalleryResult>('gallery:query', q).then(unpackGalleryResult),

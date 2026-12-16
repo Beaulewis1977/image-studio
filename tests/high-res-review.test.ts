@@ -391,9 +391,9 @@ describe('a fresh 8K tool result goes to the chat model as its text line (P2 7)'
   })
 })
 
-// ─── Open with Windows and Show in folder (P1 5) ────────────────────────
+// ─── Show in folder (P1 5; Open with Windows out in round 2) ────────────
 
-describe('Open with Windows and Show in folder: a library file only (P1 5)', () => {
+describe('Show in folder: a library file only (P1 5)', () => {
   let dir: string | undefined
   let lib: string
   let data: string
@@ -437,23 +437,21 @@ describe('Open with Windows and Show in folder: a library file only (P1 5)', () 
   const roots = () => ({ dataDir: data, library: lib })
 
   it('an image or a video in its library folder (now, or the one it was saved to): its real path', async () => {
-    expect(await libraryFile(asset({ path: join(lib, 'apple.png') }), roots(), 'open')).toBe(
+    expect(await libraryFile(asset({ path: join(lib, 'apple.png') }), roots())).toBe(
       await realpath(join(lib, 'apple.png'))
     )
     expect(
       await libraryFile(
         asset({ path: join(lib, 'clip.mp4'), format: 'mp4', media: 'video' }),
-        roots(),
-        'open'
+        roots()
       )
     ).toBe(await realpath(join(lib, 'clip.mp4')))
     expect(
-      await libraryFile(asset({ path: join(old, 'kept.png'), libraryRoot: old }), roots(), 'show')
+      await libraryFile(asset({ path: join(old, 'kept.png'), libraryRoot: old }), roots())
     ).toBe(await realpath(join(old, 'kept.png')))
-    // An SVG: shown in its folder, never opened (a browser would run it).
+    // An SVG too: Show in folder only selects it, never opens it.
     const svg = asset({ path: join(lib, 'drawing.svg'), format: 'svg', mime: 'image/svg+xml' })
-    expect(await libraryFile(svg, roots(), 'show')).toBe(await realpath(join(lib, 'drawing.svg')))
-    await expect(libraryFile(svg, roots(), 'open')).rejects.toThrow(/saved in your library folder/)
+    expect(await libraryFile(svg, roots())).toBe(await realpath(join(lib, 'drawing.svg')))
   })
 
   it('never anything else: uploads, layers, waiting files, the Trash, another type, a link out, outside', async () => {
@@ -471,13 +469,12 @@ describe('Open with Windows and Show in folder: a library file only (P1 5)', () 
       { path: join(old, 'kept.png') }
     ]
     for (const o of refused)
-      for (const action of ['open', 'show'] as const)
-        await expect(libraryFile(asset(o), roots(), action), JSON.stringify(o)).rejects.toThrow(
-          /saved in your library folder/
-        )
+      await expect(libraryFile(asset(o), roots()), JSON.stringify(o)).rejects.toThrow(
+        /saved in your library folder/
+      )
   })
 
-  it('both buttons go through it, by id only (the IPC handlers)', async () => {
+  it('Show in folder goes through it, by id only; Open with Windows is gone (round 2)', async () => {
     const h = await chatHarness('open-file-ipc')
     try {
       await mkdir(h.library, { recursive: true })
@@ -491,14 +488,16 @@ describe('Open with Windows and Show in folder: a library file only (P1 5)', () 
       ipcFor(h)
       electron.open.length = 0
       electron.show.length = 0
-      await callAsPhone('assets:openFile', ['lib1'])
       await callAsPhone('assets:show', ['lib1'])
-      expect(electron.open).toEqual([await realpath(inLib)])
       expect(electron.show).toEqual([await realpath(inLib)])
-      await expect(callAsPhone('assets:openFile', ['up1'])).rejects.toThrow(/library folder/)
       await expect(callAsPhone('assets:show', ['up1'])).rejects.toThrow(/library folder/)
-      expect(electron.open).toHaveLength(1)
       expect(electron.show).toHaveLength(1)
+      // Round 2: nothing opens a file with Windows (it could be led to an
+      // unrelated one through a former library folder).
+      await expect(callAsPhone('assets:openFile', ['lib1'])).rejects.toThrow(
+        'No handler for assets:openFile'
+      )
+      expect(electron.open).toEqual([])
     } finally {
       await h.close()
     }

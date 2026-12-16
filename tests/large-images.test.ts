@@ -71,7 +71,7 @@ describe('Copy image (1.10.0)', () => {
   it('a large image is refused before it’s decoded; others are copied', async () => {
     const big = decoder()
     await expect(copyAsPicture(asset({ width: 8192, height: 8192 }), big.d)).rejects.toThrow(
-      /too large to copy as a picture \(8192×8192, 67 MP\)\. Use Save a copy, Open with Windows or Show in folder/
+      /too large to copy as a picture \(8192×8192, 67 MP\)\. Use Save a copy or Show in folder\.$/
     )
     expect(big.decoded).toEqual([])
     expect(big.written).toEqual([])
@@ -81,7 +81,7 @@ describe('Copy image (1.10.0)', () => {
     expect(small.written).toHaveLength(1)
   })
 
-  // Open with Windows and Show in folder (which file, checked on disk): see
+  // Show in folder (which file, checked on disk): see
   // high-res-review.test.ts (round 1 of the review).
 })
 

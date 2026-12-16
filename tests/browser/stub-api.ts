@@ -2037,7 +2037,6 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     },
     copyImage: async (id) => log('copyImage', id),
     showImageInFolder: async (id) => log('showImageInFolder', id),
-    openImageFile: async (id) => log('openImageFile', id),
     saveImageCopy: async (id) => {
       log('saveImageCopy', id)
       return null

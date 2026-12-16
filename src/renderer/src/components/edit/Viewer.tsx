@@ -309,7 +309,9 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
       return (
         <LargeImageNote
           asset={asset}
-          text={`This image couldn’t be shown here${asset.width && asset.height ? ` (${largeSize(asset)})` : ''}. It’s kept as it is.`}
+          text={(show) =>
+            `This image couldn’t be shown here${asset.width && asset.height ? ` (${largeSize(asset)})` : ''}. It’s kept as it is.${show ? ' Use Show in folder to open it in another app.' : ''}`
+          }
           className="absolute top-1/2 left-1/2 w-[min(520px,90%)] -translate-x-1/2 -translate-y-1/2 justify-center text-center"
         />
       )

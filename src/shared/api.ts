@@ -511,8 +511,6 @@ export interface StudioApi {
   lineage(assetId: string): Promise<LineageTree | null>
   copyImage(assetId: string): Promise<void>
   showImageInFolder(assetId: string): Promise<void>
-  /** Open with Windows (1.10.0, PC only): an image or video in the app Windows picks for it. */
-  openImageFile(assetId: string): Promise<void>
   /** Save a copy elsewhere (a Save dialog). Resolves to where, or null if cancelled. */
   saveImageCopy(assetId: string): Promise<string | null>
 

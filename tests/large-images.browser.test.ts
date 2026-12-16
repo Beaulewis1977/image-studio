@@ -1,9 +1,10 @@
 // Browser test (1.10.0): large images (over 40 MP) over the in-memory stub.
 // A chat's image card and Compare show a large image's smaller on-screen
 // preview and say so (the file is never changed), and the mask editor
-// refuses one before it's decoded, with Open with Windows and Show in folder
-// for a library file only. Round 1 of the review: cards, sent images and
-// Versions never ask for the full file; What was sent shows an 8K image's size.
+// refuses one before it's decoded, with Show in folder for a library file
+// only (Open with Windows is out: round 2). Round 1 of the review: cards,
+// sent images and Versions never ask for the full file; What was sent shows
+// an 8K image's size.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Page } from 'playwright'
@@ -147,13 +148,13 @@ describe('large images (1.10.0)', () => {
       const refusal = page.locator('[data-mask-too-large]')
       await refusal.waitFor()
       expect(await refusal.textContent()).toContain(
-        'Masks and markup can be painted on images up to 40 megapixels; this one is 8192×8192, 67 MP.'
+        'Masks and markup can be painted on images up to 40 megapixels; this one is 8192×8192, 67 MP. Make a smaller copy first (Convert → Resize), or work on it in another app.'
       )
       expect(await page.locator('[data-mask-editor]').count()).toBe(0)
       // Its pixels were never loaded.
       expect(await calls(page, 'imageBytes')).toEqual([])
-      // An attached file is a copy in the app's own folder: no Open with
-      // Windows or Show in folder for it (round 1 of the review).
+      // An attached file is a copy in the app's own folder: no Show in folder
+      // for it (round 1 of the review), and nothing opens it with Windows.
       expect(await refusal.getByRole('button', { name: 'Open with Windows' }).count()).toBe(0)
       expect(await refusal.getByRole('button', { name: 'Show in folder' }).count()).toBe(0)
       await refusal.getByRole('button', { name: 'Close' }).click()
@@ -163,7 +164,7 @@ describe('large images (1.10.0)', () => {
     }
   })
 
-  it('a library image’s mask refusal offers Open with Windows and Show in folder', async ({
+  it('a library image’s mask refusal points to Show in folder (never Open with Windows)', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -181,11 +182,13 @@ describe('large images (1.10.0)', () => {
       await page.getByRole('menuitem', { name: /Mask edit/ }).click()
       const refusal = page.locator('[data-mask-too-large]')
       await refusal.waitFor()
-      await refusal.getByRole('button', { name: 'Open with Windows' }).click()
-      await expect.poll(async () => (await calls(page, 'openImageFile')).length).toBe(1)
+      expect(await refusal.textContent()).toContain(
+        'Make a smaller copy first (Convert → Resize), or use Show in folder to work on it in another app.'
+      )
+      // Round 2 of the review: Open with Windows is out (Show in folder only selects the file).
+      expect(await refusal.getByRole('button', { name: 'Open with Windows' }).count()).toBe(0)
       await refusal.getByRole('button', { name: 'Show in folder' }).click()
       await expect.poll(async () => (await calls(page, 'showImageInFolder')).length).toBe(1)
-      expect((await calls(page, 'openImageFile'))[0].args[0]).toBe('img-huge')
       expect((await calls(page, 'showImageInFolder'))[0].args[0]).toBe('img-huge')
     } finally {
       await closePage(page)
@@ -267,7 +270,7 @@ describe('large images (1.10.0)', () => {
     }
   })
 
-  it('the viewer says when it can’t show an image, with Open with Windows and Show in folder', async ({
+  it('the viewer says when it can’t show an image, and points to Show in folder', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -286,13 +289,12 @@ describe('large images (1.10.0)', () => {
       const note = page.locator('[data-viewer-stage] [data-large-note]')
       await note.waitFor()
       expect(await note.textContent()).toContain(
-        'This image couldn’t be shown here (1024×1024, 1 MP). It’s kept as it is.'
+        'This image couldn’t be shown here (1024×1024, 1 MP). It’s kept as it is. Use Show in folder to open it in another app.'
       )
-      await note.getByRole('button', { name: 'Open with Windows' }).click()
-      await expect.poll(async () => (await calls(page, 'openImageFile')).length).toBe(1)
-      expect((await calls(page, 'openImageFile'))[0].args[0]).toBe('img-small')
+      expect(await note.getByRole('button', { name: 'Open with Windows' }).count()).toBe(0)
       await note.getByRole('button', { name: 'Show in folder' }).click()
       await expect.poll(async () => (await calls(page, 'showImageInFolder')).length).toBe(1)
+      expect((await calls(page, 'showImageInFolder'))[0].args[0]).toBe('img-small')
     } finally {
       await closePage(page)
     }

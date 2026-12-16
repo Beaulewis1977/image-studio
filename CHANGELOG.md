@@ -23,13 +23,6 @@ video at 1080p and 4K comes in 1.10.1.
   it's offered. PNG or JPEG, and Background → Transparent (PNG), as at every
   other size. An 8K request waits up to 300 s for its answer, as every image
   request does (Google asks for 300 s or more: see Known limits).
-- **Open with Windows**, next to Show in folder, wherever the app can't show
-  a large image (or can't show an image at all). Both open or show only an
-  image or video file in your library folder, checked on disk (its real
-  path, links and junctions followed, outside the library's `.trash` and the
-  app's data folder, with its format's own extension); an attachment, a mask
-  or markup layer and a file still waiting for the library get neither
-  button (Show in folder had no check before).
 
 ### Changed
 
@@ -49,10 +42,11 @@ video at 1080p and 4K comes in 1.10.1.
   - the phone shows the preview ("Shown smaller on the phone"), and Save to
     phone gets the full file; Full size is hidden there;
   - the mask and markup editor refuses one (it paints at full size, about
-    1 GB), with Open with Windows and Show in folder for a library file:
-    make a smaller copy with Convert → Resize;
+    1 GB): make a smaller copy with Convert → Resize, or use Show in folder
+    (for a library file) to work on it in another app;
   - Copy image refuses one, on the PC (decoding it would hold the app for
-    seconds) and the phone (before anything is downloaded);
+    seconds: "Use Save a copy or Show in folder") and the phone (before
+    anything is downloaded);
   - a chat model gets its text line ("too large to send as a picture"),
     never its pixels, so a chat with an 8K image keeps working: every image
     a chat model can be sent is built in one place, the app's image tools'
@@ -61,9 +55,9 @@ video at 1080p and 4K comes in 1.10.1.
   image), the images a message sent, the composer's and presets' and
   projects' image tiles, Versions and the phone's image screen always show
   the image's thumbnail, even before they know its size (an SVG, which has
-  no thumbnail, is its own small file). The viewer, Save, Save to phone,
-  Export and Open with Windows use the full file. Animations and videos
-  still play from their file.
+  no thumbnail, is its own small file). The viewer, Save, Save to phone and
+  Export use the full file. Animations and videos still play from their
+  file.
 - **Google's image answers are read strictly:** a picture's base64 must be
   exactly base64 (its alphabet, whole groups, padding only at its end, no
   control characters), JSON whitespace around `"data"`'s colon is read as
@@ -72,8 +66,14 @@ video at 1080p and 4K comes in 1.10.1.
   is saved (never some pictures saved and the whole reply counted).
 - What was sent and Copy details show the settings inside `extras` too
   (`image_size`, `thinking_level`…), with 8K as "8K (upscaled by Google)".
-- The viewer says when it can't show an image, with Open with Windows and
-  Show in folder.
+- The viewer says when it can't show an image, and points to Show in
+  folder.
+- **Show in folder** shows only an image or video file in your library
+  folder, checked on disk (its real path, links and junctions followed,
+  outside the library's `.trash` and the app's data folder, with its
+  format's own extension); an attachment, a mask or markup layer and a file
+  still waiting for the library don't get it (it had no check before). It
+  only selects the file in Explorer; the app never opens it.
 - Nano Banana 3's description says "up to 8K (upscaled by Google)".
 
 ### Known limits
@@ -85,6 +85,10 @@ video at 1080p and 4K comes in 1.10.1.
 - **Upscale isn't in 1.10.0; it may come back as its own feature.** It was
   built, then taken out whole after the second review round (the agreed
   exit).
+- **No Open with Windows:** it was built for large images, then taken out in
+  the second review round (through a former library folder that now leads
+  somewhere else, it could open an unrelated file). Use Show in folder, and
+  open the file from Explorer.
 - **300 s for 8K, as for every image request.** Google asks for 300 s or
   more at 4K and 8K, but Electron's fetch (Undici) ends any request whose
   answer hasn't started within 300 s, so the app promises no more. An 8K
@@ -120,13 +124,14 @@ video at 1080p and 4K comes in 1.10.1.
   with `Base64Strict`; and `ClipBytes`, moved from `video.ts` unchanged);
   `GeminiClient.requestDecoding`; the image reader takes a decoded part or
   base64 left in the answer, and counts every image part.
-- Round 1 of the review (Codex, at 0f2c74b): `libraryFile` for Open with
-  Windows and Show in folder; `contextImage` builds every image a chat model
-  can be sent; a thumbnail address serves an SVG's own file and nothing
-  else's.
+- Round 1 of the review (Codex, at 0f2c74b): `libraryFile` for Show in
+  folder; `contextImage` builds every image a chat model can be sent; a
+  thumbnail address serves an SVG's own file and nothing else's.
 - Round 2 of the review (Codex, at 3fdadd0): Upscale taken out, the agreed
   exit (its PC-only check could be passed by the phone releasing a queued
-  one, and Locate could slip a different image past its size check).
+  one, and Locate could slip a different image past its size check); Open
+  with Windows taken out (`assets:openFile` is gone; Show in folder keeps
+  round 1's check).
 - `LARGE_IMAGE_PIXELS` (40,000,000) and `isLargeImage` in `shared/edits.ts`;
   `sizeLabel` (8K's label) in `shared/options.ts`.
 - The fake Gemini server bills 8K (and refuses it for other models), and can

@@ -1,13 +1,15 @@
 // What the app says where it can't show (or work on) a large image (1.10.0:
-// over 40 MP, see LARGE_IMAGE_PIXELS): why, and on the PC, Open with Windows
-// and Show in folder, only for a file in the library folder (never an
-// upload, a layer or a file waiting for the library: round 1 of the review).
+// over 40 MP, see LARGE_IMAGE_PIXELS): why, and on the PC, Show in folder,
+// only for a file in the library folder (never an upload, a layer or a file
+// waiting for the library: round 1 of the review). Show in folder selects the
+// file in Explorer, from where you can open it in another app; the app itself
+// never opens it (Open with Windows was taken out in round 2 of the review).
 // The file itself is always kept exactly as it is.
 
-import { ExternalLink, FolderOpen } from 'lucide-react'
+import { FolderOpen } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Asset } from '@shared/entities'
-import { inLibrary, opensWithWindows } from '@shared/edits'
+import { inLibrary } from '@shared/edits'
 import { api, errorMessage } from '@/lib/api'
 import { onPhone } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -26,10 +28,11 @@ export function LargeImageNote({
   className
 }: {
   asset: Asset
-  text: string
+  /** What it says: a line, or one that points to Show in folder when it's offered. */
+  text: string | ((showInFolder: boolean) => string)
   className?: string
 }) {
-  const open = !onPhone() && opensWithWindows(asset)
+  // Show in folder: on the PC, for a file in the library folder only.
   const show = !onPhone() && inLibrary(asset)
   return (
     <div
@@ -39,24 +42,11 @@ export function LargeImageNote({
       )}
       data-large-note
     >
-      <span>{text}</span>
-      {(open || show) && (
-        <span className="flex gap-1.5">
-          {open && (
-            <Button size="xs" variant="outline" onClick={() => run(api.openImageFile(asset.id))}>
-              <ExternalLink /> Open with Windows
-            </Button>
-          )}
-          {show && (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => run(api.showImageInFolder(asset.id))}
-            >
-              <FolderOpen /> Show in folder
-            </Button>
-          )}
-        </span>
+      <span>{typeof text === 'string' ? text : text(show)}</span>
+      {show && (
+        <Button size="xs" variant="outline" onClick={() => run(api.showImageInFolder(asset.id))}>
+          <FolderOpen /> Show in folder
+        </Button>
       )}
     </div>
   )
