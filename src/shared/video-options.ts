@@ -13,6 +13,22 @@ import { videoResolutionLabel } from './options'
 import type { VideoCaps } from './providers/types'
 import { DEFAULT_VIDEO_OPTIONS, type VideoOptionValues } from './types'
 
+/**
+ * Gemini Omni's lengths and options as Settings shows them when no video
+ * model is chosen yet. The main process's capability map is the source; a
+ * test keeps this the same as it.
+ */
+export const OMNI_VIDEO_FALLBACK: VideoCaps = {
+  durations: Array.from({ length: 13 }, (_, i) => i + 3),
+  defaultDuration: 5,
+  resolutions: ['360p', '720p', '1080p'],
+  longest: { '1080p': 3 },
+  aspectRatios: ['16:9', '9:16'],
+  audio: true,
+  imageToVideo: true,
+  extras: []
+}
+
 /** The lengths a video model makes at this resolution (its longest there applied). */
 export function videoDurations(caps: VideoCaps, resolution: string): number[] {
   const longest = caps.longest?.[resolution]

@@ -1,8 +1,9 @@
 // Gemini Omni video through the Interactions API (Phase 9b, checked against
 // https://aistudio.google.com/docs on 2026-11-28):
 //   - omni.md: response_format {type: video, duration "3s"–"15s", aspect_ratio
-//     16:9 | 9:16, resolution 360p | 720p (the app offers no more)}, up to 6
-//     input images, the video in the `model_output` step (base64, "inline");
+//     16:9 | 9:16, resolution 360p | 720p, and from 1.10.1 1080p (upscaled by
+//     Google; checked 2026-12-16)}, up to 6 input images, the video in the
+//     `model_output` step (base64, "inline");
 //   - streaming.md: the first event, `interaction.created`, says Google has it;
 //   - background-execution.md: `background` is documented for standard Gemini
 //     models and agents only, so it's never sent; `cancel` "only applies to

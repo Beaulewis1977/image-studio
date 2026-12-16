@@ -68,6 +68,47 @@ describe('Google video', () => {
     }
   })
 
+  it('Settings: 1080p reads “upscaled by Google”, and only its allowed lengths are offered (1.10.1)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await side(page).getByRole('button', { name: 'Settings' }).click()
+      await settingsArrived(page)
+      const block = page.locator('[data-google-video]')
+      await block.waitFor()
+      expect(await block.locator('[data-video-upscaled]').textContent()).toMatch(
+        /1080p is made with an upscaling step at Google/
+      )
+      // 720p: every length, no note.
+      await block.getByRole('radio', { name: '720p' }).click()
+      await block.locator('[data-video-options]').waitFor()
+      expect(await block.locator('[data-video-longest]').count()).toBe(0)
+      await block.getByRole('radio', { name: '1080p (upscaled by Google)' }).click()
+      await expect
+        .poll(async () => {
+          const last = (await calls(page, 'updateSettings')).at(-1)?.[0] as
+            { generation?: { video?: { resolution?: string } } } | undefined
+          return last?.generation?.video?.resolution
+        })
+        .toBe('1080p')
+      await block.locator('[data-video-longest]').waitFor()
+      expect(await block.locator('[data-video-longest]').textContent()).toMatch(
+        /At 1080p \(upscaled by Google\), up to 3 s/
+      )
+      expect(await block.getByRole('combobox', { name: 'Video length' }).textContent()).toBe('3 s')
+      await block.getByRole('combobox', { name: 'Video length' }).click()
+      // The open list's options only (Settings has native selects elsewhere).
+      const items = page.getByRole('listbox').getByRole('option')
+      await items.first().waitFor()
+      expect(await items.allTextContents()).toEqual(['3 s'])
+      await page.keyboard.press('Escape')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('a clip’s card while Google makes it: how long it’s been, and Stop (it’s still checked)', async ({
     skip
   }) => {

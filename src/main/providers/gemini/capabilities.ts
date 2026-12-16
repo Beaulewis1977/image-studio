@@ -260,8 +260,11 @@ interface VideoRow {
   maxSeconds: number
   /**
    * Resolutions offered, with the video output tokens a second is billed as
-   * (pricing.md). 1080p and 4K aren't offered: Google says to fetch videos
-   * over 4 MB (">720p") through the Files API, which the app doesn't use.
+   * (pricing.md). 1.10.1: 1080p and 4K too, upscaled by Google (omni.md),
+   * inline in the same streamed `store: false` request. Google's best
+   * practice is a link (the Files API, `store: true`) for videos over 4 MB;
+   * the app never uses it, and a 1080p or 4K length is offered only once
+   * the real-data check has measured it inline (`longestAt`).
    */
   tokensPerSecond: Record<string, number>
   ratios: string[]
@@ -287,11 +290,14 @@ const VIDEO_ROWS: VideoRow[] = [
     blurb: 'Google’s video model: 3–15 s clips with sound, from text or images',
     minSeconds: 3,
     maxSeconds: 15,
-    tokensPerSecond: { '360p': 1931, '720p': 5792 },
+    // pricing.md (checked 2026-12-16): 1080p "with upsampling" at 8,688 tokens a second.
+    tokensPerSecond: { '360p': 1931, '720p': 5792, '1080p': 8688 },
     ratios: ['16:9', '9:16'],
     maxInputs: 6,
     twoImageMax: 10,
-    maxOutput: 65_536
+    maxOutput: 65_536,
+    // 3 s until the real-data check measures a 1080p clip (1.10.1).
+    longestAt: { '1080p': 3 }
   }
 ]
 

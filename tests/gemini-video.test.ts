@@ -74,10 +74,10 @@ function ctx(
 }
 
 describe('Omni in the capability map and price table', () => {
-  it('only gemini-omni-1.2-flash, 3–15 s, 360p and 720p, 16:9 and 9:16, up to 6 images', () => {
+  it('only gemini-omni-1.2-flash, 3–15 s, 360p and 720p (1080p: 1.10.1), 16:9 and 9:16, up to 6 images', () => {
     const m = modelInfo(OMNI, () => undefined)!
     expect(m.video).toMatchObject({
-      resolutions: ['360p', '720p'],
+      resolutions: ['360p', '720p', '1080p'],
       aspectRatios: ['16:9', '9:16'],
       audio: true,
       imageToVideo: true,
@@ -100,7 +100,7 @@ describe('Omni in the capability map and price table', () => {
     // The length is clamped to what the model takes (never sent out of range).
     expect(at(30, '360p')).toBeCloseTo(15 * 1931 * 12e-6, 6)
     // A resolution it doesn't offer has no price (it isn't sent).
-    expect(estimateVideo(OMNI, { duration: 5, resolution: '1080p', extras: {} })).toBeNull()
+    expect(estimateVideo(OMNI, { duration: 5, resolution: '8k', extras: {} })).toBeNull()
   })
 
   it('the bound counts the whole output limit as thinking (Google doesn’t say how much it thinks)', () => {

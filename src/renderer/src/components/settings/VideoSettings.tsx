@@ -5,7 +5,7 @@
 
 import type { ModelInfo, VideoCaps } from '@shared/providers/types'
 import { videoResolutionLabel } from '@shared/options'
-import { coerceVideoOptions, videoDurations } from '@shared/video-options'
+import { coerceVideoOptions, OMNI_VIDEO_FALLBACK, videoDurations } from '@shared/video-options'
 import type { VideoOptionValues } from '@shared/types'
 import { Segmented } from '@/components/ui/segmented'
 import {
@@ -16,19 +16,8 @@ import {
   SelectValue
 } from '@/components/ui/select'
 
-/**
- * Omni's lengths and options, for when no video model is chosen yet (as the
- * main process's capability map has them: keep the two the same).
- */
-const FALLBACK: VideoCaps = {
-  durations: Array.from({ length: 13 }, (_, i) => i + 3),
-  defaultDuration: 5,
-  resolutions: ['360p', '720p'],
-  aspectRatios: ['16:9', '9:16'],
-  audio: true,
-  imageToVideo: true,
-  extras: []
-}
+/** Omni's lengths and options, for when no video model is chosen yet. */
+const FALLBACK: VideoCaps = OMNI_VIDEO_FALLBACK
 
 const RATIO_LABEL: Record<string, string> = { '16:9': 'Landscape 16:9', '9:16': 'Portrait 9:16' }
 
@@ -148,6 +137,11 @@ export function GoogleVideoNotes() {
         logs of prompts and responses (55 days on the paid tier), whatever the app sends. A clip is
         one request while the app runs: if the app closes while it’s being made, it’s lost and may
         still be charged (the app asks before quitting).
+      </li>
+      <li data-video-upscaled>
+        1080p is made with an upscaling step at Google, so it reads “upscaled by Google”. It’s
+        offered only at the lengths measured to come back in time: Google sends nothing until a clip
+        is done, and the app waits up to 290 s for it to start coming back.
       </li>
       <li>Every Gemini Omni video carries Google’s invisible SynthID watermark.</li>
       <li>
