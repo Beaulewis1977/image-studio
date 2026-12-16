@@ -111,6 +111,11 @@ export interface FakeGemini {
   /** Keep clips in progress (after their id is sent) until releaseVideo(). */
   holdVideo(): void
   releaseVideo(): void
+  /**
+   * Resolves once a clip in the `late` scenario is held: the fake has its
+   * POST and sends nothing yet (1.10.1, so a test's wait starts from there).
+   */
+  whenHeld(): Promise<void>
   close(): Promise<void>
 }
 
@@ -192,6 +197,9 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
   let videoHeld: (() => void)[] | null = null
   const videoGate = (): Promise<void> =>
     videoHeld ? new Promise<void>((r) => videoHeld!.push(r)) : Promise.resolve()
+  // Clips held in the `late` scenario so far, and who waits for the first.
+  let lateHeld = 0
+  const onLateHeld: (() => void)[] = []
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const key = String(req.headers['x-goog-api-key'] ?? '')
@@ -580,6 +588,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     // As Google was seen to do (9b, 1.10.0): nothing at all, not even the
     // headers, until the clip is done (held with holdVideo()).
     if (scenario === 'late') {
+      lateHeld++
+      for (const r of onLateHeld.splice(0)) r()
       await videoGate()
       if (res.destroyed || res.writableEnded) {
         finishVideo(v)
@@ -655,6 +665,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       videoHeld = null
       for (const r of waiting) r()
     },
+    whenHeld: () =>
+      lateHeld > 0 ? Promise.resolve() : new Promise<void>((r) => onLateHeld.push(r)),
     setScenario: (s) => {
       current = s
     },

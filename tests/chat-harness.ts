@@ -63,6 +63,8 @@ export interface HarnessExtras {
   describeVideo?: (assetId: string) => Promise<void>
   /** How long a clip's stream may go quiet (default 10 s), and may take to start. */
   videoTiming?: { idleMs: number; startMs?: number; maxAnswerBytes?: number }
+  /** How the Gemini client times a stream's start (1.10.1: from when the fake has the request). */
+  geminiStartTimer?: (fake: FakeGemini) => (ms: number, fire: () => void) => () => void
   /** The image skills (Phase 14a; absent: none). */
   skills?: SkillStore
   /** The keep-outside-the-mask step (Phase 14c; tests can make it throw or wait). */
@@ -267,7 +269,8 @@ export async function chatHarness(
     getKey: async () => {
       await gates.google.wait()
       return geminiKey.value
-    }
+    },
+    ...(extras.geminiStartTimer ? { startTimer: extras.geminiStartTimer(gemini) } : {})
   })
   const h = {
     dir,

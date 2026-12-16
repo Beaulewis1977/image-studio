@@ -45,6 +45,25 @@ afterEach(async () => {
   h = undefined
 })
 
+/**
+ * The client's wait for a clip's answer to start, timed from when the fake
+ * has its POST and holds it (round 1 of the review, finding 3): never from
+ * before the request arrives, however slow the machine.
+ */
+const fromHeld =
+  (fake: FakeGemini) =>
+  (ms: number, fire: () => void): (() => void) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let cancelled = false
+    void fake.whenHeld().then(() => {
+      if (!cancelled) timer = setTimeout(fire, ms)
+    })
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }
+
 const caps = (o: Partial<VideoCaps> = {}): VideoCaps => ({
   durations: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
   defaultDuration: 5,
@@ -126,7 +145,8 @@ describe('the waits', () => {
       base: server.base,
       fetcher: createFetcher(),
       streamFetcher: createStreamFetcher(),
-      getKey: async () => FAKE_GEMINI_KEY
+      getKey: async () => FAKE_GEMINI_KEY,
+      startTimer: fromHeld(server)
     })
     const jobs: unknown[] = []
     const err = await runVideo(
@@ -138,7 +158,8 @@ describe('the waits', () => {
         inputs: []
       },
       { signal: new AbortController().signal, onJob: async (j) => void jobs.push(j) },
-      // The clock is what's tested here: a short wait for the headers.
+      // The clock is what's tested here: a short wait for the headers, from
+      // when the fake has the POST (fromHeld).
       { idleMs: 5_000, startMs: 50 }
     ).then(
       () => {
@@ -217,7 +238,11 @@ describe('a Direct clip that doesn’t start in time, in the chat', () => {
     (m?.items ?? []).find((i): i is ReplyTool => i.type === 'tool' && i.key === 'direct-video')
 
   it('the estimate and the OK say “4 s, 360p”; cut: failed, may have been charged, held to the month’s end, never sent again', async () => {
-    h = await chatHarness('omni-late', {}, { videoTiming: { idleMs: 10_000, startMs: 50 } })
+    h = await chatHarness(
+      'omni-late',
+      {},
+      { videoTiming: { idleMs: 10_000, startMs: 50 }, geminiStartTimer: fromHeld }
+    )
     h.geminiKey.value = h.geminiKey.value.replace(/^(sk-fake-gemini-)[a-z]+-/, '$1late-')
     h.gemini.holdVideo()
     const s = h.chat.createSession()

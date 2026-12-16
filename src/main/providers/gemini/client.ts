@@ -36,6 +36,18 @@ export interface GeminiClientOptions {
   getKey: () => Promise<string | null>
   timeoutMs?: number
   userAgent?: string
+  /**
+   * How a streamed request's wait for its answer to start is timed (default:
+   * a timer of `ms` from the POST); returns its cancel. Tests start it once
+   * the fake server has the request, so it never fires before it arrives.
+   */
+  startTimer?: (ms: number, fire: () => void) => () => void
+}
+
+/** The usual wait for a streamed answer to start: a timer. */
+function startTimeout(ms: number, fire: () => void): () => void {
+  const t = setTimeout(fire, ms)
+  return () => clearTimeout(t)
 }
 
 export interface GeminiRequestOptions {
@@ -225,7 +237,10 @@ export class GeminiClient {
     o.beforeSend?.()
     const stop = new AbortController()
     const signal = o.signal ? AbortSignal.any([o.signal, stop.signal]) : stop.signal
-    const startTimer = setTimeout(() => stop.abort(), o.timeoutMs ?? this.opts.timeoutMs ?? 60_000)
+    const cancelStart = (this.opts.startTimer ?? startTimeout)(
+      o.timeoutMs ?? this.opts.timeoutMs ?? 60_000,
+      () => stop.abort()
+    )
     let res: StreamResult
     try {
       res = await sf(url, {
@@ -235,7 +250,7 @@ export class GeminiClient {
         signal
       })
     } catch (err) {
-      clearTimeout(startTimer)
+      cancelStart()
       throw this.wrap(err, o.signal, stop.signal, true)
     }
     if (!res.ok || res.status >= 300) {
@@ -246,7 +261,7 @@ export class GeminiClient {
       } catch {
         // Too large, cut off, stalled or stopped: classify by status alone.
       } finally {
-        clearTimeout(startTimer)
+        cancelStart()
       }
       let parsed: unknown = text
       try {
@@ -256,7 +271,7 @@ export class GeminiClient {
       }
       throw new ProviderError(classifyGeminiError(res.status, parsed), 'no')
     }
-    clearTimeout(startTimer)
+    cancelStart()
     return { res, done: () => stop.abort() }
   }
 
