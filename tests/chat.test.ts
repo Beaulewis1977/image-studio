@@ -392,7 +392,7 @@ describe('the message queue', () => {
     const v = await h.chat.view(s.id)
     expect(v.messages.find((x) => x.id === m.id)?.confirm).toMatchObject({ reason: 'over-limit' })
     expect(responseBodies(h)).toHaveLength(0)
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     expect(reply(await h.idle(s.id)).status).toBe('done')
   })
 
@@ -425,7 +425,7 @@ describe('the message queue', () => {
     )
     const w = (await h.chat.waiting(s.id))[0]
     expect(w.confirm).toMatchObject({ reason: 'daily-cap', blocked: true })
-    await expect(h.chat.confirm(s.id, m.id, null, true)).rejects.toThrow(/hard stop/)
+    await expect(h.ok(s.id, m.id)).rejects.toThrow(/hard stop/)
     expect(responseBodies(h)).toHaveLength(0)
   })
 
@@ -496,7 +496,7 @@ describe('nothing gets lost', () => {
     await h.chat.retry(s.id, a.id)
     expect(reply(await h.messages(s.id)).confirm).toMatchObject({ reason: 'may-charge-again' })
     expect(responseBodies(h)).toHaveLength(0)
-    await h.chat.confirmRetry(s.id, a.id, true)
+    await h.okRetry(s.id, a.id)
     const ms = await h.idle(s.id)
     expect(ms.filter((m) => m.role === 'assistant').map((m) => m.status)).toEqual([
       'interrupted',

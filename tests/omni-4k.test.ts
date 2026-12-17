@@ -121,7 +121,7 @@ describe('making a 4K clip', () => {
       async () => (await h!.messages(s.id)).find((m) => m.id === user.id)?.status === 'waiting',
       harnessChanged(h)
     )
-    await h.chat.confirm(s.id, user.id, null, true)
+    await h.ok(s.id, user.id)
     const videoBodies = () =>
       h!.gemini.bodies.filter(
         (b) => (b.response_format as { type?: string } | undefined)?.type === 'video'

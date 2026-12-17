@@ -425,7 +425,7 @@ describe('image card actions', () => {
     )
     expect((await h.messages(s.id)).find((x) => x.id === m.id)?.status).toBe('waiting')
     expect(edits(h)).toHaveLength(0)
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     await h.idle(s.id)
     const body = edits(h)[0]
     expect(body.background).toBe('transparent')

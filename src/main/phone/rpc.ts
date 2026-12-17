@@ -92,9 +92,10 @@ export const RPC: Readonly<Record<string, RpcMethod>> = Object.freeze({
   editQueued: write('chat:editQueued', 3),
   removeQueued: write('chat:removeQueued', 2),
   resumeQueue: write('chat:resumeQueue', 1),
-  confirm: write('chat:confirm', 4),
+  // 1.10.2: the card the OK was given on is the last argument.
+  confirm: write('chat:confirm', 5),
   retry: write('chat:retry', 2),
-  confirmRetry: write('chat:confirmRetry', 3),
+  confirmRetry: write('chat:confirmRetry', 4),
   runImageAction: write('chat:runAction', 4),
   noLocationCopy: write('attach:noLocation', 1),
   updateImages: write('gallery:update', 2),

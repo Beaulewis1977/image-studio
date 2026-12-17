@@ -602,7 +602,7 @@ describe('read-only mode and what only the PC can OK', () => {
     expect(r.status).toBe(409)
     expect(r.json()).toMatchObject({ code: 'pc-only' })
     expect(h.fake.responses.bodies).toHaveLength(0)
-    await h.chat.confirm(s.id, m.id, null, true) // the PC's "Send anyway"
+    await h.ok(s.id, m.id) // the PC's "Send anyway"
     const ms = await h.idle(s.id)
     expect(ms.find((x) => x.role === 'assistant')?.status).toBe('done')
   })

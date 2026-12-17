@@ -49,7 +49,7 @@ describe('Duplicate while a Direct video is being made (1.9.2, round 1 P2 12)', 
       async () => (await h!.messages(s.id)).find((m) => m.id === user.id)?.status === 'waiting',
       harnessChanged(h)
     )
-    await h.chat.confirm(s.id, user.id, null, true)
+    await h.ok(s.id, user.id)
     // Google has it: the reply is done, its clip still being made in its card.
     await until(
       'the clip is being made in its card',

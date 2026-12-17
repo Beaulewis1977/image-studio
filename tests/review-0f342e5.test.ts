@@ -35,10 +35,7 @@ describe('review of 0f342e5', () => {
     expect(a.status).toBe('failed')
     h.key.value = 'sk-fake-ok-retryretryretry02'
     const before = imagePosts(h)
-    await Promise.allSettled([
-      h.chat.confirmRetry(s.id, a.id, true),
-      h.chat.confirmRetry(s.id, a.id, true)
-    ])
+    await Promise.allSettled([h.okRetry(s.id, a.id), h.okRetry(s.id, a.id)])
     await h.idle(s.id)
     expect(imagePosts(h) - before).toBe(1)
   })

@@ -80,8 +80,17 @@ export interface Runtime {
    * reasons it was shown, and only those (never the daily cap).
    */
   confirmed: Set<string>
-  /** Tool calls waiting for your OK. */
-  waiters: Map<string, (ok: boolean) => void>
+  /** Cards in a reply (a tool call, a Next step) waiting for your OK. */
+  waiters: Map<string, Waiter>
+}
+
+/**
+ * A card in a reply waiting for your answer (1.10.2): an OK counts only when
+ * it names this card (the one showing now); Skip always does.
+ */
+export interface Waiter {
+  card: string
+  done: (ok: boolean) => void
 }
 
 /** A reply's end: saved with its last request. */

@@ -822,7 +822,7 @@ describe('once the final check refuses a tool’s send, the reply ends (1.8.3)',
       },
       { timeout: 10_000, interval: 20 }
     )
-    await h.chat.confirm(s.id, a!.id, toolCards(a!)[0].key, true)
+    await h.ok(s.id, a!.id, toolCards(a!)[0].key)
     const done = reply(await h.idle(s.id))
     expect(done.status).toBe('done')
     expect(done.notices).toContain(LIMITS_STOPPED)

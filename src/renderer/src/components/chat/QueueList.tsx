@@ -125,7 +125,7 @@ function Row({ m, busy }: { m: Message; busy: boolean }) {
               <Button
                 size="xs"
                 variant="primary"
-                onClick={() => run(api.confirm(m.sessionId, m.id, null, true))}
+                onClick={() => run(api.confirm(m.sessionId, m.id, null, true, m.confirm?.card))}
               >
                 {confirmLabel(m.confirm)}
               </Button>

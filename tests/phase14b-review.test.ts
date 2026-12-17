@@ -127,17 +127,17 @@ describe('a helper message’s OK', () => {
     await h.chat.send(s.id, h.draft('hello', { mode: 'general' }), 'phone')
     const plain = await waitingIn()
     expect(plain.confirm?.pcOnly).toBeUndefined()
-    await h.chat.confirm(s.id, plain.id, null, true, 'phone')
+    await h.ok(s.id, plain.id, null, 'phone')
     await h.idle(s.id)
     // The helper's: only the PC.
     await h.chat.send(s.id, helper(h, 'a frog sticker'), 'phone')
     const w = await waitingIn()
     expect(w.confirm?.pcOnly).toBe(true)
     const sent = posts(h).length
-    await expect(h.chat.confirm(s.id, w.id, null, true, 'phone')).rejects.toThrow(/Only the PC/)
+    await expect(h.ok(s.id, w.id, null, 'phone')).rejects.toThrow(/Only the PC/)
     expect((await h.messages(s.id)).find((m) => m.id === w.id)!.status).toBe('waiting')
     expect(posts(h).length).toBe(sent)
-    await h.chat.confirm(s.id, w.id, null, true)
+    await h.ok(s.id, w.id)
     expect(reply(await h.idle(s.id)).status).toBe('done')
     // Retry from the phone: only the PC can OK it too.
     h.settings.spending.askAboveUsd = 100
@@ -147,7 +147,7 @@ describe('a helper message’s OK', () => {
     await h.chat.retry(s.id, a.id, 'phone')
     const asked = (await h.messages(s.id)).find((m) => m.id === a.id)!
     expect(asked.confirm?.pcOnly).toBe(true)
-    await expect(h.chat.confirmRetry(s.id, a.id, true, 'phone')).rejects.toThrow(/Only the PC/)
+    await expect(h.okRetry(s.id, a.id, 'phone')).rejects.toThrow(/Only the PC/)
     expect(posts(h).length).toBe(tried)
   })
 })

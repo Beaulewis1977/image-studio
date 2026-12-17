@@ -666,7 +666,7 @@ describe('one image per send (Gemini’s count is 1)', () => {
     const v = await h.chat.view(s.id)
     expect(v.messages.find((x) => x.id === m.id)?.confirm).toMatchObject({ reason: 'over-limit' })
     expect(h.gemini.bodies.filter((b) => b.response_format)).toHaveLength(0)
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
     expect(images(a).filter((i) => i.status === 'done')).toHaveLength(1)

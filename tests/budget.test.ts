@@ -256,7 +256,7 @@ describe('the guard in a chat (fake server)', () => {
     expect(user.confirm).toMatchObject({ reason: 'budget' })
     expect(user.confirm?.blocked).toBeUndefined()
     expect(h.fake.responses.bodies).toHaveLength(0) // nothing was sent
-    await h.chat.confirm(s.id, user.id, null, true)
+    await h.ok(s.id, user.id)
     const ms = await h.idle(s.id)
     expect(ms.find((m) => m.role === 'assistant')?.status).toBe('done')
   })

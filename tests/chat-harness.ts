@@ -47,7 +47,7 @@ import { makeTemp, removeTemp } from './helpers'
 import { harnessChanged, until } from './until'
 import type { AnyTool } from '../src/main/tools/registry'
 import type { ApprovalOverrides } from '../src/main/tools/types'
-import type { PhonePolicy } from '../src/shared/gate'
+import type { PhonePolicy, RequestOrigin } from '../src/shared/gate'
 import type { SkillStore } from '../src/main/skills/store'
 
 /** Optional extras for the chat service (Step 0's tool tests): more tools, approvals, the round limit. */
@@ -157,6 +157,15 @@ export interface ChatHarness {
    */
   restart(o?: { kill?: boolean; before?: () => Promise<void> }): Promise<void>
   messages(sid: string): Promise<Message[]>
+  /**
+   * Your OK on the card showing now (a waiting message, or `key`: a card in
+   * its reply), naming that card as the app's buttons do (1.10.2).
+   */
+  ok(sid: string, messageId: string, key?: string | null, origin?: RequestOrigin): Promise<void>
+  /** "Retry anyway" on the Retry card showing now, naming it (1.10.2). */
+  okRetry(sid: string, replyId: string, origin?: RequestOrigin): Promise<void>
+  /** The id of the card showing now on a message (`key`: a card in its reply). */
+  cardOf(sid: string, messageId: string, key?: string | null): Promise<string | undefined>
   /** Wait until the session's reply (and its queue) is done. */
   idle(sid: string, timeout?: number): Promise<Message[]>
   draft(text: string, patch?: Partial<Draft>): Draft
@@ -407,6 +416,16 @@ export async function chatHarness(
     h.library = d
   }
   h.messages = async (sid) => (await h.chat.view(sid)).messages
+  h.cardOf = async (sid, id, key = null) => {
+    const m = (await h.messages(sid)).find((x) => x.id === id)
+    if (!key) return m?.confirm?.card
+    const item = m?.items?.find((i) => i.key === key)
+    return item?.type === 'tool' ? item.confirm?.card : undefined
+  }
+  h.ok = async (sid, id, key = null, origin) =>
+    h.chat.confirm(sid, id, key, true, origin, await h.cardOf(sid, id, key))
+  h.okRetry = async (sid, id, origin) =>
+    h.chat.confirmRetry(sid, id, true, origin, await h.cardOf(sid, id))
   h.idle = async (sid, timeout = 15_000) => {
     // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: idle()'s explicit limit (15 s, or the caller's), not the 1 s default
     await vi.waitFor(

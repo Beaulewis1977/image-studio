@@ -86,7 +86,7 @@ async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_0
 async function sendDirect(sid: string, text: string): Promise<Message> {
   const user = await h!.chat.send(sid, directDraft(text))
   await until(sid, (ms) => ms.find((m) => m.id === user.id)?.status === 'waiting')
-  await h!.chat.confirm(sid, user.id, null, true)
+  await h!.ok(sid, user.id)
   return user
 }
 

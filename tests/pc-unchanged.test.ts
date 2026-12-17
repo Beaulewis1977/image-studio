@@ -54,7 +54,7 @@ async function run(name: string, patch: HarnessSettings, text: string, draftPatc
   const w = await h.chat.waiting(s.id)
   if (w.length) {
     waiting = w.map((x) => x.confirm)
-    await h.chat.confirm(s.id, w[0].id, null, true)
+    await h.ok(s.id, w[0].id)
   }
   await h.idle(s.id)
   const rec: Record = {

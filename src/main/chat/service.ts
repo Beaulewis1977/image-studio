@@ -76,6 +76,7 @@ import {
   type RequestOrigin
 } from '@shared/gate'
 import { approve, approvedFor, forget, takeApproval } from './runtime'
+import { CARD_CHANGED, checkCard, showCard } from './card'
 import {
   appliedExtras,
   coerceEffort,
@@ -495,7 +496,7 @@ export class ChatService {
       addItem: (sid, rt, id, item) => this.addItem(sid, rt, id, item),
       patchItem: (sid, rt, id, key, fn, sync) => this.patchItem(sid, rt, id, key, fn, sync),
       setActivity: (sid, a) => this.setActivity(sid, a),
-      waitFor: (rt, key, signal) => this.waitFor(rt, key, signal),
+      waitFor: (rt, key, signal, card) => this.waitFor(rt, key, signal, card),
       keepUnsaved: (sid, rt, asstId, job, failed) => this.keepUnsaved(sid, rt, asstId, job, failed),
       partial: (p) => {
         for (const l of this.partialListeners) l(p)
@@ -1030,7 +1031,7 @@ export class ChatService {
     const rt = this.rts.get(sid)
     if (!rt) return
     if (rt.live) await this.halt(sid, rt, rt.live, 'stop')
-    for (const w of rt.waiters.values()) w(false)
+    for (const w of rt.waiters.values()) w.done(false)
     rt.waiters.clear()
     await rt.log.close()
     this.rts.delete(sid)
@@ -2217,7 +2218,7 @@ export class ChatService {
   private async halt(sid: string, rt: Runtime, live: Live, why: 'stop' | 'now'): Promise<void> {
     const first = !live.stopping
     live.stopping = why
-    for (const w of rt.waiters.values()) w(false)
+    for (const w of rt.waiters.values()) w.done(false)
     if (!first) return
     this.patch(sid, rt, live.assistantId, (m) =>
       m.status === 'sending' || m.status === 'streaming' ? { ...m, stopping: true } : m
@@ -2264,14 +2265,17 @@ export class ChatService {
 
   /**
    * Your answer to "needs your OK": for a waiting message (`key` null) or a
-   * tool call in a reply (`key`: its key).
+   * tool call in a reply (`key`: its key). `card`: the id of the card it was
+   * given on (1.10.2): an OK for any other card isn't counted (CARD_CHANGED,
+   * nothing changes). Skip and Remove need none.
    */
   async confirm(
     sid: string,
     messageId: string,
     key: string | null,
     ok: boolean,
-    origin?: RequestOrigin
+    origin?: RequestOrigin,
+    card?: string
   ): Promise<void> {
     const rt = await this.open(sid)
     if (key) {
@@ -2285,7 +2289,9 @@ export class ChatService {
           rt.log.get(messageId)?.helper
         )
       }
-      w(ok)
+      // An OK counts only for the card showing (1.10.2).
+      if (ok && w.card !== card) throw new Error(CARD_CHANGED)
+      w.done(ok)
       return
     }
     const m = rt.log.get(messageId)
@@ -2296,7 +2302,11 @@ export class ChatService {
       return
     }
     if (m.confirm?.blocked) throw new Error(hardStopText(m.confirm))
-    approve(rt, messageId, m.confirm)
+    // An OK counts only for the card showing (1.10.2).
+    checkCard(m.confirm, card)
+    // A card saved before 1.10.2 has no id: its OK approves nothing, and the
+    // queue works it out again and asks with a fresh card.
+    if (m.confirm?.card) approve(rt, messageId, m.confirm)
     rt.log.put({ ...m, status: 'queued', confirm: undefined, updatedAt: this.now() })
     rt.paused = false
     this.touch(sid, messageId)
@@ -2345,12 +2355,13 @@ export class ChatService {
       (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id)).length
         ? est.confirm
         : undefined)
-    // It waits, and the queue stops behind it (nothing is sent).
+    // It waits, and the queue stops behind it (nothing is sent). Its card
+    // gets an id of its own (1.10.2): an OK counts only when it names it.
     const stop = (why: ConfirmNeed): void => {
       rt.log.put({
         ...next,
         status: 'waiting',
-        confirm: why,
+        confirm: showCard(why),
         estimate: est.cost,
         updatedAt: this.now()
       })
@@ -2453,7 +2464,7 @@ export class ChatService {
     // read with it: the final check compares against them (1.9.1).
     const limits = est.video ? est.limits : limitSnapshot(this.d.settings().spending)
     if (need && (need.blocked || uncovered(need, okd).length)) {
-      rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
+      rt.log.put({ ...a, confirm: showCard(need), updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }
@@ -2474,12 +2485,17 @@ export class ChatService {
     }
   }
 
-  /** "Retry anyway" after the retry's warning. */
+  /**
+   * "Retry anyway" after the retry's warning. `card`: the id of the card it
+   * was given on (1.10.2): an OK for any other card isn't counted. Cancel
+   * needs none.
+   */
   async confirmRetry(
     sid: string,
     assistantId: string,
     ok: boolean,
-    origin?: RequestOrigin
+    origin?: RequestOrigin,
+    card?: string
   ): Promise<void> {
     const rt = await this.open(sid)
     const a = rt.log.get(assistantId)
@@ -2494,7 +2510,11 @@ export class ChatService {
     }
     if (a.confirm?.blocked) throw new Error(hardStopText(a.confirm))
     if (origin === 'phone') this.phoneMayOk(a.confirm, a.helper)
-    approve(rt, `retry:${a.id}`, a.confirm)
+    // An OK counts only for the card showing (1.10.2).
+    checkCard(a.confirm, card)
+    // A card saved before 1.10.2 has no id: its OK approves nothing, and the
+    // Retry asks with a fresh card.
+    if (a.confirm?.card) approve(rt, `retry:${a.id}`, a.confirm)
     await this.retry(sid, assistantId, origin)
   }
 
@@ -4038,6 +4058,11 @@ export class ChatService {
     // Named by how many requests this reply has made (never reused: a reply
     // picked up after a restart counts its steps from 0 again).
     const key = `next_step:${this.d.jobs.forMessage(asstId).filter((j) => j.op === 'chat').length}`
+    // 1.10.2: the card has its own id; an OK counts only when it names it.
+    const shown = showCard({
+      ...need,
+      message: `The chat model wants to go on${image ? ', and may make another image' : ''}. ${need.message}`
+    })
     this.addItem(sid, rt, asstId, {
       type: 'tool',
       key,
@@ -4048,13 +4073,10 @@ export class ChatService {
       summary: image ? 'May make another image' : 'The chat model wants to go on',
       status: 'waiting',
       estimate,
-      confirm: {
-        ...need,
-        message: `The chat model wants to go on${image ? ', and may make another image' : ''}. ${need.message}`
-      }
+      confirm: shown
     })
     this.setActivity(sid, 'waiting')
-    let ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    let ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal, shown.card!)
     // Your OK covers the reasons it was shown: the gate runs again, and a new
     // one (another chat filled a budget while this waited) asks again. The
     // daily cap blocks it now (its room shrank while this waited): it stops,
@@ -4076,13 +4098,18 @@ export class ChatService {
         break
       }
       for (const r of needItems(again)) approved.add(r)
+      // A fresh card (a new id): an OK given on the one before isn't counted for it.
+      const card = showCard({
+        ...again,
+        message: `The chat model wants to go on. ${again.message}`
+      })
       this.patchItem(sid, rt, asstId, key, (i) => ({
         ...(i as ReplyTool),
         status: 'waiting',
-        confirm: { ...again, message: `The chat model wants to go on. ${again.message}` }
+        confirm: card
       }))
       this.setActivity(sid, 'waiting')
-      ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+      ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal, card.card!)
     }
     this.setActivity(sid, 'busy')
     this.patchItem(sid, rt, asstId, key, (i) => ({
@@ -4102,15 +4129,19 @@ export class ChatService {
     return go ? { go: true } : { go: false, ...(capStop ? { capStop } : {}) }
   }
 
-  /** Wait for your OK on a tool call (false when stopped). */
-  private waitFor(rt: Runtime, key: string, signal: AbortSignal): Promise<boolean> {
+  /**
+   * Wait for your answer on a card in a reply (false when stopped or
+   * skipped). `card`: the id of the card showing (1.10.2): an OK counts only
+   * when it names it.
+   */
+  private waitFor(rt: Runtime, key: string, signal: AbortSignal, card: string): Promise<boolean> {
     return new Promise((resolve) => {
       if (signal.aborted) return resolve(false)
       const done = (ok: boolean): void => {
         rt.waiters.delete(key)
         resolve(ok)
       }
-      rt.waiters.set(key, done)
+      rt.waiters.set(key, { card, done })
       signal.addEventListener('abort', () => done(false), { once: true })
     })
   }

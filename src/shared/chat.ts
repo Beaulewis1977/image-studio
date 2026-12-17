@@ -163,6 +163,12 @@ export interface ConfirmNeed {
   blocked?: boolean
   /** Asked from the phone: only the PC can OK it (the phone may still Skip). */
   pcOnly?: boolean
+  /**
+   * 1.10.2: this card's own id, new each time it's shown. An OK names it and
+   * counts only for this card (cards saved before 1.10.2 have none: their
+   * first OK gets a fresh card).
+   */
+  card?: string
 }
 
 /** An image in a reply (from the provider's image tool, the app's tools, or Direct mode). */

@@ -1830,7 +1830,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       emit(sid, [])
       pump(sid)
     },
-    confirm: async (sid, id, key, ok) => log('confirm', sid, id, key, ok),
+    // 1.10.2: the card an OK names is recorded too (when it names one).
+    confirm: async (sid, id, key, ok, card) =>
+      log('confirm', sid, id, key, ok, ...(card === undefined ? [] : [card])),
     retry: async (sid, id) => {
       log('retry', sid, id)
       const a = msgs(sid).find((x) => x.id === id)!
@@ -1849,8 +1851,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       put(sid, { ...a, confirm: undefined })
       reply(sid, user)
     },
-    confirmRetry: async (sid, id, ok) => {
-      log('confirmRetry', sid, id, ok)
+    confirmRetry: async (sid, id, ok, card) => {
+      log('confirmRetry', sid, id, ok, ...(card === undefined ? [] : [card]))
       const a = msgs(sid).find((x) => x.id === id)!
       if (!ok) {
         put(sid, { ...a, confirm: undefined })

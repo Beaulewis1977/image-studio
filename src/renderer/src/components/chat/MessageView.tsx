@@ -204,7 +204,9 @@ function ToolCard({
             <Button
               size="xs"
               variant="primary"
-              onClick={() => run(api.confirm(sessionId, messageId, item.key, true))}
+              onClick={() =>
+                run(api.confirm(sessionId, messageId, item.key, true, item.confirm?.card))
+              }
             >
               {approval ? 'Allow' : confirmLabel(item.confirm)}
             </Button>
@@ -341,7 +343,7 @@ function Status({ m }: { m: Message }) {
             <Button
               size="xs"
               variant="primary"
-              onClick={() => run(api.confirmRetry(m.sessionId, m.id, true))}
+              onClick={() => run(api.confirmRetry(m.sessionId, m.id, true, m.confirm?.card))}
             >
               {confirmLabel(m.confirm, 'Retry anyway')}
             </Button>

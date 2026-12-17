@@ -1031,7 +1031,7 @@ describe('a Retry of a reply that already finished', () => {
     expect(reply(await h.messages(s.id)).status).toBe('done')
     const sent = imagePosts(h)
     await expect(h.chat.retry(s.id, a.id)).rejects.toThrow(/finished/)
-    await expect(h.chat.confirmRetry(s.id, a.id, true)).rejects.toThrow(/finished/)
+    await expect(h.okRetry(s.id, a.id)).rejects.toThrow(/finished/)
     expect(imagePosts(h)).toBe(sent)
   })
 })

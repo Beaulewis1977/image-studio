@@ -1,7 +1,7 @@
 // Browser test (Step 0): tool cards are generic. A tool's card takes its saved
 // label (the generic icon when it has none of its own); an approval card reads
 // "Allow" / "Skip", a cost card keeps "Send" / "Skip"; an older saved image
-// tool card (no label) reads as before.
+// tool card (no label) reads as before. An OK names its card (1.10.2).
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { unavailableReason } from './browser-harness'
@@ -67,7 +67,8 @@ describe('tool cards', () => {
                 confirm: {
                   reason: 'approval',
                   estimateUsd: 0,
-                  message: 'Fake note waits for your OK: Note: about tea.'
+                  message: 'Fake note waits for your OK: Note: about tea.',
+                  card: 'card-ok'
                 }
               },
               {
@@ -113,7 +114,8 @@ describe('tool cards', () => {
             ).stub.calls.filter((c) => c.name === 'confirm')
           )
         )
-        .toEqual([{ name: 'confirm', args: ['s-4', 'a-t', 'call-ok', true] }])
+        // 1.10.2: the OK names the card it was given on.
+        .toEqual([{ name: 'confirm', args: ['s-4', 'a-t', 'call-ok', true, 'card-ok'] }])
     } finally {
       await closePage(page)
     }

@@ -452,14 +452,30 @@ export function registerIpc(d: IpcDeps): void {
     d.chat.removeQueued(checkId(sid), checkId(mid, 'message'))
   )
   handle('chat:resumeQueue', (_e, sid: unknown) => d.chat.resumeQueue(checkId(sid)))
-  handle('chat:confirm', (e, sid: unknown, mid: unknown, key: unknown, ok: unknown) =>
-    d.chat.confirm(checkId(sid), checkId(mid, 'message'), checkKey(key), ok === true, originOf(e))
+  // 1.10.2: an OK names the card it was given on (none from a page saved before 1.10.2).
+  handle(
+    'chat:confirm',
+    (e, sid: unknown, mid: unknown, key: unknown, ok: unknown, card: unknown) =>
+      d.chat.confirm(
+        checkId(sid),
+        checkId(mid, 'message'),
+        checkKey(key),
+        ok === true,
+        originOf(e),
+        optionalId(card, 'card') ?? undefined
+      )
   )
   handle('chat:retry', (e, sid: unknown, mid: unknown) =>
     d.chat.retry(checkId(sid), checkId(mid, 'message'), originOf(e))
   )
-  handle('chat:confirmRetry', (e, sid: unknown, mid: unknown, ok: unknown) =>
-    d.chat.confirmRetry(checkId(sid), checkId(mid, 'message'), ok === true, originOf(e))
+  handle('chat:confirmRetry', (e, sid: unknown, mid: unknown, ok: unknown, card: unknown) =>
+    d.chat.confirmRetry(
+      checkId(sid),
+      checkId(mid, 'message'),
+      ok === true,
+      originOf(e),
+      optionalId(card, 'card') ?? undefined
+    )
   )
   handle('chat:seen', (_e, sid: unknown) => d.chat.markSeen(checkId(sid)))
 

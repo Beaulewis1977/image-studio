@@ -148,7 +148,7 @@ describe('a non-image tool next to the built-in image tool', () => {
       harnessChanged(h!)
     )
     const [msg] = await h!.chat.waiting(s.id)
-    await h!.chat.confirm(s.id, msg.id, null, true)
+    await h!.ok(s.id, msg.id)
     // The tool ran; the next step (which may make another image) waits.
     const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
     expect(f.runs).toHaveLength(1)
@@ -156,7 +156,7 @@ describe('a non-image tool next to the built-in image tool', () => {
     expect(t.confirm).toMatchObject({ reason: 'over-limit' })
     expect(t.confirm!.message).toMatch(/may make another image/)
     expect(posts(h!)).toHaveLength(1)
-    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await h!.ok(s.id, a.id, t.key)
     const done = reply(await h!.idle(s.id))
     expect(done.status).toBe('done')
     expect(tools(done).find((x) => x.name === 'next_step')?.status).toBe('done')
@@ -176,7 +176,7 @@ describe('a non-image tool next to the built-in image tool', () => {
       },
       harnessChanged(h!)
     )
-    await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
+    await h!.ok(s.id, (await h!.chat.waiting(s.id))[0].id)
     const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
     await h!.chat.confirm(s.id, a.id, t.key, false)
     const done = reply(await h!.idle(s.id))
@@ -200,7 +200,7 @@ describe('approval', () => {
     expect(t.confirm!.message).toMatch(/Fake note waits for your OK: Note: Please write a note/)
     expect(f.runs).toHaveLength(0)
     expect(h!.chat.activities()[s.id]).toBe('waiting')
-    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await h!.ok(s.id, a.id, t.key)
     const done = reply(await h!.idle(s.id))
     expect(tools(done)[0]).toMatchObject({ status: 'done', confirm: undefined })
     expect(f.runs).toHaveLength(1)
@@ -276,7 +276,7 @@ describe('the spending gate', () => {
     const { a, t } = await cardIn(s.id, 'waiting')
     expect(t.confirm).toMatchObject({ reason: 'over-limit', estimateUsd: 0.5 })
     expect(f.runs).toHaveLength(0)
-    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await h!.ok(s.id, a.id, t.key)
     await h!.idle(s.id)
     expect(f.runs).toHaveLength(1)
   })
@@ -312,7 +312,7 @@ describe('the spending gate', () => {
     const { a, t } = await cardIn(s.id, 'waiting')
     // Meanwhile, another chat spends most of today's cap.
     h!.spend.reserve('another-chat', 0.9)
-    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await h!.ok(s.id, a.id, t.key)
     await cardIn(s.id, 'refused')
     h!.spend.release('another-chat')
     await h!.idle(s.id)
@@ -449,7 +449,7 @@ describe('review fixes (PR #6)', () => {
       },
       harnessChanged(h!)
     )
-    await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
+    await h!.ok(s.id, (await h!.chat.waiting(s.id))[0].id)
     const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
     expect(f.runs).toHaveLength(1)
     expect(posts(h!)[0].tools).toBeDefined()
@@ -458,7 +458,7 @@ describe('review fixes (PR #6)', () => {
     expect(t.confirm).toMatchObject({ reason: 'over-limit' })
     expect(t.confirm!.message).not.toMatch(/another image/)
     expect(posts(h!)).toHaveLength(1)
-    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await h!.ok(s.id, a.id, t.key)
     expect(reply(await h!.idle(s.id)).status).toBe('done')
     expect(posts(h!)).toHaveLength(2)
   })
@@ -563,7 +563,7 @@ describe('review fixes, round 2 (PR #6)', () => {
     )
     const [w] = await h!.chat.waiting(s.id)
     expect(w.confirm.reason).toBe('unknown-price')
-    await h!.chat.confirm(s.id, w.id, null, true)
+    await h!.ok(s.id, w.id)
     return s.id
   }
 
@@ -578,7 +578,7 @@ describe('review fixes, round 2 (PR #6)', () => {
     expect(t.confirm!.message).toMatch(
       /Part of it has no price set, so it isn’t counted in your budgets/
     )
-    await h!.chat.confirm(sid, a.id, t.key, true)
+    await h!.ok(sid, a.id, t.key)
     expect(reply(await h!.idle(sid)).status).toBe('done')
   })
 
@@ -726,11 +726,11 @@ describe('review fixes, round 4 (PR #6)', () => {
       },
       harnessChanged(h!)
     )
-    await h!.chat.confirm(s.id, (await h!.chat.waiting(s.id))[0].id, null, true)
+    await h!.ok(s.id, (await h!.chat.waiting(s.id))[0].id)
     const { a, t } = await cardIn(s.id, 'waiting', 'next_step')
     // While it waits, you turn the daily cap on; then you OK the step.
     h!.settings.spending = { ...h!.settings.spending, dailyCap: { enabled: true, usd: 5 } }
-    await h!.chat.confirm(s.id, a.id, t.key, true)
+    await h!.ok(s.id, a.id, t.key)
     const done = reply(await h!.idle(s.id))
     expect(done.status).toBe('done')
     const second = posts(h!)[1]
@@ -837,9 +837,9 @@ describe('independent review (PR #6)', () => {
       },
       harnessChanged(h!)
     )
-    await h.chat.confirm(s.id, (await h.chat.waiting(s.id))[0].id, null, true)
+    await h.ok(s.id, (await h.chat.waiting(s.id))[0].id)
     const first = await cardIn(s.id, 'waiting', 'next_step')
-    await h.chat.confirm(s.id, first.a.id, first.t.key, true)
+    await h.ok(s.id, first.a.id, first.t.key)
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
     const jobs = h.jobs.forMessage(a.id).sort((x, y) => x.createdAt - y.createdAt)
@@ -875,7 +875,7 @@ describe('independent review (PR #6)', () => {
     const again = await cardIn(s.id, 'waiting', 'next_step')
     expect(again.t.key).not.toBe(first.t.key)
     expect(again.t.confirm).toBeDefined()
-    await h.chat.confirm(s.id, again.a.id, again.t.key, true)
+    await h.ok(s.id, again.a.id, again.t.key)
     expect(reply(await h.idle(s.id)).status).toBe('done')
     expect(f.runs).toHaveLength(2)
   })

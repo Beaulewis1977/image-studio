@@ -308,7 +308,7 @@ describe('5: money', () => {
       const m = await h!.chat.send(s.id, h!.draft(text, { chatModel: CHAT, imageModel: IMAGE }))
       await waitStatus(s.id, m.id, 'waiting')
       expect((await h!.chat.waiting(s.id))[0].confirm).toMatchObject({ reason: 'unknown-price' })
-      await h!.chat.confirm(s.id, m.id, null, true)
+      await h!.ok(s.id, m.id)
       await h!.idle(s.id)
     }
     // One OK, one request each: no tools were offered, so nothing more was sent.
@@ -328,7 +328,7 @@ describe('5: money', () => {
     )
     // The message asks first (its estimate has the image's unknown price)…
     await waitStatus(s.id, m.id, 'waiting')
-    await h!.chat.confirm(s.id, m.id, null, true)
+    await h!.ok(s.id, m.id)
     // …and the image request asks again on its own, before anything is sent.
     let call!: ReplyTool
     // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: an explicit limit, not the 1 s default (move it to until() when this test changes)
@@ -344,7 +344,7 @@ describe('5: money', () => {
     )
     expect(call.confirm).toMatchObject({ reason: 'unknown-price' })
     expect(fc!.calls.some((c) => c.path === '/v1/images/generations')).toBe(false)
-    await h!.chat.confirm(s.id, reply(await h!.messages(s.id)).id, call.key, true)
+    await h!.ok(s.id, reply(await h!.messages(s.id)).id, call.key)
     await h!.idle(s.id)
     const gens = fc!.calls.filter((c) => c.path === '/v1/images/generations')
     expect(gens).toHaveLength(1)
@@ -367,7 +367,7 @@ describe('5b: an unknown-price tool call that may have been charged (1.9.2, roun
       h!.draft('Draw a sailboat, retry', { chatModel: OPENAI_CHAT, imageModel: IMAGE })
     )
     await waitStatus(s.id, m.id, 'waiting')
-    await h!.chat.confirm(s.id, m.id, null, true)
+    await h!.ok(s.id, m.id)
     let call!: ReplyTool
     await until(
       'the image call waits for its OK',
@@ -379,7 +379,7 @@ describe('5b: an unknown-price tool call that may have been charged (1.9.2, roun
       },
       harnessChanged(h!)
     )
-    await h!.chat.confirm(s.id, reply(await h!.messages(s.id)).id, call.key, true)
+    await h!.ok(s.id, reply(await h!.messages(s.id)).id, call.key)
     const a = reply(await h!.idle(s.id))
     expect(a.status).toBe('done')
     expect(a.notices).toContain(CHARGED_STOPPED)
