@@ -26,7 +26,8 @@ a provider's docs).
   a double-click, landing on the card that replaced the one you clicked,
   isn't an OK for it.
 - **A waiting message's card, and a Retry's, binds the request it was worked
-  out for**: the message (its text, attachments and files), its models and
+  out for**: the message (its text, and which attachments and files it
+  has), its models and
   options as fitted to them (a Direct clip's length and resolution too),
   every price table and the app's version. Your OK counts only while the
   request is still the same. Otherwise your OK approves nothing: the request
@@ -73,6 +74,10 @@ a provider's docs).
   $0.53. Estimates may be approximate.
 - A card saved before 1.10.2 is worked out again at its first OK after the
   update (and asks again if it needs an OK).
+- A card binds which images and files a message has, not their bytes:
+  replacing your own file while its card waits (with Locate, or by editing
+  the image or the SVG to animate in another program) can send the new file
+  under the old OK.
 - A phone page opened before 1.10.2 has to reload before its OKs count (an
   OK from it says "This card changed …").
 - A Retry whose reply changed while its estimate was worked out ends with
@@ -109,6 +114,9 @@ a provider's docs).
   new card's id. `useCardGuard` (`src/renderer/src/lib/card-guard.ts`): an
   OK pressed within 700 ms of its card appearing is ignored (the queue card,
   a tool or Next step card, Retry anyway); tested with the page's clock held.
+- Codex review round 1, finding 4 (a Known limit, no change): a file
+  replaced under the same image (Locate, an outside editor) isn't in the
+  fingerprint.
 - Codex review round 1, finding 2 (by design, no change): an OK whose
   request changed approves nothing, and the gate decides on the request as
   it is now; one that needs no OK goes, as any message that needs none.
