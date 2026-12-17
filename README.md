@@ -80,7 +80,7 @@ The key is encrypted with Windows (Electron `safeStorage`), shown masked and nev
 
 ## Google video
 
-- **Gemini Omni 1.2 Flash**, with your Gemini key: text-to-video, or image-to-video from up to 6 images (a start image or references). 3–15 s, **360p or 720p**, 16:9 or 9:16, always with sound. Set the defaults in **Settings → Video & animation → Google video** (5 s, 720p, 16:9 to start). Google's Veo models are gone from the Gemini API, so Omni is the only video model.
+- **Gemini Omni 1.2 Flash**, with your Gemini key: text-to-video, or image-to-video from up to 6 images (a start image or references). 3–15 s at **360p or 720p**, and from 1.10.1 **1080p** up to 12 s and **4K** up to 4 s (both labelled "upscaled by Google": Google makes them with an upscaling step; about $0.31 and $0.63 for 3 s), 16:9 or 9:16, always with sound. Set the defaults in **Settings → Video & animation → Google video** (5 s, 720p, 16:9 to start). Google's Veo models are gone from the Gemini API, so Omni is the only video model.
 - **Make one** in any chat (the chat model's `create_video` tool uses your length, resolution and aspect ratio) or with Direct mode's **Video** switch. It's made in the background, in its own card, while you keep chatting; one clip at a time.
 - **It always asks first**, on the PC, with "about $X, at most $Y" (3 s at 360p is about 7 cents). The phone can start a clip and see its price; you OK it on the PC.
 - **The video budget:** its own monthly budget, on by default at **$5 with a hard stop**, on top of the Google and overall budgets. Video isn't part of the daily cap; Billing shows "Video today".

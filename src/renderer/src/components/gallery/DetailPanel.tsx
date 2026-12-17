@@ -25,6 +25,7 @@ import {
 import type { ImageDetail, ImagePatch } from '@shared/api'
 import { inLibrary, type LineageTree as Tree } from '@shared/edits'
 import { formatBytes } from '@shared/format'
+import { optionValueLabel } from '@shared/options'
 import { describeFile } from '@shared/documents'
 import { originLabel } from '@shared/gallery'
 import { keptCheckLine } from '@shared/chat'
@@ -443,7 +444,7 @@ export function DetailPanel({
             <dl className="mt-1.5 grid grid-cols-[110px_1fr] gap-x-3 gap-y-1">
               {options.map(([k, v]) => (
                 <Fact key={k} label={k}>
-                  {typeof v === 'object' ? JSON.stringify(v) : String(v)}
+                  {optionValueLabel(k, v)}
                 </Fact>
               ))}
             </dl>

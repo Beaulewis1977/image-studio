@@ -265,6 +265,12 @@ export interface VideoCaps {
   /** The length used when none is chosen (else the first of `durations`). */
   defaultDuration?: number
   resolutions: string[]
+  /**
+   * The longest length at a resolution, where it's shorter than the longest
+   * of `durations` (1.10.1: Omni's 1080p and 4K, as the real-data check
+   * measured them). coerceVideoOptions applies it to every length.
+   */
+  longest?: Record<string, number>
   aspectRatios: string[]
   /** It makes sound (Gemini Omni: always; there's no switch). */
   audio: boolean

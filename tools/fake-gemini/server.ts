@@ -24,7 +24,8 @@
 //   MP4) · bigclip (a valid MP4 of about 200 KB) · nousage (the clip comes
 //   back with no usage) · fatstream (about 200 KB of keep-alive comments on
 //   the stream after interaction.created) · resetafter (the connection is
-//   reset right after interaction.completed)
+//   reset right after interaction.completed) · late (nothing, not even the
+//   headers, until the clip is done: hold it with holdVideo(); 1.10.1)
 // holdVideo()/releaseVideo(): a clip stays in progress (after its id was
 // sent) until released, for race-free tests.
 
@@ -110,6 +111,11 @@ export interface FakeGemini {
   /** Keep clips in progress (after their id is sent) until releaseVideo(). */
   holdVideo(): void
   releaseVideo(): void
+  /**
+   * Resolves once a clip in the `late` scenario is held: the fake has its
+   * POST and sends nothing yet (1.10.1, so a test's wait starts from there).
+   */
+  whenHeld(): Promise<void>
   close(): Promise<void>
 }
 
@@ -126,8 +132,13 @@ export function fakeMp4(seed: string): Buffer {
   return Buffer.concat([ftyp, head, data])
 }
 
-/** Omni's video tokens per second (pricing.md): 360p and 720p. */
-const VIDEO_TPS: Record<string, number> = { '360p': 1931, '720p': 5792 }
+/** Omni's video tokens per second (pricing.md): 360p, 720p, 1080p and 4k (1.10.1). */
+const VIDEO_TPS: Record<string, number> = {
+  '360p': 1931,
+  '720p': 5792,
+  '1080p': 8688,
+  '4k': 17376
+}
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)
@@ -186,6 +197,9 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
   let videoHeld: (() => void)[] | null = null
   const videoGate = (): Promise<void> =>
     videoHeld ? new Promise<void>((r) => videoHeld!.push(r)) : Promise.resolve()
+  // Clips held in the `late` scenario so far, and who waits for the first.
+  let lateHeld = 0
+  const onLateHeld: (() => void)[] = []
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const key = String(req.headers['x-goog-api-key'] ?? '')
@@ -515,7 +529,13 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
     if (!(seconds >= 3 && seconds <= 15))
       return err(res, 400, 'invalid_request', 'duration must be "3s" to "15s".')
     const tps = VIDEO_TPS[String(f.resolution ?? '')]
-    if (!tps) return err(res, 400, 'invalid_request', 'resolution must be 360p or 720p here.')
+    if (!tps)
+      return err(
+        res,
+        400,
+        'invalid_request',
+        `resolution must be one of ${Object.keys(VIDEO_TPS).join(', ')} here.`
+      )
     if (f.aspect_ratio !== undefined && f.aspect_ratio !== '16:9' && f.aspect_ratio !== '9:16')
       return err(res, 400, 'invalid_request', 'aspect_ratio must be 16:9 or 9:16.')
     if (scenario === 'payment')
@@ -565,6 +585,17 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       scenario
     }
     videos.set(id, v)
+    // As Google was seen to do (9b, 1.10.0): nothing at all, not even the
+    // headers, until the clip is done (held with holdVideo()).
+    if (scenario === 'late') {
+      lateHeld++
+      for (const r of onLateHeld.splice(0)) r()
+      await videoGate()
+      if (res.destroyed || res.writableEnded) {
+        finishVideo(v)
+        return
+      }
+    }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     // Accepted, but cut off before its id was sent (it may have been charged).
     if (scenario === 'cutoff') {
@@ -634,6 +665,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       videoHeld = null
       for (const r of waiting) r()
     },
+    whenHeld: () =>
+      lateHeld > 0 ? Promise.resolve() : new Promise<void>((r) => onLateHeld.push(r)),
     setScenario: (s) => {
       current = s
     },

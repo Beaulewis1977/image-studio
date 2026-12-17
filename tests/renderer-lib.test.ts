@@ -115,6 +115,15 @@ describe('a removed custom endpoint’s old messages (Phase 10a)', () => {
 })
 
 describe('What was sent (the words)', () => {
+  it('shows a clip’s 1080p or 4K with its label (1.10.1)', async () => {
+    const { sentSettings } = await import('../src/renderer/src/lib/sent')
+    const rows = sentSettings({
+      options: { duration: 3, resolution: '1080p', aspectRatio: '16:9' }
+    } as unknown as Parameters<typeof sentSettings>[0])
+    expect(rows).toContainEqual(['resolution', '1080p (upscaled by Google)'])
+    expect(rows).toContainEqual(['duration', '3'])
+  })
+
   it('says the helper wrote a Direct prompt, and whether you changed it', async () => {
     const { sentPrompt, sentDetails } = await import('../src/renderer/src/lib/sent')
     const a = {

@@ -1,8 +1,9 @@
 // Gemini Omni video through the Interactions API (Phase 9b, checked against
 // https://aistudio.google.com/docs on 2026-11-28):
 //   - omni.md: response_format {type: video, duration "3s"–"15s", aspect_ratio
-//     16:9 | 9:16, resolution 360p | 720p (the app offers no more)}, up to 6
-//     input images, the video in the `model_output` step (base64, "inline");
+//     16:9 | 9:16, resolution 360p | 720p, and from 1.10.1 1080p | 4k (both
+//     upscaled by Google; checked 2026-12-16)}, up to 6 input images, the
+//     video in the `model_output` step (base64, "inline");
 //   - streaming.md: the first event, `interaction.created`, says Google has it;
 //   - background-execution.md: `background` is documented for standard Gemini
 //     models and agents only, so it's never sent; `cancel` "only applies to
@@ -27,7 +28,14 @@ import {
   type VideoOutcome,
   type VideoRequest
 } from '../types'
-import { GEMINI_ID, REQUEST_LIMIT_BYTES, videoRow, videoTokensPerSecond } from './capabilities'
+import { videoResolutionLabel } from '@shared/options'
+import {
+  GEMINI_ID,
+  REQUEST_LIMIT_BYTES,
+  videoLongest,
+  videoRow,
+  videoTokensPerSecond
+} from './capabilities'
 import type { GeminiClient } from './client'
 import { geminiError } from './errors'
 import {
@@ -47,15 +55,27 @@ import { ClipBytes } from './reply-stream'
 // Moved to reply-stream.ts in 1.10.0 (image answers use it too).
 export { ClipBytes }
 
-/** How long a clip's stream may go quiet, and the biggest answer read. */
+/** How long a clip may take to start and to go quiet, and the biggest answer read. */
 export interface VideoTiming {
   /** Nothing on the stream for this long: it's over (may have been charged). */
   idleMs: number
+  /** No answer (its headers) for this long after the POST: it's over (default VIDEO_START_MS). */
+  startMs?: number
   /** The biggest streamed answer (default MAX_VIDEO_ANSWER). */
   maxAnswerBytes?: number
 }
 
-export const VIDEO_TIMING: VideoTiming = { idleMs: 5 * 60_000 }
+/**
+ * 290 s for both waits (1.10.1). Electron's fetch (Undici) ends a request
+ * whose headers haven't come in 300 s, or whose body is quiet for 300 s
+ * (its headersTimeout and bodyTimeout, checked 2026-12-16 for Undici
+ * 7.30.2). Google answers in about 15 s, then sends nothing until the clip
+ * is done (1.10.1's real-data check: a 3 s clip came at 36 s at 1080p and
+ * 100 s at 4K). Ending it a little sooner means the app's own message is
+ * always the one you see.
+ */
+export const VIDEO_START_MS = 290_000
+export const VIDEO_TIMING: VideoTiming = { idleMs: 290_000, startMs: VIDEO_START_MS }
 
 /** The biggest answer read for a clip (a 15 s 720p clip is a few MB; base64 adds a third). */
 const MAX_VIDEO_ANSWER = 128 * 1024 * 1024
@@ -106,7 +126,7 @@ export function videoOf(steps: unknown): { mime: string; data: string; uriOnly: 
 function lost(
   title: string,
   message: string,
-  kind: 'network' | 'cancelled' | 'unknown' | 'server' = 'network'
+  kind: 'network' | 'cancelled' | 'unknown' | 'server' | 'timeout' = 'network'
 ): ProviderError {
   return new ProviderError(
     {
@@ -161,6 +181,19 @@ export async function runVideo(
       'no'
     )
   const seconds = videoSeconds(req.model, req.options)
+  // A length over this resolution's longest is never sent (1.10.1; the
+  // options are fitted before the estimate, so this is only a backstop).
+  const longest = videoLongest(req.model, resolution) ?? row.maxSeconds
+  if (seconds > longest)
+    throw new ProviderError(
+      {
+        kind: 'bad_request',
+        title: 'Too long at this resolution',
+        message: `${row.label} makes at most ${longest} s at ${videoResolutionLabel(resolution ?? '')}. Nothing was sent.`,
+        retryable: false
+      },
+      'no'
+    )
   if (req.inputs.length > row.maxInputs)
     throw new ProviderError(
       {
@@ -209,13 +242,27 @@ export async function runVideo(
       'no'
     )
   // An error answered here (before the stream starts) isn't charged.
-  const { res, done } = await client.stream('/interactions', {
-    body,
-    signal: ctx.signal,
-    timeoutMs: 120_000,
-    // The app's final spending check, the last step before the POST (after its key is read).
-    ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
-  })
+  const startMs = timing.startMs ?? VIDEO_START_MS
+  const { res, done } = await client
+    .stream('/interactions', {
+      body,
+      signal: ctx.signal,
+      timeoutMs: startMs,
+      // The app's final spending check, the last step before the POST (after its key is read).
+      ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
+    })
+    .catch((err: unknown) => {
+      // No answer in time once it was sent: Google may hold its answer until a
+      // clip is done, so the clip is lost and may have been charged (it's
+      // never sent again; its bound stays held until the month ends).
+      if (err instanceof ProviderError && err.info.kind === 'timeout' && err.charged === 'maybe')
+        throw lost(
+          'Google took too long',
+          `Google didn’t answer in time (the app waits ${Math.round(VIDEO_START_MS / 1000)} s for a clip to start coming back), so the video is lost.`,
+          'timeout'
+        )
+      throw err
+    })
   let handle: JobHandle | undefined
   let status = ''
   let u: GeminiUsage | undefined

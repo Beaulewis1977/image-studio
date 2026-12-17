@@ -16,7 +16,12 @@
 
 import type { Message } from '@shared/chat'
 import { refusedFormat } from '@shared/options'
-import { coerceVideoOptions, videoInputProblem, videoMaxInputs } from '@shared/video-options'
+import {
+  clipLabel,
+  coerceVideoOptions,
+  videoInputProblem,
+  videoMaxInputs
+} from '@shared/video-options'
 import { cleanFileName } from '@shared/naming'
 import { costOf } from '@shared/pricing'
 import { NAME_RULE, READ_FIRST } from '../skills/instructions'
@@ -428,7 +433,11 @@ function imagePlugin(
             a.inputs.length,
             estimate
           ),
-          video: true
+          video: true,
+          clip: clipLabel({
+            duration: a.vopts!.duration ?? 0,
+            resolution: a.vopts!.resolution ?? ''
+          })
         }
       }
       const estimate = d.imageEstimate(a.ref, a.opts!, a.prompt.length, a.inDims)
@@ -631,7 +640,7 @@ export function imageTools(d: ImageToolDeps): AnyTool[] {
         const v = coerceVideoOptions(turn.send.video, turn.videoInfo!.video)
         const max = videoMaxInputs(turn.videoInfo!.video)
         return [
-          `Create one video with ${turn.videoInfo!.label} (the video model the user chose): ${v.duration} s, ${v.resolution}, ${v.aspectRatio} (the user’s settings; you can’t change them).`,
+          `Create one video with ${turn.videoInfo!.label} (the video model the user chose): ${clipLabel(v)}, ${v.aspectRatio} (the user’s settings; you can’t change them).`,
           turn.videoInfo!.video?.audio
             ? 'It makes sound too: describe the sound, music or dialogue you want (or “no dialogue”).'
             : '',

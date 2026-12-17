@@ -54,6 +54,8 @@ export interface GateInput {
   /** With origin 'phone': Settings → Phone & remote (missing: Confirm on PC is on). */
   phone?: PhonePolicy
   video?: boolean
+  /** A video: its length and resolution as sent ("5 s, 720p"), said in its OK (1.10.1). */
+  clip?: string
   /**
    * A video: the most it can cost. When given, it's what every check counts
    * (the daily cap, each budget, the card, your per-request limit, the 75/90%
@@ -165,7 +167,7 @@ export function gateAll(i: GateInput): ConfirmNeed[] {
     out.push({
       reason: 'video',
       estimateUsd: est,
-      message: `Video is expensive: about ${usd(i.estimate.usd)}${est > i.estimate.usd + 0.0005 ? `, at most ${usd(est)}` : ''}${chk.unknown ? ' (some of it unknown)' : ''}.${warned.map((w) => ` ${w.message}`).join('')}`
+      message: `Video is expensive: ${i.clip ? `${i.clip}, ` : ''}about ${usd(i.estimate.usd)}${est > i.estimate.usd + 0.0005 ? `, at most ${usd(est)}` : ''}${chk.unknown ? ' (some of it unknown)' : ''}.${warned.map((w) => ` ${w.message}`).join('')}`
     })
   }
   if (chk.unknown)

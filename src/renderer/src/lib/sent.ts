@@ -4,7 +4,7 @@ import type { Asset } from '@shared/entities'
 import type { SentRef, SentSkill } from '@shared/sent'
 import { formatCost } from './cost'
 import { PURPOSE_LABEL } from '@shared/edits'
-import { sizeLabel } from '@shared/options'
+import { optionValueLabel } from '@shared/options'
 
 export const NOT_RECORDED = 'Not recorded (made before 1.5.0)'
 
@@ -23,8 +23,8 @@ export function sentSettings(a: Asset): [string, string][] {
   const rows: [string, string][] = []
   const add = (k: string, v: unknown): void => {
     if (v === undefined || v === null || typeof v === 'object') return
-    // 8K is always "8K (upscaled by Google)" (1.10.0).
-    rows.push([k, k === 'image_size' ? sizeLabel(String(v)) : String(v)])
+    // 8K is always "8K (upscaled by Google)" (1.10.0); a clip's 1080p and 4K too (1.10.1).
+    rows.push([k, optionValueLabel(k, v)])
   }
   for (const [k, v] of Object.entries(a.options ?? {}))
     if (k === 'extras' && v && typeof v === 'object')

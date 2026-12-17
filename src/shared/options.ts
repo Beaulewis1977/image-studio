@@ -60,6 +60,23 @@ export const upscaledLabel = (size: string): string => `${size} (upscaled by Goo
  */
 export const sizeLabel = (size: string): string => (size === '8K' ? upscaledLabel(size) : size)
 
+/**
+ * A video resolution as the app shows it (1.10.1): Google makes Gemini Omni's
+ * 1080p and 4K with an upscaling step (omni.md: "1080p output (upscaled)",
+ * "4K output (upscaled)"; the API spells 4K `4k`), so they always read
+ * "… (upscaled by Google)", wherever they're offered or shown. Only Omni
+ * offers them in the app.
+ */
+export const videoResolutionLabel = (r: string): string =>
+  r === '4k' ? upscaledLabel('4K') : r === '1080p' ? upscaledLabel(r) : r
+
+/** A recorded option's value as the app shows it (What was sent, the gallery's details). */
+export function optionValueLabel(key: string, v: unknown): string {
+  if (key === 'image_size') return sizeLabel(String(v))
+  if (key === 'resolution') return videoResolutionLabel(String(v))
+  return typeof v === 'object' ? JSON.stringify(v) : String(v)
+}
+
 // ─── Sizes ──────────────────────────────────────────────────────────────
 
 export function parseSize(size: string): { width: number; height: number } | null {

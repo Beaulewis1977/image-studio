@@ -327,7 +327,8 @@ describe('Direct video', () => {
       directVideo: true
     }
     const est = await h.chat.estimate(s.id, draft)
-    expect(est.models).toBe('Direct: Gemini Omni 1.2 Flash')
+    // 1.10.1: the exact length and resolution that are sent.
+    expect(est.models).toBe('Direct: Gemini Omni 1.2 Flash · 4 s, 360p')
     expect(est.confirm?.reason).toBe('video')
     expect(est.video?.boundUsd).toBeGreaterThan(est.cost.usd)
     const user = await h.chat.send(s.id, draft)

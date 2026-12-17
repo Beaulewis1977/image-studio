@@ -130,6 +130,8 @@ export interface Priced {
   bound?: Cost
   /** A video: the gate always asks first, and its bound is what's held (the video budget's stop). */
   video?: boolean
+  /** A video: its length and resolution as sent ("5 s, 720p"), said in its OK (1.10.1). */
+  clip?: string
 }
 
 /** What's written in the jobs journal (synced) before the call runs. */

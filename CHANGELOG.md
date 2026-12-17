@@ -3,6 +3,115 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.10.1: Google video at 1080p and 4K
+
+High resolution, part B: Gemini Omni 1.2 Flash makes clips at 1080p and 4K,
+labelled "upscaled by Google", in the same streamed `store: false` request
+as 360p and 720p, with the clip inline in Google's answer. No new
+dependencies, hosts or settings: everything still goes to
+`generativelanguage.googleapis.com/v1beta` (no Files API, no link to
+download). Checked on 2026-12-16 against Google's
+[Omni guide](https://aistudio.google.com/docs/omni.md#output-resolution),
+the [Interactions API reference](https://aistudio.google.com/api-reference/interactions-api/create-interaction.md)
+and the [pricing page](https://aistudio.google.com/docs/pricing.md#gemini-omni-1.2-flash).
+
+### Added
+
+- **1080p (upscaled by Google)**, up to 12 s: 8,688 video tokens a second
+  (about $0.104 a second; 3 s is about $0.31).
+- **4K (upscaled by Google)**, up to 4 s, sent as `4k`: 17,376 video tokens
+  a second (about $0.209 a second; 3 s is about $0.63).
+- Google's guide calls both "upscaled", so they say so wherever they're
+  offered or shown: Settings, the price line, the estimate and the OK
+  ("Video is expensive: 3 s, 1080p (upscaled by Google), about $0.31, at
+  most $0.90."), What was sent and the gallery's details.
+- **The lengths come from the real-data check** (2026-12-16, a 3 s
+  text-to-video clip at each, Direct mode): Google's answer started after
+  about 15 s at both, then nothing more came until the clip. At 1080p the clip
+  came 36 s after the request (a 3.7 MB answer; a 2.7 MB 1920×1080 MP4 at
+  24 fps with sound; $0.316 for an estimate of $0.313); at 4K, 100 s
+  (11.3 MB; an 8.5 MB 3840×2160 MP4; $0.631 for $0.626). Longer lengths are
+  estimated from these in a straight line and offered while the time to the
+  clip is 150 s or less and the answer 96 MB or less: 1080p up to 12 s
+  (about 145 s), 4K up to 4 s (about 134 s). Settings says so.
+
+### Changed
+
+- **The app waits 290 s** for a clip's answer to start (it was 120 s) and
+  290 s while its stream is quiet (it was 5 minutes): Electron's fetch ends
+  a request at 300 s, so the app's own message always comes first. A clip
+  whose answer doesn't start in time is lost: "Google took too long · Google
+  didn't answer in time (the app waits 290 s for a clip to start coming
+  back), so the video is lost. It may have been charged." It no longer
+  offers Try again (as every clip that may have been charged): it's never
+  sent again, and its bound stays held until the month ends.
+- **Every clip's length is fitted in one place**, in the main process,
+  before its estimate, whatever it came from (Settings, a project's
+  defaults, Regenerate, the chat's `create_video`, the phone): a length over
+  its resolution's longest is estimated, OK'd and sent as the longest, and a
+  longer one is never sent. Settings lists only the lengths the chosen
+  resolution allows, with a note when they're shorter.
+- A resolution that isn't offered falls back to 720p (else the first one
+  offered), never to the last one (that would have been 4K, the dearest).
+- The estimate and the OK say the exact length and resolution sent
+  ("Direct: Gemini Omni 1.2 Flash · 3 s, 1080p (upscaled by Google)").
+
+### Known limits
+
+- **Longer 1080p and 4K lengths are estimated from a 3 s clip, not
+  measured.** A clip that takes longer than its estimate (Google busier,
+  say) can reach the 290 s limit and be lost ("may have been charged").
+- A clip's answer has to start within 290 s, and its stream can't be quiet
+  for 290 s (Electron's fetch ends either at 300 s). In the real-data check
+  Google's answer started after about 15 s, then nothing more came until
+  the clip was done (21 s later at 1080p, 84 s later at 4K).
+- 1080p and 4K are upscaled by Google.
+- No 15 s 4K clip was measured (4K is offered up to 4 s).
+- A clip cut once it was sent is "may have been charged", and its bound
+  stays held until the month ends: before Google's answer starts (no answer
+  in 290 s) and after it has started too (290 s with nothing on its stream,
+  or a cut connection). Google's billing page says a stream cancelled before
+  its first chunk isn't billed; the app doesn't count on it.
+- `create_video` and a Direct clip wait for Google's interaction id or the
+  clip, whichever comes first; then the reply finishes and the clip goes on
+  in its own card. In the real-data check the id came less than 2 s before
+  the clip (at 36 s at 1080p, 99 s at 4K), so the reply waited for it, as
+  in 1.2.
+- Delivery by link (the Files API, `store: true`) isn't used. Google's guide
+  suggests it for videos over 4 MB, "to avoid payload size limits", without
+  a number; the 4K check's 11.3 MB answer came back inline.
+- Editing a waiting message doesn't cancel its OK (text only, as in 1.9.1):
+  an OK given after the edit approves the card's reasons, and the new text
+  is sent at its new amount.
+- A clip waiting for its OK on a build of this release from before its
+  lengths (when 1080p and 4K were 3 s only) keeps the length asked for (15 s,
+  say) while its card says 3 s; on this build an OK on that card sends up to
+  12 s at 1080p or 4 s at 4K. It can't come from 1.10.0, which has no 1080p
+  or 4K.
+- Kept from 1.10.0: its Known limits.
+
+### Behind the scenes
+
+- `coerceVideoOptions` (`shared/video-options.ts`) applies a resolution's
+  longest length (`VideoCaps.longest`, the Omni row's `longestAt`) for
+  Direct, the phone and `create_video`; `runVideo` refuses a longer one
+  before anything is sent, as a backstop. The gate takes an optional clip
+  line (the phone's frozen copy of the gate is unchanged without it).
+- One label helper for a clip's resolution (`videoResolutionLabel`,
+  `optionValueLabel` in `shared/options.ts`), for Settings, the price line,
+  What was sent and the gallery's details.
+- The fake Gemini server has a `late` scenario (nothing, not even headers,
+  until the clip is done) and says when it holds the request (`whenHeld`),
+  so the start-timeout tests time from there (review round 1, finding 3).
+- Review round 1's finding 1 (an edited waiting message asks again) was
+  built, then reverted after round 2 (the agreed exit): see Known limits.
+- The real-data check (at f9a7048) sent one POST per clip, with
+  `store: false`, the length and the resolution (`"1080p"`, `"4k"`), the
+  key only in its header and no other host; both clips were saved to the
+  library and play.
+- Tests use fake servers only. Each new test was shown failing with its fix
+  broken on purpose.
+
 ## 1.10.0: High resolution (8K, big replies, large images)
 
 High resolution, part A: Nano Banana 3 at 8K, replies of up to 400 MB, and
