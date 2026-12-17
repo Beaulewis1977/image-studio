@@ -20,7 +20,9 @@ a provider's docs).
   and a toast says "This card changed before your OK reached it, so that OK
   wasn't counted. Check the card again." That's an OK that arrives late,
   after the card was worked out again (a budget filled meanwhile, a limit
-  changed), on any of the four cards. Skip, Cancel and Remove need no id.
+  changed), on any of the four cards. An OK when no card is showing (a
+  Retry you cancelled on the phone while the PC still showed its card, say)
+  approves nothing and runs nothing. Skip, Cancel and Remove need no id.
 - **A newly shown card's OK ignores presses for about 0.7 s** after the card
   appears (a click or a key, on the PC and the phone), so the second click of
   a double-click, landing on the card that replaced the one you clicked,
@@ -114,6 +116,10 @@ a provider's docs).
   new card's id. `useCardGuard` (`src/renderer/src/lib/card-guard.ts`): an
   OK pressed within 700 ms of its card appearing is ignored (the queue card,
   a tool or Next step card, Retry anyway); tested with the page's clock held.
+- Codex review round 1, finding 5: an OK with no card showing approved
+  nothing but still ran the Retry (or queued the message); now it runs
+  nothing. Only a card saved before 1.10.2 (a card with no id) takes the
+  path that works the request out again.
 - Codex review round 1, finding 4 (a Known limit, no change): a file
   replaced under the same image (Locate, an outside editor) isn't in the
   fingerprint.

@@ -1031,7 +1031,9 @@ describe('a Retry of a reply that already finished', () => {
     expect(reply(await h.messages(s.id)).status).toBe('done')
     const sent = imagePosts(h)
     await expect(h.chat.retry(s.id, a.id)).rejects.toThrow(/finished/)
-    await expect(h.okRetry(s.id, a.id)).rejects.toThrow(/finished/)
+    // "Retry anyway" with no Retry card showing approves nothing and runs
+    // nothing (1.10.2, Codex round 1 of PR #50, finding 5).
+    await h.okRetry(s.id, a.id)
     expect(imagePosts(h)).toBe(sent)
   })
 })

@@ -2320,6 +2320,8 @@ export class ChatService {
     }
     const m = rt.log.get(messageId)
     if (!m || m.status !== 'waiting') return
+    // No card showing: an OK approves nothing and runs nothing (1.10.2).
+    if (ok && !m.confirm) return
     if (ok && origin === 'phone') this.phoneMayOk(m.confirm, m.helper)
     if (!ok) {
       await this.removeQueued(sid, messageId)
@@ -2559,6 +2561,10 @@ export class ChatService {
       this.touch(sid, a.id)
       return
     }
+    // No card showing (it was cancelled, say from the phone, or the Retry
+    // went): an OK approves nothing and runs nothing (1.10.2, Codex round 1,
+    // finding 5). Only a card saved before 1.10.2 (no id) takes the path below.
+    if (!a.confirm) return
     if (a.confirm?.blocked) throw new Error(hardStopText(a.confirm))
     if (origin === 'phone') this.phoneMayOk(a.confirm, a.helper)
     // An OK counts only for the card showing (1.10.2).

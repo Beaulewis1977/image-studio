@@ -203,6 +203,58 @@ describe('a Retry card', () => {
   })
 })
 
+describe('an OK when no card is showing', () => {
+  it('a waiting message with no card showing: an OK approves nothing and runs nothing', async () => {
+    h = await chatHarness('ok-card-no-card')
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    await cardOn(s.id, sent.id)
+    // The app closes; the message is left waiting with no card at all.
+    await h.restart({
+      before: async () => {
+        const file = messagesPath(h!.dataDir, s.id)
+        const rows = (await readFile(file, 'utf8')).split('\n').filter(Boolean)
+        const none = rows.map((line) => {
+          const row = JSON.parse(line) as { t: string; m?: Message }
+          if (row.t === 'put' && row.m?.id === sent.id) delete row.m.confirm
+          return JSON.stringify(row)
+        })
+        await writeFile(file, none.join('\n') + '\n')
+      }
+    })
+    expect((await byId(s.id, sent.id))!).toMatchObject({ status: 'waiting' })
+    await h.chat.confirm(s.id, sent.id, null, true)
+    const after = (await byId(s.id, sent.id))!
+    expect(after.status).toBe('waiting')
+    expect(after.confirm).toBeUndefined()
+    expect(videoPosts()).toHaveLength(0)
+  })
+
+  it('a Retry cancelled from the phone, then the PC’s late OK on its old card: nothing approved or run', async () => {
+    h = await chatHarness('ok-card-retry-cancelled')
+    h.key.value = 'sk-fake-servererror-okcardcancel01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    const failed = (await h.idle(s.id)).filter((m) => m.role === 'assistant').at(-1)!
+    expect(failed.status).toBe('failed')
+    h.key.value = 'sk-fake-ok-okcardcancelcancel02'
+    const before = imagePosts().length
+    h.settings.spending.askAboveUsd = 0
+    await h.chat.retry(s.id, failed.id)
+    const card = (await byId(s.id, failed.id))!.confirm!
+    // Cancelled from the phone; the PC still shows the card.
+    await h.chat.confirmRetry(s.id, failed.id, false, 'phone')
+    expect((await byId(s.id, failed.id))!.confirm).toBeUndefined()
+    // Now it needs no OK at all: a Retry would just go.
+    h.settings.spending.askAboveUsd = 100
+    // The PC's OK on the card it showed: no card is showing, so nothing happens.
+    await h.chat.confirmRetry(s.id, failed.id, true, undefined, card.card)
+    expect((await byId(s.id, failed.id))!.confirm).toBeUndefined()
+    expect((await h.messages(s.id)).filter((m) => m.role === 'assistant')).toHaveLength(1)
+    expect(imagePosts()).toHaveLength(before)
+  })
+})
+
 describe('cards in a reply', () => {
   it('a tool card (create_video) asked again: the OK from the first card isn’t counted for it', async () => {
     h = await chatHarness('ok-card-tool')
