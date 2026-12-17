@@ -87,7 +87,8 @@
         "items": [
           "over-limit"
         ],
-        "card": "<uuid>"
+        "card": "<uuid>",
+        "binds": "<binds>"
       }
     ],
     "openai": [
@@ -154,7 +155,8 @@
         "items": [
           "budget:openai"
         ],
-        "card": "<uuid>"
+        "card": "<uuid>",
+        "binds": "<binds>"
       }
     ],
     "openai": [

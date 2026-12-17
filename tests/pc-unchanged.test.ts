@@ -3,7 +3,9 @@
 // fake providers and what the gate decided in a few chats (plain, Direct, over
 // the per-request limit, a budget's hard stop, a chat with another provider's
 // image model), and compares it with the file recorded on main (df0d128)
-// before Phase 6. Ids, times and temp paths are normalized. Fake servers only.
+// before Phase 6. Ids, times and temp paths are normalized, and so is a
+// card's fingerprint (1.10.2: a hash of its request, the prices and the app's
+// version). Fake servers only.
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Estimate } from '../src/shared/chat'
@@ -24,6 +26,7 @@ function normalize(v: unknown, dir: string): unknown {
     .split(JSON.stringify(dir).slice(1, -1))
     .join('<tmp>')
     .replace(UUID, '<uuid>')
+    .replace(/"binds":"[0-9a-f]{64}"/g, '"binds":"<binds>"')
     .replace(/\b(resp|msg|call|ig|fc|rs|job|img|fk)_[A-Za-z0-9]+/g, '$1_<id>')
     .replace(/\b1[6-9]\d{11}\b/g, '<time>')
   return JSON.parse(text)

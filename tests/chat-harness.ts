@@ -52,6 +52,8 @@ import type { SkillStore } from '../src/main/skills/store'
 
 /** Optional extras for the chat service (Step 0's tool tests): more tools, approvals, the round limit. */
 export interface HarnessExtras {
+  /** The app's version (1.10.2: part of what a waiting card binds; default 'dev'). */
+  appVersion?: string
   tools?: AnyTool[]
   approvals?: () => ApprovalOverrides
   maxToolRounds?: number
@@ -155,7 +157,7 @@ export interface ChatHarness {
    * the old process ends after its close() (replies still running write
    * nothing more); `before`: done to the files while the app is closed.
    */
-  restart(o?: { kill?: boolean; before?: () => Promise<void> }): Promise<void>
+  restart(o?: { kill?: boolean; before?: () => Promise<void>; version?: string }): Promise<void>
   messages(sid: string): Promise<Message[]>
   /**
    * Your OK on the card showing now (a waiting message, or `key`: a card in
@@ -334,6 +336,8 @@ export async function chatHarness(
     const registry = new ProviderRegistry([openai, fc, google])
     registry.setNewModels(() => settings.models.added)
     registry.setHidden(() => settings.models.hidden)
+    // Your own prices, as the app reads them (Settings → Billing & budget).
+    registry.setPriceOverrides((id) => settings.spending.providers[id]?.priceOverrides)
     const db = new Database(dataDir, roots())
     await db.load()
     const images = new ImageStore({
@@ -409,6 +413,8 @@ export async function chatHarness(
     if (!o.kill) await Promise.all(memories.map((m) => m.flush()))
     await h.db.flush()
     await o.before?.()
+    // Another version of the app starts (an update, 1.10.2).
+    if (o.version !== undefined) extras.appVersion = o.version
     await build()
   }
   h.setLibrary = (d) => {

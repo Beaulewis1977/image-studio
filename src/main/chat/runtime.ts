@@ -76,10 +76,11 @@ export interface Runtime {
   /** The queue doesn't move by itself (after a restart, or while a message waits for your OK). */
   paused: boolean
   /**
-   * What you confirmed, as `<message or retry key>#<reason>`: an OK covers the
-   * reasons it was shown, and only those (never the daily cap).
+   * What you confirmed, by message (or `retry:<reply id>`): an OK covers the
+   * reasons its card showed, and only those (never the daily cap), and only
+   * for the request its card was worked out for (1.10.2).
    */
-  confirmed: Set<string>
+  confirmed: Map<string, Approval>
   /** Cards in a reply (a tool call, a Next step) waiting for your OK. */
   waiters: Map<string, Waiter>
 }
@@ -105,31 +106,56 @@ export function finished(m: Message): Message {
   }
 }
 
-/** Record your OK for `key`: what the card showed (its items). */
+/**
+ * Your OK for a waiting message or a Retry: what its card showed (its items)
+ * and the request it bound (1.10.2: `binds`, the card's fingerprint).
+ */
+export interface Approval {
+  binds?: string
+  items: Set<string>
+}
+
+/**
+ * Record your OK for `key`: what the card showed (its items), for the request
+ * it bound. OKs for the same request add up; one for another request replaces them.
+ */
 export function approve(
   rt: Pick<Runtime, 'confirmed'>,
   key: string,
   need: ConfirmNeed | undefined
 ): void {
-  for (const r of need ? (need.items ?? [need.item ?? need.reason]) : [])
-    rt.confirmed.add(`${key}#${r}`)
+  if (!need) return
+  const items = need.items ?? [need.item ?? need.reason]
+  const had = rt.confirmed.get(key)
+  if (had && had.binds === need.binds) for (const r of items) had.items.add(r)
+  else rt.confirmed.set(key, { binds: need.binds, items: new Set(items) })
 }
 
-/** What you OK'd for `key`. */
-export function approvedFor(rt: Pick<Runtime, 'confirmed'>, key: string): Set<string> {
-  const out = new Set<string>()
-  for (const k of rt.confirmed) if (k.startsWith(`${key}#`)) out.add(k.slice(key.length + 1))
-  return out
+/**
+ * What an OK covers for a request whose fingerprint is `binds`: its items
+ * when its card bound that same request, else nothing (1.10.2).
+ */
+export function covering(a: Approval | undefined, binds: string | undefined): Set<string> {
+  return a && a.binds !== undefined && a.binds === binds ? new Set(a.items) : new Set()
+}
+
+/** What you OK'd for `key`, for the request whose fingerprint is `binds`. */
+export function approvedFor(
+  rt: Pick<Runtime, 'confirmed'>,
+  key: string,
+  binds: string | undefined
+): Set<string> {
+  return covering(rt.confirmed.get(key), binds)
 }
 
 /** Forget the OKs for `key` (it was sent, or removed). */
 export function forget(rt: Pick<Runtime, 'confirmed'>, key: string): void {
-  for (const k of [...rt.confirmed]) if (k.startsWith(`${key}#`)) rt.confirmed.delete(k)
+  rt.confirmed.delete(key)
 }
 
-/** What you OK'd for `key`, forgotten as it's taken: an OK used this way works once. */
-export function takeApproval(rt: Pick<Runtime, 'confirmed'>, key: string): Set<string> {
-  const out = approvedFor(rt, key)
+/** Your OK for `key`, forgotten as it's taken: an OK used this way works once. */
+export function takeApproval(rt: Pick<Runtime, 'confirmed'>, key: string): Approval | undefined {
+  const a = rt.confirmed.get(key)
   forget(rt, key)
-  return out
+  return a
 }

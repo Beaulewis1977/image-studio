@@ -75,8 +75,8 @@ import {
   type PhonePolicy,
   type RequestOrigin
 } from '@shared/gate'
-import { approve, approvedFor, forget, takeApproval } from './runtime'
-import { CARD_CHANGED, checkCard, showCard } from './card'
+import { approve, approvedFor, covering, forget, takeApproval } from './runtime'
+import { CARD_CHANGED, CHANGED_SINCE_OK, checkCard, requestBinds, showCard } from './card'
 import {
   appliedExtras,
   coerceEffort,
@@ -255,6 +255,11 @@ export interface ChatServiceDeps {
   skills?: SkillStore
   /** The text store for "What was sent" (Phase 14a). Absent: one in the data folder. */
   texts?: TextStore
+  /**
+   * The app's version (1.10.2): part of what a waiting card binds, so a card
+   * saved by another version asks again. Absent (tests): 'dev'.
+   */
+  appVersion?: string
 }
 
 /** How long stopping and quitting wait (ms). */
@@ -1132,7 +1137,7 @@ export class ChatService {
     const run = (async () => {
       const log = await SessionLog.open(messagesPath(this.d.dataDir, sid), this.d.roots, resumable)
       const queued = log.list().some((m) => m.status === 'queued' || m.status === 'waiting')
-      const r: Runtime = { log, paused: queued, confirmed: new Set(), waiters: new Map() }
+      const r: Runtime = { log, paused: queued, confirmed: new Map(), waiters: new Map() }
       this.rts.set(sid, r)
       return r
     })()
@@ -1543,7 +1548,7 @@ export class ChatService {
 
   /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
-    const { limits: _limits, ...e } = await this.estimateFor(sid, draft, origin)
+    const { limits: _limits, binds: _binds, ...e } = await this.estimateFor(sid, draft, origin)
     return e
   }
 
@@ -1555,9 +1560,11 @@ export class ChatService {
   private async estimateFor(
     sid: string | null,
     draft: Draft,
-    origin?: RequestOrigin
-  ): Promise<Estimate & { limits: string }> {
-    const e = await this.estimateNow(sid, draft, origin)
+    origin?: RequestOrigin,
+    /** The queue and Retry: also the request's fingerprint, for its card (1.10.2). */
+    withBinds = false
+  ): Promise<Estimate & { limits: string; binds?: string }> {
+    const e = await this.estimateNow(sid, draft, origin, withBinds)
     // A model it would use can't be: shown as the stop it is (information only:
     // startTurn refuses it, and Send says the same).
     const refused = this.modelRefusal(draft, draft)
@@ -1567,8 +1574,9 @@ export class ChatService {
   private async estimateNow(
     sid: string | null,
     draft: Draft,
-    origin?: RequestOrigin
-  ): Promise<Estimate & { limits: string }> {
+    origin?: RequestOrigin,
+    withBinds = false
+  ): Promise<Estimate & { limits: string; binds?: string }> {
     const send = draft
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -1587,10 +1595,13 @@ export class ChatService {
     let includesImage = false
     let animateProblem: string | undefined
     let video: { bound: Cost; label: string; clip: string; problem: string | null } | undefined
+    // A Direct clip's options as fitted (its length and resolution): part of its card's fingerprint.
+    let fitted: VideoOptions | null = null
     if (send.mode === 'direct' && send.directVideo && send.videoModel) {
       // Direct video (Phase 9b): your exact prompt to the video model, its images as inputs.
       const vinfo = this.d.registry.model(send.videoModel)
       const vopts = this.videoOptions(send)
+      fitted = vopts
       const label = vinfo?.label ?? send.videoModel.model
       cost = this.videoEstimate(send.videoModel, vopts, draft.text.length, attachments.length)
       video = {
@@ -1688,8 +1699,21 @@ export class ChatService {
     // The limit settings this gate decision was made under, read with it.
     const limits = limitSnapshot(settings.spending)
     const warnings = spendWarnings(checked, snap.budgets, snap.card, settings.spending.warnAt)
+    // What a waiting message's or a Retry's card binds (1.10.2): the message,
+    // its options as fitted, every price table and the app's version (never
+    // the chat's context, which may grow while it waits).
+    const binds = withBinds
+      ? requestBinds({
+          version: this.d.appVersion ?? 'dev',
+          draft,
+          image: opts,
+          video: fitted,
+          prices: this.d.registry.prices()
+        })
+      : undefined
     return {
       limits,
+      ...(binds ? { binds } : {}),
       cost,
       ...(need ? { confirm: need } : {}),
       ...(warnings.length ? { warnings } : {}),
@@ -2343,7 +2367,7 @@ export class ChatService {
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
-    const est = await this.estimateFor(sid, draftOf(next), next.origin)
+    const est = await this.estimateFor(sid, draftOf(next), next.origin, true)
     // A stop, for any reason (a model refused, a hard stop), is a stop: it
     // waits with that reason and nothing is sent (round 2 of the 1.9.0
     // review: nothing ignores a blocked result). An OK covers the reasons it
@@ -2352,16 +2376,25 @@ export class ChatService {
     const need =
       (est.confirm?.blocked ? est.confirm : undefined) ??
       this.paid.capBlock(est.cost, !!est.video) ??
-      (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id)).length
+      (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id, est.binds)).length
         ? est.confirm
         : undefined)
+    // Your OK was for a request that has changed since (1.10.2): its card says so.
+    const had = rt.confirmed.get(next.id)
+    const changed = !!had && had.binds !== est.binds
     // It waits, and the queue stops behind it (nothing is sent). Its card
-    // gets an id of its own (1.10.2): an OK counts only when it names it.
+    // gets an id of its own and binds this request (1.10.2): an OK counts
+    // only when it names this card, and only while the request is the same.
     const stop = (why: ConfirmNeed): void => {
       rt.log.put({
         ...next,
         status: 'waiting',
-        confirm: showCard(why),
+        confirm: showCard(
+          changed && why === est.confirm && !why.blocked
+            ? { ...why, message: `${CHANGED_SINCE_OK} ${why.message}` }
+            : why,
+          est.binds
+        ),
         estimate: est.cost,
         updatedAt: this.now()
       })
@@ -2392,7 +2425,7 @@ export class ChatService {
     // doesn't send (blocked, refused, an error, or one that can't start now)
     // leaves none behind, and the next Retry asks again (round 4 of the 1.9.0
     // review).
-    const okd = takeApproval(rt, `retry:${assistantId}`)
+    const taken = takeApproval(rt, `retry:${assistantId}`)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
     if (!a || a.role !== 'assistant') throw new Error('That reply isn’t in this chat.')
@@ -2435,7 +2468,9 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    const est = await this.estimateFor(sid, draftOf(user), origin)
+    const est = await this.estimateFor(sid, draftOf(user), origin, true)
+    // Your OK counts only for the request its card bound (1.10.2).
+    const okd = covering(taken, est.binds)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
@@ -2464,7 +2499,12 @@ export class ChatService {
     // read with it: the final check compares against them (1.9.1).
     const limits = est.video ? est.limits : limitSnapshot(this.d.settings().spending)
     if (need && (need.blocked || uncovered(need, okd).length)) {
-      rt.log.put({ ...a, confirm: showCard(need), updatedAt: this.now() })
+      // Your OK was for a request that has changed since: its card says so.
+      const card =
+        taken && taken.binds !== est.binds && !need.blocked
+          ? { ...need, message: `${CHANGED_SINCE_OK} ${need.message}` }
+          : need
+      rt.log.put({ ...a, confirm: showCard(card, est.binds), updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }

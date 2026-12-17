@@ -530,14 +530,17 @@ describe('review fixes (PR #6)', () => {
 describe('review fixes, round 2 (PR #6)', () => {
   /** Make a message's and its steps' estimates what a test needs (unknown prices, say). */
   function priceSteps(first: Cost, later: Cost): void {
-    // The queue's estimate (1.9.1: it carries its gate decision's limits).
+    // The queue's estimate (1.9.1: it carries its gate decision's limits; 1.10.2:
+    // its card's fingerprint, so every argument goes through).
     const svc = h!.chat as unknown as {
-      estimateFor: ChatHarness['chat']['estimate']
+      estimateFor: (
+        ...a: [...Parameters<ChatHarness['chat']['estimate']>, boolean?]
+      ) => ReturnType<ChatHarness['chat']['estimate']>
       roundEstimate: (...a: unknown[]) => Cost
     }
     const est = svc.estimateFor.bind(h!.chat)
-    vi.spyOn(svc, 'estimateFor').mockImplementation(async (sid, d) => {
-      const real = await est(sid, d)
+    vi.spyOn(svc, 'estimateFor').mockImplementation(async (...a) => {
+      const real = await est(...a)
       const confirm = gate({
         estimate: first,
         spending: h!.settings.spending,

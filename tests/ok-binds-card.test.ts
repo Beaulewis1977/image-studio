@@ -8,7 +8,7 @@
 // and temp folders only: no real API is called, nothing is charged.
 
 import { readFile, writeFile } from 'node:fs/promises'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyTool } from '../src/shared/chat'
 import { CARD_CHANGED } from '../src/main/chat/card'
 import { messagesPath } from '../src/main/chat/session-log'
@@ -25,6 +25,7 @@ import { harnessChanged, until } from './until'
 
 let h: ChatHarness | undefined
 afterEach(async () => {
+  vi.restoreAllMocks()
   h?.gemini.releaseVideo()
   await h?.close()
   h = undefined
@@ -281,5 +282,208 @@ describe('cards in a reply', () => {
     expect(done.status).toBe('done')
     expect(chatPosts()).toHaveLength(2)
     expect(f.runs).toHaveLength(1)
+  })
+})
+
+/** The prompt a Direct clip sent (its first input's text). */
+const sentText = (body: Record<string, unknown>): string | undefined =>
+  (body.input as { content: { type: string; text?: string }[] }[])[0].content[0].text
+const CHANGED = 'Changed since your OK (the message, a price or an app update), so it asks again. '
+
+describe('a waiting message’s card binds its request', () => {
+  it('edited while it waits: the OK on its old card sends nothing; a fresh card asks with the new amount', async () => {
+    h = await chatHarness('ok-binds-edit')
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    const a = await cardOn(s.id, sent.id)
+    // A much longer prompt: the most it can cost is higher.
+    const longer = `A paper boat ${'drifting slowly across a calm, misty pond at dawn, '.repeat(2000)}`
+    await h.chat.editQueued(s.id, sent.id, longer)
+    expect((await byId(s.id, sent.id))!.confirm?.card).toBe(a.card)
+    // Your OK on the card as it was shown (it's the card showing): counted for
+    // its own request only, so the queue asks again with the new amount.
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, a.card)
+    const b = await cardOn(s.id, sent.id, a.card)
+    expect(b.message.startsWith(`${CHANGED}Video is expensive: 4 s, 360p, about `)).toBe(true)
+    expect(b.estimateUsd).toBeGreaterThan(a.estimateUsd + 0.05)
+    expect(b.binds).not.toBe(a.binds)
+    expect(videoPosts()).toHaveLength(0)
+    // The fresh card's OK sends the new text, once.
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, b.card)
+    await until('the clip to be sent', () => videoPosts().length === 1, harnessChanged(h))
+    expect(videoPosts()).toHaveLength(1)
+    expect(sentText(videoPosts()[0])).toBe(longer.trim())
+  })
+
+  it('edited, then “Send this now”: the first OK on the fresh card sends it (no OK lost)', async () => {
+    h = await chatHarness('ok-binds-edit-now')
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    const a = await cardOn(s.id, sent.id)
+    await h.chat.editQueued(s.id, sent.id, 'A paper boat at dusk')
+    await h.chat.stopAndSendNow(s.id, sent.id)
+    const b = await cardOn(s.id, sent.id, a.card)
+    expect(b.message.startsWith(CHANGED)).toBe(false)
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, b.card)
+    await until('the clip to be sent', () => videoPosts().length === 1, harnessChanged(h))
+    expect(sentText(videoPosts()[0])).toBe('A paper boat at dusk')
+  })
+
+  it('edited while the daily cap stops it, then Resume queue: the first OK on the fresh card sends it', async () => {
+    h = await chatHarness('ok-binds-edit-resume', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 0.000001 } }
+    })
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(
+      s.id,
+      h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE })
+    )
+    const blocked = await cardOn(s.id, sent.id)
+    expect(blocked).toMatchObject({ reason: 'daily-cap', blocked: true })
+    await h.chat.editQueued(s.id, sent.id, 'a red fox in the snow')
+    h.settings.spending.dailyCap = { enabled: true, usd: 100 }
+    h.settings.spending.askAboveUsd = 0
+    await h.chat.resumeQueue(s.id)
+    const fresh = await cardOn(s.id, sent.id, blocked.card)
+    expect(fresh.items).toEqual(['over-limit'])
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, fresh.card)
+    await h.idle(s.id)
+    expect(imagePosts()).toHaveLength(1)
+    expect((await byId(s.id, sent.id))!.status).toBe('done')
+  })
+
+  it('a price raised while it waits: the OK on its card sends nothing; a fresh card asks at the new price', async () => {
+    h = await chatHarness('ok-binds-price')
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    const a = await cardOn(s.id, sent.id)
+    // Your own price for its video (Settings → Billing & budget): twice the bundled one.
+    h.settings.spending.providers.google.priceOverrides = [
+      { model: 'gemini-omni-1.2-flash', unit: 'video_output_token', usd: 24 }
+    ]
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, a.card)
+    const b = await cardOn(s.id, sent.id, a.card)
+    expect(b.message.startsWith(CHANGED)).toBe(true)
+    expect(b.estimateUsd).toBeGreaterThan(a.estimateUsd)
+    expect(videoPosts()).toHaveLength(0)
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, b.card)
+    await until('the clip to be sent', () => videoPosts().length === 1, harnessChanged(h))
+    // Held at the new price: what the fresh card showed (its bound).
+    const job = h.jobs.all().find((j) => j.op === 'video')!
+    expect(job.hold).toBeCloseTo(b.estimateUsd, 9)
+  })
+
+  it('a clip whose longest length changed after its card was shown: a fresh card says the new length', async () => {
+    h = await chatHarness('ok-binds-longest')
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    const a = await cardOn(s.id, sent.id)
+    expect(a.message).toMatch(/^Video is expensive: 4 s, 360p, about /)
+    // The same app, with a capability map whose 360p clips are at most 3 s
+    // (as an update can change it): the clip would now be fitted to 3 s.
+    const real = h.registry.model.bind(h.registry)
+    vi.spyOn(h.registry, 'model').mockImplementation((ref) => {
+      const info = real(ref)
+      return ref?.model === GEMINI_VIDEO.model && info?.video
+        ? { ...info, video: { ...info.video, longest: { ...info.video.longest, '360p': 3 } } }
+        : info
+    })
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, a.card)
+    const b = await cardOn(s.id, sent.id, a.card)
+    expect(b.message.startsWith(`${CHANGED}Video is expensive: 3 s, 360p, about `)).toBe(true)
+    expect(videoPosts()).toHaveLength(0)
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, b.card)
+    await until('the clip to be sent', () => videoPosts().length === 1, harnessChanged(h))
+    expect(videoPosts()[0]).toMatchObject({
+      response_format: { duration: '3s', resolution: '360p' }
+    })
+  })
+
+  it('after a restart of the same app: the saved card’s OK sends it (nothing asks twice)', async () => {
+    h = await chatHarness('ok-binds-restart')
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    const a = await cardOn(s.id, sent.id)
+    await h.restart()
+    expect((await byId(s.id, sent.id))!.confirm?.card).toBe(a.card)
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, a.card)
+    await until('the clip to be sent', () => videoPosts().length === 1, harnessChanged(h))
+    expect(videoPosts()).toHaveLength(1)
+  })
+
+  it('after an update (another version): the saved card’s OK sends nothing; a fresh card asks', async () => {
+    h = await chatHarness('ok-binds-update', {}, { appVersion: '1.10.2' })
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    const a = await cardOn(s.id, sent.id)
+    await h.restart({ version: '1.10.3' })
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, a.card)
+    const b = await cardOn(s.id, sent.id, a.card)
+    expect(b.message.startsWith(CHANGED)).toBe(true)
+    expect(b.binds).not.toBe(a.binds)
+    expect(videoPosts()).toHaveLength(0)
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, b.card)
+    await until('the clip to be sent', () => videoPosts().length === 1, harnessChanged(h))
+    expect(videoPosts()).toHaveLength(1)
+  })
+
+  it('normal use: OK’d while another reply runs, it’s sent when that reply ends, with no second card', async () => {
+    h = await chatHarness('ok-binds-queue', { spending: { askAboveUsd: 0.05 } })
+    const s = h.chat.createSession()
+    // A Chat message that may make an image: over your per-request limit, so it waits.
+    const waiting = await h.chat.send(s.id, h.draft('Draw a red fox'))
+    const card = await cardOn(s.id, waiting.id)
+    expect(card.items).toEqual(['over-limit'])
+    // A short text message goes first ("Send this now"), and its reply is held.
+    h.fake.holdSlow()
+    h.key.value = 'sk-fake-slow-okbindsqueue00001'
+    const first = await h.chat.send(s.id, h.draft('Tell me about kites', { mode: 'general' }))
+    await h.chat.stopAndSendNow(s.id, first.id)
+    // It reached the fake (held there): its reply is under way.
+    await until(
+      'the first reply to be under way',
+      () =>
+        h!.fake.calls.filter((c) => c.method === 'POST' && c.path === '/v1/responses').length === 1,
+      harnessChanged(h)
+    )
+    // Your OK while that reply runs: the chat grows before the message goes.
+    await h.chat.confirm(s.id, waiting.id, null, true, undefined, card.card)
+    expect((await byId(s.id, waiting.id))!.status).toBe('queued')
+    h.key.value = 'sk-fake-ok-okbindsqueueok00002'
+    h.fake.releaseSlow()
+    const ms = await h.idle(s.id)
+    // Sent with no second card, at a higher amount (the chat's history grew).
+    const sentMsg = ms.find((m) => m.id === waiting.id)!
+    expect(sentMsg.status).toBe('done')
+    expect(chatPosts()).toHaveLength(2)
+    expect(sentMsg.estimate!.usd).toBeGreaterThan(card.estimateUsd)
+  })
+})
+
+describe('a Retry card binds its request', () => {
+  it('a price raised while it waits: the OK on its card sends nothing; a fresh card asks', async () => {
+    h = await chatHarness('ok-binds-retry-price')
+    h.key.value = 'sk-fake-servererror-okbindsretry01'
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('a red fox', { mode: 'direct', imageModel: OPENAI_IMAGE }))
+    const failed = (await h.idle(s.id)).filter((m) => m.role === 'assistant').at(-1)!
+    expect(failed.status).toBe('failed')
+    h.key.value = 'sk-fake-ok-okbindsretryretry02'
+    const before = imagePosts().length
+    h.settings.spending.askAboveUsd = 0
+    await h.chat.retry(s.id, failed.id)
+    const a = (await byId(s.id, failed.id))!.confirm!
+    h.settings.spending.providers.openai.priceOverrides = [
+      { model: 'gpt-image-2.6-sunburst', unit: 'image_output_token', usd: 1000 }
+    ]
+    await h.chat.confirmRetry(s.id, failed.id, true, undefined, a.card)
+    const b = (await byId(s.id, failed.id))!.confirm!
+    expect(b.card).not.toBe(a.card)
+    expect(b.message.startsWith(CHANGED)).toBe(true)
+    expect(b.estimateUsd).toBeGreaterThan(a.estimateUsd)
+    expect(imagePosts()).toHaveLength(before)
+    await h.chat.confirmRetry(s.id, failed.id, true, undefined, b.card)
+    await h.idle(s.id)
+    expect(imagePosts()).toHaveLength(before + 1)
   })
 })

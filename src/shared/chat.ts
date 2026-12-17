@@ -169,6 +169,12 @@ export interface ConfirmNeed {
    * first OK gets a fresh card).
    */
   card?: string
+  /**
+   * 1.10.2: a waiting message's or a Retry's card: the fingerprint of the
+   * request it was worked out for (a hash). Its OK counts only while the
+   * request still has it.
+   */
+  binds?: string
 }
 
 /** An image in a reply (from the provider's image tool, the app's tools, or Direct mode). */
