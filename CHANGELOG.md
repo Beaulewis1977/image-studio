@@ -26,20 +26,26 @@ a provider's docs).
   out for**: the message (its text, attachments and files), its models and
   options as fitted to them (a Direct clip's length and resolution too),
   every price table and the app's version. Your OK counts only while the
-  request is still the same; otherwise nothing is sent and a fresh card shows
-  the new amount, starting "Changed since your OK (the message, a price or an
-  app update), so it asks again." So:
-  - editing a waiting message and then giving the OK on its card asks again
-    with the new amount, and its OK sends the new text;
-  - a price you change while a message or a Retry waits asks again at the new
-    price;
-  - a card saved by another version of the app asks again (a clip whose
-    longest length changed in an update now says its new length first);
+  request is still the same. Otherwise your OK approves nothing: the request
+  is worked out again and the gate decides. If it needs an OK, it asks with a
+  fresh card showing the new amount, starting "Changed since your OK (the
+  message, a price or an app update), so it asks again."; if it needs none
+  (a lower price brought it under your per-request limit, say), it goes like
+  any message that needs none. So:
+  - editing a waiting message and then giving the OK on its card works it
+    out again with the new text (a fresh card with the new amount when it
+    needs an OK);
+  - a price you change while a message or a Retry waits works it out again
+    at the new price;
+  - a card saved by another version of the app works it out again (a clip
+    whose longest length changed in an update says its new length on its
+    fresh card);
   - after a normal restart, the saved card's OK sends it (nothing asks twice);
   - a message OK'd while another reply runs is sent when that reply ends,
     with no second card, as before.
-- **A card saved before 1.10.2** has no id: its first OK approves nothing and
-  gets a fresh card.
+- **A card saved before 1.10.2** has no id: its first OK approves nothing;
+  the request is worked out again and the gate decides (a fresh card if it
+  needs an OK, as a clip always does).
 - **The queue writes only the copy of a message it read.** If a message is
   edited or removed while its estimate is worked out (Animate SVG reading its
   SVG, say), nothing is written, held or sent for the older copy, and the
@@ -55,13 +61,15 @@ a provider's docs).
   files added to the chat, skills turned on, project or system
   instructions), as before: so a message queued behind a reply isn't asked
   twice. A new reason (a budget, part billed to your card) still asks again.
-- Any price change (even one for a model the message doesn't use) and any
-  app update make every waiting card ask again when you OK it.
+- After any price change (even one for a model the message doesn't use) and
+  any app update, an OK on a waiting card approves nothing: the request is
+  worked out again, and asks again if it needs an OK.
 - A card shows the estimate. With the daily cap on, the app may hold up to
   the provider's bound (the most the request can cost) until it settles, as
   before: a Nano Banana 3 1K image estimated at about $0.04, say, holds about
   $0.53. Estimates may be approximate.
-- A card saved before 1.10.2 asks again once after the update.
+- A card saved before 1.10.2 is worked out again at its first OK after the
+  update (and asks again if it needs an OK).
 - A phone page opened before 1.10.2 has to reload before its OKs count (an
   OK from it says "This card changed …").
 - A Retry whose reply changed while its estimate was worked out ends with
@@ -93,6 +101,9 @@ a provider's docs).
   image or clip never holding more than its card showed) compared the card
   with the estimate, while with the daily cap on a Direct image holds the
   provider's bound. It was taken out (the agreed fallback).
+- Codex review round 1, finding 2 (by design, no change): an OK whose
+  request changed approves nothing, and the gate decides on the request as
+  it is now; one that needs no OK goes, as any message that needs none.
 - The fingerprint is worked out with the queue's and Retry's estimate only
   (not the composer's), from the app's version (`ChatServiceDeps.appVersion`).
 - The confirm and confirmRetry calls (IPC, preload, the phone's RPC: 5 and 4
