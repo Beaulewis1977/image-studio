@@ -91,6 +91,8 @@ describe('tool cards', () => {
           }
         ]
       })
+      // The page's clock, so the card's OK can be pressed once its guard is over (1.10.2).
+      await page.clock.install()
       await page.locator('[data-main-sidebar]').getByText('Isometric city block').click()
       const waiting = page.locator('[data-tool-card="waiting"]')
       await expect.poll(() => waiting.count()).toBe(2)
@@ -105,6 +107,7 @@ describe('tool cards', () => {
       expect(await cost.getByRole('button', { name: 'Allow' }).count()).toBe(0)
       // An older saved card (no label) reads as it did.
       expect(await page.locator('[data-tool-card="done"]').textContent()).toMatch(/Create image/)
+      await page.clock.runFor(700)
       await generic.getByRole('button', { name: 'Allow' }).click()
       await expect
         .poll(() =>

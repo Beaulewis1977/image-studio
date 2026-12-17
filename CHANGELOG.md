@@ -18,10 +18,13 @@ a provider's docs).
   new each time it's shown, and your OK names it. An OK for any other card
   isn't counted: nothing is approved, held or sent, the card showing stays,
   and a toast says "This card changed before your OK reached it, so that OK
-  wasn't counted. Check the card again." That's the second click of a
-  double-click landing after the card was worked out again (a budget filled
-  meanwhile, a limit changed), on any of the four cards. Skip, Cancel and
-  Remove need no id.
+  wasn't counted. Check the card again." That's an OK that arrives late,
+  after the card was worked out again (a budget filled meanwhile, a limit
+  changed), on any of the four cards. Skip, Cancel and Remove need no id.
+- **A newly shown card's OK ignores presses for about 0.7 s** after the card
+  appears (a click or a key, on the PC and the phone), so the second click of
+  a double-click, landing on the card that replaced the one you clicked,
+  isn't an OK for it.
 - **A waiting message's card, and a Retry's, binds the request it was worked
   out for**: the message (its text, attachments and files), its models and
   options as fitted to them (a Direct clip's length and resolution too),
@@ -101,6 +104,11 @@ a provider's docs).
   image or clip never holding more than its card showed) compared the card
   with the estimate, while with the daily cap on a Direct image holds the
   provider's bound. It was taken out (the agreed fallback).
+- Codex review round 1, finding 3: the replacement card renders under the
+  pointer within about 50 ms, so a double-click's second click carried the
+  new card's id. `useCardGuard` (`src/renderer/src/lib/card-guard.ts`): an
+  OK pressed within 700 ms of its card appearing is ignored (the queue card,
+  a tool or Next step card, Retry anyway); tested with the page's clock held.
 - Codex review round 1, finding 2 (by design, no change): an OK whose
   request changed approves nothing, and the gate decides on the request as
   it is now; one that needs no OK goes, as any message that needs none.

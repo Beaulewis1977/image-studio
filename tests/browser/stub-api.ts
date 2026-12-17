@@ -164,6 +164,8 @@ export interface StubState {
   genImageRef: ModelRef | null
   /** Tests: take a note off a reply, as the app does when it no longer applies (1.7.2). */
   takeOffNotice?: (sid: string, id: string, text: string) => void
+  /** Tests: save a message as the app does (a card shown again, 1.10.2), and tell the window. */
+  putMessage?: (sid: string, m: Message) => void
   /** Picks wait (unanswered) until the test releases them. */
   attachHold: (() => void)[] | null
   /**
@@ -725,6 +727,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     emit(sid, [m])
     return m
   }
+  state.putMessage = (sid, m) => void put(sid, m)
   state.takeOffNotice = (sid, id, text) => {
     const cur = msgs(sid).find((m) => m.id === id)
     if (cur) put(sid, { ...cur, notices: (cur.notices ?? []).filter((n) => n !== text) })
