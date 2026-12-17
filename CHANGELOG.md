@@ -67,18 +67,27 @@ and the [pricing page](https://aistudio.google.com/docs/pricing.md#gemini-omni-1
   the clip was done (21 s later at 1080p, 84 s later at 4K).
 - 1080p and 4K are upscaled by Google.
 - No 15 s 4K clip was measured (4K is offered up to 4 s).
-- A clip cut before Google answers is "may have been charged", and its
-  bound stays held until the month ends (Google's billing page says a
-  stream cancelled before its first chunk isn't billed; the app doesn't
-  count on it).
-- `create_video` and a Direct clip wait for the clip (Google sends it only
-  once it's done), so a long clip keeps its reply waiting, as in 1.2.
+- A clip cut once it was sent is "may have been charged", and its bound
+  stays held until the month ends: before Google's answer starts (no answer
+  in 290 s) and after it has started too (290 s with nothing on its stream,
+  or a cut connection). Google's billing page says a stream cancelled before
+  its first chunk isn't billed; the app doesn't count on it.
+- `create_video` and a Direct clip wait for Google's interaction id or the
+  clip, whichever comes first; then the reply finishes and the clip goes on
+  in its own card. In the real-data check the id came less than 2 s before
+  the clip (at 36 s at 1080p, 99 s at 4K), so the reply waited for it, as
+  in 1.2.
 - Delivery by link (the Files API, `store: true`) isn't used. Google's guide
   suggests it for videos over 4 MB, "to avoid payload size limits", without
   a number; the 4K check's 11.3 MB answer came back inline.
 - Editing a waiting message doesn't cancel its OK (text only, as in 1.9.1):
   an OK given after the edit approves the card's reasons, and the new text
   is sent at its new amount.
+- A clip waiting for its OK on a build of this release from before its
+  lengths (when 1080p and 4K were 3 s only) keeps the length asked for (15 s,
+  say) while its card says 3 s; on this build an OK on that card sends up to
+  12 s at 1080p or 4 s at 4K. It can't come from 1.10.0, which has no 1080p
+  or 4K.
 - Kept from 1.10.0: its Known limits.
 
 ### Behind the scenes
