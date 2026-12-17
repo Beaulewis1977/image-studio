@@ -1,0 +1,262 @@
+// The path guard for PC file access (Phase 12a, hard rule 9). Every access
+// to an approved folder goes through here at the moment it happens (listing,
+// search, a thumbnail, a preview, an attach, Show in folder); nothing is
+// remembered from an earlier check.
+//
+// The window never sends a path: only an approved folder's id and the names
+// below it. resolve():
+//  1. the id is in the list of approved folders as it is now;
+//  2. the folder is still itself: a folder, not a link, its real path still
+//     exactly the one recorded when you approved it (else it's paused, or
+//     offline when its drive isn't there), and still one that may be approved;
+//  3. every name passes nameProblem() (no `..`, no `:`, no device names…);
+//  4. walking down, each step is looked at with lstat: it exists, and none is
+//     a link, junction or mount point (never followed, not even to somewhere
+//     inside the same folder);
+//  5. the target's real path equals, character for character, the folder's
+//     real path plus the names: an 8.3 short name, another letter case or
+//     anything a link changed leads elsewhere, and is refused;
+//  6. no name below the folder is a key or credential name, and the target
+//     isn't in the app's data folder;
+//  7. a file with more than one name (a hard link) is refused: its other name
+//     could be anywhere, the data folder included.
+// read() then opens the file once and checks, on that handle, that it's the
+// same file the walk found (a swap for a link or another file in between is
+// refused), a regular file, and within its size limit before a byte is read;
+// it reads only from that handle, and drops what it read if the folder was
+// removed from the list meanwhile. Shortcuts (.lnk, .url) are never read.
+//
+// Approving a folder (checkPicked) looks up the picked folder's real path
+// and refuses a drive's root, a network or UNC path, the app's data folder
+// (in it, or holding it), Windows, Program Files, ProgramData and AppData (in
+// them, or holding one), and a key or credential folder.
+
+import type { BigIntStats } from 'node:fs'
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
+import {
+  isCredentialName,
+  isShortcutName,
+  nameProblem,
+  ONLINE_ONLY_MIN_BYTES,
+  REFUSED,
+  type ApprovedFolder,
+  type FolderState,
+  type RefusalCode
+} from '@shared/files'
+import { reachability } from '../core/file-moves'
+import { isInside } from '../core/safe-paths'
+
+/** Why an access (or an approval) was refused: its code, and the words to show. */
+export class FileAccessError extends Error {
+  constructor(
+    readonly code: RefusalCode,
+    message: string = REFUSED[code]
+  ) {
+    super(message)
+    this.name = 'FileAccessError'
+  }
+}
+
+function refuse(code: RefusalCode, message?: string): never {
+  throw new FileAccessError(code, message)
+}
+
+export interface GuardDeps {
+  /** The app's own data folder: never approved, never read. */
+  dataDir: string
+  /** Windows, Program Files (both), ProgramData, AppData: never approved, nor a folder holding one. */
+  systemDirs: readonly string[]
+  /** The approved folders as they are now (read at every access). */
+  folders: () => readonly ApprovedFolder[]
+}
+
+/** A target that passed the guard. */
+export interface Resolved {
+  folder: ApprovedFolder
+  names: string[]
+  /** The folder's real path plus the names: equal to the target's own real path. */
+  path: string
+  /** What lstat found for the target (the folder itself when there are no names). */
+  st: BigIntStats
+}
+
+export interface FolderStatus {
+  state: FolderState
+  code?: RefusalCode
+}
+
+/** Probably online-only (OneDrive Files On-Demand): bigger than a few KB, with no room taken on the disk. */
+export function isOnlineOnly(st: BigIntStats): boolean {
+  return st.isFile() && st.size >= BigInt(ONLINE_ONLY_MIN_BYTES) && st.blocks === 0n
+}
+
+/** A path and a folder: one inside the other, either way (or the same). */
+const touches = (a: string, b: string): boolean => isInside(a, b) || isInside(b, a)
+
+export class FileGuard {
+  private roots: Promise<{ data: string[]; system: string[] }> | undefined
+
+  constructor(private readonly d: GuardDeps) {}
+
+  /** The data folder and the system folders, as given and as their real paths (looked up once). */
+  private known(): Promise<{ data: string[]; system: string[] }> {
+    this.roots ??= (async () => {
+      const both = async (p: string): Promise<string[]> => [p, await realpath(p).catch(() => p)]
+      return {
+        data: await both(this.d.dataDir),
+        system: (await Promise.all(this.d.systemDirs.filter(Boolean).map(both))).flat()
+      }
+    })()
+    return this.roots
+  }
+
+  /**
+   * Why a folder (by its real path) may not be approved, or null. The list's
+   * own rules (nesting, how many) are the store's.
+   */
+  async approvalProblem(real: string): Promise<RefusalCode | null> {
+    if (/^[\\/]{2}/.test(real)) return 'network'
+    if (!/^[A-Za-z]:[\\/]/.test(real)) return 'not-a-folder'
+    if (/^[A-Za-z]:[\\/]?$/.test(real)) return 'drive-root'
+    const { data, system } = await this.known()
+    if (data.some((p) => touches(real, p))) return 'data-folder'
+    if (system.some((p) => touches(real, p))) return 'system'
+    if (real.split(/[\\/]/).some((n) => n && isCredentialName(n))) return 'credential-folder'
+    return null
+  }
+
+  /**
+   * A folder you picked in the folder picker: its real path, if it may be
+   * approved (else a FileAccessError). A network path is refused before
+   * anything is looked up on it.
+   */
+  async checkPicked(picked: string): Promise<string> {
+    if (typeof picked !== 'string' || !isAbsolute(picked)) refuse('not-a-folder')
+    if (/^[\\/]{2}/.test(picked)) refuse('network')
+    const real = await realpath(picked).catch(() => null)
+    if (!real) return refuse('unreadable')
+    // The rules first: a mapped drive's real path is a network path, never looked at.
+    const problem = await this.approvalProblem(real)
+    if (problem) refuse(problem)
+    const st = await lstat(real, { bigint: true }).catch(() => null)
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) refuse('not-a-folder')
+    return real
+  }
+
+  /** Where an approved folder stands now: ok, offline (its drive isn't there) or paused. */
+  async status(f: ApprovedFolder): Promise<FolderStatus> {
+    const problem = await this.approvalProblem(f.real)
+    if (problem) return { state: 'paused', code: problem }
+    const st = await lstat(f.real, { bigint: true }).catch(() => null)
+    if (!st)
+      return (await reachability(f.real)) === 'unreachable'
+        ? { state: 'offline', code: 'offline' }
+        : { state: 'paused', code: 'paused' }
+    if (st.isSymbolicLink() || !st.isDirectory()) return { state: 'paused', code: 'paused' }
+    const real = await realpath(f.real).catch(() => null)
+    if (real !== f.real) return { state: 'paused', code: 'paused' }
+    return { state: 'ok' }
+  }
+
+  /** The approved folder with this id, as the list is now. */
+  private folder(id: string): ApprovedFolder {
+    const f = this.d.folders().find((x) => x.id === id)
+    return f ?? refuse('not-approved')
+  }
+
+  /** Still in the list, the same entry (removed and added again: a new check). */
+  stillApproved(r: Pick<Resolved, 'folder'>): boolean {
+    return this.d.folders().some((x) => x.id === r.folder.id && x.real === r.folder.real)
+  }
+
+  /**
+   * Check an access to `names` below the approved folder `id`. `want`: what
+   * the target must be (a file, a folder, or either). Throws a FileAccessError.
+   */
+  async resolve(
+    id: string,
+    names: readonly string[],
+    want: 'file' | 'folder' | 'any' = 'any'
+  ): Promise<Resolved> {
+    const folder = this.folder(id)
+    const status = await this.status(folder)
+    if (status.state !== 'ok') refuse(status.code ?? 'paused')
+    for (const n of names) {
+      if (nameProblem(n)) refuse('bad-name')
+      if (isCredentialName(n)) refuse('credential')
+    }
+    // The approved folder itself, then each step down: never a link.
+    let path = folder.real
+    let st = await lstat(path, { bigint: true }).catch(() => null)
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) refuse('paused')
+    for (const n of names) {
+      path = join(path, n)
+      // A name below a file isn't there (Windows says so itself).
+      const next = await lstat(path, { bigint: true }).catch((e: NodeJS.ErrnoException) => e)
+      if (next instanceof Error)
+        refuse(next.code === 'ENOENT' || next.code === 'ENOTDIR' ? 'not-found' : 'unreadable')
+      st = next
+      if (st.isSymbolicLink()) refuse('link')
+    }
+    // Exactly where the names say, character for character.
+    const real = await realpath(path).catch(() => null)
+    if (!real) return refuse('not-found')
+    if (real !== path) refuse('elsewhere')
+    // A second check (the rules above already keep it out): never the data folder.
+    const { data } = await this.known()
+    if (data.some((p) => isInside(real, p))) refuse('data-folder')
+    const target = st as BigIntStats
+    if (want === 'file' && !target.isFile()) refuse('not-a-file')
+    if (want === 'folder' && !target.isDirectory()) refuse('not-a-folder')
+    if (target.isFile() && target.nlink > 1n) refuse('hard-link')
+    return { folder, names: [...names], path, st: target }
+  }
+
+  /**
+   * Read a file that resolve() passed: opened once; on that handle the same
+   * file (volume and file id) as resolve()'s lstat, a regular file with one
+   * name, at most `maxBytes` (checked before reading, and again as it's read);
+   * every byte from that handle. Dropped if the folder was removed from the
+   * list while it was read.
+   */
+  async read(r: Resolved, maxBytes: number): Promise<Uint8Array> {
+    const name = r.names.at(-1) ?? ''
+    if (!name) refuse('not-a-file')
+    if (isShortcutName(name)) refuse('shortcut')
+    const fh = await open(r.path, 'r').catch(() => null)
+    if (!fh) return refuse('unreadable')
+    let bytes: Uint8Array
+    try {
+      const st = await fh.stat({ bigint: true }).catch(() => null)
+      if (!st) return refuse('unreadable')
+      if (!st.isFile()) refuse('not-a-file')
+      if (st.ino !== r.st.ino || st.dev !== r.st.dev) refuse('changed')
+      if (st.nlink > 1n) refuse('hard-link')
+      if (st.size > BigInt(maxBytes)) refuse('too-large')
+      bytes = await readAtMost(fh, maxBytes)
+    } finally {
+      await fh.close().catch(() => undefined)
+    }
+    if (!this.stillApproved(r)) refuse('removed')
+    return bytes
+  }
+}
+
+/** Everything from the handle's position on, refused once it passes `max` bytes. */
+async function readAtMost(fh: FileHandle, max: number): Promise<Uint8Array> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for (;;) {
+    const room = max + 1 - total
+    const b = Buffer.allocUnsafe(Math.min(1024 * 1024, room))
+    const { bytesRead } = await fh
+      .read(b, 0, b.length, null)
+      .catch(() => refuse('unreadable') as never)
+    if (!bytesRead) break
+    total += bytesRead
+    chunks.push(b.subarray(0, bytesRead))
+    if (total > max) refuse('too-large')
+  }
+  return new Uint8Array(Buffer.concat(chunks, total))
+}
