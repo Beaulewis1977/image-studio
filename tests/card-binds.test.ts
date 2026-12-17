@@ -12,6 +12,7 @@ import type { ImageOptions, VideoOptions } from '../src/main/providers/types'
 import {
   CARD_CHANGED,
   checkCard,
+  okCovers,
   requestBinds,
   showCard,
   type BoundRequest
@@ -149,5 +150,35 @@ describe('a card and its OK', () => {
     const taken = takeApproval(rt, 'm')
     expect([...covering(taken, 'b2')]).toEqual(['video'])
     expect(takeApproval(rt, 'm')).toBeUndefined()
+  })
+})
+
+describe('the Direct backstop (item 3)', () => {
+  const rt = { confirmed: new Map() } as Pick<Runtime, 'confirmed'>
+  approve(rt, 'clip', {
+    reason: 'video',
+    items: ['video'],
+    estimateUsd: 0.6,
+    message: 'Video is expensive.',
+    binds: 'b1'
+  })
+  const ok = () => rt.confirmed.get('clip')
+
+  it('a Direct image or clip: covered while it holds no more than its card showed', () => {
+    expect([...okCovers(ok(), 'b1', { usd: 0.6, direct: true })]).toEqual(['video'])
+    expect([...okCovers(ok(), 'b1', { usd: 0.5, direct: true })]).toEqual(['video'])
+  })
+
+  it('a Direct image or clip that would hold more than its card showed: not covered', () => {
+    expect([...okCovers(ok(), 'b1', { usd: 0.6001, direct: true })]).toEqual([])
+  })
+
+  it('Chat and General mode: its context may grow under the same OK (not Direct)', () => {
+    expect([...okCovers(ok(), 'b1', { usd: 0.9, direct: false })]).toEqual(['video'])
+  })
+
+  it('another request: not covered, whatever the amount', () => {
+    expect([...okCovers(ok(), 'b2', { usd: 0.1, direct: true })]).toEqual([])
+    expect([...okCovers(undefined, 'b1', { usd: 0.1, direct: true })]).toEqual([])
   })
 })

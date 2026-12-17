@@ -17,6 +17,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { ConfirmNeed, Draft } from '@shared/chat'
 import type { PriceTables } from '@shared/pricing'
 import type { ImageOptions, VideoOptions } from '../providers/types'
+import { covering, type Approval } from './runtime'
 
 /** An OK given on a card that isn't the one showing now. */
 export const CARD_CHANGED =
@@ -69,6 +70,23 @@ function canonical(v: unknown): string {
       .join(',')}}`
   }
   return JSON.stringify(v) ?? 'null'
+}
+
+/**
+ * What your OK covers for this request: the items its card showed when it
+ * bound this same request, and (a backstop) in Direct mode only while what
+ * would be held (an image's estimate, a clip's bound) is no more than the
+ * card showed. Otherwise nothing: a fresh card asks.
+ */
+export function okCovers(
+  a: Approval | undefined,
+  binds: string | undefined,
+  held: { usd: number; direct: boolean }
+): Set<string> {
+  const items = covering(a, binds)
+  if (items.size && held.direct && a?.shownUsd !== undefined && held.usd > a.shownUsd + 1e-9)
+    return new Set()
+  return items
 }
 
 /** The request's fingerprint: a hash (no text, key or price in it). */

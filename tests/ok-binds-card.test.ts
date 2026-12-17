@@ -460,6 +460,30 @@ describe('a waiting message’s card binds its request', () => {
   })
 })
 
+describe('the Direct backstop (item 3)', () => {
+  it('a clip whose bound grew by something its card doesn’t bind: the OK sends nothing; a fresh card asks', async () => {
+    h = await chatHarness('ok-binds-backstop')
+    const s = h.chat.createSession()
+    const sent = await h.chat.send(s.id, clipDraft('A paper boat'))
+    const a = await cardOn(s.id, sent.id)
+    // The provider's own bound now says more (nothing the card binds changed:
+    // the message, the prices and the app are the same).
+    const est = h.registry.get('google')!.estimate
+    const real = est.videoBound!.bind(est)
+    vi.spyOn(est, 'videoBound').mockImplementation((...args) =>
+      real(...args)!.map((l) => ({ ...l, quantity: l.quantity * 2 }))
+    )
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, a.card)
+    const b = await cardOn(s.id, sent.id, a.card)
+    expect(b.binds).toBe(a.binds)
+    expect(b.estimateUsd).toBeGreaterThan(a.estimateUsd)
+    expect(videoPosts()).toHaveLength(0)
+    await h.chat.confirm(s.id, sent.id, null, true, undefined, b.card)
+    await until('the clip to be sent', () => videoPosts().length === 1, harnessChanged(h))
+    expect(h.jobs.all().find((j) => j.op === 'video')!.hold).toBeCloseTo(b.estimateUsd, 9)
+  })
+})
+
 describe('a Retry card binds its request', () => {
   it('a price raised while it waits: the OK on its card sends nothing; a fresh card asks', async () => {
     h = await chatHarness('ok-binds-retry-price')
