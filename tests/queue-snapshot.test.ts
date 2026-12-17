@@ -8,7 +8,13 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message } from '../src/shared/chat'
-import { chatHarness, type ChatHarness } from './chat-harness'
+import {
+  chatHarness,
+  GEMINI_CHAT,
+  GEMINI_IMAGE,
+  GEMINI_VIDEO,
+  type ChatHarness
+} from './chat-harness'
 import { harnessChanged, inFlight, until } from './until'
 
 let h: ChatHarness | undefined
@@ -102,6 +108,95 @@ describe('the queue writes only the copy it read', () => {
     expect(chatPosts()).toHaveLength(0)
     expect(h.jobs.all()).toEqual([])
     expect((await h.messages(s.id)).filter((x) => x.role === 'assistant')).toEqual([])
+  })
+})
+
+describe('a queue pass goes on only with the queue it read', () => {
+  it('another message sent first while its estimate reads the SVG: it doesn’t go past that message’s card', async () => {
+    h = await chatHarness('snap-queue', { spending: { askAboveUsd: 0 } })
+    const s = h.chat.createSession()
+    const svg = await svgSource()
+    const a = await h.chat.send(s.id, {
+      ...h.draft('Animate it: make it pulse'),
+      animate: { sourceId: svg }
+    })
+    const card = await cardOn(s.id, a.id)
+    const passes = inFlight(h.chat, 'pump')
+    const hold = h.holdReads()
+    // Your OK on A: its pass of the queue is held at the SVG read.
+    await h.chat.confirm(s.id, a.id, null, true, undefined, card.card)
+    await hold.reached
+    // B, a clip (it asks first), is sent and put first ("Send this now"): it waits with its card.
+    const b = await h.chat.send(s.id, {
+      ...h.draft('A paper boat', {
+        chatModel: GEMINI_CHAT,
+        imageModel: GEMINI_IMAGE,
+        videoModel: GEMINI_VIDEO,
+        video: { duration: 4, resolution: '360p', aspectRatio: '16:9' }
+      }),
+      mode: 'direct' as const,
+      directVideo: true
+    })
+    await h.chat.stopAndSendNow(s.id, b.id)
+    await cardOn(s.id, b.id)
+    hold.release()
+    // Every pass of the queue ends with nothing sent: A stays queued behind B's card.
+    await passes.ended('every pass of the queue to end', 3)
+    expect((await byId(s.id, a.id))!.status).toBe('queued')
+    expect((await byId(s.id, b.id))!.status).toBe('waiting')
+    expect(chatPosts()).toHaveLength(0)
+    expect((await h.messages(s.id)).filter((m) => m.role === 'assistant')).toEqual([])
+    expect(h.jobs.all()).toEqual([])
+  })
+
+  it('“Send this now” on another message while its estimate reads the SVG: that message goes first', async () => {
+    h = await chatHarness('snap-order', { spending: { askAboveUsd: 100 } })
+    const s = h.chat.createSession()
+    const svg = await svgSource()
+    const passes = inFlight(h.chat, 'pump')
+    const hold = h.holdReads()
+    // A's pass of the queue is held at the SVG read; B waits behind it.
+    const a = await h.chat.send(s.id, {
+      ...h.draft('Animate it: make it pulse'),
+      animate: { sourceId: svg }
+    })
+    await hold.reached
+    const b = await h.chat.send(s.id, {
+      ...h.draft('Animate it: make it spin'),
+      animate: { sourceId: svg }
+    })
+    // B put first: its own pass is held at the read too (nothing is paused).
+    await h.chat.stopAndSendNow(s.id, b.id)
+    hold.release()
+    await passes.ended('every pass of the queue to end', 3)
+    await h.idle(s.id)
+    // B went first, then A: an older pass never sent A ahead of it.
+    const texts = chatPosts().map((p) => JSON.stringify(p.body.input))
+    expect(texts).toHaveLength(2)
+    expect(texts[0]).toContain('make it spin')
+    expect(texts[1]).toContain('make it pulse')
+    expect((await byId(s.id, a.id))!.status).toBe('done')
+  })
+
+  it('the queue paused while its estimate reads the SVG (by any path): nothing is sent', async () => {
+    h = await chatHarness('snap-paused', { spending: { askAboveUsd: 100 } })
+    const s = h.chat.createSession()
+    const svg = await svgSource()
+    const passes = inFlight(h.chat, 'pump')
+    const hold = h.holdReads()
+    const a = await h.chat.send(s.id, {
+      ...h.draft('Animate it: make it pulse'),
+      animate: { sourceId: svg }
+    })
+    await hold.reached
+    // Paused from inside (no path found pauses it without changing the queue
+    // too; the pass's check covers it on its own).
+    ;(h.chat as unknown as { rts: Map<string, { paused: boolean }> }).rts.get(s.id)!.paused = true
+    hold.release()
+    await passes.ended('every pass of the queue to end', 1)
+    expect((await byId(s.id, a.id))!.status).toBe('queued')
+    expect(chatPosts()).toHaveLength(0)
+    expect((await h.messages(s.id)).filter((m) => m.role === 'assistant')).toEqual([])
   })
 })
 

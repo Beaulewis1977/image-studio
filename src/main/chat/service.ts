@@ -2353,13 +2353,17 @@ export class ChatService {
   private async pump(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
     if (!rt || rt.live || rt.paused || this.closing) return
-    const next = rt.log
-      .list()
-      .filter((m) => m.role === 'user' && (m.status === 'queued' || m.status === 'waiting'))
-      // "Send now" messages go first, then the queue in order.
-      .sort(
-        (a, b) => Number(!!b.steer) - Number(!!a.steer) || (a.queueOrder ?? 0) - (b.queueOrder ?? 0)
-      )[0]
+    const queue = (): Message[] =>
+      rt.log
+        .list()
+        .filter((m) => m.role === 'user' && (m.status === 'queued' || m.status === 'waiting'))
+        // "Send now" messages go first, then the queue in order.
+        .sort(
+          (a, b) =>
+            Number(!!b.steer) - Number(!!a.steer) || (a.queueOrder ?? 0) - (b.queueOrder ?? 0)
+        )
+    const read = queue()
+    const next = read[0]
     if (!next) return
     if (next.status === 'waiting') {
       rt.paused = true
@@ -2370,11 +2374,15 @@ export class ChatService {
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
     const est = await this.estimateFor(sid, draftOf(next), next.origin, true)
-    // 1.10.2: the queue goes on only with the copy of the message it read. If
-    // it changed or went while its estimate was worked out (an edit, a
-    // removal, an OK, another pass of the queue), nothing is written, held or
-    // sent for this copy, and the queue looks again.
-    if (rt.log.get(next.id) !== next) return void this.pump(sid)
+    // 1.10.2: the queue goes on only with the queue it read: the same
+    // messages, each the copy it read, in the same order, and not paused. If
+    // anything changed while its estimate was worked out (an edit, a removal,
+    // an OK, "Send this now", another pass of the queue that stopped at a
+    // card), nothing is written, held or sent for this pass, and the queue
+    // looks again.
+    const now = queue()
+    if (rt.paused || now.length !== read.length || now.some((m, i) => m !== read[i]))
+      return void this.pump(sid)
     // A stop, for any reason (a model refused, a hard stop), is a stop: it
     // waits with that reason and nothing is sent (round 2 of the 1.9.0
     // review: nothing ignores a blocked result). An OK covers the reasons it

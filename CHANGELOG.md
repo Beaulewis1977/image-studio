@@ -6,8 +6,9 @@ CLAUDE.md (each phase is one pull request).
 ## 1.10.2: An OK counts only for its card
 
 Money fixes from 1.10.1's review: an OK counts only for the card it was
-given on, and the queue no longer writes an older copy of a message back
-over an edit or a removal. No new dependencies, hosts, settings or screens,
+given on, and a pass of the queue goes on only with the queue it read (it no
+longer writes an older copy of a message back over an edit or a removal, or
+sends past another message's card). No new dependencies, hosts, settings or screens,
 and nothing changes in what's sent to any provider (nothing here depends on
 a provider's docs).
 
@@ -29,9 +30,8 @@ a provider's docs).
   isn't an OK for it.
 - **A waiting message's card, and a Retry's, binds the request it was worked
   out for**: the message (its text, and which attachments and files it
-  has), its models and
-  options as fitted to them (a Direct clip's length and resolution too),
-  every price table and the app's version. Your OK counts only while the
+  has), its models and options as fitted to them (a Direct clip's length and
+  resolution too), every price table and the app's version. Your OK counts only while the
   request is still the same. Otherwise your OK approves nothing: the request
   is worked out again and the gate decides. If it needs an OK, it asks with a
   fresh card showing the new amount, starting "Changed since your OK (the
@@ -52,13 +52,17 @@ a provider's docs).
 - **A card saved before 1.10.2** has no id: its first OK approves nothing;
   the request is worked out again and the gate decides (a fresh card if it
   needs an OK, as a clip always does).
-- **The queue writes only the copy of a message it read.** If a message is
-  edited or removed while its estimate is worked out (Animate SVG reading its
-  SVG, say), nothing is written, held or sent for the older copy, and the
-  queue looks again: the edit is kept (and asks for its own OK), and a removed
-  message stays removed. A Retry does the same (a Cancel that comes while its
-  estimate is worked out wins), and doesn't start a second reply if another
-  one started meanwhile.
+- **The queue goes on only with the queue it read.** A pass of the queue
+  goes on after its estimate only if the queue is as it read it: the same
+  messages, each the copy it read, in the same order, and not paused. If a
+  message is edited or removed while its estimate is worked out (Animate SVG
+  reading its SVG, say), or another one is put first ("Send this now") or
+  stops the queue at its card, nothing is written, held or sent for that
+  pass, and the queue looks again: the edit is kept (and asks for its own
+  OK), a removed message stays removed, and nothing goes past a card that
+  waits. A Retry goes on only with the copy of its reply and message it
+  read (a Cancel that comes while its estimate is worked out wins), and
+  doesn't start a second reply if another one started meanwhile.
 
 ### Known limits
 
@@ -111,21 +115,25 @@ a provider's docs).
   image or clip never holding more than its card showed) compared the card
   with the estimate, while with the daily cap on a Direct image holds the
   provider's bound. It was taken out (the agreed fallback).
+- Codex review round 1, finding 2 (by design, no change): an OK whose
+  request changed approves nothing, and the gate decides on the request as
+  it is now; one that needs no OK goes, as any message that needs none.
 - Codex review round 1, finding 3: the replacement card renders under the
   pointer within about 50 ms, so a double-click's second click carried the
   new card's id. `useCardGuard` (`src/renderer/src/lib/card-guard.ts`): an
   OK pressed within 700 ms of its card appearing is ignored (the queue card,
   a tool or Next step card, Retry anyway); tested with the page's clock held.
+- Codex review round 1, finding 4 (a Known limit, no change): a file
+  replaced under the same image (Locate, an outside editor) isn't in the
+  fingerprint.
 - Codex review round 1, finding 5: an OK with no card showing approved
   nothing but still ran the Retry (or queued the message); now it runs
   nothing. Only a card saved before 1.10.2 (a card with no id) takes the
   path that works the request out again.
-- Codex review round 1, finding 4 (a Known limit, no change): a file
-  replaced under the same image (Locate, an outside editor) isn't in the
-  fingerprint.
-- Codex review round 1, finding 2 (by design, no change): an OK whose
-  request changed approves nothing, and the gate decides on the request as
-  it is now; one that needs no OK goes, as any message that needs none.
+- Codex review round 1, finding 6: the queue's check covered only the
+  message's own copy, so an older pass could start a paid reply behind a
+  message that had been put first and waited at its card; it now checks the
+  whole queue (order, each copy, paused).
 - The fingerprint is worked out with the queue's and Retry's estimate only
   (not the composer's), from the app's version (`ChatServiceDeps.appVersion`).
 - The confirm and confirmRetry calls (IPC, preload, the phone's RPC: 5 and 4
