@@ -1,0 +1,250 @@
+// The approved folders (file-access.json) and the file-access log (Phase 12a),
+// in temp folders: adding and removing, the list's own rules (nesting, how
+// many), a save that fails, a hand-edited file, and the log's lines, filter,
+// trimming and clearing. Never a real folder of yours.
+
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { realpath } from 'node:fs/promises'
+import { AccessLog, FILE_ACCESS_LOG } from '../src/main/files/access-log'
+import { FileAccessError, FileGuard } from '../src/main/files/guard'
+import { FILE_ACCESS_FILE, FolderStore } from '../src/main/files/store'
+import { makeTemp, removeTemp } from './helpers'
+
+let root = ''
+let data = ''
+let guard: FileGuard
+let store: FolderStore
+
+const codeOf = async (p: Promise<unknown>): Promise<string> => {
+  try {
+    await p
+    return 'ok'
+  } catch (err) {
+    if (err instanceof FileAccessError) return err.code
+    throw err
+  }
+}
+
+function newStore(now = () => 1000): FolderStore {
+  const s: { store?: FolderStore } = {}
+  guard = new FileGuard({
+    dataDir: data,
+    systemDirs: [join(root, 'Windows')],
+    folders: () => s.store?.list() ?? []
+  })
+  s.store = new FolderStore(join(data, FILE_ACCESS_FILE), [data], guard, now)
+  return s.store
+}
+
+beforeEach(async () => {
+  root = await realpath(await makeTemp('file-store'))
+  data = join(root, 'AppData', 'ImageStudio')
+  for (const d of [data, join(root, 'Art', 'Cards'), join(root, 'Notes'), join(root, 'Windows')])
+    await mkdir(d, { recursive: true })
+  await writeFile(join(root, 'Art', 'Cards', 'fox.png'), 'png')
+  store = newStore()
+  await store.load()
+})
+
+afterEach(async () => {
+  await store.idle()
+  await removeTemp(root)
+})
+
+describe('approved folders', () => {
+  it('adds a folder by its real path, saved, and read back the same after a restart', async () => {
+    const f = await store.add(join(root, 'Art'))
+    expect(f).toMatchObject({ name: 'Art', path: join(root, 'Art'), real: join(root, 'Art') })
+    expect(f.id).toMatch(/^[0-9a-f]{16}$/)
+    expect(store.list()).toEqual([f])
+    const saved = JSON.parse(await readFile(join(data, FILE_ACCESS_FILE), 'utf8'))
+    expect(saved).toEqual({ version: 1, folders: [f] })
+    const again = newStore()
+    await again.load()
+    expect(again.list()).toEqual([f])
+    // The guard reads the list as it is now.
+    expect((await guard.resolve(f.id, ['Cards', 'fox.png'], 'file')).path).toBe(
+      join(root, 'Art', 'Cards', 'fox.png')
+    )
+  })
+
+  it('refuses a folder inside or around an approved one, the same one again, and a 21st', async () => {
+    const art = await store.add(join(root, 'Art'))
+    const inside = await store.add(join(root, 'Art', 'Cards')).catch((e: Error) => e)
+    expect(inside).toBeInstanceOf(FileAccessError)
+    expect((inside as FileAccessError).code).toBe('inside-approved')
+    expect((inside as Error).message).toContain('Art')
+    expect(await codeOf(store.add(join(root, 'Art')))).toBe('inside-approved')
+    expect(await codeOf(store.add(join(root, 'ART')))).toBe('inside-approved')
+    await store.remove(art.id)
+    await store.add(join(root, 'Art', 'Cards'))
+    expect(await codeOf(store.add(join(root, 'Art')))).toBe('around-approved')
+    // At most 20.
+    for (let i = 0; i < 19; i++) {
+      await mkdir(join(root, 'Many', `F${i}`), { recursive: true })
+      await store.add(join(root, 'Many', `F${i}`))
+    }
+    expect(store.list()).toHaveLength(20)
+    expect(await codeOf(store.add(join(root, 'Notes')))).toBe('too-many')
+  })
+
+  it('passes on the guard’s refusals (the data folder, system folders, network paths)', async () => {
+    expect(await codeOf(store.add(data))).toBe('data-folder')
+    expect(await codeOf(store.add(root))).toBe('data-folder')
+    expect(await codeOf(store.add(join(root, 'Windows')))).toBe('system')
+    expect(await codeOf(store.add('\\\\server\\share\\x'))).toBe('network')
+    expect(store.list()).toEqual([])
+  })
+
+  it('a removal takes effect at once, and Undo adds it back with its id after the same checks', async () => {
+    const art = await store.add(join(root, 'Art'))
+    const removing = store.remove(art.id)
+    // Refused before the removal is even written.
+    expect(store.list()).toEqual([])
+    expect(await codeOf(guard.resolve(art.id, [], 'folder'))).toBe('not-approved')
+    expect(await removing).toEqual(art)
+    expect(JSON.parse(await readFile(join(data, FILE_ACCESS_FILE), 'utf8')).folders).toEqual([])
+    const back = await store.add(art.path, art.id)
+    expect(back.id).toBe(art.id)
+    expect(await store.remove('nope')).toBeNull()
+  })
+
+  it('a folder whose save fails isn’t approved', async () => {
+    // file-access.json can't be written: a folder is in its place.
+    await mkdir(join(data, FILE_ACCESS_FILE))
+    await expect(store.add(join(root, 'Art'))).rejects.toThrow()
+    expect(store.list()).toEqual([])
+  })
+
+  it('an entry being saved isn’t approved until its save is done', async () => {
+    // The store's own file store, watched as it saves.
+    const inner = (
+      store as unknown as {
+        store: { flush(): Promise<void>; value: { folders: unknown[] } }
+      }
+    ).store
+    const flush = inner.flush.bind(inner)
+    let during: { listed: unknown[]; held: number } | undefined
+    inner.flush = async () => {
+      during ??= { listed: [...store.list()], held: inner.value.folders.length }
+      return flush()
+    }
+    const f = await store.add(join(root, 'Art'))
+    expect(during).toEqual({ listed: [], held: 1 })
+    expect(store.list()).toEqual([f])
+  })
+
+  it('a hand-edited file can’t approve what the app wouldn’t', async () => {
+    const good = {
+      id: '0123456789abcdef',
+      name: 'Art',
+      path: join(root, 'Art'),
+      real: join(root, 'Art'),
+      addedAt: 1
+    }
+    const entries = [
+      good,
+      { ...good, id: '1123456789abcdef', name: 'Cards', real: join(root, 'Art', 'Cards') },
+      { ...good, id: '2123456789abcdef', name: 'Data', real: data },
+      { ...good, id: '3123456789abcdef', name: 'Windows', real: join(root, 'Windows') },
+      { ...good, id: '4123456789abcdef', name: 'Share', real: '\\\\server\\share' },
+      { ...good, id: '5123456789abcdef', name: 'C', real: 'C:\\' },
+      { ...good, id: 'not-an-id', name: 'Notes', real: join(root, 'Notes') },
+      { ...good, id: '0123456789abcdef', name: 'Again', real: join(root, 'Notes') }
+    ]
+    await writeFile(join(data, FILE_ACCESS_FILE), JSON.stringify({ version: 1, folders: entries }))
+    const s = newStore()
+    await s.load()
+    expect(s.list()).toEqual([good])
+  })
+})
+
+describe('the access log', () => {
+  let now = Date.UTC(2026, 11, 17)
+  let logFile = ''
+  let accessLog: AccessLog
+  beforeEach(() => {
+    now = Date.UTC(2026, 11, 17)
+    logFile = join(data, FILE_ACCESS_LOG)
+    accessLog = new AccessLog(logFile, [data], () => now)
+  })
+
+  it('writes a line per event, newest first, with a filter; never content', async () => {
+    await accessLog.add({ action: 'approve', folderId: 'a', folder: 'Art', path: 'C:\\Art' })
+    now += 1
+    await accessLog.add({ action: 'preview', folderId: 'a', folder: 'Art', names: ['fox.png'] })
+    now += 1
+    await accessLog.add({
+      action: 'refused',
+      folderId: 'b',
+      folder: 'Notes',
+      names: ['.env'],
+      tried: 'preview',
+      code: 'credential'
+    })
+    const all = await accessLog.list()
+    expect(all.map((e) => e.action)).toEqual(['refused', 'preview', 'approve'])
+    expect(all.every((e) => e.by === 'you')).toBe(true)
+    expect((await accessLog.list({ folderId: 'a' })).map((e) => e.action)).toEqual([
+      'preview',
+      'approve'
+    ])
+    expect((await accessLog.list({ refusedOnly: true })).map((e) => e.code)).toEqual(['credential'])
+    expect(await accessLog.list({ limit: 1 })).toHaveLength(1)
+  })
+
+  it('keeps 90 days and at most 10,000 lines, and skips lines it didn’t write', async () => {
+    const day = 24 * 60 * 60 * 1000
+    const old = { t: now - 91 * day, by: 'you', action: 'preview' }
+    const lines = [
+      JSON.stringify(old),
+      '{"not":"a line"}',
+      'torn',
+      ...Array.from({ length: 10_001 }, (_, i) =>
+        JSON.stringify({ t: now - day + i, by: 'you', action: 'show' })
+      )
+    ]
+    await writeFile(logFile, lines.join('\n') + '\n')
+    await accessLog.trim()
+    const rows = (await readFile(logFile, 'utf8')).trim().split('\n')
+    expect(rows).toHaveLength(10_000)
+    expect(JSON.parse(rows[0]).t).toBe(now - day + 1)
+    // Nothing to drop: the file isn't written again.
+    const before = await readFile(logFile, 'utf8')
+    await accessLog.trim()
+    expect(await readFile(logFile, 'utf8')).toBe(before)
+  })
+
+  it('drops only lines older than 90 days, and lists only lines it wrote', async () => {
+    const day = 24 * 60 * 60 * 1000
+    await writeFile(
+      logFile,
+      [
+        { t: now - 91 * day, by: 'you', action: 'preview' },
+        { t: now - 89 * day, by: 'you', action: 'show' },
+        { t: now, by: 'someone', action: 'show' },
+        { t: now, by: 'you', action: 'delete' },
+        { t: 'soon', by: 'you', action: 'show' }
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n'
+    )
+    expect((await accessLog.list()).map((e) => e.t)).toEqual([now - 89 * day, now - 91 * day])
+    await accessLog.trim()
+    expect((await accessLog.list()).map((e) => e.t)).toEqual([now - 89 * day])
+  })
+
+  it('clears (after you confirm, in the window)', async () => {
+    await accessLog.add({ action: 'show', folderId: 'a', folder: 'Art', names: ['fox.png'] })
+    await accessLog.clear()
+    expect(await accessLog.list()).toEqual([])
+    expect(await readFile(logFile, 'utf8')).toBe('')
+  })
+
+  it('a line that can’t be written doesn’t throw', async () => {
+    await mkdir(logFile)
+    await expect(accessLog.add({ action: 'show' })).resolves.toBeUndefined()
+  })
+})

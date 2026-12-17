@@ -141,6 +141,36 @@ export type FilePreview =
   | { kind: 'online'; size: number }
   | { kind: 'none'; size: number; why: string }
 
+// ─── The access log ──────────────────────────────────────────────────────
+
+/** What a line of the access log is about. */
+export type LogAction = 'approve' | 'remove' | 'preview' | 'attach' | 'show' | 'refused'
+/** What was tried when something was refused. */
+export type LogTried = 'approve' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show'
+
+/**
+ * One line of the access log (file-access-log.ndjson): never a file's
+ * content, never a key. `by` is always "you" in 12a (12b adds the AI).
+ */
+export interface AccessLogEntry {
+  t: number
+  by: 'you'
+  action: LogAction
+  folderId?: string
+  /** The approved folder's name. */
+  folder?: string
+  /** The names below it. */
+  names?: string[]
+  /** Approving or removing: the folder's path (a refused approval: the folder you picked). */
+  path?: string
+  tried?: LogTried
+  code?: RefusalCode
+  /** A file attached: its size and SHA-256, and the chat it went to (its title then). */
+  bytes?: number
+  sha256?: string
+  chat?: string
+}
+
 /** What a file can be, by its name: what the page offers for it. */
 export type FileType = 'image' | 'text' | 'pdf' | 'shortcut' | 'other'
 
