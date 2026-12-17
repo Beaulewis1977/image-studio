@@ -69,8 +69,10 @@ export interface VideoTiming {
  * 290 s for both waits (1.10.1). Electron's fetch (Undici) ends a request
  * whose headers haven't come in 300 s, or whose body is quiet for 300 s
  * (its headersTimeout and bodyTimeout, checked 2026-12-16 for Undici
- * 7.30.2), and Google sends nothing until a clip is done. Ending it a little
- * sooner means the app's own message is always the one you see.
+ * 7.30.2). Google answers in about 15 s, then sends nothing until the clip
+ * is done (1.10.1's real-data check: a 3 s clip came at 36 s at 1080p and
+ * 100 s at 4K). Ending it a little sooner means the app's own message is
+ * always the one you see.
  */
 export const VIDEO_START_MS = 290_000
 export const VIDEO_TIMING: VideoTiming = { idleMs: 290_000, startMs: VIDEO_START_MS }
@@ -250,9 +252,9 @@ export async function runVideo(
       ...(ctx.beforeSend ? { beforeSend: ctx.beforeSend } : {})
     })
     .catch((err: unknown) => {
-      // No answer in time once it was sent: Google sends nothing until a clip
-      // is done, so the clip is lost and may have been charged (it's never
-      // sent again; its bound stays held until the month ends).
+      // No answer in time once it was sent: Google may hold its answer until a
+      // clip is done, so the clip is lost and may have been charged (it's
+      // never sent again; its bound stays held until the month ends).
       if (err instanceof ProviderError && err.info.kind === 'timeout' && err.charged === 'maybe')
         throw lost(
           'Google took too long',

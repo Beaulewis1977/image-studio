@@ -275,10 +275,11 @@ interface VideoRow {
   maxOutput: number
   /**
    * The longest length offered at a resolution, where it's shorter than
-   * `maxSeconds` (1.10.1). Google sends nothing until a clip is done, and a
-   * request whose answer hasn't started in 300 s is ended (Electron's fetch),
-   * so 1080p and 4K are offered only up to the lengths the real-data check
-   * measured to come back in time.
+   * `maxSeconds` (1.10.1). Google answers in about 15 s, then sends nothing
+   * until the clip is done, and a request quiet for 300 s is ended
+   * (Electron's fetch; the app's own waits are 290 s), so 1080p and 4K are
+   * offered only up to the lengths whose time to the clip, estimated from a
+   * real 3 s clip in a straight line, is 150 s or less.
    */
   longestAt?: Record<string, number>
 }
@@ -297,8 +298,12 @@ const VIDEO_ROWS: VideoRow[] = [
     maxInputs: 6,
     twoImageMax: 10,
     maxOutput: 65_536,
-    // 3 s until the real-data check measures a 1080p and a 4K clip (1.10.1).
-    longestAt: { '1080p': 3, '4k': 3 }
+    // 1.10.1's real-data check (2026-12-16) timed a 3 s clip at each, from
+    // the POST to the clip: 1080p 36.2 s, 4K 100.4 s (answers 3.7 MiB and
+    // 11.3 MiB). Longer lengths are estimated from it (× L / 3) and offered
+    // while the time is 150 s or less and the answer 96 MiB or less: 1080p
+    // 12 s (144.8 s, 14.7 MiB), 4K 4 s (133.9 s, 15.1 MiB).
+    longestAt: { '1080p': 12, '4k': 4 }
   }
 ]
 

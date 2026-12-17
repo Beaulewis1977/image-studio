@@ -20,13 +20,19 @@ import {
 const FALLBACK: VideoCaps = OMNI_VIDEO_FALLBACK
 
 /**
- * The resolutions Google upscales, as the notes name them ("1080p and 4K"):
- * the ones with a shorter longest length, from the data (round 1 of the
- * review, finding 4: 3 s only until a real clip has been timed).
+ * The resolutions Google upscales, as the notes name them ("1080p and 4K"),
+ * and the longest length offered at each: the ones with a shorter longest
+ * length, from the data (1.10.1's real-data check timed a 3 s clip at each;
+ * longer lengths are estimated from it).
  */
 const UPSCALED = (() => {
-  const names = Object.keys(FALLBACK.longest ?? {}).map((r) => (r === '4k' ? '4K' : r))
-  return { names: names.join(' and '), many: names.length > 1 }
+  const longest = Object.entries(FALLBACK.longest ?? {})
+  const name = (r: string): string => (r === '4k' ? '4K' : r)
+  return {
+    names: longest.map(([r]) => name(r)).join(' and '),
+    lengths: longest.map(([r, s]) => `${s} s at ${name(r)}`).join(' and '),
+    many: longest.length > 1
+  }
 })()
 
 const RATIO_LABEL: Record<string, string> = { '16:9': 'Landscape 16:9', '9:16': 'Portrait 9:16' }
@@ -150,9 +156,10 @@ export function GoogleVideoNotes() {
       </li>
       <li data-video-upscaled>
         {UPSCALED.names} {UPSCALED.many ? 'are' : 'is'} made with an upscaling step at Google, so{' '}
-        {UPSCALED.many ? 'they read' : 'it reads'} “upscaled by Google”. Until a real clip has been
-        timed, {UPSCALED.many ? 'they’re' : 'it’s'} offered at 3 s only: Google sends nothing until
-        a clip is done, and the app waits up to 290 s for it to start coming back.
+        {UPSCALED.many ? 'they read' : 'it reads'} “upscaled by Google”. A real 3 s clip was timed
+        {UPSCALED.many ? ' at each' : ''}; longer lengths are estimated from it, so{' '}
+        {UPSCALED.many ? 'they’re' : 'it’s'} offered up to {UPSCALED.lengths}. Google answers in
+        about 15 s but sends the clip only once it’s done, and the app waits up to 290 s for it.
       </li>
       <li>Every Gemini Omni video carries Google’s invisible SynthID watermark.</li>
       <li>

@@ -53,10 +53,12 @@ describe('Google video', () => {
       expect(await block.textContent()).toMatch(/abuse-monitoring logs/)
       expect(await block.textContent()).not.toMatch(/keeps nothing/)
       expect(await block.textContent()).not.toMatch(/Logs retention/)
-      // Round 1 of the review, finding 4: 3 s only, nothing "measured" before the real-data check.
+      // From the real-data check: a 3 s clip timed at each, longer lengths estimated from it.
       const upscaled = await block.locator('[data-video-upscaled]').textContent()
-      expect(upscaled).toMatch(/Until a real clip has been timed, .+ offered at 3 s only/)
-      expect(upscaled).not.toMatch(/measured/)
+      expect(upscaled).toMatch(
+        /A real 3 s clip was timed at each; longer lengths are estimated from it, so they’re offered up to 12 s at 1080p and 4 s at 4K\./
+      )
+      expect(upscaled).not.toMatch(/sends nothing until/)
       await block.getByRole('radio', { name: '360p' }).click()
       await expect
         .poll(async () => {
@@ -99,14 +101,15 @@ describe('Google video', () => {
         .toBe('1080p')
       await block.locator('[data-video-longest]').waitFor()
       expect(await block.locator('[data-video-longest]').textContent()).toMatch(
-        /At 1080p \(upscaled by Google\), up to 3 s/
+        /At 1080p \(upscaled by Google\), up to 12 s/
       )
-      expect(await block.getByRole('combobox', { name: 'Video length' }).textContent()).toBe('3 s')
       await block.getByRole('combobox', { name: 'Video length' }).click()
       // The open list's options only (Settings has native selects elsewhere).
       const items = page.getByRole('listbox').getByRole('option')
       await items.first().waitFor()
-      expect(await items.allTextContents()).toEqual(['3 s'])
+      expect(await items.allTextContents()).toEqual(
+        Array.from({ length: 10 }, (_, i) => `${i + 3} s`)
+      )
       await page.keyboard.press('Escape')
       // 4K (sent as `4k`): the same label and the same rule.
       await items.first().waitFor({ state: 'detached' })
@@ -120,7 +123,13 @@ describe('Google video', () => {
         .toBe('4k')
       await expect
         .poll(() => block.locator('[data-video-longest]').textContent())
-        .toMatch(/At 4K \(upscaled by Google\), up to 3 s/)
+        .toMatch(/At 4K \(upscaled by Google\), up to 4 s/)
+      // A longer length saved before (5 s) shows as 4 s, and only 3 s and 4 s are offered.
+      expect(await block.getByRole('combobox', { name: 'Video length' }).textContent()).toBe('4 s')
+      await block.getByRole('combobox', { name: 'Video length' }).click()
+      await items.first().waitFor()
+      expect(await items.allTextContents()).toEqual(['3 s', '4 s'])
+      await page.keyboard.press('Escape')
     } finally {
       await closePage(page)
     }

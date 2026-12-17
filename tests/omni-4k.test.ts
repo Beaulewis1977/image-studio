@@ -1,7 +1,8 @@
 // Gemini Omni at 4K (1.10.1, approved 2026-12-16): upscaled by Google,
 // inline in the same streamed `store: false` request, sent as `4k` (the
-// API's spelling), and offered at 3 s only until the real-data check
-// measures it. Its own commit and test file, so it can be dropped alone.
+// API's spelling), and offered up to 4 s (the real-data check timed a 3 s
+// clip; longer lengths are estimated from it). Its own commit and test file,
+// so it can be dropped alone.
 // Fake servers and temp folders only: no real API is called, nothing is
 // charged.
 
@@ -36,10 +37,10 @@ afterEach(async () => {
 })
 
 describe('4K in the capability map and price table', () => {
-  it('offered as `4k`, at 3 s only until it’s measured', () => {
+  it('offered as `4k`, up to 4 s (from the real-data check)', () => {
     const v = modelInfo(OMNI, () => undefined)!.video!
     expect(v.resolutions).toEqual(['360p', '720p', '1080p', '4k'])
-    expect(v.longest).toEqual({ '1080p': 3, '4k': 3 })
+    expect(v.longest).toEqual({ '1080p': 12, '4k': 4 })
   })
 
   it('a resolution that isn’t listed still falls back to 720p, never to 4K', () => {
@@ -96,7 +97,7 @@ describe('making a 4K clip', () => {
     })
   })
 
-  it('Direct: 15 s asked for is estimated, OK’d and sent as 3 s at 4K', async () => {
+  it('Direct: 15 s asked for is estimated, OK’d and sent as 4 s at 4K', async () => {
     h = await chatHarness('omni-4k-direct')
     const s = h.chat.createSession()
     const d = {
@@ -110,9 +111,9 @@ describe('making a 4K clip', () => {
       directVideo: true
     }
     const est = await h.chat.estimate(s.id, d)
-    expect(est.models).toBe(`Direct: Gemini Omni 1.2 Flash · 3 s, ${LABEL}`)
+    expect(est.models).toBe(`Direct: Gemini Omni 1.2 Flash · 4 s, ${LABEL}`)
     expect(est.confirm?.message).toMatch(
-      /^Video is expensive: 3 s, 4K \(upscaled by Google\), about \$0\.63/
+      /^Video is expensive: 4 s, 4K \(upscaled by Google\), about \$0\.83/
     )
     const user = await h.chat.send(s.id, d)
     await until(
@@ -127,7 +128,7 @@ describe('making a 4K clip', () => {
       )
     await until('the clip to be sent', () => videoBodies().length === 1, harnessChanged(h))
     expect(videoBodies()[0]).toMatchObject({
-      response_format: { resolution: '4k', duration: '3s' }
+      response_format: { resolution: '4k', duration: '4s' }
     })
   })
 })
