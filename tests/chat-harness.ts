@@ -145,6 +145,11 @@ export interface ChatHarness {
   /** Hold the provider's next key reads (its requests wait right before the final check). */
   holdKey(provider: 'openai' | 'google'): KeyHold
   /**
+   * Hold the image store's file reads (1.10.2): an estimate reading an Animate
+   * SVG's source waits there until the test releases it.
+   */
+  holdReads(): KeyHold
+  /**
    * The most an answer read whole (not streamed) may be, for OpenAI and Google
    * (1.9.2): a test sets a few KB to see a reply over the app's own limit
    * without building one that big (the clients still name their own limit).
@@ -237,6 +242,7 @@ export async function chatHarness(
   const guarded = guardFetch(fetch, () => policy)
   const roots = (): string[] => [dataDir, lib.value]
   const gates = { openai: keyGate(), google: keyGate() }
+  const reads = keyGate()
   const answerCap = { value: Number.POSITIVE_INFINITY }
   const plain = createFetcher(guarded)
   const capped: Fetcher = (url, init, maxBytes) =>
@@ -296,6 +302,7 @@ export async function chatHarness(
     grants,
     policy,
     holdKey: (provider: 'openai' | 'google') => gates[provider].hold(),
+    holdReads: () => reads.hold(),
     answerCap
   } as ChatHarness
   // The stores the app flushes when it quits (src/main/index.ts), besides the
@@ -346,6 +353,12 @@ export async function chatHarness(
       library: () => settings.library,
       db
     })
+    // A held read waits (holdReads); otherwise it goes at once.
+    const bytesOf = images.bytesOf.bind(images)
+    images.bytesOf = async (...a) => {
+      await reads.wait()
+      return bytesOf(...a)
+    }
     const uploads = new UploadStore({ dataDir, db })
     const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
     await jobs.load()

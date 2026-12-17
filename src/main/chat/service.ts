@@ -2376,6 +2376,11 @@ export class ChatService {
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
     const est = await this.estimateFor(sid, draftOf(next), next.origin, true)
+    // 1.10.2: the queue goes on only with the copy of the message it read. If
+    // it changed or went while its estimate was worked out (an edit, a
+    // removal, an OK, another pass of the queue), nothing is written, held or
+    // sent for this copy, and the queue looks again.
+    if (rt.log.get(next.id) !== next) return void this.pump(sid)
     // A stop, for any reason (a model refused, a hard stop), is a stop: it
     // waits with that reason and nothing is sent (round 2 of the 1.9.0
     // review: nothing ignores a blocked result). An OK covers the reasons it
@@ -2479,6 +2484,12 @@ export class ChatService {
       return
     }
     const est = await this.estimateFor(sid, draftOf(user), origin, true)
+    // 1.10.2: a Retry goes on only with the reply and its message as it read
+    // them (a Cancel, say, came while its estimate was worked out): nothing
+    // is written, held or sent (its OK is used up: the next Retry asks).
+    if (rt.log.get(a.id) !== a || rt.log.get(user.id) !== user) return
+    // Nor while another reply started meanwhile (it's checked before too).
+    if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     // Your OK counts only for the request its card bound (1.10.2).
     const okd = okCovers(taken, est.binds, heldBy(user, est))
     // A Direct video that may have been charged is never sent again: you send
