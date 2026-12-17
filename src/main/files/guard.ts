@@ -33,7 +33,7 @@
 
 import type { BigIntStats } from 'node:fs'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import {
   isCredentialName,
   isShortcutName,
@@ -84,6 +84,32 @@ export interface Resolved {
 export interface FolderStatus {
   state: FolderState
   code?: RefusalCode
+}
+
+/**
+ * The folders that are never approved, nor a folder holding one: Windows,
+ * Program Files (both), ProgramData, and AppData (Roaming, Local and
+ * LocalLow are in it), from Windows' own settings, and the usual places in
+ * case one isn't set.
+ */
+export function systemFolders(env: NodeJS.ProcessEnv): string[] {
+  const out = [
+    env.SystemRoot,
+    env.windir,
+    env.ProgramFiles,
+    env['ProgramFiles(x86)'],
+    env.ProgramW6432,
+    env.ProgramData,
+    env.APPDATA,
+    env.LOCALAPPDATA,
+    'C:\\Windows',
+    'C:\\Program Files',
+    'C:\\Program Files (x86)',
+    'C:\\ProgramData'
+  ]
+  for (const p of [env.APPDATA, env.LOCALAPPDATA])
+    if (p && /[\\/](?:roaming|local)$/i.test(p)) out.push(dirname(p))
+  return [...new Set(out.filter((p): p is string => !!p && isAbsolute(p)))]
 }
 
 /** Probably online-only (OneDrive Files On-Demand): bigger than a few KB, with no room taken on the disk. */

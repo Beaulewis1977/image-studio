@@ -137,9 +137,22 @@ export type FilePreview =
       size: number
       sha256: string
     }
-  | { kind: 'pdf'; size: number; pages: number | null; sha256: string }
+  | { kind: 'pdf'; size: number; sha256: string }
   | { kind: 'online'; size: number }
   | { kind: 'none'; size: number; why: string }
+
+/** A call that was refused (its code; `failed`: something else went wrong) and why, in words. */
+export interface FileFail {
+  ok: false
+  code: RefusalCode | 'failed'
+  error: string
+}
+
+/** A call's result: ok with its value, or refused. */
+export type FileResult<T extends object> = ({ ok: true } & T) | FileFail
+
+/** Approving a folder (or Undo of a removal). */
+export type FolderResult = FileResult<{ folder: FolderInfo }>
 
 // ─── The access log ──────────────────────────────────────────────────────
 

@@ -5,6 +5,15 @@
 import type { PrintSize } from './print'
 import type { PriceTable } from './pricing'
 import type { DocFacts } from './documents'
+import type {
+  AccessLogEntry,
+  FilePreview,
+  FileResult,
+  FolderInfo,
+  FolderListing,
+  FolderResult,
+  SearchResult
+} from './files'
 import type { Endpoint, EndpointModelsResult, EndpointPatch } from './endpoints'
 import type {
   ChatChange,
@@ -524,6 +533,56 @@ export interface StudioApi {
   showImageInFolder(assetId: string): Promise<void>
   /** Save a copy elsewhere (a Save dialog). Resolves to where, or null if cancelled. */
   saveImageCopy(assetId: string): Promise<string | null>
+
+  // ─── File access (Phase 12a): your approved folders, read-only, PC only ───
+  // The window sends a folder's id and the names below it, never a path; the
+  // main process's guard checks every call (src/main/files/guard.ts).
+  /** The approved folders, each with where it stands now (the phone: none). */
+  fileFolders(): Promise<FolderInfo[]>
+  /** Approve a folder (the Windows folder picker). Null: cancelled. */
+  approveFolder(): Promise<FolderResult | null>
+  /** Remove an approval (your files stay as they are). */
+  removeFolder(folderId: string): Promise<FileResult<{ folder: { id: string; name: string } }>>
+  /** Undo a removal (the same checks again). */
+  undoRemoveFolder(folderId: string): Promise<FolderResult>
+  /** One folder's entries (`names`: below the approved folder; [] for itself). */
+  listFolder(folderId: string, names: string[]): Promise<FileResult<{ listing: FolderListing }>>
+  /** Names containing `query`, in the folder and below (a newer search ends this one). */
+  searchFiles(
+    folderId: string,
+    names: string[],
+    query: string
+  ): Promise<FileResult<{ result: SearchResult }>>
+  /** A WebP thumbnail of an image file (null: none). `force`: an online-only file too. */
+  fileThumb(
+    folderId: string,
+    names: string[],
+    size: 256 | 512,
+    force?: boolean
+  ): Promise<Uint8Array | null>
+  /** The preview pane's content. `force`: an online-only file too (it's downloaded). */
+  previewFile(
+    folderId: string,
+    names: string[],
+    force?: boolean
+  ): Promise<FileResult<{ preview: FilePreview }>>
+  /** Attach the previewed file (its SHA-256) as Attach images / Attach a file does. */
+  attachFromFolder(
+    folderId: string,
+    names: string[],
+    sha256: string,
+    sessionId: string
+  ): Promise<AttachResult>
+  /** Select a file or folder in Explorer (never opens it). */
+  showFileInFolder(folderId: string, names: string[]): Promise<FileResult<object>>
+  /** The access log, newest first. */
+  fileAccessLog(filter?: {
+    folderId?: string
+    refusedOnly?: boolean
+    limit?: number
+  }): Promise<AccessLogEntry[]>
+  /** Empty the access log (the window asks first). */
+  clearFileAccessLog(): Promise<void>
 
   // ─── Gallery (Phase 4) ───
   /** Search and filter the gallery (from the records; no file is opened). */

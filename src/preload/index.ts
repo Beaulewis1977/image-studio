@@ -127,6 +127,20 @@ const api: StudioApi = {
   showImageInFolder: (id) => invoke('assets:show', id),
   saveImageCopy: (id) => invoke('assets:saveCopy', id),
 
+  fileFolders: () => invoke('files:folders'),
+  approveFolder: () => invoke('files:add'),
+  removeFolder: (id) => invoke('files:remove', id),
+  undoRemoveFolder: (id) => invoke('files:undoRemove', id),
+  listFolder: (id, names) => invoke('files:list', id, names),
+  searchFiles: (id, names, query) => invoke('files:search', id, names, query),
+  fileThumb: (id, names, size, force) => invoke('files:thumb', id, names, size, force),
+  previewFile: (id, names, force) => invoke('files:preview', id, names, force),
+  attachFromFolder: (id, names, sha256, sessionId) =>
+    invoke('files:attach', id, names, sha256, sessionId),
+  showFileInFolder: (id, names) => invoke('files:show', id, names),
+  fileAccessLog: (filter) => invoke('files:log', filter),
+  clearFileAccessLog: () => invoke('files:clearLog'),
+
   queryGallery: (q) => invoke<PackedGalleryResult>('gallery:query', q).then(unpackGalleryResult),
   queryGalleryPacked: (q) => invoke('gallery:query', q),
   searchImages: (query) => invoke('gallery:search', query),

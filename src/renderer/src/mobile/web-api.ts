@@ -613,6 +613,19 @@ export const phoneApi: StudioApi = {
     await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
   },
   showImageInFolder: onPc('Show in folder'),
+  // File access (Phase 12a) is on the PC only: the phone has no approved folders.
+  fileFolders: async () => [],
+  approveFolder: onPc('File access'),
+  removeFolder: onPc('File access'),
+  undoRemoveFolder: onPc('File access'),
+  listFolder: onPc('Your folders'),
+  searchFiles: onPc('Your folders'),
+  fileThumb: async () => null,
+  previewFile: onPc('Your folders'),
+  attachFromFolder: onPc('Your folders'),
+  showFileInFolder: onPc('Show in folder'),
+  fileAccessLog: onPc('The file-access log'),
+  clearFileAccessLog: onPc('The file-access log'),
   saveImageCopy: async (id) => {
     const a = await rpc<{ name?: string } | null>('getAsset', id).catch(() => null)
     return saveToPhone(id, a?.name)

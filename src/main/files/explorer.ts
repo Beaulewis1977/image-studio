@@ -1,0 +1,534 @@
+// The Files page's work (Phase 12a): approving and removing folders, listing
+// one, searching by name, thumbnails, the preview pane, attaching a file to a
+// chat's composer, and Show in folder. Read-only: nothing here writes,
+// renames, moves or deletes anything in your folders, and nothing opens a
+// file in another program (Show in folder only selects it in Explorer).
+//
+// Every call goes through the guard (guard.ts) at the moment it happens, and
+// every refusal is a line in the access log (thumbnails: once per file and
+// reason). What's read:
+// - listing and search: names, and lstat for each entry's kind, size and
+//   date (never readdir's own kinds: Windows reports every reparse point,
+//   OneDrive's files included, as a link there); links, junctions and
+//   shortcuts are listed, never followed; key and credential names and names
+//   the app can't use are left out (counted);
+// - thumbnails: PNG, JPEG, WebP and GIF up to 64 MB, made by the gallery's
+//   worker window and kept in memory only (never written to the disk), never
+//   for a file that looks online-only unless you asked;
+// - a preview: the file itself (an image up to 40 MP, or the first 256 KB of
+//   a text file's text); over 40 MP the window shows the 512 px thumbnail;
+//   a PDF's size only; an online-only file only once you ask;
+// - an attach: the same bytes as the preview (by SHA-256; a file changed
+//   since is refused), into the app through the same path as Attach images
+//   and Attach a file (its checks and limits), never anything else.
+
+import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
+import { lstat, readdir, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { AttachResult } from '@shared/api'
+import { isLargeImage } from '@shared/edits'
+import {
+  fileTypeOf,
+  isCredentialName,
+  isShortcutName,
+  MAX_IMAGE_READ_BYTES,
+  MAX_LEVELS,
+  MAX_LIST_ENTRIES,
+  nameProblem,
+  PREVIEW_TEXT_CHARS,
+  readLimit,
+  REFUSED,
+  SEARCH_LIMITS,
+  type AccessLogEntry,
+  type ApprovedFolder,
+  type FileEntry,
+  type FileFail,
+  type FilePreview,
+  type FileType,
+  type FolderInfo,
+  type FolderListing,
+  type FolderResult,
+  type FileResult,
+  type LogTried,
+  type SearchHit,
+  type SearchResult
+} from '@shared/files'
+import { log } from '../core/logger'
+import { decodeText, isPdf } from '../edits/documents'
+import { inspectImage, sniffType } from '../edits/inspect'
+import type { ThumbRenderer, ThumbSize } from '../gallery/thumbs'
+import type { AccessLog, LogFilter } from './access-log'
+import { FileAccessError, isOnlineOnly, type FileGuard, type Resolved } from './guard'
+import type { FolderStore } from './store'
+
+/** Images the app previews and attaches (by their bytes). */
+const IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+/** Thumbnails kept in memory, at most (bytes of WebP). */
+const THUMB_CACHE_BYTES = 64 * 1024 * 1024
+/** Entries looked at together (lstat). */
+const BATCH = 32
+
+export interface ExplorerDeps {
+  guard: FileGuard
+  folders: FolderStore
+  log: AccessLog
+  /** Makes a WebP thumbnail from an image's bytes (the gallery's worker window). */
+  render: ThumbRenderer
+  /** Attach bytes exactly as Attach images / Attach a file does (attach-result.ts). */
+  attach: (bytes: Uint8Array, name: string, documents: boolean) => Promise<AttachResult>
+  /** Select a file or folder in Explorer (never opens it). */
+  showInFolder: (path: string) => void
+  /** A chat's title, for the log's "attached to". */
+  chatTitle: (sessionId: string) => string | undefined
+  /** Thumbnails made at once (default 2). */
+  concurrency?: number
+  now?: () => number
+}
+
+/** Runs at most `max` at once; the newest waiting one goes first (the tiles on screen now). */
+class Slots {
+  private running = 0
+  private readonly waiting: (() => void)[] = []
+  constructor(private readonly max: number) {}
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.running >= this.max) await new Promise<void>((r) => this.waiting.push(r))
+    this.running++
+    try {
+      return await fn()
+    } finally {
+      this.running--
+      this.waiting.pop()?.()
+    }
+  }
+}
+
+const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
+
+/** An entry as the page lists it (null: something the app doesn't list). */
+function entryOf(name: string, st: BigIntStats): FileEntry | null {
+  const modified = Number(st.mtimeMs)
+  if (st.isSymbolicLink()) return { name, kind: 'link', size: 0, modified }
+  if (st.isDirectory()) return { name, kind: 'folder', size: 0, modified }
+  if (!st.isFile()) return null
+  return {
+    name,
+    kind: isShortcutName(name) ? 'shortcut' : 'file',
+    size: Number(st.size),
+    modified,
+    ...(isOnlineOnly(st) ? { onlineOnly: true } : {})
+  }
+}
+
+/** A name the page may list: one the guard would take, and not a key or credential. */
+const listable = (name: string): boolean => !nameProblem(name) && !isCredentialName(name)
+
+function tooLargeWords(type: FileType): string {
+  if (type === 'text') return 'Too large to preview or attach (text files: at most 1 MB).'
+  if (type === 'pdf') return 'Too large to attach (PDFs: at most 10 MB).'
+  return 'Too large to preview or attach (images: at most 64 MB).'
+}
+
+export class FileExplorer {
+  private readonly slots: Slots
+  private readonly thumbs = new Map<string, Uint8Array>()
+  private thumbBytes = 0
+  /** Thumbnail refusals already in the log (one line per file and reason). */
+  private readonly refusedThumbs = new Set<string>()
+  /** Removed this session, for Undo (by id). */
+  private readonly removed = new Map<string, ApprovedFolder>()
+  private searchSeq = 0
+
+  constructor(private readonly d: ExplorerDeps) {
+    this.slots = new Slots(d.concurrency ?? 2)
+  }
+
+  private now(): number {
+    return this.d.now?.() ?? Date.now()
+  }
+
+  private nameOf(id: string): string | undefined {
+    return this.d.folders.list().find((f) => f.id === id)?.name
+  }
+
+  /** A refusal: logged (what was tried, and why), and said in words. */
+  private fail(err: unknown, tried: LogTried, id?: string, names?: string[]): FileFail {
+    if (err instanceof FileAccessError) {
+      void this.d.log.add({
+        action: 'refused',
+        tried,
+        code: err.code,
+        ...(id ? { folderId: id, folder: this.nameOf(id) } : {}),
+        ...(names ? { names } : {})
+      })
+      return { ok: false, code: err.code, error: err.message }
+    }
+    log.warn(`File access (${tried}) failed: ${(err as Error)?.message}`)
+    return { ok: false, code: 'failed', error: REFUSED.unreadable }
+  }
+
+  private async info(f: ApprovedFolder): Promise<FolderInfo> {
+    const s = await this.d.guard.status(f)
+    return {
+      id: f.id,
+      name: f.name,
+      path: f.path,
+      addedAt: f.addedAt,
+      state: s.state,
+      ...(s.state !== 'ok' && s.code ? { problem: REFUSED[s.code] } : {})
+    }
+  }
+
+  // ─── Approved folders ──────────────────────────────────────────────────
+
+  /** The approved folders, each with where it stands now. */
+  folders(): Promise<FolderInfo[]> {
+    return Promise.all(this.d.folders.list().map((f) => this.info(f)))
+  }
+
+  /** Approve a folder the folder picker gave (or, for Undo, add one back with its id). */
+  async add(picked: string, id?: string): Promise<FolderResult> {
+    try {
+      const f = await this.d.folders.add(picked, id)
+      this.removed.delete(f.id)
+      void this.d.log.add({ action: 'approve', folderId: f.id, folder: f.name, path: f.real })
+      return { ok: true, folder: await this.info(f) }
+    } catch (err) {
+      if (err instanceof FileAccessError) {
+        void this.d.log.add({ action: 'refused', tried: 'approve', code: err.code, path: picked })
+        return { ok: false, code: err.code, error: err.message }
+      }
+      log.warn(`Approving a folder failed: ${(err as Error)?.message}`)
+      return { ok: false, code: 'failed', error: 'The folder couldn’t be saved. Try again.' }
+    }
+  }
+
+  /** Remove an approval (your files stay as they are). */
+  async remove(id: string): Promise<FileResult<{ folder: { id: string; name: string } }>> {
+    const f = await this.d.folders.remove(id)
+    if (!f) return { ok: false, code: 'not-approved', error: REFUSED['not-approved'] }
+    this.removed.set(f.id, f)
+    if (this.removed.size > 20) this.removed.delete(this.removed.keys().next().value!)
+    void this.d.log.add({ action: 'remove', folderId: f.id, folder: f.name, path: f.real })
+    return { ok: true, folder: { id: f.id, name: f.name } }
+  }
+
+  /** Undo a removal: the same folder again, after the same checks. */
+  undoRemove(id: string): Promise<FolderResult> {
+    const f = this.removed.get(id)
+    if (!f) return Promise.resolve({ ok: false, code: 'failed', error: 'There’s nothing to undo.' })
+    return this.add(f.path, f.id)
+  }
+
+  // ─── Listing and search ────────────────────────────────────────────────
+
+  /** One folder's entries (names below the approved folder; [] for itself). */
+  async list(id: string, names: string[]): Promise<FileResult<{ listing: FolderListing }>> {
+    try {
+      const r = await this.d.guard.resolve(id, names, 'folder')
+      const all = await readdir(r.path)
+      const entries: FileEntry[] = []
+      let hidden = 0
+      let truncated = false
+      for (let i = 0; i < all.length && !truncated; i += BATCH) {
+        const part = all.slice(i, i + BATCH)
+        const sts = await Promise.all(
+          part.map((n) =>
+            listable(n) ? lstat(join(r.path, n), { bigint: true }).catch(() => null) : null
+          )
+        )
+        for (const [k, n] of part.entries()) {
+          const e = sts[k] ? entryOf(n, sts[k]) : null
+          if (!e) {
+            hidden++
+            continue
+          }
+          if (entries.length >= MAX_LIST_ENTRIES) {
+            truncated = true
+            break
+          }
+          entries.push(e)
+        }
+      }
+      // Still the folder it was (not swapped for a link while it was read), still approved.
+      await this.d.guard.resolve(id, names, 'folder')
+      return { ok: true, listing: { folderId: id, names, entries, hidden, truncated } }
+    } catch (err) {
+      return this.fail(err, 'list', id, names)
+    }
+  }
+
+  /**
+   * Names containing `query` (any letter case) in the folder and below, by
+   * the same rules as a listing; never into a link. Stops at the limits; a
+   * newer search ends this one.
+   */
+  async search(
+    id: string,
+    names: string[],
+    query: string
+  ): Promise<FileResult<{ result: SearchResult }>> {
+    const seq = ++this.searchSeq
+    const q = query.trim().toLowerCase()
+    if (!q) return { ok: true, result: { hits: [], stopped: false } }
+    try {
+      const r = await this.d.guard.resolve(id, names, 'folder')
+      const started = this.now()
+      const hits: SearchHit[] = []
+      let looked = 0
+      let stopped = false
+      const queue: { path: string; names: string[]; level: number }[] = [
+        { path: r.path, names, level: 0 }
+      ]
+      walk: while (queue.length) {
+        const dir = queue.shift()!
+        // Still where its names say (a link swapped in since its lstat isn't followed).
+        if ((await realpath(dir.path).catch(() => null)) !== dir.path) continue
+        const list = await readdir(dir.path).catch(() => [] as string[])
+        for (let i = 0; i < list.length; i += BATCH) {
+          if (seq !== this.searchSeq)
+            return { ok: true, result: { hits, stopped: true, cancelled: true } }
+          if (
+            looked >= SEARCH_LIMITS.entries ||
+            hits.length >= SEARCH_LIMITS.results ||
+            this.now() - started > SEARCH_LIMITS.ms
+          ) {
+            stopped = true
+            break walk
+          }
+          const part = list.slice(i, i + BATCH)
+          looked += part.length
+          const sts = await Promise.all(
+            part.map((n) =>
+              listable(n) ? lstat(join(dir.path, n), { bigint: true }).catch(() => null) : null
+            )
+          )
+          for (const [k, n] of part.entries()) {
+            const e = sts[k] ? entryOf(n, sts[k]) : null
+            if (!e) continue
+            const at = [...dir.names, n]
+            if (n.toLowerCase().includes(q)) {
+              // One more than the most: there's more to find.
+              if (hits.length >= SEARCH_LIMITS.results) stopped = true
+              else
+                hits.push({
+                  names: at,
+                  kind: e.kind,
+                  size: e.size,
+                  modified: e.modified,
+                  ...(e.onlineOnly ? { onlineOnly: true } : {})
+                })
+            }
+            if (
+              e.kind === 'folder' &&
+              dir.level + 1 < SEARCH_LIMITS.levels &&
+              at.length < MAX_LEVELS
+            )
+              queue.push({ path: join(dir.path, n), names: at, level: dir.level + 1 })
+          }
+        }
+      }
+      if (!this.d.guard.stillApproved(r)) throw new FileAccessError('removed')
+      return { ok: true, result: { hits, stopped } }
+    } catch (err) {
+      return this.fail(err, 'search', id, names)
+    }
+  }
+
+  // ─── Thumbnails ────────────────────────────────────────────────────────
+
+  /**
+   * A WebP thumbnail of an image (null: none). Never for an online-only file
+   * unless `force` (you asked for it). Kept in memory only.
+   */
+  async thumb(
+    id: string,
+    names: string[],
+    size: ThumbSize,
+    force = false
+  ): Promise<Uint8Array | null> {
+    try {
+      const r = await this.d.guard.resolve(id, names, 'file')
+      const name = names.at(-1) ?? ''
+      if (fileTypeOf(name) !== 'image') return null
+      if (isOnlineOnly(r.st) && !force) return null
+      if (r.st.size > BigInt(MAX_IMAGE_READ_BYTES)) return null
+      const key = [id, ...names, size, r.st.size, r.st.mtimeMs, r.st.ino].join('\u0000')
+      const hit = this.thumbs.get(key)
+      if (hit) {
+        // Most recently used last (the oldest go first).
+        this.thumbs.delete(key)
+        this.thumbs.set(key, hit)
+        return hit
+      }
+      const webp = await this.slots.run(async () => {
+        const bytes = await this.d.guard.read(r, MAX_IMAGE_READ_BYTES)
+        const mime = sniffType(bytes)
+        if (!IMAGE_MIMES.includes(mime)) return null
+        return this.d.render(bytes, mime, size)
+      })
+      if (!webp?.byteLength || !this.d.guard.stillApproved(r)) return null
+      this.keep(key, webp)
+      return webp
+    } catch (err) {
+      if (err instanceof FileAccessError) {
+        const once = [id, ...names, err.code].join('\u0000')
+        if (!this.refusedThumbs.has(once)) {
+          if (this.refusedThumbs.size > 1000) this.refusedThumbs.clear()
+          this.refusedThumbs.add(once)
+          this.fail(err, 'thumbnail', id, names)
+        }
+      } else log.warn(`A thumbnail couldn’t be made: ${(err as Error)?.message}`)
+      return null
+    }
+  }
+
+  private keep(key: string, webp: Uint8Array): void {
+    this.thumbs.set(key, webp)
+    this.thumbBytes += webp.byteLength
+    for (const [k, v] of this.thumbs) {
+      if (this.thumbBytes <= THUMB_CACHE_BYTES) break
+      this.thumbs.delete(k)
+      this.thumbBytes -= v.byteLength
+    }
+  }
+
+  // ─── Preview, attach, Show in folder ───────────────────────────────────
+
+  /** What the preview pane shows for a file. An online-only file only when `force`. */
+  async preview(
+    id: string,
+    names: string[],
+    force = false
+  ): Promise<FileResult<{ preview: FilePreview }>> {
+    try {
+      const r = await this.d.guard.resolve(id, names, 'file')
+      const type = fileTypeOf(names.at(-1) ?? '')
+      const size = Number(r.st.size)
+      if (type === 'shortcut') throw new FileAccessError('shortcut')
+      if (type === 'other')
+        return {
+          ok: true,
+          preview: { kind: 'none', size, why: 'No preview for this kind of file.' }
+        }
+      if (isOnlineOnly(r.st) && !force) return { ok: true, preview: { kind: 'online', size } }
+      const max = readLimit(type)
+      if (size > max) return { ok: true, preview: { kind: 'none', size, why: tooLargeWords(type) } }
+      const bytes = await this.d.guard.read(r, max)
+      const preview = this.previewOf(type, bytes)
+      if (preview.kind !== 'none')
+        void this.d.log.add({ action: 'preview', folderId: id, folder: r.folder.name, names })
+      return { ok: true, preview }
+    } catch (err) {
+      return this.fail(err, 'preview', id, names)
+    }
+  }
+
+  private previewOf(type: FileType, bytes: Uint8Array): FilePreview {
+    const size = bytes.byteLength
+    const sha256 = sha(bytes)
+    if (type === 'image') {
+      const mime = sniffType(bytes)
+      if (!IMAGE_MIMES.includes(mime))
+        return { kind: 'none', size, why: 'This isn’t a PNG, JPEG, WebP or GIF image.' }
+      let facts: ReturnType<typeof inspectImage>
+      try {
+        facts = inspectImage(bytes)
+      } catch {
+        return { kind: 'none', size, why: 'The image file is damaged or cut short.' }
+      }
+      const width = facts.shownWidth ?? facts.width
+      const height = facts.shownHeight ?? facts.height
+      if (!width || !height)
+        return { kind: 'none', size, why: 'The image’s size couldn’t be read.' }
+      // Over 40 MP: the window shows the 512 px thumbnail (the 1.10.0 rules).
+      if (isLargeImage(facts)) return { kind: 'large', mime, width, height, size, sha256 }
+      return { kind: 'image', bytes, mime, width, height, size, sha256 }
+    }
+    if (type === 'text') {
+      let text: string
+      try {
+        text = decodeText(bytes)
+      } catch {
+        return {
+          kind: 'none',
+          size,
+          why: 'This file isn’t text the app can read (UTF-8 or UTF-16).'
+        }
+      }
+      return {
+        kind: 'text',
+        text: text.length > PREVIEW_TEXT_CHARS ? text.slice(0, PREVIEW_TEXT_CHARS) : text,
+        cut: text.length > PREVIEW_TEXT_CHARS,
+        chars: text.length,
+        size,
+        sha256
+      }
+    }
+    if (type === 'pdf' && isPdf(bytes)) return { kind: 'pdf', size, sha256 }
+    return { kind: 'none', size, why: 'This file isn’t a PDF.' }
+  }
+
+  /**
+   * Attach a file to a chat's composer: the bytes read now must be the ones
+   * its preview showed (`sha256`); then the same path as Attach images and
+   * Attach a file (its checks, limits and the location setting).
+   */
+  async attach(
+    id: string,
+    names: string[],
+    sha256: string,
+    sessionId: string
+  ): Promise<AttachResult> {
+    const name = names.at(-1) ?? 'file'
+    try {
+      const r = await this.d.guard.resolve(id, names, 'file')
+      const type = fileTypeOf(name)
+      if (type === 'shortcut') throw new FileAccessError('shortcut')
+      if (type === 'other')
+        return {
+          ok: false,
+          name,
+          error: 'Only PNG, JPEG, WebP and GIF images, text files and PDFs can be attached.'
+        }
+      const bytes = await this.d.guard.read(r, readLimit(type))
+      if (sha(bytes) !== sha256) throw new FileAccessError('mismatch')
+      const res = await this.d.attach(bytes, name, type !== 'image')
+      if (res.ok)
+        void this.d.log.add({
+          action: 'attach',
+          folderId: id,
+          folder: r.folder.name,
+          names,
+          bytes: bytes.byteLength,
+          sha256,
+          ...(sessionId ? { chat: this.d.chatTitle(sessionId) ?? 'a chat' } : {})
+        })
+      return res
+    } catch (err) {
+      return { ok: false, name, error: this.fail(err, 'attach', id, names).error }
+    }
+  }
+
+  /** Select a file or folder in Explorer (never opens it). */
+  async show(id: string, names: string[]): Promise<FileResult<object>> {
+    try {
+      const r: Resolved = await this.d.guard.resolve(id, names, 'any')
+      this.d.showInFolder(r.path)
+      void this.d.log.add({ action: 'show', folderId: id, folder: r.folder.name, names })
+      return { ok: true }
+    } catch (err) {
+      return this.fail(err, 'show', id, names)
+    }
+  }
+
+  // ─── The log ───────────────────────────────────────────────────────────
+
+  accessLog(f: LogFilter): Promise<AccessLogEntry[]> {
+    return this.d.log.list(f)
+  }
+
+  clearLog(): Promise<void> {
+    return this.d.log.clear()
+  }
+}

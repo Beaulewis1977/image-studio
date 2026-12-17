@@ -55,6 +55,7 @@ import {
   toAttachments,
   useComposerInbox,
   withTemplate,
+  type InboxItem,
   type TrayItem
 } from '@/lib/attachments'
 import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
@@ -273,11 +274,17 @@ export function Composer({
   useComposerInbox(
     sessionId,
     useCallback(
-      (it: TrayItem, o?: { openMask?: 'mask' | 'markup' }) => {
-        addItem(it)
-        if (o?.openMask) setPainting({ assetId: it.assetId, kind: o.openMask })
+      (it: InboxItem) => {
+        if ('file' in it) {
+          // A file to discuss, from the Files page (1.11.0).
+          const f = it.file
+          setFiles((cur) => (cur.some((x) => x.assetId === f.assetId) ? cur : [...cur, f]))
+          return
+        }
+        addItem(it.item)
+        if (it.openMask) setPainting({ assetId: it.item.assetId, kind: it.openMask })
       },
-      [addItem]
+      [addItem, setFiles]
     )
   )
 

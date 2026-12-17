@@ -8,6 +8,7 @@
 import type { PrintItem } from '../../src/shared/api'
 import { billingFixture } from './stub-billing'
 import { batchApi, newBatchStub, type BatchStubState } from './stub-batch'
+import { filesApi, newFilesStub, type FilesStubState } from './stub-files'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { Endpoint } from '../../src/shared/endpoints'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
@@ -150,6 +151,8 @@ export interface StubState {
   calls: { name: string; args: unknown[] }[]
   /** The Batch page's jobs, rows and chunks (Phase 15; stub-batch.ts). */
   batch: BatchStubState
+  /** Approved folders and their files (Phase 12a; stub-files.ts). */
+  files: FilesStubState
   /** The chats' messages (by session). */
   chats: Record<string, Message[]>
   settings: AppSettings
@@ -487,6 +490,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       ...(opts.batchJob ? { batch: { folder: 'C:\\Users\\alex\\Documents\\Recipe batches' } } : {})
     },
     batch: newBatchStub(!!opts.batchJob),
+    files: newFilesStub(!!opts.fileFolders),
     keys: {
       encryptionAvailable: true,
       api: opts.noKey ? null : { kind: 'api', masked: '••••test', addedAt: NOW - H },
@@ -1047,6 +1051,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     }
   )
   const api: StudioApi = {
+    ...filesApi(state.files, log, { image: stubAttach, doc: stubDoc }),
     ...batchApi(
       state.batch,
       log,

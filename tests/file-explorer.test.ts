@@ -1,0 +1,392 @@
+// The Files page's work (Phase 12a) on real temp folders: listing (kinds
+// from lstat, links and shortcuts listed but never followed, key and
+// credential names left out), search by name (limits, a newer search ending
+// an older one, never into a link), thumbnails (the worker faked: memory
+// only, online-only files skipped), previews of each kind (over 40 MP: the
+// thumbnail), attaching through the app's own attach path (the preview's
+// SHA-256, its checks and limits), Show in folder, and the log's lines. The
+// file system is wrapped only to watch reads, make a file look online-only,
+// and hold a folder's read until the test lets it go.
+
+import { createHash } from 'node:crypto'
+import { link, mkdir, rename, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AttachResult } from '../src/shared/api'
+import { PREVIEW_TEXT_CHARS, type ApprovedFolder } from '../src/shared/files'
+import { photo } from './edit-fixtures'
+import { pdf, utf16le } from './doc-fixtures'
+import { makeTemp, removeTemp } from './helpers'
+
+const fsHook = vi.hoisted(() => ({
+  /** Paths whose file is opened (content read). */
+  opened: [] as string[],
+  /** Paths that look online-only (no room taken on the disk). */
+  online: new Set<string>(),
+  /** The next readdir of a path ending with this waits (reached() first). */
+  holdDir: null as null | { suffix: string; reached: () => void; release: Promise<void> }
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    open: (async (p: string, ...rest: unknown[]) => {
+      fsHook.opened.push(String(p))
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (real.open as any)(p, ...rest)
+    }) as typeof real.open,
+    lstat: (async (p: string, ...rest: unknown[]) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const st = await (real.lstat as any)(p, ...rest)
+      if (fsHook.online.has(String(p).toLowerCase()))
+        st.blocks = typeof st.blocks === 'bigint' ? 0n : 0
+      return st
+    }) as typeof real.lstat,
+    readdir: (async (p: string, ...rest: unknown[]) => {
+      const h = fsHook.holdDir
+      if (h && String(p).endsWith(h.suffix)) {
+        fsHook.holdDir = null
+        h.reached()
+        await h.release
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (real.readdir as any)(p, ...rest)
+    }) as typeof real.readdir
+  }
+})
+
+const { realpath } = await import('node:fs/promises')
+const { FileGuard } = await import('../src/main/files/guard')
+const { AccessLog } = await import('../src/main/files/access-log')
+const { FileExplorer } = await import('../src/main/files/explorer')
+const { Database } = await import('../src/main/services/db')
+const { UploadStore } = await import('../src/main/edits/uploads')
+const { attachResult } = await import('../src/main/edits/attach-result')
+const { pngChunk } = await import('../src/main/edits/png')
+
+let root = ''
+let art = ''
+let data = ''
+let folders: ApprovedFolder[] = []
+let explorer: InstanceType<typeof FileExplorer>
+let accessLog: InstanceType<typeof AccessLog>
+let db: InstanceType<typeof Database>
+let rendered: { bytes: number; mime: string; size: number }[] = []
+let shown: string[] = []
+let removeLocation = true
+const ID = 'a1b2c3d4e5f60718'
+
+const sha = (b: Uint8Array | string): string => createHash('sha256').update(b).digest('hex')
+
+/** A PNG whose header says w × h (its pixels stay 16 × 12): enough for the size checks. */
+function sized(w: number, h: number): Buffer {
+  const base = photo(16, 12)
+  const ihdr = Buffer.from(base.subarray(16, 29))
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  return Buffer.concat([base.subarray(0, 8), pngChunk('IHDR', ihdr), base.subarray(33)])
+}
+
+beforeEach(async () => {
+  root = await realpath(await makeTemp('file-explorer'))
+  art = join(root, 'Art')
+  data = join(root, 'AppData', 'ImageStudio')
+  for (const d of [art, join(art, 'Cards'), join(art, '.ssh'), join(root, 'Outside'), data])
+    await mkdir(d, { recursive: true })
+  await writeFile(join(art, 'fox.png'), photo(16, 12))
+  await writeFile(join(art, 'gps.png'), photo(16, 12, { gps: true }))
+  await writeFile(join(art, 'big 8k.png'), sized(7680, 7680))
+  await writeFile(join(art, 'notes.md'), '# Card ideas\n- A fox at dawn\n')
+  await writeFile(join(art, 'brief.pdf'), pdf(2))
+  await writeFile(join(art, 'photo.heic'), 'not read')
+  await writeFile(join(art, '.env'), 'KEY=secret')
+  await writeFile(join(art, 'id_rsa'), 'PRIVATE')
+  await writeFile(join(art, '.ssh', 'config'), 'Host x')
+  await writeFile(join(art, 'Cards', 'card-fox.png'), photo(16, 12, { seed: 2 }))
+  await writeFile(join(art, 'Old cards.lnk'), Buffer.alloc(76, 0x4c))
+  await writeFile(join(root, 'Outside', 'fox outside.png'), photo(16, 12))
+  await symlink(join(root, 'Outside'), join(art, 'Shared'), 'junction')
+  folders = [{ id: ID, name: 'Art', path: art, real: art, addedAt: 1 }]
+  const guard = new FileGuard({ dataDir: data, systemDirs: [], folders: () => folders })
+  accessLog = new AccessLog(join(data, 'file-access-log.ndjson'), [data])
+  db = new Database(data, [data])
+  await db.load()
+  const uploads = new UploadStore({ dataDir: data, db })
+  rendered = []
+  shown = []
+  removeLocation = true
+  fsHook.opened = []
+  fsHook.online.clear()
+  fsHook.holdDir = null
+  explorer = new FileExplorer({
+    guard,
+    folders: { list: () => folders } as never,
+    log: accessLog,
+    render: async (bytes, mime, size) => {
+      rendered.push({ bytes: bytes.byteLength, mime, size })
+      return new Uint8Array([1, 2, 3, size & 255])
+    },
+    attach: (bytes, name, documents) =>
+      attachResult(uploads, removeLocation, name, () => uploads.add(bytes, name, documents)),
+    showInFolder: (p) => shown.push(p),
+    chatTitle: (id) => (id === 's-1' ? 'Fox cards' : undefined)
+  })
+})
+
+afterEach(async () => {
+  fsHook.holdDir = null
+  await db.flush()
+  await removeTemp(root)
+})
+
+const okList = async (names: string[] = []) => {
+  const r = await explorer.list(ID, names)
+  if (!r.ok) throw new Error(r.error)
+  return r.listing
+}
+
+describe('listing', () => {
+  it('lists kinds from lstat; links and shortcuts listed, keys and credentials left out', async () => {
+    const l = await okList()
+    const kinds = Object.fromEntries(l.entries.map((e) => [e.name, e.kind]))
+    expect(kinds).toEqual({
+      'big 8k.png': 'file',
+      'brief.pdf': 'file',
+      Cards: 'folder',
+      'fox.png': 'file',
+      'gps.png': 'file',
+      'notes.md': 'file',
+      'Old cards.lnk': 'shortcut',
+      'photo.heic': 'file',
+      Shared: 'link'
+    })
+    expect(l.hidden).toBe(3)
+    expect(l.truncated).toBe(false)
+    expect(l.entries.find((e) => e.name === 'fox.png')?.size).toBe(photo(16, 12).byteLength)
+    // Nothing's content was read to list it.
+    expect(fsHook.opened).toEqual([])
+  })
+
+  it('never lists through a link, and logs the refusal', async () => {
+    const r = await explorer.list(ID, ['Shared'])
+    expect(r).toMatchObject({ ok: false, code: 'link' })
+    expect(await explorer.list(ID, ['.ssh'])).toMatchObject({ ok: false, code: 'credential' })
+    expect(await explorer.list('ffffffffffffffff', [])).toMatchObject({
+      ok: false,
+      code: 'not-approved'
+    })
+    const lines = await accessLog.list()
+    expect(lines.map((e) => [e.action, e.tried, e.code])).toEqual([
+      ['refused', 'list', 'not-approved'],
+      ['refused', 'list', 'credential'],
+      ['refused', 'list', 'link']
+    ])
+  })
+
+  it('refuses the listing when the folder became a link while it was read', async () => {
+    let reached!: () => void
+    const at = new Promise<void>((r) => (reached = r))
+    let release!: () => void
+    fsHook.holdDir = { suffix: 'Cards', reached, release: new Promise<void>((r) => (release = r)) }
+    const listing = explorer.list(ID, ['Cards'])
+    await at
+    await rename(join(art, 'Cards'), join(art, 'Cards-old'))
+    await symlink(join(root, 'Outside'), join(art, 'Cards'), 'junction')
+    release()
+    expect(await listing).toMatchObject({ ok: false, code: 'link' })
+  })
+})
+
+describe('search', () => {
+  it('finds names in any letter case, below the folder, never through a link or a key', async () => {
+    const r = await explorer.search(ID, [], 'FOX')
+    expect(r.ok && r.result.hits.map((h) => h.names.join('/')).sort()).toEqual([
+      'Cards/card-fox.png',
+      'fox.png'
+    ])
+    const keys = await explorer.search(ID, [], 'ssh')
+    expect(keys.ok && keys.result.hits).toEqual([])
+    expect((await explorer.search(ID, [], '  ')).ok).toBe(true)
+  })
+
+  it('stops at 500 results', async () => {
+    await mkdir(join(art, 'Many'))
+    for (let i = 0; i < 510; i++) await writeFile(join(art, 'Many', `fox-${i}.txt`), '')
+    const r = await explorer.search(ID, ['Many'], 'fox')
+    expect(r.ok && r.result.hits.length).toBe(500)
+    expect(r.ok && r.result.stopped).toBe(true)
+  })
+
+  it('a newer search ends an older one', async () => {
+    let reached!: () => void
+    const at = new Promise<void>((r) => (reached = r))
+    let release!: () => void
+    fsHook.holdDir = { suffix: 'Cards', reached, release: new Promise<void>((r) => (release = r)) }
+    const first = explorer.search(ID, ['Cards'], 'card')
+    await at
+    const second = await explorer.search(ID, [], 'notes')
+    release()
+    expect(second.ok && second.result.hits.map((h) => h.names.join('/'))).toEqual(['notes.md'])
+    expect(await first).toMatchObject({ ok: true, result: { cancelled: true, hits: [] } })
+  })
+})
+
+describe('thumbnails', () => {
+  it('made by the worker from the file, kept in memory, made again when the file changes', async () => {
+    const t = await explorer.thumb(ID, ['fox.png'], 256)
+    expect(t).toEqual(new Uint8Array([1, 2, 3, 0]))
+    expect(rendered).toEqual([{ bytes: photo(16, 12).byteLength, mime: 'image/png', size: 256 }])
+    await explorer.thumb(ID, ['fox.png'], 256)
+    expect(rendered).toHaveLength(1)
+    await writeFile(join(art, 'fox.png'), photo(16, 12, { seed: 9 }))
+    await explorer.thumb(ID, ['fox.png'], 256)
+    expect(rendered).toHaveLength(2)
+    expect(await explorer.thumb(ID, ['notes.md'], 256)).toBeNull()
+    expect(await explorer.thumb(ID, ['Old cards.lnk'], 256)).toBeNull()
+  })
+
+  it('never for an online-only file unless asked', async () => {
+    fsHook.online.add(join(art, 'fox.png').toLowerCase())
+    await writeFile(join(art, 'fox.png'), Buffer.concat([photo(16, 12), Buffer.alloc(5000)]))
+    expect(await explorer.thumb(ID, ['fox.png'], 256)).toBeNull()
+    expect(fsHook.opened).toEqual([])
+    expect(await explorer.thumb(ID, ['fox.png'], 256, true)).not.toBeNull()
+  })
+
+  it('a refused thumbnail is logged once', async () => {
+    await link(join(art, 'fox.png'), join(root, 'Outside', 'fox-again.png'))
+    expect(await explorer.thumb(ID, ['fox.png'], 256)).toBeNull()
+    expect(await explorer.thumb(ID, ['fox.png'], 256)).toBeNull()
+    expect((await accessLog.list()).map((e) => [e.tried, e.code])).toEqual([
+      ['thumbnail', 'hard-link']
+    ])
+  })
+})
+
+describe('previews', () => {
+  const preview = async (names: string[], force = false) => {
+    const r = await explorer.preview(ID, names, force)
+    if (!r.ok) throw new Error(r.error)
+    return r.preview
+  }
+
+  it('an image up to 40 MP is the file itself, with its SHA-256', async () => {
+    const p = await preview(['fox.png'])
+    expect(p).toMatchObject({ kind: 'image', mime: 'image/png', width: 16, height: 12 })
+    expect(p.kind === 'image' && Buffer.from(p.bytes)).toEqual(photo(16, 12))
+    expect(p.kind === 'image' && p.sha256).toBe(sha(photo(16, 12)))
+  })
+
+  it('over 40 MP: no bytes (the window shows the thumbnail)', async () => {
+    const p = await preview(['big 8k.png'])
+    expect(p).toMatchObject({ kind: 'large', width: 7680, height: 7680 })
+    expect('bytes' in p).toBe(false)
+  })
+
+  it('a text file as the app reads it (UTF-8 or UTF-16), the first 256 KB', async () => {
+    expect(await preview(['notes.md'])).toMatchObject({
+      kind: 'text',
+      text: '# Card ideas\n- A fox at dawn\n',
+      cut: false
+    })
+    await writeFile(join(art, 'wide.txt'), utf16le('Héllo'))
+    expect(await preview(['wide.txt'])).toMatchObject({ kind: 'text', text: 'Héllo' })
+    await writeFile(join(art, 'long.txt'), 'x'.repeat(PREVIEW_TEXT_CHARS + 10))
+    const long = await preview(['long.txt'])
+    expect(long).toMatchObject({ kind: 'text', cut: true, chars: PREVIEW_TEXT_CHARS + 10 })
+    expect(long.kind === 'text' && long.text.length).toBe(PREVIEW_TEXT_CHARS)
+    await writeFile(join(art, 'binary.txt'), Buffer.from([0xff, 0xfe, 0x00, 0xd8]))
+    expect(await preview(['binary.txt'])).toMatchObject({ kind: 'none' })
+  })
+
+  it('a PDF’s size only; too large, other kinds and shortcuts aren’t read', async () => {
+    expect(await preview(['brief.pdf'])).toMatchObject({ kind: 'pdf', size: pdf(2).byteLength })
+    await writeFile(join(art, 'fake.pdf'), 'not a pdf')
+    expect(await preview(['fake.pdf'])).toMatchObject({ kind: 'none' })
+    fsHook.opened = []
+    await writeFile(join(art, 'huge.txt'), Buffer.alloc(1024 * 1024 + 1, 0x61))
+    expect(await preview(['huge.txt'])).toMatchObject({ kind: 'none' })
+    expect(await preview(['photo.heic'])).toMatchObject({ kind: 'none' })
+    expect(await explorer.preview(ID, ['Old cards.lnk'])).toMatchObject({
+      ok: false,
+      code: 'shortcut'
+    })
+    expect(fsHook.opened).toEqual([])
+  })
+
+  it('an online-only file only when asked', async () => {
+    fsHook.online.add(join(art, 'notes.md').toLowerCase())
+    await writeFile(join(art, 'notes.md'), 'n'.repeat(5000))
+    expect(await preview(['notes.md'])).toEqual({ kind: 'online', size: 5000 })
+    expect(fsHook.opened).toEqual([])
+    expect(await preview(['notes.md'], true)).toMatchObject({ kind: 'text', chars: 5000 })
+  })
+
+  it('a preview shown is logged; listing and thumbnails aren’t', async () => {
+    await okList()
+    await explorer.thumb(ID, ['fox.png'], 256)
+    await preview(['fox.png'])
+    expect((await accessLog.list()).map((e) => [e.action, e.names])).toEqual([
+      ['preview', ['fox.png']]
+    ])
+  })
+})
+
+describe('attach', () => {
+  const attach = (names: string[], s: string, sid = 's-1'): Promise<AttachResult> =>
+    explorer.attach(ID, names, s, sid)
+
+  it('an image through the app’s attach path: a copy in the app, logged with the chat', async () => {
+    const r = await attach(['fox.png'], sha(photo(16, 12)))
+    expect(r).toMatchObject({ ok: true, asset: { source: 'upload', originalName: 'fox.png' } })
+    expect(r.ok && r.asset.path.startsWith(join(data, 'uploads'))).toBe(true)
+    const [line] = await accessLog.list()
+    expect(line).toMatchObject({
+      action: 'attach',
+      names: ['fox.png'],
+      bytes: photo(16, 12).byteLength,
+      sha256: sha(photo(16, 12)),
+      chat: 'Fox cards'
+    })
+  })
+
+  it('a text file and a PDF to discuss; location found in an image goes by your setting', async () => {
+    const md = await attach(['notes.md'], sha('# Card ideas\n- A fox at dawn\n'))
+    expect(md).toMatchObject({ ok: true, doc: { kind: 'text' } })
+    const p = await attach(['brief.pdf'], sha(pdf(2)))
+    expect(p).toMatchObject({ ok: true, doc: { kind: 'pdf' } })
+    const gps = await attach(['gps.png'], sha(photo(16, 12, { gps: true })))
+    expect(gps.ok && gps.facts?.location).toBe(true)
+    expect(gps.ok && gps.noLocation?.derivedFrom?.changes).toEqual(['no-location'])
+  })
+
+  it('a file that changed since its preview isn’t attached (nothing copied in)', async () => {
+    const r = await attach(['fox.png'], sha('what the preview showed'))
+    expect(r).toMatchObject({ ok: false, name: 'fox.png' })
+    expect(!r.ok && r.error).toContain('changed since its preview')
+    expect(db.assets.list()).toEqual([])
+    expect((await accessLog.list())[0]).toMatchObject({ tried: 'attach', code: 'mismatch' })
+  })
+
+  it('the attach path’s own checks still apply (an image that isn’t one, other kinds)', async () => {
+    await writeFile(join(art, 'really heic.png'), Buffer.from('....ftypheic'))
+    const bad = await attach(['really heic.png'], sha(Buffer.from('....ftypheic')))
+    expect(bad.ok).toBe(false)
+    expect(await attach(['photo.heic'], sha('not read'))).toMatchObject({ ok: false })
+    expect(await attach(['Old cards.lnk'], sha(Buffer.alloc(76, 0x4c)))).toMatchObject({
+      ok: false
+    })
+    expect(db.assets.list()).toEqual([])
+  })
+})
+
+describe('Show in folder', () => {
+  it('selects the file or the folder (never opens it), logged; refused names aren’t shown', async () => {
+    expect(await explorer.show(ID, ['Cards', 'card-fox.png'])).toEqual({ ok: true })
+    expect(await explorer.show(ID, [])).toEqual({ ok: true })
+    expect(await explorer.show(ID, ['.env'])).toMatchObject({ ok: false, code: 'credential' })
+    expect(shown).toEqual([join(art, 'Cards', 'card-fox.png'), art])
+    expect((await accessLog.list()).map((e) => e.action)).toEqual(['refused', 'show', 'show'])
+  })
+})
