@@ -1,0 +1,158 @@
+// Browser test: Settings → File access (Phase 12a) over the in-memory stub
+// (tests/browser/stub-files.ts): no disk, no folder picker, no network. The
+// approved folders with their state, Add folder… (approved or refused, with
+// why), Remove with Undo, never reset, found by search, the amber dot for a
+// paused folder, and the access log (filter, Refused only, Clear asks first).
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Page } from 'playwright'
+import type { FilesStubState } from './browser/stub-files'
+import { unavailableReason } from './browser-harness'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
+
+let h: Harness | undefined
+
+beforeAll(async () => {
+  h = await startApp('file-access-settings')
+})
+afterAll(async () => {
+  await stopApp(h)
+})
+
+type Stub = { files: FilesStubState; calls: { name: string; args: unknown[] }[] }
+
+const setFiles = (page: Page, fn: string): Promise<void> =>
+  page.evaluate(
+    // The stub's files state, changed by the test (the folder picker's answer, a state).
+    (code) => {
+      const files = (globalThis as unknown as { stub: Stub }).stub.files
+      new Function('files', code)(files)
+    },
+    fn
+  )
+
+async function openFileAccess(page: Page): Promise<void> {
+  await page.keyboard.press('Control+,')
+  await settingsArrived(page)
+  await page.locator('[data-setting-id="files.folders"]').scrollIntoViewIfNeeded()
+}
+
+const rows = (page: Page) => page.locator('[data-setting-id="files.folders"] [data-folder-id]')
+
+describe('Settings → File access', () => {
+  it('lists the approved folders; Add folder… approves one or says why not; Remove has Undo', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await openFileAccess(page)
+      await expect.poll(() => rows(page).count()).toBe(2)
+      expect(await rows(page).first().textContent()).toContain('C:\\Users\\alex\\Pictures\\Art')
+      await setFiles(page, `files.nextApprove = { name: 'Cards 2027', path: 'D:\\\\Cards 2027' }`)
+      await page.locator('[data-approve-folder]').click()
+      await expect.poll(() => rows(page).count()).toBe(3)
+      await page.getByText('Cards 2027 is approved (read-only)').waitFor()
+      // A refused folder: why, and nothing added.
+      await setFiles(page, `files.nextApprove = { refuse: 'Windows can’t be approved.' }`)
+      await page.locator('[data-approve-folder]').click()
+      await page.getByText('Windows can’t be approved.').waitFor()
+      expect(await rows(page).count()).toBe(3)
+      // Remove, then Undo.
+      await page.getByRole('button', { name: 'Remove Art', exact: true }).click()
+      await expect.poll(() => rows(page).count()).toBe(2)
+      await page.getByText('Its files stay where they are.').waitFor()
+      await page.getByRole('button', { name: 'Undo', exact: true }).click()
+      await expect.poll(() => rows(page).count()).toBe(3)
+      const names = (
+        await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.calls)
+      )
+        .map((c) => c.name)
+        .filter((n) => /Folder/.test(n))
+      expect(names).toEqual(
+        expect.arrayContaining(['approveFolder', 'removeFolder', 'undoRemoveFolder'])
+      )
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('nothing here is ever reset, and search finds it', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await openFileAccess(page)
+      const section = page.locator('[data-setting-id^="files."]')
+      expect(await section.count()).toBe(2)
+      expect(await section.locator('[aria-label^="Reset"]').count()).toBe(0)
+      expect(await page.locator('[data-setting-id^="files."][data-changed]').count()).toBe(0)
+      const search = page.locator('[data-settings-sidebar] [data-settings-search]')
+      await search.fill('approved folders')
+      await expect
+        .poll(() => page.locator('[data-setting-id="files.folders"]').isVisible())
+        .toBe(true)
+      expect(await page.locator('[data-setting-id="general.theme"]').isVisible()).toBe(false)
+      await search.fill('access log')
+      await expect.poll(() => page.locator('[data-setting-id="files.log"]').isVisible()).toBe(true)
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a paused folder says why, with an amber dot in the menu', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await setFiles(
+        page,
+        `files.folders[1].state = 'paused'; files.folders[1].problem = 'This folder isn’t where it was when you approved it.'`
+      )
+      await openFileAccess(page)
+      await page.locator('[data-attention="files"]').waitFor()
+      expect(await page.locator('[data-attention="files"]').getAttribute('aria-label')).toContain(
+        'Notes isn’t where it was when you approved it'
+      )
+      expect(await rows(page).nth(1).textContent()).toContain('Paused')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the access log: newest first, Refused only, and Clear asks first', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await setFiles(
+        page,
+        `files.log = [
+          { t: 1, by: 'you', action: 'preview', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['fox.png'] },
+          { t: 2, by: 'you', action: 'refused', tried: 'preview', code: 'credential', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['.env'] }
+        ]`
+      )
+      await openFileAccess(page)
+      const log = page.locator('[data-setting-id="files.log"]')
+      const lines = log.locator('[data-log-action]')
+      await expect.poll(() => lines.count()).toBe(2)
+      expect(await lines.first().textContent()).toContain(
+        'Refused (a preview) Art › .env: Key and credential files are never shown or read.'
+      )
+      expect(await lines.nth(1).textContent()).toContain('Previewed Art › fox.png')
+      await log.getByRole('switch', { name: 'Refused only' }).click()
+      await expect.poll(() => lines.count()).toBe(1)
+      await log.getByRole('button', { name: 'Clear log…' }).click()
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Clear log' }).click()
+      await log.locator('[data-log-empty]').waitFor()
+      const s = await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.files.log)
+      expect(s).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+})

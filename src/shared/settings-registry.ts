@@ -21,6 +21,7 @@ export type SectionId =
   | 'skills'
   | 'billing'
   | 'library'
+  | 'files'
   | 'gallery'
   | 'phone'
   | 'batch'
@@ -127,6 +128,18 @@ export const SECTIONS: SectionDef[] = [
     description: 'Where images are saved and how their files are named.',
     icon: 'folder',
     keywords: ['folder', 'files', 'save', 'pictures']
+  },
+  {
+    id: 'files',
+    title: 'File access',
+    description:
+      'Folders on this PC the app may read, for the Files page: read-only, never written to, and never on the phone. The AI can’t use them yet.',
+    icon: 'folder-lock',
+    subsections: [
+      { id: 'files-folders', title: 'Approved folders' },
+      { id: 'files-log', title: 'Access log' }
+    ],
+    keywords: ['folders', 'files', 'explorer', 'approved', 'read-only', 'access', 'browse', 'pc']
   },
   {
     id: 'gallery',
@@ -879,6 +892,39 @@ export const SETTINGS: SettingDef[] = [
     description:
       'Find images whose file was moved or deleted outside the app. They show as missing; nothing is repaired or deleted by itself.',
     keywords: ['missing', 'moved', 'deleted', 'locate', 'broken', 'offline']
+  },
+
+  // File access (Phase 12a): not in settings.json, so nothing here is ever reset.
+  {
+    id: 'files.folders',
+    section: 'files',
+    sub: 'files-folders',
+    label: 'Approved folders',
+    description:
+      'Add a folder with the Windows folder picker to browse it on the Files page and attach its files. Read-only: the app never writes, renames, moves or deletes anything in it. Never a whole drive, a network folder, AppData, Windows, Program Files or the app’s own data folder.',
+    keywords: [
+      'folder',
+      'approve',
+      'add folder',
+      'remove',
+      'read-only',
+      'explorer',
+      'files',
+      'onedrive',
+      'drive',
+      'browse'
+    ],
+    never: 'Approved folders are never reset: remove them here'
+  },
+  {
+    id: 'files.log',
+    section: 'files',
+    sub: 'files-log',
+    label: 'Access log',
+    description:
+      'Every folder approved or removed, every file previewed, attached or shown in its folder, and every refusal, with what was refused and why. Never a file’s content. Kept 90 days (at most 10,000 lines), never backed up.',
+    keywords: ['log', 'history', 'refused', 'audit', 'clear', 'access'],
+    never: 'The access log is never reset: clear it here'
   },
 
   // Data
