@@ -164,6 +164,8 @@ export interface StubState {
   genImageRef: ModelRef | null
   /** Tests: take a note off a reply, as the app does when it no longer applies (1.7.2). */
   takeOffNotice?: (sid: string, id: string, text: string) => void
+  /** Tests: save a message as the app does (a card shown again, 1.10.2), and tell the window. */
+  putMessage?: (sid: string, m: Message) => void
   /** Picks wait (unanswered) until the test releases them. */
   attachHold: (() => void)[] | null
   /**
@@ -725,6 +727,7 @@ export function installStubApi(opts: StubOptions = {}): StubState {
     emit(sid, [m])
     return m
   }
+  state.putMessage = (sid, m) => void put(sid, m)
   state.takeOffNotice = (sid, id, text) => {
     const cur = msgs(sid).find((m) => m.id === id)
     if (cur) put(sid, { ...cur, notices: (cur.notices ?? []).filter((n) => n !== text) })
@@ -1830,7 +1833,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       emit(sid, [])
       pump(sid)
     },
-    confirm: async (sid, id, key, ok) => log('confirm', sid, id, key, ok),
+    // 1.10.2: the card an OK names is recorded too (when it names one).
+    confirm: async (sid, id, key, ok, card) =>
+      log('confirm', sid, id, key, ok, ...(card === undefined ? [] : [card])),
     retry: async (sid, id) => {
       log('retry', sid, id)
       const a = msgs(sid).find((x) => x.id === id)!
@@ -1849,8 +1854,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       put(sid, { ...a, confirm: undefined })
       reply(sid, user)
     },
-    confirmRetry: async (sid, id, ok) => {
-      log('confirmRetry', sid, id, ok)
+    confirmRetry: async (sid, id, ok, card) => {
+      log('confirmRetry', sid, id, ok, ...(card === undefined ? [] : [card]))
       const a = msgs(sid).find((x) => x.id === id)!
       if (!ok) {
         put(sid, { ...a, confirm: undefined })

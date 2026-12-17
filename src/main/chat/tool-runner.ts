@@ -60,6 +60,7 @@ import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { ClipRunner } from './clips'
 import type { JobJournal, JobRecord } from './jobs'
+import { showCard } from './card'
 import { heldCost, LIMITS_CHANGED, LIMITS_CHANGED_MORE, type PaidWork } from './paid-work'
 import type { Live, Runtime } from './runtime'
 import type { SpendLedger } from './spend'
@@ -87,8 +88,11 @@ export interface ToolRunnerHost {
     sync?: boolean
   ): void
   setActivity(sid: string, a: SessionActivity | null): void
-  /** Wait for your OK on a card (false when stopped or skipped). */
-  waitFor(rt: Runtime, key: string, signal: AbortSignal): Promise<boolean>
+  /**
+   * Wait for your OK on a card (false when stopped or skipped). `card`: the id
+   * of the card showing (1.10.2): an OK counts only when it names it.
+   */
+  waitFor(rt: Runtime, key: string, signal: AbortSignal, card: string): Promise<boolean>
   keepUnsaved(sid: string, rt: Runtime, asstId: string, job: JobRecord, failed: number): boolean
   partial(p: PartialPreview): void
   /** Finishes videos in the background (Phase 9b). */
@@ -297,7 +301,9 @@ export class ToolRunner {
       // waited) asks again; a hard stop refuses.
       let first = true
       while (first || uncovered(need, approved).length) {
-        const confirm: ConfirmNeed =
+        // Each card shown has an id of its own (1.10.2): an OK given on an
+        // earlier one isn't counted for it.
+        const confirm: ConfirmNeed = showCard(
           first && ask
             ? {
                 reason: 'approval',
@@ -307,6 +313,7 @@ export class ToolRunner {
                 message: `${plugin.card.label} waits for your OK${tool.summary ? `: ${tool.summary}` : ''}.${need ? ` ${need.message}` : ''}`
               }
             : need!
+        )
         if (first) h.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm })
         else
           h.patchItem(sid, rt, asstId, call.id, (i) => ({
@@ -316,7 +323,7 @@ export class ToolRunner {
           }))
         first = false
         h.setActivity(sid, 'waiting')
-        const ok = await h.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal)
+        const ok = await h.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal, confirm.card!)
         h.setActivity(sid, 'busy')
         if (!ok) {
           h.patchItem(sid, rt, asstId, call.id, (i) => ({

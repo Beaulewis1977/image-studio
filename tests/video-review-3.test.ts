@@ -73,7 +73,7 @@ async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_0
 async function sendDirect(sid: string, text: string): Promise<void> {
   const user = await h!.chat.send(sid, { ...geminiDraft(text), mode: 'direct', directVideo: true })
   await until(sid, (ms) => ms.find((m) => m.id === user.id)?.status === 'waiting')
-  await h!.chat.confirm(sid, user.id, null, true)
+  await h!.ok(sid, user.id)
 }
 
 /** Stop is pressed while the clip's journal entry is being written. */
@@ -125,7 +125,7 @@ describe('PR #28 review (Codex, 9870edc)', () => {
     const ms = await until(s.id, (m) => tool(replies(m).at(-1))?.status === 'waiting')
     const a = replies(ms).at(-1)!
     stopWhileWritten(s.id)
-    await h.chat.confirm(s.id, a.id, tool(a)!.key, true)
+    await h.ok(s.id, a.id, tool(a)!.key)
     await expectNothingSent()
   })
 

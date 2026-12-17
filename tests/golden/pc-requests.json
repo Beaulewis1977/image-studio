@@ -86,7 +86,9 @@
         "message": "About $0.058, over your $0.000 per-request limit.",
         "items": [
           "over-limit"
-        ]
+        ],
+        "card": "<uuid>",
+        "binds": "<binds>"
       }
     ],
     "openai": [
@@ -152,7 +154,9 @@
         "message": "This would go over your OpenAI budget of $0.000 (used: $0.000, this: about $0.058). It’s a hard stop: send it anyway?",
         "items": [
           "budget:openai"
-        ]
+        ],
+        "card": "<uuid>",
+        "binds": "<binds>"
       }
     ],
     "openai": [

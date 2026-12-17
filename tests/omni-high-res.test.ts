@@ -256,7 +256,7 @@ describe('a Direct clip that doesn’t start in time, in the chat', () => {
       async () => (await h!.messages(s.id)).find((m) => m.id === user.id)?.status === 'waiting',
       harnessChanged(h)
     )
-    await h.chat.confirm(s.id, user.id, null, true)
+    await h.ok(s.id, user.id)
     await untilEvent(
       'the reply to fail',
       async () => replies(await h!.messages(s.id))[0]?.status === 'failed',

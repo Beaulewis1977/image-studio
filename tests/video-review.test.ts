@@ -67,7 +67,7 @@ async function until(sid: string, ok: (ms: Message[]) => boolean, timeout = 10_0
 /** A message that waits for your OK: OK it on the PC. */
 async function okMessage(sid: string, id: string): Promise<void> {
   await until(sid, (ms) => ms.find((m) => m.id === id)?.status === 'waiting')
-  await h!.chat.confirm(sid, id, null, true)
+  await h!.ok(sid, id)
 }
 
 /** Send a Direct clip and OK it on the PC. */
@@ -81,7 +81,7 @@ async function sendDirect(sid: string, text: string): Promise<Message> {
 async function okClip(sid: string): Promise<Message> {
   const ms = await until(sid, (m) => tool(replies(m).at(-1))?.status === 'waiting')
   const a = replies(ms).at(-1)!
-  await h!.chat.confirm(sid, a.id, tool(a)!.key, true)
+  await h!.ok(sid, a.id, tool(a)!.key)
   return a
 }
 

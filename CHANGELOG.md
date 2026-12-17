@@ -3,6 +3,147 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.10.2: An OK counts only for its card
+
+Money fixes from 1.10.1's review: an OK counts only for the card it was
+given on, and a pass of the queue goes on only with the queue it read (it no
+longer writes an older copy of a message back over an edit or a removal, or
+sends past another message's card). No new dependencies, hosts, settings or screens,
+and nothing changes in what's sent to any provider (nothing here depends on
+a provider's docs).
+
+### Fixed
+
+- **An OK counts only for the card it was given on.** Every card you can OK
+  (a waiting message, a Retry, a Next step and a tool card) has its own id,
+  new each time it's shown, and your OK names it. An OK for any other card
+  isn't counted: nothing is approved, held or sent, the card showing stays,
+  and a toast says "This card changed before your OK reached it, so that OK
+  wasn't counted. Check the card again." That's an OK that arrives late,
+  after the card was worked out again (a budget filled meanwhile, a limit
+  changed), on any of the four cards. An OK when no card is showing (a
+  Retry you cancelled on the phone while the PC still showed its card, say)
+  approves nothing and runs nothing. Skip, Cancel and Remove need no id.
+- **A newly shown card's OK ignores presses for about 0.7 s** after the card
+  appears (a click or a key, on the PC and the phone), so the second click of
+  a double-click, landing on the card that replaced the one you clicked,
+  isn't an OK for it.
+- **A waiting message's card, and a Retry's, binds the request it was worked
+  out for**: the message (its text, and which attachments and files it
+  has), its models and options as fitted to them (a Direct clip's length and
+  resolution too), every price table and the app's version. Your OK counts only while the
+  request is still the same. Otherwise your OK approves nothing: the request
+  is worked out again and the gate decides. If it needs an OK, it asks with a
+  fresh card showing the new amount, starting "Changed since your OK (the
+  message, a price or an app update), so it asks again."; if it needs none
+  (a lower price brought it under your per-request limit, say), it goes like
+  any message that needs none. So:
+  - editing a waiting message and then giving the OK on its card works it
+    out again with the new text (a fresh card with the new amount when it
+    needs an OK);
+  - a price you change while a message or a Retry waits works it out again
+    at the new price;
+  - a card saved by another version of the app works it out again (a clip
+    whose longest length changed in an update says its new length on its
+    fresh card);
+  - after a normal restart, the saved card's OK sends it (nothing asks twice);
+  - a message OK'd while another reply runs is sent when that reply ends,
+    with no second card, as before.
+- **A card saved before 1.10.2** has no id: its first OK approves nothing;
+  the request is worked out again and the gate decides (a fresh card if it
+  needs an OK, as a clip always does).
+- **The queue goes on only with the queue it read.** A pass of the queue
+  goes on after its estimate only if the queue is as it read it: the same
+  messages, each the copy it read, in the same order, and not paused. If a
+  message is edited or removed while its estimate is worked out (Animate SVG
+  reading its SVG, say), or another one is put first ("Send this now") or
+  stops the queue at its card, nothing is written, held or sent for that
+  pass, and the queue looks again: the edit is kept (and asks for its own
+  OK), a removed message stays removed, and nothing goes past a card that
+  waits. A Retry goes on only with the copy of its reply and message it
+  read (a Cancel that comes while its estimate is worked out wins), and
+  doesn't start a second reply if another one started meanwhile.
+
+### Known limits
+
+- In Chat and General mode an OK still covers a higher amount when only the
+  chat's own context grew while the message waited (replies that finished,
+  files added to the chat, skills turned on, project or system
+  instructions), as before: so a message queued behind a reply isn't asked
+  twice. A new reason (a budget, part billed to your card) still asks again.
+- After any price change (even one for a model the message doesn't use) and
+  any app update, an OK on a waiting card approves nothing: the request is
+  worked out again, and asks again if it needs an OK.
+- A card shows the estimate. With the daily cap on, the app may hold up to
+  the provider's bound (the most the request can cost) until it settles, as
+  before: a Nano Banana 3 1K image estimated at about $0.04, say, holds about
+  $0.53. Estimates may be approximate.
+- A card saved before 1.10.2 is worked out again at its first OK after the
+  update (and asks again if it needs an OK).
+- A card binds which images and files a message has, not their bytes:
+  replacing your own file while its card waits (with Locate, or by editing
+  the image or the SVG to animate in another program) can send the new file
+  under the old OK.
+- A phone page opened before 1.10.2 has to reload before its OKs count (an
+  OK from it says "This card changed …").
+- A Retry whose reply changed while its estimate was worked out ends with
+  nothing done; press Retry again.
+- Removed from 1.10.1's Known limits: "Editing a waiting message doesn't
+  cancel its OK" and "A clip waiting for its OK on a build of this release
+  from before its lengths …" (the tests edit a waiting clip, and change a
+  waiting clip's longest length and the app's version under its card).
+- Removed from 1.9.1's Known limits: "A message waiting for your OK is
+  estimated again when it's sent: if you changed a price while it waited,
+  it's held at the new price, and your OK still covers it …" (tested for a
+  waiting clip and a Retry).
+- Kept, narrowed: 1.9.1's "Prices you change count for requests already
+  waiting or running" now applies to a request already under way (and a Next
+  step or tool card's request, worked out when its card was shown): it's
+  counted at the prices in effect when it finishes.
+- Kept: the other Known limits of 1.9.1 to 1.10.1 (among them the Next step
+  card with the daily cap turned on while it waits, and Cancel against an
+  already-OK'd Retry outside its estimate).
+
+### Behind the scenes
+
+- `src/main/chat/card.ts`: `showCard` (a card's id, and its fingerprint for
+  a waiting message or a Retry), `checkCard`, `requestBinds` (a SHA-256 of
+  canonical JSON). An OK is kept in memory with the fingerprint of its card
+  (`Runtime.confirmed`); a card in a reply waits with its id
+  (`Runtime.waiters`).
+- Codex review round 1, finding 1: the planned Direct backstop (a Direct
+  image or clip never holding more than its card showed) compared the card
+  with the estimate, while with the daily cap on a Direct image holds the
+  provider's bound. It was taken out (the agreed fallback).
+- Codex review round 1, finding 2 (by design, no change): an OK whose
+  request changed approves nothing, and the gate decides on the request as
+  it is now; one that needs no OK goes, as any message that needs none.
+- Codex review round 1, finding 3: the replacement card renders under the
+  pointer within about 50 ms, so a double-click's second click carried the
+  new card's id. `useCardGuard` (`src/renderer/src/lib/card-guard.ts`): an
+  OK pressed within 700 ms of its card appearing is ignored (the queue card,
+  a tool or Next step card, Retry anyway); tested with the page's clock held.
+- Codex review round 1, finding 4 (a Known limit, no change): a file
+  replaced under the same image (Locate, an outside editor) isn't in the
+  fingerprint.
+- Codex review round 1, finding 5: an OK with no card showing approved
+  nothing but still ran the Retry (or queued the message); now it runs
+  nothing. Only a card saved before 1.10.2 (a card with no id) takes the
+  path that works the request out again.
+- Codex review round 1, finding 6: the queue's check covered only the
+  message's own copy, so an older pass could start a paid reply behind a
+  message that had been put first and waited at its card; it now checks the
+  whole queue (order, each copy, paused).
+- The fingerprint is worked out with the queue's and Retry's estimate only
+  (not the composer's), from the app's version (`ChatServiceDeps.appVersion`).
+- The confirm and confirmRetry calls (IPC, preload, the phone's RPC: 5 and 4
+  arguments) carry the card.
+- Tests use fake servers only: `tests/ok-binds-card.test.ts`,
+  `tests/card-binds.test.ts`, `tests/queue-snapshot.test.ts` (each estimate
+  held at its SVG read until the test releases it) and
+  `tests/ok-card.browser.test.ts`. Each new test was shown failing with its
+  fix broken on purpose.
+
 ## 1.10.1: Google video at 1080p and 4K
 
 High resolution, part B: Gemini Omni 1.2 Flash makes clips at 1080p and 4K,

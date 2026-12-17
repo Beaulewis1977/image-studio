@@ -52,7 +52,7 @@ async function okClip(sid: string): Promise<Message> {
     },
     { timeout: 10_000, interval: 20 }
   )
-  await h!.chat.confirm(sid, a!.id, tool(a)!.key, true)
+  await h!.ok(sid, a!.id, tool(a)!.key)
   return a!
 }
 
@@ -96,7 +96,7 @@ describe('create_video from a chat', () => {
     expect(card.estimate!.usd).toBeCloseTo(4 * 1931 * 12e-6, 4)
     expect(card.confirm!.message).toMatch(/at most \$0\.6/)
     expect(videoPosts()).toHaveLength(0)
-    await h.chat.confirm(s.id, a!.id, card.key, true)
+    await h.ok(s.id, a!.id, card.key)
     // The reply goes on and ends ("started"), while the clip is still at "Google".
     let ms = await h.idle(s.id)
     a = replies(ms).at(-1)!
@@ -340,7 +340,7 @@ describe('Direct video', () => {
       },
       harnessChanged(h!)
     )
-    await h.chat.confirm(s.id, user.id, null, true)
+    await h.ok(s.id, user.id)
     const ms = await until(s.id, (m) => !!clipOf(replies(m)[0]))
     const a = replies(ms)[0]
     expect(a.status).toBe('done')

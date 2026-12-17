@@ -240,11 +240,11 @@ describe('Confirm on PC comes from Settings → Phone & remote', () => {
       async () => expect((await user(s.id))?.status).toBe('waiting'),
       harnessChanged(h)
     )
-    await expect(
-      h.chat.confirm(s.id, (await user(s.id)).id, null, true, 'phone')
-    ).rejects.toBeInstanceOf(PcOnlyError)
+    await expect(h.ok(s.id, (await user(s.id)).id, null, 'phone')).rejects.toBeInstanceOf(
+      PcOnlyError
+    )
     h.settings.phone = { ...h.settings.phone, confirmOnPc: false }
-    await h.chat.confirm(s.id, (await user(s.id)).id, null, true, 'phone')
+    await h.ok(s.id, (await user(s.id)).id, null, 'phone')
     const ms = await h.idle(s.id)
     expect(ms.find((m) => m.role === 'assistant')?.status).toBe('done')
   })

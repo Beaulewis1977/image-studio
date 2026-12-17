@@ -566,9 +566,9 @@ export const phoneApi: StudioApi = {
   editQueued: (sid, mid, text) => rpc('editQueued', sid, mid, text),
   removeQueued: (sid, mid) => rpc('removeQueued', sid, mid),
   resumeQueue: (sid) => rpc('resumeQueue', sid),
-  confirm: (sid, mid, key, ok) => rpc('confirm', sid, mid, key, ok),
+  confirm: (sid, mid, key, ok, card) => rpc('confirm', sid, mid, key, ok, card),
   retry: (sid, mid) => rpc('retry', sid, mid),
-  confirmRetry: (sid, mid, ok) => rpc('confirmRetry', sid, mid, ok),
+  confirmRetry: (sid, mid, ok, card) => rpc('confirmRetry', sid, mid, ok, card),
   markSeen: (sid) => rpc('markSeen', sid),
 
   getAsset: (id) => rpc('getAsset', id),

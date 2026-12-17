@@ -230,7 +230,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
     // Nothing sent or held before the OK.
     expect(posts()).toHaveLength(0)
     expect(h.spend.today()).toEqual({ spent: 0, reserved: 0 })
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
     expect(posts()).toHaveLength(1)
@@ -251,7 +251,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
     // The next message asks again (no tools: one OK, one request).
     const m2 = await h.chat.send(s.id, h.draft('Again', { chatModel: NOVA, mode: 'general' }))
     expect((await waitingOk(s.id)).confirm.reason).toBe('unknown-price')
-    await h.chat.confirm(s.id, m2.id, null, true)
+    await h.ok(s.id, m2.id)
     await h.idle(s.id)
     expect(posts()).toHaveLength(2)
     expect(posts()[1].body.previous_response_id).toBeUndefined()
@@ -269,7 +269,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
       })
     )
     expect((await waitingOk(s.id)).confirm.reason).toBe('unknown-price')
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
     const body = h.gemini.bodies.at(-1)!
@@ -307,7 +307,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
       'phone'
     )
     expect((await waitingOk(s.id)).confirm).toMatchObject({ reason: 'unknown-price', pcOnly: true })
-    await expect(h.chat.confirm(s.id, m.id, null, true, 'phone')).rejects.toThrow()
+    await expect(h.ok(s.id, m.id, null, 'phone')).rejects.toThrow()
     expect(posts()).toHaveLength(0)
   })
 
@@ -321,7 +321,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
       h.draft('What is this?', { chatModel: NOVA, mode: 'general', ...withPic })
     )
     await waitingOk(s.id)
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     const a = reply(await h.idle(s.id))
     expect(a.notices).toContain(IMAGE_NOT_SENT)
     expect(JSON.stringify(posts()[0].body)).not.toContain('input_image')
@@ -332,7 +332,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
       h.draft('And this?', { chatModel: NOVA, mode: 'general', ...withPic })
     )
     await waitingOk(s.id)
-    await h.chat.confirm(s.id, m2.id, null, true)
+    await h.ok(s.id, m2.id)
     expect(reply(await h.idle(s.id)).notices ?? []).not.toContain(IMAGE_NOT_SENT)
     expect(JSON.stringify(posts()[1].body)).toContain('input_image')
   })
@@ -351,7 +351,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
       })
     )
     expect((await waitingOk(s.id)).confirm.reason).toBe('unknown-price')
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     await h.idle(s.id)
     const body = posts()[0].body
     expect(body).toMatchObject({ store: false, max_output_tokens: 4096 })
@@ -365,7 +365,7 @@ describe('a new chat model with no price set (the unknown-price send path)', () 
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Say hi', { chatModel: NOVA, mode: 'general' }))
     await waitingOk(s.id)
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     const a = reply(await h.idle(s.id))
     expect(a.status).not.toBe('done')
     // A restart recovers as the app does (round 1: P2 #8), then Retry.
@@ -468,7 +468,7 @@ describe('tools for new chat models (your tick, and both prices)', () => {
     const s = h.chat.createSession()
     const m = await h.chat.send(s.id, h.draft('Draw a red fox', { chatModel: NOVA, mode: 'chat' }))
     await waitingOk(s.id)
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     await h.idle(s.id)
     expect(posts()).toHaveLength(1)
     expect(posts()[0].body.tools).toBeUndefined()
@@ -581,7 +581,7 @@ describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 
     // Only the first message went; the queued one never does (its options unchanged).
     expect(posts().map((b) => b.body.model)).toEqual(['gpt-6.2-sol'])
     expect((await h.messages(s.id)).find((m) => m.id === q.id)?.send?.chatModel).toEqual(terra)
-    await expect(h.chat.confirm(s.id, q.id, null, true)).rejects.toThrow()
+    await expect(h.ok(s.id, q.id)).rejects.toThrow()
     expect(posts()).toHaveLength(1)
   })
 
@@ -591,7 +591,7 @@ describe('a hidden or unavailable model is refused, never swapped (1.9.0, round 
     const m = await h.chat.send(s.id, h.draft('Say hi', { chatModel: NOVA, mode: 'general' }))
     expect((await waitingOk(s.id)).confirm.reason).toBe('unknown-price')
     h.settings.models.hidden = ['openai:gpt-7-nova']
-    await h.chat.confirm(s.id, m.id, null, true)
+    await h.ok(s.id, m.id)
     await until(
       'it waits as a stop',
       async () => {
@@ -1056,7 +1056,7 @@ describe('round 3: what the request really uses, and Retry asking again', () => 
   it('Retry OK’d, then stopped by an unavailable model: once it’s back, Retry asks again (P1)', async () => {
     const { sid, id } = await maybeCharged('mm3-retry-model')
     h!.settings.models.hidden = ['openai:gpt-6.2-sol']
-    await h!.chat.confirmRetry(sid, id, true)
+    await h!.okRetry(sid, id)
     expect(await retryCard(sid)).toMatchObject({ reason: 'model-unavailable', blocked: true })
     h!.settings.models.hidden = []
     await h!.chat.retry(sid, id)
@@ -1067,7 +1067,7 @@ describe('round 3: what the request really uses, and Retry asking again', () => 
   it('Retry OK’d, then stopped by the daily cap: once it’s lifted, Retry asks again (P1)', async () => {
     const { sid, id } = await maybeCharged('mm3-retry-cap')
     h!.settings.spending.dailyCap = { enabled: true, usd: 0.000001 }
-    await h!.chat.confirmRetry(sid, id, true)
+    await h!.okRetry(sid, id)
     expect(await retryCard(sid)).toMatchObject({ reason: 'daily-cap', blocked: true })
     h!.settings.spending.dailyCap = { enabled: false, usd: 5 }
     await h!.chat.retry(sid, id)
@@ -1088,9 +1088,7 @@ describe('round 3: what the request really uses, and Retry asking again', () => 
       harnessChanged(h!)
     )
     // Your OK, but this Retry can't start now: it throws.
-    await expect(h!.chat.confirmRetry(sid, id, true)).rejects.toThrow(
-      /Wait for the reply under way/
-    )
+    await expect(h!.okRetry(sid, id)).rejects.toThrow(/Wait for the reply under way/)
     await h!.idle(sid)
     const sent = posts().length
     // The OK was for that attempt only: the next Retry asks again.
@@ -1104,7 +1102,7 @@ describe('round 3: what the request really uses, and Retry asking again', () => 
     const { sid, id } = await maybeCharged('mm3-retry-cancel')
     // Your OK covers "may charge again"; a new reason (over your per-request limit) asks again.
     h!.settings.spending.askAboveUsd = 0
-    await h!.chat.confirmRetry(sid, id, true)
+    await h!.okRetry(sid, id)
     const again = await retryCard(sid)
     expect(again?.items).toEqual(expect.arrayContaining(['over-limit', 'may-charge-again']))
     // You cancel it, and the limit goes back up.

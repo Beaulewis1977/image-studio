@@ -47,11 +47,13 @@ import { makeTemp, removeTemp } from './helpers'
 import { harnessChanged, until } from './until'
 import type { AnyTool } from '../src/main/tools/registry'
 import type { ApprovalOverrides } from '../src/main/tools/types'
-import type { PhonePolicy } from '../src/shared/gate'
+import type { PhonePolicy, RequestOrigin } from '../src/shared/gate'
 import type { SkillStore } from '../src/main/skills/store'
 
 /** Optional extras for the chat service (Step 0's tool tests): more tools, approvals, the round limit. */
 export interface HarnessExtras {
+  /** The app's version (1.10.2: part of what a waiting card binds; default 'dev'). */
+  appVersion?: string
   tools?: AnyTool[]
   approvals?: () => ApprovalOverrides
   maxToolRounds?: number
@@ -143,6 +145,11 @@ export interface ChatHarness {
   /** Hold the provider's next key reads (its requests wait right before the final check). */
   holdKey(provider: 'openai' | 'google'): KeyHold
   /**
+   * Hold the image store's file reads (1.10.2): an estimate reading an Animate
+   * SVG's source waits there until the test releases it.
+   */
+  holdReads(): KeyHold
+  /**
    * The most an answer read whole (not streamed) may be, for OpenAI and Google
    * (1.9.2): a test sets a few KB to see a reply over the app's own limit
    * without building one that big (the clients still name their own limit).
@@ -155,8 +162,17 @@ export interface ChatHarness {
    * the old process ends after its close() (replies still running write
    * nothing more); `before`: done to the files while the app is closed.
    */
-  restart(o?: { kill?: boolean; before?: () => Promise<void> }): Promise<void>
+  restart(o?: { kill?: boolean; before?: () => Promise<void>; version?: string }): Promise<void>
   messages(sid: string): Promise<Message[]>
+  /**
+   * Your OK on the card showing now (a waiting message, or `key`: a card in
+   * its reply), naming that card as the app's buttons do (1.10.2).
+   */
+  ok(sid: string, messageId: string, key?: string | null, origin?: RequestOrigin): Promise<void>
+  /** "Retry anyway" on the Retry card showing now, naming it (1.10.2). */
+  okRetry(sid: string, replyId: string, origin?: RequestOrigin): Promise<void>
+  /** The id of the card showing now on a message (`key`: a card in its reply). */
+  cardOf(sid: string, messageId: string, key?: string | null): Promise<string | undefined>
   /** Wait until the session's reply (and its queue) is done. */
   idle(sid: string, timeout?: number): Promise<Message[]>
   draft(text: string, patch?: Partial<Draft>): Draft
@@ -226,6 +242,7 @@ export async function chatHarness(
   const guarded = guardFetch(fetch, () => policy)
   const roots = (): string[] => [dataDir, lib.value]
   const gates = { openai: keyGate(), google: keyGate() }
+  const reads = keyGate()
   const answerCap = { value: Number.POSITIVE_INFINITY }
   const plain = createFetcher(guarded)
   const capped: Fetcher = (url, init, maxBytes) =>
@@ -285,6 +302,7 @@ export async function chatHarness(
     grants,
     policy,
     holdKey: (provider: 'openai' | 'google') => gates[provider].hold(),
+    holdReads: () => reads.hold(),
     answerCap
   } as ChatHarness
   // The stores the app flushes when it quits (src/main/index.ts), besides the
@@ -325,6 +343,8 @@ export async function chatHarness(
     const registry = new ProviderRegistry([openai, fc, google])
     registry.setNewModels(() => settings.models.added)
     registry.setHidden(() => settings.models.hidden)
+    // Your own prices, as the app reads them (Settings → Billing & budget).
+    registry.setPriceOverrides((id) => settings.spending.providers[id]?.priceOverrides)
     const db = new Database(dataDir, roots())
     await db.load()
     const images = new ImageStore({
@@ -333,6 +353,12 @@ export async function chatHarness(
       library: () => settings.library,
       db
     })
+    // A held read waits (holdReads); otherwise it goes at once.
+    const bytesOf = images.bytesOf.bind(images)
+    images.bytesOf = async (...a) => {
+      await reads.wait()
+      return bytesOf(...a)
+    }
     const uploads = new UploadStore({ dataDir, db })
     const jobs = new JobJournal(JobJournal.pathIn(dataDir), roots)
     await jobs.load()
@@ -400,6 +426,8 @@ export async function chatHarness(
     if (!o.kill) await Promise.all(memories.map((m) => m.flush()))
     await h.db.flush()
     await o.before?.()
+    // Another version of the app starts (an update, 1.10.2).
+    if (o.version !== undefined) extras.appVersion = o.version
     await build()
   }
   h.setLibrary = (d) => {
@@ -407,6 +435,16 @@ export async function chatHarness(
     h.library = d
   }
   h.messages = async (sid) => (await h.chat.view(sid)).messages
+  h.cardOf = async (sid, id, key = null) => {
+    const m = (await h.messages(sid)).find((x) => x.id === id)
+    if (!key) return m?.confirm?.card
+    const item = m?.items?.find((i) => i.key === key)
+    return item?.type === 'tool' ? item.confirm?.card : undefined
+  }
+  h.ok = async (sid, id, key = null, origin) =>
+    h.chat.confirm(sid, id, key, true, origin, await h.cardOf(sid, id, key))
+  h.okRetry = async (sid, id, origin) =>
+    h.chat.confirmRetry(sid, id, true, origin, await h.cardOf(sid, id))
   h.idle = async (sid, timeout = 15_000) => {
     // eslint-disable-next-line no-restricted-syntax -- kept in 1.8.4: idle()'s explicit limit (15 s, or the caller's), not the 1 s default
     await vi.waitFor(

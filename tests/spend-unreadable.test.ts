@@ -62,8 +62,8 @@ describe('an unreadable spending record (1.8.1)', () => {
       blocked: true,
       message: SPEND_UNREADABLE
     })
-    await expect(h.chat.confirm(s.id, m.id, null, true)).rejects.toThrow(SPEND_UNREADABLE)
-    await expect(h.chat.confirm(s.id, m.id, null, true, 'phone')).rejects.toThrow(SPEND_UNREADABLE)
+    await expect(h.ok(s.id, m.id)).rejects.toThrow(SPEND_UNREADABLE)
+    await expect(h.ok(s.id, m.id, null, 'phone')).rejects.toThrow(SPEND_UNREADABLE)
     expect((await h.messages(s.id)).find((y) => y.id === m.id)?.status).toBe('waiting')
     expect(posts(h)).toBe(0)
   })
@@ -108,7 +108,7 @@ describe('an unreadable spending record (1.8.1)', () => {
       blocked: true,
       message: SPEND_UNREADABLE
     })
-    await expect(h.chat.confirmRetry(s.id, a.id, true)).rejects.toThrow(SPEND_UNREADABLE)
+    await expect(h.okRetry(s.id, a.id)).rejects.toThrow(SPEND_UNREADABLE)
     expect(posts(h)).toBe(before)
   })
 

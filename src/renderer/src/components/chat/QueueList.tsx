@@ -17,6 +17,7 @@ import type { Message } from '@shared/chat'
 import { confirmLabel } from '@shared/gate'
 import { onlyOnPc } from '@/lib/platform'
 import { api, errorMessage } from '@/lib/api'
+import { useCardGuard } from '@/lib/card-guard'
 import { Button } from '../ui/button'
 import { Textarea } from '../ui/input'
 import { Tooltip } from '../ui/tooltip'
@@ -28,6 +29,8 @@ const run = (p: Promise<unknown>): void => {
 function Row({ m, busy }: { m: Message; busy: boolean }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(m.text)
+  // A newly shown card's OK ignores presses for a moment (1.10.2).
+  const okReady = useCardGuard(m.confirm?.card ?? m.confirm?.message ?? '')
   return (
     <li className="rounded-lg border border-border bg-card px-3 py-2" data-queued={m.status}>
       {editing ? (
@@ -125,7 +128,9 @@ function Row({ m, busy }: { m: Message; busy: boolean }) {
               <Button
                 size="xs"
                 variant="primary"
-                onClick={() => run(api.confirm(m.sessionId, m.id, null, true))}
+                onClick={() => {
+                  if (okReady()) run(api.confirm(m.sessionId, m.id, null, true, m.confirm?.card))
+                }}
               >
                 {confirmLabel(m.confirm)}
               </Button>

@@ -526,6 +526,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const chat = new ChatService({
     skills,
     texts,
+    // 1.10.2: a waiting card binds the app's version (an update asks again).
+    appVersion: app.getVersion(),
     // A provider's video, once it's saved (Phase 9b): facts and a poster with ffmpeg.
     describeVideo: (id) => convert.describeVideo(id),
     // Keep outside the mask (Phase 14c): a kept version in the Trash isn't made again.

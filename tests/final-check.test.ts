@@ -114,7 +114,7 @@ async function okTool(sid: string): Promise<void> {
     }
     return !!t
   })
-  await h!.chat.confirm(sid, id, key, true)
+  await h!.ok(sid, id, key)
 }
 
 /** OK a message the gate stopped for your OK (a Direct video always asks). */
@@ -123,7 +123,7 @@ async function okMessage(sid: string, userId: string): Promise<void> {
     'the message to wait for your OK',
     async () => (await h!.messages(sid)).find((m) => m.id === userId)?.status === 'waiting'
   )
-  await h!.chat.confirm(sid, userId, null, true)
+  await h!.ok(sid, userId)
 }
 
 interface PaidPath {
@@ -422,7 +422,7 @@ describe('the final limits check: around it', () => {
       return !!t
     })
     h.settings.spending.overall = { enabled: true, usd: 1_000, hardStop: true }
-    await h.chat.confirm(s.id, id, key, true)
+    await h.ok(s.id, id, key)
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
     expect(a.notices ?? []).not.toContain(LIMITS_STOPPED)
@@ -523,7 +523,7 @@ describe('round 1 of the review: the limits are those of the gate decision, carr
       async () => (await h!.messages(s.id)).find((m) => m.id === user.id)?.status === 'waiting'
     )
     afterNextEstimate(lowered)
-    await h.chat.confirm(s.id, user.id, null, true)
+    await h.ok(s.id, user.id)
     const a = reply(await h.idle(s.id))
     expect(p.posts()).toBe(0)
     const t = tools(a).at(-1)!
@@ -637,7 +637,7 @@ describe('round 3 of the review: a later step the daily cap blocks ends the repl
     // Another chat holds 2 cents: the step no longer fits (a shorter one would).
     h!.spend.reserve(OTHER, 0.02, { openai: 0.02 })
     expect(room).toBeGreaterThan(0.02)
-    await h!.chat.confirm(c.sid, id, key, true)
+    await h!.ok(c.sid, id, key)
     const a = reply(await h!.idle(c.sid))
     expect(a.status).toBe('done')
     expect(a.notices?.some((n) => n.startsWith(CAP_REACHED))).toBe(true)

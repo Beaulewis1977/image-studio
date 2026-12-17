@@ -75,7 +75,8 @@ import {
   type PhonePolicy,
   type RequestOrigin
 } from '@shared/gate'
-import { approve, approvedFor, forget, takeApproval } from './runtime'
+import { approve, approvedFor, covering, forget, takeApproval } from './runtime'
+import { CARD_CHANGED, CHANGED_SINCE_OK, checkCard, requestBinds, showCard } from './card'
 import {
   appliedExtras,
   coerceEffort,
@@ -254,6 +255,11 @@ export interface ChatServiceDeps {
   skills?: SkillStore
   /** The text store for "What was sent" (Phase 14a). Absent: one in the data folder. */
   texts?: TextStore
+  /**
+   * The app's version (1.10.2): part of what a waiting card binds, so a card
+   * saved by another version asks again. Absent (tests): 'dev'.
+   */
+  appVersion?: string
 }
 
 /** How long stopping and quitting wait (ms). */
@@ -495,7 +501,7 @@ export class ChatService {
       addItem: (sid, rt, id, item) => this.addItem(sid, rt, id, item),
       patchItem: (sid, rt, id, key, fn, sync) => this.patchItem(sid, rt, id, key, fn, sync),
       setActivity: (sid, a) => this.setActivity(sid, a),
-      waitFor: (rt, key, signal) => this.waitFor(rt, key, signal),
+      waitFor: (rt, key, signal, card) => this.waitFor(rt, key, signal, card),
       keepUnsaved: (sid, rt, asstId, job, failed) => this.keepUnsaved(sid, rt, asstId, job, failed),
       partial: (p) => {
         for (const l of this.partialListeners) l(p)
@@ -1030,7 +1036,7 @@ export class ChatService {
     const rt = this.rts.get(sid)
     if (!rt) return
     if (rt.live) await this.halt(sid, rt, rt.live, 'stop')
-    for (const w of rt.waiters.values()) w(false)
+    for (const w of rt.waiters.values()) w.done(false)
     rt.waiters.clear()
     await rt.log.close()
     this.rts.delete(sid)
@@ -1131,7 +1137,7 @@ export class ChatService {
     const run = (async () => {
       const log = await SessionLog.open(messagesPath(this.d.dataDir, sid), this.d.roots, resumable)
       const queued = log.list().some((m) => m.status === 'queued' || m.status === 'waiting')
-      const r: Runtime = { log, paused: queued, confirmed: new Set(), waiters: new Map() }
+      const r: Runtime = { log, paused: queued, confirmed: new Map(), waiters: new Map() }
       this.rts.set(sid, r)
       return r
     })()
@@ -1542,7 +1548,7 @@ export class ChatService {
 
   /** The estimate for sending `text` with these options now (shown next to Send). */
   async estimate(sid: string | null, draft: Draft, origin?: RequestOrigin): Promise<Estimate> {
-    const { limits: _limits, ...e } = await this.estimateFor(sid, draft, origin)
+    const { limits: _limits, binds: _binds, ...e } = await this.estimateFor(sid, draft, origin)
     return e
   }
 
@@ -1554,9 +1560,11 @@ export class ChatService {
   private async estimateFor(
     sid: string | null,
     draft: Draft,
-    origin?: RequestOrigin
-  ): Promise<Estimate & { limits: string }> {
-    const e = await this.estimateNow(sid, draft, origin)
+    origin?: RequestOrigin,
+    /** The queue and Retry: also the request's fingerprint, for its card (1.10.2). */
+    withBinds = false
+  ): Promise<Estimate & { limits: string; binds?: string }> {
+    const e = await this.estimateNow(sid, draft, origin, withBinds)
     // A model it would use can't be: shown as the stop it is (information only:
     // startTurn refuses it, and Send says the same).
     const refused = this.modelRefusal(draft, draft)
@@ -1566,8 +1574,9 @@ export class ChatService {
   private async estimateNow(
     sid: string | null,
     draft: Draft,
-    origin?: RequestOrigin
-  ): Promise<Estimate & { limits: string }> {
+    origin?: RequestOrigin,
+    withBinds = false
+  ): Promise<Estimate & { limits: string; binds?: string }> {
     const send = draft
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -1586,10 +1595,13 @@ export class ChatService {
     let includesImage = false
     let animateProblem: string | undefined
     let video: { bound: Cost; label: string; clip: string; problem: string | null } | undefined
+    // A Direct clip's options as fitted (its length and resolution): part of its card's fingerprint.
+    let fitted: VideoOptions | null = null
     if (send.mode === 'direct' && send.directVideo && send.videoModel) {
       // Direct video (Phase 9b): your exact prompt to the video model, its images as inputs.
       const vinfo = this.d.registry.model(send.videoModel)
       const vopts = this.videoOptions(send)
+      fitted = vopts
       const label = vinfo?.label ?? send.videoModel.model
       cost = this.videoEstimate(send.videoModel, vopts, draft.text.length, attachments.length)
       video = {
@@ -1687,8 +1699,21 @@ export class ChatService {
     // The limit settings this gate decision was made under, read with it.
     const limits = limitSnapshot(settings.spending)
     const warnings = spendWarnings(checked, snap.budgets, snap.card, settings.spending.warnAt)
+    // What a waiting message's or a Retry's card binds (1.10.2): the message,
+    // its options as fitted, every price table and the app's version (never
+    // the chat's context, which may grow while it waits).
+    const binds = withBinds
+      ? requestBinds({
+          version: this.d.appVersion ?? 'dev',
+          draft,
+          image: opts,
+          video: fitted,
+          prices: this.d.registry.prices()
+        })
+      : undefined
     return {
       limits,
+      ...(binds ? { binds } : {}),
       cost,
       ...(need ? { confirm: need } : {}),
       ...(warnings.length ? { warnings } : {}),
@@ -2217,7 +2242,7 @@ export class ChatService {
   private async halt(sid: string, rt: Runtime, live: Live, why: 'stop' | 'now'): Promise<void> {
     const first = !live.stopping
     live.stopping = why
-    for (const w of rt.waiters.values()) w(false)
+    for (const w of rt.waiters.values()) w.done(false)
     if (!first) return
     this.patch(sid, rt, live.assistantId, (m) =>
       m.status === 'sending' || m.status === 'streaming' ? { ...m, stopping: true } : m
@@ -2264,14 +2289,17 @@ export class ChatService {
 
   /**
    * Your answer to "needs your OK": for a waiting message (`key` null) or a
-   * tool call in a reply (`key`: its key).
+   * tool call in a reply (`key`: its key). `card`: the id of the card it was
+   * given on (1.10.2): an OK for any other card isn't counted (CARD_CHANGED,
+   * nothing changes). Skip and Remove need none.
    */
   async confirm(
     sid: string,
     messageId: string,
     key: string | null,
     ok: boolean,
-    origin?: RequestOrigin
+    origin?: RequestOrigin,
+    card?: string
   ): Promise<void> {
     const rt = await this.open(sid)
     if (key) {
@@ -2285,18 +2313,26 @@ export class ChatService {
           rt.log.get(messageId)?.helper
         )
       }
-      w(ok)
+      // An OK counts only for the card showing (1.10.2).
+      if (ok && w.card !== card) throw new Error(CARD_CHANGED)
+      w.done(ok)
       return
     }
     const m = rt.log.get(messageId)
     if (!m || m.status !== 'waiting') return
+    // No card showing: an OK approves nothing and runs nothing (1.10.2).
+    if (ok && !m.confirm) return
     if (ok && origin === 'phone') this.phoneMayOk(m.confirm, m.helper)
     if (!ok) {
       await this.removeQueued(sid, messageId)
       return
     }
     if (m.confirm?.blocked) throw new Error(hardStopText(m.confirm))
-    approve(rt, messageId, m.confirm)
+    // An OK counts only for the card showing (1.10.2).
+    checkCard(m.confirm, card)
+    // A card saved before 1.10.2 has no id: its OK approves nothing, and the
+    // queue works it out again and asks with a fresh card.
+    if (m.confirm?.card) approve(rt, messageId, m.confirm)
     rt.log.put({ ...m, status: 'queued', confirm: undefined, updatedAt: this.now() })
     rt.paused = false
     this.touch(sid, messageId)
@@ -2317,13 +2353,17 @@ export class ChatService {
   private async pump(sid: string): Promise<void> {
     const rt = this.rts.get(sid)
     if (!rt || rt.live || rt.paused || this.closing) return
-    const next = rt.log
-      .list()
-      .filter((m) => m.role === 'user' && (m.status === 'queued' || m.status === 'waiting'))
-      // "Send now" messages go first, then the queue in order.
-      .sort(
-        (a, b) => Number(!!b.steer) - Number(!!a.steer) || (a.queueOrder ?? 0) - (b.queueOrder ?? 0)
-      )[0]
+    const queue = (): Message[] =>
+      rt.log
+        .list()
+        .filter((m) => m.role === 'user' && (m.status === 'queued' || m.status === 'waiting'))
+        // "Send now" messages go first, then the queue in order.
+        .sort(
+          (a, b) =>
+            Number(!!b.steer) - Number(!!a.steer) || (a.queueOrder ?? 0) - (b.queueOrder ?? 0)
+        )
+    const read = queue()
+    const next = read[0]
     if (!next) return
     if (next.status === 'waiting') {
       rt.paused = true
@@ -2333,7 +2373,16 @@ export class ChatService {
     // The gate runs now, when it's actually sent (the daily cap is checked even if you confirmed).
     // "Animate SVG" goes with it: its worst case and its source are what's gated.
     // Its files too (Phase 11): queued, they aren't in the chat's files yet.
-    const est = await this.estimateFor(sid, draftOf(next), next.origin)
+    const est = await this.estimateFor(sid, draftOf(next), next.origin, true)
+    // 1.10.2: the queue goes on only with the queue it read: the same
+    // messages, each the copy it read, in the same order, and not paused. If
+    // anything changed while its estimate was worked out (an edit, a removal,
+    // an OK, "Send this now", another pass of the queue that stopped at a
+    // card), nothing is written, held or sent for this pass, and the queue
+    // looks again.
+    const now = queue()
+    if (rt.paused || now.length !== read.length || now.some((m, i) => m !== read[i]))
+      return void this.pump(sid)
     // A stop, for any reason (a model refused, a hard stop), is a stop: it
     // waits with that reason and nothing is sent (round 2 of the 1.9.0
     // review: nothing ignores a blocked result). An OK covers the reasons it
@@ -2342,15 +2391,25 @@ export class ChatService {
     const need =
       (est.confirm?.blocked ? est.confirm : undefined) ??
       this.paid.capBlock(est.cost, !!est.video) ??
-      (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id)).length
+      (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id, est.binds)).length
         ? est.confirm
         : undefined)
-    // It waits, and the queue stops behind it (nothing is sent).
+    // Your OK was for a request that has changed since (1.10.2): its card says so.
+    const had = rt.confirmed.get(next.id)
+    const changed = !!had && had.binds !== est.binds
+    // It waits, and the queue stops behind it (nothing is sent). Its card
+    // gets an id of its own and binds this request (1.10.2): an OK counts
+    // only when it names this card, and only while the request is the same.
     const stop = (why: ConfirmNeed): void => {
       rt.log.put({
         ...next,
         status: 'waiting',
-        confirm: why,
+        confirm: showCard(
+          changed && why === est.confirm && !why.blocked
+            ? { ...why, message: `${CHANGED_SINCE_OK} ${why.message}` }
+            : why,
+          est.binds
+        ),
         estimate: est.cost,
         updatedAt: this.now()
       })
@@ -2381,7 +2440,7 @@ export class ChatService {
     // doesn't send (blocked, refused, an error, or one that can't start now)
     // leaves none behind, and the next Retry asks again (round 4 of the 1.9.0
     // review).
-    const okd = takeApproval(rt, `retry:${assistantId}`)
+    const taken = takeApproval(rt, `retry:${assistantId}`)
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
     if (!a || a.role !== 'assistant') throw new Error('That reply isn’t in this chat.')
@@ -2424,7 +2483,15 @@ export class ChatService {
       await this.resumeJob(job)
       return
     }
-    const est = await this.estimateFor(sid, draftOf(user), origin)
+    const est = await this.estimateFor(sid, draftOf(user), origin, true)
+    // 1.10.2: a Retry goes on only with the reply and its message as it read
+    // them (a Cancel, say, came while its estimate was worked out): nothing
+    // is written, held or sent (its OK is used up: the next Retry asks).
+    if (rt.log.get(a.id) !== a || rt.log.get(user.id) !== user) return
+    // Nor while another reply started meanwhile (it's checked before too).
+    if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
+    // Your OK counts only for the request its card bound (1.10.2).
+    const okd = covering(taken, est.binds)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)
@@ -2453,7 +2520,12 @@ export class ChatService {
     // read with it: the final check compares against them (1.9.1).
     const limits = est.video ? est.limits : limitSnapshot(this.d.settings().spending)
     if (need && (need.blocked || uncovered(need, okd).length)) {
-      rt.log.put({ ...a, confirm: need, updatedAt: this.now() })
+      // Your OK was for a request that has changed since: its card says so.
+      const card =
+        taken && taken.binds !== est.binds && !need.blocked
+          ? { ...need, message: `${CHANGED_SINCE_OK} ${need.message}` }
+          : need
+      rt.log.put({ ...a, confirm: showCard(card, est.binds), updatedAt: this.now() })
       this.touch(sid, a.id)
       return
     }
@@ -2474,12 +2546,17 @@ export class ChatService {
     }
   }
 
-  /** "Retry anyway" after the retry's warning. */
+  /**
+   * "Retry anyway" after the retry's warning. `card`: the id of the card it
+   * was given on (1.10.2): an OK for any other card isn't counted. Cancel
+   * needs none.
+   */
   async confirmRetry(
     sid: string,
     assistantId: string,
     ok: boolean,
-    origin?: RequestOrigin
+    origin?: RequestOrigin,
+    card?: string
   ): Promise<void> {
     const rt = await this.open(sid)
     const a = rt.log.get(assistantId)
@@ -2492,9 +2569,17 @@ export class ChatService {
       this.touch(sid, a.id)
       return
     }
+    // No card showing (it was cancelled, say from the phone, or the Retry
+    // went): an OK approves nothing and runs nothing (1.10.2, Codex round 1,
+    // finding 5). Only a card saved before 1.10.2 (no id) takes the path below.
+    if (!a.confirm) return
     if (a.confirm?.blocked) throw new Error(hardStopText(a.confirm))
     if (origin === 'phone') this.phoneMayOk(a.confirm, a.helper)
-    approve(rt, `retry:${a.id}`, a.confirm)
+    // An OK counts only for the card showing (1.10.2).
+    checkCard(a.confirm, card)
+    // A card saved before 1.10.2 has no id: its OK approves nothing, and the
+    // Retry asks with a fresh card.
+    if (a.confirm?.card) approve(rt, `retry:${a.id}`, a.confirm)
     await this.retry(sid, assistantId, origin)
   }
 
@@ -4038,6 +4123,11 @@ export class ChatService {
     // Named by how many requests this reply has made (never reused: a reply
     // picked up after a restart counts its steps from 0 again).
     const key = `next_step:${this.d.jobs.forMessage(asstId).filter((j) => j.op === 'chat').length}`
+    // 1.10.2: the card has its own id; an OK counts only when it names it.
+    const shown = showCard({
+      ...need,
+      message: `The chat model wants to go on${image ? ', and may make another image' : ''}. ${need.message}`
+    })
     this.addItem(sid, rt, asstId, {
       type: 'tool',
       key,
@@ -4048,13 +4138,10 @@ export class ChatService {
       summary: image ? 'May make another image' : 'The chat model wants to go on',
       status: 'waiting',
       estimate,
-      confirm: {
-        ...need,
-        message: `The chat model wants to go on${image ? ', and may make another image' : ''}. ${need.message}`
-      }
+      confirm: shown
     })
     this.setActivity(sid, 'waiting')
-    let ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+    let ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal, shown.card!)
     // Your OK covers the reasons it was shown: the gate runs again, and a new
     // one (another chat filled a budget while this waited) asks again. The
     // daily cap blocks it now (its room shrank while this waited): it stops,
@@ -4076,13 +4163,18 @@ export class ChatService {
         break
       }
       for (const r of needItems(again)) approved.add(r)
+      // A fresh card (a new id): an OK given on the one before isn't counted for it.
+      const card = showCard({
+        ...again,
+        message: `The chat model wants to go on. ${again.message}`
+      })
       this.patchItem(sid, rt, asstId, key, (i) => ({
         ...(i as ReplyTool),
         status: 'waiting',
-        confirm: { ...again, message: `The chat model wants to go on. ${again.message}` }
+        confirm: card
       }))
       this.setActivity(sid, 'waiting')
-      ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal)
+      ok = await this.waitFor(rt, `${asstId}:${key}`, live.abort.signal, card.card!)
     }
     this.setActivity(sid, 'busy')
     this.patchItem(sid, rt, asstId, key, (i) => ({
@@ -4102,15 +4194,19 @@ export class ChatService {
     return go ? { go: true } : { go: false, ...(capStop ? { capStop } : {}) }
   }
 
-  /** Wait for your OK on a tool call (false when stopped). */
-  private waitFor(rt: Runtime, key: string, signal: AbortSignal): Promise<boolean> {
+  /**
+   * Wait for your answer on a card in a reply (false when stopped or
+   * skipped). `card`: the id of the card showing (1.10.2): an OK counts only
+   * when it names it.
+   */
+  private waitFor(rt: Runtime, key: string, signal: AbortSignal, card: string): Promise<boolean> {
     return new Promise((resolve) => {
       if (signal.aborted) return resolve(false)
       const done = (ok: boolean): void => {
         rt.waiters.delete(key)
         resolve(ok)
       }
-      rt.waiters.set(key, done)
+      rt.waiters.set(key, { card, done })
       signal.addEventListener('abort', () => done(false), { once: true })
     })
   }

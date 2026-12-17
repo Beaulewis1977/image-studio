@@ -221,7 +221,7 @@ describe('fix 1: an edit’s estimate and the cap’s bound are never below what
       },
       harnessChanged(h!)
     )
-    await h.chat.confirm(s.id, user.id, null, true)
+    await h.ok(s.id, user.id)
     let clip: ReplyImage | undefined
     await until(
       'the clip saved',

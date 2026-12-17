@@ -146,7 +146,7 @@ describe('1. an OK covers only the reasons it was shown', () => {
     expect((await user()).confirm?.reason).toBe('billed-to-card')
     // Another chat used up the budget while it waited.
     h.settings.spending.providers.fakeco.budget.usd = 0.0001
-    await h.chat.confirm(s.id, (await user()).id, null, true)
+    await h.ok(s.id, (await user()).id)
     await until(
       "(await user()).confirm?.reason.toBe('budget')",
       async () => expect((await user()).confirm?.reason).toBe('budget'),
@@ -155,7 +155,7 @@ describe('1. an OK covers only the reasons it was shown', () => {
     expect((await user()).status).toBe('waiting')
     expect((await h.messages(s.id)).some((m) => m.role === 'assistant')).toBe(false)
     // Send anyway: now it goes.
-    await h.chat.confirm(s.id, (await user()).id, null, true)
+    await h.ok(s.id, (await user()).id)
     const ms = await h.idle(s.id)
     expect(ms.find((m) => m.role === 'assistant')?.status).toBe('done')
   })
@@ -188,11 +188,11 @@ describe('1b. a tool call’s OK covers only the reasons it was shown', () => {
     // Another chat used up the overall budget while it waited.
     h.settings.spending.overall = { enabled: true, usd: 0.0001, hardStop: true }
     let c = await card()
-    await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
+    await h.ok(s.id, c.a!.id, c.t!.key)
     await untilChat(h.chat, s.id, async () => (await card()).t?.confirm?.reason === 'budget')
     expect(f.runs).toHaveLength(0)
     c = await card()
-    await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
+    await h.ok(s.id, c.a!.id, c.t!.key)
     // The reply's next step is over the budget too: it waits for its own OK.
     await untilChat(h.chat, s.id, async () => {
       const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
@@ -227,7 +227,7 @@ describe('1c. a tool already over a hard stop: Allow isn’t enough', () => {
       async () => expect((await user()).confirm?.reason).toBe('budget'),
       harnessChanged(h!)
     )
-    await h.chat.confirm(s.id, (await user()).id, null, true)
+    await h.ok(s.id, (await user()).id)
     const card = async () => {
       const a = (await h!.messages(s.id)).find((m) => m.role === 'assistant')
       const t = a?.items?.find((i) => i.type === 'tool' && i.name === FAKE_TOOL) as
@@ -240,7 +240,7 @@ describe('1c. a tool already over a hard stop: Allow isn’t enough', () => {
       harnessChanged(h!)
     )
     let c = await card()
-    await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
+    await h.ok(s.id, c.a!.id, c.t!.key)
     await until(
       "(await card()).t?.confirm?.reason.toBe('budget')",
       async () => expect((await card()).t?.confirm?.reason).toBe('budget'),
@@ -248,7 +248,7 @@ describe('1c. a tool already over a hard stop: Allow isn’t enough', () => {
     )
     expect(f.runs).toHaveLength(0)
     c = await card()
-    await h.chat.confirm(s.id, c.a!.id, c.t!.key, true)
+    await h.ok(s.id, c.a!.id, c.t!.key)
     await until(
       'f.runs.length.toBe(1)',
       () => expect(f.runs.length).toBe(1),

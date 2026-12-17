@@ -105,9 +105,11 @@ const api: StudioApi = {
   editQueued: (sessionId, messageId, text) => invoke('chat:editQueued', sessionId, messageId, text),
   removeQueued: (sessionId, messageId) => invoke('chat:removeQueued', sessionId, messageId),
   resumeQueue: (sessionId) => invoke('chat:resumeQueue', sessionId),
-  confirm: (sessionId, messageId, key, ok) => invoke('chat:confirm', sessionId, messageId, key, ok),
+  confirm: (sessionId, messageId, key, ok, card) =>
+    invoke('chat:confirm', sessionId, messageId, key, ok, card),
   retry: (sessionId, messageId) => invoke('chat:retry', sessionId, messageId),
-  confirmRetry: (sessionId, messageId, ok) => invoke('chat:confirmRetry', sessionId, messageId, ok),
+  confirmRetry: (sessionId, messageId, ok, card) =>
+    invoke('chat:confirmRetry', sessionId, messageId, ok, card),
   markSeen: (sessionId) => invoke('chat:seen', sessionId),
 
   getAsset: (id) => invoke('assets:get', id),

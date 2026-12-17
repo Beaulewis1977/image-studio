@@ -289,12 +289,10 @@ describe('the chat service: what the phone may OK', () => {
     // The gate ran when it was sent, as the phone's.
     expect(user.confirm).toMatchObject({ reason: 'budget', pcOnly: true })
     expect(user.confirm?.blocked).toBeUndefined()
-    await expect(h.chat.confirm(s.id, user.id, null, true, 'phone')).rejects.toBeInstanceOf(
-      PcOnlyError
-    )
+    await expect(h.ok(s.id, user.id, null, 'phone')).rejects.toBeInstanceOf(PcOnlyError)
     expect((await userOf(s.id)).status).toBe('waiting')
     expect(h.fake.responses.bodies).toHaveLength(0) // nothing was sent
-    await h.chat.confirm(s.id, user.id, null, true) // on the PC: Send anyway
+    await h.ok(s.id, user.id) // on the PC: Send anyway
     const ms = await h.idle(s.id)
     expect(ms.find((m) => m.role === 'assistant')?.status).toBe('done')
   })
@@ -319,14 +317,12 @@ describe('the chat service: what the phone may OK', () => {
     await h.chat.send(s.id, h.draft('Draw a red fox'), 'phone')
     let user = await waitingUser(s.id)
     expect(user.confirm).toMatchObject({ reason: 'over-limit', pcOnly: true })
-    await expect(h.chat.confirm(s.id, user.id, null, true, 'phone')).rejects.toBeInstanceOf(
-      PcOnlyError
-    )
+    await expect(h.ok(s.id, user.id, null, 'phone')).rejects.toBeInstanceOf(PcOnlyError)
     expect(h.fake.responses.bodies).toHaveLength(0)
     // Turned off on the PC: checked again when the phone answers.
     policy.confirmOnPc = false
     user = await userOf(s.id)
-    await h.chat.confirm(s.id, user.id, null, true, 'phone')
+    await h.ok(s.id, user.id, null, 'phone')
     const ms = await h.idle(s.id)
     expect(ms.find((m) => m.role === 'assistant')?.status).toBe('done')
   })
@@ -345,9 +341,7 @@ describe('the chat service: what the phone may OK', () => {
     )
     const user = await waitingUser(s.id)
     expect(user.confirm).toMatchObject({ reason: 'billed-to-card', pcOnly: true })
-    await expect(h.chat.confirm(s.id, user.id, null, true, 'phone')).rejects.toBeInstanceOf(
-      PcOnlyError
-    )
+    await expect(h.ok(s.id, user.id, null, 'phone')).rejects.toBeInstanceOf(PcOnlyError)
     expect(h.fakeco.calls.filter((c) => c.method === 'POST')).toHaveLength(0)
   })
 
@@ -361,8 +355,8 @@ describe('the chat service: what the phone may OK', () => {
     await h.chat.send(s.id, h.draft('Draw a red fox'), 'phone')
     const user = await waitingUser(s.id)
     expect(user.confirm).toMatchObject({ reason: 'daily-cap', blocked: true })
-    await expect(h.chat.confirm(s.id, user.id, null, true, 'phone')).rejects.toThrow(/hard stop/)
-    await expect(h.chat.confirm(s.id, user.id, null, true)).rejects.toThrow(/hard stop/)
+    await expect(h.ok(s.id, user.id, null, 'phone')).rejects.toThrow(/hard stop/)
+    await expect(h.ok(s.id, user.id)).rejects.toThrow(/hard stop/)
     expect(h.fake.responses.bodies).toHaveLength(0)
   })
 
@@ -393,11 +387,9 @@ describe('the chat service: what the phone may OK', () => {
     )
     const { a, t } = found!
     expect(t.confirm).toMatchObject({ reason: 'approval', pcOnly: true })
-    await expect(h.chat.confirm(s.id, a.id, t.key, true, 'phone')).rejects.toBeInstanceOf(
-      PcOnlyError
-    )
+    await expect(h.ok(s.id, a.id, t.key, 'phone')).rejects.toBeInstanceOf(PcOnlyError)
     expect(f.runs).toEqual([])
-    await h.chat.confirm(s.id, a.id, t.key, true) // the PC's Allow
+    await h.ok(s.id, a.id, t.key) // the PC's Allow
     const ms = await h.idle(s.id)
     expect(ms.find((m) => m.role === 'assistant')?.status).toBe('done')
     expect(f.runs).toHaveLength(1)

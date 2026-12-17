@@ -310,6 +310,8 @@ describe('chat screen', () => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
+      // The page's clock, so the Retry card's OK can be pressed once its guard is over (1.10.2).
+      await page.clock.install()
       await page.locator('[data-main-sidebar]').getByText('Cozy reading nook').click()
       const interrupted = page.locator('[data-message="assistant"][data-status="interrupted"]')
       await expect.poll(() => interrupted.textContent()).toContain('warm, quiet nook')
@@ -317,6 +319,7 @@ describe('chat screen', () => {
       await expect
         .poll(() => page.locator('[data-retry-confirm]').textContent())
         .toMatch(/may already have been charged/)
+      await page.clock.runFor(700)
       await page.getByRole('button', { name: 'Retry anyway' }).click()
       await expect
         .poll(() => page.locator('[data-message="assistant"][data-status="done"]').count())

@@ -455,10 +455,21 @@ export interface StudioApi {
   editQueued(sessionId: string, messageId: string, text: string): Promise<void>
   removeQueued(sessionId: string, messageId: string): Promise<void>
   resumeQueue(sessionId: string): Promise<void>
-  /** Your answer to "needs your OK" (a waiting message, or `key`: a tool call in a reply). */
-  confirm(sessionId: string, messageId: string, key: string | null, ok: boolean): Promise<void>
+  /**
+   * Your answer to "needs your OK" (a waiting message, or `key`: a tool call
+   * in a reply). `card`: the id of the card it was given on (1.10.2): an OK
+   * for any other card isn't counted.
+   */
+  confirm(
+    sessionId: string,
+    messageId: string,
+    key: string | null,
+    ok: boolean,
+    card?: string
+  ): Promise<void>
   retry(sessionId: string, messageId: string): Promise<void>
-  confirmRetry(sessionId: string, messageId: string, ok: boolean): Promise<void>
+  /** "Retry anyway" (`card`: as for confirm). */
+  confirmRetry(sessionId: string, messageId: string, ok: boolean, card?: string): Promise<void>
   markSeen(sessionId: string): Promise<void>
 
   getAsset(id: string): Promise<Asset | null>

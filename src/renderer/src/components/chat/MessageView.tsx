@@ -39,6 +39,7 @@ import { startDraft } from '@/lib/composer-drafts'
 import { animateInComposer } from '@/lib/animate'
 import { onPhone, onlyOnPc, phoneReadOnly, subscribePhoneReadOnly } from '@/lib/platform'
 import { ImageActionDialog } from '../edit/ImageActionDialog'
+import { useCardGuard } from '@/lib/card-guard'
 import { Markdown } from './Markdown'
 import { PromptCard } from './PromptCard'
 
@@ -102,6 +103,8 @@ function ToolCard({
   const catalog = useCatalog()
   // Approval (the tool's setting) reads "Allow"; the spending gate's OK reads "Send".
   const approval = item.confirm?.reason === 'approval'
+  // A newly shown card's OK ignores presses for a moment (1.10.2).
+  const okReady = useCardGuard(item.confirm?.card ?? item.confirm?.message ?? '')
   return (
     <div
       className={cn(
@@ -204,7 +207,10 @@ function ToolCard({
             <Button
               size="xs"
               variant="primary"
-              onClick={() => run(api.confirm(sessionId, messageId, item.key, true))}
+              onClick={() => {
+                if (okReady())
+                  run(api.confirm(sessionId, messageId, item.key, true, item.confirm?.card))
+              }}
             >
               {approval ? 'Allow' : confirmLabel(item.confirm)}
             </Button>
@@ -311,6 +317,8 @@ function PcOnly({ approval }: { approval?: boolean }) {
 
 function Status({ m }: { m: Message }) {
   const retry = (): void => run(api.retry(m.sessionId, m.id))
+  // A newly shown card's OK ignores presses for a moment (1.10.2).
+  const okReady = useCardGuard(m.confirm?.card ?? m.confirm?.message ?? '')
   // A Direct video that may have been charged is never sent again (Phase 9b):
   // a new message makes another clip, and asks first.
   const clipCharged = m.charged === 'maybe' && !!m.items?.some((i) => i.key === 'direct-video')
@@ -341,7 +349,9 @@ function Status({ m }: { m: Message }) {
             <Button
               size="xs"
               variant="primary"
-              onClick={() => run(api.confirmRetry(m.sessionId, m.id, true))}
+              onClick={() => {
+                if (okReady()) run(api.confirmRetry(m.sessionId, m.id, true, m.confirm?.card))
+              }}
             >
               {confirmLabel(m.confirm, 'Retry anyway')}
             </Button>

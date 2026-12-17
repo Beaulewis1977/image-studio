@@ -163,7 +163,7 @@ describe('every source of a clip’s length goes through the one fitting', () =>
         harnessChanged(h)
       )
       // The OK is given on the PC.
-      await h.chat.confirm(s.id, user.id, null, true)
+      await h.ok(s.id, user.id)
       await until('the clip to be sent', () => videoBodies().length === 1, harnessChanged(h))
       expect(videoBodies()[0]).toMatchObject({
         response_format: { resolution: '1080p', duration: '12s' }
@@ -202,7 +202,7 @@ describe('every source of a clip’s length goes through the one fitting', () =>
       .find((t) => t.name === 'create_video')
     expect(told?.description).toMatch(/: 12 s, 1080p \(upscaled by Google\), 16:9 \(the user’s/)
     const a = replies(await h.messages(s.id)).at(-1)!
-    await h.chat.confirm(s.id, a.id, card.key, true)
+    await h.ok(s.id, a.id, card.key)
     await until('the clip to be sent', () => videoBodies().length === 1, harnessChanged(h))
     expect(videoBodies()[0]).toMatchObject({
       response_format: { resolution: '1080p', duration: '12s' }
