@@ -75,8 +75,8 @@ import {
   type PhonePolicy,
   type RequestOrigin
 } from '@shared/gate'
-import { approve, forget, takeApproval } from './runtime'
-import { CARD_CHANGED, CHANGED_SINCE_OK, checkCard, okCovers, requestBinds, showCard } from './card'
+import { approve, approvedFor, covering, forget, takeApproval } from './runtime'
+import { CARD_CHANGED, CHANGED_SINCE_OK, checkCard, requestBinds, showCard } from './card'
 import {
   appliedExtras,
   coerceEffort,
@@ -306,14 +306,6 @@ function draftOf(m: Message): Draft {
     ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
     ...(m.animate ? { animate: m.animate } : {})
   }
-}
-
-/**
- * What sending this message would hold (1.10.2, the Direct backstop): a
- * clip's bound, else its estimate; and whether it's Direct mode.
- */
-function heldBy(m: Message, est: Estimate): { usd: number; direct: boolean } {
-  return { usd: est.video ? est.video.boundUsd : est.cost.usd, direct: m.send?.mode === 'direct' }
 }
 
 /** The card key of a Direct video (Phase 9b): its clip is saved as `direct-video#0`. */
@@ -2389,9 +2381,7 @@ export class ChatService {
     const need =
       (est.confirm?.blocked ? est.confirm : undefined) ??
       this.paid.capBlock(est.cost, !!est.video) ??
-      (est.confirm &&
-      uncovered(est.confirm, okCovers(rt.confirmed.get(next.id), est.binds, heldBy(next, est)))
-        .length
+      (est.confirm && uncovered(est.confirm, approvedFor(rt, next.id, est.binds)).length
         ? est.confirm
         : undefined)
     // Your OK was for a request that has changed since (1.10.2): its card says so.
@@ -2491,7 +2481,7 @@ export class ChatService {
     // Nor while another reply started meanwhile (it's checked before too).
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     // Your OK counts only for the request its card bound (1.10.2).
-    const okd = okCovers(taken, est.binds, heldBy(user, est))
+    const okd = covering(taken, est.binds)
     // A Direct video that may have been charged is never sent again: you send
     // a new message for another clip (it asks first, on the PC).
     if (est.video && a.charged === 'maybe') throw new Error(VIDEO_NO_RETRY)

@@ -113,8 +113,6 @@ export function finished(m: Message): Message {
 export interface Approval {
   binds?: string
   items: Set<string>
-  /** The amount the card showed (its estimateUsd: a clip's bound), for the Direct backstop. */
-  shownUsd?: number
 }
 
 /**
@@ -129,11 +127,8 @@ export function approve(
   if (!need) return
   const items = need.items ?? [need.item ?? need.reason]
   const had = rt.confirmed.get(key)
-  if (had && had.binds === need.binds) {
-    for (const r of items) had.items.add(r)
-    had.shownUsd = need.estimateUsd
-  } else
-    rt.confirmed.set(key, { binds: need.binds, items: new Set(items), shownUsd: need.estimateUsd })
+  if (had && had.binds === need.binds) for (const r of items) had.items.add(r)
+  else rt.confirmed.set(key, { binds: need.binds, items: new Set(items) })
 }
 
 /**

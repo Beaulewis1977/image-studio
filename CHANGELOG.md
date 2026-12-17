@@ -38,8 +38,6 @@ a provider's docs).
   - after a normal restart, the saved card's OK sends it (nothing asks twice);
   - a message OK'd while another reply runs is sent when that reply ends,
     with no second card, as before.
-- **A Direct image or clip never holds more than its card showed** (a
-  backstop): if it would, nothing is sent and a fresh card asks.
 - **A card saved before 1.10.2** has no id: its first OK approves nothing and
   gets a fresh card.
 - **The queue writes only the copy of a message it read.** If a message is
@@ -59,6 +57,10 @@ a provider's docs).
   twice. A new reason (a budget, part billed to your card) still asks again.
 - Any price change (even one for a model the message doesn't use) and any
   app update make every waiting card ask again when you OK it.
+- A card shows the estimate. With the daily cap on, the app may hold up to
+  the provider's bound (the most the request can cost) until it settles, as
+  before: a Nano Banana 3 1K image estimated at about $0.04, say, holds about
+  $0.53. Estimates may be approximate.
 - A card saved before 1.10.2 asks again once after the update.
 - A phone page opened before 1.10.2 has to reload before its OKs count (an
   OK from it says "This card changed …").
@@ -84,10 +86,13 @@ a provider's docs).
 
 - `src/main/chat/card.ts`: `showCard` (a card's id, and its fingerprint for
   a waiting message or a Retry), `checkCard`, `requestBinds` (a SHA-256 of
-  canonical JSON), `okCovers` (what an OK covers: the same fingerprint, and
-  the Direct backstop). An OK is kept in memory with the fingerprint and
-  amount of its card (`Runtime.confirmed`); a card in a reply waits with its
-  id (`Runtime.waiters`).
+  canonical JSON). An OK is kept in memory with the fingerprint of its card
+  (`Runtime.confirmed`); a card in a reply waits with its id
+  (`Runtime.waiters`).
+- Codex review round 1, finding 1: the planned Direct backstop (a Direct
+  image or clip never holding more than its card showed) compared the card
+  with the estimate, while with the daily cap on a Direct image holds the
+  provider's bound. It was taken out (the agreed fallback).
 - The fingerprint is worked out with the queue's and Retry's estimate only
   (not the composer's), from the app's version (`ChatServiceDeps.appVersion`).
 - The confirm and confirmRetry calls (IPC, preload, the phone's RPC: 5 and 4
