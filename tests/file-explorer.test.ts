@@ -13,7 +13,7 @@ import { link, mkdir, rename, rmdir, symlink, writeFile } from 'node:fs/promises
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachResult } from '../src/shared/api'
-import { PREVIEW_TEXT_CHARS, type ApprovedFolder } from '../src/shared/files'
+import { PREVIEW_TEXT_CHARS, REFUSED, type ApprovedFolder } from '../src/shared/files'
 import { photo } from './edit-fixtures'
 import { pdf, utf16le } from './doc-fixtures'
 import { makeTemp, removeTemp } from './helpers'
@@ -180,6 +180,27 @@ describe('listing', () => {
     expect(l.entries.find((e) => e.name === 'fox.png')?.size).toBe(photo(16, 12).byteLength)
     // Nothing's content was read to list it.
     expect(fsHook.opened).toEqual([])
+  })
+
+  it('hides every name starting with .env, in any letter case: list, search, preview, attach', async () => {
+    const names = ['.envrc', '.ENV-local.txt', '.env_prod.md', '.Environment.json']
+    for (const n of names) await writeFile(join(art, n), 'SECRET=1')
+    const l = await okList()
+    expect(l.entries.filter((e) => /^\.env/i.test(e.name))).toEqual([])
+    expect(l.hidden).toBe(3 + names.length)
+    const found = await explorer.search(ID, [], 'env')
+    expect(found.ok && found.result.hits).toEqual([])
+    expect(await explorer.preview(ID, ['.ENV-local.txt'])).toMatchObject({
+      ok: false,
+      code: 'credential'
+    })
+    expect(await explorer.attach(ID, ['.env_prod.md'], sha('SECRET=1'), 's-1')).toMatchObject({
+      ok: false,
+      error: REFUSED.credential
+    })
+    expect(await explorer.thumb(ID, ['.envrc'], 256)).toBeNull()
+    // None of them was opened (the access log's own file is).
+    expect(fsHook.opened.filter((p) => p.startsWith(art))).toEqual([])
   })
 
   it('never lists through a link, and logs the refusal', async () => {

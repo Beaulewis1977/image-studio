@@ -71,7 +71,8 @@ the names below it, never a path:
   short name or another letter case is refused;
 - key and credential names are never listed or read, in any letter case:
   `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.git`, `.codex`,
-  `.claude`, `.gemini`, `.env`, `.env.*`, `*.pem`, `*.key`, `*.pfx`,
+  `.claude`, `.gemini`, every name starting with `.env` (`.env`,
+  `.env.local`, `.envrc`, `.env-prod.txt`…), `*.pem`, `*.key`, `*.pfx`,
   `*.p12`, `*.ppk`, `*.kdbx`, `*.dpapi`, `*.keystore`, `*.jks`, `*.p8`,
   `*.gpg`, `id_rsa*` (and dsa, ecdsa, ed25519), `credentials`,
   `credentials*.json`, `client_secret*.json`, `secrets.json`,

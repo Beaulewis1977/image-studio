@@ -271,7 +271,6 @@ const CREDENTIAL_FOLDERS = new Set([
   '.gemini'
 ])
 const CREDENTIAL_NAMES = new Set([
-  '.env',
   'credentials',
   'secrets.json',
   'secrets.yaml',
@@ -298,7 +297,8 @@ const CREDENTIAL_EXTENSIONS = [
   '.gpg'
 ]
 const CREDENTIAL_PATTERNS = [
-  /^\.env\./,
+  // Every name starting with .env (.env, .env.local, .envrc, .env-prod.txt…).
+  /^\.env/,
   /^id_(?:rsa|dsa|ecdsa|ed25519)/,
   /^credentials.*\.json$/,
   /^client_secret.*\.json$/

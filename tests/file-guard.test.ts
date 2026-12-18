@@ -276,6 +276,10 @@ describe('names', () => {
       '.ENV',
       '.env.local',
       '.Env.Production',
+      '.envrc',
+      '.ENV-local.txt',
+      '.env_prod',
+      '.environment.json',
       'id_rsa',
       'id_ed25519.pub',
       'ID_ECDSA',
@@ -315,7 +319,7 @@ describe('names', () => {
       '.gemini'
     ]
     for (const n of creds) expect(isCredentialName(n), n).toBe(true)
-    for (const n of ['photo.png', 'environment.txt', 'keys.txt', 'git.md', 'notes.txt'])
+    for (const n of ['photo.png', 'environment.txt', 'my.env', 'keys.txt', 'git.md', 'notes.txt'])
       expect(isCredentialName(n), n).toBe(false)
     expect(isShortcutName('Photos.LNK')).toBe(true)
     expect(isShortcutName('site.url')).toBe(true)
