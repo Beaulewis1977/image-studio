@@ -117,7 +117,9 @@ export async function prepareSampleFolders(root: string, dataDir: string, now: n
           folders: [
             await folder(ART_ID, 'Art', art, now - 3 * 86_400_000),
             await folder(NOTES_ID, 'Notes', notes, now - 2 * 86_400_000)
-          ]
+          ],
+          // Phase 12b: the AI may read Notes (Art stays off, as every folder starts).
+          ai: [NOTES_ID]
         },
         null,
         2
@@ -138,6 +140,30 @@ export async function prepareSampleFolders(root: string, dataDir: string, now: n
           folderId: ART_ID,
           folder: 'Art',
           names: ['Shared']
+        },
+        { t: now - 3_400_000, by: 'you', action: 'ai-on', folderId: NOTES_ID, folder: 'Notes' },
+        {
+          t: now - 3_300_000,
+          by: 'ai',
+          action: 'read',
+          folderId: NOTES_ID,
+          folder: 'Notes',
+          names: ['todo.txt'],
+          sent: true,
+          chars: 170,
+          sha256: '3f'.repeat(32),
+          to: 'OpenAI · GPT-6 Luna',
+          chat: 'Fox card ideas'
+        },
+        {
+          t: now - 3_200_000,
+          by: 'ai',
+          action: 'list',
+          folderId: NOTES_ID,
+          folder: 'Notes',
+          names: [],
+          sent: false,
+          chat: 'Fox card ideas'
         }
       ]
         .map((r) => JSON.stringify(r))
