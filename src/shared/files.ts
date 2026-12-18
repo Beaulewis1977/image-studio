@@ -171,7 +171,8 @@ export type FolderResult = FileResult<{ folder: FolderInfo }>
 /** What a line of the access log is about. */
 export type LogAction = 'approve' | 'remove' | 'preview' | 'attach' | 'show' | 'refused'
 /** What was tried when something was refused. */
-export type LogTried = 'approve' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show'
+export type LogTried =
+  'approve' | 'remove' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show'
 
 /**
  * One line of the access log (file-access-log.ndjson): never a file's
@@ -356,6 +357,9 @@ export type RefusalCode =
   | 'removed'
   | 'mismatch'
   | 'unreadable'
+  // The window's request itself, or Attach's own checks
+  | 'bad-request'
+  | 'attach-check'
 
 /** The words for each refusal (some get the folder's name or the size added by the caller). */
 export const REFUSED: Record<RefusalCode, string> = {
@@ -391,5 +395,8 @@ export const REFUSED: Record<RefusalCode, string> = {
     'This folder changed while it was being read (moved, replaced or swapped for a link), so nothing from it was kept: try again.',
   removed: 'The folder was removed from File access while it was being read: nothing was kept.',
   mismatch: 'This file changed since its preview: look at it again.',
-  unreadable: 'It couldn’t be read.'
+  unreadable: 'It couldn’t be read.',
+  'bad-request':
+    'The request wasn’t one File access takes (an approved folder’s id, names below it, a preview’s SHA-256), so nothing was done.',
+  'attach-check': 'Attach’s own checks refused it (its kind, size or content).'
 }

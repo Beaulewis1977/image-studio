@@ -57,7 +57,9 @@ through the same path as Attach images and Attach a file).
   file in another program.
 - **The access log**: every folder approved or removed, every file
   previewed, attached (to which chat, its size and SHA-256) or shown in its
-  folder, and every refusal with why. Never a file's content. Listings,
+  folder, and every refusal with why (a request from the window that fails
+  its checks, logged by what was tried only, and a file Attach's own checks
+  refuse included). Never a file's content. Listings,
   searches and thumbnails aren't logged. Kept 90 days, at most 10,000 lines;
   a folder filter, Refused only, and Clear log (asks first).
 

@@ -552,6 +552,14 @@ describe('attach', () => {
       ok: false
     })
     expect(db.assets.list()).toEqual([])
+    // Each refusal is a line in the log: what was tried and why, never content.
+    const lines = await accessLog.list()
+    expect(lines.map((e) => [e.action, e.tried, e.code, e.names?.join('/')])).toEqual([
+      ['refused', 'attach', 'shortcut', 'Old cards.lnk'],
+      ['refused', 'attach', 'attach-check', 'photo.heic'],
+      ['refused', 'attach', 'attach-check', 'really heic.png']
+    ])
+    expect(JSON.stringify(lines)).not.toContain('ftyp')
   })
 })
 

@@ -3,10 +3,12 @@
 // (phone/rpc.ts). The window sends an approved folder's id and the names
 // below it, never a path; a folder is approved only through the Windows
 // folder picker shown here. Every call is checked by the guard in the
-// explorer (files/explorer.ts, files/guard.ts).
+// explorer (files/explorer.ts, files/guard.ts). A request that fails the
+// checks here is refused as before, and is a line in the access log (what
+// was tried and why, never what it sent).
 
 import { dialog, type BrowserWindow } from 'electron'
-import { checkNames } from '@shared/files'
+import { checkNames, type LogTried } from '@shared/files'
 import { handle } from './ipc-guard'
 import type { FileExplorer } from './files/explorer'
 
@@ -42,6 +44,15 @@ const sessionArg = (v: unknown): string => {
 }
 
 export function registerFilesIpc(d: FilesIpcDeps): void {
+  /** Run a channel's checks and its call; a check that fails is logged, then refused. */
+  const checked = <T>(tried: LogTried, run: () => T): T => {
+    try {
+      return run()
+    } catch (err) {
+      d.explorer.badRequest(tried)
+      throw err
+    }
+  }
   handle('files:folders', () => d.explorer.folders())
   handle('files:add', async () => {
     if (d.fixtures)
@@ -60,25 +71,33 @@ export function registerFilesIpc(d: FilesIpcDeps): void {
     return picked ? d.explorer.add(picked) : null
   })
   // The window asks first; there's no Undo (adding it again uses the picker).
-  handle('files:remove', (_e, id: unknown) => d.explorer.remove(folderId(id)))
-  handle('files:list', (_e, id: unknown, names: unknown) =>
-    d.explorer.list(folderId(id), namesArg(names))
+  handle('files:remove', (_e, id: unknown) =>
+    checked('remove', () => d.explorer.remove(folderId(id)))
   )
-  handle('files:search', (_e, id: unknown, names: unknown, query: unknown) => {
-    if (typeof query !== 'string' || query.length > 200) throw new Error('Not a search.')
-    return d.explorer.search(folderId(id), namesArg(names), query)
-  })
+  handle('files:list', (_e, id: unknown, names: unknown) =>
+    checked('list', () => d.explorer.list(folderId(id), namesArg(names)))
+  )
+  handle('files:search', (_e, id: unknown, names: unknown, query: unknown) =>
+    checked('search', () => {
+      if (typeof query !== 'string' || query.length > 200) throw new Error('Not a search.')
+      return d.explorer.search(folderId(id), namesArg(names), query)
+    })
+  )
   handle('files:thumb', (_e, id: unknown, names: unknown, size: unknown, force: unknown) =>
-    d.explorer.thumb(folderId(id), namesArg(names), size === 512 ? 512 : 256, force === true)
+    checked('thumbnail', () =>
+      d.explorer.thumb(folderId(id), namesArg(names), size === 512 ? 512 : 256, force === true)
+    )
   )
   handle('files:preview', (_e, id: unknown, names: unknown, force: unknown) =>
-    d.explorer.preview(folderId(id), namesArg(names), force === true)
+    checked('preview', () => d.explorer.preview(folderId(id), namesArg(names), force === true))
   )
   handle('files:attach', (_e, id: unknown, names: unknown, sha: unknown, sid: unknown) =>
-    d.explorer.attach(folderId(id), namesArg(names), sha256Arg(sha), sessionArg(sid))
+    checked('attach', () =>
+      d.explorer.attach(folderId(id), namesArg(names), sha256Arg(sha), sessionArg(sid))
+    )
   )
   handle('files:show', (_e, id: unknown, names: unknown) =>
-    d.explorer.show(folderId(id), namesArg(names))
+    checked('show', () => d.explorer.show(folderId(id), namesArg(names)))
   )
   handle('files:log', (_e, filter: unknown) => {
     const f = (filter ?? {}) as { folderId?: unknown; refusedOnly?: unknown; limit?: unknown }

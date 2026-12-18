@@ -193,6 +193,14 @@ export class FileExplorer {
     return { ok: false, code: 'failed', error: REFUSED.unreadable }
   }
 
+  /**
+   * A request from the window that failed its own checks (ipc-files.ts):
+   * logged as refused, with what was tried and why only (never what it sent).
+   */
+  badRequest(tried: LogTried): void {
+    void this.d.log.add({ action: 'refused', tried, code: 'bad-request' })
+  }
+
   private async info(f: ApprovedFolder): Promise<FolderInfo> {
     const s = await this.d.guard.status(f)
     return {
@@ -548,18 +556,22 @@ export class FileExplorer {
       const r = await this.d.guard.resolve(id, names, 'file')
       const type = fileTypeOf(name)
       if (type === 'shortcut') throw new FileAccessError('shortcut')
-      if (type === 'other')
+      if (type === 'other') {
+        this.refusedAttach(r, names)
         return {
           ok: false,
           name,
           error: 'Only PNG, JPEG, WebP and GIF images, text files and PDFs can be attached.'
         }
+      }
       const bytes = await this.d.guard.read(r, readLimit(type))
       if (sha(bytes) !== sha256) throw new FileAccessError('mismatch')
       this.d.guard.live(r)
       const res = await this.d.attach(bytes, name, type !== 'image')
       // Removed while it was copied in: not attached (the app's copy stays unused).
       this.d.guard.live(r)
+      // Attach's own checks (its kind, size, content) refused it: logged too.
+      if (!res.ok) this.refusedAttach(r, names)
       if (res.ok)
         void this.d.log.add({
           action: 'attach',
@@ -574,6 +586,18 @@ export class FileExplorer {
     } catch (err) {
       return { ok: false, name, error: this.fail(err, 'attach', id, names).error }
     }
+  }
+
+  /** Attach's own checks refused a file: a line in the log (its code, never its content). */
+  private refusedAttach(r: Resolved, names: string[]): void {
+    void this.d.log.add({
+      action: 'refused',
+      tried: 'attach',
+      code: 'attach-check',
+      folderId: r.folder.id,
+      folder: r.folder.name,
+      names
+    })
   }
 
   /** Select a file or folder in Explorer (never opens it). */

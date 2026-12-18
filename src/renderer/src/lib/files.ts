@@ -60,6 +60,7 @@ const ACTION_WORDS: Record<AccessLogEntry['action'], string> = {
 
 const TRIED_WORDS: Record<NonNullable<AccessLogEntry['tried']>, string> = {
   approve: 'approving',
+  remove: 'removing',
   list: 'listing',
   search: 'searching',
   thumbnail: 'a thumbnail',

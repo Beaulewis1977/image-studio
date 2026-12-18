@@ -1,6 +1,7 @@
 // File access's IPC (Phase 12a): the window sends an approved folder's id and
 // names only (a path, `..`, a bad SHA-256 or chat id is refused before the
-// explorer is asked), a folder is approved only through the folder picker
+// explorer is asked, and logged as refused: what was tried, never what was
+// sent), a folder is approved only through the folder picker
 // (never in fixtures mode), none of the channels is on the phone's allow-list,
 // and nothing in file access opens a file in another program.
 
@@ -83,9 +84,26 @@ describe('file access’s channels', () => {
     await expect(call('files:attach', ID, ['a.png'], 'not-a-sha', 's-1')).rejects.toThrow()
     await expect(call('files:attach', ID, ['a.png'], 'a'.repeat(64), '../x')).rejects.toThrow()
     await expect(call('files:search', ID, [], 'x'.repeat(201))).rejects.toThrow()
+    await expect(call('files:remove', '../x')).rejects.toThrow()
+    await expect(call('files:thumb', ID, ['..'], 256)).rejects.toThrow()
+    await expect(call('files:show', ID, ['a', 'b:c'])).rejects.toThrow()
     await call('files:attach', ID, ['a.png'], 'a'.repeat(64), '')
     expect(calls.at(-1)).toEqual({ name: 'attach', args: [ID, ['a.png'], 'a'.repeat(64), ''] })
-    expect(calls).toHaveLength(2)
+    // Only the two good calls reached the explorer's work; every refusal is a
+    // line in the log with what was tried (nothing it sent).
+    expect(calls.filter((c) => c.name !== 'badRequest')).toEqual([
+      { name: 'list', args: [ID, ['Cards']] },
+      { name: 'attach', args: [ID, ['a.png'], 'a'.repeat(64), ''] }
+    ])
+    expect(calls.filter((c) => c.name === 'badRequest').map((c) => c.args)).toEqual([
+      ...Array.from({ length: 7 }, () => ['preview']),
+      ['attach'],
+      ['attach'],
+      ['search'],
+      ['remove'],
+      ['thumbnail'],
+      ['show']
+    ])
   })
 
   it('approve only through the folder picker, and never in fixtures mode', async () => {
