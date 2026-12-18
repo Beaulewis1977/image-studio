@@ -3,7 +3,7 @@
 // many), a save that fails, a hand-edited file, and the log's lines, filter,
 // trimming and clearing. Never a real folder of yours.
 
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { realpath } from 'node:fs/promises'
@@ -111,13 +111,43 @@ describe('approved folders', () => {
     // Refused before the removal is even written.
     expect(store.list()).toEqual([])
     expect(await codeOf(guard.resolve(art.id, [], 'folder'))).toBe('not-approved')
-    expect(await removing).toEqual(art)
+    expect(await removing).toEqual({ folder: art, saved: true })
     expect(JSON.parse(await readFile(join(data, FILE_ACCESS_FILE), 'utf8')).folders).toEqual([])
     // Added again (through the picker): a new id, checked again; the old one stays refused.
     const back = await store.add(art.path)
     expect(back.id).not.toBe(art.id)
     expect(await codeOf(guard.resolve(art.id, [], 'folder'))).toBe('not-approved')
     expect(await store.remove('nope')).toBeNull()
+  })
+
+  it('a removal whose save fails says so, stays removed, and is saved again (and when the app quits)', async () => {
+    const art = await store.add(join(root, 'Art'))
+    const file = join(data, FILE_ACCESS_FILE)
+    // file-access.json can't be written now: a folder is in its place.
+    await unlink(file)
+    await mkdir(file)
+    expect(await store.remove(art.id)).toEqual({ folder: art, saved: false })
+    expect(store.list()).toEqual([])
+    expect(await codeOf(guard.resolve(art.id, [], 'folder'))).toBe('not-approved')
+    // Writable again: the save it retries (here, as the app quits) writes the removal.
+    await rmdir(file)
+    await store.flush()
+    expect(JSON.parse(await readFile(file, 'utf8')).folders).toEqual([])
+    const again = newStore()
+    await again.load()
+    expect(again.list()).toEqual([])
+  })
+
+  it('a removal not saved yet is saved by the retry it schedules', async () => {
+    const art = await store.add(join(root, 'Art'))
+    const file = join(data, FILE_ACCESS_FILE)
+    await unlink(file)
+    await mkdir(file)
+    expect((await store.remove(art.id))?.saved).toBe(false)
+    await rmdir(file)
+    // The retry is scheduled: idle() runs it now instead of waiting.
+    await store.idle()
+    expect(JSON.parse(await readFile(file, 'utf8')).folders).toEqual([])
   })
 
   it('a folder whose save fails isn’t approved', async () => {

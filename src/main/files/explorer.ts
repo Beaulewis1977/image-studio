@@ -228,11 +228,14 @@ export class FileExplorer {
    * Remove an approval (your files stay as they are; the window asks first).
    * There's no Undo: adding it again goes through the folder picker.
    */
-  async remove(id: string): Promise<FileResult<{ folder: { id: string; name: string } }>> {
-    const f = await this.d.folders.remove(id)
-    if (!f) return { ok: false, code: 'not-approved', error: REFUSED['not-approved'] }
+  async remove(
+    id: string
+  ): Promise<FileResult<{ folder: { id: string; name: string }; saved: boolean }>> {
+    const r = await this.d.folders.remove(id)
+    if (!r) return { ok: false, code: 'not-approved', error: REFUSED['not-approved'] }
+    const f = r.folder
     void this.d.log.add({ action: 'remove', folderId: f.id, folder: f.name, path: f.real })
-    return { ok: true, folder: { id: f.id, name: f.name } }
+    return { ok: true, folder: { id: f.id, name: f.name }, saved: r.saved }
   }
 
   // ─── Listing and search ────────────────────────────────────────────────

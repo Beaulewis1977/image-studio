@@ -90,6 +90,24 @@ describe('Settings → File access', () => {
     }
   })
 
+  it('a removal whose save fails says it may come back after a restart', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await openFileAccess(page)
+      await expect.poll(() => rows(page).count()).toBe(2)
+      await setFiles(page, `files.removeUnsaved = true`)
+      await page.getByRole('button', { name: 'Remove Art', exact: true }).click()
+      await page.getByRole('alertdialog').locator('[data-confirm]').click()
+      await page.getByText('Couldn’t save: it may come back after a restart').waitFor()
+      // Removed for now all the same.
+      await expect.poll(() => rows(page).count()).toBe(1)
+      expect(await page.getByText('Art was removed from File access').count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('nothing here is ever reset, and search finds it', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h, { fileFolders: true })

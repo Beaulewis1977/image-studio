@@ -46,6 +46,8 @@ export interface FilesStubState {
   hidden: number
   /** Every attach finds the file changed since its preview (the SHA-256 differs). */
   changed: boolean
+  /** A removal's save fails (it stays removed; it could come back after a restart). */
+  removeUnsaved?: boolean
 }
 
 /** A 1×1 PNG (every image's preview and thumbnail in the stub). */
@@ -224,7 +226,7 @@ export function filesApi(
         folder: f.name,
         path: f.path
       })
-      return { ok: true, folder: { id, name: f.name } }
+      return { ok: true, folder: { id, name: f.name }, saved: !s.removeUnsaved }
     },
     listFolder: async (id, names) => {
       log('listFolder', id, names)

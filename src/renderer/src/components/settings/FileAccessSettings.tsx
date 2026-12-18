@@ -62,9 +62,15 @@ export function ApprovedFolders() {
         toast.error('Couldn’t remove it', { description: r.error })
         return
       }
-      toast.success(`${f.name} was removed from File access`, {
-        description: 'Its files stay where they are. To use it again, add it with Add folder….'
-      })
+      if (!r.saved)
+        toast.error('Couldn’t save: it may come back after a restart', {
+          description: `${f.name} is removed for now, and the app keeps trying to save that.`,
+          duration: 15_000
+        })
+      else
+        toast.success(`${f.name} was removed from File access`, {
+          description: 'Its files stay where they are. To use it again, add it with Add folder….'
+        })
     } catch (e) {
       toast.error('Couldn’t remove it', { description: errorMessage(e) })
     } finally {

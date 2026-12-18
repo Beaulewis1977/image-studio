@@ -9,7 +9,9 @@
 // identity, both kept: every access checks them again), then
 // the list's own rules: not inside or around an approved folder, at most 20.
 // An entry only counts once it's saved. Removing takes effect at once (the
-// next access is refused), even before the file is written.
+// next access is refused), even before the file is written; a removal whose
+// save fails says so (it could come back after a restart), stays removed in
+// memory, and is saved again a little later and when the app quits.
 //
 // A hand-edited file can't add a folder the app wouldn't: every entry is
 // checked again when the file is read, and one that fails is left out.
@@ -168,21 +170,35 @@ export class FolderStore {
     })
   }
 
-  /** Remove an approval (your files stay as they are). Effective at once; saved right after. */
-  remove(id: string): Promise<ApprovedFolder | null> {
+  /**
+   * Remove an approval (your files stay as they are). Effective at once;
+   * saved right after. `saved: false`: the save failed, so it could come
+   * back after a restart (it stays removed now, and is saved again a little
+   * later and when the app quits).
+   */
+  remove(id: string): Promise<{ folder: ApprovedFolder; saved: boolean } | null> {
     const gone = this.list().find((f) => f.id === id) ?? null
     if (!gone) return Promise.resolve(null)
     // Out of the list now: the next access is refused, whatever the disk does.
     this.store.set({ version: 1, folders: this.store.value.folders.filter((f) => f.id !== id) })
     return this.serial(async () => {
-      await this.store.flush().catch((err: unknown) => {
-        // Kept out in memory, and saved again a little later.
-        log.warn(`Couldn’t save file-access.json: ${(err as Error).message}`)
-        this.store.set(this.store.value)
-      })
+      const saved = await this.store.flush().then(
+        () => true,
+        (err: unknown) => {
+          // Kept out in memory, and saved again a little later (it retries).
+          log.warn(`Couldn’t save file-access.json: ${(err as Error).message}`)
+          this.store.set(this.store.value)
+          return false
+        }
+      )
       log.info('A folder was removed from file access')
-      return gone
+      return { folder: gone, saved }
     })
+  }
+
+  /** Write the list now (when the app quits: a removal not saved yet is saved). */
+  flush(): Promise<void> {
+    return this.serial(() => this.store.flush())
   }
 
   /** Saves under way, done. */

@@ -16,7 +16,9 @@ through the same path as Attach images and Attach a file).
 - **Settings → File access** (after Library & files): **Approved folders**,
   added with the Windows folder picker and removed after you confirm
   (“Remove access to …? Your files aren’t touched.”; no Undo: adding it
-  again uses the folder picker), each with its
+  again uses the folder picker; a removal that can't be saved says so,
+  “Couldn’t save: it may come back after a restart”, stays removed, and is
+  saved again a little later and when the app quits), each with its
   state (OK, Not connected, or Paused when it isn't where it was when you
   approved it, with an amber dot), and the **Access log**. Never reset by
   Settings, never backed up, never sent to the phone.
@@ -88,6 +90,9 @@ the names below it, never a path:
 - The Windows folder picker and the first check may contact a network
   drive before it's refused: a mapped drive (Z:\…) is known to be on the
   network only once its real path is looked up.
+- A removal that can't be saved before the app quits (file-access.json
+  can't be written all that time) comes back at the next start; Settings
+  said so when it happened.
 - Online-only files are recognised by a guess (more than 4 KB that takes no
   room on the disk). A cloud app that reports them otherwise gets its files
   read (downloaded) for thumbnails; a file the guess catches wrongly needs

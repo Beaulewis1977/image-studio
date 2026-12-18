@@ -542,7 +542,9 @@ export interface StudioApi {
   /** Approve a folder (the Windows folder picker). Null: cancelled. */
   approveFolder(): Promise<FolderResult | null>
   /** Remove an approval (your files stay as they are; the window asks first, no Undo). */
-  removeFolder(folderId: string): Promise<FileResult<{ folder: { id: string; name: string } }>>
+  removeFolder(
+    folderId: string
+  ): Promise<FileResult<{ folder: { id: string; name: string }; saved: boolean }>>
   /** One folder's entries (`names`: below the approved folder; [] for itself). */
   listFolder(folderId: string, names: string[]): Promise<FileResult<{ listing: FolderListing }>>
   /** Names containing `query`, in the folder and below (a newer search ends this one). */
