@@ -5815,10 +5815,11 @@ export function requestSize(req: ChatRequest): {
 } {
   let chars = req.instructions.length + JSON.stringify(req.tools).length
   let images = 0
-  const all: MessageFile[] = []
+  const all: Pick<MessageFile, 'kind' | 'bytes' | 'chars'>[] = []
   for (const c of req.context) {
     images += c.images.length
-    if (c.role === 'user') all.push(...(c.files ?? []))
+    // A chat's files (Phase 11), and a PDF the AI's read_file read (Phase 12b).
+    if (c.role === 'user' || c.role === 'tool') all.push(...(c.files ?? []))
     // Text files are text in the request (Phase 11).
     if (c.role === 'user')
       for (const f of c.files ?? []) if (f.kind === 'text') chars += f.chars ?? f.bytes

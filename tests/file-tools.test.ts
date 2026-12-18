@@ -32,6 +32,10 @@ import { EndpointStore } from '../src/main/services/endpoints'
 import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpoint'
 import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
 import { makeTemp, removeTemp } from './helpers'
+import { photo } from './edit-fixtures'
+import { pdf } from './doc-fixtures'
+import { inspectImage } from '../src/main/edits/inspect'
+import { sampleGif } from '../src/main/fixtures/gif'
 import { chatChanged, until } from './until'
 
 type Json = Record<string, unknown>
@@ -111,7 +115,8 @@ async function setup(
       tools: fileTools({
         folders: () => env.store,
         explorer: () => env.explorer,
-        chatTitle: () => 'Fox cards'
+        chatTitle: () => 'Fox cards',
+        kindOf: (id) => h?.registry.get(id)?.info.kind
       }),
       filePreviews: env.previews,
       ...(o.phone ? { phonePolicy: () => o.phone! } : {})
@@ -850,5 +855,179 @@ describe('what was read goes in its reply only', () => {
     expect(JSON.stringify(posts(e.h).at(-1))).not.toMatch(
       /fox at dawn|Read from the user’s folders/
     )
+  })
+})
+
+describe('read_file: images and PDFs, where the chat model and its provider take them', () => {
+  const read = (path: string): string =>
+    `Look at it\nfcall@0 read_file ${JSON.stringify({ folder: 'Art', path, from: null })}`
+  const b64 = (b: Uint8Array): string => Buffer.from(b).toString('base64')
+  const shaB = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
+
+  it('an image: sent without its location, exactly the bytes its card showed (OpenAI and Gemini)', async () => {
+    const e = await setup('image')
+    await writeFile(join(e.art, 'gps photo.png'), photo(16, 12, { gps: true }))
+    expect(inspectImage(photo(16, 12, { gps: true })).location).toBe(true)
+    for (const chat of [undefined, GEMINI_CHAT]) {
+      const s = e.h.chat.createSession()
+      await e.h.chat.send(s.id, e.h.draft(read('gps photo.png'), chat ? { chatModel: chat } : {}))
+      const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+      const c = e.previews.get(t.confirm!.card!) as {
+        what: string
+        text: string
+        bytes: Uint8Array
+      }
+      expect(c.what).toBe('image')
+      expect(inspectImage(c.bytes).location).toBe(false)
+      expect(c.text).toMatch(/an image \(PNG, 16×12, .*its location data removed\)/)
+      expect(t.file).toMatchObject({
+        what: 'image',
+        bytes: c.bytes.byteLength,
+        sha256: shaB(c.bytes)
+      })
+      await e.h.ok(s.id, a.id, t.key)
+      await e.h.idle(s.id)
+      if (!chat) {
+        const out = (posts(e.h).at(-1)!.input as Json[]).find(
+          (i) => i.type === 'function_call_output'
+        )!
+        const parts = out.output as Json[]
+        expect(parts[0]).toEqual({ type: 'input_text', text: c.text })
+        expect(parts[1]).toMatchObject({
+          type: 'input_image',
+          image_url: `data:image/png;base64,${b64(c.bytes)}`
+        })
+      } else {
+        const r = (e.h.gemini.bodies.at(-1)!.input as Json[]).find(
+          (x) => x.type === 'function_result'
+        )!
+        const parts = r.result as Json[]
+        expect(parts[0]).toEqual({ type: 'text', text: c.text })
+        expect(parts.find((x) => x.type === 'image')).toMatchObject({
+          mime_type: 'image/png',
+          data: b64(c.bytes)
+        })
+      }
+    }
+    expect((await lines(e))[0]).toMatchObject({ by: 'ai', action: 'read', sent: true })
+  })
+
+  it('a PDF: the whole file, as its card said (OpenAI input_file, Gemini document)', async () => {
+    const e = await setup('pdf')
+    const bytes = pdf(2)
+    await writeFile(join(e.art, 'brief.pdf'), bytes)
+    for (const chat of [undefined, GEMINI_CHAT]) {
+      const s = e.h.chat.createSession()
+      await e.h.chat.send(s.id, e.h.draft(read('brief.pdf'), chat ? { chatModel: chat } : {}))
+      const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+      const c = e.previews.get(t.confirm!.card!) as { what: string; text: string; size: number }
+      expect(c).toMatchObject({ what: 'pdf', size: bytes.byteLength })
+      expect(t.file).toMatchObject({ what: 'pdf', sha256: shaB(bytes) })
+      expect(t.file!.adds).toBeUndefined()
+      await e.h.ok(s.id, a.id, t.key)
+      await e.h.idle(s.id)
+      if (!chat) {
+        const out = (posts(e.h).at(-1)!.input as Json[]).find(
+          (i) => i.type === 'function_call_output'
+        )!
+        expect((out.output as Json[])[1]).toEqual({
+          type: 'input_file',
+          filename: 'brief.pdf',
+          file_data: `data:application/pdf;base64,${b64(bytes)}`
+        })
+      } else {
+        const r = (e.h.gemini.bodies.at(-1)!.input as Json[]).find(
+          (x) => x.type === 'function_result'
+        )!
+        expect((r.result as Json[]).find((x) => x.type === 'document')).toEqual({
+          type: 'document',
+          data: b64(bytes),
+          mime_type: 'application/pdf'
+        })
+      }
+    }
+  })
+
+  it('refused: a GIF, over 15 MB, over 40 MP, and an image or a PDF with a custom endpoint (text only)', async () => {
+    const e = await setup('media-refused', { endpoint: true })
+    await writeFile(join(e.art, 'loop.gif'), sampleGif('loop'))
+    const big = Buffer.alloc(15_000_001)
+    photo(16, 12).copy(big)
+    await writeFile(join(e.art, 'huge.png'), big)
+    const base = photo(16, 12)
+    const ihdr = Buffer.from(base.subarray(16, 29))
+    ihdr.writeUInt32BE(8000, 0)
+    ihdr.writeUInt32BE(6000, 4)
+    const { pngChunk } = await import('../src/main/edits/png')
+    await writeFile(
+      join(e.art, 'wide.png'),
+      Buffer.concat([base.subarray(0, 8), pngChunk('IHDR', ihdr), base.subarray(33)])
+    )
+    await writeFile(join(e.art, 'brief.pdf'), pdf(1))
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(
+        ['Look', ...['loop.gif', 'huge.png', 'wide.png'].map((p) => read(p).split('\n')[1])].join(
+          '\n'
+        )
+      )
+    )
+    let done = reply(await e.h.idle(s.id))
+    expect(cards(done).map((c) => c.status)).toEqual(['refused', 'refused', 'refused'])
+    expect(cards(done).map((c) => c.note)).toEqual([
+      'The AI can read PNG, JPEG and WebP images (not GIF or other kinds).',
+      'Too large to send to a chat model (images: at most 14.3 MB).',
+      'Over 40 MP: too large to send to a chat model.'
+    ])
+    const c2 = e.h.chat.createSession()
+    const custom = { chatModel: { provider: FIXTURE_ENDPOINT_ID, model: 'fake-chat-mini' } }
+    await e.h.chat.send(
+      c2.id,
+      e.h.draft(
+        ['Look', read('fox-sketch.png').split('\n')[1], read('brief.pdf').split('\n')[1]].join(
+          '\n'
+        ),
+        custom
+      )
+    )
+    done = reply(await e.h.idle(c2.id))
+    expect(cards(done).map((c) => c.note)).toEqual([
+      'With this chat model the AI can read text files only.',
+      'With this chat model the AI can read text files only.'
+    ])
+  })
+
+  it('at most 4 images and 2 PDFs sent in one reply', async () => {
+    const e = await setup('media-limits')
+    for (let i = 0; i < 5; i++)
+      await writeFile(join(e.art, `p${i}.png`), photo(8, 8, { seed: i + 2 }))
+    for (let i = 0; i < 3; i++) await writeFile(join(e.art, `d${i}.pdf`), pdf(1))
+    const lines0 = [
+      ...[0, 1, 2, 3, 4].map(
+        (i) => `fcall@0 read_file {"folder":"Art","path":"p${i}.png","from":null}`
+      ),
+      ...[0, 1, 2].map((i) => `fcall@0 read_file {"folder":"Art","path":"d${i}.pdf","from":null}`)
+    ]
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(s.id, e.h.draft(['Look at all', ...lines0].join('\n')))
+    for (const k of [0, 1, 2, 3, 5, 6]) {
+      const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting', k)
+      await e.h.ok(s.id, a.id, t.key)
+    }
+    const done = reply(await e.h.idle(s.id))
+    const got = cards(done)
+    expect(got.map((c) => c.status)).toEqual([
+      'done',
+      'done',
+      'done',
+      'done',
+      'refused',
+      'done',
+      'done',
+      'refused'
+    ])
+    expect(got[4].note).toMatch(/4 images already/)
+    expect(got[7].note).toMatch(/2 PDFs already/)
   })
 })

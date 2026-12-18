@@ -554,7 +554,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       ...fileTools({
         folders: () => fileAccess.folders,
         explorer: () => fileAccess.explorer,
-        chatTitle: (id) => db.sessions.get(id)?.title
+        chatTitle: (id) => db.sessions.get(id)?.title,
+        kindOf: (id) => registry.get(id)?.info.kind
       })
     ],
     // What file cards show (Phase 12b): memory only, read by the PC's window.

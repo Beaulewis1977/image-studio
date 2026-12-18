@@ -64,6 +64,7 @@ import {
   type SearchHit,
   type SearchResult
 } from '@shared/files'
+import { kindsWords } from '@shared/file-tools'
 import { log } from '../core/logger'
 import { decodeText, isPdf } from '../edits/documents'
 import { inspectImage, sniffType } from '../edits/inspect'
@@ -554,7 +555,7 @@ export class FileExplorer {
       const r = await this.d.guard.resolve(id, names, 'file')
       const type = fileTypeOf(names.at(-1) ?? '')
       if (type === 'shortcut') throw new FileAccessError('shortcut')
-      if (!kinds.includes(type)) throw new FileAccessError('ai-kind')
+      if (!kinds.includes(type)) throw new FileAccessError('ai-kind', kindsWords(kinds))
       if (isOnlineOnly(r.st)) throw new FileAccessError('online-only')
       const max = readLimit(type)
       if (r.st.size > BigInt(max)) throw new FileAccessError('too-large', tooLargeWords(type))

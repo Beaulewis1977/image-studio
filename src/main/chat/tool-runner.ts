@@ -56,6 +56,7 @@ import type { AppSettings } from '@shared/types'
 import type { ProviderRegistry } from '../providers/registry'
 import {
   ProviderError,
+  type ContextFile,
   type ContextImage,
   type ContextItem,
   type JobHandle,
@@ -195,13 +196,18 @@ export class ToolRunner {
   ): Promise<{ item: ContextItem; cost: Cost }> {
     const h = this.h
     const at = rt.log.get(asstId)?.text.length ?? 0
-    const answer = (output: string, images: ContextImage[] = []): ContextItem => ({
+    const answer = (
+      output: string,
+      images: ContextImage[] = [],
+      files: ContextFile[] = []
+    ): ContextItem => ({
       key: `${asstId}:${call.id}`,
       role: 'tool',
       callId: call.id,
       name: call.name,
       output,
-      images
+      images,
+      ...(files.length ? { files } : {})
     })
     // 1. A call that already ran (in a reply picked up after a restart) never runs again.
     if (h.jobs.forMessage(asstId).some((j) => j.key === call.id))
@@ -359,7 +365,9 @@ export class ToolRunner {
         ...fileShown.info,
         to: `${prov?.info.label ?? ref.provider} · ${turn.chatInfo?.label ?? ref.model}`,
         keeps: keepsWords(ref.provider, prov?.info.kind, !!turn.stored),
-        adds: this.adds(turn, fileShown.adds.chars, fileShown.adds.images)
+        ...(fileShown.adds
+          ? { adds: this.adds(turn, fileShown.adds.chars, fileShown.adds.images) }
+          : {})
       }
     }
     /** Not sent (Cancel, a stop, a hard stop): a file tool logs it. */
@@ -756,7 +764,7 @@ export class ToolRunner {
         await h.paid.settle(sid, rt, asstId, job.id, cost, {
           keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
         })
-        return { item: answer(result.output, result.images ?? []), cost }
+        return { item: answer(result.output, result.images ?? [], result.documents ?? []), cost }
       } finally {
         saved()
       }

@@ -30,6 +30,8 @@ export const AI_LIMITS = {
   /** Images and PDFs sent in one reply. */
   replyImages: 4,
   replyPdfs: 2,
+  /** An image read for the chat model, at most (OpenAI's inline limit is about 15.7 MB). */
+  imageBytes: 15_000_000,
   /** File tool calls in one reply (each is a card). */
   replyCalls: 20,
   /** A search's words, at most. */
@@ -78,8 +80,9 @@ export interface FileCardInfo {
 /** The content a file card shows: exactly what goes (PC only, memory only). */
 export type FileCardContent =
   | { what: 'names' | 'text'; text: string }
-  | { what: 'image'; bytes: Uint8Array; mime: string; width: number; height: number }
-  | { what: 'pdf'; size: number }
+  /** `text`: the line that goes with it (between its markers). */
+  | { what: 'image'; text: string; bytes: Uint8Array; mime: string; width: number; height: number }
+  | { what: 'pdf'; text: string; size: number }
 
 /** An approved folder the AI may read, by the name the chat model uses. */
 export interface AiFolderLabel {
@@ -122,6 +125,17 @@ export function pathNames(path: unknown): { names: string[] } | { problem: strin
         problem: `“${clip(n, 80)}” can’t be used: give names below the folder, separated by /, with no drive, “..”, “:” or other special names.`
       }
   return { names }
+}
+
+/** What the AI can read with this chat model, in words ("text files, PNG, JPEG and WebP images and PDFs"). */
+export function kindsWords(kinds: readonly string[]): string {
+  const parts = [
+    'text files',
+    ...(kinds.includes('image') ? ['PNG, JPEG and WebP images'] : []),
+    ...(kinds.includes('pdf') ? ['PDFs'] : [])
+  ]
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]
+  return `With this chat model the AI can read ${list} only.`
 }
 
 /** Text cut for a card or a message (whitespace folded). */
