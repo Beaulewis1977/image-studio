@@ -1308,7 +1308,7 @@ export class ChatService {
         ? 'none'
         : forced
           ? 'tools'
-          : this.native(send, chatInfo)
+          : this.native(send, chatInfo, { phone, animate })
             ? 'native'
             : chatInfo?.chat?.functionTools && imageInfo?.image
               ? 'tools'
@@ -1700,7 +1700,9 @@ export class ChatService {
         (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
       ) {
         includesImage = true
-        const native = send.mode === 'chat' && this.native(send, chatInfo)
+        const native =
+          send.mode === 'chat' &&
+          this.native(send, chatInfo, { phone: origin === 'phone', animate: !!draft.animate })
         // A follow-up with nothing attached ("make the sky darker") may edit an
         // earlier image: OpenAI's built-in tool, or the app's edit_image when the
         // image model can edit (1.7.1). It counts as one input image, priced by
@@ -1994,7 +1996,12 @@ export class ChatService {
   }
 
   /** The chat model drives its provider's own image tool with this image model. */
-  private native(send: SendOptions, chatInfo: ModelInfo | undefined): boolean {
+  private native(
+    send: SendOptions,
+    chatInfo: ModelInfo | undefined,
+    /** The message is from the phone, or "Animate SVG" (no file tools then). */
+    o: { phone?: boolean; animate?: boolean } = {}
+  ): boolean {
     // With the daily cap on, images go through the app's own tools: their
     // prompt is known before each image request is sent, so its cost is
     // bounded exactly (the built-in tool's prompt, written by the chat model,
@@ -2002,7 +2009,28 @@ export class ChatService {
     // A project set to "Use the app's image tools" (Phase 14a): file names from
     // the chat model and "read the skill first" work there (no partial previews).
     if (send.appImageTools && chatInfo?.chat?.functionTools) return false
+    // The file tools are offered (Phase 12b, round 1 of the review): the
+    // built-in tool could make an image in the same step as a read, and it
+    // can't be held for the next step, so the app's image tools make them.
+    if (chatInfo?.chat?.functionTools && this.fileToolsOffered(send, chatInfo, o)) return false
     return !this.capOn() && !this.gifOut(send) && this.nativeTool(send, chatInfo)
+  }
+
+  /** The file tools (Phase 12b) would be offered with this message: a folder the AI may read, on the PC. */
+  private fileToolsOffered(
+    send: SendOptions,
+    chatInfo: ModelInfo | undefined,
+    o: { phone?: boolean; animate?: boolean }
+  ): boolean {
+    const turn: TurnInfo = {
+      send,
+      chatInfo,
+      imagePath: 'tools',
+      capTool: false,
+      ...(o.phone ? { phone: true } : {}),
+      ...(o.animate ? { animate: true } : {})
+    }
+    return this.tools.offered(turn).some((t) => !!t.fileCard)
   }
 
   /**
