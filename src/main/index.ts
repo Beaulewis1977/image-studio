@@ -1218,7 +1218,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
           db.flush(),
           trash.flush(),
           endpoints.flush(),
-          // File access (Phase 12a): a removal whose save failed is saved now.
+          // File access (Phase 12a): only a change not saved yet (a removal
+          // whose save failed); nothing changed, nothing is written.
           folderStore.flush()
         ]).catch(() => undefined)
         await fake?.close().catch(() => undefined)

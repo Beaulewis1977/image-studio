@@ -11,7 +11,10 @@
 // An entry only counts once it's saved. Removing takes effect at once (the
 // next access is refused), even before the file is written; a removal whose
 // save fails says so (it could come back after a restart), stays removed in
-// memory, and is saved again a little later and when the app quits.
+// memory, and is saved again a little later and when the app quits. The quit
+// writes the file only then (a change not saved yet): a file that couldn't
+// be read at the start (the list was empty in memory) is never replaced by
+// an empty list when nothing changed.
 //
 // A hand-edited file can't add a folder the app wouldn't: every entry is
 // checked again when the file is read, and one that fails is left out.
@@ -86,6 +89,8 @@ export class FolderStore {
   private queue: Promise<unknown> = Promise.resolve()
   /** Being saved: not approved until the save is done. */
   private readonly saving = new Set<string>()
+  /** A change whose save failed (a removal): written again when the app quits. */
+  private unsaved = false
 
   constructor(
     path: string,
@@ -154,6 +159,8 @@ export class FolderStore {
       this.store.set({ version: 1, folders: [...list, entry] })
       try {
         await this.store.flush()
+        // The whole list as it is now was written (an earlier unsaved removal too).
+        this.unsaved = false
       } catch (err) {
         // Not saved: not approved (only this entry goes; anything else as it is now).
         this.store.set({
@@ -191,14 +198,23 @@ export class FolderStore {
           return false
         }
       )
+      this.unsaved = !saved
       log.info('A folder was removed from file access')
       return { folder: gone, saved }
     })
   }
 
-  /** Write the list now (when the app quits: a removal not saved yet is saved). */
+  /**
+   * When the app quits: write the list only if a change isn't saved yet (a
+   * removal whose save failed). Nothing changed: nothing is written, so a
+   * file that couldn't be read at the start keeps its folders.
+   */
   flush(): Promise<void> {
-    return this.serial(() => this.store.flush())
+    return this.serial(async () => {
+      if (!this.unsaved) return
+      await this.store.flush()
+      this.unsaved = false
+    })
   }
 
   /** Saves under way, done. */

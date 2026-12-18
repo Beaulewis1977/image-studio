@@ -3,7 +3,7 @@
 // many), a save that fails, a hand-edited file, and the log's lines, filter,
 // trimming and clearing. Never a real folder of yours.
 
-import { lstat, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { realpath } from 'node:fs/promises'
@@ -148,6 +148,28 @@ describe('approved folders', () => {
     // The retry is scheduled: idle() runs it now instead of waiting.
     await store.idle()
     expect(JSON.parse(await readFile(file, 'utf8')).folders).toEqual([])
+  })
+
+  it('the quit writes nothing when nothing changed: a file unreadable at the start keeps its folders', async () => {
+    const art = await store.add(join(root, 'Art'))
+    const file = join(data, FILE_ACCESS_FILE)
+    const before = await readFile(file, 'utf8')
+    // At the next start file-access.json can't be read (a folder in its
+    // place, as a lock would): the list in memory is empty.
+    await rename(file, `${file}.aside`)
+    await mkdir(file)
+    const next = newStore()
+    await next.load()
+    expect(next.list()).toEqual([])
+    // Readable again later; nothing changed meanwhile; the app quits.
+    await rmdir(file)
+    await rename(`${file}.aside`, file)
+    await next.flush()
+    await next.idle()
+    expect(await readFile(file, 'utf8')).toBe(before)
+    const after = newStore()
+    await after.load()
+    expect(after.list()).toEqual([art])
   })
 
   it('a folder whose save fails isn’t approved', async () => {
