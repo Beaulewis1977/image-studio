@@ -52,6 +52,7 @@ import { pdf } from './doc-fixtures'
 import { inspectImage } from '../src/main/edits/inspect'
 import { sampleGif } from '../src/main/fixtures/gif'
 import { chatChanged, until } from './until'
+import { messagesPath } from '../src/main/chat/session-log'
 import { FILES_CHANGED, requestBound, requestSize } from '../src/main/chat/service'
 import type { ChatRequest, ContextImage } from '../src/main/providers/types'
 
@@ -598,6 +599,98 @@ describe('a folder turned off or removed after something from it was sent', () =
     const done = reply(await e.h.idle(s.id))
     expect(done.notices ?? []).not.toContain(FILES_CHANGED)
     expect(posts(e.h)).toHaveLength(2)
+  })
+})
+
+describe('a reply picked up after a restart', () => {
+  it('never offers the file tools (a Cancel given before the restart isn’t known): a read it asked for is refused, no card', async () => {
+    const e = await setup('recovered')
+    const s = e.h.chat.createSession()
+    const text = 'What is in my folder?\nfcall@0 list_folder {"folder":"Art","path":null}'
+    // A background reply at the provider that asks for a listing (what the
+    // app had started, with the file tools offered, before it closed).
+    const res = await fetch(`${e.h.fake.base}/responses`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${e.h.key.value}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gpt-6.2-sol',
+        input: text,
+        background: true,
+        store: true,
+        tools: [{ type: 'function', name: LIST_FOLDER, parameters: {} }]
+      })
+    })
+    const resp = (await res.json()) as { id: string }
+    const t = Date.now()
+    await mkdir(join(e.h.dataDir, 'db', 'messages'), { recursive: true })
+    const user: Message = {
+      id: 'u1',
+      sessionId: s.id,
+      role: 'user',
+      createdAt: t,
+      updatedAt: t,
+      status: 'done',
+      text,
+      send: e.h.draft(text) as never
+    }
+    const asst: Message = {
+      id: 'a1',
+      sessionId: s.id,
+      role: 'assistant',
+      createdAt: t + 1,
+      updatedAt: t + 1,
+      status: 'streaming',
+      text: '',
+      replyTo: 'u1',
+      items: [],
+      jobId: 'j1'
+    }
+    await writeFile(
+      messagesPath(e.h.dataDir, s.id),
+      [user, asst].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
+    await writeFile(
+      join(e.h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({
+        t: 'job',
+        j: {
+          id: 'j1',
+          sessionId: s.id,
+          messageId: 'a1',
+          op: 'chat',
+          provider: 'openai',
+          model: 'gpt-6.2-sol',
+          state: 'running',
+          handle: { provider: 'openai', op: 'chat', id: resp.id, cursor: '0', data: {} },
+          createdAt: t,
+          updatedAt: t
+        }
+      }) + '\n'
+    )
+    const before = posts(e.h).length
+    await e.h.restart()
+    await e.h.chat.recover()
+    // It ends, or a card waits for you (which it mustn't).
+    await until(
+      'the picked-up reply to end or wait',
+      async () => {
+        const a = reply(await e.h.messages(s.id))
+        return a.status !== 'streaming' || cards(a).some((c) => c.status === 'waiting')
+      },
+      chatChanged(e.h.chat, s.id)
+    )
+    expect(cards(reply(await e.h.messages(s.id))).map((c) => c.status)).not.toContain('waiting')
+    const done = reply(await e.h.idle(s.id))
+    expect(cards(done)).toHaveLength(1)
+    expect(cards(done)[0]).toMatchObject({ name: LIST_FOLDER, status: 'failed' })
+    expect(cards(done)[0].file).toBeUndefined()
+    expect(e.previews.size()).toBe(0)
+    // Its next step offers no file tool, and nothing was listed.
+    const later = posts(e.h).slice(before)
+    expect(later.length).toBeGreaterThan(0)
+    for (const b of later) expect(toolNames(b)).not.toContain(LIST_FOLDER)
+    expect(JSON.stringify(later)).not.toContain('fox-sketch')
+    expect((await lines(e)).filter((l) => l.action === 'list')).toEqual([])
   })
 })
 

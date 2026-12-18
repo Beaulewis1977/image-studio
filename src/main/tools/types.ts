@@ -76,6 +76,12 @@ export interface TurnInfo {
   /** A "Write the prompt" message (Phase 14b): no file tools (Phase 12b). */
   helper?: boolean
   /**
+   * A reply picked up after a restart (Phase 12b, round 1 of the review): no
+   * file tools (a Cancel given before the restart, which turned them off for
+   * the rest of the reply, isn't known any more).
+   */
+  recovered?: boolean
+  /**
    * The chat model's provider keeps this reply's requests (OpenAI with
    * Resumable replies on: store: true). Said on a file card (Phase 12b).
    */

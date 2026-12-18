@@ -17,7 +17,8 @@
 //   the content in it goes through the whole gate as always.
 // - Offered in Chat and General mode, on the PC: never for a message sent
 //   from the phone, never in Direct mode, "Write the prompt" or Animate SVG,
-//   and only while a folder has "The AI may read" on.
+//   never in a reply picked up after a restart, and only while a folder has
+//   "The AI may read" on.
 // - Every access is a line in the access log (`by: ai`): sent or not, never
 //   the content. Every refusal too.
 // - Custom endpoints get the tools without `strict`: each tool checks its own
@@ -257,6 +258,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
       !turn.phone &&
       !turn.helper &&
       !turn.animate &&
+      !turn.recovered &&
       turn.send.mode !== 'direct' &&
       labels().length > 0,
     estimate: () => ({ estimate: FREE }),

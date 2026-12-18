@@ -1296,7 +1296,9 @@ export class ChatService {
     animate = false,
     phone = false,
     /** A "Write the prompt" message (Phase 14b): no file tools. */
-    helper = false
+    helper = false,
+    /** A reply picked up after a restart (Phase 12b): no file tools. */
+    recovered = false
   ): TurnInfo {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -1321,6 +1323,7 @@ export class ChatService {
       ...(animate ? { animate: true } : {}),
       ...(phone ? { phone: true } : {}),
       ...(helper ? { helper: true } : {}),
+      ...(recovered ? { recovered: true } : {}),
       // Its requests are kept by the provider (OpenAI's store: true while
       // Resumable replies is on): a file card says so (Phase 12b).
       ...(this.d.settings().advanced.resumableChats && chatInfo?.known !== false
@@ -3614,7 +3617,10 @@ export class ChatService {
         resume?.chatMode,
         !!user.animate,
         user.origin === 'phone' || !!live.phone,
-        !!user.helper
+        !!user.helper,
+        // Picked up after a restart: what you chose on its file cards (a
+        // Cancel) isn't known any more, so no file tools (Phase 12b).
+        !!resume
       ),
       user.attachments,
       !!layered(user) || !!user.helperLayer
