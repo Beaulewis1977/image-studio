@@ -9,7 +9,8 @@
 // reason). The approval's generation is checked right before every disk
 // access and before anything is returned: removing a folder stops its
 // listings, searches and queued thumbnails at their next step, and nothing
-// read from it is returned. What's read:
+// read from it is returned (an attach already past its read and its last
+// check is copied in as usual). What's read:
 // - listing and search: names, and lstat for each entry's kind, size and
 //   date (never readdir's own kinds: Windows reports every reparse point,
 //   OneDrive's files included, as a link there); links, junctions and
@@ -26,7 +27,9 @@
 //   a PDF's size only; an online-only file only once you ask;
 // - an attach: the same bytes as the preview (by SHA-256; a file changed
 //   since is refused), into the app through the same path as Attach images
-//   and Attach a file (its checks and limits), never anything else.
+//   and Attach a file (its checks and limits), never anything else; the
+//   folder's approval is checked last after the read, before the copy (a
+//   file read while approved is attached as usual).
 
 import { createHash } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
@@ -571,10 +574,11 @@ export class FileExplorer {
       }
       const bytes = await this.d.guard.read(r, readLimit(type))
       if (sha(bytes) !== sha256) throw new FileAccessError('mismatch')
+      // The last check, after the read and right before the copy: removed by
+      // now, nothing is copied in or kept. Read while it was approved, it's
+      // attached as usual, even if the folder is removed while it's copied.
       this.d.guard.live(r)
       const res = await this.d.attach(bytes, name, type !== 'image')
-      // Removed while it was copied in: not attached (the app's copy stays unused).
-      this.d.guard.live(r)
       // Attach's own checks (its kind, size, content) refused it: logged too.
       if (!res.ok) this.refusedAttach(r, names)
       if (res.ok)

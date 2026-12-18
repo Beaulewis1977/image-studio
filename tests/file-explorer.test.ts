@@ -9,7 +9,17 @@
 // and hold a folder's read until the test lets it go.
 
 import { createHash } from 'node:crypto'
-import { link, mkdir, rename, rmdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import {
+  link,
+  mkdir,
+  readdir,
+  rename,
+  rmdir,
+  stat,
+  symlink,
+  utimes,
+  writeFile
+} from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachResult } from '../src/shared/api'
@@ -34,7 +44,9 @@ const fsHook = vi.hoisted(() => ({
     after?: () => Promise<void>
   },
   /** Runs before each lstat (the test's moment in between). */
-  beforeLstat: null as null | ((p: string) => Promise<void>)
+  beforeLstat: null as null | ((p: string) => Promise<void>),
+  /** Runs once a file is opened (the test's moment in between). */
+  afterOpen: null as null | (() => void)
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -44,7 +56,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     open: (async (p: string, ...rest: unknown[]) => {
       fsHook.opened.push(String(p))
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (real.open as any)(p, ...rest)
+      const fh = await (real.open as any)(p, ...rest)
+      fsHook.afterOpen?.()
+      return fh
     }) as typeof real.open,
     lstat: (async (p: string, ...rest: unknown[]) => {
       fsHook.looked.push(String(p))
@@ -143,6 +157,7 @@ beforeEach(async () => {
   fsHook.holdDir = null
   fsHook.aroundDir = null
   fsHook.beforeLstat = null
+  fsHook.afterOpen = null
   explorer = new FileExplorer({
     guard,
     folders: { list: () => folders } as never,
@@ -164,6 +179,7 @@ afterEach(async () => {
   fsHook.holdDir = null
   fsHook.aroundDir = null
   fsHook.beforeLstat = null
+  fsHook.afterOpen = null
   await db.flush()
   await removeTemp(root)
 })
@@ -527,15 +543,37 @@ describe('previews', () => {
 })
 
 describe('attach', () => {
-  it('a folder removed while its file is copied in: not attached, not logged as attached', async () => {
+  /** Every file in the app's uploads folder (its copies of attached files). */
+  const uploaded = (): Promise<string[]> =>
+    readdir(join(data, 'uploads'), { recursive: true }).catch(() => [] as string[])
+
+  it('a folder removed while its file is read: refused, and nothing is copied in or kept', async () => {
     const p = await explorer.preview(ID, ['fox.png'])
     const sha256 = p.ok && 'sha256' in p.preview ? p.preview.sha256 : ''
-    duringAttach = () => void (folders = [])
+    fsHook.afterOpen = () => void (folders = [])
+    let copying = false
+    duringAttach = () => void (copying = true)
     expect(await explorer.attach(ID, ['fox.png'], sha256, 's-1')).toMatchObject({
       ok: false,
       error: REFUSED.removed
     })
-    expect((await accessLog.list()).map((e) => e.action)).toEqual(['refused', 'preview'])
+    expect(copying).toBe(false)
+    expect(await uploaded()).toEqual([])
+    expect(db.assets.list()).toEqual([])
+    expect((await accessLog.list()).map((e) => [e.action, e.code])).toEqual([
+      ['refused', 'removed'],
+      ['preview', undefined]
+    ])
+  })
+
+  it('a folder removed while its file is copied in: read while approved, so attached as usual', async () => {
+    const p = await explorer.preview(ID, ['fox.png'])
+    const sha256 = p.ok && 'sha256' in p.preview ? p.preview.sha256 : ''
+    duringAttach = () => void (folders = [])
+    const r = await explorer.attach(ID, ['fox.png'], sha256, 's-1')
+    expect(r).toMatchObject({ ok: true, asset: { originalName: 'fox.png' } })
+    expect(db.assets.list().map((a) => a.id)).toEqual([r.ok && r.asset.id])
+    expect((await accessLog.list()).map((e) => e.action)).toEqual(['attach', 'preview'])
   })
 
   const attach = (names: string[], s: string, sid = 's-1'): Promise<AttachResult> =>
