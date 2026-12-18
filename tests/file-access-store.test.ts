@@ -197,6 +197,98 @@ describe('approved folders', () => {
     expect(store.list()).toEqual([f])
   })
 
+  describe('“The AI may read” (Phase 12b)', () => {
+    it('starts off; on is saved and read back after a restart; off at once; removing turns it off', async () => {
+      const art = await store.add(join(root, 'Art'))
+      const notes = await store.add(join(root, 'Notes'))
+      const file = join(data, FILE_ACCESS_FILE)
+      expect(store.aiOn(art.id)).toBe(false)
+      expect(store.aiFolders()).toEqual([])
+      // An approval's own entry is its generation in the guard: switching
+      // never ends a listing or a preview under way.
+      const r = await guard.resolve(art.id, ['Cards', 'fox.png'], 'file')
+      expect(await store.setAi(art.id, true)).toEqual({ folder: art, saved: true })
+      expect(store.aiOn(art.id)).toBe(true)
+      expect(store.aiFolders()).toEqual([art])
+      expect(store.list()[0]).toBe(art)
+      expect(guard.stillApproved(r)).toBe(true)
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+        version: 1,
+        folders: [art, notes],
+        ai: [art.id]
+      })
+      const again = newStore()
+      await again.load()
+      expect(again.aiFolders().map((f) => f.id)).toEqual([art.id])
+      // Off: at once, and saved.
+      const off = store.setAi(art.id, false)
+      expect(store.aiOn(art.id)).toBe(false)
+      expect(await off).toEqual({ folder: art, saved: true })
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+        version: 1,
+        folders: [art, notes]
+      })
+      // On again, then the folder removed: off; added again: a new approval, off.
+      await store.setAi(art.id, true)
+      await store.remove(art.id)
+      expect(store.aiOn(art.id)).toBe(false)
+      expect(JSON.parse(await readFile(file, 'utf8')).ai).toBeUndefined()
+      const back = await store.add(join(root, 'Art'))
+      expect(store.aiOn(back.id)).toBe(false)
+      expect(await store.setAi('0000000000000000', true)).toBeNull()
+    })
+
+    it('on counts only once it’s saved: a save that fails leaves it off', async () => {
+      const art = await store.add(join(root, 'Art'))
+      const file = join(data, FILE_ACCESS_FILE)
+      const inner = (store as unknown as { store: { flush(): Promise<void> } }).store
+      const flush = inner.flush.bind(inner)
+      let during: boolean | undefined
+      inner.flush = async () => {
+        during ??= store.aiOn(art.id)
+        return flush()
+      }
+      await store.setAi(art.id, true)
+      expect(during).toBe(false)
+      expect(store.aiOn(art.id)).toBe(true)
+      inner.flush = flush
+      await store.setAi(art.id, false)
+      // file-access.json can't be written: a folder is in its place.
+      await unlink(file)
+      await mkdir(file)
+      await expect(store.setAi(art.id, true)).rejects.toThrow()
+      expect(store.aiOn(art.id)).toBe(false)
+      await rmdir(file)
+    })
+
+    it('off whose save fails says so, stays off, and is saved again when the app quits', async () => {
+      const art = await store.add(join(root, 'Art'))
+      await store.setAi(art.id, true)
+      const file = join(data, FILE_ACCESS_FILE)
+      await unlink(file)
+      await mkdir(file)
+      expect(await store.setAi(art.id, false)).toEqual({ folder: art, saved: false })
+      expect(store.aiOn(art.id)).toBe(false)
+      await rmdir(file)
+      await store.flush()
+      expect(JSON.parse(await readFile(file, 'utf8')).ai).toBeUndefined()
+    })
+
+    it('a hand-edited list keeps only ids of approved folders, once each', async () => {
+      const art = await store.add(join(root, 'Art'))
+      const file = join(data, FILE_ACCESS_FILE)
+      const saved = JSON.parse(await readFile(file, 'utf8'))
+      await writeFile(
+        file,
+        JSON.stringify({ ...saved, ai: [art.id, art.id, 'ffffffffffffffff', 3, null] })
+      )
+      const again = newStore()
+      await again.load()
+      expect(again.aiFolders()).toEqual([art])
+      expect(again.aiOn('ffffffffffffffff')).toBe(false)
+    })
+  })
+
   it('a hand-edited file can’t approve what the app wouldn’t', async () => {
     const good = {
       id: '0123456789abcdef',

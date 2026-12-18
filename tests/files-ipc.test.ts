@@ -106,6 +106,25 @@ describe('file access’s channels', () => {
     ])
   })
 
+  it('“The AI may read” takes an approved folder’s id and on or off only (Phase 12b)', async () => {
+    await call('files:setAi', ID, true)
+    await call('files:setAi', ID, false)
+    for (const [id, on] of [
+      ['C:\\Users\\alex\\Pictures', true],
+      [ID, 'true'],
+      [ID, 1],
+      [ID, undefined]
+    ] as const)
+      await expect(call('files:setAi', id, on), JSON.stringify([id, on])).rejects.toThrow()
+    expect(calls.filter((c) => c.name !== 'badRequest')).toEqual([
+      { name: 'setAi', args: [ID, true] },
+      { name: 'setAi', args: [ID, false] }
+    ])
+    expect(calls.filter((c) => c.name === 'badRequest').map((c) => c.args)).toEqual(
+      Array.from({ length: 4 }, () => ['switch'])
+    )
+  })
+
   it('approve only through the folder picker, and never in fixtures mode', async () => {
     expect(await call('files:add')).toBeNull()
     expect(electron.dialogs).toEqual([

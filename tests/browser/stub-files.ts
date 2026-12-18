@@ -50,6 +50,8 @@ export interface FilesStubState {
   removeUnsaved?: boolean
   /** A large image's preview picture: bytes that don't show (it never loads). */
   brokenLargePicture?: boolean
+  /** Turning "The AI may read" on fails to save (it stays off). */
+  aiSaveFails?: boolean
 }
 
 /** A 1×1 PNG (every image's preview and thumbnail in the stub). */
@@ -77,6 +79,7 @@ export function sampleFolders(): StubFolder[] {
       path: 'C:\\Users\\alex\\Pictures\\Art',
       addedAt: T,
       state: 'ok',
+      ai: false,
       tree: {
         'fox.png': file(412_000, { image: { width: 1600, height: 1200 } }),
         'big 8k.png': file(48_000_000, { image: { width: 7680, height: 7680 } }),
@@ -101,6 +104,7 @@ export function sampleFolders(): StubFolder[] {
       path: 'C:\\Users\\alex\\Documents\\Notes',
       addedAt: T + 1,
       state: 'ok',
+      ai: false,
       tree: {
         'todo.txt': file(40, { text: 'Print the fox card\nOrder paper\n' }),
         'recipes.csv': file(60, { text: 'id,title\nRS-1,Soup\n' }),
@@ -136,7 +140,8 @@ const info = (f: StubFolder): FolderInfo => ({
   path: f.path,
   addedAt: f.addedAt,
   state: f.state,
-  ...(f.problem ? { problem: f.problem } : {})
+  ...(f.problem ? { problem: f.problem } : {}),
+  ai: f.ai
 })
 
 export function filesApi(
@@ -148,6 +153,7 @@ export function filesApi(
   | 'fileFolders'
   | 'approveFolder'
   | 'removeFolder'
+  | 'setFolderAi'
   | 'listFolder'
   | 'searchFiles'
   | 'fileThumb'
@@ -212,6 +218,7 @@ export function filesApi(
         path: next.path,
         addedAt: Date.now(),
         state: 'ok',
+        ai: false,
         tree: {}
       })
     },
@@ -229,6 +236,26 @@ export function filesApi(
         path: f.path
       })
       return { ok: true, folder: { id, name: f.name }, saved: !s.removeUnsaved }
+    },
+    setFolderAi: async (id, on) => {
+      log('setFolderAi', id, on)
+      const f = folder(id)
+      if (!f) return refused('not-approved')
+      if (on && s.aiSaveFails)
+        return {
+          ok: false,
+          code: 'failed',
+          error: 'It couldn’t be saved, so it stays off. Try again.'
+        }
+      f.ai = on
+      s.log.push({
+        t: Date.now(),
+        by: 'you',
+        action: on ? 'ai-on' : 'ai-off',
+        folderId: id,
+        folder: f.name
+      })
+      return { ok: true, folder: info(f), saved: true }
     },
     listFolder: async (id, names) => {
       log('listFolder', id, names)

@@ -55,7 +55,9 @@ const ACTION_WORDS: Record<AccessLogEntry['action'], string> = {
   preview: 'Previewed',
   attach: 'Attached',
   show: 'Shown in folder',
-  refused: 'Refused'
+  refused: 'Refused',
+  'ai-on': 'The AI may read',
+  'ai-off': 'The AI may no longer read'
 }
 
 const TRIED_WORDS: Record<NonNullable<AccessLogEntry['tried']>, string> = {
@@ -66,7 +68,8 @@ const TRIED_WORDS: Record<NonNullable<AccessLogEntry['tried']>, string> = {
   thumbnail: 'a thumbnail',
   preview: 'a preview',
   attach: 'attaching',
-  show: 'Show in folder'
+  show: 'Show in folder',
+  switch: '“The AI may read”'
 }
 
 /** One log line in words. */

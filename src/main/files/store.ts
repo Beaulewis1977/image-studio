@@ -18,6 +18,15 @@
 //
 // A hand-edited file can't add a folder the app wouldn't: every entry is
 // checked again when the file is read, and one that fails is left out.
+//
+// "The AI may read" (Phase 12b): the ids of the folders the chat model's file
+// tools may use, off for every folder until you turn it on (a folder approved
+// before 1.12.0 too). Kept apart from the entries (an entry's own object is
+// its approval's generation in the guard: switching never ends a listing or
+// a preview under way). Turning it on counts only once it's saved; turning it
+// off takes effect at once, like a removal (saved right after, and again when
+// the app quits if that fails). Removing a folder turns it off; adding it again
+// starts off.
 
 import { randomBytes } from 'node:crypto'
 import { basename } from 'node:path'
@@ -43,6 +52,8 @@ const folderSchema = z.object({
 interface FileAccessFile {
   version: 1
   folders: ApprovedFolder[]
+  /** The folders the AI may read (Phase 12b), by id; absent: none. */
+  ai?: string[]
 }
 
 const empty = (): FileAccessFile => ({ version: 1, folders: [] })
@@ -59,7 +70,15 @@ export function parseFolders(raw: unknown): FileAccessFile {
     }
     out.push(r.data)
   }
-  return { version: 1, folders: out }
+  // The AI's folders: only ids of folders in the list, once each.
+  const ids = (raw as { ai?: unknown } | null)?.ai
+  const ai = Array.isArray(ids)
+    ? ids.filter(
+        (id, i, all): id is string =>
+          typeof id === 'string' && all.indexOf(id) === i && out.some((f) => f.id === id)
+      )
+    : []
+  return { version: 1, folders: out, ...(ai.length ? { ai } : {}) }
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -91,6 +110,8 @@ export class FolderStore {
   private readonly saving = new Set<string>()
   /** A change whose save failed (a removal): written again when the app quits. */
   private unsaved = false
+  /** Being turned on for the AI: not on until its save is done. */
+  private readonly pendingAi = new Set<string>()
 
   constructor(
     path: string,
@@ -105,6 +126,12 @@ export class FolderStore {
     const run = this.queue.then(fn, fn)
     this.queue = run.catch(() => undefined)
     return run
+  }
+
+  /** The list and the AI's folders as they'll be kept (only ids still in the list). */
+  private put(folders: ApprovedFolder[], ai: readonly string[] = this.store.value.ai ?? []): void {
+    const keep = ai.filter((id) => folders.some((f) => f.id === id))
+    this.store.set({ version: 1, folders, ...(keep.length ? { ai: keep } : {}) })
   }
 
   /** Read the file; every entry checked again (the guard's rules, nesting, how many). */
@@ -125,6 +152,9 @@ export class FolderStore {
       kept.push(f)
     }
     this.store.value.folders = kept
+    const ai = (this.store.value.ai ?? []).filter((id) => kept.some((f) => f.id === id))
+    if (ai.length) this.store.value.ai = ai
+    else delete this.store.value.ai
   }
 
   /** The approved folders now (one still being saved isn't yet). */
@@ -156,17 +186,14 @@ export class FolderStore {
         addedAt: this.now()
       }
       this.saving.add(entry.id)
-      this.store.set({ version: 1, folders: [...list, entry] })
+      this.put([...list, entry])
       try {
         await this.store.flush()
         // The whole list as it is now was written (an earlier unsaved removal too).
         this.unsaved = false
       } catch (err) {
         // Not saved: not approved (only this entry goes; anything else as it is now).
-        this.store.set({
-          version: 1,
-          folders: this.store.value.folders.filter((f) => f.id !== entry.id)
-        })
+        this.put(this.store.value.folders.filter((f) => f.id !== entry.id))
         await this.store.flush().catch(() => undefined)
         throw err
       } finally {
@@ -187,7 +214,7 @@ export class FolderStore {
     const gone = this.list().find((f) => f.id === id) ?? null
     if (!gone) return Promise.resolve(null)
     // Out of the list now: the next access is refused, whatever the disk does.
-    this.store.set({ version: 1, folders: this.store.value.folders.filter((f) => f.id !== id) })
+    this.put(this.store.value.folders.filter((f) => f.id !== id))
     return this.serial(async () => {
       const saved = await this.store.flush().then(
         () => true,
@@ -201,6 +228,71 @@ export class FolderStore {
       this.unsaved = !saved
       log.info('A folder was removed from file access')
       return { folder: gone, saved }
+    })
+  }
+
+  /** The AI may read this approved folder (Phase 12b). */
+  aiOn(id: string): boolean {
+    return (
+      !this.pendingAi.has(id) &&
+      (this.store.value.ai ?? []).includes(id) &&
+      this.list().some((f) => f.id === id)
+    )
+  }
+
+  /** The approved folders the AI may read, in the list's order. */
+  aiFolders(): readonly ApprovedFolder[] {
+    return this.list().filter((f) => this.aiOn(f.id))
+  }
+
+  /**
+   * Turn "The AI may read" on or off for an approved folder (null: it isn't
+   * approved). On counts only once it's saved (a save that fails throws, and
+   * it stays off). Off takes effect at once; `saved: false`: the save failed,
+   * so it could come back on after a restart (it's saved again a little later
+   * and when the app quits).
+   */
+  setAi(id: string, on: boolean): Promise<{ folder: ApprovedFolder; saved: boolean } | null> {
+    const folder = this.list().find((f) => f.id === id) ?? null
+    if (!folder) return Promise.resolve(null)
+    const without = (): string[] => (this.store.value.ai ?? []).filter((x) => x !== id)
+    if (!on) {
+      // Off now: the next file tool call is refused, whatever the disk does.
+      this.put(this.store.value.folders, without())
+      return this.serial(async () => {
+        const saved = await this.store.flush().then(
+          () => true,
+          (err: unknown) => {
+            log.warn(`Couldn’t save file-access.json: ${(err as Error).message}`)
+            this.store.set(this.store.value)
+            return false
+          }
+        )
+        this.unsaved = !saved
+        return { folder, saved }
+      })
+    }
+    return this.serial(async () => {
+      // Removed meanwhile: nothing to turn on.
+      if (!this.list().some((f) => f.id === id)) return null
+      const before = this.store.value.ai ?? []
+      if (before.includes(id)) return { folder, saved: true }
+      // Saved first, on only then: the store's value is what's written, so it
+      // holds the id while it's written, and the AI's checks read `on` below.
+      this.pendingAi.add(id)
+      this.put(this.store.value.folders, [...before, id])
+      try {
+        await this.store.flush()
+        this.unsaved = false
+      } catch (err) {
+        this.put(this.store.value.folders, without())
+        await this.store.flush().catch(() => undefined)
+        throw err
+      } finally {
+        this.pendingAi.delete(id)
+      }
+      log.info('A folder was opened to the AI’s file tools')
+      return { folder, saved: true }
     })
   }
 

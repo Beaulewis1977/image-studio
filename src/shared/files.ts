@@ -1,6 +1,8 @@
-// PC file access, part 1 (Phase 12a, release 1.11.0): the folders you approve
-// in Settings → File access, and the Files page that browses them. Read-only,
-// and driven only by you (the AI's file tools are Phase 12b). Hard rule 9.
+// PC file access (Phase 12a, release 1.11.0): the folders you approve in
+// Settings → File access, and the Files page that browses them. Read-only.
+// Phase 12b (1.12.0) lets the chat model list, search and read the folders
+// you turn "The AI may read" on for (src/main/tools/file-tools.ts), each
+// access shown to you first. Hard rule 9.
 //
 // Pure data and functions (no Node, no DOM): the check every name starts
 // with, the key and credential names that are never listed or read, what the
@@ -70,6 +72,8 @@ export interface FolderInfo {
   state: FolderState
   /** Why it isn't ok, in words. */
   problem?: string
+  /** The AI's file tools may use it (Phase 12b; off until you turn it on). */
+  ai: boolean
 }
 
 export type EntryKind = 'folder' | 'file' | 'link' | 'shortcut'
@@ -168,19 +172,24 @@ export type FolderResult = FileResult<{ folder: FolderInfo }>
 
 // ─── The access log ──────────────────────────────────────────────────────
 
-/** What a line of the access log is about. */
-export type LogAction = 'approve' | 'remove' | 'preview' | 'attach' | 'show' | 'refused'
-/** What was tried when something was refused. */
+/**
+ * What a line of the access log is about. ai-on / ai-off: you turned "The AI
+ * may read" on or off for a folder (Phase 12b).
+ */
+export type LogAction =
+  'approve' | 'remove' | 'preview' | 'attach' | 'show' | 'refused' | 'ai-on' | 'ai-off'
+/** What was tried when something was refused (switch: "The AI may read"). */
 export type LogTried =
-  'approve' | 'remove' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show'
+  'approve' | 'remove' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show' | 'switch'
 
 /**
  * One line of the access log (file-access-log.ndjson): never a file's
- * content, never a key. `by` is always "you" in 12a (12b adds the AI).
+ * content, never a key. `by`: you (the Files page, Settings), or the AI (its
+ * file tools, Phase 12b).
  */
 export interface AccessLogEntry {
   t: number
-  by: 'you'
+  by: 'you' | 'ai'
   action: LogAction
   folderId?: string
   /** The approved folder's name. */

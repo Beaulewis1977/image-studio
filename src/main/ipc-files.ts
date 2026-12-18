@@ -74,6 +74,13 @@ export function registerFilesIpc(d: FilesIpcDeps): void {
   handle('files:remove', (_e, id: unknown) =>
     checked('remove', () => d.explorer.remove(folderId(id)))
   )
+  // "The AI may read" (Phase 12b): on or off for one approved folder.
+  handle('files:setAi', (_e, id: unknown, on: unknown) =>
+    checked('switch', () => {
+      if (typeof on !== 'boolean') throw new Error('Not on or off.')
+      return d.explorer.setAi(folderId(id), on)
+    })
+  )
   handle('files:list', (_e, id: unknown, names: unknown) =>
     checked('list', () => d.explorer.list(folderId(id), namesArg(names)))
   )

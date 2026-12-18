@@ -101,6 +101,8 @@ let root = ''
 let art = ''
 let data = ''
 let folders: ApprovedFolder[] = []
+/** The folders the AI may read (Phase 12b), as the folder store keeps them. */
+let aiIds = new Set<string>()
 let explorer: InstanceType<typeof FileExplorer>
 let accessLog: InstanceType<typeof AccessLog>
 let db: InstanceType<typeof Database>
@@ -152,6 +154,7 @@ beforeEach(async () => {
   removeLocation = true
   fsHook.opened = []
   fsHook.looked = []
+  aiIds = new Set()
   duringAttach = null
   fsHook.online.clear()
   fsHook.holdDir = null
@@ -167,6 +170,14 @@ beforeEach(async () => {
         const folder = folders.find((f) => f.id === id)
         folders = folders.filter((f) => f.id !== id)
         return folder ? { folder, saved: true } : null
+      },
+      aiOn: (id: string) => aiIds.has(id) && folders.some((f) => f.id === id),
+      setAi: async (id: string, on: boolean) => {
+        const folder = folders.find((f) => f.id === id)
+        if (!folder) return null
+        if (on) aiIds.add(id)
+        else aiIds.delete(id)
+        return { folder, saved: true }
       }
     } as never,
     log: accessLog,
@@ -229,6 +240,29 @@ describe('removing a folder', () => {
     expect(lines.map((e) => [e.action, e.tried, e.code, e.folderId])).toEqual([
       ['refused', 'remove', 'not-approved', ID],
       ['remove', undefined, undefined, ID]
+    ])
+  })
+})
+
+describe('“The AI may read” (Phase 12b)', () => {
+  it('shows on each folder, and each switch is a line in the log (a folder that isn’t approved: refused)', async () => {
+    expect((await explorer.folders()).map((f) => [f.name, f.ai])).toEqual([['Art', false]])
+    expect(await explorer.setAi(ID, true)).toMatchObject({
+      ok: true,
+      saved: true,
+      folder: { ai: true }
+    })
+    expect((await explorer.folders())[0].ai).toBe(true)
+    expect(await explorer.setAi(ID, false)).toMatchObject({ ok: true, folder: { ai: false } })
+    expect(await explorer.setAi('0000000000000000', true)).toMatchObject({
+      ok: false,
+      code: 'not-approved'
+    })
+    const lines = await accessLog.list()
+    expect(lines.map((e) => [e.by, e.action, e.tried, e.folderId])).toEqual([
+      ['you', 'refused', 'switch', '0000000000000000'],
+      ['you', 'ai-off', undefined, ID],
+      ['you', 'ai-on', undefined, ID]
     ])
   })
 })

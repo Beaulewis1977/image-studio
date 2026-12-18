@@ -213,7 +213,8 @@ export class FileExplorer {
       path: f.path,
       addedAt: f.addedAt,
       state: s.state,
-      ...(s.state !== 'ok' && s.code ? { problem: REFUSED[s.code] } : {})
+      ...(s.state !== 'ok' && s.code ? { problem: REFUSED[s.code] } : {}),
+      ai: this.d.folders.aiOn(f.id)
     }
   }
 
@@ -253,6 +254,29 @@ export class FileExplorer {
     const f = r.folder
     void this.d.log.add({ action: 'remove', folderId: f.id, folder: f.name, path: f.real })
     return { ok: true, folder: { id: f.id, name: f.name }, saved: r.saved }
+  }
+
+  /**
+   * Turn "The AI may read" on or off for an approved folder (Phase 12b).
+   * `saved: false` (turning it off): it's off now, but the save failed.
+   */
+  async setAi(
+    id: string,
+    on: boolean
+  ): Promise<FileResult<{ folder: FolderInfo; saved: boolean }>> {
+    try {
+      const r = await this.d.folders.setAi(id, on)
+      if (!r) return this.fail(new FileAccessError('not-approved'), 'switch', id)
+      void this.d.log.add({ action: on ? 'ai-on' : 'ai-off', folderId: id, folder: r.folder.name })
+      return { ok: true, folder: await this.info(r.folder), saved: r.saved }
+    } catch (err) {
+      log.warn(`“The AI may read” couldn’t be saved: ${(err as Error)?.message}`)
+      return {
+        ok: false,
+        code: 'failed',
+        error: 'It couldn’t be saved, so it stays off. Try again.'
+      }
+    }
   }
 
   // ─── Listing and search ────────────────────────────────────────────────

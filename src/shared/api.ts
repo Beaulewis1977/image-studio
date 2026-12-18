@@ -545,6 +545,15 @@ export interface StudioApi {
   removeFolder(
     folderId: string
   ): Promise<FileResult<{ folder: { id: string; name: string }; saved: boolean }>>
+  /**
+   * "The AI may read" on or off for an approved folder (Phase 12b). On counts
+   * once it's saved; off at once (`saved: false`: it could come back on after
+   * a restart).
+   */
+  setFolderAi(
+    folderId: string,
+    on: boolean
+  ): Promise<FileResult<{ folder: FolderInfo; saved: boolean }>>
   /** One folder's entries (`names`: below the approved folder; [] for itself). */
   listFolder(folderId: string, names: string[]): Promise<FileResult<{ listing: FolderListing }>>
   /** Names containing `query`, in the folder and below (a newer search ends this one). */

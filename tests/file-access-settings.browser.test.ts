@@ -108,6 +108,40 @@ describe('Settings → File access', () => {
     }
   })
 
+  it('“The AI may read” starts off on every folder; on and off ask the main process; a failed save says so (Phase 12b)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await openFileAccess(page)
+      await expect.poll(() => rows(page).count()).toBe(2)
+      const art = page.getByRole('switch', { name: 'The AI may read Art', exact: true })
+      const notes = page.getByRole('switch', { name: 'The AI may read Notes', exact: true })
+      expect(await art.getAttribute('aria-checked')).toBe('false')
+      expect(await notes.getAttribute('aria-checked')).toBe('false')
+      await art.click()
+      await expect.poll(() => art.getAttribute('aria-checked')).toBe('true')
+      expect(await notes.getAttribute('aria-checked')).toBe('false')
+      await art.click()
+      await expect.poll(() => art.getAttribute('aria-checked')).toBe('false')
+      const aiCalls = (
+        await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.calls)
+      ).filter((c) => c.name === 'setFolderAi')
+      expect(aiCalls.map((c) => c.args)).toEqual([
+        ['a1b2c3d4e5f60718', true],
+        ['a1b2c3d4e5f60718', false]
+      ])
+      // Turning it on can't be saved: it says so, and stays off.
+      await setFiles(page, `files.aiSaveFails = true`)
+      await notes.click()
+      await page.getByText('It couldn’t be saved, so it stays off.', { exact: false }).waitFor()
+      await expect.poll(() => notes.getAttribute('aria-checked')).toBe('false')
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('nothing here is ever reset, and search finds it', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h, { fileFolders: true })

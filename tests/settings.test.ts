@@ -303,7 +303,8 @@ describe('status dots', () => {
       name,
       path: `D:\\${name}`,
       addedAt: 1,
-      state
+      state,
+      ai: false
     })
     const a = settingsAttention({
       settings: base(),
