@@ -48,7 +48,9 @@ through the same path as Attach images and Attach a file).
   new chat; the chat whose From your folders opened the page is always
   there, however old or archived). It attaches exactly what the preview showed (its SHA-256: a
   file changed since isn't attached and is read again), through the same
-  checks and limits as Attach images and Attach a file. Nothing is sent
+  checks and limits as Attach images and Attach a file (a text file or PDF
+  is refused before it's copied in when that message has 10 files already,
+  counting those still on their way to its composer). Nothing is sent
   until you press Send. The composer's **From your folders** button opens
   Files for that chat.
 - **Show in folder** selects a file or folder in Explorer. Nothing opens a

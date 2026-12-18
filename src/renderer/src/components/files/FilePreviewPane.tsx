@@ -14,9 +14,10 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Cloud, FolderOpen, ImagePlus, Images, Paperclip } from 'lucide-react'
 import { PREVIEW_DELAY_MS, REFUSED, type FilePreview, type FileResult } from '@shared/files'
+import { MAX_FILES_PER_MESSAGE, tooManyFiles } from '@shared/documents'
 import { formatBytes } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
-import { sendResultToComposer } from '@/lib/attachments'
+import { documentsFor, sendResultToComposer } from '@/lib/attachments'
 import { kindWords, NEW_CHAT, showInFolder, type FileItem } from '@/lib/files'
 import { openSession, useApp } from '@/lib/store'
 import { Button } from '../ui/button'
@@ -143,9 +144,17 @@ export function FilePreviewPane({
     target === NEW_CHAT ? 'a new chat' : (sessions.find((s) => s.id === target)?.title ?? 'a chat')
   const attach = async (role: 'edit' | 'reference'): Promise<void> => {
     if (!sha || !file || unseen) return
+    const inbox = target === NEW_CHAT ? '' : target
+    // A text file or PDF: room for it in that message (at most 10), before it's copied in.
+    if (p?.kind === 'text' || p?.kind === 'pdf') {
+      const many = tooManyFiles(1, MAX_FILES_PER_MESSAGE - documentsFor(inbox))
+      if (many) {
+        toast.error(`${file.name} wasn’t attached`, { description: many })
+        return
+      }
+    }
     setBusy(true)
     try {
-      const inbox = target === NEW_CHAT ? '' : target
       const res = await api.attachFromFolder(folderId, file.path, sha, inbox)
       if (!res.ok) {
         toast.error(`${file.name} wasn’t attached`, { description: res.error })

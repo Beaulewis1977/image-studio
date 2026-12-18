@@ -17,6 +17,7 @@ import {
   type MessageAttachment
 } from '@shared/edits'
 import { api } from './api'
+import { fileTrays } from './composer-drafts'
 import { imageUrl } from './image-url'
 
 export interface TrayItem extends MessageAttachment {
@@ -169,6 +170,16 @@ export function sendResultToComposer(
   if (!item) return false
   deliver(sessionId, { item })
   return true
+}
+
+/**
+ * The files to discuss a chat's composer has ('' is Home's): in its tray,
+ * and on their way to it (attached while it isn't shown). The Files page
+ * counts them before it copies one in (at most 10 per message).
+ */
+export function documentsFor(sessionId: string): number {
+  const waiting = (pending.get(sessionId) ?? []).filter((it) => 'file' in it).length
+  return (fileTrays.get(sessionId)?.length ?? 0) + waiting
 }
 
 export function useComposerInbox(sessionId: string | null, fn: Inbox): void {

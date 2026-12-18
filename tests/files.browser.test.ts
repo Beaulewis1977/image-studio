@@ -267,6 +267,32 @@ describe('the Files page', () => {
     }
   })
 
+  it('a text file or PDF past a message’s 10 files isn’t copied in', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await page.clock.install()
+      await openFilesPage(page)
+      const pane = page.getByRole('complementary', { name: 'Preview' })
+      await option(page, 'notes.md').click()
+      await page.clock.runFor(250)
+      await pane.locator('[data-preview="text"]').waitFor()
+      // Ten into a new chat (Home's composer isn't shown: they wait for it).
+      const asFile = pane.getByRole('button', { name: /Attach as a file/ })
+      for (let i = 1; i <= 10; i++) {
+        await asFile.click()
+        await expect.poll(async () => (await calls(page, 'attachFromFolder')).length).toBe(i)
+        await expect.poll(() => asFile.isEnabled()).toBe(true)
+      }
+      // The eleventh: refused before it's copied in.
+      await asFile.click()
+      await page.getByText('This message already has 10 files (the most).').waitFor()
+      expect(await calls(page, 'attachFromFolder')).toHaveLength(10)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('a file changed since its preview isn’t attached, and is read again', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h, { fileFolders: true })
