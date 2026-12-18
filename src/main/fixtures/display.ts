@@ -30,6 +30,9 @@ export function fixturesDisplayRules(root: string, appRoot: string, home?: strin
     { from: join(root, 'library'), to: SAMPLE_LIBRARY },
     // Batch jobs' main folder (Phase 15).
     { from: join(root, 'batch'), to: `${SAMPLE_HOME}\\Documents\\Recipe batches` },
+    // File access's sample folders (Phase 12a).
+    { from: join(root, 'files', 'Art'), to: `${SAMPLE_HOME}\\Pictures\\Art` },
+    { from: join(root, 'files', 'Notes'), to: `${SAMPLE_HOME}\\Documents\\Notes` },
     { from: appRoot, to: SAMPLE_CHECKOUT }
   ]
   if (home) rules.push({ from: home, to: SAMPLE_HOME })
