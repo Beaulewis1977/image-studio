@@ -14,7 +14,9 @@ through the same path as Attach images and Attach a file).
 ### Added
 
 - **Settings → File access** (after Library & files): **Approved folders**,
-  added with the Windows folder picker and removed with Undo, each with its
+  added with the Windows folder picker and removed after you confirm
+  (“Remove access to …? Your files aren’t touched.”; no Undo: adding it
+  again uses the folder picker), each with its
   state (OK, Not connected, or Paused when it isn't where it was when you
   approved it, with an amber dot), and the **Access log**. Never reset by
   Settings, never backed up, never sent to the phone.

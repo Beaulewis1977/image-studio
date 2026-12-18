@@ -47,7 +47,7 @@ async function openFileAccess(page: Page): Promise<void> {
 const rows = (page: Page) => page.locator('[data-setting-id="files.folders"] [data-folder-id]')
 
 describe('Settings → File access', () => {
-  it('lists the approved folders; Add folder… approves one or says why not; Remove has Undo', async ({
+  it('lists the approved folders; Add folder… approves one or says why not; Remove asks first, no Undo', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -65,20 +65,26 @@ describe('Settings → File access', () => {
       await page.locator('[data-approve-folder]').click()
       await page.getByText('Windows can’t be approved.').waitFor()
       expect(await rows(page).count()).toBe(3)
-      // Remove, then Undo.
+      const folderCalls = async (): Promise<string[]> =>
+        (await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.calls))
+          .map((c) => c.name)
+          .filter((n) => n === 'approveFolder' || n === 'removeFolder')
+      // Remove asks first: Cancel keeps it (nothing was asked of the main process).
       await page.getByRole('button', { name: 'Remove Art', exact: true }).click()
+      const ask = page.getByRole('alertdialog')
+      await ask.getByText('Remove access to Art?').waitFor()
+      await ask.getByText('Your files aren’t touched.', { exact: false }).waitFor()
+      await ask.getByRole('button', { name: 'Cancel' }).click()
+      await ask.waitFor({ state: 'hidden' })
+      expect(await rows(page).count()).toBe(3)
+      expect(await folderCalls()).not.toContain('removeFolder')
+      // Remove, confirmed: gone, and no Undo (adding it again uses the picker).
+      await page.getByRole('button', { name: 'Remove Art', exact: true }).click()
+      await ask.locator('[data-confirm]').click()
       await expect.poll(() => rows(page).count()).toBe(2)
-      await page.getByText('Its files stay where they are.').waitFor()
-      await page.getByRole('button', { name: 'Undo', exact: true }).click()
-      await expect.poll(() => rows(page).count()).toBe(3)
-      const names = (
-        await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.calls)
-      )
-        .map((c) => c.name)
-        .filter((n) => /Folder/.test(n))
-      expect(names).toEqual(
-        expect.arrayContaining(['approveFolder', 'removeFolder', 'undoRemoveFolder'])
-      )
+      await page.getByText('Its files stay where they are.', { exact: false }).waitFor()
+      expect(await page.getByRole('button', { name: 'Undo', exact: true }).count()).toBe(0)
+      expect(await folderCalls()).toEqual(['approveFolder', 'approveFolder', 'removeFolder'])
     } finally {
       await closePage(page)
     }

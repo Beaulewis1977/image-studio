@@ -1,6 +1,7 @@
 // Settings → File access (Phase 12a): the folders you approved (Add folder…
-// with the Windows folder picker, Remove with Undo) and the access log. Never
-// reset by Settings (not settings at all), never on the phone.
+// with the Windows folder picker; Remove asks first and has no Undo: adding
+// a folder again uses the picker) and the access log. Never reset by
+// Settings (not settings at all), never on the phone.
 
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
@@ -47,6 +48,8 @@ function StateDot({ f }: { f: FolderInfo }) {
 export function ApprovedFolders() {
   const folders = useFoldersOnShow()
   const [busy, setBusy] = useState(false)
+  /** The folder whose Remove you pressed: asked first. */
+  const [asking, setAsking] = useState<FolderInfo | null>(null)
   const add = async (): Promise<void> => {
     setBusy(true)
     await approveFolderFlow()
@@ -60,19 +63,7 @@ export function ApprovedFolders() {
         return
       }
       toast.success(`${f.name} was removed from File access`, {
-        description: 'Its files stay where they are.',
-        action: {
-          label: 'Undo',
-          onClick: () =>
-            void api.undoRemoveFolder(f.id).then(
-              async (u) => {
-                await refreshFolders()
-                if (u.ok) toast('Put back')
-                else toast.error('Couldn’t undo', { description: u.error })
-              },
-              (e: unknown) => toast.error('Couldn’t undo', { description: errorMessage(e) })
-            )
-        }
+        description: 'Its files stay where they are. To use it again, add it with Add folder….'
       })
     } catch (e) {
       toast.error('Couldn’t remove it', { description: errorMessage(e) })
@@ -123,7 +114,7 @@ export function ApprovedFolders() {
                   size="sm"
                   variant="ghost"
                   aria-label={`Remove ${f.name}`}
-                  onClick={() => void remove(f)}
+                  onClick={() => setAsking(f)}
                 >
                   Remove
                 </Button>
@@ -141,6 +132,16 @@ export function ApprovedFolders() {
           Add folder…
         </Button>
       </div>
+      <ConfirmDialog
+        open={!!asking}
+        onOpenChange={(open) => !open && setAsking(null)}
+        title={`Remove access to ${asking?.name ?? 'this folder'}?`}
+        description="Your files aren’t touched. To use it again, add it with Add folder…."
+        confirmLabel="Remove"
+        onConfirm={async () => {
+          if (asking) await remove(asking)
+        }}
+      />
     </Row>
   )
 }

@@ -617,7 +617,6 @@ export const phoneApi: StudioApi = {
   fileFolders: async () => [],
   approveFolder: onPc('File access'),
   removeFolder: onPc('File access'),
-  undoRemoveFolder: onPc('File access'),
   listFolder: onPc('Your folders'),
   searchFiles: onPc('Your folders'),
   fileThumb: async () => null,

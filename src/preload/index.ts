@@ -130,7 +130,6 @@ const api: StudioApi = {
   fileFolders: () => invoke('files:folders'),
   approveFolder: () => invoke('files:add'),
   removeFolder: (id) => invoke('files:remove', id),
-  undoRemoveFolder: (id) => invoke('files:undoRemove', id),
   listFolder: (id, names) => invoke('files:list', id, names),
   searchFiles: (id, names, query) => invoke('files:search', id, names, query),
   fileThumb: (id, names, size, force) => invoke('files:thumb', id, names, size, force),

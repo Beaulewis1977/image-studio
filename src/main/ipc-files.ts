@@ -59,8 +59,8 @@ export function registerFilesIpc(d: FilesIpcDeps): void {
     const picked = r.canceled ? undefined : r.filePaths[0]
     return picked ? d.explorer.add(picked) : null
   })
+  // The window asks first; there's no Undo (adding it again uses the picker).
   handle('files:remove', (_e, id: unknown) => d.explorer.remove(folderId(id)))
-  handle('files:undoRemove', (_e, id: unknown) => d.explorer.undoRemove(folderId(id)))
   handle('files:list', (_e, id: unknown, names: unknown) =>
     d.explorer.list(folderId(id), namesArg(names))
   )

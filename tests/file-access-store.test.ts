@@ -105,7 +105,7 @@ describe('approved folders', () => {
     expect(store.list()).toEqual([])
   })
 
-  it('a removal takes effect at once, and Undo adds it back with its id after the same checks', async () => {
+  it('a removal takes effect at once; adding it again is a new approval (no Undo)', async () => {
     const art = await store.add(join(root, 'Art'))
     const removing = store.remove(art.id)
     // Refused before the removal is even written.
@@ -113,8 +113,10 @@ describe('approved folders', () => {
     expect(await codeOf(guard.resolve(art.id, [], 'folder'))).toBe('not-approved')
     expect(await removing).toEqual(art)
     expect(JSON.parse(await readFile(join(data, FILE_ACCESS_FILE), 'utf8')).folders).toEqual([])
-    const back = await store.add(art.path, art.id)
-    expect(back.id).toBe(art.id)
+    // Added again (through the picker): a new id, checked again; the old one stays refused.
+    const back = await store.add(art.path)
+    expect(back.id).not.toBe(art.id)
+    expect(await codeOf(guard.resolve(art.id, [], 'folder'))).toBe('not-approved')
     expect(await store.remove('nope')).toBeNull()
   })
 

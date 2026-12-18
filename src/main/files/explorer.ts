@@ -159,8 +159,6 @@ export class FileExplorer {
   private thumbBytes = 0
   /** Thumbnail refusals already in the log (one line per file and reason). */
   private readonly refusedThumbs = new Set<string>()
-  /** Removed this session, for Undo (by id). */
-  private readonly removed = new Map<string, ApprovedFolder>()
   private searchSeq = 0
 
   constructor(private readonly d: ExplorerDeps) {
@@ -210,11 +208,10 @@ export class FileExplorer {
     return Promise.all(this.d.folders.list().map((f) => this.info(f)))
   }
 
-  /** Approve a folder the folder picker gave (or, for Undo, add one back with its id). */
-  async add(picked: string, id?: string): Promise<FolderResult> {
+  /** Approve a folder the folder picker gave. */
+  async add(picked: string): Promise<FolderResult> {
     try {
-      const f = await this.d.folders.add(picked, id)
-      this.removed.delete(f.id)
+      const f = await this.d.folders.add(picked)
       void this.d.log.add({ action: 'approve', folderId: f.id, folder: f.name, path: f.real })
       return { ok: true, folder: await this.info(f) }
     } catch (err) {
@@ -227,21 +224,15 @@ export class FileExplorer {
     }
   }
 
-  /** Remove an approval (your files stay as they are). */
+  /**
+   * Remove an approval (your files stay as they are; the window asks first).
+   * There's no Undo: adding it again goes through the folder picker.
+   */
   async remove(id: string): Promise<FileResult<{ folder: { id: string; name: string } }>> {
     const f = await this.d.folders.remove(id)
     if (!f) return { ok: false, code: 'not-approved', error: REFUSED['not-approved'] }
-    this.removed.set(f.id, f)
-    if (this.removed.size > 20) this.removed.delete(this.removed.keys().next().value!)
     void this.d.log.add({ action: 'remove', folderId: f.id, folder: f.name, path: f.real })
     return { ok: true, folder: { id: f.id, name: f.name } }
-  }
-
-  /** Undo a removal: the same folder again, after the same checks. */
-  undoRemove(id: string): Promise<FolderResult> {
-    const f = this.removed.get(id)
-    if (!f) return Promise.resolve({ ok: false, code: 'failed', error: 'There’s nothing to undo.' })
-    return this.add(f.path, f.id)
   }
 
   // ─── Listing and search ────────────────────────────────────────────────

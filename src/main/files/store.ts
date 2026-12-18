@@ -128,9 +128,9 @@ export class FolderStore {
 
   /**
    * Approve the folder you picked (checked by the guard, then the list's
-   * rules). `id`: keep this id (Undo of a removal), if it's free.
+   * rules). A removed folder comes back only this way (there's no Undo).
    */
-  add(picked: string, id?: string): Promise<ApprovedFolder> {
+  add(picked: string): Promise<ApprovedFolder> {
     return this.serial(async () => {
       const { real, volume, fileId } = await this.guard.checkPicked(picked)
       // The list as it is now (a removal may have come meanwhile): checked and
@@ -139,9 +139,8 @@ export class FolderStore {
       const nested = nestingProblem(real, list)
       if (nested) throw nested
       if (list.length >= MAX_FOLDERS) throw new FileAccessError('too-many')
-      const free = id && /^[0-9a-f]{16}$/.test(id) && !list.some((f) => f.id === id)
       const entry: ApprovedFolder = {
-        id: free ? id : randomBytes(8).toString('hex'),
+        id: randomBytes(8).toString('hex'),
         name: basename(real) || real,
         path: picked,
         real,

@@ -38,8 +38,6 @@ export interface FilesStubState {
   log: AccessLogEntry[]
   /** What the next Add folder… gives: a folder (approved), a refusal, or null (cancelled). */
   nextApprove: { name: string; path: string } | { refuse: string } | null
-  /** Removed folders, for Undo. */
-  removed: StubFolder[]
   /** While set, listFolder waits here (after it's logged). */
   listHold: (() => void)[] | null
   /** While set, previewFile waits here (after it's logged). */
@@ -114,7 +112,6 @@ export function newFilesStub(withFolders: boolean): FilesStubState {
     folders: withFolders ? sampleFolders() : [],
     log: [],
     nextApprove: null,
-    removed: [],
     listHold: null,
     previewHold: null,
     hidden: 0,
@@ -147,7 +144,6 @@ export function filesApi(
   | 'fileFolders'
   | 'approveFolder'
   | 'removeFolder'
-  | 'undoRemoveFolder'
   | 'listFolder'
   | 'searchFiles'
   | 'fileThumb'
@@ -220,7 +216,6 @@ export function filesApi(
       const f = folder(id)
       if (!f) return refused('not-approved')
       s.folders = s.folders.filter((x) => x.id !== id)
-      s.removed.push(f)
       s.log.push({
         t: Date.now(),
         by: 'you',
@@ -230,13 +225,6 @@ export function filesApi(
         path: f.path
       })
       return { ok: true, folder: { id, name: f.name } }
-    },
-    undoRemoveFolder: async (id) => {
-      log('undoRemoveFolder', id)
-      const f = s.removed.find((x) => x.id === id)
-      if (!f) return { ok: false, code: 'failed', error: 'There’s nothing to undo.' }
-      s.removed = s.removed.filter((x) => x !== f)
-      return add(f)
     },
     listFolder: async (id, names) => {
       log('listFolder', id, names)
