@@ -50,7 +50,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
 import { sampleGif } from '../../src/main/fixtures/gif'
 import { checkEdit, type EditSeen } from './edits'
-import { isScripted, scriptedCalls, stepOf } from '../fake-script'
+import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -687,6 +687,12 @@ export async function handleResponses(
         400,
         apiErr('Invalid input_file.', 'invalid_request_error', 'invalid_value', 'input')
       )
+      return true
+    }
+    // Tests only (Phase 12b): an error that quotes what the request held.
+    const echo = echoed(b.input)
+    if (echo) {
+      json(res, 400, apiErr(`Invalid input near “${echo}”.`, 'invalid_request_error', null))
       return true
     }
     if (

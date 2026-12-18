@@ -36,6 +36,27 @@ export function scriptedCalls(
   return out
 }
 
+/**
+ * Tests only (Phase 12b, round 1 of the review): a request holding this text
+ * anywhere (say, in a file the AI read) is refused with an error whose
+ * message quotes it, as a provider's error might quote what it got.
+ */
+export const ECHO_ERROR = 'FAKE-ECHO-ERROR'
+
+/** The text around ECHO_ERROR in a request, if it's there (for the fake's error message). */
+export function echoed(v: unknown, depth = 0): string | undefined {
+  if (typeof v === 'string') {
+    const i = v.indexOf(ECHO_ERROR)
+    return i < 0 ? undefined : v.slice(Math.max(0, i - 40), i + 200)
+  }
+  if (!v || typeof v !== 'object' || depth > 16) return undefined
+  for (const x of Array.isArray(v) ? v : Object.values(v)) {
+    const t = echoed(x, depth + 1)
+    if (t) return t
+  }
+  return undefined
+}
+
 /** The message has scripted calls (the fake then answers only by its script). */
 export function isScripted(prompt: string): boolean {
   return /^fcall@\d+ /m.test(prompt)

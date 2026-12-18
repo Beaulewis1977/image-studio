@@ -99,6 +99,8 @@ import {
   sameRef,
   ZERO_COST,
   type Cost,
+  type ErrorInfo,
+  type ErrorKind,
   type OptionValue,
   type ModelInfo,
   type ModelRef,
@@ -3028,7 +3030,11 @@ export class ChatService {
       if (live.quitting) return
       const stopped = live.abort.signal.aborted && live.stopping
       const pe = err instanceof ProviderError ? err : undefined
-      const info = pe?.info ?? toErrorInfo(err, 'The reply failed')
+      const raw = pe?.info ?? toErrorInfo(err, 'The reply failed')
+      // Its requests carried what you sent from your folders (Phase 12b): the
+      // provider's own words could quote it, so only the error's kind and
+      // status are kept and shown (the PC, the phone, the log).
+      const info = live.fileReads?.length ? fileSafeError(raw) : raw
       if (stopped) {
         // Stop it at the provider too, where it can be (a background reply).
         if (live.handle && !live.cancelled && !live.cancelTried && live.provider?.chat?.cancel)
@@ -5920,6 +5926,51 @@ function animateGuidance(svg: string, sourceGone = false): string {
         ? 'The SVG the user picked isn’t available any more: finish with what you have so far.'
         : 'There is no SVG to start from: draw one from the user’s description.'
   ].join('\n\n')
+}
+
+/** The app's own error kinds: anything else a provider's error says is shown as 'unknown'. */
+const ERROR_KINDS: ReadonlySet<string> = new Set<ErrorKind>([
+  'invalid_key',
+  'permission',
+  'rate_limit',
+  'credit_exhausted',
+  'spend_limit',
+  'quota',
+  'moderation',
+  'bad_request',
+  'not_found',
+  'model_retired',
+  'overloaded',
+  'server',
+  'network',
+  'timeout',
+  'redirect',
+  'cancelled',
+  'blocked',
+  'budget',
+  'unknown'
+])
+
+/**
+ * A reply's error when its requests carried what you sent from your folders
+ * (Phase 12b, round 1 of the review): its kind and HTTP status only, never
+ * the provider's own words (they could quote the file). What the app itself
+ * knows (retry, the effort or option it refused, a help page) stays.
+ */
+export function fileSafeError(info: ErrorInfo): ErrorInfo {
+  const kind = ERROR_KINDS.has(info.kind) ? info.kind : 'unknown'
+  return {
+    kind,
+    ...(info.status ? { status: info.status } : {}),
+    title: 'The request failed',
+    message: `The provider answered with an error (${kind}${info.status ? `, HTTP ${info.status}` : ''}). Its own words aren’t shown or kept: this reply’s request carried what you sent from your files, and they could quote it.`,
+    ...(info.retryable !== undefined ? { retryable: info.retryable } : {}),
+    ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
+    ...(info.terminal ? { terminal: true } : {}),
+    ...(info.effortRefused ? { effortRefused: info.effortRefused } : {}),
+    ...(info.optionRefused ? { optionRefused: info.optionRefused } : {}),
+    ...(info.link ? { link: info.link } : {})
+  }
 }
 
 function incompleteNote(reason: string | undefined): string {

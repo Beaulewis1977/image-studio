@@ -33,7 +33,7 @@ import { createReadStream, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fakePng } from '../fake-openai/responses'
-import { isScripted, scriptedCalls, stepOf } from '../fake-script'
+import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -251,6 +251,9 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       )
       if (docs.some((d) => !DOCUMENT_MIMES.includes(String(d.mime_type)) || !d.data))
         return err(res, 400, 'invalid_argument', 'Unsupported document mime_type.')
+      // Tests only (Phase 12b): an error that quotes what the request held.
+      const echo = echoed(b.input)
+      if (echo) return err(res, 400, 'invalid_argument', `Invalid content near “${echo}”.`)
       if (scenario === 'payment')
         return err(res, 402, 'payment_required', 'Your Prepay credit balance is depleted.')
       if (scenario === 'permission')

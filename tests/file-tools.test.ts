@@ -8,7 +8,7 @@
 // anything is read. No real API, no cost.
 
 import { createHash } from 'node:crypto'
-import { link, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyTool } from '../src/shared/chat'
@@ -37,6 +37,8 @@ import { CompatProvider } from '../src/main/providers/compat/provider'
 import { EndpointStore } from '../src/main/services/endpoints'
 import { fixtureEndpoint, FIXTURE_ENDPOINT_ID } from '../src/main/fixtures/endpoint'
 import { startFakeCompat, type FakeCompat } from '../tools/fake-compat/server'
+import { ECHO_ERROR } from '../tools/fake-script'
+import { toPhone } from '../src/main/phone/scrub'
 import { makeTemp, removeTemp } from './helpers'
 import { photo } from './edit-fixtures'
 import { pdf } from './doc-fixtures'
@@ -880,6 +882,55 @@ describe('every provider gets exactly what the card showed', () => {
     await e.h.idle(s.id)
   })
 })
+
+describe('a provider’s error after a read keeps none of its own words', () => {
+  it('OpenAI, Gemini and a custom endpoint: the saved reply, the phone and the data folder get only its kind and status', async () => {
+    const e = await setup('echo', { endpoint: true })
+    // The fakes answer a request holding ECHO_ERROR with an error quoting it.
+    await writeFile(join(e.art, 'secret.txt'), `${ECHO_ERROR} the recipe is TOP-SECRET-42`)
+    const ask = 'Read it\nfcall@0 read_file {"folder":"Art","path":"secret.txt","from":null}'
+    const custom = { provider: FIXTURE_ENDPOINT_ID, model: 'fake-chat-mini' }
+    for (const chat of [undefined, GEMINI_CHAT, custom]) {
+      const s = e.h.chat.createSession()
+      await e.h.chat.send(s.id, e.h.draft(ask, chat ? { chatModel: chat } : {}))
+      const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+      await e.h.ok(s.id, a.id, t.key)
+      const done = reply(await e.h.idle(s.id))
+      expect(done.status).toBe('failed')
+      expect(done.error).toMatchObject({ title: 'The request failed', status: 400 })
+      expect(done.error!.message).toMatch(/^The provider answered with an error \(\w+, HTTP 400\)/)
+      const saved = JSON.stringify(await e.h.messages(s.id))
+      expect(saved).not.toContain('TOP-SECRET-42')
+      expect(saved).not.toContain('near “')
+      expect(JSON.stringify(toPhone(await e.h.messages(s.id), { hide: [] }))).not.toContain(
+        'TOP-SECRET-42'
+      )
+    }
+    // The provider did get it (and quoted it); nothing the app keeps has it.
+    expect(JSON.stringify(posts(e.h))).toContain('TOP-SECRET-42')
+    expect(await filesHolding(e.h.dataDir, 'TOP-SECRET-42')).toEqual([])
+  })
+
+  it('a reply that sent nothing from your files keeps the provider’s words as before', async () => {
+    const e = await setup('echo-none')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(s.id, e.h.draft(`Say ${ECHO_ERROR} please`))
+    const done = reply(await e.h.idle(s.id))
+    expect(done.status).toBe('failed')
+    expect(done.error!.message).toContain(ECHO_ERROR)
+  })
+})
+
+/** The files under `dir` (any depth) whose bytes hold `text`. */
+async function filesHolding(dir: string, text: string): Promise<string[]> {
+  const out: string[] = []
+  for (const ent of await readdir(dir, { withFileTypes: true, recursive: true })) {
+    if (!ent.isFile()) continue
+    const p = join(ent.parentPath, ent.name)
+    if ((await readFile(p)).includes(text)) out.push(p)
+  }
+  return out
+}
 
 describe('what was read goes in its reply only', () => {
   const ask = 'Read it\nfcall@0 read_file {"folder":"Art","path":"brief.md","from":null}'

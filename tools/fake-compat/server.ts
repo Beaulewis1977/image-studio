@@ -22,7 +22,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fakePng } from '../fake-openai/responses'
-import { isScripted, scriptedCalls, stepOf } from '../fake-script'
+import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -133,6 +133,9 @@ export async function startFakeCompat(): Promise<FakeCompat> {
         if (tools.some((t) => (t.function as Json | undefined)?.strict !== undefined))
           return fail(res, 400, 'strict isn’t supported here.')
         const msgs = Array.isArray(b.messages) ? (b.messages as Json[]) : []
+        // Tests only (Phase 12b): an error that quotes what the request held.
+        const echo = echoed(msgs)
+        if (echo) return fail(res, 400, `Bad message near “${echo}”.`)
         const last = msgs[msgs.length - 1]
         const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
         const userText =
