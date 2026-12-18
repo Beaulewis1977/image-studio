@@ -19,8 +19,8 @@ through the same path as Attach images and Attach a file).
   again uses the folder picker; a removal that can't be saved says so,
   “Couldn’t save: it may come back after a restart”, stays removed, and is
   saved again a little later and when the app quits), each with its
-  state (OK, Not connected, or Paused when it isn't where it was when you
-  approved it, with an amber dot), and the **Access log**. Never reset by
+  state (OK, Not connected, or Paused when it isn't the folder you approved
+  where you approved it, with an amber dot), and the **Access log**. Never reset by
   Settings, never backed up, never sent to the phone.
 - What can't be approved, with why: a whole drive (USB too), a network
   folder (a `\\server\share` path, refused before anything is looked up
@@ -71,8 +71,14 @@ Every access goes through one check at the moment it happens
 (`src/main/files/guard.ts`); the window sends an approved folder's id and
 the names below it, never a path:
 
-- the folder must be approved now and still be itself (a folder, not a
-  link, its real path the one recorded when you approved it);
+- the folder must be approved now and still be itself: a folder, not a
+  link, its real path and its identity (the volume's serial number and the
+  folder's file id) the ones recorded when you approved it, so another
+  folder or drive put at the same path is paused;
+- a folder being listed or searched is checked (its identity and real
+  path) just before it's read and again after its names are looked at: a
+  folder swapped meanwhile (for a link or another folder) drops the listing
+  or the whole search;
 - no `..`, `:` (no alternate data streams), device names (CON, NUL, COM1,
   LPT¹…), or trailing dot or space;
 - each step down is looked at, and a link, junction or mount point is never
@@ -103,6 +109,10 @@ the names below it, never a path:
 - The Windows folder picker and the first check may contact a network
   drive before it's refused: a mapped drive (Z:\…) is known to be on the
   network only once its real path is looked up.
+- A folder swapped for a link and back again entirely between the two
+  checks around one read isn't noticed: names (and sizes) from elsewhere
+  could show in that listing or search. Never a file's content: every
+  thumbnail, preview and attach is checked again on its own.
 - A removal that can't be saved before the app quits (file-access.json
   can't be written all that time) comes back at the next start; Settings
   said so when it happened.
