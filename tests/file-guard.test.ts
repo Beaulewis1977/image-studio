@@ -174,8 +174,11 @@ describe('approving a folder', () => {
     await mkdir(mapped)
     fsHook.realpathAs.set(mapped.toLowerCase(), '\\\\server\\share\\Pictures')
     expect(await codeOf(guard.checkPicked(mapped))).toBe('network')
-    // Nothing on the network is ever looked up.
+    // Only the mapped drive's own path is looked up (its real path: on a real
+    // mapped drive that may reach the share, a Known limit); nothing is
+    // looked up on a \\server\share path.
     expect(fsHook.looked.filter((p) => /^[\\/]{2}/.test(p))).toEqual([])
+    expect(fsHook.looked.filter((p) => p === mapped)).toEqual([mapped])
   })
 
   it('refuses the data folder, a folder in it and a folder holding it, in any letter case', async () => {

@@ -21,8 +21,9 @@ through the same path as Attach images and Attach a file).
   approved it, with an amber dot), and the **Access log**. Never reset by
   Settings, never backed up, never sent to the phone.
 - What can't be approved, with why: a whole drive (USB too), a network
-  folder (a mapped drive or a `\\server\share` path, refused before
-  anything is looked up there), the app's data folder, AppData, Windows,
+  folder (a `\\server\share` path, refused before anything is looked up
+  there, or a mapped drive, refused once its real path shows it's on the
+  network), the app's data folder, AppData, Windows,
   Program Files and ProgramData (in them or holding one, so your user folder
   too), a key or credential folder, a folder inside or around one you
   approved, and more than 20.
@@ -83,6 +84,9 @@ the names below it, never a path:
 
 ### Known limits
 
+- The Windows folder picker and the first check may contact a network
+  drive before it's refused: a mapped drive (Z:\…) is known to be on the
+  network only once its real path is looked up.
 - Online-only files are recognised by a guess (more than 4 KB that takes no
   room on the disk). A cloud app that reports them otherwise gets its files
   read (downloaded) for thumbnails; a file the guess catches wrongly needs

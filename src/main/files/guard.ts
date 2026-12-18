@@ -170,15 +170,21 @@ export class FileGuard {
 
   /**
    * A folder you picked in the folder picker: its real path and identity, if
-   * it may be approved (else a FileAccessError). A network path is refused before
-   * anything is looked up on it.
+   * it may be approved (else a FileAccessError). A `\\server\share` path is
+   * refused before anything is looked up on it. A mapped drive (Z:\…) is
+   * known to be a network folder only from its real path, so looking that up
+   * may already contact the share (as the folder picker itself may have)
+   * before it's refused: a Known limit. Nothing is looked up on the network
+   * path it gives.
    */
   async checkPicked(picked: string): Promise<PickedFolder> {
     if (typeof picked !== 'string' || !isAbsolute(picked)) refuse('not-a-folder')
     if (/^[\\/]{2}/.test(picked)) refuse('network')
     const real = await realpath(picked).catch(() => null)
     if (!real) return refuse('unreadable')
-    // The rules first: a mapped drive's real path is a network path, never looked at.
+    // The rules before anything else is looked up: a mapped drive's real path
+    // is its \\server\share path, refused here (finding that out may already
+    // have reached the share; nothing more is asked of it).
     const problem = await this.approvalProblem(real)
     if (problem) refuse(problem)
     const st = await lstat(real, { bigint: true }).catch(() => null)
