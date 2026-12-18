@@ -20,6 +20,7 @@ A Windows desktop app for making and editing images with your own OpenAI API key
 - [Batch from spreadsheet](#batch-from-spreadsheet)
 - [Edits, masks and references](#edits-masks-and-references)
 - [Gallery and files](#gallery-and-files)
+- [Your folders (the Files page)](#your-folders-the-files-page)
 - [Projects and style presets](#projects-and-style-presets)
 - [Costs, credit, budgets and the price table](#costs-credit-budgets-and-the-price-table)
 - [Backup and import](#backup-and-import)
@@ -186,6 +187,17 @@ The **Batch** page (from 1.8) makes one image per row of a CSV with OpenAI's Bat
 | ---------------------------------------- | ----------------------------------------------------------- |
 | ![Gallery](docs/screenshots/gallery.png) | ![An image's details](docs/screenshots/gallery-details.png) |
 
+## Your folders (the Files page)
+
+From 1.11, the **Files** page browses folders on your PC that you approve, read-only, on the PC only (never on the phone). The AI can't use them yet.
+
+- **Approve a folder** in **Settings → File access** (or on the Files page) with the Windows folder picker. Never a whole drive, a network folder (a mapped drive or `\\server\share`), AppData, Windows, Program Files, ProgramData or the app's own data folder (nor a folder that holds one of them), nor a folder inside or around one you approved. Up to 20. Removing a folder only removes its approval (Undo puts it back); your files stay where they are.
+- **Read-only:** the app never writes, renames, moves or deletes anything in them, and never opens a file in another program. **Show in folder** selects a file in Explorer.
+- **Browse** a folder as a list or a grid (thumbnails for PNG, JPEG, WebP and GIF, kept in memory only), sort it, and **search names** in it and below. Links, junctions and shortcuts are listed but never followed; key and credential files (`.env`, `id_rsa`, `*.pem`, `.ssh`, `.git`…) are never listed or read, and a file with more than one name (a hard link) isn't read.
+- **Preview** the selected file: an image (over 40 MP, a smaller preview), a text file's text, a PDF's size. A file that's probably online-only (OneDrive) isn't read until you click **Load preview**.
+- **Attach** from the preview: an image as the image to edit or a reference, a text file or PDF as a file, into the chat in **Attach to** (or a new chat), through the same checks and limits as Attach images and Attach a file. It attaches exactly what the preview showed (a file changed since is read again). Nothing is sent until you press Send. The composer's **From your folders** button opens Files for that chat.
+- **The access log** (Settings → File access) lists every approval and removal, preview, attach, Show in folder and refusal, never a file's content. Kept 90 days, at most 10,000 lines. Approved folders and the log are never backed up or reset.
+
 ## Projects and style presets
 
 - **Projects** group chats, with a color, icon, description, instructions (style, brand or character notes added to every request), default options and reference images. Drag chats between projects; pin, archive and reorder.
@@ -258,6 +270,7 @@ The app connects only to these hosts, and every request is checked against an al
 - No telemetry, no update checks, no other downloads. Redirects are never followed by themselves, and Chromium doesn't look for a proxy or download spelling dictionaries.
 - **Keys** are encrypted with Windows, never logged, never sent to the phone, and only ever sent to their own provider. The Admin key is only used for one read-only request (`GET /v1/organization/costs`).
 - Your prompts, images and attached files go only to the provider of the model you picked: OpenAI under its [API terms](https://openai.com/policies/), Google under the [Gemini API terms](https://aistudio.google.com/docs/terms), a custom endpoint under its own.
+- **Your folders:** the app reads only folders you approved, only when you browse, preview or attach (never by itself, never from the phone). A file goes to a provider only after you attach it and press Send.
 - Tests and fixtures mode (`--fixtures`) use local fake OpenAI, Gemini and OpenAI-compatible servers and never call a real API.
 
 ## Data folders and the Trash
@@ -267,6 +280,7 @@ The app connects only to these hosts, and every request is checked against an al
 | The app's records, settings, encrypted keys, uploads, logs and caches | `%APPDATA%\ImageStudio\`                                                                           |
 | Your images                                                           | the library folder, default `Pictures\Image Studio\` (change it in **Settings → Library & files**) |
 | ffmpeg, if downloaded                                                 | inside the app's data folder                                                                       |
+| Your approved folders and the file-access log (never backed up)       | `file-access.json` and `file-access-log.ndjson` in the app's data folder                           |
 
 - **Deleting** a chat, project, image, collection, preset or one of your skills moves it to the **Trash**, where you can restore it.
 - **Emptying the Trash** or deleting for good always asks first, and shows what will go. The Trash is never emptied by itself unless you turn on "Empty the Trash automatically" in **Settings → Data**.
