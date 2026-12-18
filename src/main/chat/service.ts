@@ -193,6 +193,7 @@ import {
 import { cleanFileName, givenName } from '@shared/naming'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
+import { FilePreviews } from '../files/ai-previews'
 import { ClipRunner } from './clips'
 
 /** How many requests one reply may make with tools before the app stops it (image chats). */
@@ -241,8 +242,13 @@ export interface ChatServiceDeps {
   /** Copies without location (Regenerate and card actions make one when needed). */
   uploads?: UploadStore
   now?: () => number
-  /** Tools besides the app's image tools (tests: a fake tool; add-ons later). */
+  /** Tools besides the app's image tools (tests: a fake tool; the media and file tools; add-ons later). */
   tools?: AnyTool[]
+  /**
+   * What file cards show (Phase 12b), by card id: memory only, read by the
+   * PC's window over files:aiPreview (default: one of the service's own).
+   */
+  filePreviews?: FilePreviews
   /** Approval settings over the tools' own defaults (in code for now; Settings with Add-ons A). */
   approvals?: () => ApprovalOverrides
   /** Requests per reply with tools before the app stops it (default 6; agent-style work may raise it later). */
@@ -508,7 +514,8 @@ export class ChatService {
       },
       saveResults: (sid, rt, asstId, callId, results, meta) =>
         this.saveResults(sid, rt, asstId, callId, results, meta),
-      whileSaving: () => this.whileSaving()
+      whileSaving: () => this.whileSaving(),
+      previews: d.filePreviews ?? new FilePreviews()
     })
   }
 
@@ -1275,7 +1282,9 @@ export class ChatService {
     forced: boolean,
     resumeMode?: 'native' | 'tools' | 'none',
     animate = false,
-    phone = false
+    phone = false,
+    /** A "Write the prompt" message (Phase 14b): no file tools. */
+    helper = false
   ): TurnInfo {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -1299,6 +1308,12 @@ export class ChatService {
       videoInfo,
       ...(animate ? { animate: true } : {}),
       ...(phone ? { phone: true } : {}),
+      ...(helper ? { helper: true } : {}),
+      // Its requests are kept by the provider (OpenAI's store: true while
+      // Resumable replies is on): a file card says so (Phase 12b).
+      ...(this.d.settings().advanced.resumableChats && chatInfo?.known !== false
+        ? { stored: true }
+        : {}),
       imagePath: mode,
       // The built-in tool would have made the images, but the daily cap is on.
       capTool: mode === 'tools' && !forced && this.capOn() && this.nativeTool(send, chatInfo),
@@ -1624,7 +1639,14 @@ export class ChatService {
     else {
       const layeredDraft = attachments.some((a) => a.maskId || a.markupId) || !!draft.helperLayer
       const sk = this.skillsFor(
-        this.turnFor(send, layeredDraft, undefined, !!draft.animate, origin === 'phone'),
+        this.turnFor(
+          send,
+          layeredDraft,
+          undefined,
+          !!draft.animate,
+          origin === 'phone',
+          !!draft.helper
+        ),
         attachments,
         layeredDraft
       )
@@ -3447,18 +3469,34 @@ export class ChatService {
     return buildInstructions({
       system: settings.chat.systemInstructions,
       project: text ? `Project instructions:\n${text}` : '',
-      guidance: toolGuidance(
-        sk.turn.imagePath,
-        imageInfo,
-        !!imageInfo?.image?.edit,
-        send.mode === 'general',
-        canLoad
-      ),
+      guidance: [
+        toolGuidance(
+          sk.turn.imagePath,
+          imageInfo,
+          !!imageInfo?.image?.edit,
+          send.mode === 'general',
+          canLoad
+        ),
+        ...this.toolLines(sk.turn, offered)
+      ].join(' '),
       extra: [],
       inUse: sk.inUse,
       listed: sk.listed,
       canLoad
     })
+  }
+
+  /**
+   * The lines the offered tools add to the tool guidance (the file tools'
+   * folders and their data rule, Phase 12b), each once.
+   */
+  private toolLines(turn: TurnInfo, offered: ReadonlySet<string>): string[] {
+    const lines = this.tools
+      .all()
+      .filter((t) => offered.has(t.name))
+      .map((t) => t.guidance?.(turn) ?? '')
+      .filter(Boolean)
+    return [...new Set(lines)]
   }
 
   /** The chat's project's instructions (Chat mode only; Direct sends your exact words). */
@@ -3521,7 +3559,8 @@ export class ChatService {
         !!forced,
         resume?.chatMode,
         !!user.animate,
-        user.origin === 'phone' || !!live.phone
+        user.origin === 'phone' || !!live.phone,
+        !!user.helper
       ),
       user.attachments,
       !!layered(user) || !!user.helperLayer
@@ -3566,7 +3605,16 @@ export class ChatService {
       // "Write the prompt" (Phase 14b): the helper's instructions in the guidance's place.
       guidance: user.helper
         ? this.helperText(send, user.attachments ?? [], user.helperLayer, sk.inUse.length > 0)
-        : toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit, send.mode === 'general', canLoad),
+        : [
+            toolGuidance(
+              mode,
+              imageInfo,
+              !!imageInfo?.image?.edit,
+              send.mode === 'general',
+              canLoad
+            ),
+            ...this.toolLines(turn, offered)
+          ].join(' '),
       extra: [
         forced
           ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`

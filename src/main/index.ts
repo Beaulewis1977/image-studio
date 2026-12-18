@@ -129,6 +129,8 @@ import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
 import { SvgRenderWindow } from './media/svg-render'
 import { mediaTools } from './tools/media-tools'
+import { fileTools } from './tools/file-tools'
+import { FilePreviews } from './files/ai-previews'
 import { forDownload } from './media/svg-safe'
 
 // Windows looks for a program in the current folder before PATH; this
@@ -529,6 +531,9 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   })
   await skills.load()
   const texts = new TextStore(dataDir)
+  // File access (Phase 12a/12b): made below, used by the chat's file tools once it is.
+  const fileAccess: { folders?: FolderStore; explorer?: FileExplorer } = {}
+  const filePreviews = new FilePreviews()
   const chat = new ChatService({
     skills,
     texts,
@@ -543,7 +548,17 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         .flatMap((t) => t.entries.filter((e) => e.kind === 'image').map((e) => e.record as Asset)),
     // The chat's media tools (Phase 7b): convert_media and animate_svg. The
     // conversion service is made below; the tools only use it when called.
-    tools: mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),
+    // The file tools (Phase 12b) likewise: file access is set up below.
+    tools: [
+      ...mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),
+      ...fileTools({
+        folders: () => fileAccess.folders,
+        explorer: () => fileAccess.explorer,
+        chatTitle: (id) => db.sessions.get(id)?.title
+      })
+    ],
+    // What file cards show (Phase 12b): memory only, read by the PC's window.
+    filePreviews,
     dataDir,
     roots,
     db,
@@ -1079,19 +1094,23 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   await folderStore.load()
   const accessLog = new AccessLog(join(dataDir, FILE_ACCESS_LOG), [dataDir])
   void accessLog.trim()
+  const fileExplorer = new FileExplorer({
+    guard: fileGuard,
+    folders: folderStore,
+    log: accessLog,
+    render: thumbWorker.render,
+    attach: (bytes, name, documents) =>
+      attachResult(uploads, settings.value.edits.removeLocation, name, () =>
+        uploads.add(bytes, name, documents)
+      ),
+    showInFolder: (p) => shell.showItemInFolder(p),
+    chatTitle: (id) => db.sessions.get(id)?.title
+  })
+  fileAccess.folders = folderStore
+  fileAccess.explorer = fileExplorer
   registerFilesIpc({
-    explorer: new FileExplorer({
-      guard: fileGuard,
-      folders: folderStore,
-      log: accessLog,
-      render: thumbWorker.render,
-      attach: (bytes, name, documents) =>
-        attachResult(uploads, settings.value.edits.removeLocation, name, () =>
-          uploads.add(bytes, name, documents)
-        ),
-      showInFolder: (p) => shell.showItemInFolder(p),
-      chatTitle: (id) => db.sessions.get(id)?.title
-    }),
+    explorer: fileExplorer,
+    previews: filePreviews,
     window: () => mainWindow,
     fixtures: FIXTURES
   })

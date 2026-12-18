@@ -174,10 +174,21 @@ export type FolderResult = FileResult<{ folder: FolderInfo }>
 
 /**
  * What a line of the access log is about. ai-on / ai-off: you turned "The AI
- * may read" on or off for a folder (Phase 12b).
+ * may read" on or off for a folder; list, search, read: the AI's file tools
+ * (Phase 12b; `sent` says whether you chose Send).
  */
 export type LogAction =
-  'approve' | 'remove' | 'preview' | 'attach' | 'show' | 'refused' | 'ai-on' | 'ai-off'
+  | 'approve'
+  | 'remove'
+  | 'preview'
+  | 'attach'
+  | 'show'
+  | 'refused'
+  | 'ai-on'
+  | 'ai-off'
+  | 'list'
+  | 'search'
+  | 'read'
 /** What was tried when something was refused (switch: "The AI may read"). */
 export type LogTried =
   'approve' | 'remove' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show' | 'switch'
@@ -204,6 +215,16 @@ export interface AccessLogEntry {
   bytes?: number
   sha256?: string
   chat?: string
+  /**
+   * The AI's list, search or read (Phase 12b): true, you chose Send; false,
+   * Cancel. With what went (characters or bytes, and the SHA-256 of exactly
+   * that) and where ("OpenAI · GPT-6 Luna").
+   */
+  sent?: boolean
+  chars?: number
+  to?: string
+  /** A search's words. */
+  query?: string
 }
 
 /** What a file can be, by its name: what the page offers for it. */
@@ -369,6 +390,10 @@ export type RefusalCode =
   // The window's request itself, or Attach's own checks
   | 'bad-request'
   | 'attach-check'
+  // The AI's file tools (Phase 12b)
+  | 'not-for-ai'
+  | 'ai-limit'
+  | 'ai-request'
 
 /** The words for each refusal (some get the folder's name or the size added by the caller). */
 export const REFUSED: Record<RefusalCode, string> = {
@@ -407,5 +432,10 @@ export const REFUSED: Record<RefusalCode, string> = {
   unreadable: 'It couldn’t be read.',
   'bad-request':
     'The request wasn’t one File access takes (an approved folder’s id, names below it, a preview’s SHA-256), so nothing was done.',
-  'attach-check': 'Attach’s own checks refused it (its kind, size or content).'
+  'attach-check': 'Attach’s own checks refused it (its kind, size or content).',
+  'not-for-ai':
+    'The AI may not read that folder: only folders with “The AI may read” on (Settings → File access).',
+  'ai-limit': 'This reply has reached the file limit (what it may read in one reply).',
+  'ai-request':
+    'The chat model’s request wasn’t one the file tools take (a folder it may read, names below it), so nothing was read.'
 }

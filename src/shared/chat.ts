@@ -12,6 +12,7 @@ import type { MessageFile } from './documents'
 import type { SpendWarning } from './gate'
 import type { ReplySent } from './sent'
 import type { KeptRecord } from './entities'
+import type { FileCardInfo } from './file-tools'
 
 /**
  * queued:      waiting its turn behind the reply that's streaming (kept after a
@@ -143,6 +144,11 @@ export interface ConfirmNeed {
     /** The spending record can't be read (1.8.1): nothing paid is sent; no override. */
     | 'spend-unreadable'
     | 'approval'
+    /**
+     * Phase 12b: a file tool shows what it read, to send or not (Send /
+     * Cancel; never about cost). Only the PC can OK it, whatever Settings say.
+     */
+    | 'file'
     | 'budget'
     | 'billed-to-card'
     /** 1.9.0: its chat or image model is hidden or not available (a stop: pick another). */
@@ -250,7 +256,15 @@ export function keptCheckLine(checked: number, c: KeptComparedWith | undefined):
 
 /** A tool card's icon (the window maps these; anything else gets the generic one). */
 export type ToolIcon =
-  'image-plus' | 'pencil' | 'clapperboard' | 'wrench' | 'sparkles' | 'book-open'
+  | 'image-plus'
+  | 'pencil'
+  | 'clapperboard'
+  | 'wrench'
+  | 'sparkles'
+  | 'book-open'
+  | 'folder-open'
+  | 'search'
+  | 'file-text'
 
 /**
  * A tool the chat model called (the app's own tools, and later add-ons'). Its
@@ -294,6 +308,11 @@ export interface ReplyTool {
   detached?: boolean
   /** When it was sent (the card shows how long it's been). */
   startedAt?: number
+  /**
+   * A file tool's card (Phase 12b): what it read and where it goes (never the
+   * content: that's on the PC only, in memory, until you choose).
+   */
+  file?: FileCardInfo
 }
 
 export type ReplyItem = ReplyImage | ReplyTool

@@ -75,6 +75,8 @@ export interface HarnessExtras {
   trashedAssets?: ChatServiceDeps['trashedAssets']
   /** How long a resumed OpenAI reply waits queued before its note (1.7.2; default 2 min). */
   queuedNoteMs?: number
+  /** What file cards show (Phase 12b), shared with the test. */
+  filePreviews?: ChatServiceDeps['filePreviews']
 }
 
 /**

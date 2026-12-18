@@ -31,7 +31,10 @@ const ACTIONS: readonly LogAction[] = [
   'show',
   'refused',
   'ai-on',
-  'ai-off'
+  'ai-off',
+  'list',
+  'search',
+  'read'
 ]
 
 /** A line read back: only the shape the app writes. */

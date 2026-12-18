@@ -11,6 +11,7 @@ import { batchApi, newBatchStub, type BatchStubState } from './stub-batch'
 import { filesApi, newFilesStub, type FilesStubState } from './stub-files'
 import type { AttachResult, ModelsState, PendingCheck, StudioApi } from '../../src/shared/api'
 import type { Endpoint } from '../../src/shared/endpoints'
+import type { FileCardContent } from '../../src/shared/file-tools'
 import type { ChatChange, Draft, InputPlan, Message, SessionActivity } from '../../src/shared/chat'
 import type {
   Asset,
@@ -153,6 +154,8 @@ export interface StubState {
   batch: BatchStubState
   /** Approved folders and their files (Phase 12a; stub-files.ts). */
   files: FilesStubState
+  /** File cards' content by card id (Phase 12b), as the main process holds it. */
+  filePreviews?: Record<string, FileCardContent>
   /** The chats' messages (by session). */
   chats: Record<string, Message[]>
   settings: AppSettings
@@ -1052,6 +1055,11 @@ export function installStubApi(opts: StubOptions = {}): StubState {
   )
   const api: StudioApi = {
     ...filesApi(state.files, log, { image: stubAttach, doc: stubDoc }),
+    // A file card's content (Phase 12b): the test sets it by card id.
+    aiFilePreview: async (card: string) => {
+      log('aiFilePreview', card)
+      return state.filePreviews?.[card] ?? null
+    },
     ...batchApi(
       state.batch,
       log,

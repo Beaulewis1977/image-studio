@@ -5,6 +5,7 @@
 import type { PrintSize } from './print'
 import type { PriceTable } from './pricing'
 import type { DocFacts } from './documents'
+import type { FileCardContent } from './file-tools'
 import type {
   AccessLogEntry,
   FilePreview,
@@ -591,6 +592,11 @@ export interface StudioApi {
     limit?: number
   }): Promise<AccessLogEntry[]>
   /** Empty the access log (the window asks first). */
+  /**
+   * A file card's content (Phase 12b): exactly what the AI's file tool would
+   * send, while the card waits for your Send or Cancel (null: none now). PC only.
+   */
+  aiFilePreview(card: string): Promise<FileCardContent | null>
   clearFileAccessLog(): Promise<void>
 
   // ─── Gallery (Phase 4) ───
