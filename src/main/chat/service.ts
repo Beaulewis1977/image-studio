@@ -4088,8 +4088,15 @@ export class ChatService {
     if (afterTools) closeAfterTools()
     // The provider's note for next turn: it now covers this reply too. A turn
     // with the app's tools starts fresh next time (the copy is rebuilt),
-    // unless the provider's note is kept by the app's own items (Gemini).
-    if ((!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
+    // unless the provider's note is kept by the app's own items (Gemini). A
+    // reply that sent anything from your files (Phase 12b) always starts
+    // fresh: what was read goes in its reply only, never again with later
+    // messages (Gemini's note would carry its function_result text), and the
+    // app's copy never holds it (a line says what was read, in its place).
+    const sentFiles = (rt.log.get(asstId)?.items ?? []).some(
+      (i) => i.type === 'tool' && i.file?.sent
+    )
+    if (!sentFiles && (!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
       rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)

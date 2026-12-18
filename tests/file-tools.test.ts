@@ -801,3 +801,54 @@ describe('every provider gets exactly what the card showed', () => {
     await e.h.idle(s.id)
   })
 })
+
+describe('what was read goes in its reply only', () => {
+  const ask = 'Read it\nfcall@0 read_file {"folder":"Art","path":"brief.md","from":null}'
+
+  it('OpenAI: the next message isn’t chained and never carries the file’s text; a line says what was read', async () => {
+    const e = await setup('kept-openai')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(s.id, e.h.draft(ask))
+    const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+    await e.h.ok(s.id, a.id, t.key)
+    await e.h.idle(s.id)
+    expect(JSON.stringify(posts(e.h)[1])).toContain('fox at dawn')
+    await e.h.chat.send(s.id, e.h.draft('thanks'))
+    await e.h.idle(s.id)
+    const next = posts(e.h)[2]
+    expect(next.previous_response_id).toBeUndefined()
+    expect(JSON.stringify(next)).not.toContain('fox at dawn')
+    expect(JSON.stringify(next)).toContain(
+      'Read from the user’s folders in this reply, not kept in the chat (read again if you need it): Art/brief.md'
+    )
+  })
+
+  it('Gemini: its note, which would carry the function_result’s text, isn’t kept for the next message', async () => {
+    const e = await setup('kept-gemini')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(s.id, e.h.draft(ask, { chatModel: GEMINI_CHAT }))
+    const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+    await e.h.ok(s.id, a.id, t.key)
+    await e.h.idle(s.id)
+    expect(JSON.stringify(e.h.gemini.bodies.at(-1))).toContain('fox at dawn')
+    await e.h.chat.send(s.id, e.h.draft('thanks', { chatModel: GEMINI_CHAT }))
+    await e.h.idle(s.id)
+    const next = JSON.stringify(e.h.gemini.bodies.at(-1))
+    expect(next).not.toContain('fox at dawn')
+    expect(next).toContain('not kept in the chat (read again if you need it): Art/brief.md')
+  })
+
+  it('a read you cancelled leaves no line (nothing from it went)', async () => {
+    const e = await setup('kept-cancel')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(s.id, e.h.draft(ask))
+    const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+    await e.h.chat.confirm(s.id, a.id, t.key, false)
+    await e.h.idle(s.id)
+    await e.h.chat.send(s.id, e.h.draft('thanks'))
+    await e.h.idle(s.id)
+    expect(JSON.stringify(posts(e.h).at(-1))).not.toMatch(
+      /fox at dawn|Read from the user’s folders/
+    )
+  })
+})

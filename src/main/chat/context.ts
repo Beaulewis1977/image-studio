@@ -250,6 +250,19 @@ export function buildContext(
             ? '\n\n[This reply was cut off before it finished.]'
             : ''
       const said = m.text.trim() ? m.text + cut : m.text
+      // What it read from your folders (Phase 12b): sent in that reply only,
+      // never kept here; a line says what it was, so the model can ask again.
+      const read = (m.items ?? []).flatMap((i) =>
+        i.type === 'tool' && i.file?.sent
+          ? [
+              `${[i.file.folder, ...i.file.names].join('/')}${i.file.tool === 'read' ? '' : i.file.tool === 'search' ? ` (search “${i.file.query ?? ''}”)` : ' (listing)'}`
+            ]
+          : []
+      )
+      if (read.length)
+        notes.push(
+          `[Read from the user’s folders in this reply, not kept in the chat (read again if you need it): ${read.join(', ')}]`
+        )
       // A reply that only called tools (no text, nothing made) stays too (round
       // 1 of the 1.9.2 review): a provider's own note keeps its calls and their
       // results under it (Gemini's), and every provider skips its empty text.
