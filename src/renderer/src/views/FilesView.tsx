@@ -59,18 +59,28 @@ import {
 
 const set = useFilesView.setState
 
-/** The chats attaches can go to: the newest few, not archived. */
+/**
+ * The chats attaches can go to: the newest few, not archived, and always the
+ * chat that opened this page (its composer's From your folders), however old
+ * or archived it is.
+ */
 function useTargets(): { id: string; title: string }[] {
   const sessions = useApp((s) => s.sessions)
-  return useMemo(
-    () =>
-      sessions
-        .filter((s) => !s.archived)
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 12)
-        .map((s) => ({ id: s.id, title: s.title || 'New chat' })),
-    [sessions]
-  )
+  const opener = useFilesView((s) => s.target)
+  return useMemo(() => {
+    const recent = sessions
+      .filter((s) => !s.archived)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 12)
+    const from =
+      opener && opener !== NEW_CHAT && !recent.some((s) => s.id === opener)
+        ? sessions.find((s) => s.id === opener)
+        : undefined
+    return [...(from ? [from] : []), ...recent].map((s) => ({
+      id: s.id,
+      title: s.title || 'New chat'
+    }))
+  }, [sessions, opener])
 }
 
 function AttachTo() {

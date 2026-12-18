@@ -45,7 +45,8 @@ through the same path as Attach images and Attach a file).
 - **Attach** from the preview only (so you see a file first): an image as
   the image to edit or a reference, a text file or PDF as a file, into the
   chat in "Attach to" (the one you pick, the chat you had open last, or a
-  new chat). It attaches exactly what the preview showed (its SHA-256: a
+  new chat; the chat whose From your folders opened the page is always
+  there, however old or archived). It attaches exactly what the preview showed (its SHA-256: a
   file changed since isn't attached and is read again), through the same
   checks and limits as Attach images and Attach a file. Nothing is sent
   until you press Send. The composer's **From your folders** button opens

@@ -341,4 +341,26 @@ describe('the Files page', () => {
       await closePage(page)
     }
   })
+
+  it('From your folders in a chat outside the recent list still attaches to that chat', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      // An archived chat (never among the recent ones), opened from the palette.
+      await page.keyboard.press('Control+k')
+      await page.keyboard.type('Pixel art swords')
+      await page.keyboard.press('Enter')
+      await page.locator('[data-from-folders]').click()
+      await page.locator('[data-files-view]').waitFor()
+      expect(await page.locator('[data-attach-to]').textContent()).toContain('Pixel art swords')
+      // It's in the list too (with the recent ones).
+      await page.locator('[data-attach-to]').click()
+      await menuOption(page, 'Pixel art swords').waitFor()
+      expect(await menuOption(page, 'Cozy reading nook').count()).toBe(1)
+    } finally {
+      await closePage(page)
+    }
+  })
 })
