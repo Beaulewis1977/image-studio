@@ -10,7 +10,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { appendFile, link, mkdir, rename, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, link, lstat, mkdir, rename, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -126,7 +126,7 @@ beforeEach(async () => {
       id: 'f1',
       name: 'Approved',
       path: approved,
-      real: await guard.checkPicked(approved),
+      ...(await guard.checkPicked(approved)),
       addedAt: 1
     }
   ]
@@ -147,11 +147,20 @@ afterEach(async () => {
 })
 
 describe('approving a folder', () => {
-  it('records the folder’s real path', async () => {
-    expect(await guard.checkPicked(approved)).toBe(approved)
+  it('records the folder’s real path and identity (volume and file id)', async () => {
+    const st = await lstat(approved, { bigint: true })
+    expect(await guard.checkPicked(approved)).toEqual({
+      real: approved,
+      volume: st.dev.toString(),
+      fileId: st.ino.toString()
+    })
     // A junction picked in the dialog: the folder it leads to is what's recorded.
     await symlink(outside, join(root, 'To outside'), 'junction')
-    expect(await guard.checkPicked(join(root, 'To outside'))).toBe(outside)
+    const there = await lstat(outside, { bigint: true })
+    expect(await guard.checkPicked(join(root, 'To outside'))).toMatchObject({
+      real: outside,
+      fileId: there.ino.toString()
+    })
   })
 
   it('refuses a drive’s root, a network or UNC path, and a mapped drive', async () => {
@@ -371,7 +380,7 @@ describe('every access', () => {
       id: 'f2',
       name: 'Inner',
       path: inner,
-      real: await guard.checkPicked(inner),
+      ...(await guard.checkPicked(inner)),
       addedAt: 2
     })
     await rename(join(root, 'P'), join(root, 'P-old'))
@@ -510,6 +519,24 @@ describe('every access', () => {
     expect(await reading).toBe('removed')
   })
 
+  it('pauses a folder replaced by another folder at the same path (its identity changed)', async () => {
+    // Renamed away, and another folder renamed into its place: same real path.
+    await rename(approved, `${approved}-old`)
+    await mkdir(join(root, 'Other'))
+    await writeFile(join(root, 'Other', 'a.txt'), 'ANOTHER FOLDER')
+    await rename(join(root, 'Other'), approved)
+    expect(await guard.status(folders[0])).toEqual({ state: 'paused', code: 'paused' })
+    expect(await codeOf(readNames(['a.txt']))).toBe('paused')
+    expect(fsHook.opened).toEqual([])
+    // Another volume's folder at the path (a drive letter reused): the same.
+    await rename(approved, join(root, 'Other'))
+    await rename(`${approved}-old`, approved)
+    expect((await guard.status(folders[0])).state).toBe('ok')
+    folders[0] = { ...folders[0], volume: `${folders[0].volume}1` }
+    expect(await guard.status(folders[0])).toEqual({ state: 'paused', code: 'paused' })
+    expect(await codeOf(readNames(['a.txt']))).toBe('paused')
+  })
+
   it('pauses a folder that a file of the same name took the place of', async () => {
     await rename(approved, `${approved}-old`)
     await writeFile(approved, 'a file now')
@@ -518,8 +545,9 @@ describe('every access', () => {
   })
 
   it('pauses an entry that may not be approved (a hand-edited list), whatever is on the disk', async () => {
-    folders.push({ id: 'f3', name: 'ImageStudio', path: data, real: data, addedAt: 4 })
-    folders.push({ id: 'f4', name: 'Windows', path: sys, real: sys, addedAt: 5 })
+    const id = { volume: '1', fileId: '1' }
+    folders.push({ id: 'f3', name: 'ImageStudio', path: data, real: data, ...id, addedAt: 4 })
+    folders.push({ id: 'f4', name: 'Windows', path: sys, real: sys, ...id, addedAt: 5 })
     expect(await guard.status(folders[1])).toEqual({ state: 'paused', code: 'data-folder' })
     expect(await guard.status(folders[2])).toEqual({ state: 'paused', code: 'system' })
     expect(await codeOf(guard.resolve('f3', ['secrets.json'], 'file'))).toBe('data-folder')
@@ -538,6 +566,8 @@ describe('every access', () => {
       name: 'Photos',
       path: `${free}:\\Photos`,
       real: `${free}:\\Photos`,
+      volume: '1',
+      fileId: '1',
       addedAt: 3
     }
     folders.push(gone)

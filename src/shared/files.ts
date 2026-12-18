@@ -47,6 +47,13 @@ export interface ApprovedFolder {
   path: string
   /** Its real path when you approved it (links, junctions and short names resolved): every access uses it. */
   real: string
+  /**
+   * Its identity when you approved it: the volume's serial number and the
+   * folder's file id (decimal). Another folder or drive at the same path
+   * (renamed in, or a drive letter reused) isn't this one: it's paused.
+   */
+  volume: string
+  fileId: string
   addedAt: number
 }
 
@@ -361,7 +368,7 @@ export const REFUSED: Record<RefusalCode, string> = {
   'not-a-folder': 'That isn’t a folder.',
   'not-approved': 'That folder isn’t approved any more.',
   paused:
-    'This folder isn’t where it was when you approved it (moved, renamed, deleted, or now a link), so it’s paused. Remove it and add it again in Settings → File access.',
+    'This folder isn’t the one you approved where you approved it (moved, renamed, deleted, replaced by another folder or drive, or now a link), so it’s paused. Remove it and add it again in Settings → File access.',
   offline: 'This folder’s drive isn’t connected.',
   'bad-name': 'That name can’t be used here.',
   elsewhere:

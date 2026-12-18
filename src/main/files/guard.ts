@@ -7,8 +7,11 @@
 // below it. resolve():
 //  1. the id is in the list of approved folders as it is now;
 //  2. the folder is still itself: a folder, not a link, its real path still
-//     exactly the one recorded when you approved it (else it's paused, or
-//     offline when its drive isn't there), and still one that may be approved;
+//     exactly the one recorded when you approved it, and its identity (the
+//     volume's serial number and the folder's file id) still the one recorded
+//     then: another folder or drive at the same path isn't it (else it's
+//     paused, or offline when its drive isn't there), and still one that may
+//     be approved;
 //  3. every name passes nameProblem() (no `..`, no `:`, no device names…);
 //  4. walking down, each step is looked at with lstat: it exists, and none is
 //     a link, junction or mount point (never followed, not even to somewhere
@@ -27,7 +30,7 @@
 // removed from the list meanwhile. Shortcuts (.lnk, .url) are never read.
 //
 // Approving a folder (checkPicked) looks up the picked folder's real path
-// and refuses a drive's root, a network or UNC path, the app's data folder
+// and identity, and refuses a drive's root, a network or UNC path, the app's data folder
 // (in it, or holding it), Windows, Program Files, ProgramData and AppData (in
 // them, or holding one), and a key or credential folder.
 
@@ -85,6 +88,19 @@ export interface FolderStatus {
   state: FolderState
   code?: RefusalCode
 }
+
+/** A folder you picked that may be approved: its real path and identity. */
+export interface PickedFolder {
+  real: string
+  volume: string
+  fileId: string
+}
+
+/** A folder's identity as file-access.json keeps it: its volume and file id, in decimal. */
+export const identityOf = (st: BigIntStats): Pick<PickedFolder, 'volume' | 'fileId'> => ({
+  volume: st.dev.toString(),
+  fileId: st.ino.toString()
+})
 
 /**
  * The folders that are never approved, nor a folder holding one: Windows,
@@ -153,11 +169,11 @@ export class FileGuard {
   }
 
   /**
-   * A folder you picked in the folder picker: its real path, if it may be
-   * approved (else a FileAccessError). A network path is refused before
+   * A folder you picked in the folder picker: its real path and identity, if
+   * it may be approved (else a FileAccessError). A network path is refused before
    * anything is looked up on it.
    */
-  async checkPicked(picked: string): Promise<string> {
+  async checkPicked(picked: string): Promise<PickedFolder> {
     if (typeof picked !== 'string' || !isAbsolute(picked)) refuse('not-a-folder')
     if (/^[\\/]{2}/.test(picked)) refuse('network')
     const real = await realpath(picked).catch(() => null)
@@ -166,8 +182,8 @@ export class FileGuard {
     const problem = await this.approvalProblem(real)
     if (problem) refuse(problem)
     const st = await lstat(real, { bigint: true }).catch(() => null)
-    if (!st || st.isSymbolicLink() || !st.isDirectory()) refuse('not-a-folder')
-    return real
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return refuse('not-a-folder')
+    return { real, ...identityOf(st) }
   }
 
   /** Where an approved folder stands now: ok, offline (its drive isn't there) or paused. */
@@ -180,6 +196,10 @@ export class FileGuard {
         ? { state: 'offline', code: 'offline' }
         : { state: 'paused', code: 'paused' }
     if (st.isSymbolicLink() || !st.isDirectory()) return { state: 'paused', code: 'paused' }
+    // The folder you approved, not another one (or another drive) at its path.
+    const now = identityOf(st)
+    if (now.volume !== f.volume || now.fileId !== f.fileId)
+      return { state: 'paused', code: 'paused' }
     const real = await realpath(f.real).catch(() => null)
     if (real !== f.real) return { state: 'paused', code: 'paused' }
     return { state: 'ok' }

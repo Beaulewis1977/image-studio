@@ -7,10 +7,11 @@
 // yours is ever picked in fixtures mode.
 
 import { existsSync } from 'node:fs'
-import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { pngChunk } from '../edits/png'
+import { identityOf } from '../files/guard'
 import { FILE_ACCESS_FILE } from '../files/store'
 import { FILE_ACCESS_LOG } from '../files/access-log'
 import { sampleGif } from './gif'
@@ -105,6 +106,7 @@ export async function prepareSampleFolders(root: string, dataDir: string, now: n
       name,
       path,
       real: await realpath(path),
+      ...identityOf(await lstat(path, { bigint: true })),
       addedAt: at
     })
     await writeNew(

@@ -5,7 +5,8 @@
 // phone. Removing a folder removes only its approval: its files stay as they
 // are, and nothing goes to the Trash.
 //
-// Adding: the guard's checks on the folder you picked (its real path), then
+// Adding: the guard's checks on the folder you picked (its real path and
+// identity, both kept: every access checks them again), then
 // the list's own rules: not inside or around an approved folder, at most 20.
 // An entry only counts once it's saved. Removing takes effect at once (the
 // next access is refused), even before the file is written.
@@ -29,6 +30,8 @@ const folderSchema = z.object({
   name: z.string().min(1).max(260),
   path: z.string().min(1).max(4000),
   real: z.string().min(1).max(4000),
+  volume: z.string().regex(/^\d{1,40}$/),
+  fileId: z.string().regex(/^\d{1,40}$/),
   addedAt: z.number().finite()
 })
 
@@ -129,7 +132,7 @@ export class FolderStore {
    */
   add(picked: string, id?: string): Promise<ApprovedFolder> {
     return this.serial(async () => {
-      const real = await this.guard.checkPicked(picked)
+      const { real, volume, fileId } = await this.guard.checkPicked(picked)
       // The list as it is now (a removal may have come meanwhile): checked and
       // changed with nothing awaited in between.
       const list = this.list()
@@ -142,6 +145,8 @@ export class FolderStore {
         name: basename(real) || real,
         path: picked,
         real,
+        volume,
+        fileId,
         addedAt: this.now()
       }
       this.saving.add(entry.id)

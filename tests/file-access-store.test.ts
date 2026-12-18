@@ -3,12 +3,12 @@
 // many), a save that fails, a hand-edited file, and the log's lines, filter,
 // trimming and clearing. Never a real folder of yours.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { realpath } from 'node:fs/promises'
 import { AccessLog, FILE_ACCESS_LOG } from '../src/main/files/access-log'
-import { FileAccessError, FileGuard } from '../src/main/files/guard'
+import { FileAccessError, FileGuard, identityOf } from '../src/main/files/guard'
 import { FILE_ACCESS_FILE, FolderStore } from '../src/main/files/store'
 import { makeTemp, removeTemp } from './helpers'
 
@@ -54,9 +54,16 @@ afterEach(async () => {
 })
 
 describe('approved folders', () => {
-  it('adds a folder by its real path, saved, and read back the same after a restart', async () => {
+  it('adds a folder by its real path and identity, saved, and read back the same after a restart', async () => {
     const f = await store.add(join(root, 'Art'))
-    expect(f).toMatchObject({ name: 'Art', path: join(root, 'Art'), real: join(root, 'Art') })
+    const st = await lstat(join(root, 'Art'), { bigint: true })
+    expect(f).toMatchObject({
+      name: 'Art',
+      path: join(root, 'Art'),
+      real: join(root, 'Art'),
+      volume: st.dev.toString(),
+      fileId: st.ino.toString()
+    })
     expect(f.id).toMatch(/^[0-9a-f]{16}$/)
     expect(store.list()).toEqual([f])
     const saved = JSON.parse(await readFile(join(data, FILE_ACCESS_FILE), 'utf8'))
@@ -142,6 +149,7 @@ describe('approved folders', () => {
       name: 'Art',
       path: join(root, 'Art'),
       real: join(root, 'Art'),
+      ...identityOf(await lstat(join(root, 'Art'), { bigint: true })),
       addedAt: 1
     }
     const entries = [
@@ -152,7 +160,9 @@ describe('approved folders', () => {
       { ...good, id: '4123456789abcdef', name: 'Share', real: '\\\\server\\share' },
       { ...good, id: '5123456789abcdef', name: 'C', real: 'C:\\' },
       { ...good, id: 'not-an-id', name: 'Notes', real: join(root, 'Notes') },
-      { ...good, id: '0123456789abcdef', name: 'Again', real: join(root, 'Notes') }
+      { ...good, id: '0123456789abcdef', name: 'Again', real: join(root, 'Notes') },
+      // Saved without its identity (volume and file id): left out.
+      { ...good, id: '6123456789abcdef', name: 'Notes', real: join(root, 'Notes'), fileId: '' }
     ]
     await writeFile(join(data, FILE_ACCESS_FILE), JSON.stringify({ version: 1, folders: entries }))
     const s = newStore()

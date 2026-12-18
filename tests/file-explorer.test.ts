@@ -119,8 +119,8 @@ beforeEach(async () => {
   await writeFile(join(art, 'Old cards.lnk'), Buffer.alloc(76, 0x4c))
   await writeFile(join(root, 'Outside', 'fox outside.png'), photo(16, 12))
   await symlink(join(root, 'Outside'), join(art, 'Shared'), 'junction')
-  folders = [{ id: ID, name: 'Art', path: art, real: art, addedAt: 1 }]
   const guard = new FileGuard({ dataDir: data, systemDirs: [], folders: () => folders })
+  folders = [{ id: ID, name: 'Art', path: art, ...(await guard.checkPicked(art)), addedAt: 1 }]
   accessLog = new AccessLog(join(data, 'file-access-log.ndjson'), [data])
   db = new Database(data, [data])
   await db.load()
