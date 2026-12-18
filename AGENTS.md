@@ -71,4 +71,5 @@ Read CLAUDE.md hard rule 9 first. Then:
 - Never follow a link, junction or shortcut; never write, rename, move or delete in an approved folder; never open a file in another program (no `shell.openPath` / `openExternal` in file access: a test checks).
 - No `files:` channel on the phone's allow-list; approved folders and the access log stay out of settings, backups and the phone.
 - Every refusal is a line in the access log; never a file's content.
+- Accepted (hard rule 9): without native code, the guard can't stop something already running on the PC from swapping a folder for a link (or another folder) and back while it's being read: names, sizes or a file opened in that moment could show. Every lasting change is caught, and an attach is always tied to the preview's SHA-256.
 - A new rule or reader gets a test on a real temp folder, and is broken once on purpose to see a test fail.
