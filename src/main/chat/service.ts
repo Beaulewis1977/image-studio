@@ -187,6 +187,7 @@ import {
   sentRefs,
   type NameFrom,
   type ReplySent,
+  type SentRead,
   type SentRecord,
   type SentSkill
 } from '@shared/sent'
@@ -3382,6 +3383,31 @@ export class ChatService {
   }
 
   /**
+   * "What was sent" (Phase 12b): what a file tool sent, as its card says
+   * (where, what, the SHA-256 of exactly what went), never its content. Only
+   * what you chose to Send; an image made later in the reply records it.
+   */
+  private recordRead(rt: Runtime, asstId: string, key: string, step: number): void {
+    const m = rt.log.get(asstId)
+    const card = m?.items?.find((i) => i.type === 'tool' && i.key === key)
+    const f = card?.type === 'tool' ? card.file : undefined
+    if (!m?.sent || !f?.sent) return
+    const read: SentRead = {
+      tool: f.tool,
+      folder: f.folder,
+      names: [...f.names],
+      ...(f.query !== undefined ? { query: f.query } : {}),
+      what: f.what,
+      ...(f.chars !== undefined ? { chars: f.chars } : {}),
+      ...(f.bytes !== undefined ? { bytes: f.bytes } : {}),
+      sha256: f.sha256,
+      step
+    }
+    const sent: ReplySent = { ...m.sent, reads: [...(m.sent.reads ?? []), read] }
+    this.patch(m.sessionId, rt, asstId, (x) => ({ ...x, sent }))
+  }
+
+  /**
    * An image's "What was sent" record, made when it's saved: the reply's
    * record (skills read after this image's step left out), its step, the
    * estimate that was held, the app's notes and its file name.
@@ -3405,6 +3431,10 @@ export class ChatService {
             ...a.sent,
             ...(a.sent.loaded
               ? { loaded: a.sent.loaded.filter((l) => step === undefined || (l.step ?? 0) <= step) }
+              : {}),
+            // What was read in an earlier step (Phase 12b): seen by the request that made it.
+            ...(a.sent.reads
+              ? { reads: a.sent.reads.filter((r) => step === undefined || r.step < step) }
               : {})
           }
         : undefined
@@ -4049,6 +4079,7 @@ export class ChatService {
         results.push(r.item)
         if (call.name === LOAD_SKILL && r.item.role === 'tool')
           await this.recordLoaded(rt, asstId, r.item.output, step, made)
+        if (FILE_TOOLS.includes(call.name)) this.recordRead(rt, asstId, call.id, step)
       }
       req = {
         ...req,

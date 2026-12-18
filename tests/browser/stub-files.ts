@@ -381,6 +381,7 @@ export function filesApi(
         .reverse()
         .filter((e) => !filter?.folderId || e.folderId === filter.folderId)
         .filter((e) => !filter?.refusedOnly || e.action === 'refused')
+        .filter((e) => !filter?.aiOnly || e.by === 'ai')
     },
     clearFileAccessLog: async () => {
       log('clearFileAccessLog')

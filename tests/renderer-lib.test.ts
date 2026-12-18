@@ -233,3 +233,41 @@ describe('a template preset in the tray (Phase 14c)', () => {
     expect(applied.filter((x) => x.role === 'edit')).toHaveLength(1)
   })
 })
+
+describe('What was sent: what the AI read from your folders (Phase 12b)', () => {
+  it('says where, what and its SHA-256, never the content', async () => {
+    const { sentDetails, readWords } = await import('../src/renderer/src/lib/sent')
+    const read = {
+      tool: 'read' as const,
+      folder: 'Art',
+      names: ['Notes', 'brief.md'],
+      what: 'text' as const,
+      chars: 12_345,
+      sha256: 'ab'.repeat(32),
+      step: 0
+    }
+    expect(readWords(read)).toBe(
+      'Art › Notes › brief.md · text, 12,345 characters · read in step 1 · SHA-256 abababababab…'
+    )
+    expect(
+      readWords({ ...read, tool: 'search', names: [], query: 'fox', what: 'names', chars: 80 })
+    ).toBe('Art · a search for “fox”, 80 characters · read in step 1 · SHA-256 abababababab…')
+    expect(readWords({ ...read, what: 'image', chars: 90, bytes: 2048 })).toMatch(
+      /brief\.md · an image, 2\.0 KB · read in step 1/
+    )
+    const a = {
+      id: 'x',
+      name: 'fox card',
+      prompt: 'A fox at dawn',
+      sent: {
+        mode: 'chat',
+        promptFrom: 'tool',
+        step: 1,
+        reply: { instructions: 'c'.repeat(64), skills: [], reads: [read] }
+      }
+    } as unknown as Parameters<typeof sentDetails>[0]
+    expect(sentDetails(a)).toContain(
+      'Read from your folders: Art › Notes › brief.md · text, 12,345 characters · read in step 1'
+    )
+  })
+})

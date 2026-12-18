@@ -213,4 +213,36 @@ describe('Settings → File access', () => {
       await closePage(page)
     }
   })
+
+  it('the AI’s lines: marked AI, what it sent where (never content), and “The AI only” (Phase 12b)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await setFiles(
+        page,
+        `files.log = [
+          { t: 1, by: 'you', action: 'ai-on', folderId: 'a1b2c3d4e5f60718', folder: 'Art' },
+          { t: 2, by: 'ai', action: 'read', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['notes.md'], sent: true, chars: 1234, sha256: '${'ab'.repeat(32)}', to: 'OpenAI · GPT-6 Luna', chat: 'Fox cards' },
+          { t: 3, by: 'ai', action: 'list', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: [], sent: false, chat: 'Fox cards' }
+        ]`
+      )
+      await openFileAccess(page)
+      const log = page.locator('[data-setting-id="files.log"]')
+      const lines = log.locator('[data-log-action]')
+      await expect.poll(() => lines.count()).toBe(3)
+      expect(await lines.nth(0).locator('[data-log-ai]').count()).toBe(1)
+      expect(await lines.nth(0).textContent()).toContain('Listed Art · not sent (Fox cards)')
+      expect(await lines.nth(1).textContent()).toContain(
+        'Read Art › notes.md · sent to OpenAI · GPT-6 Luna in Fox cards (1,234 characters)'
+      )
+      expect(await lines.nth(2).locator('[data-log-ai]').count()).toBe(0)
+      expect(await lines.nth(2).textContent()).toContain('The AI may read Art')
+      await log.getByRole('switch', { name: 'The AI only' }).click()
+      await expect.poll(() => lines.count()).toBe(2)
+    } finally {
+      await closePage(page)
+    }
+  })
 })

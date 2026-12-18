@@ -186,24 +186,25 @@ export function AccessLogView() {
   const folders = useFoldersOnShow()
   const [folderId, setFolderId] = useState('')
   const [refusedOnly, setRefusedOnly] = useState(false)
+  const [aiOnly, setAiOnly] = useState(false)
   const [lines, setLines] = useState<AccessLogEntry[] | null>(null)
   const [turn, setTurn] = useState(0)
   const [asking, setAsking] = useState(false)
   useEffect(() => {
     let live = true
     api
-      .fileAccessLog({ ...(folderId ? { folderId } : {}), refusedOnly, limit: 200 })
+      .fileAccessLog({ ...(folderId ? { folderId } : {}), refusedOnly, aiOnly, limit: 200 })
       .then((l) => live && setLines(l))
       .catch(() => live && setLines([]))
     return () => {
       live = false
     }
-  }, [folderId, refusedOnly, turn])
+  }, [folderId, refusedOnly, aiOnly, turn])
   return (
     <Row
       stack
       label="Access log"
-      hint="Newest first. Never a file’s content. Kept 90 days (at most 10,000 lines), never backed up or sent to the phone."
+      hint="Newest first. Never a file’s content. The AI’s lines (marked AI) say what it listed, searched or read, and whether you chose Send. Kept 90 days (at most 10,000 lines), never backed up or sent to the phone."
     >
       <div className="max-w-[620px] space-y-2">
         <div className="flex flex-wrap items-center gap-3">
@@ -230,6 +231,10 @@ export function AccessLogView() {
               aria-label="Refused only"
             />
             Refused only
+          </label>
+          <label className="flex items-center gap-2 text-xs">
+            <Switch checked={aiOnly} onCheckedChange={setAiOnly} aria-label="The AI only" />
+            The AI only
           </label>
           <Button size="sm" variant="ghost" onClick={() => setTurn((t) => t + 1)}>
             Refresh
@@ -262,6 +267,14 @@ export function AccessLogView() {
                 <span
                   className={cn('min-w-0 break-words', e.action === 'refused' && 'text-warning')}
                 >
+                  {e.by === 'ai' && (
+                    <span
+                      className="mr-1.5 rounded bg-muted px-1 py-px text-2xs font-medium text-foreground"
+                      data-log-ai
+                    >
+                      AI
+                    </span>
+                  )}
                   {logWords(e)}
                 </span>
               </li>

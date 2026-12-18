@@ -1031,3 +1031,54 @@ describe('read_file: images and PDFs, where the chat model and its provider take
     expect(got[7].note).toMatch(/2 PDFs already/)
   })
 })
+
+describe('“What was sent” and the access log', () => {
+  it('an image made after a read records what was read (never its content); a cancelled read isn’t there', async () => {
+    const e = await setup('sent')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(
+        [
+          'Make a card from my brief',
+          'fcall@0 read_file {"folder":"Art","path":"brief.md","from":null}',
+          'fcall@0 list_folder {"folder":"Art","path":"Cards"}',
+          'fcall@1 create_image {"prompt":"A fox at dawn","count":null,"name":null}'
+        ].join('\n'),
+        { imageModel: FAKECO_IMAGE }
+      )
+    )
+    const r = await cardIn(e, s.id, READ_FILE, 'waiting')
+    await e.h.ok(s.id, r.a.id, r.t.key)
+    const l = await cardIn(e, s.id, LIST_FOLDER, 'waiting')
+    await e.h.chat.confirm(s.id, l.a.id, l.t.key, false)
+    const done = reply(await e.h.idle(s.id))
+    expect(done.sent?.reads).toEqual([
+      {
+        tool: 'read',
+        folder: 'Art',
+        names: ['brief.md'],
+        what: 'text',
+        chars: r.t.file!.chars,
+        sha256: r.t.file!.sha256,
+        step: 0
+      }
+    ])
+    // Cancel turned the file tools off, but the image went on in the next step.
+    const img = (done.items ?? []).find((i) => i.type === 'image')
+    expect(img?.type === 'image' && img.assetId).toBeTruthy()
+    const asset = e.h.db.assets.get((img as { assetId: string }).assetId)!
+    expect(asset.sent?.reply?.reads).toEqual(done.sent?.reads)
+    expect(JSON.stringify(asset)).not.toContain('fox at dawn.')
+    expect(JSON.stringify(done.sent)).not.toContain('A fox at dawn.')
+  })
+
+  it('the log’s “The AI only” filter', async () => {
+    const e = await setup('log-filter')
+    await e.explorer.setAi(e.artId, true)
+    e.explorer.aiLog({ action: 'list', folderId: e.artId, folder: 'Art', names: [], sent: false })
+    const ai = await e.log.list({ aiOnly: true })
+    expect(ai.map((x) => [x.by, x.action])).toEqual([['ai', 'list']])
+    expect((await e.log.list()).map((x) => x.by)).toEqual(['ai', 'you'])
+  })
+})

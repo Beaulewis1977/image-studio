@@ -110,10 +110,16 @@ export function registerFilesIpc(d: FilesIpcDeps): void {
     checked('show', () => d.explorer.show(folderId(id), namesArg(names)))
   )
   handle('files:log', (_e, filter: unknown) => {
-    const f = (filter ?? {}) as { folderId?: unknown; refusedOnly?: unknown; limit?: unknown }
+    const f = (filter ?? {}) as {
+      folderId?: unknown
+      refusedOnly?: unknown
+      aiOnly?: unknown
+      limit?: unknown
+    }
     return d.explorer.accessLog({
       ...(f.folderId !== undefined ? { folderId: folderId(f.folderId) } : {}),
       refusedOnly: f.refusedOnly === true,
+      aiOnly: f.aiOnly === true,
       ...(typeof f.limit === 'number' && Number.isInteger(f.limit) ? { limit: f.limit } : {})
     })
   })

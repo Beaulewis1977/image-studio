@@ -589,6 +589,8 @@ export interface StudioApi {
   fileAccessLog(filter?: {
     folderId?: string
     refusedOnly?: boolean
+    /** The AI's lines only (Phase 12b). */
+    aiOnly?: boolean
     limit?: number
   }): Promise<AccessLogEntry[]>
   /** Empty the access log (the window asks first). */

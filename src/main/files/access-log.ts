@@ -53,6 +53,8 @@ function valid(r: unknown): r is AccessLogEntry {
 export interface LogFilter {
   folderId?: string
   refusedOnly?: boolean
+  /** The AI's lines only (its file tools, Phase 12b). */
+  aiOnly?: boolean
   /** Newest first, at most this many (default 500). */
   limit?: number
 }
@@ -130,6 +132,7 @@ export class AccessLog {
       if (!valid(r) || r.t < from) continue
       if (f.folderId && r.folderId !== f.folderId) continue
       if (f.refusedOnly && r.action !== 'refused') continue
+      if (f.aiOnly && r.by !== 'ai') continue
       out.push(r)
     }
     return out
