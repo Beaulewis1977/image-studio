@@ -250,7 +250,8 @@ export function FilePreviewPane({
           </div>
         )}
       </div>
-      <div className="flex flex-wrap gap-2 px-4 pb-4">
+      {/* A narrow pane (a small window): a button's label wraps instead of being cut off. */}
+      <div className="flex flex-wrap gap-2 px-4 pb-4 [&>button]:h-auto [&>button]:min-h-8 [&>button]:max-w-full [&>button]:py-1.5 [&>button]:text-left [&>button]:whitespace-normal">
         {sha && (p?.kind === 'image' || p?.kind === 'large') && (
           <>
             <Button size="sm" disabled={busy || unseen} onClick={() => void attach('edit')}>

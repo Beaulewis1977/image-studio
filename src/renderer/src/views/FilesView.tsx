@@ -129,7 +129,7 @@ function FolderRail({
   return (
     <nav
       aria-label="Approved folders"
-      className="flex w-56 shrink-0 flex-col gap-0.5 border-r border-border p-2"
+      className="flex w-56 min-w-[136px] shrink flex-col gap-0.5 border-r border-border p-2"
     >
       {folders.map((f) => (
         <button
@@ -158,7 +158,7 @@ function FolderRail({
           )}
         </button>
       ))}
-      <div className="mt-auto space-y-1 pt-3">
+      <div className="mt-auto space-y-1 pt-3 [&>button]:h-auto [&>button]:min-h-8 [&>button]:py-1.5 [&>button]:text-left [&>button]:whitespace-normal">
         <Button
           size="sm"
           variant="ghost"
@@ -323,9 +323,12 @@ export function FilesView() {
           <AttachTo />
         </div>
       </header>
+      {/* A narrow window: the rail and the preview give way (down to 136 and
+          192 px) so the list keeps 320 px, its names at least 160 px and the
+          search box its own row (Sort and View below it). */}
       <div className="flex min-h-0 flex-1">
         <FolderRail folders={folders} current={v.folderId} onPick={pick} />
-        <section className="flex min-w-0 flex-1 flex-col">
+        <section className="@container flex min-w-80 flex-1 flex-col">
           <div className="flex items-center gap-2 px-3 pt-2">
             <Button
               size="icon-sm"
@@ -377,8 +380,8 @@ export function FilesView() {
               </Tooltip>
             )}
           </div>
-          <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-            <div className="relative min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+            <div className="relative min-w-40 flex-1 @max-[440px]:basis-full">
               <Search
                 className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
                 aria-hidden
@@ -469,7 +472,7 @@ export function FilesView() {
           )}
         </section>
         <aside
-          className="w-[340px] shrink-0 overflow-y-auto border-l border-border"
+          className="w-[340px] min-w-48 shrink overflow-y-auto border-l border-border"
           aria-label="Preview"
         >
           {folder && !gone && (

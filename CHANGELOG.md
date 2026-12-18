@@ -34,7 +34,11 @@ through the same path as Attach images and Attach a file).
 - **The Files page** (sidebar, and the palette's Files and Approve a
   folder…): the approved folders, the open folder as a list or a grid with
   thumbnails, sorted by name, newest, largest or type (folders first),
-  search by name in the folder and below, and a preview pane:
+  search by name in the folder and below (a narrow window keeps each name
+  at least 160 px wide: the list drops its Type column first, then
+  Modified, and Size stays; the search box keeps its own row; the folder
+  list and the preview pane narrow first, so it all fits down to the
+  app's 900 px minimum), and a preview pane:
   - an image up to 40 MP is shown as it is; over 40 MP as a 512 px
     picture made from the same read whose SHA-256 is attached (never a
     thumbnail kept from earlier bytes), with a note; an image can be

@@ -8,7 +8,7 @@
 // "From your folders" button.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { Page } from 'playwright'
+import type { Locator, Page } from 'playwright'
 import type { FilesStubState } from './browser/stub-files'
 import { unavailableReason } from './browser-harness'
 import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
@@ -121,6 +121,36 @@ describe('the Files page', () => {
       await expect.poll(() => page.locator('[data-files-list] [data-file-thumb]').count()).toBe(2)
       const thumbs = (await calls(page, 'fileThumb')).map((a) => (a[1] as string[]).at(-1))
       expect(thumbs).not.toContain('cloud photo.jpg')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a narrow window keeps the names: Type goes first, then Modified; Size and search stay', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await page.setViewportSize({ width: 1024, height: 820 })
+      await openFilesPage(page)
+      await option(page, 'fox.png').waitFor()
+      const width = async (l: Locator) => (await l.boundingBox())?.width ?? 0
+      const fox = option(page, 'fox.png')
+      // The name and the search box keep at least 160 px (they were squeezed to nothing).
+      expect(await width(fox.getByText('fox.png', { exact: true }))).toBeGreaterThanOrEqual(160)
+      expect(
+        await width(page.getByRole('textbox', { name: 'Search names' }))
+      ).toBeGreaterThanOrEqual(160)
+      expect(await fox.locator('[data-col="size"]').count()).toBe(1)
+      expect(await fox.locator('[data-col="type"], [data-col="modified"]').count()).toBe(0)
+      // Wider: Modified comes back first, then Type.
+      await page.setViewportSize({ width: 1280, height: 820 })
+      await expect.poll(() => fox.locator('[data-col="modified"]').count()).toBe(1)
+      expect(await fox.locator('[data-col="type"]').count()).toBe(0)
+      await page.setViewportSize({ width: 1600, height: 820 })
+      await expect.poll(() => fox.locator('[data-col="type"]').count()).toBe(1)
+      expect(await width(fox.getByText('fox.png', { exact: true }))).toBeGreaterThanOrEqual(160)
     } finally {
       await closePage(page)
     }

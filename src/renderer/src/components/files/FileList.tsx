@@ -3,6 +3,8 @@
 // online-only file) or an icon. Click selects (the preview pane reads it after
 // a moment), double-click or Enter opens a folder, Backspace or Alt+↑ goes up.
 // Links and shortcuts are shown in italics with their own icon: never followed.
+// A list row keeps its name at least 160 px wide: a narrow list drops the Type
+// column first, then Modified (Size stays).
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -15,6 +17,23 @@ import { cn } from '@/lib/utils'
 const TILE = 132
 const GAP = 10
 const LIST_ROW = 36
+
+// A list row (px): its padding, the thumbnail and the gap after it, the name
+// (never narrower than NAME_MIN), then the columns. A narrow row drops Type
+// first, then Modified; Size always stays.
+const ROW_PAD = 16
+const ROW_THUMB = 28
+const ROW_GAP = 10
+const NAME_MIN = 160
+const COL = { type: 160, size: 64, modified: 128 }
+
+/** The columns a list row `width` px wide shows beside a name of at least NAME_MIN. */
+function listColumns(width: number): { type: boolean; modified: boolean } {
+  const base = ROW_PAD + ROW_THUMB + ROW_GAP + NAME_MIN + ROW_GAP + COL.size
+  const modified = width >= base + ROW_GAP + COL.modified
+  const type = modified && width >= base + 2 * ROW_GAP + COL.modified + COL.type
+  return { type, modified }
+}
 
 function ItemIcon({ item, className }: { item: FileItem; className?: string }) {
   const c = cn('shrink-0 text-muted-foreground', className)
@@ -85,6 +104,7 @@ export function FileList({
     return () => ro.disconnect()
   }, [])
   const grid = layout === 'grid'
+  const shown = listColumns(width)
   const cols = grid ? Math.max(1, Math.floor((width + GAP) / (TILE + GAP))) : 1
   const rowH = grid ? TILE + 30 + GAP : LIST_ROW
   const rows = Math.ceil(items.length / cols)
@@ -169,21 +189,37 @@ export function FileList({
             <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded bg-secondary/40">
               <Thumb folderId={folderId} item={item} size={256} />
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="flex-1" style={{ minWidth: NAME_MIN }} data-col="name">
               <div className="truncate">{item.name}</div>
               {item.where && (
                 <div className="truncate text-2xs text-muted-foreground">{item.where}</div>
               )}
             </div>
-            <div className="w-40 shrink-0 truncate text-xs text-muted-foreground">
-              {kindWords(item)}
-            </div>
-            <div className="w-16 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+            {shown.type && (
+              <div
+                className="shrink-0 truncate text-xs text-muted-foreground"
+                style={{ width: COL.type }}
+                data-col="type"
+              >
+                {kindWords(item)}
+              </div>
+            )}
+            <div
+              className="shrink-0 text-right text-xs text-muted-foreground tabular-nums"
+              style={{ width: COL.size }}
+              data-col="size"
+            >
               {item.kind === 'file' || item.kind === 'shortcut' ? formatBytes(item.size) : ''}
             </div>
-            <div className="w-32 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
-              {item.modified ? new Date(item.modified).toLocaleDateString() : ''}
-            </div>
+            {shown.modified && (
+              <div
+                className="shrink-0 text-right text-xs text-muted-foreground tabular-nums"
+                style={{ width: COL.modified }}
+                data-col="modified"
+              >
+                {item.modified ? new Date(item.modified).toLocaleDateString() : ''}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -198,7 +234,7 @@ export function FileList({
       tabIndex={0}
       aria-activedescendant={index >= 0 ? `file-opt-${index}` : undefined}
       onKeyDown={onKeyDown}
-      className="min-h-0 flex-1 overflow-y-auto px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       data-files-list={layout}
     >
       <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
