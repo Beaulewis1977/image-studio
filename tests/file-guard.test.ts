@@ -30,7 +30,9 @@ const fsHook = vi.hoisted(() => ({
   /** realpath answers given instead of the real one (keyed by the path in lower case). */
   realpathAs: new Map<string, string>(),
   /** The next handle's first read waits here (reached() first). */
-  holdRead: null as null | { reached: () => void; release: Promise<void> }
+  holdRead: null as null | { reached: () => void; release: Promise<void> },
+  /** Runs before each lstat (the test's moment in between). */
+  beforeLstat: null as null | ((p: string) => Promise<void>)
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -39,6 +41,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...real,
     lstat: (async (p: string, ...rest: unknown[]) => {
       fsHook.looked.push(String(p))
+      await fsHook.beforeLstat?.(String(p))
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return (real.lstat as any)(p, ...rest)
     }) as typeof real.lstat,
@@ -134,6 +137,7 @@ beforeEach(async () => {
   fsHook.looked = []
   fsHook.realpathAs.clear()
   fsHook.holdRead = null
+  fsHook.beforeLstat = null
   canSymlink = await symlink(join(outside, 'secret.txt'), join(root, 'probe-link'), 'file').then(
     () => true,
     () => false
@@ -143,6 +147,7 @@ beforeEach(async () => {
 afterEach(async () => {
   fsHook.realpathAs.clear()
   fsHook.holdRead = null
+  fsHook.beforeLstat = null
   await removeTemp(root)
 })
 
@@ -555,6 +560,26 @@ describe('every access', () => {
     folders[0] = { ...folders[0], volume: `${folders[0].volume}1` }
     expect(await guard.status(folders[0])).toEqual({ state: 'paused', code: 'paused' })
     expect(await codeOf(readNames(['a.txt']))).toBe('paused')
+  })
+
+  it('refuses a file once the folder was replaced while the names below it were walked', async () => {
+    // Another folder with its own a.txt takes the approved folder's place
+    // right after its status check (the guard's second look at it): the walk
+    // then finds the other folder's file, and that file is what's opened.
+    await mkdir(join(root, 'Other'))
+    await writeFile(join(root, 'Other', 'a.txt'), 'ANOTHER FOLDER')
+    let looks = 0
+    fsHook.beforeLstat = async (p) => {
+      if (p.toLowerCase() !== approved.toLowerCase() || ++looks !== 2) return
+      fsHook.beforeLstat = null
+      await rename(approved, `${approved}-old`)
+      await rename(join(root, 'Other'), approved)
+    }
+    const r = await resolve(['a.txt'], 'file')
+    expect(looks).toBe(2)
+    // Opened, and refused before a byte of it is read.
+    expect(await codeOf(guard.read(r, 1024))).toBe('paused')
+    expect(fsHook.opened).toEqual([join(approved, 'a.txt')])
   })
 
   it('pauses a folder that a file of the same name took the place of', async () => {

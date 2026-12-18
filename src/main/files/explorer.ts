@@ -291,7 +291,8 @@ export class FileExplorer {
       }
       live()
       await sameFolder(r.path, was)
-      // Still where its names say, still approved (the same approval).
+      // Still where its names say, still approved (the same approval), and
+      // the approved folder itself still the one you approved (its status()).
       await this.d.guard.resolve(id, names, 'folder')
       live()
       return { ok: true, listing: { folderId: id, names, entries, hidden, truncated } }
@@ -386,6 +387,10 @@ export class FileExplorer {
         live()
         await sameFolder(dir.path, dir.was)
       }
+      if (seq !== this.searchSeq) return cancelled
+      // The approved folder itself, again: one replaced after resolve()'s
+      // first look at it (the search then walked the replacement) is refused.
+      await this.d.guard.sameRoot(r)
       if (seq !== this.searchSeq) return cancelled
       live()
       return { ok: true, result: { hits, stopped } }
@@ -604,6 +609,8 @@ export class FileExplorer {
   async show(id: string, names: string[]): Promise<FileResult<object>> {
     try {
       const r: Resolved = await this.d.guard.resolve(id, names, 'any')
+      // The approved folder itself, again (one replaced while its names were walked: refused).
+      await this.d.guard.sameRoot(r)
       this.d.guard.live(r)
       this.d.showInFolder(r.path)
       void this.d.log.add({ action: 'show', folderId: id, folder: r.folder.name, names })

@@ -27,6 +27,13 @@
 // same file the walk found (a swap for a link or another file in between is
 // refused), a regular file, and within its size limit before a byte is read;
 // it reads only from that handle. Shortcuts (.lnk, .url) are never read.
+// Once the file is open, the approved folder itself is checked again
+// (sameRoot: its identity and real path), so a folder replaced while the
+// names below it were walked is refused before a byte is read; the explorer
+// does the same after a search and before Show in folder (a listing's last
+// resolve() does it). Known limit: without native code a read can't be tied
+// to the folder's handle, so a folder replaced and put back entirely
+// between two checks isn't seen.
 //
 // Each approval has a generation (one per entry in the list: removing the
 // folder ends it, adding it again starts a new one). A Resolved carries the
@@ -247,6 +254,18 @@ export class FileGuard {
   }
 
   /**
+   * The approved folder is still the one you approved, as status() checks it
+   * (its identity and real path as recorded then); else refused. Checked
+   * again after a file is opened, after a search and before Show in folder:
+   * a folder replaced after resolve()'s first look at it (so the walk below
+   * it found the replacement's names) is refused.
+   */
+  async sameRoot(r: Pick<Resolved, 'folder'>): Promise<void> {
+    const s = await this.status(r.folder)
+    if (s.state !== 'ok') refuse(s.code ?? 'paused')
+  }
+
+  /**
    * Check an access to `names` below the approved folder `id`. `want`: what
    * the target must be (a file, a folder, or either). Throws a FileAccessError.
    */
@@ -296,8 +315,9 @@ export class FileGuard {
    * Read a file that resolve() passed: opened once; on that handle the same
    * file (volume and file id) as resolve()'s lstat, a regular file with one
    * name, at most `maxBytes` (checked before reading, and again as it's read);
-   * every byte from that handle. Never opened once the folder was removed,
-   * and dropped if it was removed while it was read.
+   * the approved folder still the one you approved (sameRoot) before a byte
+   * is read; every byte from that handle. Never opened once the folder was
+   * removed, and dropped if it was removed while it was read.
    */
   async read(r: Resolved, maxBytes: number): Promise<Uint8Array> {
     const name = r.names.at(-1) ?? ''
@@ -314,6 +334,10 @@ export class FileGuard {
       if (st.ino !== r.st.ino || st.dev !== r.st.dev) refuse('changed')
       if (st.nlink > 1n) refuse('hard-link')
       if (st.size > BigInt(maxBytes)) refuse('too-large')
+      // The file is open: the approved folder itself, again. One replaced
+      // while the names were walked (its replacement's file is what's open)
+      // is refused here, before anything is read.
+      await this.sameRoot(r)
       bytes = await readAtMost(fh, maxBytes)
     } finally {
       await fh.close().catch(() => undefined)

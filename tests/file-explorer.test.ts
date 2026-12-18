@@ -32,7 +32,9 @@ const fsHook = vi.hoisted(() => ({
     suffix: string
     before?: () => Promise<void>
     after?: () => Promise<void>
-  }
+  },
+  /** Runs before each lstat (the test's moment in between). */
+  beforeLstat: null as null | ((p: string) => Promise<void>)
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -46,6 +48,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }) as typeof real.open,
     lstat: (async (p: string, ...rest: unknown[]) => {
       fsHook.looked.push(String(p))
+      await fsHook.beforeLstat?.(String(p))
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const st = await (real.lstat as any)(p, ...rest)
       if (fsHook.online.has(String(p).toLowerCase()))
@@ -139,6 +142,7 @@ beforeEach(async () => {
   fsHook.online.clear()
   fsHook.holdDir = null
   fsHook.aroundDir = null
+  fsHook.beforeLstat = null
   explorer = new FileExplorer({
     guard,
     folders: { list: () => folders } as never,
@@ -159,9 +163,28 @@ beforeEach(async () => {
 afterEach(async () => {
   fsHook.holdDir = null
   fsHook.aroundDir = null
+  fsHook.beforeLstat = null
   await db.flush()
   await removeTemp(root)
 })
+
+/**
+ * Another folder (holding `fox other.png`) takes Art's place right after its
+ * status check (the guard's second look at it), so the walk below it finds
+ * the other folder's names.
+ */
+async function replaceArtAfterItsCheck(): Promise<void> {
+  const other = join(root, 'Other art')
+  await mkdir(other)
+  await writeFile(join(other, 'fox other.png'), photo(16, 12))
+  let looks = 0
+  fsHook.beforeLstat = async (p) => {
+    if (p.toLowerCase() !== art.toLowerCase() || ++looks !== 2) return
+    fsHook.beforeLstat = null
+    await rename(art, `${art}-old`)
+    await rename(other, art)
+  }
+}
 
 const okList = async (names: string[] = []) => {
   const r = await explorer.list(ID, names)
@@ -286,6 +309,13 @@ describe('search', () => {
     const r = await explorer.search(ID, [], 'fox')
     expect(r).toMatchObject({ ok: false, code: 'folder-changed' })
     expect(JSON.stringify(r)).not.toContain('fox outside')
+  })
+
+  it('drops a search whose approved folder was replaced as its names were walked', async () => {
+    await replaceArtAfterItsCheck()
+    const r = await explorer.search(ID, [], 'fox')
+    expect(r).toMatchObject({ ok: false, code: 'paused' })
+    expect(JSON.stringify(r)).not.toContain('fox other')
   })
 
   it('stops at the next step when the folder is removed: nothing more is read', async () => {
@@ -570,5 +600,11 @@ describe('Show in folder', () => {
     expect(await explorer.show(ID, ['.env'])).toMatchObject({ ok: false, code: 'credential' })
     expect(shown).toEqual([join(art, 'Cards', 'card-fox.png'), art])
     expect((await accessLog.list()).map((e) => e.action)).toEqual(['refused', 'show', 'show'])
+  })
+
+  it('refused when the approved folder was replaced as the names were walked', async () => {
+    await replaceArtAfterItsCheck()
+    expect(await explorer.show(ID, ['fox other.png'])).toMatchObject({ ok: false, code: 'paused' })
+    expect(shown).toEqual([])
   })
 })
