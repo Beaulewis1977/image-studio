@@ -33,8 +33,10 @@ through the same path as Attach images and Attach a file).
   folder…): the approved folders, the open folder as a list or a grid with
   thumbnails, sorted by name, newest, largest or type (folders first),
   search by name in the folder and below, and a preview pane:
-  - an image up to 40 MP is shown as it is; over 40 MP as the 512 px
-    thumbnail, with a note;
+  - an image up to 40 MP is shown as it is; over 40 MP as a 512 px
+    picture made from the same read whose SHA-256 is attached (never a
+    thumbnail kept from earlier bytes), with a note; an image can be
+    attached only once its preview has shown;
   - a text file (every type Attach a file takes) as the app reads it, the
     first 256 KB;
   - a PDF's size; other kinds, shortcuts and links: what they are;

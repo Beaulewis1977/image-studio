@@ -48,6 +48,8 @@ export interface FilesStubState {
   changed: boolean
   /** A removal's save fails (it stays removed; it could come back after a restart). */
   removeUnsaved?: boolean
+  /** A large image's preview picture: bytes that don't show (it never loads). */
+  brokenLargePicture?: boolean
 }
 
 /** A 1×1 PNG (every image's preview and thumbnail in the stub). */
@@ -291,7 +293,14 @@ export function filesApi(
       else if (n.image)
         preview =
           n.image.width * n.image.height > 40_000_000
-            ? { kind: 'large', mime: 'image/png', ...n.image, size: n.size, sha256 }
+            ? {
+                kind: 'large',
+                thumb: s.brokenLargePicture ? Uint8Array.of(1, 2, 3) : PIXEL,
+                mime: 'image/png',
+                ...n.image,
+                size: n.size,
+                sha256
+              }
             : { kind: 'image', bytes: PIXEL, mime: 'image/png', ...n.image, size: n.size, sha256 }
       else if (n.text !== undefined)
         preview = {

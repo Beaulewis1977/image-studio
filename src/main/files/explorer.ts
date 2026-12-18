@@ -21,7 +21,8 @@
 //   worker window and kept in memory only (never written to the disk), never
 //   for a file that looks online-only unless you asked;
 // - a preview: the file itself (an image up to 40 MP, or the first 256 KB of
-//   a text file's text); over 40 MP the window shows the 512 px thumbnail;
+//   a text file's text); over 40 MP a 512 px picture made from the same read
+//   as its SHA-256 (the window attaches only once it has shown it);
 //   a PDF's size only; an online-only file only once you ask;
 // - an attach: the same bytes as the preview (by SHA-256; a file changed
 //   since is refused), into the app through the same path as Attach images
@@ -470,7 +471,13 @@ export class FileExplorer {
       const max = readLimit(type)
       if (size > max) return { ok: true, preview: { kind: 'none', size, why: tooLargeWords(type) } }
       const bytes = await this.d.guard.read(r, max)
-      const preview = this.previewOf(type, bytes)
+      let preview = this.previewOf(type, bytes)
+      // Over 40 MP: its picture from these very bytes (the ones its SHA-256 is of).
+      if (preview.kind === 'large') {
+        const { mime } = preview
+        const thumb = await this.slots.run(() => this.d.render(bytes, mime, 512)).catch(() => null)
+        if (thumb?.byteLength) preview = { ...preview, thumb }
+      }
       this.d.guard.live(r)
       if (preview.kind !== 'none')
         void this.d.log.add({ action: 'preview', folderId: id, folder: r.folder.name, names })

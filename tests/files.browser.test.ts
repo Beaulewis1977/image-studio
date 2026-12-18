@@ -171,7 +171,8 @@ describe('the Files page', () => {
         'fox.png',
         'big 8k.png'
       ])
-      expect(await calls(page, 'fileThumb')).toContainEqual([ART, ['big 8k.png'], 512, false])
+      // Its picture came with the preview (the same read), not from a thumbnail.
+      expect(await calls(page, 'fileThumb')).not.toContainEqual([ART, ['big 8k.png'], 512, false])
       // Online-only: read only when asked.
       await option(page, 'cloud photo.jpg').click()
       await page.clock.runFor(250)
@@ -228,6 +229,39 @@ describe('the Files page', () => {
       await page.locator('[data-attachment-tray] [data-tray-item]').waitFor()
       await page.locator('[data-file-chip]').waitFor()
       expect(await page.locator('[data-file-chip]').textContent()).toContain('notes.md')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a large image’s Attach waits until its preview picture has shown', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await page.clock.install()
+      await openFilesPage(page)
+      const pane = page.getByRole('complementary', { name: 'Preview' })
+      const toEdit = pane.getByRole('button', { name: /Attach as the image to edit/ })
+      const asRef = pane.getByRole('button', { name: /Attach as a reference/ })
+      // A picture that never shows: nothing can be attached.
+      await changeFiles(page, 'files.brokenLargePicture = true')
+      await option(page, 'big 8k.png').click()
+      await page.clock.runFor(250)
+      await pane.locator('[data-preview="large"]').waitFor()
+      await pane.getByText('no smaller preview could be made', { exact: false }).waitFor()
+      expect(await toEdit.isDisabled()).toBe(true)
+      expect(await asRef.isDisabled()).toBe(true)
+      // One that shows: Attach once it has.
+      await changeFiles(page, 'files.brokenLargePicture = false')
+      await option(page, 'fox.png').click()
+      await page.clock.runFor(250)
+      await pane.locator('[data-preview="image"]').waitFor()
+      await option(page, 'big 8k.png').click()
+      await page.clock.runFor(250)
+      await pane.locator('[data-preview="large"] [data-preview-image]').waitFor()
+      await expect.poll(() => toEdit.isEnabled()).toBe(true)
+      expect(await asRef.isEnabled()).toBe(true)
+      expect(await calls(page, 'attachFromFolder')).toEqual([])
     } finally {
       await closePage(page)
     }

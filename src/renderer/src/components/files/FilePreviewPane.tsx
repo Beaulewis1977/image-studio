@@ -6,8 +6,9 @@
 // - a text file or PDF: Attach as a file (to discuss);
 // - anything: Show in folder (selects it in Explorer; nothing is opened).
 // An attach sends the preview's SHA-256: a file changed since isn't attached
-// (and the preview reads it again). Over 40 MP the preview is the 512 px
-// thumbnail. An online-only file is read only when you ask.
+// (and the preview reads it again). Over 40 MP the preview is a 512 px
+// picture made from the same read as that SHA-256. An image's Attach waits
+// until its preview has shown. An online-only file is read only when you ask.
 
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
@@ -16,7 +17,7 @@ import { PREVIEW_DELAY_MS, REFUSED, type FilePreview, type FileResult } from '@s
 import { formatBytes } from '@shared/format'
 import { api, errorMessage } from '@/lib/api'
 import { sendResultToComposer } from '@/lib/attachments'
-import { kindWords, NEW_CHAT, showInFolder, thumbUrl, type FileItem } from '@/lib/files'
+import { kindWords, NEW_CHAT, showInFolder, type FileItem } from '@/lib/files'
 import { openSession, useApp } from '@/lib/store'
 import { Button } from '../ui/button'
 
@@ -38,6 +39,10 @@ export function FilePreviewPane({
   const [forced, setForced] = useState<string | null>(null)
   const [turn, setTurn] = useState(0)
   const [state, setState] = useState<Loaded | null>(null)
+  /** The preview whose image has shown (its key): an image's Attach waits for it. */
+  const [shown, setShown] = useState<string | null>(null)
+  /** The preview whose image couldn't be shown (its key). */
+  const [broken, setBroken] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const file = item?.kind === 'file' ? item : null
   const key = file ? [folderId, ...file.path, file.modified, file.size, turn].join('\u0000') : ''
@@ -50,16 +55,23 @@ export function FilePreviewPane({
     // Read once it has stayed selected for a moment.
     const t = window.setTimeout(() => {
       void api.previewFile(folderId, file.path, force).then(
-        async (r) => {
+        (r) => {
           let url: string | undefined
           if (r.ok && r.preview.kind === 'image')
             url = own = URL.createObjectURL(
               new Blob([r.preview.bytes as BlobPart], { type: r.preview.mime })
             )
-          else if (r.ok && r.preview.kind === 'large')
-            url = (await thumbUrl(folderId, file.path, 512, file.modified, force)) ?? undefined
-          if (live) setState({ key, r, ...(url ? { url } : {}) })
-          else if (own) URL.revokeObjectURL(own)
+          // Over 40 MP: the picture made from the same read as its SHA-256.
+          else if (r.ok && r.preview.kind === 'large' && r.preview.thumb)
+            url = own = URL.createObjectURL(
+              new Blob([r.preview.thumb as BlobPart], { type: 'image/webp' })
+            )
+          if (live) {
+            // A new read: its picture must show again before Attach.
+            setShown(null)
+            setBroken(null)
+            setState({ key, r, ...(url ? { url } : {}) })
+          } else if (own) URL.revokeObjectURL(own)
         },
         (e: unknown) =>
           live && setState({ key, r: { ok: false, code: 'failed', error: errorMessage(e) } })
@@ -124,11 +136,13 @@ export function FilePreviewPane({
   const r = loaded?.r
   const p = r?.ok ? r.preview : null
   const sha = p && 'sha256' in p ? p.sha256 : null
+  /** An image is attached only once you've seen it (its preview has shown). */
+  const unseen = (p?.kind === 'image' || p?.kind === 'large') && shown !== key
 
   const title =
     target === NEW_CHAT ? 'a new chat' : (sessions.find((s) => s.id === target)?.title ?? 'a chat')
   const attach = async (role: 'edit' | 'reference'): Promise<void> => {
-    if (!sha || !file) return
+    if (!sha || !file || unseen) return
     setBusy(true)
     try {
       const inbox = target === NEW_CHAT ? '' : target
@@ -171,21 +185,25 @@ export function FilePreviewPane({
             src={loaded.url}
             alt={item.name}
             className="max-h-[52vh] w-full rounded-md object-contain"
+            onLoad={() => setShown(key)}
             data-preview-image
           />
         ) : p?.kind === 'large' ? (
           <div className="space-y-2">
-            {loaded.url && (
+            {loaded.url && broken !== key && (
               <img
                 src={loaded.url}
                 alt={item.name}
                 className="max-h-[52vh] w-full rounded-md object-contain"
+                onLoad={() => setShown(key)}
+                onError={() => setBroken(key)}
                 data-preview-image
               />
             )}
             <div className="text-xs text-muted-foreground" data-preview-large>
-              Large image ({p.width}×{p.height}, over 40 MP): shown as a smaller preview. The file
-              itself is what’s attached, with the app’s rules for large images.
+              {loaded.url && broken !== key
+                ? `Large image (${p.width}×${p.height}, over 40 MP): shown as a smaller preview. The file itself is what’s attached, with the app’s rules for large images.`
+                : `Large image (${p.width}×${p.height}, over 40 MP): no smaller preview could be made, so it can’t be attached from here.`}
             </div>
           </div>
         ) : p?.kind === 'text' ? (
@@ -226,13 +244,13 @@ export function FilePreviewPane({
       <div className="flex flex-wrap gap-2 px-4 pb-4">
         {sha && (p?.kind === 'image' || p?.kind === 'large') && (
           <>
-            <Button size="sm" disabled={busy} onClick={() => void attach('edit')}>
+            <Button size="sm" disabled={busy || unseen} onClick={() => void attach('edit')}>
               <ImagePlus /> Attach as the image to edit
             </Button>
             <Button
               size="sm"
               variant="outline"
-              disabled={busy}
+              disabled={busy || unseen}
               onClick={() => void attach('reference')}
             >
               <Images /> Attach as a reference

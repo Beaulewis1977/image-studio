@@ -9,7 +9,7 @@
 // and hold a folder's read until the test lets it go.
 
 import { createHash } from 'node:crypto'
-import { link, mkdir, rename, rmdir, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, rename, rmdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachResult } from '../src/shared/api'
@@ -429,10 +429,22 @@ describe('previews', () => {
     expect(p.kind === 'image' && p.sha256).toBe(sha(photo(16, 12)))
   })
 
-  it('over 40 MP: no bytes (the window shows the thumbnail)', async () => {
+  it('over 40 MP: no bytes, and its picture made from the same read as its SHA-256', async () => {
+    // A thumbnail kept from earlier bytes (same size and date) is never what's shown.
+    const big = join(art, 'big 8k.png')
+    await explorer.thumb(ID, ['big 8k.png'], 512)
+    const st = await stat(big)
+    const again = sized(7680, 7680)
+    again[again.length - 13] ^= 0xff // other bytes, the same length
+    await writeFile(big, again)
+    await utimes(big, st.atime, st.mtime)
+    rendered = []
     const p = await preview(['big 8k.png'])
-    expect(p).toMatchObject({ kind: 'large', width: 7680, height: 7680 })
+    expect(p).toMatchObject({ kind: 'large', width: 7680, height: 7680, sha256: sha(again) })
     expect('bytes' in p).toBe(false)
+    // Made now, by the worker, from the bytes just read (512 px).
+    expect(rendered).toEqual([{ bytes: again.byteLength, mime: 'image/png', size: 512 }])
+    expect(p.kind === 'large' && [...(p.thumb ?? [])]).toEqual([1, 2, 3, 0])
   })
 
   it('a text file as the app reads it (UTF-8 or UTF-16), the first 256 KB', async () => {

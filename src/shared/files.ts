@@ -128,7 +128,12 @@ export type FilePreview =
     }
   | {
       kind: 'large'
-      /** Over 40 MP: the preview is the 512 px thumbnail (thumb()). */
+      /**
+       * Over 40 MP: a 512 px WebP picture made from the same bytes as
+       * `sha256` (never a thumbnail kept from an earlier read). None: it
+       * couldn't be made, so nothing is shown and it can't be attached here.
+       */
+      thumb?: Uint8Array
       mime: string
       width: number
       height: number
