@@ -66,7 +66,8 @@ const set = useFilesView.setState
  */
 function useTargets(): { id: string; title: string }[] {
   const sessions = useApp((s) => s.sessions)
-  const opener = useFilesView((s) => s.target)
+  // Its own field: picking another chat in "Attach to" doesn't drop it.
+  const opener = useFilesView((s) => s.opener)
   return useMemo(() => {
     const recent = sessions
       .filter((s) => !s.archived)

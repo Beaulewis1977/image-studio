@@ -385,6 +385,12 @@ describe('the Files page', () => {
       await page.locator('[data-attach-to]').click()
       await menuOption(page, 'Pixel art swords').waitFor()
       expect(await menuOption(page, 'Cozy reading nook').count()).toBe(1)
+      // Another chat picked: the one that opened Files stays a choice, and can be picked again.
+      await menuOption(page, 'Cozy reading nook').click()
+      expect(await page.locator('[data-attach-to]').textContent()).toContain('Cozy reading nook')
+      await page.locator('[data-attach-to]').click()
+      await menuOption(page, 'Pixel art swords').click()
+      expect(await page.locator('[data-attach-to]').textContent()).toContain('Pixel art swords')
     } finally {
       await closePage(page)
     }

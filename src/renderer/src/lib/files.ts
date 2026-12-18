@@ -100,6 +100,11 @@ export interface FilesViewState {
   query: string
   /** The chat attaches go to: a chat's id, NEW_CHAT, or null (the chat you had open last). */
   target: string | null
+  /**
+   * The chat whose From your folders opened this page (or null): always one
+   * of the "Attach to" choices, whichever is picked meanwhile.
+   */
+  opener: string | null
 }
 
 export const useFilesView = create<FilesViewState>(() => ({
@@ -109,12 +114,14 @@ export const useFilesView = create<FilesViewState>(() => ({
   sort: 'name',
   layout: 'list',
   query: '',
-  target: null
+  target: null,
+  opener: null
 }))
 
 /** Open the Files page; `target`: the chat its attaches go to (NEW_CHAT: Home's composer). */
 export function openFiles(target?: string): void {
-  if (target !== undefined) useFilesView.setState({ target })
+  if (target !== undefined)
+    useFilesView.setState({ target, opener: target === NEW_CHAT ? null : target })
   useApp.getState().set({ view: 'files' })
 }
 
