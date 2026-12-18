@@ -6,11 +6,12 @@
 //
 // Every call goes through the guard (guard.ts) at the moment it happens, and
 // every refusal is a line in the access log (thumbnails: once per file and
-// reason). The approval's generation is checked right before every disk
-// access and before anything is returned: removing a folder stops its
-// listings, searches and queued thumbnails at their next step, and nothing
-// read from it is returned (an attach already past its read and its last
-// check is copied in as usual). What's read:
+// reason). The approval's generation is checked before each step of a
+// listing or search, before a file is opened and after it's read, and
+// before anything is returned: removing a folder stops its listings,
+// searches and queued thumbnails at their next step, and nothing read from
+// it is returned (an attach already past its read and its last check is
+// copied in as usual). What's read:
 // - listing and search: names, and lstat for each entry's kind, size and
 //   date (never readdir's own kinds: Windows reports every reparse point,
 //   OneDrive's files included, as a link there); links, junctions and

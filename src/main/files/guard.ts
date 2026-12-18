@@ -38,9 +38,10 @@
 // Each approval has a generation (one per entry in the list: removing the
 // folder ends it, adding it again starts a new one). A Resolved carries the
 // generation it was checked under; live() refuses it once that has ended.
-// The guard checks it before a read opens the file and after it; the
-// explorer checks it right before every other disk access and before it
-// returns anything.
+// The guard checks it before a read opens the file and after it (not
+// between a read's pieces: a read under way finishes, and what it read is
+// dropped); the explorer checks it before each step of a listing or search
+// and before it returns anything.
 //
 // Approving a folder (checkPicked) looks up the picked folder's real path
 // and identity, and refuses a drive's root, a network or UNC path, the app's data folder

@@ -18,7 +18,9 @@ through the same path as Attach images and Attach a file).
   (“Remove access to …? Your files aren’t touched.”; no Undo: adding it
   again uses the folder picker; a removal that can't be saved says so,
   “Couldn’t save: it may come back after a restart”, stays removed, and is
-  saved again a little later and when the app quits), each with its
+  saved again a little later and when the app quits; the quit writes the
+  list only then, so a file that couldn't be read at the start keeps its
+  folders), each with its
   state (OK, Not connected, or Paused when it isn't the folder you approved
   where you approved it, with an amber dot), and the **Access log**. Never reset by
   Settings, never backed up, never sent to the phone.
@@ -98,21 +100,38 @@ the names below it, never a path:
 - a file with more than one name (a hard link) is refused;
 - a read opens the file once and checks on that handle that it's the same
   file, within its limit before reading;
+- once a file is open (before a byte is read), after a listing or search
+  and before Show in folder, the approved folder itself is checked again
+  (its identity and real path): one replaced while the names below it were
+  walked is refused;
 - each approval has a generation (removing the folder ends it; adding it
-  again is a new one), checked right before every disk access and before
-  anything is returned: removing a folder stops its listings, searches and
-  waiting thumbnails at their next step, and nothing read from it is
-  returned or attached. A search ended by a newer one returns nothing.
+  again is a new one), checked before each step of a listing or search,
+  before a file is opened and after it's read, and before anything is
+  returned: removing a folder stops its listings, searches and waiting
+  thumbnails at their next step, and nothing read from it is returned. An
+  attach is checked last after its read, right before the copy: removed by
+  then, nothing is copied in or kept; read while the folder was approved,
+  it's attached as usual. A search ended by a newer one returns nothing.
 
 ### Known limits
 
 - The Windows folder picker and the first check may contact a network
   drive before it's refused: a mapped drive (Z:\…) is known to be on the
   network only once its real path is looked up.
-- A folder swapped for a link and back again entirely between the two
-  checks around one read isn't noticed: names (and sizes) from elsewhere
-  could show in that listing or search. Never a file's content: every
-  thumbnail, preview and attach is checked again on its own.
+- Without native code, the guard can't stop something already running on
+  your PC from swapping a folder for a link (or another folder) and back
+  while it's being read (Node can't tie a read to a folder's handle):
+  names, sizes and dates from elsewhere could show in a listing or search
+  (a junction there only while it's read), and a file opened in that
+  moment could show in a preview or thumbnail (an approved folder replaced
+  and put back between its checks). Every lasting change is caught, and an
+  attach is always tied to the preview's SHA-256. Accepted (hard rule 9).
+- Removing a folder while one of its files is being read (a large file on a
+  slow drive): the read isn't checked between its pieces, so it finishes,
+  but what it read is dropped: nothing is shown or attached.
+- Two attaches to the same chat at once (one still being copied from a slow
+  drive while Files is closed and opened again) can both pass the 10-file
+  check; Send still refuses a message with more than 10 files.
 - A removal that can't be saved before the app quits (file-access.json
   can't be written all that time) comes back at the next start; Settings
   said so when it happened.
