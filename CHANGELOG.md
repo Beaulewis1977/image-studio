@@ -100,10 +100,11 @@ the names below it, never a path:
 - a file with more than one name (a hard link) is refused;
 - a read opens the file once and checks on that handle that it's the same
   file, within its limit before reading;
-- once a file is open (before a byte is read), after a listing or search
-  and before Show in folder, the approved folder itself is checked again
-  (its identity and real path): one replaced while the names below it were
-  walked is refused;
+- once a file is open (before a byte is read), before a preview made from a
+  file's details only (another kind, too large, online-only), after a
+  listing or search and before Show in folder, the approved folder itself
+  is checked again (its identity and real path): one replaced while the
+  names below it were walked is refused;
 - each approval has a generation (removing the folder ends it; adding it
   again is a new one), checked before each step of a listing or search,
   before a file is opened and after it's read, and before anything is

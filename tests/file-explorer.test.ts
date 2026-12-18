@@ -193,14 +193,15 @@ afterEach(async () => {
 })
 
 /**
- * Another folder (holding `fox other.png`) takes Art's place right after its
- * status check (the guard's second look at it), so the walk below it finds
- * the other folder's names.
+ * Another folder (holding `fox other.png`, and `files`) takes Art's place
+ * right after its status check (the guard's second look at it), so the walk
+ * below it finds the other folder's names.
  */
-async function replaceArtAfterItsCheck(): Promise<void> {
+async function replaceArtAfterItsCheck(files: Record<string, string | Buffer> = {}): Promise<void> {
   const other = join(root, 'Other art')
   await mkdir(other)
   await writeFile(join(other, 'fox other.png'), photo(16, 12))
+  for (const [name, bytes] of Object.entries(files)) await writeFile(join(other, name), bytes)
   let looks = 0
   fsHook.beforeLstat = async (p) => {
     if (p.toLowerCase() !== art.toLowerCase() || ++looks !== 2) return
@@ -555,6 +556,24 @@ describe('previews', () => {
     expect(fsHook.opened).toEqual([])
     expect(await preview(['notes.md'], true)).toMatchObject({ kind: 'text', chars: 5000 })
   })
+
+  // Nothing is read for these (only the file's details): the approved folder
+  // is checked again all the same, so its replacement's file size never shows.
+  it.each([
+    ['another kind', 'fox other.heic', 'h'.repeat(4321), false],
+    ['too large', 'fox other.txt', Buffer.alloc(1024 * 1024 + 7, 0x61), false],
+    ['online-only', 'fox other.md', 'n'.repeat(5432), true]
+  ] as const)(
+    'details only (%s): refused when the approved folder was replaced as the names were walked',
+    async (_, name, bytes, online) => {
+      await replaceArtAfterItsCheck({ [name]: bytes })
+      if (online) fsHook.online.add(join(art, name).toLowerCase())
+      const r = await explorer.preview(ID, [name])
+      expect(r).toMatchObject({ ok: false, code: 'paused' })
+      expect(JSON.stringify(r)).not.toContain(String(bytes.length))
+      expect(fsHook.opened).toEqual([])
+    }
+  )
 
   it('a preview shown is logged; listing and thumbnails aren’t', async () => {
     await okList()

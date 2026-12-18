@@ -257,7 +257,8 @@ export class FileGuard {
   /**
    * The approved folder is still the one you approved, as status() checks it
    * (its identity and real path as recorded then); else refused. Checked
-   * again after a file is opened, after a search and before Show in folder:
+   * again after a file is opened, before a preview made from a file's
+   * details only (nothing read), after a search and before Show in folder:
    * a folder replaced after resolve()'s first look at it (so the walk below
    * it found the replacement's names) is refused.
    */

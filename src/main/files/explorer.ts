@@ -480,14 +480,23 @@ export class FileExplorer {
       const type = fileTypeOf(names.at(-1) ?? '')
       const size = Number(r.st.size)
       if (type === 'shortcut') throw new FileAccessError('shortcut')
-      if (type === 'other')
-        return {
-          ok: true,
-          preview: { kind: 'none', size, why: 'No preview for this kind of file.' }
-        }
-      if (isOnlineOnly(r.st) && !force) return { ok: true, preview: { kind: 'online', size } }
       const max = readLimit(type)
-      if (size > max) return { ok: true, preview: { kind: 'none', size, why: tooLargeWords(type) } }
+      const details: FilePreview | null =
+        type === 'other'
+          ? { kind: 'none', size, why: 'No preview for this kind of file.' }
+          : isOnlineOnly(r.st) && !force
+            ? { kind: 'online', size }
+            : size > max
+              ? { kind: 'none', size, why: tooLargeWords(type) }
+              : null
+      if (details) {
+        // Only the file's details, nothing read, so read()'s own check of the
+        // approved folder doesn't run: done here. One replaced as the names
+        // were walked (`r.st` is then its replacement's file) is refused.
+        await this.d.guard.sameRoot(r)
+        this.d.guard.live(r)
+        return { ok: true, preview: details }
+      }
       const bytes = await this.d.guard.read(r, max)
       let preview = this.previewOf(type, bytes)
       // Over 40 MP: its picture from these very bytes (the ones its SHA-256 is of).
